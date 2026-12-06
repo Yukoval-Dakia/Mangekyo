@@ -1,14 +1,21 @@
 import { onTestFinished, vi } from 'vitest';
+import { teachingProfile, type FunctionCall } from '@mangekyo/executor-llm-transport';
+import type { executeCompanionTurn } from '../skills/companion-skill.ts';
 import type { TeachingDependencies } from '../index.ts';
 import type { ToolArgs, ToolDefinition } from '../learning-tools.ts';
-import type { FunctionCall } from '../provider-stream.ts';
 
-export const model = 'auto/deepseek-v4.1-flash';
-export const providerModel = 'raccoon/sn-deepseek-v4-1-flash-1017';
+export const model = teachingProfile.model;
+export const providerModel = `vendor/${model}-2026-01-01`;
 export const deps = {
   provider: { baseUrl: 'https://example.test/v1' },
   runEffect: (step, invoke) => invoke(String(step.index)),
 } satisfies Pick<TeachingDependencies, 'provider' | 'runEffect'>;
+
+const emptyHistory = () => ({
+  readPriorTurn: async () => undefined, readReply: async () => undefined,
+  savedExternalWitnesses: async () => [], readAssessmentBasis: async () => undefined,
+  readRetentionBasis: async () => undefined, confirmExternalSend: async () => {},
+});
 
 export function toolCall(id: string, name: string, args: ToolArgs): FunctionCall {
   return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
@@ -56,3 +63,21 @@ export const bodyOf = (init: RequestInit | undefined) => JSON.parse(String(init?
 export function sseResponse(body: string | ReadableStream<Uint8Array>) {
   return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 }
+
+export const mockSettings = (o: Record<string, unknown> = {}) => ({
+  baseUrl: 'http://127.0.0.1:3425/v1', model, protocol: 'openai' as const, reasoningEffort: 'high',
+  apiKey: '', activeProviderId: 'test', providers: [], mcpServers: [], exaApiKey: '', allowSearch: false, ...o,
+});
+
+export const stubCompanionPorts = () => ({
+  loadClassroomAdjust: async () => [], getJitCounter: () => undefined, prepareJit: async () => undefined,
+  loadCurrentObject: async () => undefined, loadPreference: async () => undefined,
+  loadLearningMemory: async () => undefined, expandLearningMemory: async () => undefined,
+  withHistoryRead: <T>(fn: (reader: ReturnType<typeof emptyHistory>) => Promise<T>) => fn(emptyHistory()),
+  isAssessmentSlot: () => false, isRetentionSlot: () => false, proofKey: (w: { id: string }) => w.id,
+  readToolContract: async () => 'none' as const,
+  openWorkspace: () => ({ writes: () => [], execute: async () => '{}', basis: () => [], reads: () => [], publishedFormalArtifact: () => true }),
+  openTurnMemory: () => { throw Error('unused'); }, recordLearningTracking: async () => {},
+  openLearningTools: () => { throw Error('unused'); },
+  parseClassroomReply: (raw: string) => JSON.parse(raw), isMemoryConflict: () => false,
+} satisfies Parameters<typeof executeCompanionTurn>[1]);

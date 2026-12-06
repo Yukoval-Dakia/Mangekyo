@@ -1,0 +1,64 @@
+/* ==========================================================================
+ * Mangekyō M3E v2 — Single Global Style Entry & Five-Layer Cascade Firewall
+ * Imported as the FIRST line of main.tsx to guarantee deterministic precedence.
+ * ========================================================================== */
+
+@layer reset, tokens, primitives, shell, surfaces, overrides;
+
+@import "./reset.css" layer(reset);
+@import "./tokens.css" layer(tokens);
+@import "./motion.css" layer(tokens);
+@import "./primitives.css" layer(primitives);
+@import "./shell.css" layer(shell);
+@import "../classroom-print.css" layer(surfaces);
+
+@layer overrides {
+  .katex-display {
+    max-width: 100% !important;
+    overflow: auto hidden !important;
+    -webkit-overflow-scrolling: touch;
+    padding-block: 0.25em;
+  }
+
+  .katex-display > .katex { display: inline-block !important; max-width: none !important; }
+  .katex { max-width: 100%; }
+
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: break-word;
+  }
+
+  :is(.formatted-reply, .turn-message, .wbv2-prompt) p:has(.katex) { max-width: 100%; overflow: auto hidden; }
+
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) :is(pre, table:not(.md-table)) {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) table:not(.md-table) {
+    display: block;
+  }
+
+  @media print {
+    @page { margin: 18mm; }
+    .katex-display { overflow: visible !important; }
+    :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) pre {
+      overflow: visible;
+      white-space: pre-wrap;
+    }
+    .side-rail, .app-top-bar, .mobile-nav, .skip-content, .print-controls, .visually-hidden { display: none !important; }
+    body, .product-shell, .shell-body, .page-body, .print-paper {
+      display: block !important;
+      background: white !important;
+      color: black !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      width: 100% !important;
+      max-width: none !important;
+    }
+    .print-paper .turn-message { color: black; }
+    .print-paper h1 { margin-top: 0; }
+  }
+}

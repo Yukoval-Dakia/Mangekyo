@@ -4,7 +4,7 @@ export const learnerPreferenceType = 'learner.preference';
 export const declarePreferenceCommand = 'learner.declarePreference';
 export const revisePreferenceCommand = 'learner.revisePreference';
 export const retractPreferenceCommand = 'learner.retractPreference';
-export const setPreferenceTeachingCommand = 'learner.setPreferenceTeaching';
+export const setPreferencePurposesCommand = 'learner.setPreferencePurposes';
 export const storagePurpose = 'storage';
 
 const textLimit = 4000;
@@ -105,8 +105,8 @@ export function preferenceRetractInput(input: unknown) {
   return { id: factId(value.id), expectedRev: revision(value, 'expectedRev') };
 }
 
-export function preferenceTeachingInput(input: unknown) {
+export function preferencePurposesInput(input: unknown) {
   const value = record(input);
-  if (typeof value.enabled !== 'boolean') throw new Error('偏好授权无效。');
-  return { ...preferenceRetractInput(value), enabled: value.enabled };
+  if (typeof value.teaching !== 'boolean' || typeof value.research !== 'boolean') throw new Error('偏好授权无效。');
+  return { ...preferenceRetractInput(value), teaching: value.teaching, research: value.research };
 }

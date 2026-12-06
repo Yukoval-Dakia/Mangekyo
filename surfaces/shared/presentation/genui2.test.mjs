@@ -1,0 +1,225 @@
+import { describe, expect, it } from 'vitest';
+import {
+  artifactRequiresSubmission,
+  buildSkeletonArtifact,
+  compileArtifact,
+  listSkeletonCatalog,
+  MICRO_CANVAS_CSP,
+  normalizeVisualMode,
+  validateBridgeMessage,
+  ZHEJIANG_SKELETONS,
+} from './index.ts';
+import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from './host-authority.ts';
+import { parseTextbookBlockBody } from '../../../modules/content/views/asset-contract.ts';
+import { publicAnswerControls } from '../../../modules/content/question-controls.ts';
+import { evaluateMathExpr } from '../../web/src/presentation/math-expr.ts';
+import { flatten, mergeSettings, normalizeSaved, publicSettings } from '../../../executors/llm-transport/provider-settings.ts';
+
+function v2Plot(id, title, expr, sliders, extra = {}) {
+  return {
+    version: 2,
+    id,
+    title,
+    sections: [
+      {
+        id: `${id}_s`,
+        title,
+        nodes: [
+          {
+            kind: 'plot',
+            id: `${id}_p`,
+            label: title,
+            axes: { xLabel: 'x', yLabel: 'y', xDomain: [-5, 5], yDomain: [-5, 5] },
+            series: [{ id: `${id}_c`, label: '曲线', expr }],
+            ...(sliders ? { sliders } : {}),
+          },
+        ],
+      },
+    ],
+    ...extra,
+  };
+}
+
+function v2Graph(id, title, nodes, edges) {
+  return {
+    version: 2,
+    id,
+    title,
+    sections: [{ id: `${id}_s`, title, nodes: [{ kind: 'graph', id: `${id}_g`, label: title, layout: 'dag', nodes, edges }] }],
+  };
+}
+
+function v2Canvas(id, title, markup, script = '') {
+  return {
+    version: 2,
+    id,
+    title,
+    sections: [{ id: `${id}_s`, title, nodes: [{ kind: 'micro_canvas', id: `${id}_mc`, label: title, markup, script }] }],
+  };
+}
+
+describe('GenUI 2.0 30-item cross-discipline benchmark & Zhejiang 6-subject skeletons', () => {
+  it('achieves >= 95% first-compile render success rate across 30 diverse cross-discipline cases', () => {
+    const benchmark = [
+      // 1-10: Zhejiang 6-subject built-in micro-skeletons
+      ...ZHEJIANG_SKELETONS.map((s) => ({ name: `skeleton:${s.id}`, raw: s.build('r1') })),
+      // 11-15: Physics & Chemistry Native Kit + Forgiving compiler defaults
+      { name: 'phy-shm', raw: v2Plot('p11', '简谐振动位移曲线', 'a * sin(w * x)', [{ id: 'a', label: 'A', min: 1, max: 5, initial: 2 }, { id: 'w', label: 'ω', min: 1, max: 4, initial: 2, detents: [2] }], { extraHarmless: 'ignored' }) },
+      { name: 'phy-lens', raw: v2Canvas('p12', '凸透镜成像', '<svg viewBox="0 0 200 100"></svg>', 'window.MangekyoBridge.setState({u:20});') },
+      { name: 'phy-ac', raw: v2Plot('p13', '交变电流有效值', 'sin(x)', [{ id: 'f', label: 'f', min: 1, max: 5, initial: 2 }], { predictGate: { prompt: '猜猜峰值变化？' } }) },
+      { name: 'chem-eq', raw: v2Plot('p14', '勒夏特列平衡移动', 'k / (1 + x)', [{ id: 'k', label: 'K', min: 1, max: 10, initial: 4, detents: [4] }]) },
+      { name: 'chem-rate', raw: v2Plot('p15', '活化能与速率', 'exp(-x)', undefined, { simpleSummary: '升温提高活化分子百分数' }) },
+      // 16-20: General Tech & IT
+      { name: 'tech-closedloop', raw: v2Graph('p16', '闭环控制方框图', [{ id: 'n1', label: '控制器' }, { id: 'n2', label: '执行器' }], [{ from: 'n1', to: 'n2' }]) },
+      { name: 'tech-material', raw: { version: 2, id: 'p17', title: '材料性能对比', sections: [{ id: 's17', title: '对比', nodes: [{ kind: 'compare', id: 'c17', label: '金属与塑料', dimensions: [{ id: 'd1', label: '强度' }], items: [{ id: 'i1', label: '钢', cells: { d1: '高' } }, { id: 'i2', label: 'ABS', cells: { d1: '中' } }] }] }] } },
+      { name: 'it-sort', raw: { version: 2, id: 'p18', title: '冒泡排序追踪', sections: [{ id: 's18', title: '轮次', nodes: [{ kind: 'timeline', id: 't18', label: '排序步骤', events: [{ id: 'e1', title: '第1趟' }, { id: 'e2', title: '第2趟' }] }] }] } },
+      { name: 'it-recursion', raw: v2Graph('p19', '递归调用树', [{ id: 'r1', label: 'f(3)' }, { id: 'r2', label: 'f(2)' }, { id: 'r3', label: 'f(1)' }], [{ from: 'r1', to: 'r2' }, { from: 'r1', to: 'r3' }]) },
+      { name: 'it-stack', raw: v2Canvas('p20', '栈操作演示', '<div id="st"></div>', 'window.MangekyoBridge.setState({top:1});') },
+      // 21-25: Mathematics (including overflow slider folding & topology alias)
+      { name: 'math-deriv', raw: v2Plot('p21', '导数切线斜率', 'x^2 - 2*x', [{ id: 'x0', label: '切点', min: -3, max: 3, initial: 1, detents: [1] }]) },
+      { name: 'math-trig', raw: v2Plot('p22', '三角函数平移', 'a * sin(b * x + c)', [{ id: 'a', label: 'A', min: 1, max: 3, initial: 1 }, { id: 'b', label: 'ω', min: 1, max: 4, initial: 2 }, { id: 'c', label: 'φ', min: 0, max: 3, initial: 0 }]) },
+      { name: 'math-conic', raw: v2Plot('p23', '双曲线渐近线', 'sqrt(1 + x^2)') },
+      { name: 'math-seq', raw: { version: 2, id: 'p24', title: '数列递推核查', sections: [{ id: 's24', title: '清单', nodes: [{ kind: 'checklist', id: 'k24', label: '递推三步', items: [{ id: 'i1', title: '验首项' }, { id: 'i2', title: '构造等比' }] }] }] } },
+      { name: 'math-topology-alias', raw: { version: 2, id: 'p25', title: '函数性质关系', sections: [{ id: 's25', title: '图', nodes: [{ kind: 'topology', id: 'g25', label: '推导', layout: 'dag', nodes: [{ id: 'a25', label: '奇函数' }, { id: 'b25', label: 'f(0)=0' }], edges: [{ from: 'a25', to: 'b25' }] }] }] } },
+      // 26-30: Chinese / Politics / History / Bio / English
+      { name: 'zh-classical', raw: { version: 2, id: 'p26', title: '文言虚词精读', sections: [{ id: 's26', title: '批注', nodes: [{ kind: 'linkedText', id: 'a26', label: '《师说》', format: 'passage', paragraphs: ['师者，所以传道受业解惑也。'], segments: [{ spanId: 'sp', text: '所以', note: '用来……的' }] }] }] } },
+      { name: 'pol-supply', raw: v2Plot('p27', '供求均衡曲线', '5 - x') },
+      { name: 'bio-mitosis', raw: { version: 2, id: 'p28', title: '有丝分裂时序', sections: [{ id: 's28', title: '时期', nodes: [{ kind: 'timeline', id: 't28', label: '细胞周期', orientation: 'horizontal', events: [{ id: 'm1', title: '间期' }, { id: 'm2', title: '中期' }] }] }] } },
+      { name: 'eng-clause', raw: { version: 2, id: 'p29', title: '定语从句剖析', sections: [{ id: 's29', title: '长难句', nodes: [{ kind: 'annotatedText', id: 'a29', label: '从句拆解', format: 'prose', paragraphs: ['The book that I bought is useful.'], segments: [{ spanId: 'c1', text: 'that I bought', note: '限制性定语从句' }] }] }] } },
+      { name: 'pivot-demo', raw: { version: 2, id: 'p30', title: '多维视角切换', sections: [{ id: 's30', title: '切角', nodes: [{ kind: 'pivot_actions', id: 'pv30', actions: [{ id: 'a1', label: '看极限特例', actionKind: 'switch_dimension', payload: { dim: 'extreme' } }] }] }] } },
+    ];
+
+    expect(benchmark.length).toBe(30);
+    let passed = 0;
+    for (const item of benchmark) {
+      const res = compileArtifact(item.raw);
+      if (res.ok) passed++;
+    }
+    expect(passed / benchmark.length).toBeGreaterThanOrEqual(0.95);
+    expect(passed).toBe(30);
+    expect(listSkeletonCatalog().length).toBe(10);
+    expect(buildSkeletonArtifact('physics_optics_refraction')?.version).toBe(2);
+  });
+
+  it('enforces Epiphany Contract: folds >2 sliders into presets, preserves detents, and requires skippable predictGate', () => {
+    const res=compileArtifact(v2Plot('ep1','三参数测试','a*x + b + c',[{id:'a',label:'a',min:0,max:10,initial:5,detents:[5,2,100]},{id:'b',label:'b',min:-2,max:2,initial:0},{id:'c',label:'c',min:0,max:4,initial:1},],{predictGate:{prompt:'猜一猜？'}},),);
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.view.version !== 2) return;
+    const plot = res.view.sections[0].nodes[0];
+    expect(plot.kind).toBe('plot');
+    expect(plot.sliders.length).toBe(2);
+    expect(plot.sliders[0].detents).toEqual([2, 5]);
+    expect(plot.presets.length >= 2).toBe(true);
+    expect(res.view.predictGate?.skippable).toBe(true);
+    expect(res.warnings.some((w) => w.includes('folded 1 overflow sliders'))).toBe(true);
+
+    const nonSkippable = compileArtifact(v2Plot('ep2', '不可跳过拒绝', 'x', undefined, { predictGate: { prompt: 'x', skippable: false } }));
+    expect(nonSkippable.ok).toBe(false);
+    if (!nonSkippable.ok) expect(nonSkippable.selfHeal.code).toBe('PREDICT_GATE_NOT_SKIPPABLE');
+  });
+
+  it('hard-rejects assessment_contract, CSP/network/storage/eval violations, and graph hardcoded x/y with selfHeal hints', () => {
+    const leaked = compileArtifact({ ...v2Plot('sec1', '泄露测试', 'x'), assessment_contract: [{ expected: 42 }] });
+    expect(leaked.ok).toBe(false);
+    if (!leaked.ok) expect(leaked.selfHeal.code).toBe('FORBIDDEN_ASSESSMENT_CONTRACT');
+
+    const badFetch = compileArtifact(v2Canvas('sec2', '外联', '<div></div>', 'fetch("https://evil.test")'));
+    expect(badFetch.ok).toBe(false);
+    if (!badFetch.ok) expect(badFetch.selfHeal.code).toBe('MICRO_CANVAS_SECURITY_VIOLATION');
+
+    const badStorage = compileArtifact(v2Canvas('sec3', '存储', '<div></div>', 'localStorage.setItem("k","v")'));
+    expect(badStorage.ok).toBe(false);
+
+    const badEval = compileArtifact(v2Canvas('sec4', '动态执行', '<div></div>', 'new Function("return 1")()'));
+    expect(badEval.ok).toBe(false);
+
+    const badGraph=compileArtifact({version:2,id:'sec5',title:'硬编码坐标',sections:[{id:'s',title:'s',nodes:[{kind:'graph',id:'g',label:'g',layout:'dag',nodes:[{id:'n1',label:'A',x:10,y:20}],edges:[]}]}],});
+    expect(badGraph.ok).toBe(false);
+    if (!badGraph.ok) expect(badGraph.selfHeal.code).toBe('GRAPH_HARDCODED_COORDS');
+    expect(MICRO_CANVAS_CSP).toContain("default-src 'none'");
+  });
+
+  it('validates MangekyoBridge protocol, Textbook interaction block, V2 publicAnswerControls, math expr, and visualMode settings', () => {
+    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'n1', patch: { x: 2 } }, 'n1')?.type).toBe('mangekyo:setState');
+    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'wrong', patch: { x: 2 } }, 'n1')).toBeUndefined();
+    expect(validateBridgeMessage({ type: 'mangekyo:submit', nonce: 'n1', capturePayload: { ans: 42 } }, 'n1')?.type).toBe('mangekyo:submit');
+
+    const view = buildSkeletonArtifact('physics_optics_refraction');
+    expect(verifyBridgeStatePatch(view, { theta1: 41.8 }).ok).toBe(true);
+    expect(verifyBridgeSubmitPayload({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity', required: true }] } }, {}).ok).toBe(false);
+    expect(verifyBridgeSubmitPayload({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity', required: true }] } }, { ans: 41.8 }).ok).toBe(true);
+    expect(artifactRequiresSubmission({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity' }] } })).toBe(true);
+
+    // Textbook interaction block acceptance + assessment_contract block rejection
+    const tbBlock = parseTextbookBlockBody({ kind: 'interaction', view });
+    expect(tbBlock.kind).toBe('interaction');
+    expect(() => parseTextbookBlockBody({ kind: 'interaction', view: { ...view, assessment_contract: [] } })).toThrow();
+
+    // V2 publicAnswerControls projection (zero spoiler)
+    const v2QuestionView={version:2,id:'q-v2',revision:'r1',title:'临界角作答',fallback:'求临界角',capture:{slots:[{id:'theta_c',label:'临界角',kind:'quantity'}]},sections:[{id:'s1',title:'图',layout:'stack',nodes:[{kind:'text',id:'t1',text:'调节滑块后提交'}]}],};
+    const controls=publicAnswerControls(v2QuestionView,'求临界角',[{slotId:'theta_c',schemaVersion:'v1',fields:[{path:'',kind:'numeric'}]},]);
+    expect(controls).toBeTruthy();
+
+    // Safe math evaluator (zero eval)
+    expect(evaluateMathExpr('2 * x^2 + sin(0) + a', { x: 3, a: 1 })).toBeCloseTo(19, 6);
+
+    // Settings visualMode flow
+    expect(normalizeVisualMode('simple')).toBe('simple');
+    expect(normalizeVisualMode('off')).toBe('simple');
+    const saved=normalizeSaved({providers:[{id:'p1',label:'M',baseUrl:'https://api.example.com/v1',model:'gpt-5'}],activeProviderId:'p1',allowSearch:true,visualMode:'simple',});
+    const merged = mergeSettings(saved, { visualMode: 'rich' });
+    expect(publicSettings(flatten(merged)).visualMode).toBe('rich');
+  });
+
+  it('blocks CSP override, forbidden HTML tags, math-expr prototype/stack crashes, and unsafe bridge payloads (R2 security)', () => {
+    // 1. Custom permissive CSP is unconditionally overwritten with strict MICRO_CANVAS_CSP
+    const customCsp=compileArtifact({version:2,id:'r2-csp',title:'CSP override',sections:[{id:'s1',title:'s',nodes:[{kind:'micro_canvas',id:'mc1',label:'c',markup:'<svg></svg>',csp:'default-src *'}]}],});
+    expect(customCsp.ok).toBe(true);
+    if (customCsp.ok && customCsp.view.version === 2) {
+      expect(customCsp.view.sections[0].nodes[0].csp).toBe(MICRO_CANVAS_CSP);
+    }
+
+    // 2. Defense-in-depth HTML tag rejection in markup & script
+    for (const badTag of ['<iframe src="about:blank"></iframe>', '<object data="x"></object>', '<embed src="x">', '<meta http-equiv="refresh" content="0">']) {
+      const r1 = compileArtifact(v2Canvas('r2-tag', 'bad', badTag));
+      expect(r1.ok).toBe(false);
+      if (!r1.ok) expect(r1.selfHeal.code).toBe('MICRO_CANVAS_SECURITY_VIOLATION');
+      const r2 = compileArtifact(v2Canvas('r2-tag-s', 'bad', '<div></div>', `const s = '${badTag}';`));
+      expect(r2.ok).toBe(false);
+    }
+
+    // 3. math-expr prototype lookup & deep nesting / length caps return NaN safely
+    expect(Number.isNaN(evaluateMathExpr('__proto__(1)', {}))).toBe(true);
+    expect(Number.isNaN(evaluateMathExpr('constructor(1)', {}))).toBe(true);
+    expect(Number.isNaN(evaluateMathExpr('toString(1)', {}))).toBe(true);
+    expect(Number.isNaN(evaluateMathExpr('('.repeat(5000) + '1' + ')'.repeat(5000), {}))).toBe(true);
+    expect(Number.isNaN(evaluateMathExpr('('.repeat(80) + '1' + ')'.repeat(80), {}))).toBe(true);
+    expect(Number.isNaN(evaluateMathExpr('1+'.repeat(1100) + '1', {}))).toBe(true);
+
+    // 4. Bridge validators: empty nonce, prototype pollution keys, circular/NaN/Infinity, UTF-8 byte cap
+    expect(validateBridgeMessage({ type: 'mangekyo:ready', nonce: '' }, '')).toBeUndefined();
+    const protoObj = JSON.parse('{"__proto__":{"polluted":true}}');
+    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'n1', patch: protoObj }, 'n1')).toBeUndefined();
+    expect(validateBridgeMessage({ type: 'mangekyo:submit', nonce: 'n1', capturePayload: { nested: { constructor: 1 } } }, 'n1')).toBeUndefined();
+
+    const view = buildSkeletonArtifact('physics_optics_refraction');
+    const circular = {};
+    circular.self = circular;
+    expect(verifyBridgeStatePatch(view, protoObj).ok).toBe(false);
+    expect(verifyBridgeStatePatch(view, { nested: { prototype: 1 } }).ok).toBe(false);
+    expect(verifyBridgeStatePatch(view, circular).ok).toBe(false);
+    expect(verifyBridgeStatePatch(view, { x: Number.NaN }).ok).toBe(false);
+    expect(verifyBridgeSubmitPayload(view, { x: Number.POSITIVE_INFINITY }).ok).toBe(false);
+    // 6,000 CJK chars = 18,000 UTF-8 bytes (> 16,384) despite UTF-16 length ~6,010
+    expect(verifyBridgeStatePatch(view, { note: '测'.repeat(6000) }).ok).toBe(false);
+    expect(verifyBridgeSubmitPayload(view, { note: '测'.repeat(6000) }).ok).toBe(false);
+    // 5. Forgiving pre-sanitizer: strips null props on v1/v2, normalizes common LLM shorthand, rejects empty micro_canvas
+    const v1WithNull = compileArtifact({ version: 1, id: 'n1', revision: 'r1', title: '图', fallback: '图', sections: [{ id: 's1', title: 's', layout: 'stack', nodes: [{ kind: 'scene', id: 'sc1', label: '图', description: '说明', width: 200, height: 100, objects: [{ kind: 'rect', id: 'r1', x: 10, y: 10, width: 40, height: 20, fill: 'ink', stroke: 'none', extra: null }] }] }] });
+    expect(v1WithNull.ok).toBe(true);
+    const v2Shorthand = compileArtifact({ title: '对照', nodes: [{ kind: 'table', title: '对比', columns: ['含义', '条件'], rows: [{ title: 'A', cells: ['一', '二'] }] }, { kind: 'canvas', title: '图', code: '<svg viewBox="0 0 100 40"></svg>' }, { kind: 'graph', title: '因', nodes: [{ id: 'a', label: '因' }, { id: 'b', label: '果' }], edges: [{ source: 'a', target: 'b' }] }] });
+    expect(v2Shorthand.ok).toBe(true);
+    const emptyCanvas = compileArtifact({ version: 2, id: 'ec1', title: '空画布', sections: [{ id: 's1', title: 's', nodes: [{ kind: 'micro_canvas', id: 'mc1', label: '空' }] }] });
+    expect(emptyCanvas.ok).toBe(false);
+    if (!emptyCanvas.ok) expect(emptyCanvas.selfHeal.code).toBe('MICRO_CANVAS_EMPTY');
+  });
+});

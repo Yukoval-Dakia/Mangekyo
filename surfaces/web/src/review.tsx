@@ -1,16 +1,20 @@
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, deletedSubmission, submissionId } from './api';
 import { PageTitle, ReadState } from './workspace';
 import { paperPracticePath } from './builtin-packs';
 import { RecurringErrorStrip, type ErrorCluster } from './recurring-error-strip';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
+import { navigateSpa } from './shared/safe-navigation';
 import { useVisibleDocument } from './workbook-presentation';
 import { Message } from './message';
+import { Disclosure } from './ui';
+import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView } from './knowledge-graph/MotifContrastWidgets.tsx';
 import './review.css';
 
 export type ReviewEntry = {
   paperId: string; title: string; questionId: string; prompt: string;
   recurringErrorCluster?: ErrorCluster;
+  shellStrip?: ShellStripView | null; contrastPairs?: readonly ContrastPairView[];
   answer: string; expected: string; explanation: string | null;
 };
 
@@ -33,7 +37,7 @@ function useReviewEntries() {
   return {data, error, reload: () => setRevision(n => n + 1)};
 }
 
-export function Mistakes() {
+export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void) | undefined }) {
   const items = useReviewEntries();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -52,7 +56,7 @@ export function Mistakes() {
     setBusy(true);
     try {
       const {id} = await api<{id:string}>('/materials',{method:'POST',body:{requestId:intent.current.id,title,text}});
-      location.assign('/companion?review=1&material='+id);
+      navigateSpa('/companion?review=1&material='+id, onNavigate);
     } catch (error) {
       if (deletedSubmission(error)) {
         intent.current = {text:'',id:''};
@@ -62,6 +66,7 @@ export function Mistakes() {
       setBusy(false);
     }
   }
+  const focusId = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('focus') ?? '' : '';
   return <>
     <PageTitle title="错题回看"><a className="tonal-button" href="/papers">我的练习</a></PageTitle>
     <ReadState resource={items} />
@@ -72,20 +77,26 @@ export function Mistakes() {
       {error && <p role="alert">{error}</p>}
     </section>}
     {items.data?.length === 0 && <section className="goal-panel review-empty"><h2>还没有待复习的错题</h2><p>练习中答错的题会收在这里。再答正确后，原作答保留在卷子的历史里。</p><a className="tonal-button" href="/papers">打开练习</a></section>}
-    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item}/>)}
+    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item} focused={Boolean(focusId && (item.questionId === focusId || item.paperId === focusId))} onNavigate={onNavigate} />)}
   </>;
 }
 
-function ReviewCard({item}: {item: ReviewEntry}) {
+function ReviewCard({item, focused, onNavigate}: {item: ReviewEntry; focused?: boolean; onNavigate?: ((href: string) => void) | undefined}) {
   const {paperId, questionId} = item;
+  const cardRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focused) cardRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [focused]);
   const reopen = useCallback(async (signal: AbortSignal) => {
     const entries = await api<ReviewEntry[]>('/review', {signal, cache: 'no-store'});
     return entries.find(row => row.paperId === paperId && row.questionId === questionId)?.recurringErrorCluster;
   }, [paperId, questionId]);
-  return <article className="review-item">
+  return <article ref={cardRef} className={focused ? 'review-item is-focused' : 'review-item'} data-focused={focused || undefined}>
     <small>{item.title}</small><h2>{item.prompt}</h2><p>上次回答　{item.answer}</p>
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
-    <details><summary>看参考答案</summary><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</details>
+    <MonsterShellStripOverlay strip={item.shellStrip} {...(onNavigate ? { onNavigate } : {})} />
+    <PastWorkContrastCard pairs={item.contrastPairs ?? []} />
+    <Disclosure variant="card" lazy summary="看参考答案"><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</Disclosure>
     <a className="text-button" href={paperPracticePath(item.paperId)}>回原卷重做</a>
   </article>;
 }

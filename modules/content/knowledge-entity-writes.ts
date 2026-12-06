@@ -1,37 +1,24 @@
-import { type CommandContext, type FactWrite } from '@mangekyo/kernel';
-import { assetType, parseAsset } from './asset.ts';
-import { edgePurposes, readKnowledgeUse, sourceUse } from './knowledge-edge.ts';
-import {
-  knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity,
-} from './knowledge-entity.ts';
-import { fields, list, pageId, record, revision, text } from './parse.ts';
+import type { CommandContext, FactWrite } from '@mangekyo/kernel';
+import { assetType, parseAsset } from './views/asset-contract.ts';
+import { edgePurposes, readKnowledgeUse, sourceUse } from './views/knowledge-edge.ts';
+import { knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity } from './views/knowledge-entity.ts';
+import { choice, compact, fields, hasPurpose, list, pageId, record, revision, text } from './views/parse.ts';
 
 export function parseCreateKnowledgeEntity(input: unknown) {
   const value = record(input);
   fields(value, 'id', 'entity', 'purpose', 'resolution', 'summary');
   const entity = parseKnowledgeEntity(value.entity);
   if (entity.merged_into !== null) throw new Error('请通过合并命令建立实体重定向。');
-  const purpose: unknown = value.purpose ?? 'storage';
-  if (purpose !== 'storage' && purpose !== 'teaching') throw new Error('规范实体用途无效。');
+  const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '规范实体用途');
   const resolution = record(value.resolution);
   fields(resolution, 'decision', 'reason', 'candidates', 'sourceUses');
   if (resolution.decision !== 'no-match') throw new Error('已有匹配时应连接现有实体。');
   const candidates = list(resolution.candidates).map(sourceUse);
   const sources = list(resolution.sourceUses).map(sourceUse);
-  if (candidates.length > 32 || sources.length === 0 || sources.length > 32) {
-    throw new Error('规范实体需要已打开的来源和有界的候选集合。');
-  }
-  let summary: string | undefined;
-  if (value.summary !== undefined && value.summary !== null) {
-    const trimmed = text(value.summary, '概念摘要', true).trim();
-    if (trimmed.length > 600) throw new Error('概念摘要超过 600 字。');
-    if (trimmed) summary = trimmed;
-  }
-  return {
-    id: pageId(value.id), entity, purpose: purpose === 'teaching' ? 'teaching' as const : 'storage' as const,
-    candidates, sources, reason: text(resolution.reason, '无匹配依据'),
-    ...(summary ? { summary } : {}),
-  };
+  if (candidates.length > 32 || !sources.length || sources.length > 32) throw new Error('规范实体需要已打开的来源和有界的候选集合。');
+  const summary = value.summary == null ? undefined : text(value.summary, '概念摘要', true).trim();
+  if (summary && summary.length > 600) throw new Error('概念摘要超过 600 字。');
+  return { id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'), ...compact({ summary: summary || undefined }) };
 }
 
 export async function createKnowledgeEntity(
@@ -46,8 +33,7 @@ export async function createKnowledgeEntity(
     const opened = await readKnowledgeUse(ctx, candidate);
     if (opened.type === 'activity.workspaceEntry') {
       const legacy = record(opened.value);
-      if (entity.kind === 'concept' && legacy.kind === 'concept' &&
-          names.includes(normalizeKnowledgeName(text(legacy.title, '旧概念名称')))) {
+      if (entity.kind === 'concept' && legacy.kind === 'concept' && names.includes(normalizeKnowledgeName(text(legacy.title, '旧概念名称')))) {
         throw new Error('已有同名概念，请使用现有身份。');
       }
       continue;
@@ -58,9 +44,7 @@ export async function createKnowledgeEntity(
       throw new Error('已有同名实体，请使用现有身份。');
     }
   }
-  const currentSources = purpose === 'teaching'
-    ? await Promise.all(sources.map(source => ctx.read.fact(source.id, { mode: 'following' })))
-    : [];
+  const currentSources = purpose === 'teaching' ? await Promise.all(sources.map(s => ctx.read.fact(s.id, { mode: 'following' }))) : [];
   const allowed = edgePurposes(purpose, [...uses, ...currentSources]);
   const claims = await Promise.all(names.map(async normalized => ({
     kind: 'create' as const, id: await knowledgeNameId(entity.kind, normalized),
@@ -82,20 +66,15 @@ export function parseMergeKnowledgeEntity(input: unknown) {
 }
 
 export async function mergeKnowledgeEntity(
-  ctx: CommandContext, { id, expectedRev, into, targetRev }: ReturnType<typeof parseMergeKnowledgeEntity>,
+  ctx: CommandContext, { id, expectedRev, into, targetRev }: ReturnType<typeof parseMergeKnowledgeEntity>, kind: 'correct' | 'revise' = 'correct',
 ): Promise<readonly FactWrite[]> {
   const source = await ctx.read.fact(id, { mode: 'following' });
   const target = await openKnowledgeEntity(ctx.read, into);
-  if (source.type !== assetType || source.ref.rev !== expectedRev ||
-      target.snapshot.ref.rev !== targetRev || target.redirects.length) {
+  if (source.type !== assetType || source.ref.rev !== expectedRev || target.snapshot.ref.rev !== targetRev || target.redirects.length) {
     throw new Error('合并需要两个当前的规范实体修订。');
   }
   const { entity } = await openKnowledgeEntity(ctx.read, id, expectedRev);
-  if (entity.merged_into !== null || entity.kind !== target.entity.kind) {
-    throw new Error('仅能合并尚未重定向且类别相同的实体。');
-  }
-  if (!source.purpose.every(purpose => target.snapshot.purpose.includes('all') || target.snapshot.purpose.includes(purpose))) {
-    throw new Error('合并目标没有覆盖来源实体的允许用途。');
-  }
-  return [{ kind: 'correct', id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
+  if (entity.merged_into !== null || entity.kind !== target.entity.kind) throw new Error('仅能合并尚未重定向且类别相同的实体。');
+  if (!source.purpose.every(p => hasPurpose(target.snapshot.purpose, p))) throw new Error('合并目标没有覆盖来源实体的允许用途。');
+  return [{ kind, id, expectedRev, data: { ...parseAsset(source.value), merged_into: into } }];
 }

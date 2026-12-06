@@ -1,15 +1,415 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os'; import path from 'node:path';
-import { expect, it } from 'vitest';
-import { checkStructure } from './check-structure.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { checkStructure, updateRatchetBaselines } from './check-structure.mjs';
 
-const check = async files => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-structure-')); try { for (const [name, text] of Object.entries(files)) { const file = path.join(root, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); } return await checkStructure(root); }
-  finally { await fs.rm(root, { recursive: true, force: true }); } };
-it('enforces executable packing, web boundaries, and file size', async () => {
-  expect((await check({ 'kernel/a.ts': 'a(); b(); c();' })).ok).toBe(false);
-  expect((await check({ 'kernel/a.ts': 'for (let i = 0; i < 3; i++) {}\na(); b();' })).ok).toBe(true);
-  expect((await check({ 'surfaces/web/src/a.ts': "import { factId } from '@mangekyo/kernel'; import { x } from '../../../modules/x';" })).ok).toBe(false);
-  expect((await check({ 'surfaces/web/src/a.ts': "import type { BankAnswerRowWire } from '@mangekyo/kernel'; import { type BankAnswerRowWire as Row } from '@mangekyo/kernel';" })).ok).toBe(true);
-  expect((await check({ 'surfaces/web/src/a.ts': Array(1651).fill('x').join('\n') })).ok).toBe(false);
+async function withTempRepo(files, fn) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-structure-'));
+  try {
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(root, name);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, text);
+    }
+    return await fn(root);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+const check = files => withTempRepo(files, root => checkStructure(root));
+
+describe('check-structure Gate v2', () => {
+  it('enforces executable packing, web boundaries, file size, shared boundaries, and merged runtime total', async () => {
+    expect((await check({ 'kernel/a.ts': 'a(); b(); c();' })).ok).toBe(false);
+    expect((await check({ 'kernel/a.ts': 'for (let i = 0; i < 3; i++) {}\na(); b();' })).ok).toBe(true);
+    expect((await check({
+      'surfaces/web/src/a.ts': "import { factId } from '@mangekyo/kernel';\nimport { x } from '../../../modules/x';",
+    })).ok).toBe(false);
+    expect((await check({
+      'surfaces/web/src/a.ts': "import type { BankAnswerRowWire } from '@mangekyo/kernel';\nimport { type BankAnswerRowWire as Row } from '@mangekyo/kernel';",
+    })).ok).toBe(true);
+    expect((await check({ 'surfaces/web/src/a.ts': Array(1651).fill('x').join('\n') })).ok).toBe(false);
+
+    const buildCheck = await check({
+      'runtime/studio/build.ts': "import { x } from '../../surfaces/web/src/a.ts';\nexport { x };",
+      'runtime/studio/dist/a.ts': 'a(); b(); c();',
+    });
+    expect(buildCheck.ok).toBe(false);
+    expect(buildCheck.stats.runtimeFiles).toBe(1);
+
+    expect((await check({ 'surfaces/shared/a.ts': "import { x } from '../../runtime/studio/x.ts';" })).ok).toBe(false);
+    expect((await check({ 'surfaces/shared/a.ts': "import { x } from '../web/src/a.ts';" })).ok).toBe(false);
+    expect((await check({ 'surfaces/shared/a.ts': "import { x } from '../../modules/plan/a.ts';" })).ok).toBe(false);
+    expect((await check({ 'surfaces/shared/a.ts': Array(2001).fill('x').join('\n') })).ok).toBe(false);
+    expect((await check({
+      'surfaces/shared/a.ts': "import { b } from './b.ts';\nexport { b };",
+      'surfaces/shared/b.ts': 'export const b = 1;',
+    })).stats).toMatchObject({ sharedFiles: 2, sharedLines: 3 });
+
+    expect((await check({
+      'modules/plan/package.json': '{"name":"@mangekyo/module-plan","exports":{"./views/today-summary":"./views/today-summary.ts"}}',
+      'modules/plan/views/today-summary.ts': 'export const ok = 1;',
+      'modules/companion/package.json': '{"name":"@mangekyo/module-companion"}',
+      'modules/companion/a.ts': "import { ok } from '@mangekyo/module-plan/views/today-summary';\nexport { ok };",
+    })).ok).toBe(true);
+
+    expect((await check({ 'modules/x/foo-host.ts': 'export const x = 1;' })).ok).toBe(false);
+    expect((await check({ 'kernel/src/foo-studio-host.ts': 'export const x = 1;' })).ok).toBe(false);
+
+    // Splitting lines across multiple runtime subpackages no longer bypasses the merged runtime ceiling.
+    const splitRuntime = await check({
+      'runtime/alpha/a.ts': Array(5000).fill('export const a = 1;').join('\n'),
+      'runtime/beta/b.ts': Array(5000).fill('export const b = 1;').join('\n'),
+    });
+    expect(splitRuntime.ok).toBe(false);
+    expect(splitRuntime.stats.runtimeLines).toBe(10000);
+    expect(splitRuntime.violations.some(v => v.includes('runtime/ merged total'))).toBe(true);
+  });
+
+  it('does not swallow exam-spec.ts as a test file and counts CSS in surfaces/web totals', async () => {
+    const specCheck = await check({
+      'modules/content/exam-spec.ts': 'export const examSpec = 1;\nexport const two = 2;\n',
+      'modules/content/exam-spec.test.ts': 'import { expect } from "vitest";\nexpect(1).toBe(1);\n',
+      'modules/content/tests/helper.ts': 'export const h = 1;\n',
+      'surfaces/web/src/app.tsx': 'export const App = () => null;\n',
+      'surfaces/web/src/styles.css': '.root { color: red; }\n.card { padding: 8px; }\n.badge { margin: 4px; }\n',
+    });
+    expect(specCheck.ok).toBe(true);
+    expect(specCheck.stats.moduleFiles).toBe(1);
+    expect(specCheck.stats.moduleLines.content).toBe(2);
+    expect(specCheck.stats.webFiles).toBe(2);
+    expect(specCheck.stats.webCodeLines).toBe(1);
+    expect(specCheck.stats.webCssLines).toBe(3);
+    expect(specCheck.stats.webLines).toBe(4);
+
+    // Verify exam-spec.ts is actively audited for module boundary violations.
+    const badExamSpec = await check({
+      'modules/content/exam-spec.ts': 'export const x = process.env.SECRET;\n',
+    });
+    expect(badExamSpec.ok).toBe(false);
+    expect(badExamSpec.violations.some(v => v.includes('modules/content/exam-spec.ts'))).toBe(true);
+  });
+
+  it('blocks fake ./facts/*, ./slots/*, and ./views/* module exports', async () => {
+    const fakeFacts = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './facts/thing': './thing.ts' },
+      }),
+      'modules/demo/thing.ts': 'export const thing = 1;',
+    });
+    expect(fakeFacts.ok).toBe(false);
+    expect(fakeFacts.stats.semanticRatchets.fakeModuleExports).toBe(1);
+    expect(fakeFacts.violations.some(v => v.includes('ratchet [fakeModuleExports]'))).toBe(true);
+
+    const traversal = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './facts/escape': './facts/../escape.ts' },
+      }),
+      'modules/demo/escape.ts': 'export const escape = 1;',
+    });
+    expect(traversal.ok).toBe(false);
+    expect(traversal.stats.semanticRatchets.fakeModuleExports).toBe(1);
+
+    const mismatchedPrefix = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { './views/summary': './slots/summary.ts' },
+      }),
+      'modules/demo/slots/summary.ts': 'export const summary = 1;',
+    });
+    expect(mismatchedPrefix.ok).toBe(false);
+    expect(mismatchedPrefix.stats.semanticRatchets.fakeModuleExports).toBe(1);
+
+    const valid = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: {
+          './facts/a': './facts/a.ts',
+          './slots/b': './slots/b.ts',
+          './views/c': './views/c.ts',
+        },
+      }),
+      'modules/demo/facts/a.ts': 'export const a = 1;',
+      'modules/demo/slots/b.ts': 'export const b = 2;',
+      'modules/demo/views/c.ts': 'export const c = 3;',
+    });
+    expect(valid.ok).toBe(true);
+    expect(valid.stats.semanticRatchets.fakeModuleExports).toBe(0);
+  });
+
+  it('blocks renamed smuggled host files (-host-support.ts, -host-prepare.ts, -host-extras.ts, studio-*.ts)', async () => {
+    for (const file of [
+      'modules/activity/retention-host-support.ts',
+      'modules/learner/memorize-host-prepare.ts',
+      'modules/plan/today-host-extras.ts',
+      'modules/content/studio-critique.ts',
+      'kernel/src/commands/studio-reads.ts',
+    ]) {
+      const res = await check({ [file]: 'export const x = 1;' });
+      expect(res.ok, file).toBe(false);
+      expect(res.stats.semanticRatchets.smuggledHostFiles, file).toBe(1);
+      expect(res.violations.some(v => v.includes('ratchet [smuggledHostFiles]')), file).toBe(true);
+    }
+  });
+
+  it('blocks unapproved workspace subpackages via ratchet-baselines.json whitelist', async () => {
+    const baselines = JSON.stringify({
+      version: 2,
+      approvedPackages: {
+        modules: ['demo'],
+        executors: [],
+        runtime: ['companion'],
+        surfaces: ['shared', 'web'],
+        packages: ['contracts'],
+      },
+      lineBudgets: {
+        kernel: 1000,
+        runtimeTotal: 1000,
+        surfacesShared: 1000,
+        surfacesWeb: 1000,
+        modules: { demo: 1000 },
+        executors: {},
+      },
+      semanticRatchets: {
+        fakeModuleExports: 0,
+        nonKernelRawSqlCalls: 0,
+        nonKernelCoreDmlWrites: 0,
+        smuggledHostFiles: 0,
+        modulePortsBags: 0,
+        studioServiceLocatorCalls: 0,
+      },
+    });
+
+    const rogueRuntime = await check({
+      'scripts/ratchet-baselines.json': baselines,
+      'runtime/companion/ok.ts': 'export const ok = 1;',
+      'runtime/sixth-bucket/sneak.ts': 'export const sneak = 1;',
+    });
+    expect(rogueRuntime.ok).toBe(false);
+    expect(rogueRuntime.violations.some(v => v.includes('unauthorized workspace package "runtime/sixth-bucket"'))).toBe(true);
+
+    const roguePackage = await check({
+      'scripts/ratchet-baselines.json': baselines,
+      'packages/rogue/index.ts': 'export const bad = 1;',
+    });
+    expect(roguePackage.ok).toBe(false);
+    expect(roguePackage.violations.some(v => v.includes('unauthorized workspace package "packages/rogue"'))).toBe(true);
+  });
+
+  it('enforces raw SQL, core DML, modulePortsBags, and studioServiceLocatorCalls ratchets', async () => {
+    const rawSql = await check({
+      'modules/demo/read.ts': "export async function load(tx: any) { return tx.query('SELECT 1'); }",
+    });
+    expect(rawSql.ok).toBe(false);
+    expect(rawSql.stats.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
+    expect(rawSql.violations.some(v => v.includes('ratchet [nonKernelRawSqlCalls]'))).toBe(true);
+
+    const bracketSql = await check({
+      'runtime/companion/read.ts': "export async function load(tx: any) { return tx['query']('SELECT 1'); }",
+    });
+    expect(bracketSql.ok).toBe(false);
+    expect(bracketSql.stats.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
+
+    const coreDml = await check({
+      'runtime/companion/mutate.ts': "export async function bad(db: any) { return db.query('UPDATE facts SET current_rev = 2'); }",
+    });
+    expect(coreDml.ok).toBe(false);
+    expect(coreDml.stats.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
+    expect(coreDml.stats.semanticRatchets.nonKernelCoreDmlWrites).toBe(1);
+    expect(coreDml.violations.some(v => v.includes('ratchet [nonKernelCoreDmlWrites]'))).toBe(true);
+
+    // Legitimate kernel Unified Bus queries are NOT counted as raw SQL.
+    const busQuery = await check({
+      'runtime/companion/bus-read.ts': "export async function search(createBusScope: any, tx: any, actor: any) { return createBusScope(tx, actor).query({ types: ['note'], limit: 10 }); }",
+    });
+    expect(busQuery.ok).toBe(true);
+    expect(busQuery.stats.semanticRatchets.nonKernelRawSqlCalls).toBe(0);
+
+    const portsBag = await check({
+      'modules/demo/bag.ts': [
+        'export type DemoPorts = { one(): void };',
+        'export type CallbackBag = { a(): void; b(): void; c(): void };',
+        'export function run(deps: { x(): void; y(): void; z(): void }) { return deps; }',
+      ].join('\n'),
+    });
+    expect(portsBag.ok).toBe(false);
+    expect(portsBag.stats.semanticRatchets.modulePortsBags).toBe(3);
+    expect(portsBag.violations.some(v => v.includes('ratchet [modulePortsBags]'))).toBe(true);
+
+    const locator = await check({
+      'runtime/companion/loc.ts': "export function boot(registerStudioService: any, requireService: any) { registerStudioService('a', () => 1); return requireService(undefined, 'a'); }",
+    });
+    expect(locator.ok).toBe(false);
+    expect(locator.stats.semanticRatchets.studioServiceLocatorCalls).toBe(2);
+    expect(locator.violations.some(v => v.includes('ratchet [studioServiceLocatorCalls]'))).toBe(true);
+  });
+
+  it('supports zero-dependency packages/contracts imported across all layers', async () => {
+    const valid = await check({
+      'packages/contracts/package.json': '{"name":"@mangekyo/contracts"}',
+      'packages/contracts/primitives.ts': 'export type Id = string;',
+      'packages/contracts/wire.ts': "import type { Id } from './primitives.ts';\nexport type Wire = { id: Id };",
+      'kernel/src/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type K = Wire;",
+      'modules/demo/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type M = Wire;",
+      'executors/demo/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type E = Wire;",
+      'runtime/companion/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type R = Wire;",
+      'surfaces/shared/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type S = Wire;",
+      'surfaces/web/src/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type W = Wire;",
+    });
+    expect(valid.ok).toBe(true);
+    expect(valid.stats.contractsFiles).toBe(2);
+
+    const impureContracts = await check({
+      'packages/contracts/package.json': '{"name":"@mangekyo/contracts"}',
+      'packages/contracts/bad.ts': "import { factId } from '@mangekyo/kernel';\nexport { factId };",
+    });
+    expect(impureContracts.ok).toBe(false);
+    expect(impureContracts.violations.some(v => v.includes('packages/contracts must be zero-dependency'))).toBe(true);
+  });
+
+  it('enforces MAN-22 No-Orphan Wiring across commands, derivers, tools, and all runtime/**/*.ts routes', async () => {
+    const orphanCmd = await check({
+      'modules/demo/commands/ghost.ts': "import { defineCommand } from '@mangekyo/kernel';\nexport default defineCommand({ type: 'demo.ghostCommand', write: () => [] });",
+    });
+    expect(orphanCmd.ok).toBe(false);
+    expect(orphanCmd.violations.some(v => v.includes('demo.ghostCommand'))).toBe(true);
+
+    const wiredCmd = await check({
+      'modules/demo/commands/live.ts': "import { defineCommand } from '@mangekyo/kernel';\nexport default defineCommand({ type: 'demo.liveCommand', write: () => [] });",
+      'runtime/demo/host.ts': "export const cmd = 'demo.liveCommand';",
+    });
+    expect(wiredCmd.ok).toBe(true);
+
+    const orphanDeriver = await check({
+      'modules/demo/derivers/ghost.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.ghostDeriver', slot: 'demo.ghostSlot' });",
+    });
+    expect(orphanDeriver.ok).toBe(false);
+    expect(orphanDeriver.violations.some(v => v.includes('demo.ghostDeriver'))).toBe(true);
+
+    const orphanTool = await check({
+      'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",
+    });
+    expect(orphanTool.ok).toBe(false);
+    expect(orphanTool.violations.some(v => v.includes('ghost_unwired_tool'))).toBe(true);
+
+    const orphanRoute = await check({
+      'runtime/demo/extra-routes.ts': "export function createDemoRoutePack() { return (kit: any) => { kit.get('/api/demo/uncalled-endpoint', () => ({})); }; }",
+      'runtime/companion/server.ts': "import { createDemoRoutePack } from '../demo/extra-routes.ts';\nexport const mounted = [createDemoRoutePack];",
+    });
+    expect(orphanRoute.ok).toBe(false);
+    expect(orphanRoute.violations.some(v => v.includes('/api/demo/uncalled-endpoint'))).toBe(true);
+
+    const wiredConcatRoute = await check({
+      'runtime/demo/extra-routes.ts': [
+        'export function createDemoRoutePack() {',
+        "  const base = '/api/demo';",
+        "  return (kit: any) => { kit.get(base + '/live-endpoint', () => ({})); };",
+        '}',
+      ].join('\n'),
+      'runtime/companion/server.ts': "import { createDemoRoutePack } from '../demo/extra-routes.ts';\nexport const mounted = [createDemoRoutePack];",
+      'surfaces/web/src/demo.ts': "export const path = '/demo/live-endpoint';",
+    });
+    expect(wiredConcatRoute.ok).toBe(true);
+    expect(wiredConcatRoute.stats.auditedRoutes).toBe(1);
+  });
+
+  it('--update-ratchet shrinks baselines and whitelists monotonically and refuses to raise them', async () => {
+    const initialBaselines = {
+      version: 2,
+      approvedPackages: {
+        modules: ['demo'],
+        executors: [],
+        runtime: ['companion', 'obsolete'],
+        surfaces: ['shared', 'web'],
+        packages: ['contracts'],
+      },
+      lineBudgets: {
+        kernel: 500,
+        runtimeTotal: 500,
+        surfacesShared: 500,
+        surfacesWeb: 500,
+        modules: { demo: 500 },
+        executors: {},
+      },
+      semanticRatchets: {
+        fakeModuleExports: 2,
+        nonKernelRawSqlCalls: 3,
+        nonKernelCoreDmlWrites: 1,
+        smuggledHostFiles: 1,
+        modulePortsBags: 2,
+        studioServiceLocatorCalls: 1,
+      },
+    };
+
+    // Case 1: actuals dropped below baseline and runtime/obsolete was deleted -> shrinks monotonically.
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
+        'kernel/a.ts': 'export const k = 1;\n',
+        'modules/demo/a.ts': 'export const m = 1;\n',
+        'runtime/companion/a.ts': "export async function load(tx: any) { return tx.query('SELECT 1'); }\n",
+        'surfaces/shared/a.ts': 'export const s = 1;\n',
+        'surfaces/web/src/a.ts': 'export const w = 1;\n',
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root);
+        expect(res.ok).toBe(true);
+        expect(res.changed).toBe(true);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.approvedPackages.runtime).toEqual(['companion']);
+        expect(persisted.approvedPackages.packages).toEqual(['contracts']);
+        expect(persisted.lineBudgets.kernel).toBe(1);
+        expect(persisted.lineBudgets.runtimeTotal).toBe(1);
+        expect(persisted.lineBudgets.modules.demo).toBe(1);
+        expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
+        expect(persisted.semanticRatchets.fakeModuleExports).toBe(0);
+      },
+    );
+
+    // Case 2: an actual exceeds baseline -> refuses to update and never raises any ceiling.
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify({
+          ...initialBaselines,
+          semanticRatchets: { ...initialBaselines.semanticRatchets, nonKernelRawSqlCalls: 0 },
+        }, null, 2),
+        'runtime/companion/a.ts': "export async function load(tx: any) { return tx.query('SELECT 1'); }\n",
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root);
+        expect(res.ok).toBe(false);
+        expect(res.changed).toBe(false);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(0);
+      },
+    );
+  });
+
+  it('enforces anti-packing in surfaces/web and overlongCodeLines ratchet across all layers', async () => {
+    const packedWeb = await check({
+      'surfaces/web/src/packed.tsx': 'export function f() { const a = 1; const b = 2; return a + b; }\n',
+    });
+    expect(packedWeb.ok).toBe(false);
+    expect(packedWeb.violations.some(v => v.includes('3 executable statements share one line'))).toBe(true);
+
+    const longCode = `export const x = { ${Array.from({ length: 36 }, (_, i) => `k${i}: ${i}`).join(', ')} };\n`;
+    const compressed = await check({
+      'runtime/host/squished.ts': longCode,
+    });
+    expect(compressed.ok).toBe(false);
+    expect(compressed.stats.semanticRatchets.overlongCodeLines).toBe(1);
+    expect(compressed.violations.some(v => v.includes('ratchet [overlongCodeLines]'))).toBe(true);
+
+    // Pure comments and single long prompt string literals are not flagged as compressed code.
+    const longPrompt = `export const prompt = '${'这是一段教学提示词'.repeat(35)}';\n// ${'注释'.repeat(130)}\n`;
+    const cleanPrompt = await check({
+      'executors/teaching/prompt.ts': longPrompt,
+    });
+    expect(cleanPrompt.ok).toBe(true);
+    expect(cleanPrompt.stats.semanticRatchets.overlongCodeLines).toBe(0);
+  });
 });

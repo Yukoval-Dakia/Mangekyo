@@ -1,50 +1,47 @@
-import { cancellationSignal, heartbeat } from '@temporalio/activity';
-import { ApplicationFailure, CancelledFailure } from '@temporalio/common';
+import { opaqueApplicationFailure, runGuardedActivity } from './activity-heartbeat.ts';
 import { coordinatorRequest, isCoordinatorRequest, type CoordinatorDecision, type CoordinatorRequest } from './coordinator.ts';
+import type { AdvanceFaculty, RunFacultyChild } from './faculty-activity.ts';
 
-export type AdvanceCoordinator = (request: CoordinatorRequest, signal: AbortSignal) => Promise<CoordinatorDecision>;
-
-function coordinatorFailure(type: string, nonRetryable: boolean): ApplicationFailure {
-  const failure = ApplicationFailure.create({ message: 'Coordinator activity failed', type, nonRetryable });
-  delete failure.stack;
-  return failure;
-}
+export type AdvanceCoordinator = ((request: CoordinatorRequest, signal: AbortSignal) => Promise<CoordinatorDecision>) & {
+  readonly faculty?: {
+    readonly advance: AdvanceFaculty;
+    readonly runChild: RunFacultyChild;
+  };
+};
 
 function projectDecision(decision: CoordinatorDecision): CoordinatorDecision | undefined {
-  switch (decision?.status) {
-    case 'advanced':
-      return { status: 'advanced' };
-    case 'disabled':
-      return { status: 'disabled' };
-    case 'waiting': {
-      const { recheckAtMs } = decision;
-      if (recheckAtMs === undefined) return { status: 'waiting' };
-      if (Number.isSafeInteger(recheckAtMs) && recheckAtMs > 0) return { status: 'waiting', recheckAtMs };
-    }
-  }
-  return undefined;
+  if (decision?.status === 'advanced') return { status: 'advanced' };
+  if (decision?.status === 'disabled') return { status: 'disabled' };
+  if (decision?.status !== 'waiting') return undefined;
+  const { recheckAtMs } = decision;
+  if (recheckAtMs === undefined) return { status: 'waiting' };
+  return Number.isSafeInteger(recheckAtMs) && recheckAtMs > 0 ? { status: 'waiting', recheckAtMs } : undefined;
 }
 
-export function createCoordinatorActivity(advance: AdvanceCoordinator) {
+export function createCoordinatorActivity(
+  advance: AdvanceCoordinator,
+  heartbeatOptions?: { readonly intervalMs?: number; readonly stallTimeoutMs?: number },
+) {
+  const intervalMs = heartbeatOptions?.intervalMs ?? 3_000;
+  const stallTimeoutMs = heartbeatOptions?.stallTimeoutMs ?? 45_000;
   return async (request: CoordinatorRequest): Promise<CoordinatorDecision> => {
-    if (!isCoordinatorRequest(request)) throw coordinatorFailure('InvalidCoordinatorRequest', true);
-    const { coordinatorRef, wakeRef } = request;
-    const timer = setInterval(() => heartbeat(), 3000);
-    timer.unref();
-    let decision: CoordinatorDecision | undefined;
-    try {
-      decision = projectDecision(await advance(coordinatorRequest(coordinatorRef, wakeRef), cancellationSignal()));
-    } catch {
-      if (cancellationSignal().aborted) {
-        const cancellation = new CancelledFailure('Coordinator activity cancelled');
-        delete cancellation.stack;
-        throw cancellation;
-      }
-      throw coordinatorFailure('CoordinatorAdvanceFailed', false);
-    } finally {
-      clearInterval(timer);
+    if (!isCoordinatorRequest(request)) {
+      throw opaqueApplicationFailure('Coordinator activity failed', 'InvalidCoordinatorRequest', true);
     }
-    if (decision === undefined) throw coordinatorFailure('InvalidCoordinatorDecision', true);
+    const { coordinatorRef, wakeRef } = request;
+    const decision = await runGuardedActivity(
+      async signal => projectDecision(await advance(coordinatorRequest(coordinatorRef, wakeRef), signal)),
+      {
+        intervalMs,
+        stallTimeoutMs,
+        cancelLabel: 'Coordinator activity cancelled',
+        failureMessage: 'Coordinator activity failed',
+        failureType: 'CoordinatorAdvanceFailed',
+      },
+    );
+    if (decision === undefined) {
+      throw opaqueApplicationFailure('Coordinator activity failed', 'InvalidCoordinatorDecision', true);
+    }
     return decision;
   };
 }

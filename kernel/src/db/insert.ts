@@ -5,42 +5,33 @@ const identifier = /^[a-z][a-z0-9_]*$/;
 export type LearnerInsertScope = ReadTransaction & Pick<DbTransaction, 'insert'>;
 
 export async function scopedInsert<Row>(
-  tx: ReadTransaction,
-  table: string,
-  values: InsertRow | readonly InsertRow[],
-  { ignoreConflict }: InsertOptions = {},
+  tx: ReadTransaction, table: string, values: InsertRow | readonly InsertRow[], { ignoreConflict }: InsertOptions = {},
 ): Promise<QueryResult<Row>> {
   if (!identifier.test(table)) throw new Error('Invalid table name');
   const records: readonly InsertRow[] = Array.isArray(values) ? values : [values as InsertRow];
-  if (records.length === 0) return { rows: [], rowCount: 0 };
+  if (!records.length) return { rows: [], rowCount: 0 };
   const columns = Object.keys(records[0]!);
-  if (columns.length === 0 || columns.some(column => !identifier.test(column))) {
-    throw new Error('Insert requires valid columns');
-  }
+  if (!columns.length || columns.some(col => !identifier.test(col))) throw new Error('Insert requires valid columns');
   for (const record of records) {
     if (record.learner_id !== tx.learner) throw new Error('Insert learner does not match transaction scope');
-    if (Object.keys(record).length !== columns.length || columns.some(column => !Object.hasOwn(record, column))) {
+    if (Object.keys(record).length !== columns.length || columns.some(col => !Object.hasOwn(record, col))) {
       throw new Error('Insert rows must have the same columns');
     }
   }
-  if (ignoreConflict !== undefined && ignoreConflict !== true &&
-      (ignoreConflict.length === 0 || ignoreConflict.some(column => !columns.includes(column)))) {
+  if (ignoreConflict !== undefined && ignoreConflict !== true && (!ignoreConflict.length || ignoreConflict.some(col => !columns.includes(col)))) {
     throw new Error('Invalid insert conflict columns');
   }
-  const conflict = ignoreConflict === true ? ' ON CONFLICT DO NOTHING'
-    : ignoreConflict ? ` ON CONFLICT (${ignoreConflict.join(', ')}) DO NOTHING` : '';
+  const conflict = ignoreConflict === true ? ' ON CONFLICT DO NOTHING' : ignoreConflict ? ` ON CONFLICT (${ignoreConflict.join(', ')}) DO NOTHING` : '';
   const batchSize = Math.min(500, Math.floor(65_000 / columns.length));
   if (batchSize < 1) throw new Error('Insert exceeds the parameter limit');
   const rows: Row[] = [];
   let rowCount = 0;
   for (let offset = 0; offset < records.length; offset += batchSize) {
     const batch = records.slice(offset, offset + batchSize);
-    const parameters = batch
-      .map((_, row) => `(${columns.map((_, column) => `$${row * columns.length + column + 1}`).join(', ')})`)
-      .join(', ');
+    const params = batch.map((_, r) => `(${columns.map((_, c) => `$${r * columns.length + c + 1}`).join(', ')})`).join(', ');
     const inserted = await tx.query<Row>(
-      `INSERT INTO ${table} (${columns.join(', ')}) VALUES ${parameters}${conflict}`,
-      batch.flatMap(record => columns.map(column => record[column]!)),
+      `INSERT INTO ${table} (${columns.join(', ')}) VALUES ${params}${conflict}`,
+      batch.flatMap(record => columns.map(col => record[col]!)),
     );
     rowCount += inserted.rowCount;
     rows.push(...inserted.rows);
@@ -70,9 +61,9 @@ export async function insertMigratedRows(
 ) {
   const byLearner = new Map<string, InsertRow[]>();
   for (const row of rows) {
-    const group = byLearner.get(row.learner_id);
-    if (group) group.push(row);
-    else byLearner.set(row.learner_id, [row]);
+    let group = byLearner.get(row.learner_id);
+    if (!group) byLearner.set(row.learner_id, group = []);
+    group.push(row);
   }
   for (const [learner, group] of byLearner) await migrationInsertScope(tx, learner).insert(table, group, options);
 }

@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { fields, pageId, record, revision } from './parse.ts';
-import { textbookPageType } from './textbook-page.ts';
+import { fields, pageId, record, revision } from './views/parse.ts';
+import { textbookPageType } from './views/textbook-page.ts';
 
 export function textbookPurposeCommand(type: string, use: 'teaching' | 'background-research') {
   return defineCommand({

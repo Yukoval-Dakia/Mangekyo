@@ -1,18 +1,14 @@
-import { FactNotFoundError, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { fields, pageId, record, revision } from './parse.ts';
+import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
+import { fields, findFact, hasPurpose, pageId, record, revision } from './views/parse.ts';
 import { applyTextbookRevision, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
-import {
-  checkTextbookBasis, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext,
-} from './textbook-page.ts';
+import { checkTextbookBasis, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext } from './views/textbook-page.ts';
 
 export const textbookConflictType = 'content.textbookConflict';
 
 export function parseTextbookDraft(input: unknown) {
   const value = record(input);
   fields(value, 'id', 'draftId', 'base_rev', 'clientEditSeq', 'edits');
-  const draft = parseTextbookRevision({
-    id: value.id, expectedRev: value.base_rev, clientEditSeq: value.clientEditSeq, edits: value.edits,
-  });
+  const draft = parseTextbookRevision({ id: value.id, expectedRev: value.base_rev, clientEditSeq: value.clientEditSeq, edits: value.edits });
   const draftId = pageId(value.draftId);
   if (draftId === draft.id) throw new Error('教材草稿需要独立标识。');
   return { draftId, draft };
@@ -27,44 +23,6 @@ export function parseTextbookConflict(input: unknown) {
   return { headRev, draft };
 }
 
-export async function saveTextbookDraft(
-  ctx: CommandContext,
-  { draftId, draft }: ReturnType<typeof parseTextbookDraft>,
-): Promise<readonly FactWrite[]> {
-  const current = await ctx.read.fact(draft.id, { mode: 'following' });
-  const currentPage = textbookPageFrom(current);
-  const existing = await ctx.read.fact(draftId, { mode: 'following' }).catch(error => {
-    if (error instanceof FactNotFoundError) return null;
-    throw error;
-  });
-  if (!existing && current.ref.rev === draft.expectedRev) {
-    const data = await applyTextbookRevision(ctx, currentPage, draft, false);
-    return [{ kind: 'correct', id: draft.id, expectedRev: draft.expectedRev, data }];
-  }
-
-  // Conflict copies are private working drafts and can only be opened alongside their source page.
-  if (!current.purpose.includes('storage') && !current.purpose.includes('all')) {
-    throw new Error('教材冲突稿要求当前页允许私人存储用途。');
-  }
-  let headRev = current.ref.rev;
-  if (existing) {
-    if (existing.type !== textbookConflictType) throw new Error('教材草稿标识已被使用。');
-    const saved = parseTextbookConflict(existing.value);
-    if (saved.draft.id !== draft.id || saved.draft.expectedRev !== draft.expectedRev) {
-      throw new Error('教材草稿所属页或基版本不符。');
-    }
-    if (draft.clientEditSeq <= saved.draft.clientEditSeq) throw new Error('教材草稿编辑序号已过时。');
-    // Every edit set is relative to the same base. Keep the original competing version for comparison.
-    headRev = saved.headRev;
-  }
-  const base = await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev });
-  await rebuildTextbookDraft(ctx, base, draft);
-  const data = parseTextbookConflict({ headRev, draft });
-  return existing
-    ? [{ kind: 'correct', id: draftId, expectedRev: existing.ref.rev, data }]
-    : [{ kind: 'create', id: draftId, factType: textbookConflictType, data, purpose: ['storage'] }];
-}
-
 async function readCopy(ctx: TextbookReadContext, fact: FactSnapshot) {
   const page = textbookPageFrom(fact);
   await checkTextbookBasis(ctx.read, page.basis ?? []);
@@ -72,9 +30,32 @@ async function readCopy(ctx: TextbookReadContext, fact: FactSnapshot) {
   return page;
 }
 
-async function rebuildTextbookDraft(ctx: TextbookReadContext, base: FactSnapshot, draft: TextbookRevision) {
-  const page = await readCopy(ctx, base);
-  return applyTextbookRevision(ctx, page, draft, true);
+const rebuildTextbookDraft = async (ctx: TextbookReadContext, base: FactSnapshot, draft: TextbookRevision) =>
+  applyTextbookRevision(ctx, await readCopy(ctx, base), draft, true);
+
+export async function saveTextbookDraft(
+  ctx: CommandContext, { draftId, draft }: ReturnType<typeof parseTextbookDraft>,
+): Promise<readonly FactWrite[]> {
+  const current = await ctx.read.fact(draft.id, { mode: 'following' });
+  const currentPage = textbookPageFrom(current);
+  const existing = await findFact(ctx.read, draftId);
+  if (!existing && current.ref.rev === draft.expectedRev) {
+    return [{ kind: 'correct', id: draft.id, expectedRev: draft.expectedRev, data: await applyTextbookRevision(ctx, currentPage, draft, false) }];
+  }
+  if (!hasPurpose(current.purpose, 'storage')) throw new Error('教材冲突稿要求当前页允许私人存储用途。');
+  let headRev = current.ref.rev;
+  if (existing) {
+    if (existing.type !== textbookConflictType) throw new Error('教材草稿标识已被使用。');
+    const saved = parseTextbookConflict(existing.value);
+    if (saved.draft.id !== draft.id || saved.draft.expectedRev !== draft.expectedRev) throw new Error('教材草稿所属页或基版本不符。');
+    if (draft.clientEditSeq <= saved.draft.clientEditSeq) throw new Error('教材草稿编辑序号已过时。');
+    headRev = saved.headRev;
+  }
+  await rebuildTextbookDraft(ctx, await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev }), draft);
+  const data = parseTextbookConflict({ headRev, draft });
+  return existing
+    ? [{ kind: 'correct', id: draftId, expectedRev: existing.ref.rev, data }]
+    : [{ kind: 'create', id: draftId, factType: textbookConflictType, data, purpose: ['storage'] }];
 }
 
 export async function openTextbookConflict(ctx: TextbookReadContext, id: FactSnapshot['ref']['id']) {

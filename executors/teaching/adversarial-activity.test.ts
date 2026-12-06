@@ -1,5 +1,5 @@
 import {expect, it, vi} from 'vitest';
-import {generateMasteryBridgeAnalogy, generateSpotTheFlawActivity} from './adversarial-activity.ts';
+import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from './skills/adversarial-skill.ts';
 const provider = {baseUrl: 'http://127.0.0.1:3425/v1', model: 'proxy/m1'};
 const llm = (draft: object) => async () => ({model: 'proxy/m1', content: JSON.stringify(draft), usage: {prompt_tokens: 9, completion_tokens: 8}});
 const flaw = {title: '挑漏洞', flawedSteps: [{statement: '两边平方'}, {statement: '开方取正'}], plausibleConclusion: 'x=5', checkpoint: {flawedStepNumber: 2, divergencePoint: '开方丢负根', hiddenTrapReason: '算术平方根错觉', correctionDirection: '检验正负号'}, sourceIds: ['s1', 'ghost']};

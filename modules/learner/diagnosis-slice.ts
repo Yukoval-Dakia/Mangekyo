@@ -1,8 +1,9 @@
 import type { FactId, Manifest, Revision } from '@mangekyo/kernel';
 import type { ConceptForecastSignal } from './knowledge-mastery.ts';
 import type { PreSubmitPitfall, PreSubmitPitfallInput } from './pre-submit-pitfalls.ts';
+import { ULID_RE } from './views/mastery.ts';
 
-export const ulidCursorPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const ulidCursorPattern = ULID_RE;
 
 export function indexLinksByQuestionRev<T extends { readonly questionId: string; readonly questionRev: Revision }>(
   links: readonly T[],
@@ -11,22 +12,19 @@ export function indexLinksByQuestionRev<T extends { readonly questionId: string;
   for (const link of links) {
     const revisions = byQuestion.get(link.questionId) ?? new Map<Revision, T[]>();
     byQuestion.set(link.questionId, revisions);
-    revisions.set(link.questionRev, [...revisions.get(link.questionRev) ?? [], link]);
+    revisions.set(link.questionRev, [...(revisions.get(link.questionRev) ?? []), link]);
   }
   return byQuestion;
 }
 
 export function projectDiagnosisConceptHistory<T extends {
-  readonly conceptId: FactId;
-  readonly submission: { readonly id: FactId; readonly rev: Revision };
-  readonly occurredAt: string;
-  readonly recordedTick: string;
-  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-  readonly exposure: 'independent' | 'exposed' | 'unknown';
+  readonly conceptId: FactId; readonly submission: { readonly id: FactId; readonly rev: Revision };
+  readonly occurredAt: string; readonly recordedTick: string;
+  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown'; readonly exposure: 'independent' | 'exposed' | 'unknown';
 }>(conceptIds: readonly FactId[], titles: ReadonlyMap<FactId, string>, attempts: readonly T[]) {
   if (!attempts.length) return { state: 'unknown' as const, reason: 'no-attempt-history' as const, conceptIds: [...conceptIds] };
   const byConcept = new Map<string, T[]>();
-  for (const row of attempts) byConcept.set(row.conceptId, [...byConcept.get(row.conceptId) ?? [], row]);
+  for (const row of attempts) byConcept.set(row.conceptId, [...(byConcept.get(row.conceptId) ?? []), row]);
   const recent = (rows: readonly T[]) => [...rows].sort((a, b) => {
     const timeDiff = Date.parse(b.occurredAt) - Date.parse(a.occurredAt);
     if (timeDiff) return timeDiff;
@@ -37,34 +35,27 @@ export function projectDiagnosisConceptHistory<T extends {
     state: 'observed' as const,
     concepts: conceptIds.filter(id => byConcept.has(id)).map(id => ({
       conceptId: id, title: titles.get(id),
-      recentAttempts: recent(byConcept.get(id)!).map(row => ({
-        submissionId: row.submission.id, rev: row.submission.rev, occurredAt: row.occurredAt, outcome: row.outcome, exposure: row.exposure,
+      recentAttempts: recent(byConcept.get(id)!).map(r => ({
+        submissionId: r.submission.id, rev: r.submission.rev, occurredAt: r.occurredAt, outcome: r.outcome, exposure: r.exposure,
       })),
     })),
   };
 }
 
-export function filterValidDiagnosisSignals(
-  signals: readonly ConceptForecastSignal[],
-  titles: ReadonlyMap<FactId, string>,
-): ConceptForecastSignal[] {
-  return signals.filter(signal => Number.isFinite(signal.probability) && signal.probability >= 0 && signal.probability <= 1 &&
-    (signal.crossingAt === undefined || Number.isFinite(Date.parse(signal.crossingAt))) && titles.has(signal.conceptId));
+export function filterValidDiagnosisSignals(signals: readonly ConceptForecastSignal[], titles: ReadonlyMap<FactId, string>): ConceptForecastSignal[] {
+  return signals.filter(s => Number.isFinite(s.probability) && s.probability >= 0 && s.probability <= 1 &&
+    (s.crossingAt === undefined || Number.isFinite(Date.parse(s.crossingAt))) && titles.has(s.conceptId));
 }
 
-export function projectDiagnosisRetention(
-  conceptIds: readonly FactId[],
-  titles: ReadonlyMap<FactId, string>,
-  signals: readonly ConceptForecastSignal[],
-) {
+export function projectDiagnosisRetention(conceptIds: readonly FactId[], titles: ReadonlyMap<FactId, string>, signals: readonly ConceptForecastSignal[]) {
   const latest = new Map<FactId, ConceptForecastSignal>();
   for (const signal of signals) {
     const existing = latest.get(signal.conceptId);
     if (!existing || BigInt(signal.effectiveTick) > BigInt(existing.effectiveTick)) latest.set(signal.conceptId, signal);
   }
-  const concepts = [...latest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, signal]) => ({
-    conceptId: id, title: titles.get(id), probability: signal.probability,
-    ...(signal.crossingAt ? { crossingAt: signal.crossingAt } : {}), observedThrough: signal.observedThrough,
+  const concepts = [...latest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, s]) => ({
+    conceptId: id, title: titles.get(id), probability: s.probability,
+    ...(s.crossingAt ? { crossingAt: s.crossingAt } : {}), observedThrough: s.observedThrough,
   }));
   return concepts.length
     ? { state: 'observed' as const, concepts }
@@ -83,8 +74,7 @@ export function projectDiagnosisMastery<TStatus extends string>(
 type PitfallRule = PreSubmitPitfallInput['rules'][number];
 export function assemblePreSubmitRule(
   candidate: Omit<Extract<PitfallRule, { readonly kind: 'sticky' }>, 'ref' | 'basis'> | Omit<Exclude<PitfallRule, { readonly kind: 'sticky' }>, 'ref' | 'basis'>,
-  ref: PitfallRule['ref'],
-  basis: PitfallRule['basis'],
+  ref: PitfallRule['ref'], basis: PitfallRule['basis'],
 ): PitfallRule {
   return candidate.kind === 'sticky'
     ? { kind: 'sticky', ref, errorStage: candidate.errorStage, conceptIds: candidate.conceptIds, basis }
@@ -92,61 +82,47 @@ export function assemblePreSubmitRule(
 }
 
 export function selectAuthorizedPreSubmitItems(pitfalls: readonly PreSubmitPitfall[], candidateItemIds: readonly string[]): string[] {
-  const anchors = new Set(pitfalls.flatMap(pitfall => pitfall.anchors.map(anchor => anchor.itemId)));
-  return candidateItemIds.filter(itemId => anchors.has(itemId));
+  const anchors = new Set(pitfalls.flatMap(p => p.anchors.map(a => a.itemId)));
+  return candidateItemIds.filter(id => anchors.has(id));
 }
 
 export function manifestEpochsMatch(
-  manifest: Manifest,
-  releaseId: string,
-  submissionId: string,
+  manifest: Manifest, releaseId: string, submissionId: string,
   expected?: { readonly releaseEpoch?: string; readonly submissionEpoch?: string },
 ): boolean {
   const check = (id: string, epoch: string | undefined) =>
-    epoch === undefined || manifest.inputs.some(input => input.kind === 'fact' && input.id === id && input.accessEpoch === epoch);
+    epoch === undefined || manifest.inputs.some(i => i.kind === 'fact' && i.id === id && i.accessEpoch === epoch);
   return check(releaseId, expected?.releaseEpoch) && check(submissionId, expected?.submissionEpoch);
 }
 
 export function projectFormalAssessmentFallback<TRefs extends Record<string, unknown>>(
   slot: { readonly last_error: { readonly status: string; readonly reason: string } | null } | undefined,
-  refs: TRefs,
-  executionFailedReason: string,
+  refs: TRefs, executionFailedReason: string,
 ) {
   if (slot?.last_error) {
-    return {
-      ...refs,
-      state: slot.last_error.reason === executionFailedReason ? 'failed' as const : 'blocked' as const,
-      reason: slot.last_error.reason, score: null,
-    };
+    return { ...refs, state: slot.last_error.reason === executionFailedReason ? 'failed' as const : 'blocked' as const, reason: slot.last_error.reason, score: null };
   }
-  return slot
-    ? { ...refs, state: 'queued' as const, score: null }
-    : { ...refs, state: 'blocked' as const, reason: '缺少自动评估工作记录。', score: null };
+  return slot ? { ...refs, state: 'queued' as const, score: null } : { ...refs, state: 'blocked' as const, reason: '缺少自动评估工作记录。', score: null };
 }
 
-export function mapDisplayedQuestionNumbers(questions: readonly { readonly id: string }[], displayedItemIds: readonly string[]): number[] {
-  return questions.flatMap((item, index) => displayedItemIds.includes(item.id) ? [index + 1] : []);
-}
+export const mapDisplayedQuestionNumbers = (questions: readonly { readonly id: string }[], displayedItemIds: readonly string[]): number[] =>
+  questions.flatMap((item, index) => (displayedItemIds.includes(item.id) ? [index + 1] : []));
 
-export function extractProbabilisticForecastInputs<TFact>(
+export function extractProbabilisticForecastInputs<TFact, TTick extends string = string, TPaper extends string = string>(
   entries: readonly {
-    readonly view: { readonly kind: string; readonly effectiveTick?: string };
+    readonly view: { readonly kind: string; readonly effectiveTick?: TTick };
     readonly forecast: {
       readonly estimate: { readonly kind: string; readonly probability?: number; readonly crossingAt?: string; readonly bucket?: { readonly kcId?: string } };
-      readonly input: { readonly observedThrough: string; readonly target: { readonly paper: { readonly id: string }; readonly itemId: string } };
+      readonly input: { readonly observedThrough: TTick; readonly target: { readonly paper: { readonly id: TPaper }; readonly itemId: string } };
     };
     readonly facts: TFact;
   }[],
 ) {
   return entries.flatMap(({ view, forecast, facts }) =>
     view.kind === 'forecast' && forecast.estimate.kind === 'probabilistic' ? [{
-      effectiveTick: view.effectiveTick!,
-      observedThrough: forecast.input.observedThrough,
-      probability: forecast.estimate.probability!,
+      effectiveTick: view.effectiveTick!, observedThrough: forecast.input.observedThrough, probability: forecast.estimate.probability!,
       ...(forecast.estimate.crossingAt ? { crossingAt: forecast.estimate.crossingAt } : {}),
       ...(forecast.estimate.bucket?.kcId ? { kcId: forecast.estimate.bucket.kcId } : {}),
-      paperId: forecast.input.target.paper.id,
-      itemId: forecast.input.target.itemId,
-      facts,
+      paperId: forecast.input.target.paper.id, itemId: forecast.input.target.itemId, facts,
     }] : []);
 }

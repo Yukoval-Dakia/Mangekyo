@@ -1,304 +1,51 @@
-.access-panel {
-  border-top: 1px solid var(--line);
-  padding-top: 22px;
-}
+@layer surfaces {
+  .access-panel { display: grid; gap: 12px; min-width: 0; padding: 4px 0; }
+  .access-records-head p { margin: 0; }
+  .access-panel ul { list-style: none; padding: 0; margin: 0; }
 
-.access-providers,
-.access-records-head {
-  margin-top: 16px;
-}
+  .access-controls,
+  .access-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .access-pagination { justify-content: space-between; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
 
-.access-subhead,
-.access-record-head,
-.access-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.access-subhead strong,
-.access-records-head strong {
-  font-size: 14px;
-}
-
-.access-status,
-.access-state {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.access-status.open,
-.access-state.open {
-  color: var(--primary);
-}
-
-.access-provider-list {
-  display: grid;
-  gap: 7px;
-  margin-top: 9px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-
-.access-provider {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  background: var(--surface-container-low);
-}
-
-.access-provider.authorized {
-  border-color: color-mix(in srgb, var(--primary) 34%, var(--line));
-  background: var(--surface-container);
-}
-
-.access-provider span {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-
-.access-provider strong {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.access-provider small {
-  color: var(--muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.access-provider-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.access-chip {
-  border-radius: 999px;
-  padding: 2px 8px;
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.access-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 11px;
-}
-
-.access-search {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  flex: 1 1 180px;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 999px;
-  background: var(--surface-container-high);
-}
-
-.access-search svg {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-
-.access-search input {
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: none;
-  color: var(--ink);
-  font-size: 14px;
-}
-
-.access-search:focus-within {
-  outline: 2px solid var(--focus);
-}
-
-.access-filters {
-  margin-top: 10px;
-}
-
-.access-filters button {
-  padding: 5px 11px;
-  font-size: 13px;
-}
-
-.access-notice {
-  margin-top: 10px;
-  border-radius: 12px;
-  background: var(--surface-container);
-  color: var(--ink);
-  padding: 8px 11px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.access-record {
-  padding: 12px 14px;
-  min-width: 0;
-}
-
-.access-record-head {
-  align-items: flex-start;
-}
-
-.access-record-copy {
-  min-width: 0;
-  flex: 1 1 220px;
-}
-
-.access-record-labels {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--muted);
-  font-size: 11px;
-  flex-wrap: wrap;
-}
-
-.access-kind {
-  border-radius: 999px;
-  background: var(--surface-container-high);
-  color: var(--muted);
-  padding: 2px 8px;
-  font-weight: 650;
-}
-
-.access-record-title-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: 5px;
-  min-width: 0;
-}
-
-.access-record-title-row strong {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-
-.access-record-origin {
-  display: flex;
-  align-items: center;
-  margin-top: 5px;
-}
-
-.access-origin-chip {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.access-mastery {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--surface-container-highest);
-  border: 2px solid var(--line-strong);
-}
-
-.access-mastery--solid {
-  background: var(--primary);
-  border-color: var(--primary);
-}
-
-.access-mastery--developing {
-  background: var(--mark-color);
-  border-color: var(--mark-color);
-}
-
-.access-mastery--fragile {
-  background: var(--m3e-amber);
-  border-color: var(--m3e-amber);
-}
-
-.access-mastery--unknown {
-  background: var(--surface-container-highest);
-  border-color: var(--line-strong);
-}
-
-.access-record-copy p {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 13px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.access-flow-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 7px;
-}
-
-.access-record-copy small {
-  display: inline-block;
-  margin-top: 6px;
-}
-
-.access-record-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  flex: none;
-}
-
-.access-detail {
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px dashed var(--line);
-}
-
-.access-record-text {
-  margin: 0;
-  max-height: 310px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  background: var(--surface-container-low);
-  border-radius: 11px;
-  padding: 10px;
-}
-
-.access-pagination {
-  margin-top: 12px;
-}
-
-@media (max-width: 500px) {
-  .access-provider {
-    align-items: flex-start;
+  .access-search {
+    display: flex; align-items: center; gap: 8px; flex: 1 1 160px; padding-inline: 12px;
+    border: 1px solid var(--outline-variant); border-radius: var(--shape-md); background: var(--surface-container-lowest);
+  }
+  .access-search svg { flex: none; color: var(--on-surface-variant); }
+  .access-search input {
+    width: 100%; min-height: 44px; padding: 0; border: 0;
+    background: transparent; color: var(--on-surface); font-size: 16px;
   }
 
-  .access-record-actions {
-    width: 100%;
-    justify-content: space-between;
-    margin-top: 8px;
+  .access-filter { display: flex; align-items: center; gap: 10px; color: var(--on-surface-variant); }
+  .access-filter select {
+    min-height: 44px; max-width: 100%; padding-inline: 10px 32px;
+    border: 1px solid var(--outline-variant); border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); color: var(--on-surface); font-size: 16px;
+  }
+
+  .access-record { padding: 14px; }
+  .access-record-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .access-record-copy { min-width: 0; overflow-wrap: anywhere; }
+  .access-record-labels { display: flex; gap: 8px; color: var(--on-surface-variant); font-size: var(--type-meta); }
+  .access-record-title-row { margin-block: 5px; }
+  .access-record-copy p {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; margin-block: 5px; color: var(--on-surface-variant);
+  }
+  .access-state { color: var(--on-surface-variant); }
+  .access-state.open,
+  .access-notice { color: var(--primary); }
+  .access-state.open { font-weight: 640; }
+  .access-record-actions { display: flex; flex: none; flex-wrap: wrap; gap: 4px; }
+  .access-detail { padding-top: 12px; }
+  .access-record-text {
+    max-height: 18rem; overflow: auto; padding: 12px; border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .access-revoke-error { margin-top: 8px; }
+
+  @media (max-width: 600px) {
+    .access-record-head { flex-direction: column; gap: 6px; }
   }
 }

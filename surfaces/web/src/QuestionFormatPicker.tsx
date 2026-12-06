@@ -18,17 +18,13 @@ function read(): QuestionAuthorFormat {
 function write(next: QuestionAuthorFormat) {
   try {
     localStorage.setItem(STORAGE_KEY, next);
-  } catch {
-    // 存储不可用时仅保留当前页面内的选择。
-  }
+  } catch { /* 存储不可用时仅保留当前页面内的选择 */ }
   for (const listener of listeners) listener();
 }
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return () => { listeners.delete(listener); };
 }
 
 /** 全站共享的 AI 出题题型偏好；任意入口切换后其余入口保持一致。 */
@@ -42,12 +38,7 @@ const OPTIONS: readonly { value: QuestionAuthorFormat; label: string; hint: stri
   { value: 'interactive', label: '交互画板（断句・滑块・节拍）', hint: '优先出可操作的画板题' },
 ];
 
-export function QuestionFormatPicker({
-  value,
-  onChange,
-  disabled,
-  compact = false,
-}: {
+export function QuestionFormatPicker({ value, onChange, disabled, compact = false }: {
   value: QuestionAuthorFormat;
   onChange: (next: QuestionAuthorFormat) => void;
   disabled?: boolean | undefined;
@@ -56,15 +47,8 @@ export function QuestionFormatPicker({
   return (
     <div className={compact ? 'qfp qfp-compact' : 'qfp'} role="radiogroup" aria-label="AI 出题题型">
       {OPTIONS.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={value === option.value}
-          title={option.hint}
-          disabled={disabled === true}
-          onClick={() => onChange(option.value)}
-        >
+        <button key={option.value} type="button" role="radio" aria-checked={value === option.value}
+          title={option.hint} disabled={disabled === true} onClick={() => onChange(option.value)}>
           {option.label}
         </button>
       ))}

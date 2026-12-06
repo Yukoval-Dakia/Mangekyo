@@ -1,17 +1,34 @@
-import type {
-  McpServerInput,
-  McpServerSummary,
-  ProviderProfileInput,
-  ProviderProfileSummary,
-  Settings,
-  SettingsUpdate,
-} from "./api";
+import {
+  requestId,
+  type McpServerInput,
+  type McpServerSummary,
+  type ModelCapabilities,
+  type ProviderProfileInput,
+  type ProviderProfileSummary,
+  type Settings,
+  type SettingsUpdate,
+} from './api';
+import { taskLabels, type ModelTask } from './model-route';
 
-export type ProviderDraft = ProviderProfileSummary & {
+export type VendorModelDraft = {
+  id: string;
+  model: string;
+  label: string;
+  reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
+};
+
+export type VendorDraft = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  protocol: ProviderProfileSummary['protocol'];
+  hasKey: boolean;
   apiKey: string;
   removeKey: boolean;
   savedBaseUrl: string;
-  savedProtocol: ProviderProfileSummary["protocol"];
+  savedProtocol: ProviderProfileSummary['protocol'];
+  models: VendorModelDraft[];
 };
 
 export type McpDraft = McpServerSummary & {
@@ -22,137 +39,220 @@ export type McpDraft = McpServerSummary & {
 };
 
 export type SettingsDraft = {
-  routes?: Settings["routes"];
+  routes?: Settings['routes'];
+  routeEfforts?: Settings['routeEfforts'];
   activeProviderId: string;
-  providers: ProviderDraft[];
+  vendors: VendorDraft[];
   mcpServers: McpDraft[];
   exaKey: string;
   hasExaKey: boolean;
   removeExaKey: boolean;
   allowSearch: boolean;
+  visualMode: 'auto' | 'rich' | 'simple';
 };
 
-export function newLocalId(prefix: string) {
-  const random =
-    typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join("");
-  return `${prefix}-${random}`;
+export const DEFAULT_CAPS: ModelCapabilities = {
+  contextWindow: 128000, maxOutputTokens: 8192, supportsVision: false, supportsReasoning: false, supportsTools: true,
+};
+
+export const VENDOR_PRESETS = [
+  { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat', protocol: 'openai' as const },
+  { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-4o', protocol: 'openai' as const },
+  { id: 'anthropic', name: 'Claude', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', protocol: 'anthropic' as const },
+  { id: 'ollama', name: '本地 Ollama', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen2.5:14b', protocol: 'openai' as const },
+] as const;
+
+const VENDOR_URL_HINTS: readonly [string, string][] = [
+  ['api.deepseek.com', 'DeepSeek'], ['api.openai.com', 'OpenAI'], ['api.anthropic.com', 'Claude'],
+  ['openrouter.ai', 'OpenRouter'], [':11434', '本地 Ollama'], [':3425', '本地代理'],
+];
+
+const EFFORT_LABELS: Record<string, string> = {
+  default: '跟随服务默认值', low: 'low · 低', medium: 'medium · 中', high: 'high · 高',
+  xhigh: 'xhigh · 很高', max: 'max · 最高', ultra: 'ultra · 极限',
+};
+
+export const newLocalId = (prefix: string) => `${prefix}-${requestId()}`;
+export const sameEndpoint = (left: string, right: string) =>
+  left.trim().replace(/\/+$/, '') === right.trim().replace(/\/+$/, '');
+export const formatEffortOption = (effort: string) => EFFORT_LABELS[effort] ?? effort;
+export const parseAllowedTools = (value: string) =>
+  [...new Set(value.split(/[,\n]/).map(tool => tool.trim()).filter(Boolean))];
+
+export function formatTokenCount(tokens: number | undefined): string {
+  if (!tokens || !Number.isFinite(tokens)) return '未知';
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(m >= 10 ? 0 : 1)}M`;
+  }
+  return tokens >= 1_000 ? `${Math.round(tokens / 1_000)}K` : String(tokens);
 }
 
-export function newProvider(
-  model: string,
-  reasoningEffort: string,
-  id = newLocalId("provider"),
-): ProviderDraft {
-  return {
-    id,
-    label: "新模型",
-    baseUrl: "",
-    protocol: "openai",
-    model,
-    reasoningEffort,
-    hasKey: false,
-    apiKey: "",
-    removeKey: false,
-    savedBaseUrl: "",
-    savedProtocol: "openai",
-  };
+export function remoteReasoningLevelsFor(model: VendorModelDraft | undefined) {
+  const caps = model?.capabilities;
+  if (!caps) return { supported: true, levels: ['low', 'medium', 'high'], fromEndpoint: false };
+  if (caps.supportsReasoning === false) {
+    return { supported: false, levels: [] as string[], fromEndpoint: caps.source === 'endpoint' };
+  }
+  if (caps.reasoningLevels?.length) {
+    return { supported: true, levels: [...caps.reasoningLevels], fromEndpoint: caps.source === 'endpoint' };
+  }
+  if (caps.source === 'endpoint') return { supported: false, levels: [] as string[], fromEndpoint: true };
+  return { supported: true, levels: ['low', 'medium', 'high'], fromEndpoint: false };
 }
 
-export function newMcpServer(): McpDraft {
-  return {
-    id: newLocalId("mcp"),
-    label: "",
-    url: "",
-    allowedTools: [],
-    enabled: true,
-    hasToken: false,
-    token: "",
-    removeToken: false,
-    savedUrl: "",
-    allowedToolsText: "",
-  };
+export function effortChoicesFor(model: VendorModelDraft | undefined, extraEffort?: string): string[] {
+  const info = remoteReasoningLevelsFor(model);
+  if (!info.supported) return ['default'];
+  const set = new Set<string>(['default', ...info.levels]);
+  if (model?.reasoningEffort && (model.reasoningEffort === 'default' || info.levels.includes(model.reasoningEffort))) {
+    set.add(model.reasoningEffort);
+  }
+  if (extraEffort) set.add(extraEffort);
+  return [...set];
 }
+
+export const modelTargets = (draft?: SettingsDraft) => {
+  const fallback = draft?.activeProviderId;
+  return [fallback, ...(Object.keys(taskLabels) as ModelTask[]).map(task => draft?.routes?.[task] ?? fallback)];
+};
+
+function validHttpUrl(value: string) {
+  const trimmed = value.trim();
+  if (!URL.canParse(trimmed)) return false;
+  const { protocol } = new URL(trimmed);
+  return protocol === 'http:' || protocol === 'https:';
+}
+
+function inferVendorName(baseUrl: string, fallbackLabel: string): string {
+  const lower = baseUrl.toLowerCase();
+  const hint = VENDOR_URL_HINTS.find(([needle]) => lower.includes(needle));
+  if (hint) return hint[1];
+  if (fallbackLabel && fallbackLabel !== '默认模型' && fallbackLabel !== '新模型') return fallbackLabel;
+  try { return new URL(baseUrl).hostname || '自定义供应商'; }
+  catch { return '自定义供应商'; }
+}
+
+export const newVendor = (id = newLocalId('vendor')): VendorDraft => ({
+  id, name: '新供应商', baseUrl: '', protocol: 'openai', hasKey: false,
+  apiKey: '', removeKey: false, savedBaseUrl: '', savedProtocol: 'openai', models: [],
+});
+
+export const newMcpServer = (): McpDraft => ({
+  id: newLocalId('mcp'), label: '', url: '', allowedTools: [], enabled: true,
+  hasToken: false, token: '', removeToken: false, savedUrl: '', allowedToolsText: '',
+});
 
 export function draftFromSettings(settings: Settings): SettingsDraft {
+  const vendors: VendorDraft[] = [];
+  const byKey = new Map<string, VendorDraft>();
+  for (const p of settings.providers) {
+    const groupKey = p.vendorId || `${p.protocol}|${p.baseUrl.trim().replace(/\/+$/, '')}`;
+    let vendor = byKey.get(groupKey);
+    if (!vendor) {
+      vendor = {
+        id: p.vendorId || `vendor-${vendors.length + 1}`,
+        name: p.vendorName || inferVendorName(p.baseUrl, p.label),
+        baseUrl: p.baseUrl, protocol: p.protocol, hasKey: p.hasKey,
+        apiKey: '', removeKey: false, savedBaseUrl: p.baseUrl, savedProtocol: p.protocol, models: [],
+      };
+      byKey.set(groupKey, vendor);
+      vendors.push(vendor);
+    } else if (p.hasKey) {
+      vendor.hasKey = true;
+    }
+    vendor.models.push({ id: p.id, model: p.model, label: p.label, reasoningEffort: p.reasoningEffort, capabilities: p.capabilities });
+  }
   return {
-    routes: settings.routes,
-    activeProviderId: settings.activeProviderId,
-    providers: settings.providers.map((provider) => ({
-      ...provider,
-      apiKey: "",
-      removeKey: false,
-      savedBaseUrl: provider.baseUrl,
-      savedProtocol: provider.protocol,
-    })),
-    mcpServers: settings.mcpServers.map((server) => ({
-      ...server,
-      token: "",
-      removeToken: false,
-      savedUrl: server.url,
-      allowedToolsText: server.allowedTools.join(", "),
-    })),
-    exaKey: "",
-    hasExaKey: settings.hasExaKey,
-    removeExaKey: false,
-    allowSearch: settings.allowSearch,
+    routes: settings.routes, routeEfforts: settings.routeEfforts, activeProviderId: settings.activeProviderId, vendors,
+    mcpServers: settings.mcpServers.map(s => ({ ...s, token: '', removeToken: false, savedUrl: s.url, allowedToolsText: s.allowedTools.join(', ') })),
+    exaKey: '', hasExaKey: settings.hasExaKey, removeExaKey: false,
+    allowSearch: settings.allowSearch, visualMode: settings.visualMode ?? 'auto',
   };
 }
 
-export function sameEndpoint(left: string, right: string) {
-  return left.trim().replace(/\/+$/, "") === right.trim().replace(/\/+$/, "");
-}
+export const allEnabledModels = (draft: SettingsDraft) =>
+  draft.vendors.flatMap(v => v.models.map(item => ({ ...item, vendorId: v.id, vendorName: v.name, baseUrl: v.baseUrl, protocol: v.protocol })));
 
-export function keyConfigured(provider: ProviderDraft) {
-  return provider.hasKey && provider.protocol === provider.savedProtocol && sameEndpoint(provider.baseUrl, provider.savedBaseUrl) && !provider.removeKey;
-}
-
-export function tokenConfigured(server: McpDraft) {
-  return server.hasToken && sameEndpoint(server.url, server.savedUrl) && !server.removeToken;
-}
-
-export function parseAllowedTools(value: string) {
-  return [...new Set(value.split(/[,\n]/).map((tool) => tool.trim()).filter(Boolean))];
-}
-
-function providerPayload(provider: ProviderDraft): ProviderProfileInput {
-  const key = provider.removeKey ? "" : provider.apiKey.trim();
-  const label = provider.label.trim();
+export function withUpdatedVendors(draft: SettingsDraft, vendors: VendorDraft[]): SettingsDraft {
+  const flat = vendors.flatMap(v => v.models);
+  const validIds = new Set(flat.map(m => m.id));
   return {
-    id: provider.id,
-    ...(label ? { label } : {}),
-    baseUrl: provider.baseUrl.trim(),
-    protocol: provider.protocol,
-    model: provider.model.trim(),
-    reasoningEffort: provider.reasoningEffort.trim(),
-    ...(provider.removeKey || key ? { apiKey: key } : {}),
+    ...draft, vendors,
+    activeProviderId: validIds.has(draft.activeProviderId) ? draft.activeProviderId : (flat[0]?.id ?? draft.activeProviderId),
+    routes: Object.fromEntries(Object.entries(draft.routes ?? {}).filter(([, pid]) => pid && validIds.has(pid))),
   };
 }
+
+export function validateSettingsDraft(
+  draft: SettingsDraft,
+): { section: 'vendors' | 'tools'; itemId?: string; message: string } | null {
+  let enabledCount = 0;
+  for (const vendor of draft.vendors) {
+    const name = vendor.name || '未命名供应商';
+    if (!vendor.baseUrl.trim() || !validHttpUrl(vendor.baseUrl)) {
+      return { section: 'vendors', itemId: vendor.id, message: `请为「${name}」填写有效的接口地址。` };
+    }
+    if (!vendor.models.length) {
+      return { section: 'vendors', itemId: vendor.id, message: `请在「${name}」中至少筛选或添加一个模型，或移除该供应商。` };
+    }
+    if (vendor.models.some(m => !m.model.trim())) {
+      return { section: 'vendors', itemId: vendor.id, message: `「${name}」存在空白模型名称。` };
+    }
+    enabledCount += vendor.models.length;
+  }
+  if (!enabledCount) return { section: 'vendors', message: '请至少添加一个供应商并筛选一个模型。' };
+  if (enabledCount > 100) return { section: 'vendors', message: '已启用的模型总数不能超过 100 个。' };
+  for (const server of draft.mcpServers) {
+    if (!server.url.trim() || !validHttpUrl(server.url)) {
+      return { section: 'tools', itemId: server.id, message: '请填写有效的连接器地址。' };
+    }
+  }
+  return null;
+}
+
+export const vendorKeyConfigured = (v: VendorDraft) =>
+  v.hasKey && v.protocol === v.savedProtocol && sameEndpoint(v.baseUrl, v.savedBaseUrl) && !v.removeKey;
+export const tokenConfigured = (s: McpDraft) =>
+  s.hasToken && sameEndpoint(s.url, s.savedUrl) && !s.removeToken;
 
 function mcpPayload(server: McpDraft): McpServerInput {
-  const token = server.removeToken ? "" : server.token.trim();
-  const label = server.label?.trim() ?? "";
+  const token = server.removeToken ? '' : server.token.trim();
+  const label = server.label?.trim() ?? '';
   return {
-    id: server.id,
-    ...(label ? { label } : {}),
-    url: server.url.trim(),
-    allowedTools: parseAllowedTools(server.allowedToolsText),
-    enabled: server.enabled,
+    id: server.id, ...(label ? { label } : {}), url: server.url.trim(),
+    allowedTools: parseAllowedTools(server.allowedToolsText), enabled: server.enabled,
     ...(server.removeToken || token ? { token } : {}),
   };
 }
 
 export function settingsPayload(draft: SettingsDraft): SettingsUpdate {
-  const exaKey = draft.removeExaKey ? "" : draft.exaKey.trim();
+  const exaKey = draft.removeExaKey ? '' : draft.exaKey.trim();
+  const providers: ProviderProfileInput[] = [];
+  for (const vendor of draft.vendors) {
+    const key = vendor.removeKey ? '' : vendor.apiKey.trim();
+    const vendorName = vendor.name.trim() || '自定义供应商';
+    for (const item of vendor.models) {
+      const model = item.model.trim();
+      if (!model) continue;
+      const label = item.label.trim();
+      providers.push({
+        id: item.id, vendorId: vendor.id, vendorName,
+        label: label && label !== '默认模型' ? label : `${vendorName} · ${model}`,
+        baseUrl: vendor.baseUrl.trim(), protocol: vendor.protocol, model,
+        reasoningEffort: item.reasoningEffort.trim() || 'default',
+        ...(vendor.removeKey || key ? { apiKey: key } : {}),
+        ...(item.capabilities ? { capabilities: item.capabilities } : {}),
+      });
+    }
+  }
+  const providerIds = new Set(providers.map(p => p.id));
   return {
-    routes: Object.fromEntries(Object.entries(draft.routes ?? {}).filter(([, id]) => draft.providers.some(profile => profile.id === id))),
-    activeProviderId: draft.activeProviderId,
-    providers: draft.providers.map(providerPayload),
-    mcpServers: draft.mcpServers.map(mcpPayload),
-    allowSearch: draft.removeExaKey ? false : draft.allowSearch,
+    routes: Object.fromEntries(Object.entries(draft.routes ?? {}).filter(([, id]) => id && providerIds.has(id))),
+    routeEfforts: Object.fromEntries(Object.entries(draft.routeEfforts ?? {}).filter(([, e]) => typeof e === 'string' && e.trim().length > 0)),
+    activeProviderId: providerIds.has(draft.activeProviderId) ? draft.activeProviderId : (providers[0]?.id ?? draft.activeProviderId),
+    providers, mcpServers: draft.mcpServers.map(mcpPayload),
+    allowSearch: draft.allowSearch, visualMode: draft.visualMode,
     ...(draft.removeExaKey || exaKey ? { exaApiKey: exaKey } : {}),
   };
 }

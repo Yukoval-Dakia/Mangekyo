@@ -1,25 +1,24 @@
 // Use PGlite by default or set MANGEKYO_TEST_DATABASE_URL to an owned, disposable loopback PostgreSQL.
-// runtime/studio/node_modules/.bin/tsx modules/capture/samples/capture-acceptance.test.mjs
+// runtime/companion/node_modules/.bin/tsx modules/capture/samples/capture-acceptance.test.mjs
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from '../../../runtime/studio/test/modules.ts';
+import { loadStudioTestModule } from '../../../runtime/host/companion/test/modules.ts';
 import {
   clarificationRegions, gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot,
   mergeLayeredSource, settleLayeredExtraction,
 } from '../extraction.ts';
 import { sourceBlocks } from '../source.ts';
 import exerciseLayeredPaper from './layered-paper-assessment.test.mjs';
-import exerciseNotion from './notion-acceptance.test.mjs';
 import exerciseTextbook from '../../content/samples/textbook-acceptance.test.mjs';
 import { numericQuestion } from '../../content/samples/fixtures/question.ts';
 
 const root = new URL('../../../', import.meta.url);
 const load = file => import(new URL(file, root));
 const { createCommandHandler } = await load('kernel/src/commands/handle.ts');
-const { createStudioCommandHooks } = await load('runtime/studio/command-hooks.ts');
-const { stableId } = await load('runtime/studio/identity.ts');
-const { createCommandReadContext, UnsupportedReadError } = await load('kernel/src/commands/reads.ts');
+const { createStudioCommandHooks } = await load('runtime/host/core/command-hooks.ts');
+const { stableId } = await load('runtime/host/core/identity.ts');
+const { createCommandReadContext, SlotReadError } = await load('kernel/src/commands/reads.ts');
 const { gatherSnapshot } = await load('kernel/src/derivations/gather.ts');
 const { readEffectiveSlotVersion } = await load('kernel/src/derivations/revalidate.ts');
 const { sealCandidate, submitCandidate } = await load('kernel/src/derivations/candidate.ts');
@@ -110,7 +109,6 @@ await withLearnerDatabase(learner, async db => {
     content: modules.find(module => module.definition.name === 'content') };
   await run(fixture);
   await exerciseLayeredPaper(fixture);
-  await exerciseNotion(fixture);
   await exerciseTextbook(fixture, handle.decideProposal);
 }, { postgres: Boolean(connectionString), connectionString });
 
@@ -223,8 +221,8 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   await assert.rejects(read(ctx=>projectIssuedPaper(ctx,textbook)), /未授权教学用途/);
   await assert.rejects(send('capture.issuePaper',textbook), /未授权教学用途/);
 
-  const { freezeQuestionAssessment, questionAsset } = await load('modules/content/asset.ts');
-  const { questionVerificationKey, questionVerificationType } = await load('modules/content/question-state.ts');
+  const { freezeQuestionAssessment, questionAsset } = await load('modules/content/views/asset-contract.ts');
+  const { questionVerificationKey, questionVerificationType } = await load('modules/content/views/question-state.ts');
   await send('content.setQuestionTeaching', { id: questionId, expectedRev: 1, allowed: true });
   const bank = await current(questionId);
   const [assessment] = freezeQuestionAssessment(questionAsset(bank.value), bank.ref).items;
@@ -249,7 +247,7 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   const wrapperId = stableId('legacy-with-iqdb-basis');
   await send('activity.saveWorkspaceEntry', { id: wrapperId, entry, basis: [{ id: questionId, rev: bank.ref.rev, epoch: bank.accessEpoch }] });
   const throughPrompt = await legacyWorkbook(wrapperId, 'promptRef');
-  await assert.rejects(send('capture.issuePaper', throughPrompt), UnsupportedReadError);
+  await assert.rejects(send('capture.issuePaper', throughPrompt), SlotReadError);
   const missingReady = await gatherValue(({ read }) => projectNewPaper(read, throughPrompt), 'storage');
   assert.deepEqual(missingReady.plan, {kind:'waiting', targets:[
     {kind:'slot',ref:{learner,type:questionVerificationType,key:questionVerificationKey(bank.ref)}},

@@ -25,4 +25,6 @@
 - 如果 Wave B 的同样本 Shadow PK 未达到预先设定的 Brier、LogLoss、ECE、覆盖率和 F37 门禁，`cognition@4` 保持 shadow，不切换生产默认方法。
 - 如果缺少直接独立证据、权限见证、criterion 映射或图谱结构不可辨识，输出必须保持 `prior_belief` 或 `unknown`，不能用兼容视图补成 `known`。
 - 如果 Track GPU-Lab 的导出包无法在无网络、无 GPU、无 PyTorch/numpy/scipy 环境中由纯标准库确定性读取，线上接入停止在离线研究边界。
-- 本 ADR 不新增领域数据类型、模块构件或 Agent 推理权限。任何超出 PRD §5 四类可写东西、`gather → derive` 协议、模块归属和 `runtime/` 薄透传边界的实现，须另行提出 ADR。
+- 本 ADR 不新增领域数据类型、模块构件或 Agent 推理权限。任何超出 PRD §5 模块可写构件（现按 [ADR-0013](0013-module-five-primitives-and-host-assembly.md) 为五类）、`gather → derive` 协议、模块归属和 `runtime/` 薄装配边界的实现，须另行提出 ADR。
+
+> **演进备注**：本 ADR 确立的三态信念契约（`observed | prior_belief | unknown`）、能力-遗忘单源耦合、纯 Python stdlib 线上引擎与离线先验包边界持续生效；生产默认推导器已演进为 `learner/cognition@6.1`（`executors/python-deriver/cognition_v6.py`，详见 [ARCHITECTURE.md §3.2](../ARCHITECTURE.md#32-唯一生产认知大脑learnercognition61)）。

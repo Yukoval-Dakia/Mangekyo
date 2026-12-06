@@ -1,4 +1,4 @@
-import {studyObjectBasisDigest} from '@mangekyo/module-activity/facts/current-object';
+import {studyObjectBasisDigest} from '@mangekyo/module-activity/views/current-object';
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { beliefInput, originalHypothesisObject, matchesBeliefEvidence, saveBeliefCommand } from '../belief.ts';
 import { claimRef, ClaimInputError, matchesClaimEvidence, writeTurnClaims } from '../claim.ts';
@@ -10,7 +10,7 @@ export default defineCommand({
   destructive: false,
   schema: {parse: beliefInput},
   async write(ctx, {claims, assertions}): Promise<readonly FactWrite[]> {
-    const writes = [...await writeTurnClaims(ctx, claims, true)];
+    const writes = [...await writeTurnClaims(ctx, claims)];
     for (const {id, data, quote} of assertions) {
       const {supersedes, forgotten} = data.belief;
       if (quote) {

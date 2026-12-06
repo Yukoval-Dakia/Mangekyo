@@ -1,10 +1,6 @@
-import { planRule, sameWarmupOpen, todayWarmupRules, warmupTimeZone, TomorrowWarmupConflict, type WarmupOpen } from './rules.ts';
+import { todayWarmupRules, warmupTimeZone, type WarmupOpen } from './rules.ts';
 import { planToday, type TodayInput } from './today.ts';
 import { instant } from './validation.ts';
-
-export { TomorrowWarmupConflict } from './rules.ts';
-
-export const tomorrowWarmupType = 'plan.tomorrowWarmup';
 
 export type WarmupDay = { day: string; timeZone: string };
 type AvailableWarmup = WarmupDay & {
@@ -69,14 +65,4 @@ export function planTomorrowWarmup(
       minutes: candidate.minutes, open };
   }
   return { ...next, state: 'empty' };
-}
-
-export function tomorrowWarmupLock(
-  selection: WarmupDay & { activityId: string; open: WarmupOpen }, current: TomorrowWarmup,
-) {
-  if (current.state !== 'suggested' || current.day !== selection.day || current.timeZone !== selection.timeZone ||
-      current.activityId !== selection.activityId || !sameWarmupOpen(current.open, selection.open))
-    throw new TomorrowWarmupConflict('明日热身入口已变化，请刷新。');
-  return planRule({ kind: 'lock', date: current.day, activityId: current.activityId,
-    warmup: { timeZone: current.timeZone, open: current.open } });
 }

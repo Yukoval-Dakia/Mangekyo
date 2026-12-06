@@ -1,104 +1,176 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { api, ApiError, remember, remembered, requestId, sessionEvents, sessionPath, type Session, type SessionEvent, type StudyAttachment } from "./api";
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import {
+  api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
+  type Session, type SessionEvent, type StudyAttachment,
+} from './api';
+import type { CurrentObject } from './current-record';
+import type { McpGrant, Route } from './model-route';
+import { editorDrafts } from './presentation/editor-draft';
+import { mountBatches, mountQuery } from './presentation/mount-coverage.ts';
+import { useMountPermissionsTracker } from './presentation/mount-permissions';
+import {
+  authorizeMounts, readSession, receiptSnapshot, refreshDraftBases, streamSnapshot,
+  type ArtifactSnapshotV1, type MountedSession,
+} from './presentation/session-artifacts';
+import {
+  applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText,
+  upsertToolStep, type DeltaState, type LiveToolStep,
+} from './stream-delta';
 
-import type { CurrentObject } from "./current-record";
-import type { Route, McpGrant } from './model-route';
-import { mountBatches, mountQuery } from "./presentation/mount-coverage.ts";
-import { editorDrafts } from "./presentation/editor-draft";
-import { useMountPermissions } from "./presentation/mount-permissions";
-import { authorizeMounts, refreshDraftBases, readSession, receiptSnapshot, streamSnapshot, type MountedSession, type ArtifactSnapshotV1 } from "./presentation/session-artifacts";
-import { applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText, upsertToolStep, type DeltaState, type LiveToolStep } from "./stream-delta";
-export type { LiveToolStep } from "./stream-delta";
+export type { LiveToolStep } from './stream-delta';
+export const teachCompanionMarker = '[活动：我来教同伴]\n';
 
-type Operation = {allowBackgroundUnderstanding?: boolean | undefined; currentObject?: CurrentObject | undefined} & (
-  | { kind: "create"; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; question?: string; attachment?: StudyAttachment }
-  | { kind: "answer"; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; sessionId: string; parentId: string; answer: string });
-
-const progressLabels: Record<NonNullable<SessionEvent["phase"]>, string> = {
-  queued: "正在等待同伴…",
-  thinking: "同伴正在处理你的问题…",
-  reading: "同伴正在查看学习记录…",
-  checking: "同伴正在核对这轮教学任务…",
-  replying: "同伴正在回复…",
+type Operation = { allowBackgroundUnderstanding?: boolean | undefined; currentObject?: CurrentObject | undefined } & (
+  | { kind: 'create'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; question?: string; attachment?: StudyAttachment }
+  | { kind: 'answer'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; sessionId: string; parentId: string; answer: string }
+);
+type LiveState = {
+  streamingReply?: string | undefined; interruptedReply?: string | undefined; thinkingText?: string | undefined;
+  liveToolSteps: readonly LiveToolStep[]; progressLabel?: string | undefined; reconnecting: boolean;
 };
+type UiState = {
+  cancelling: boolean; conflict: boolean; refreshingConflict: boolean; invalidated: boolean;
+  busy: boolean; accountConflict: boolean; sendingAnswer?: string | undefined;
+  problem?: { source: 'read' | 'write'; message: string } | undefined;
+};
+
+const EMPTY_LIVE: LiveState = { liveToolSteps: [], reconnecting: false };
+const CLEAR_STREAM: Partial<LiveState> = { streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], progressLabel: undefined };
+const INITIAL_UI: UiState = {
+  cancelling: false, conflict: false, refreshingConflict: false, invalidated: false, busy: false, accountConflict: false,
+};
+const PROGRESS_LABELS: Record<NonNullable<SessionEvent['phase']>, string> = {
+  queued: '正在等待同伴…', thinking: '同伴正在处理你的问题…', reading: '同伴正在查看学习记录…',
+  checking: '同伴正在核对这轮教学任务…', replying: '同伴正在回复…',
+};
+const TERMINAL_READ = new Set([401, 403, 404, 409]);
+const REJECTED_WRITE = new Set([400, 401, 403, 404, 409, 413, 415, 422]);
+const ASSESSMENT_DELAYS = [1000, 2000, 4000, 8000, 15000, 30000];
+
+function parseJson<T>(raw: string): T | undefined {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function nextProgressDelta(prev: DeltaState | undefined, turn: string, update: SessionEvent): DeltaState | undefined {
+  if (update.message === undefined && update.phase !== undefined && update.phase !== 'replying') {
+    return prev?.turnId === turn ? { ...prev, text: '' } : undefined;
+  }
+  if (prev?.turnId !== turn) return progressDeltaState(turn, update.message);
+  if (update.message === undefined) return prev;
+  return { ...prev, text: reconcileProgressText(prev, update.message) ?? prev.text };
+}
+
+function writeErrorMessage(error: unknown, operation: Operation): string {
+  if (error instanceof ApiError) {
+    if (operation.currentObject && error.status === 403) {
+      return '这条记录当前无法用于教学。可解除关联后继续。要使用这条记录，请在「学习设置 → 学习记录访问」检查记录和模型授权，再从记录重新提问。';
+    }
+    if (error.status === 409) return '请求与已有记录冲突，请核对后重新发送。';
+    if (error.status === 422) return '这次对话使用原模型端点，请新建对话以使用当前端点。';
+  }
+  return formatLearnerError(error, operation.kind === 'create' ? '暂时无法开始对话，草稿已保留。' : '暂时无法发送这条作答，草稿已保留。');
+}
 
 export function useConversation(caseId: string, active: boolean, initialSession?: Session, restore = true) {
   const sessionKey = `session:${caseId}`;
   const createKey = `create:${caseId}`;
   const [sessionId, setSessionId] = useState(() => initialSession?.id ?? (restore ? remembered(sessionKey) : null));
   const [session, renderSession] = useState(() => initialSession && readSession(initialSession));
+  const [checkedConnection, setCheckedConnection] = useState<symbol>();
+  const [draft, setDraft] = useState<{ text: string; parentId: string }>();
+  const [retryOperation, setRetryOperation] = useState<Operation>();
+  const [refresh, setRefresh] = useState(0);
+  const [ui, setUi] = useState<UiState>(INITIAL_UI);
+  const [live, setLive] = useState<LiveState>(EMPTY_LIVE);
+
   const sessionRef = useRef(session);
+  const lastGrants = useRef<{ session: string; ids: ReadonlySet<string> }>(undefined);
+  const inFlight = useRef(false);
+  const replyRef = useRef<string | undefined>(undefined);
+  replyRef.current = live.streamingReply;
+  const readAssessment = useRef<(() => Promise<void>) | undefined>(undefined);
+  const pausedRef = useRef(false);
+  pausedRef.current = Boolean(retryOperation);
+
+  const patchUi = (p: Partial<UiState>) => setUi(prev => ({ ...prev, ...p }));
+  const patchLive = (p: Partial<LiveState>) => setLive(prev => ({ ...prev, ...p }));
+
   function setSession(value: MountedSession | undefined) {
     const prior = sessionRef.current?.mounts;
     if (prior && prior !== value?.mounts) {
       const retained = new Set(value?.mounts);
-      for (const mount of prior) if (!retained.has(mount)) editorDrafts.delete(mount);
+      for (const mount of prior) {
+        if (!retained.has(mount)) editorDrafts.delete(mount);
+      }
     }
     sessionRef.current = value;
     renderSession(value);
   }
-  const lastGrants = useRef<{ session: string; ids: ReadonlySet<string> }>(undefined);
-  function knownIds(id: string) {
-    const latest = sessionRef.current;
-    return [...new Set([...(latest?.id === id ? latest.mounts.map(m => m.mountId) : []),
-      ...(lastGrants.current?.session === id ? lastGrants.current.ids : [])])];
-  }
-  const permissions = useMountPermissions(sessionId, active, knownIds, (watchedSession, removed, unknown, ids) => {
-    lastGrants.current = { session: watchedSession, ids };
-    const latest = sessionRef.current;
-    if (!latest || latest.id !== watchedSession || (!removed.length && !unknown.length)) return;
-    const withdrawn = new Set([...latest.withdrawn, ...removed]);
-    const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
-    setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
-  });
-  // Reads, receipts and turn events supply content. Only the current session
-  // permission stream can make that content visible, including after completion.
+
+  const knownIds = (id: string) => [...new Set([
+    ...(sessionRef.current?.id === id ? sessionRef.current.mounts.map(m => m.mountId) : []),
+    ...(lastGrants.current?.session === id ? lastGrants.current.ids : []),
+  ])];
+
+  const { permissions, seedHints, bind: bindMounts } = useMountPermissionsTracker(
+    sessionId, active, knownIds,
+    (watchedSession, removed, unknown, ids) => {
+      lastGrants.current = { session: watchedSession, ids };
+      const latest = sessionRef.current;
+      if (!latest || latest.id !== watchedSession || (!removed.length && !unknown.length)) return;
+      const withdrawn = new Set([...latest.withdrawn, ...removed]);
+      const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
+      setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
+    },
+  );
+
   const connection = permissions?.connection;
-  const [checkedConnection, setCheckedConnection] = useState<symbol>();
   const visibleSession = session && {
     ...session,
-    mounts: session.mounts.filter(m => session.id === sessionId && permissions?.ids.has(m.mountId) && !session.uncertain.has(m.mountId) &&
-      (!editorDrafts.has(m) || checkedConnection === connection)),
+    mounts: session.mounts.filter(m =>
+      session.id === sessionId && permissions?.ids.has(m.mountId) && !session.uncertain.has(m.mountId) &&
+      (!editorDrafts.has(m) || checkedConnection === connection),
+    ),
   };
+
   function applySnapshot(sent: ArtifactSnapshotV1, input: unknown) {
     const latest = sessionRef.current;
     if (!latest?.mounts.some(m => m.sessionId === sent.sessionId && m.turnId === sent.turnId && m.mountId === sent.mountId)) return;
     if (input === null) {
-      if (latest.mounts.includes(sent))
-        setSession({ ...latest, uncertain: new Set([...latest.uncertain, sent.mountId]) });
-    } else if (input === undefined) setRefresh(n => n + 1);
-    else setSession(receiptSnapshot(latest, sent, input));
+      if (latest.mounts.includes(sent)) setSession({ ...latest, uncertain: new Set([...latest.uncertain, sent.mountId]) });
+    } else if (input === undefined) {
+      setRefresh(n => n + 1);
+    } else {
+      setSession(receiptSnapshot(latest, sent, input));
+    }
   }
-  const [draft, setDraft] = useState<{ text: string; parentId: string }>();
-  const [conflict, setConflict] = useState(false);
-  const [refreshingConflict, setRefreshingConflict] = useState(false);
-  const [invalidated, setInvalidated] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
-  const [retryOperation, setRetryOperation] = useState<Operation>();
-  const [accountConflict, setAccountConflict] = useState(false);
-  const [sendingAnswer, setSendingAnswer] = useState<string>();
-  const [problem, setProblem] = useState<{ source: "read" | "write"; message: string }>();
-  const [refresh, setRefresh] = useState(0);
 
   const uncertainKey = JSON.stringify([...(session?.uncertain ?? [])].sort());
   const checkDraftBases = useEffectEvent(async (signal: AbortSignal) => {
     const prior = sessionRef.current;
     if (!prior || prior.id !== sessionId || !permissions) return;
     const ids = new Set(prior.uncertain);
-    for (const m of prior.mounts) if (editorDrafts.has(m) && checkedConnection !== connection) ids.add(m.mountId);
-    if (prior.status !== "pending") for (const id of permissions.ids) {
-      if (!prior.withdrawn.has(id) && !prior.mounts.some(m => m.mountId === id)) ids.add(id);
+    for (const m of prior.mounts) {
+      if (editorDrafts.has(m) && checkedConnection !== connection) ids.add(m.mountId);
+    }
+    if (prior.status !== 'pending') {
+      for (const id of permissions.ids) {
+        if (!prior.withdrawn.has(id) && !prior.mounts.some(m => m.mountId === id)) ids.add(id);
+      }
     }
     for (const batch of mountBatches(ids)) {
       const read = await api<Session>(mountQuery(sessionPath(prior.id), batch), { signal });
       if (signal.aborted) return;
-      if (read.id !== prior.id || read.caseId !== caseId || !Array.isArray(read.turns))
-        throw new Error("Session identity mismatch");
+      if (read.id !== prior.id || read.caseId !== caseId || !Array.isArray(read.turns)) throw new Error('Session identity mismatch');
       const latest = sessionRef.current;
       if (latest?.id === read.id) setSession(refreshDraftBases(latest, prior, batch, readSession(read), permissions.ids));
     }
   });
+
   useEffect(() => {
     if (!permissions) return;
     const controller = new AbortController();
@@ -108,33 +180,28 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         await checkDraftBases(controller.signal);
         if (!controller.signal.aborted) setCheckedConnection(connection);
       } catch {
-        if (!controller.signal.aborted)
-          setProblem({ source: "read", message: "暂时无法核对作品版本，草稿保留在当前页面。请重试。" });
+        if (!controller.signal.aborted) patchUi({ problem: { source: 'read', message: '暂时无法核对作品版本，草稿保留在当前页面。请重试。' } });
       }
-      if (!controller.signal.aborted && sessionRef.current?.uncertain.size)
-        timer = setTimeout(check, 15000);
+      if (!controller.signal.aborted && sessionRef.current?.uncertain.size) timer = setTimeout(check, 15000);
     }
     void check();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [permissions, connection, uncertainKey, session?.id, refresh]);
 
-  const [streamingReply, setStreamingReply] = useState<string>();
-  const [thinkingText, setThinkingText] = useState<string>();
-  const [liveToolSteps, setLiveToolSteps] = useState<readonly LiveToolStep[]>([]);
-  const [progressLabel, setProgressLabel] = useState<string>();
-  const [reconnecting, setReconnecting] = useState(false);
-
-  const readAssessment = useRef<(() => Promise<void>) | undefined>(undefined);
-  const queuedSubmissions = JSON.stringify(visibleSession?.mounts.flatMap(m => m.assessment?.state === 'queued'
-    ? [[m.turnId, m.mountId, m.assessment.submissionRef.id, m.assessment.submissionRef.rev]] : []) ?? []);
+  const queuedSubmissions = JSON.stringify(
+    visibleSession?.mounts.flatMap(m => m.assessment?.state === 'queued'
+      ? [[m.turnId, m.mountId, m.assessment.submissionRef.id, m.assessment.submissionRef.rev]] : []) ?? [],
+  );
 
   useEffect(() => {
-    if (!active || !sessionId || busy || retryOperation) return;
+    if (!active || !sessionId) return;
     const controller = new AbortController();
-    const hints = mountBatches(knownIds(sessionId))[0] ?? [];
-    const covered = new Set(hints);
-    const source = sessionEvents(sessionId, hints);
-    let reconnectTimer: ReturnType<typeof setTimeout>;
+    let source: EventSource | undefined;
+    let unbindMounts: (() => void) | undefined;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     const baseline = sessionRef.current?.id === sessionId ? sessionRef.current : undefined;
     let batch: { id: string; turn: string; order?: Map<string, number>; frame: SessionEvent } | undefined;
     const retiredTurns = new Set<string>();
@@ -143,33 +210,81 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
+    let rafId: number | null = null;
+    let hasQueuedReply = false;
+    let queuedReply: string | undefined;
+    let queuedThinking = '';
 
-    function clearReadProblem() {
-      setRefreshingConflict(false);
-      setInvalidated(false);
-      setProblem(previous => previous?.source === "write" ? previous : undefined);
-    }
-
-    function invalidate(status: number) {
+    const cancelFrame = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = null;
+      hasQueuedReply = false;
+      queuedThinking = '';
+    };
+    const disconnect = () => {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+      cancelFrame();
+      unbindMounts?.();
+      unbindMounts = undefined;
+      source?.close();
+      source = undefined;
+    };
+    const settlePartial = (ready: boolean, fallback?: string): Partial<LiveState> => {
+      const partial = ready ? undefined : (fallback?.trim() || (deltaState?.text || queuedReply || replyRef.current || '').trim() || undefined);
+      queuedReply = undefined;
+      return partial ? { interruptedReply: partial } : ready ? { interruptedReply: undefined } : {};
+    };
+    const scheduleFlush = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const applyReply = hasQueuedReply;
+        const replyText = queuedReply;
+        const chunk = queuedThinking;
+        hasQueuedReply = false;
+        queuedThinking = '';
+        if (terminal || controller.signal.aborted || (!applyReply && !chunk)) return;
+        setLive(prev => {
+          const base = prev.thinkingText ?? '';
+          return {
+            ...prev,
+            ...(applyReply ? { streamingReply: replyText, progressLabel: PROGRESS_LABELS.replying } : {}),
+            ...(chunk ? { thinkingText: base.length >= 32_000 ? base : (base + chunk).slice(0, 32_000) } : {}),
+          };
+        });
+      });
+    };
+    const clearReadProblem = () => setUi(prev => ({
+      ...prev, refreshingConflict: false, invalidated: false,
+      problem: prev.problem?.source === 'write' ? prev.problem : undefined,
+    }));
+    const invalidate = (status: number) => {
+      const partialPatch = settlePartial(false);
+      cancelFrame();
       if ([401, 403, 404].includes(status)) {
         if (remembered(sessionKey) === sessionId) remember(sessionKey, null);
         setSessionId(null);
         setSession(undefined);
       }
-      const staleEvidence = status === 409;
-      setInvalidated(staleEvidence);
-      if (staleEvidence) setSession(undefined);
-      setStreamingReply(undefined);
-      setThinkingText(undefined);
-      setLiveToolSteps([]);
-      setProgressLabel(undefined);
-      setProblem({
-        source: "read",
-        message: staleEvidence ? "这次对话的依据已更新，请开始新对话。" : "暂时无法读取这次对话。",
-      });
-    }
+      const stale = status === 409;
+      if (stale) setSession(undefined);
+      patchLive({ ...CLEAR_STREAM, ...partialPatch, reconnecting: false });
+      patchUi({ invalidated: stale, problem: { source: 'read', message: stale ? '这次对话的依据已更新，请开始新对话。' : '暂时无法读取这次对话。' } });
+    };
+    const hydrateOnce = () => {
+      if (!didHydrate) {
+        didHydrate = true;
+        void hydrate('stream');
+      }
+    };
+    const isPendingTurn = (turnId: string) => {
+      const prev = sessionRef.current;
+      return Boolean(!retiredTurns.has(turnId) && prev?.id === sessionId && prev.status === 'pending' &&
+        prev.currentTurnId === turnId && !prev.turns.some(t => t.turnId === turnId));
+    };
 
-    async function hydrate(mode: 'stream' | 'complete' | 'assessment', completed?: SessionEvent["session"]) {
+    async function hydrate(mode: 'stream' | 'complete' | 'assessment', completed?: SessionEvent['session']) {
       if (mode === 'assessment' && reading) return;
       reading = true;
       const number = ++readNumber;
@@ -184,358 +299,315 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           invalidate(0);
           return;
         }
-        if (current.id !== sessionId || current.caseId !== caseId || !Array.isArray(current.turns) ||
-            (latest?.currentTurnId !== current.currentTurnId && latest?.turns.some(t => t.turnId && t.turnId === current.currentTurnId)) ||
-            (latest !== atRequest && latest?.currentTurnId !== current.currentTurnId) ||
-            (latest?.currentTurnId === current.currentTurnId && latest?.status === "ready" && current.status === "pending")) return;
-        // A later stream header owns this turn's complete mount set. Its
-        // snapshots follow on the same connection, including after reconnect.
-        if (batch?.order && requestedBatch !== batch && current.status === 'pending' && current.currentTurnId === batch.turn)
-          delete current.artifacts;
+        if (
+          current.id !== sessionId || current.caseId !== caseId || !Array.isArray(current.turns) ||
+          (latest?.currentTurnId !== current.currentTurnId && latest?.turns.some(t => t.turnId === current.currentTurnId)) ||
+          (latest !== atRequest && latest?.currentTurnId !== current.currentTurnId) ||
+          (latest?.currentTurnId === current.currentTurnId && latest?.status === 'ready' && current.status === 'pending')
+        ) return;
+        if (batch?.order && requestedBatch !== batch && current.status === 'pending' && current.currentTurnId === batch.turn) delete current.artifacts;
         setSession(readSession(current, latest, atRequest, new Set(hints)));
         clearReadProblem();
-        if (current.status !== "pending") {
+        if (current.status !== 'pending') {
+          const partialPatch = settlePartial(current.status === 'ready');
           deltaState = undefined;
-          setStreamingReply(undefined);
-          setThinkingText(undefined);
-          setLiveToolSteps([]);
-          setProgressLabel(undefined);
-          if (mode === 'stream' && latest?.status === "pending") {
-            terminal = true;
-            source.close();
-          }
-        }
-        if (mode === 'complete') {
-          setStreamingReply(undefined);
-          setThinkingText(undefined);
-          setLiveToolSteps([]);
-          setProgressLabel(undefined);
+          batch = undefined;
+          patchLive({ ...CLEAR_STREAM, ...partialPatch });
+          if (current.currentTurnId) retiredTurns.add(current.currentTurnId);
+        } else if (mode === 'complete') {
+          patchLive(CLEAR_STREAM);
         }
       } catch (error) {
         if (controller.signal.aborted || number !== readNumber || (mode === 'stream' && terminal)) return;
         const status = error instanceof ApiError ? error.status : 0;
-        if (mode === 'complete' || [401, 403, 404, 409].includes(status)) {
-          terminal = true;
-          source.close();
+        if (mode === 'complete' || TERMINAL_READ.has(status)) {
+          if (TERMINAL_READ.has(status)) {
+            terminal = true;
+            disconnect();
+          }
           invalidate(status);
         }
       } finally {
         if (number === readNumber) reading = false;
       }
     }
-
     readAssessment.current = () => hydrate('assessment');
 
     function receive(event: MessageEvent<string>): SessionEvent | undefined {
-      let update: SessionEvent;
-      try { update = JSON.parse(event.data); } catch { return; }
-      if (terminal || controller.signal.aborted || update?.session?.id !== sessionId ||
-          update.session.caseId !== caseId || typeof update.session.currentTurnId !== "string" ||
-          (update.message !== undefined && typeof update.message !== "string")) return;
+      if (pausedRef.current) return;
+      const update = parseJson<SessionEvent>(event.data);
+      if (
+        !update || terminal || controller.signal.aborted || update.session?.id !== sessionId ||
+        update.session.caseId !== caseId || typeof update.session.currentTurnId !== 'string' ||
+        (update.message !== undefined && typeof update.message !== 'string')
+      ) return;
       clearReadProblem();
-      setReconnecting(false);
+      setLive(prev => (prev.reconnecting ? { ...prev, reconnecting: false } : prev));
       return update;
     }
 
-    source.addEventListener("delta", (event: MessageEvent<string>) => {
-      if (terminal || controller.signal.aborted) return;
-      const chunk = parseDeltaEvent(event.data);
-      if (!chunk) return;
-      const previous = sessionRef.current;
-      if (retiredTurns.has(chunk.turnId) || !previous || previous.id !== sessionId ||
-          previous.status !== "pending" || previous.currentTurnId !== chunk.turnId ||
-          previous.turns.some(turn => turn.turnId === chunk.turnId)) return;
-      const next = applyDeltaChunk(deltaState, chunk, previous.currentTurnId);
-      if (next === deltaState) return;
-      deltaState = next;
-      setProgressLabel(progressLabels.replying);
-      setStreamingReply(next?.text);
-      if (!didHydrate) {
-        didHydrate = true;
-        void hydrate('stream');
-      }
-    });
-
-    source.addEventListener("activity", (event: MessageEvent<string>) => {
-      if (terminal || controller.signal.aborted) return;
-      const item = parseActivityEvent(event.data);
-      if (!item) return;
-      const previous = sessionRef.current;
-      if (retiredTurns.has(item.turnId) || !previous || previous.id !== sessionId ||
-          previous.status !== "pending" || previous.currentTurnId !== item.turnId ||
-          previous.turns.some(turn => turn.turnId === item.turnId)) return;
-      if (item.kind === "thinking") {
-        setThinkingText(current => {
-          const base = current ?? "";
-          return base.length >= 32_000 ? base : (base + item.delta).slice(0, 32_000);
+    function connect() {
+      disconnect();
+      if (controller.signal.aborted || terminal || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
+      const { knownIds: seedKnown, hints, covered } = seedHints(sessionId!);
+      const stream = sessionEvents(sessionId!, hints, { includeMounts: true });
+      source = stream;
+      unbindMounts = bindMounts(stream, sessionId!, covered, seedKnown);
+      const on = (type: string, fn: (e: MessageEvent<string>) => void, liveOnly = true) =>
+        stream.addEventListener(type, (e: MessageEvent<string>) => {
+          if (source !== stream || controller.signal.aborted || terminal || (liveOnly && pausedRef.current)) return;
+          fn(e);
         });
-      } else {
-        setLiveToolSteps(current => upsertToolStep(current, item.step));
-      }
-      if (!didHydrate) {
-        didHydrate = true;
-        void hydrate('stream');
-      }
-    });
 
-    source.addEventListener("progress", (event: MessageEvent<string>) => {
-      const update = receive(event);
-      if (!update || update.session.status !== "pending") return;
-      const previous = sessionRef.current;
-      const turn = update.session.currentTurnId!;
-      if (retiredTurns.has(turn)) return;
-      if ((previous?.currentTurnId === update.session.currentTurnId && previous?.status !== "pending") ||
-          previous?.turns.some(t => t.turnId === update.session.currentTurnId)) return;
-      if (previous?.currentTurnId && previous.currentTurnId !== turn) {
-        retiredTurns.add(previous.currentTurnId);
-        setThinkingText(undefined);
-        setLiveToolSteps([]);
-      }
-      const ids = update.authorizedMountIds;
-      batch = { id: event.lastEventId, turn, frame: update };
-      if (ids !== undefined) {
-        batch.order = new Map(Array.isArray(ids) && ids.every(id => typeof id === 'string')
-          ? ids.map((id, i) => [id, i]) : []);
-      }
-      for (const id of batch.order?.keys() ?? []) covered.add(id);
-      const next = { ...previous, ...update.session };
-      if (previous?.currentTurnId !== next.currentTurnId) delete next.currentObject;
-      const mounted = { ...next, turns: previous?.turns ?? [], uncertain: previous?.uncertain ?? new Set<string>(), withdrawn: previous?.withdrawn ?? new Set(),
-        mounts: previous?.mounts.filter(m => m.turnId === update.session.currentTurnId || previous.turns.some(t => t.turnId === m.turnId)) ?? [] };
-      setSession(batch.order ? authorizeMounts(mounted, turn, batch.order, update, covered) : mounted);
-      setProgressLabel(update.phase ? progressLabels[update.phase] : undefined);
-      const nonReplyingReset = update.message === undefined && update.phase !== undefined && update.phase !== "replying";
-      deltaState = nonReplyingReset
-        ? (deltaState?.turnId === turn ? { ...deltaState, text: "" } : undefined)
-        : deltaState?.turnId === turn && update.message === undefined
-          ? deltaState
-          : deltaState?.turnId === turn
-            ? { ...deltaState, text: reconcileProgressText(deltaState, update.message) ?? deltaState.text }
-            : progressDeltaState(turn, update.message);
-      setStreamingReply(deltaState?.text || undefined);
-      // Restore prior turns for a remembered session while the current one streams.
-      if (!didHydrate) {
-        didHydrate = true;
-        void hydrate('stream');
-      }
-    });
+      on('delta', e => {
+        const chunk = parseDeltaEvent(e.data);
+        if (!chunk || !isPendingTurn(chunk.turnId)) return;
+        const next = applyDeltaChunk(deltaState, chunk, sessionRef.current!.currentTurnId!);
+        if (next === deltaState) return;
+        deltaState = next;
+        hasQueuedReply = true;
+        queuedReply = next?.text;
+        scheduleFlush();
+        hydrateOnce();
+      });
 
-    if (refresh) void hydrate('stream');
+      on('activity', e => {
+        const item = parseActivityEvent(e.data);
+        if (!item || !isPendingTurn(item.turnId)) return;
+        if (item.kind === 'thinking') {
+          queuedThinking += item.delta;
+          scheduleFlush();
+        } else {
+          setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
+        }
+        hydrateOnce();
+      });
 
-    source.addEventListener("artifact-snapshot", (event: MessageEvent<string>) => {
-      if (controller.signal.aborted || terminal) return;
-      let input: unknown;
-      try { input = JSON.parse(event.data); } catch { return; }
-      if (!batch || event.lastEventId !== batch.id || batch.turn !== sessionRef.current?.currentTurnId) return;
-      const latest = sessionRef.current;
-      const next = streamSnapshot(latest, input, batch.order);
-      if (!next || next === latest) return;
-      setSession(batch.order ? authorizeMounts(next, batch.turn, batch.order, batch.frame, covered) : next);
-    });
+      on('progress', e => {
+        const update = receive(e);
+        if (!update || update.session.status !== 'pending') return;
+        const previous = sessionRef.current;
+        const turn = update.session.currentTurnId!;
+        if (retiredTurns.has(turn) || (previous?.currentTurnId === turn && previous?.status !== 'pending') || previous?.turns.some(t => t.turnId === turn)) return;
+        if (previous?.currentTurnId && previous.currentTurnId !== turn) {
+          cancelFrame();
+          retiredTurns.add(previous.currentTurnId);
+          patchLive({ thinkingText: undefined, liveToolSteps: [] });
+        }
+        const ids = update.authorizedMountIds;
+        batch = { id: e.lastEventId, turn, frame: update };
+        if (ids !== undefined) {
+          batch.order = new Map(Array.isArray(ids) && ids.every(id => typeof id === 'string') ? ids.map((id, i) => [id, i]) : []);
+          for (const id of batch.order.keys()) covered.add(id);
+        }
+        const next = { ...previous, ...update.session };
+        if (previous?.currentTurnId !== next.currentTurnId) delete next.currentObject;
+        const mounted: MountedSession = {
+          ...next,
+          turns: previous?.turns ?? [],
+          uncertain: previous?.uncertain ?? new Set<string>(),
+          withdrawn: previous?.withdrawn ?? new Set(),
+          mounts: previous?.mounts.filter(m => m.turnId === turn || previous.turns.some(t => t.turnId === m.turnId)) ?? [],
+        };
+        setSession(batch.order ? authorizeMounts(mounted, turn, batch.order, update, covered) : mounted);
+        deltaState = nextProgressDelta(deltaState, turn, update);
+        patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined });
+        hydrateOnce();
+      }, false);
 
-    source.addEventListener("complete", (event: MessageEvent<string>) => {
-      const update = receive(event);
-      if (!update || retiredTurns.has(update.session.currentTurnId!)) return;
-      terminal = true;
-      source.close();
-      if (!refresh && !sessionRef.current?.mounts.length && baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status) {
+      on('artifact-snapshot', e => {
+        const input = parseJson<unknown>(e.data);
+        if (input === undefined || !batch || e.lastEventId !== batch.id || batch.turn !== sessionRef.current?.currentTurnId) return;
+        const latest = sessionRef.current;
+        const next = streamSnapshot(latest, input, batch.order);
+        if (next && next !== latest) setSession(batch.order ? authorizeMounts(next, batch.turn, batch.order, batch.frame, covered) : next);
+      });
+
+      on('complete', e => {
+        const update = receive(e);
+        if (!update || retiredTurns.has(update.session.currentTurnId!)) return;
+        retiredTurns.add(update.session.currentTurnId!);
+        batch = undefined;
+        const partialPatch = settlePartial(update.session.status === 'ready', update.message);
+        cancelFrame();
         deltaState = undefined;
-        setStreamingReply(undefined);
-        setThinkingText(undefined);
-        setLiveToolSteps([]);
-        setProgressLabel(undefined);
-        return;
-      }
-      // Render the accepted public reply immediately, then hydrate the
-      // learner's authorized session view once. The stream never carries audit fields.
-      deltaState = undefined;
-      setStreamingReply(update.message);
-      setThinkingText(undefined);
-      setLiveToolSteps([]);
-      setProgressLabel(undefined);
-      void hydrate('complete', update.session);
-    });
+        if (!refresh && !sessionRef.current?.mounts.length && baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status) {
+          patchLive({ ...CLEAR_STREAM, ...partialPatch });
+          return;
+        }
+        patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message });
+        void hydrate('complete', update.session);
+      }, false);
 
-    source.addEventListener("session-error", (event: MessageEvent<string>) => {
-      if (controller.signal.aborted || terminal) return;
-      let status: number;
-      try { status = JSON.parse(event.data).status; } catch { return; }
-      terminal = true;
-      ++readNumber;
-      source.close();
-      setReconnecting(false);
-      invalidate(status);
-    });
+      on('session-error', e => {
+        const parsed = parseJson<{ status: number }>(e.data);
+        if (!parsed) return;
+        terminal = true;
+        ++readNumber;
+        disconnect();
+        invalidate(parsed.status);
+      }, false);
 
-    source.onerror = () => {
-      if (controller.signal.aborted || terminal) return;
-      batch = undefined;
-      setReconnecting(true);
-      if (source.readyState === EventSource.CLOSED) void hydrate('complete');
-      else {
-        source.close();
-        reconnectTimer = setTimeout(() => setRefresh(n => n + 1), 1000);
-      }
-    };
+      stream.onerror = () => {
+        if (source !== stream || controller.signal.aborted || terminal) return;
+        batch = undefined;
+        patchLive({ reconnecting: true, ...(queuedReply ? { streamingReply: queuedReply } : {}) });
+        const closed = stream.readyState === EventSource.CLOSED;
+        disconnect();
+        if (closed && sessionRef.current?.status === 'pending') void hydrate('complete');
+        reconnectTimer = setTimeout(connect, 1000);
+      };
+    }
 
-    const pendingPollTimer = setInterval(() => {
-      if (terminal || controller.signal.aborted || reading) return;
-      if (sessionRef.current?.id === sessionId && sessionRef.current.status === "pending") {
-        void hydrate('stream');
-      }
+    const onVisibility = () => (document.visibilityState === 'visible' ? connect() : disconnect());
+    connect();
+    if (refresh) void hydrate('stream');
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', disconnect);
+    window.addEventListener('pageshow', connect);
+    const poll = setInterval(() => {
+      if (!terminal && !controller.signal.aborted && !reading && !pausedRef.current &&
+          sessionRef.current?.id === sessionId && sessionRef.current.status === 'pending') void hydrate('stream');
     }, 12_000);
-
     return () => {
-      source.close();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', disconnect);
+      window.removeEventListener('pageshow', connect);
+      disconnect();
       controller.abort();
-      clearTimeout(reconnectTimer);
-      clearInterval(pendingPollTimer);
+      clearInterval(poll);
       readAssessment.current = undefined;
     };
-  }, [active, busy, caseId, refresh, retryOperation, sessionId, sessionKey]);
+  }, [active, bindMounts, caseId, refresh, seedHints, sessionId, sessionKey]);
+
+  useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
 
   useEffect(() => {
-    setStreamingReply(undefined);
-    setThinkingText(undefined);
-    setLiveToolSteps([]);
-    setProgressLabel(undefined);
-  }, [sessionId]);
-
-  // All queued works in this session share one bounded sequence of authorized reads.
-  useEffect(() => {
-    if (!active || busy || retryOperation || queuedSubmissions === '[]') return;
-    const delays = [1000, 2000, 4000, 8000, 15000, 30000];
+    if (!active || ui.busy || retryOperation || queuedSubmissions === '[]') return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
-    function schedule(index: number) {
-      if (cancelled || index >= delays.length) return;
+    const schedule = (i: number) => {
+      if (cancelled || i >= ASSESSMENT_DELAYS.length) return;
       timer = setTimeout(async () => {
         await readAssessment.current?.();
-        schedule(index + 1);
-      }, delays[index]);
-    }
+        schedule(i + 1);
+      }, ASSESSMENT_DELAYS[i]);
+    };
     schedule(0);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [active, busy, retryOperation, sessionId, queuedSubmissions]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [active, ui.busy, retryOperation, sessionId, queuedSubmissions]);
 
-  async function perform(operation: Operation) {
-    if (inFlight.current) return;
+  const draftStorageKey = sessionId ? `draft:session:${sessionId}` : null;
+  useEffect(() => {
+    if (!draftStorageKey || !session?.currentTurnId) return;
+    const saved = remembered(draftStorageKey);
+    if (saved) setDraft(prev => (prev?.text ? prev : { text: saved, parentId: session.currentTurnId! }));
+  }, [draftStorageKey, session?.currentTurnId]);
+
+  async function perform(op: Operation): Promise<boolean> {
+    if (inFlight.current) return false;
     inFlight.current = true;
-    setBusy(true);
-    setSendingAnswer(operation.kind === "answer" ? operation.answer : operation.question);
-    setStreamingReply(undefined);
-    setThinkingText(undefined);
-    setLiveToolSteps([]);
-    setProgressLabel(undefined);
-    setReconnecting(false);
-    setProblem(undefined);
-    setConflict(false);
+    setLive(EMPTY_LIVE);
+    patchUi({ busy: true, conflict: false, problem: undefined, sendingAnswer: op.kind === 'answer' ? op.answer : op.question });
     try {
-      const result = operation.kind === "create"
-        ? await api<Session>("/sessions", {
-          method: "POST",
-          body: { allowBackgroundUnderstanding: operation.allowBackgroundUnderstanding, currentObject: operation.currentObject, route: operation.route, mcpGrants: operation.mcpGrants, caseId, requestId: operation.requestId, question: operation.question, attachment: operation.attachment },
-        })
-        : await api<Session>(`${sessionPath(operation.sessionId)}/answers`, {
-          method: "POST",
-          body: { allowBackgroundUnderstanding: operation.allowBackgroundUnderstanding, currentObject: operation.currentObject, route: operation.route, mcpGrants: operation.mcpGrants, answer: operation.answer, parentId: operation.parentId, requestId: operation.requestId },
-        });
-      if (result.caseId !== caseId || (operation.kind === "answer" && result.id !== operation.sessionId)) {
-        throw new Error("Session identity mismatch");
-      }
+      const common = { allowBackgroundUnderstanding: op.allowBackgroundUnderstanding, currentObject: op.currentObject, route: op.route, mcpGrants: op.mcpGrants, requestId: op.requestId };
+      const result = op.kind === 'create'
+        ? await api<Session>('/sessions', { method: 'POST', body: { ...common, caseId, question: op.question, attachment: op.attachment } })
+        : await api<Session>(`${sessionPath(op.sessionId)}/answers`, { method: 'POST', body: { ...common, answer: op.answer, parentId: op.parentId } });
+      if (result.caseId !== caseId || (op.kind === 'answer' && result.id !== op.sessionId)) throw new Error('Session identity mismatch');
       remember(sessionKey, result.id);
-      if (operation.kind === "create") remember(createKey, null);
+      if (op.kind === 'create') remember(createKey, null);
+      remember(`draft:session:${result.id}`, null);
       setSessionId(result.id);
       setSession(readSession(result, sessionRef.current));
-      setRefreshingConflict(false);
-      setInvalidated(false);
+      patchUi({ refreshingConflict: false, invalidated: false });
       setDraft(undefined);
       setRetryOperation(undefined);
+      return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'provider_account_confirmation_required') {
-        setAccountConflict(true);
+        patchUi({ accountConflict: true });
         setRetryOperation(undefined);
-        return;
+        return false;
       }
-      if (operation.kind === "answer" && error instanceof ApiError && error.status === 409) {
+      if (op.kind === 'answer' && error instanceof ApiError && error.status === 409) {
         setRetryOperation(undefined);
-        setConflict(true);
+        patchUi({ conflict: true, refreshingConflict: true });
         setRefresh(n => n + 1);
-        setRefreshingConflict(true);
-        return;
+        return false;
       }
-      const rejected = error instanceof ApiError && [400, 401, 403, 404, 409, 413, 415, 422].includes(error.status);
-      if (rejected && operation.kind === "create") remember(createKey, null);
-      setRetryOperation(rejected ? undefined : operation);
-      setProblem({
-        source: "write",
-        message: operation.currentObject && error instanceof ApiError && error.status === 403 ? "这条记录当前无法用于教学。可解除关联后继续。要使用这条记录，请在「学习设置 → 学习记录访问」检查记录和模型授权，再从记录重新提问。" :
-          error instanceof ApiError && error.status === 409 ? "请求与已有记录冲突，请核对后重新发送。" :
-          error instanceof ApiError && error.status === 422 ? "这次对话使用原模型端点，请新建对话以使用当前端点。" :
-          operation.kind === "create" ? "暂时无法开始对话。" : "暂时无法发送这条作答。",
-      });
+      const rejected = error instanceof ApiError && REJECTED_WRITE.has(error.status);
+      if (rejected && op.kind === 'create') remember(createKey, null);
+      setRetryOperation(rejected ? undefined : op);
+      patchUi({ problem: { source: 'write', message: writeErrorMessage(error, op) } });
+      return false;
     } finally {
       inFlight.current = false;
-      setBusy(false);
-      setSendingAnswer(undefined);
+      patchUi({ busy: false, sendingAnswer: undefined });
     }
   }
 
-  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean) {
-    if (inFlight.current || retryOperation) return;
-    setAccountConflict(false);
+  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean): Promise<boolean> {
+    if (inFlight.current || retryOperation) return Promise.resolve(false);
+    patchUi({ accountConflict: false });
     const text = question?.trim();
     const id = text ? requestId() : remembered(createKey) ?? requestId();
     if (!text) remember(createKey, id);
-    void perform({ kind: "create", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
+    return perform({ kind: 'create', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
   }
 
-  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean) {
-    const answer = draft?.text.trim();
+  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string): Promise<boolean> {
+    const hasOverride = typeof overrideAnswer === 'string';
+    const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
-    if (!session || session.status !== "ready" || !answer || !parentId || draft?.parentId !== parentId || retryOperation || accountConflict) return;
-    void perform({ kind: "answer", allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+    if (!session || session.status !== 'ready' || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || ui.accountConflict) {
+      return Promise.resolve(false);
+    }
+    return perform({ kind: 'answer', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+  }
+
+  async function cancel(): Promise<boolean> {
+    const activeId = sessionRef.current?.id ?? sessionId;
+    if (!activeId || ui.cancelling) return false;
+    patchUi({ cancelling: true });
+    try {
+      const res = await api<{ cancelled: boolean; session: Session }>(`${sessionPath(activeId)}/cancel`, { method: 'POST' });
+      if (res.session) setSession(readSession(res.session, sessionRef.current));
+      const partial = replyRef.current?.trim();
+      patchLive({ streamingReply: undefined, progressLabel: undefined, liveToolSteps: [], ...(partial && res.session?.status !== 'ready' ? { interruptedReply: partial } : {}) });
+      return res.cancelled;
+    } catch (error) {
+      patchUi({ problem: { source: 'write', message: formatLearnerError(error, '暂时无法停止生成，请稍后再试。') } });
+      return false;
+    } finally {
+      patchUi({ cancelling: false });
+    }
   }
 
   function editDraft(text: string) {
     if (!session?.currentTurnId) return;
     setDraft({ text, parentId: session.currentTurnId });
-    setConflict(false);
+    if (draftStorageKey) remember(draftStorageKey, text || null);
+    patchUi({ conflict: false });
   }
 
   function retry() {
     if (retryOperation) void perform(retryOperation);
-    else if (problem?.source === "write" && !sessionId) start();
+    else if (ui.problem?.source === 'write' && !sessionId) void start();
     else {
-      setProblem(undefined);
-      setRefresh((current) => current + 1);
+      patchUi({ problem: undefined });
+      setRefresh(n => n + 1);
     }
   }
 
   return {
-    sessionId,
-    session: visibleSession,
-    mountsConfirmed: Boolean(permissions),
-    applySnapshot,
-    draft: draft?.text ?? "",
+    ...ui, ...live, sessionId, session: visibleSession, mountsConfirmed: Boolean(permissions),
+    applySnapshot, draft: draft?.text ?? '',
     outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
-    editDraft,
-    conflict,
-    refreshingConflict,
-    invalidated,
-    busy,
-    sendingAnswer,
-    streamingReply,
-    thinkingText,
-    liveToolSteps,
-    progressLabel,
-    reconnecting,
-    retryOperation,
-    reload: () => setRefresh(n => n + 1),
-    accountConflict,
-    problem,
-    start,
-    send,
-    retry,
+    editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: undefined }),
+    retryOperation, reload: () => setRefresh(n => n + 1), start, send, cancel, retry,
   };
 }

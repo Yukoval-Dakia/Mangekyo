@@ -1,5 +1,5 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import { readWorkbookAppealGrade } from '../workbook-appeal-grade.ts';
+import { readWorkbookAppealGrade } from '../views/workbook-appeal-grade.ts';
 import { appealInput, submitWorkbookAppeal, workbookGradeAppeal, workbookGradeAppealType, workbookReviewId, workbookReviewWitness } from '../workbook-review-values.ts';
 
 export default defineCommand({

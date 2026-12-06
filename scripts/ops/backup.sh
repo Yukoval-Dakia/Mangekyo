@@ -33,7 +33,7 @@
 #
 # 说明：备份包含用户原件与学习记录，受 D06 删除边界约束。
 #       已离线备份的副本在擦除后标为 unverified，需用户自行清理旧离线归档。
-#       备份默认保留 30 天（--keep 30），与 docs/product-spec.md D06 一致。
+#       备份默认保留 30 天（--keep 30），与 docs/PRD.md 与 docs/deploy/self-hosted.md D06 一致。
 
 set -euo pipefail
 

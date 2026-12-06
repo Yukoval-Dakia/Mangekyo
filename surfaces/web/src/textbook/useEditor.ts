@@ -1,16 +1,86 @@
-import { useMemo, useState, useEffect, useRef } from 'react';
-import { journal, type Draft } from './draft.ts';
-import {
-  OfflineDraftAvailable,
-  type Edit,
-  type Block,
-  type Page,
-  type Address,
-  type Transport,
-} from './contract.ts';
+import { useEffect, useRef, useState } from 'react';
+import { api, formatLearnerError } from '../api';
+import { seenKey, type Address, type Block, type Edit, type Page } from './contract.ts';
+import { pulseRows } from './pulse-projection.ts';
+
+export type Draft = { base: number; seq: number; original: Block | null; edit: Edit };
 export type ReceiptDetail = { category: string; seq: number; base: number; rev?: number; block: string };
-export function useEditor(address: Address, transport: Transport, draftScope: string) {
-  const store = useMemo(() => journal(draftScope, address.id), [draftScope, address.id]);
+type WirePage = Omit<Page, 'pulse'> & { kind: string; masteryPulse?: unknown };
+const EDIT_CATEGORIES: Record<Edit['kind'], string> = { rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除' };
+
+const draftKey = (pageId: string) => 'mangekyo.textbook.' + JSON.stringify(['studio', pageId]);
+function readDraft(pageId: string): Draft | null {
+  const saved = localStorage.getItem(draftKey(pageId));
+  if (saved === null) return null;
+  const draft: Draft = JSON.parse(saved);
+  if (!draft?.edit?.blockId || !Number.isSafeInteger(draft.seq) || !Number.isInteger(draft.base)) throw new Error('无法读取本机草稿');
+  return draft;
+}
+function nextDraftSeq(pageId: string): number {
+  const k = draftKey(pageId) + '.seq';
+  const prior = localStorage.getItem(k);
+  const seq = prior === null ? crypto.getRandomValues(new Uint32Array(1))[0]! * 1048576 : Number(prior) + 1;
+  if (!Number.isSafeInteger(seq)) throw new Error('本机编辑序号无效');
+  localStorage.setItem(k, String(seq));
+  return seq;
+}
+
+async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page> {
+  const { masteryPulse, ...page } = await api<WirePage>(
+    '/textbooks/' + encodeURIComponent(id) + (rev === undefined ? '' : '?rev=' + encodeURIComponent(rev)),
+    { cache: 'no-store' },
+  );
+  if (page.kind !== 'textbook') throw new Error('这是一份学习笔记，请从笔记入口打开。');
+  if (rev === undefined) {
+    try {
+      localStorage.setItem(seenKey(id), String(page.rev));
+    } catch {
+      /* ignore */
+    }
+  }
+  if (rev !== undefined || !masteryPulse) return page;
+  return {
+    ...page,
+    pulse: {
+      initial: pulseRows(page, masteryPulse),
+      async read(signal: AbortSignal) {
+        const cur = await api<WirePage>('/textbooks/' + encodeURIComponent(id), { signal, cache: 'no-store' });
+        return cur.kind === 'textbook' && cur.id === id && cur.rev === page.rev && cur.accessEpoch === page.accessEpoch
+          ? pulseRows(cur, cur.masteryPulse)
+          : new Map();
+      },
+    },
+  };
+}
+
+async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [Edit] }) {
+  const { id, clientEditSeq } = request;
+  const res = await fetch('/api/textbooks/' + encodeURIComponent(id), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...request, requestId: `${id}-${clientEditSeq}` }),
+  });
+  const result = await res.json();
+  if (
+    res.status === 409 &&
+    result.current &&
+    (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)
+  ) {
+    return { kind: 'conflict' as const, page: result.current as Page };
+  }
+  if (!res.ok) throw new Error(result.error || '教材保存失败。');
+  if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev)
+    throw new Error('教材保存回执与编辑不符。');
+  const cur = await readPage({ id }).catch(() => null);
+  return { kind: 'saved' as const, page: cur && cur.rev === result.rev ? cur : await readPage({ id, rev: result.rev }) };
+}
+
+const nextSiblingId = (blocks: readonly Block[], orig: Block) => {
+  const sibs = blocks.filter(b => b.parentId === orig.parentId);
+  return sibs[sibs.findIndex(b => b.id === orig.id) + 1]?.id ?? null;
+};
+
+export function useEditor(address: Address) {
   const [page, show] = useState<Page | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const active = useRef<Draft | null>(null);
@@ -19,12 +89,17 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
   const [busy, setBusy] = useState(false);
   const [lastReceipt, receiptFor] = useState<ReceiptDetail | null>(null);
   const [notice, say] = useState('');
-  const [ready, loaded] = useState(false);
   const [refresh, retry] = useState(0);
   const [focus, setFocus] = useState('');
   const [undo, setUndo] = useState<{ rev: number; edit: Edit } | null>(null);
+  const ready = page !== null;
   const pinned = address.rev !== undefined;
   const { id, rev } = address;
+  const syncDraft = (value: Draft | null) => {
+    active.current = value;
+    setDraft(value);
+  };
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -33,79 +108,56 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
   }, []);
   useEffect(() => {
     let current = true;
-    loaded(false);
-    const restore = () => {
-      const local = pinned ? null : store.read();
-      active.current = local;
-      setDraft(local);
-    };
+    show(null);
     void (async () => {
       try {
-        const result = await transport.read(rev === undefined ? { id } : { id, rev });
+        const result = await readPage(rev === undefined ? { id } : { id, rev });
         if (result.id !== id || (pinned && result.rev !== rev)) throw new Error('返回的教材版本不符');
-        if (current) {
-          restore();
-          show(result);
-          loaded(true);
-          say('');
-        }
+        if (!current) return;
+        syncDraft(pinned ? null : readDraft(id));
+        show(result);
+        say('');
       } catch (error) {
         if (!current) return;
-        show(null);
-        active.current = null;
-        setDraft(null);
-        try {
-          if (error instanceof OfflineDraftAvailable) restore();
-          say(String(error));
-        } catch (storageError) {
-          say(String(storageError));
-        }
+        syncDraft(null);
+        say(formatLearnerError(error, '暂时读不到这页教材，请重试。'));
       }
     })();
     return () => {
       current = false;
     };
-  }, [id, rev, pinned, transport, store, refresh]);
-  function keep(value: Draft | null) {
-    store.write(value);
-    active.current = value;
-    setDraft(value);
-  }
-  function stage(edit: Edit, original: Block | null) {
+  }, [id, rev, pinned, refresh]);
+
+  const keep = (value: Draft | null) => {
+    if (value) localStorage.setItem(draftKey(id), JSON.stringify(value));
+    else localStorage.removeItem(draftKey(id));
+    syncDraft(value);
+  };
+  const tryDraft = (fn: () => void, fallback: string) => {
     try {
-      const old = active.current;
-      keep({ base: old?.base ?? page!.rev, seq: store.next(), original: old?.original ?? original, edit });
-      say('草稿已存到本机');
-    } catch (error) {
-      say(String(error));
+      fn();
+    } catch (e) {
+      say(formatLearnerError(e, fallback));
     }
-  }
+  };
+  const stage = (edit: Edit, original: Block | null) =>
+    tryDraft(() => {
+      const old = active.current;
+      keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
+      say('草稿已存到本机');
+    }, '暂时无法保存本机草稿。');
+
   async function save() {
     const sent = active.current;
     if (!sent || lock.current || sent.base !== page?.rev || !ready || pinned) return;
     lock.current = true;
     setBusy(true);
     try {
-      const receipt = await transport.revise({
-        id,
-        expectedRev: sent.base,
-        clientEditSeq: sent.seq,
-        edits: [sent.edit],
-      });
+      const receipt = await revisePage({ id, expectedRev: sent.base, clientEditSeq: sent.seq, edits: [sent.edit] });
       if (!alive.current) return;
-      if (receipt.clientEditSeq !== sent.seq) throw new Error('回执序号不符，保留本机草稿');
-      if (receipt.kind === 'proposed') {
-        receiptFor({ category: '已形成提议', seq: sent.seq, base: sent.base, block: sent.edit.blockId });
-        say('已形成提议 ' + receipt.proposalId);
-        return;
-      }
-      if (receipt.page.id !== id || receipt.page.rev <= sent.base)
-        throw new Error('回执版本不符，保留本机草稿');
+      if (receipt.page.id !== id || receipt.page.rev <= sent.base) throw new Error('回执版本不符，保留本机草稿');
       receiptFor({
-        category:
-          receipt.kind === 'conflict'
-            ? '版本冲突'
-            : { rewrite: '改写', insert: '新增', move: '移动' }[sent.edit.kind],
+        category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[sent.edit.kind],
         seq: sent.seq,
         base: sent.base,
         rev: receipt.page.rev,
@@ -113,45 +165,41 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
       });
       show(receipt.page);
       if (receipt.kind === 'conflict') {
-        say('版本冲突，已保留两份内容');
+        say('草稿已保留，请对照当前版');
         return;
       }
-      let inverse: Edit | undefined;
-      if (sent.original && sent.edit.kind === 'rewrite')
-        inverse = { kind: 'rewrite', blockId: sent.original.id, body: sent.original.body };
-      if (sent.original && sent.edit.kind === 'move') {
-        const siblings = page.blocks.filter((b) => b.parentId === sent.original!.parentId);
-        inverse = {
-          kind: 'move',
-          blockId: sent.original.id,
-          parentId: sent.original.parentId,
-          beforeId: siblings[siblings.findIndex((b) => b.id === sent.original!.id) + 1]?.id ?? null,
-        };
-      }
+      const orig = sent.original;
+      const inverse: Edit | undefined = !orig
+        ? undefined
+        : sent.edit.kind === 'rewrite'
+          ? { kind: 'rewrite', blockId: orig.id, body: orig.body }
+          : sent.edit.kind === 'move'
+            ? { kind: 'move', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig) }
+            : sent.edit.kind === 'delete_block'
+              ? { kind: 'insert', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig), body: orig.body }
+              : undefined;
       setUndo(inverse ? { rev: receipt.page.rev, edit: inverse } : null);
       const latest = active.current;
       if (latest?.seq === sent.seq) {
         keep(null);
         setFocus(sent.edit.blockId);
-      } else if (latest && latest.edit.kind !== 'move') {
+      } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
         keep({
           ...latest,
           base: receipt.page.rev,
-          original: receipt.page.blocks.find((b) => b.id === latest.edit.blockId) ?? null,
+          original: receipt.page.blocks.find(b => b.id === latest.edit.blockId) ?? null,
           edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body },
         });
       }
       say('已保存版本 ' + receipt.page.rev);
     } catch (error) {
-      if (alive.current) say(String(error));
+      if (alive.current) say(formatLearnerError(error, '暂时无法保存修改，本机草稿已保留。'));
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
     }
   }
-  useEffect(() => {
-    if (address.block && ready) document.getElementById('tb-' + address.block)?.focus();
-  }, [address.block, ready]);
+
   useEffect(() => {
     if (focus) {
       document.getElementById('tb-' + focus)?.focus();
@@ -160,29 +208,20 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
   }, [focus]);
   const edit = draft?.edit;
   const conflict = draft && page && page.rev !== draft.base;
-  function abandon() {
-    try {
+  const abandon = () =>
+    tryDraft(() => {
       keep(null);
       setFocus(edit?.blockId ?? '');
       say('已放弃本机草稿');
-    } catch (error) {
-      say(String(error));
-    }
-  }
-  function rebase() {
-    if (!page || !draft || !edit) return;
-    try {
-      keep({
-        ...draft,
-        base: page.rev,
-        seq: store.next(),
-        original: page.blocks.find((b) => b.id === edit.blockId) ?? null,
-      });
+    }, '暂时无法放弃本机草稿。');
+  const rebase = () =>
+    page &&
+    draft &&
+    edit &&
+    tryDraft(() => {
+      keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
       say('已将本机草稿放到当前版，请核对后保存');
-    } catch (error) {
-      say(String(error));
-    }
-  }
+    }, '暂时无法对齐本机草稿。');
   return {
     page,
     draft,
@@ -198,6 +237,6 @@ export function useEditor(address: Address, transport: Transport, draftScope: st
     stage,
     abandon,
     rebase,
-    reread: () => retry((n) => n + 1),
+    reread: () => retry(n => n + 1),
   };
 }

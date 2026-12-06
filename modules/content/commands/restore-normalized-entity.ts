@@ -1,0 +1,6 @@
+import { defineCommand } from '@mangekyo/kernel';
+import { parseKnowledgeRestoreInput, restoreNormalizedEntityCommand, writeKnowledgeRestore } from '../knowledge-alias-support.ts';
+
+/** Undo of a silent merge (companion, `revise`); the explicit learner-approved merge keeps using `restoreKnowledgeEntity`. */
+export default defineCommand({ type: restoreNormalizedEntityCommand, destructive: false, schema: { parse: parseKnowledgeRestoreInput },
+  write: (ctx, input) => writeKnowledgeRestore(ctx.read, input, 'revise') });

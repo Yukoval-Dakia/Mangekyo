@@ -1,24 +1,32 @@
-import type {FunctionCall, ProviderTurn} from './provider-stream.ts';
-import type {StudyImage} from './workspace-tools.ts';
+import type { FunctionCall, ProviderTurn } from '@mangekyo/executor-llm-transport';
+import type { AgentTurnMessage } from '@mangekyo/executor-agent-platform';
+import type { StudyImage } from './workspace-tools.ts';
 
 export type StudyMessage =
-  | {role: 'system' | 'user' | 'assistant'; content: string}
+  | {role: 'system'; content: string; cache?: 'static' | 'dynamic'}
+  | {role: 'user' | 'assistant'; content: string}
   | {role: 'assistant'; tool_calls: FunctionCall[]; providerTurn?: ProviderTurn; content: null}
   | ToolResultMessage;
 
 export type ToolResultMessage = {role: 'tool'; tool_call_id: string; content: string; image?: StudyImage};
 
-const budget = 48 * 1024;
+const defaultBudget = 48 * 1024;
 
 // Keep provider call/result pairs intact, including signed assistant turns.
 // Project only tool payloads, oldest first, without changing the original journal.
-export function projectWorkspaceContext(messages: readonly StudyMessage[], previews: WeakMap<ToolResultMessage, string>): readonly StudyMessage[] {
+export function projectWorkspaceContext(messages: readonly StudyMessage[], previews: Pick<WeakMap<ToolResultMessage, string>, 'get'>, budgetBytes?: number): readonly StudyMessage[];
+export function projectWorkspaceContext(messages: AgentTurnMessage[], previews: Pick<WeakMap<Extract<AgentTurnMessage, { role: 'tool' }>, string>, 'get'>, budgetBytes?: number): AgentTurnMessage[];
+export function projectWorkspaceContext(
+  messages: readonly AgentTurnMessage[],
+  previews: Pick<WeakMap<Extract<AgentTurnMessage, { role: 'tool' }>, string>, 'get'>,
+  budgetBytes = defaultBudget,
+): readonly AgentTurnMessage[] {
   const textBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value, (key, part) => key === 'image' ? undefined : part));
   let bytes = textBytes(messages);
-  if (bytes <= budget) return messages;
+  if (bytes <= budgetBytes) return messages;
   const output = [...messages];
   for (const [index, message] of messages.entries()) {
-    if (bytes <= budget) break;
+    if (bytes <= budgetBytes) break;
     if (message.role !== 'tool') continue;
     const content = previews.get(message);
     if (!content || content === message.content) continue;
@@ -27,30 +35,6 @@ export function projectWorkspaceContext(messages: readonly StudyMessage[], previ
     if (saved <= 0) continue;
     bytes -= saved;
     output[index] = replacement;
-  }
-  return output;
-}
-
-type ChatImagePart = {type:'text'; text:string} | {type:'image_url'; image_url:{url:string}};
-
-export function projectChatImages(messages: readonly StudyMessage[]) {
-  if (!messages.some(message => message.role === 'tool' && message.image)) return messages;
-  const output: (StudyMessage | {role:'user'; content:ChatImagePart[]})[] = [];
-  let images: ChatImagePart[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== 'tool') {
-      output.push(message);
-      continue;
-    }
-    const {image, ...tool} = message;
-    output.push(tool);
-    if (image) images.push({type:'text',text:`同伴工作区 ${tool.tool_call_id} 返回的原图裁剪`},
-      {type:'image_url', image_url:{url:`data:${image.mediaType};base64,${image.data}`}});
-    // Chat Completions accepts images in user messages after the full tool batch.
-    if (images.length && messages[index + 1]?.role !== 'tool') {
-      output.push({role:'user',content:images});
-      images = [];
-    }
   }
   return output;
 }

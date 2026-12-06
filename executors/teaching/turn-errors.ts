@@ -1,4 +1,4 @@
-import { TeachingError } from './provider.ts';
+import { TeachingError } from '@mangekyo/executor-llm-transport';
 
 export class UncertainEffect extends Error {
   constructor(requestId: string | null) {

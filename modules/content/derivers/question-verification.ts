@@ -1,6 +1,6 @@
 import { defineDeriver } from '@mangekyo/kernel';
 import { gather, questionVerificationMethodVersion, questionVerificationType } from '../question-verification.ts';
-import { questionVerificationReview, type QuestionVerificationBasis } from '../question-state.ts';
+import { questionVerificationReview, type QuestionVerificationBasis } from '../views/question-state.ts';
 
 export default defineDeriver({
   name: 'content/question-verification',

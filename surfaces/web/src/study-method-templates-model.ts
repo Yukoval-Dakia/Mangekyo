@@ -3,17 +3,9 @@ import type {
   StudyMethodStepWire,
   StudyMethodTemplateWire,
 } from '@mangekyo/kernel';
-import { remember, remembered } from './api';
-import {
-  isRecord,
-  readArray,
-  readBoolean,
-  readNumber,
-  readSafeInt,
-  readStringList,
-  readTrimmed,
-  safeParseJson,
-} from './shared/safe-values';
+import { api, remembered, requestId } from './api';
+import { observedDeletionWatermark, synchronizeDeletion } from './deletion-watermark';
+import { isRecord, safeParseJson } from './shared/safe-values';
 
 export const studyMethodStepKinds = [
   'predict',
@@ -29,7 +21,6 @@ export const studyMethodStepKinds = [
 ] as const satisfies readonly StudyMethodStepKindWire[];
 
 export type StudyMethodStepKind = StudyMethodStepKindWire;
-export type StudyMethodAuthor = StudyMethodTemplateWire['author'];
 export type StudyMethodStep = StudyMethodStepWire;
 export type StudyMethodTemplate = StudyMethodTemplateWire;
 
@@ -54,14 +45,8 @@ export type StudyMethodValidationResult = {
   readonly errors: readonly string[];
 };
 
-export const MAX_STUDY_METHOD_STEPS = 12;
+export const MAX_STUDY_METHOD_STEPS = 8;
 export const MAX_STUDY_METHOD_STEP_MINUTES = 120;
-export const DEFAULT_TEMPLATES_ENDPOINT = '/api/study-method-templates';
-
-const TEMPLATES_STORAGE_KEY = 'study-method-templates:v1';
-const SELECTED_STORAGE_KEY = 'study-method-selected:v1';
-const VALID_STEP_KIND_SET = new Set<StudyMethodStepKind>(studyMethodStepKinds);
-
 function metaOf(
   kind: StudyMethodStepKind,
   label: string,
@@ -95,81 +80,41 @@ export const STUDY_METHOD_STEP_META: Readonly<Record<StudyMethodStepKind, StudyM
   reflection_summary: metaOf('reflection_summary', '反思总结', '收束与反思', '总结今天确认的规律、易错坑点与下次复习触发条件。', false, false, 3),
 };
 
-function defineBuiltInStep(
-  stepId: string,
-  kind: StudyMethodStepKind,
-  title: string,
-  promptHint: string,
-  maxMinutes: number,
-): StudyMethodStep {
-  const meta = STUDY_METHOD_STEP_META[kind];
-  return {
-    stepId,
-    kind,
-    title,
-    promptHint,
-    observationRequired: meta.defaultObservationRequired,
-    blocksSpoiler: meta.defaultBlocksSpoiler,
-    maxMinutes,
-  };
+export type StudyMethodDraft = Omit<StudyMethodTemplate, 'version' | 'replacesVersion' | 'undoToken'>;
+
+export function draftFromTemplate({ version, replacesVersion, undoToken, ...draft }: StudyMethodTemplate): StudyMethodDraft {
+  return draft;
 }
 
-export const builtInStudyMethodTemplates: readonly StudyMethodTemplate[] = [
-  {
-    templateId: 'predict_counterexample_check',
-    version: 1,
-    name: '预测-反例-独立检验',
-    goal: '先暴露直觉假设，再用反例校准边界，最后通过独立检验确认掌握。',
-    disciplineTags: ['stem', 'general'],
-    steps: [
-      defineBuiltInStep('predict_1', 'predict', '先做直觉预测', '给出结论预测并写下依据，不提前看解析。', 5),
-      defineBuiltInStep('counterexample_2', 'counterexample', '反例冲击与边界修正', '检验极端或反例情形并修正原假设。', 6),
-      defineBuiltInStep('check_3', 'independent_check', '无提示独立检验', '在不展示答案的前提下独立完成同结构检验题。', 8),
-      defineBuiltInStep('reflect_4', 'reflection_summary', '一句话边界总结', '记录最易混淆的前提条件与适用边界。', 3),
-    ],
-    observationRequirements: ['learner_prediction', 'counterexample_response', 'independent_check_result'],
-    author: 'co_created',
-  },
-  {
-    templateId: 'worked_faded_independent',
-    version: 1,
-    name: '样例-渐隐-独立完成',
-    goal: '先观察完整示范，再补全渐隐关键步，最后独立完成迁移检验。',
-    disciplineTags: ['stem', 'coding', 'general'],
-    steps: [
-      defineBuiltInStep('worked_1', 'worked_example', '精读标准样例', '拆解样例中每一步转化的触发条件。', 5),
-      defineBuiltInStep('faded_2', 'faded_example', '渐隐空步补全', '独立补全被隐去的关键推导或代码段。', 6),
-      defineBuiltInStep('independent_3', 'independent_check', '独立整题检验', '屏蔽提示与答案，独立完成新变式检验。', 10),
-      defineBuiltInStep('explain_4', 'self_explanation', '自解释关键决策', '用自己的话说明关键一步为何成立。', 4),
-    ],
-    observationRequirements: ['faded_step_completion', 'independent_check_result', 'self_explanation_note'],
-    author: 'co_created',
-  },
-  {
-    templateId: 'teach_companion_transfer',
-    version: 1,
-    name: '费曼教导-独立迁移检验',
-    goal: '通过先试做与向学伴讲透原理暴露盲区，再以防剧透独立迁移检验闭环验证。',
-    disciplineTags: ['general', 'stem', 'humanities'],
-    steps: [
-      defineBuiltInStep('try_1', 'try_first', '先试做探底', '独立尝试起步并标出卡点。', 5),
-      defineBuiltInStep('teach_2', 'teach_companion', '费曼讲给学伴听', '用自己的语言向学伴讲解原理并回应追问。', 8),
-      defineBuiltInStep('transfer_3', 'independent_transfer', '防剧透独立迁移检验', '在新情境下屏蔽提示与答案，独立完成迁移题。', 10),
-      defineBuiltInStep('summary_4', 'reflection_summary', '沉淀迁移口诀', '提炼跨情境可复用的判断条件。', 3),
-    ],
-    observationRequirements: ['initial_attempt', 'teach_companion_transcript', 'independent_transfer_result'],
-    author: 'co_created',
-  },
-];
+export function legacyStudyMethodDrafts(generation: string): readonly StudyMethodDraft[] {
+  if (generation !== '0') return [];
+  const stored = safeParseJson<unknown>(remembered('study-method-templates:v1'));
+  if (!Array.isArray(stored)) return [];
+  return stored.flatMap(value => {
+    if (!isRecord(value) || typeof value.templateId !== 'string' || typeof value.name !== 'string' ||
+        typeof value.goal !== 'string' || !Array.isArray(value.steps) ||
+        !Array.isArray(value.disciplineTags) || !Array.isArray(value.observationRequirements)) return [];
+    if (!value.steps.every(step => isRecord(step) && typeof step.stepId === 'string' &&
+      typeof step.title === 'string' && typeof step.promptHint === 'string' &&
+      studyMethodStepKinds.includes(step.kind as StudyMethodStepKind))) return [];
+    if (value.version === 1 && !value.templateId.startsWith('custom_')) return [];
+    return [{
+      templateId: value.templateId, name: value.name, goal: value.goal, author: 'co_created',
+      disciplineTags: value.disciplineTags.filter((tag): tag is string => typeof tag === 'string'),
+      observationRequirements: value.observationRequirements.filter((note): note is string => typeof note === 'string'),
+      steps: value.steps as StudyMethodStep[],
+    }];
+  });
+}
 
-export function validateStudyMethodTemplate(template: StudyMethodTemplate): StudyMethodValidationResult {
+export function validateStudyMethodTemplate(template: StudyMethodDraft): StudyMethodValidationResult {
   const errors: string[] = [];
   if (!template.name.trim()) errors.push('请填写学法模板名称。');
   if (!template.goal.trim()) errors.push('请填写该模板的教学目标。');
-  if (template.steps.length === 0) {
-    errors.push('至少需要编排 1 个教学步骤。');
+  if (template.steps.length < 2) {
+    errors.push('至少需要编排 2 个教学步骤。');
   } else if (template.steps.length > MAX_STUDY_METHOD_STEPS) {
-    errors.push(`学法模板步骤数量须在 1..${MAX_STUDY_METHOD_STEPS} 之间。`);
+    errors.push(`学法模板步骤数量须在 2..${MAX_STUDY_METHOD_STEPS} 之间。`);
   }
 
   let teachCompanionViolation = false;
@@ -206,96 +151,6 @@ export function validateStudyMethodTemplate(template: StudyMethodTemplate): Stud
   return { valid: errors.length === 0, teachCompanionViolation, errors };
 }
 
-function sanitizeStep(raw: unknown, fallbackId: string): StudyMethodStep | null {
-  if (!isRecord(raw) || typeof raw.kind !== 'string' || !VALID_STEP_KIND_SET.has(raw.kind as StudyMethodStepKind)) {
-    return null;
-  }
-  const kind = raw.kind as StudyMethodStepKind;
-  const meta = STUDY_METHOD_STEP_META[kind];
-  const rawMinutes = readNumber(raw.maxMinutes);
-  const maxMinutes =
-    rawMinutes !== undefined && rawMinutes >= 1 && rawMinutes <= MAX_STUDY_METHOD_STEP_MINUTES
-      ? Math.round(rawMinutes)
-      : undefined;
-
-  return {
-    stepId: readTrimmed(raw.stepId) ?? fallbackId,
-    kind,
-    title: readTrimmed(raw.title) ?? meta.defaultTitle,
-    promptHint: readTrimmed(raw.promptHint) ?? meta.defaultPromptHint,
-    observationRequired: readBoolean(raw.observationRequired, meta.defaultObservationRequired),
-    blocksSpoiler: readBoolean(raw.blocksSpoiler, meta.defaultBlocksSpoiler),
-    ...(maxMinutes !== undefined ? { maxMinutes } : {}),
-  };
-}
-
-function isMethodTemplateUndoToken(value: unknown): value is NonNullable<StudyMethodTemplateWire['undoToken']> {
-  return typeof value === 'string' && value.startsWith('undo:method-template:');
-}
-
-export function sanitizeStudyMethodTemplate(raw: unknown): StudyMethodTemplate | null {
-  if (!isRecord(raw)) return null;
-  const templateId = readTrimmed(raw.templateId);
-  if (!templateId || !Array.isArray(raw.steps) || raw.steps.length === 0 || raw.steps.length > MAX_STUDY_METHOD_STEPS) {
-    return null;
-  }
-  const steps = readArray(raw.steps, (entry, idx) => sanitizeStep(entry, `${templateId}-s${idx + 1}`));
-  if (steps.length === 0 || steps.length > MAX_STUDY_METHOD_STEPS) return null;
-
-  const author: StudyMethodAuthor =
-    raw.author === 'learner' || raw.author === 'companion' || raw.author === 'co_created'
-      ? raw.author
-      : 'co_created';
-  const replacesVersion = readSafeInt(raw.replacesVersion, 1);
-  const undoToken = isMethodTemplateUndoToken(raw.undoToken) ? raw.undoToken : undefined;
-
-  return {
-    templateId,
-    version: readSafeInt(raw.version, 1) ?? 1,
-    name: readTrimmed(raw.name) ?? templateId,
-    goal: typeof raw.goal === 'string' ? raw.goal.trim() : '',
-    disciplineTags: readStringList(raw.disciplineTags),
-    steps,
-    observationRequirements: readStringList(raw.observationRequirements),
-    author,
-    ...(replacesVersion !== undefined ? { replacesVersion } : {}),
-    ...(undoToken ? { undoToken } : {}),
-  };
-}
-
-/** Merges built-in templates with ordered layers; later layers win on equal or higher version. */
-export function mergeStudyMethodTemplates(
-  ...layers: readonly (readonly StudyMethodTemplate[])[]
-): StudyMethodTemplate[] {
-  const byId = new Map<string, StudyMethodTemplate>();
-  for (const builtIn of builtInStudyMethodTemplates) byId.set(builtIn.templateId, builtIn);
-  for (const layer of layers) {
-    for (const item of layer) {
-      const existing = byId.get(item.templateId);
-      if (!existing || item.version >= existing.version) byId.set(item.templateId, item);
-    }
-  }
-  return [...byId.values()];
-}
-
-export function loadStoredStudyMethodTemplates(): StudyMethodTemplate[] {
-  const parsed = safeParseJson<unknown>(remembered(TEMPLATES_STORAGE_KEY));
-  if (!Array.isArray(parsed)) return [...builtInStudyMethodTemplates];
-  return mergeStudyMethodTemplates(readArray(parsed, sanitizeStudyMethodTemplate));
-}
-
-export function saveStoredStudyMethodTemplates(templates: readonly StudyMethodTemplate[]): void {
-  remember(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
-}
-
-export function loadSelectedStudyMethodTemplateId(): string {
-  return readTrimmed(remembered(SELECTED_STORAGE_KEY)) ?? builtInStudyMethodTemplates[0]!.templateId;
-}
-
-export function saveSelectedStudyMethodTemplateId(templateId: string): void {
-  remember(SELECTED_STORAGE_KEY, templateId);
-}
-
 export function createStudyMethodStep(kind: StudyMethodStepKind): StudyMethodStep {
   const meta = STUDY_METHOD_STEP_META[kind];
   const suffix = Math.random().toString(36).slice(2, 7);
@@ -310,43 +165,38 @@ export function createStudyMethodStep(kind: StudyMethodStepKind): StudyMethodSte
   };
 }
 
-export async function trySyncSaveTemplate(
-  template: StudyMethodTemplate,
-  endpoint = DEFAULT_TEMPLATES_ENDPOINT,
-): Promise<{ readonly synced: boolean; readonly note: string }> {
-  try {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(template),
-    });
-    if (response.ok) {
-      return { synced: true, note: `已保存新版本 v${template.version} 并同步到教研模板库。` };
-    }
-    if (response.status === 404 || response.status === 405) {
-      return {
-        synced: false,
-        note: `当前环境尚未开放模板同步接口（HTTP ${response.status}），v${template.version} 已保存在本机偏好中。`,
-      };
-    }
-    return { synced: false, note: `远端暂未接收（HTTP ${response.status}），已降级保存在本机偏好中。` };
-  } catch {
-    return { synced: false, note: `暂无法连接模板同步接口，v${template.version} 已保存在本机偏好中。` };
-  }
+export const studyMethodPath = '/study-method-templates';
+
+async function submitStudyMethod<T>(path: string, body: object, generation: string) {
+  if (await synchronizeDeletion() !== generation || observedDeletionWatermark() !== generation)
+    throw new Error('删除水位已变化，请重新确认。');
+  return api<T>(path, { method: 'POST', body: { ...body, deletionWatermark: generation } });
 }
 
-export async function trySyncUndoTemplate(
-  undoToken: string,
-  endpoint = DEFAULT_TEMPLATES_ENDPOINT,
-): Promise<boolean> {
-  try {
-    const response = await fetch(`${endpoint.replace(/\/+$/, '')}/undo`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ undoToken }),
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
+export async function saveStudyMethod(draft: StudyMethodDraft, baseVersion: number | undefined, generation: string) {
+  // The save wire requires a proposed next revision and the base revision it replaces.
+  const receipt = await submitStudyMethod<{ template: StudyMethodTemplate; undoToken: StudyMethodTemplateWire['undoToken'] }>(
+    studyMethodPath, {
+      ...draft,
+      disciplineTags: draft.disciplineTags.map(tag => tag.trim()).filter(Boolean),
+      observationRequirements: draft.observationRequirements.map(requirement => requirement.trim()).filter(Boolean),
+      version: baseVersion === undefined ? 1 : baseVersion + 1,
+      ...(baseVersion === undefined ? {} : { replacesVersion: baseVersion }),
+      requestId: requestId(),
+    }, generation,
+  );
+  if (receipt.template?.templateId !== draft.templateId || !Number.isSafeInteger(receipt.template.version) ||
+      receipt.template.version < 1 || typeof receipt.undoToken !== 'string' || !receipt.undoToken)
+    throw new Error('未收到可核对的模板保存回执，请刷新模板库。');
+  return { ...receipt.template, undoToken: receipt.undoToken };
+}
+
+export async function undoStudyMethod(template: StudyMethodTemplate, generation: string, id: string) {
+  const receipt = await submitStudyMethod<{ status: 'undone'; templateId: string; template: StudyMethodTemplate | null }>(
+    studyMethodPath + '/undo', { undoToken: template.undoToken, requestId: id }, generation,
+  );
+  if (receipt.status !== 'undone' || receipt.templateId !== template.templateId ||
+      (receipt.template !== null && receipt.template?.templateId !== template.templateId))
+    throw new Error('未收到可核对的撤回回执，请刷新模板库。');
+  return receipt.template;
 }

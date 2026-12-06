@@ -1,0 +1,55 @@
+import type { PdfSlot } from './anchored-pdf.ts';
+import type { PaperBox } from './paper-process.ts';
+
+export type PaperRaster = { readonly width: number; readonly height: number; readonly data: Uint8Array };
+
+export function pdfSlotPixels(slot: PdfSlot, page: { readonly width: number; readonly height: number }, raster: PaperRaster): PaperBox {
+  const [l, t, r, b] = slot.bbox;
+  return [Math.round(l * raster.width / page.width), Math.round(t * raster.height / page.height),
+    Math.round(r * raster.width / page.width), Math.round(b * raster.height / page.height)];
+}
+
+const channel = (data: Uint8Array, index: number) => data[index] ?? 255;
+
+export function subtractPaperSlot(input: {
+  readonly clean: PaperRaster; readonly returned: PaperRaster; readonly bbox: PaperBox;
+  readonly slotKind: PdfSlot['slotKind']; readonly photo: boolean;
+}) {
+  const { clean, returned, bbox: [left, top, right, bottom], slotKind, photo } = input;
+  const width = right - left, height = bottom - top;
+  const black = new Uint8Array(width * height * 4).fill(255);
+  const red = new Uint8Array(black.length).fill(255);
+  const composite = slotKind === 'diagram_overlay' ? new Uint8Array(black.length).fill(255) : undefined;
+  let blackPixels = 0, redPixels = 0;
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+    const source = (y * clean.width + x) * 4;
+    const output = ((y - top) * width + x - left) * 4;
+    const r = channel(returned.data, source), g = channel(returned.data, source + 1), b = channel(returned.data, source + 2);
+    const cleanR = channel(clean.data, source), cleanG = channel(clean.data, source + 1), cleanB = channel(clean.data, source + 2);
+    const before = Math.min(cleanR, cleanG, cleanB);
+    const changed = Math.max(Math.abs(cleanR - r), Math.abs(cleanG - g), Math.abs(cleanB - b)) > 24;
+    const correction = changed && r > g + 37 && r > b + 30;
+    let localBase = before;
+    if (photo && changed && !correction && Math.max(r, g, b) < 125) {
+      // Camera antialiasing moves the clean edge by a few pixels after reprojection.
+      for (let j = Math.max(0, y - 2); j <= Math.min(clean.height - 1, y + 2); j++)
+        for (let i = Math.max(0, x - 2); i <= Math.min(clean.width - 1, x + 2); i++)
+          localBase = Math.min(localBase, channel(clean.data, (j * clean.width + i) * 4));
+    }
+    const answer = !correction && changed && Math.max(r, g, b) < (photo ? 125 : 225) && localBase - Math.min(r, g, b) > (photo ? 42 : 24);
+    if (correction) {
+      red.set([r, g, b, 255], output);
+      redPixels++;
+    }
+    if (answer) {
+      const level = Math.min(r, g, b);
+      black.set([level, level, level, 255], output);
+      blackPixels++;
+    }
+    if (composite) {
+      const faded = Math.round(160 + before * 95 / 255);
+      composite.set(answer ? [22, 68, 177, 255] : [faded, faded, faded, 255], output);
+    }
+  }
+  return { width, height, black, red, composite, blackPixels, redPixels };
+}

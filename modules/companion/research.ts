@@ -1,9 +1,5 @@
 import { derivationId, factId, parseFactRevisionBasis, type FactRevisionBasis, type ReadContext, type Revision } from '@mangekyo/kernel';
 
-import { isWorksheetProfile, workerConsent, researchScoutBudget } from './worker-consent.ts';
-
-export { researchScoutBudget } from './worker-consent.ts';
-
 export const researchPurpose = 'background-research';
 export const researchSettingsType = 'companion.researchSettings';
 export const researchOrderType = 'companion.researchOrder';
@@ -13,7 +9,19 @@ export const allowRetentionReview = 'companion.allowRetentionReview';
 export const configureResearch = 'companion.configureResearch';
 export const publishWorksheet = 'companion.publishWorksheet';
 
+export const researchPaces = ['gentle', 'standard', 'active'] as const;
+export type ResearchPace = typeof researchPaces[number];
+export const defaultResearchPace: ResearchPace = 'standard';
+export const defaultResearchRetentionDays = 30;
+export const researchRetentionChoices = [0, 7, 30, 90] as const;
+
 export class ResearchBasisChanged extends Error {}
+
+export const worksheetProfiles = ['heavy_tutor_prep', 'deep_analyst', 'question_author'] as const;
+export type WorksheetProfile = typeof worksheetProfiles[number];
+export function isWorksheetProfile(value: unknown): value is WorksheetProfile {
+  return worksheetProfiles.some(profile => value === profile);
+}
 
 function object(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('教研记录格式无效。');
@@ -36,14 +44,28 @@ export function retentionReviewPermission(value: unknown) {
   return { key: factId(String(key)), resultId: derivationId(String(resultId)), allowed: researchEnabled(allowed) };
 }
 
-export function researchSettings(value: unknown) {
-  const { enabled, coordinatorRef, scoutConsent, workerGrant } = object(value);
+export function researchPace(value: unknown): ResearchPace {
+  if (researchPaces.some(pace => pace === value)) return value as ResearchPace;
+  throw new Error('后台整理频率无效。');
+}
+
+export function researchRetentionDays(value: unknown): number {
+  if (researchRetentionChoices.some(days => days === value)) return value as number;
+  throw new Error('后台分析资料保留期无效。');
+}
+
+export function researchSettings(value: unknown, defaults = { retentionDays: defaultResearchRetentionDays, jitPrep: true }) {
+  const { enabled, coordinatorRef, pace, retentionDays, jitPrep } = object(value);
   if (typeof coordinatorRef !== 'string' ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(coordinatorRef))
     throw new Error('教研协调器标识无效。');
-  // Earlier workers can only read scoutBudget. A consent with retention and price terms
-  // uses its own field so those workers cannot dispatch without enforcing the terms.
-  return { enabled: researchEnabled(enabled), coordinatorRef, scoutConsent: researchScoutBudget(scoutConsent ?? null), workerGrant: workerConsent(workerGrant ?? null, 'stored') };
+  return {
+    enabled: researchEnabled(enabled),
+    coordinatorRef,
+    pace: pace === undefined ? defaultResearchPace : researchPace(pace),
+    retentionDays: retentionDays === undefined ? defaults.retentionDays : researchRetentionDays(retentionDays),
+    jitPrep: jitPrep === undefined ? defaults.jitPrep : researchEnabled(jitPrep),
+  };
 }
 
 function researchSource(value: unknown) {

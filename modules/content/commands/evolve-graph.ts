@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { evolveGraph, evolveGraphCommand, parseGraphEvolution } from '../graph-evolution.ts';
+import { evolveGraph, evolveGraphCommand, parseGraphEvolution } from '../views/graph-evolution.ts';
 
 export default defineCommand({
   type: evolveGraphCommand,

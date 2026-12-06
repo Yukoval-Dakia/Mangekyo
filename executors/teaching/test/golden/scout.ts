@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
 import type { Revision } from '../../../../kernel/src/declarations/index.ts';
 import type { Directive } from '../../../../kernel/src/pipeline-contracts.ts';
-import { noop, paidScoutInput, researchDecision, response, reviewAction } from '../../../../modules/companion/research-triage-policy.ts';
-import { buildLivingMineRadar } from '../../../../modules/companion/living-mine-radar.ts';
-import { estimateScoutTokens, prepareScoutTriage } from '../../../../modules/companion/scout-snapshot.ts';
-import { indexRecordFlowSnapshot } from '../../../../modules/learner/record-flow.ts';
-import { refusalBoundary, selectUndoReview } from '../../../../modules/learner/cognition.ts';
-import { evaluatePlaybookEffectiveness } from '../../../../modules/learner/playbook-effectiveness.ts';
+import { estimateScoutTokens, noop, paidScoutInput, researchDecision, response, reviewAction, scoutTokenCeiling } from '../../../../modules/companion/research-triage-policy.ts';
+import { decideScoutWork, type ScoutWork } from '../../../../modules/plan/scout-work.ts';
+import { refusalBoundary, selectUndoReview } from '../../../../modules/learner/views/cognition.ts';
+import { evaluatePlaybookEffectiveness } from './playbook-effectiveness.ts';
 import type { InterventionPair } from '../../../../modules/learner/intervention-lift.ts';
 import { ref as assessmentRef } from '../../../../modules/learner/test/facts.ts';
 import { firstTurnJitMessages } from '../../first-turn-jit.ts';
@@ -17,18 +15,90 @@ import { tokenBaseline } from './token-baseline.ts';
 const now = '2026-01-16T00:00:00.000Z';
 const later = '2026-01-17T00:00:00.000Z';
 const target = ref(1);
-const snap = indexRecordFlowSnapshot([], []);
+const dayMs = 86_400_000;
 const warm = { id: target, title: '分数', currentDeriverVersion: 1, targetDeriverVersion: 2, highFrequencyArchetype: true };
 const exam = { examConcepts: [{ id: target, title: '分数', attemptCount: 0, inExamScope: true }] };
-type Input = Omit<Partial<Parameters<typeof prepareScoutTriage>[0]>, 'radar'> & {
-  readonly radar?: Partial<Parameters<typeof buildLivingMineRadar>[0]>;
+const scoutCards: Record<ScoutWork['family'], string> = {
+  reactive: '高信心错答需要定向复习。',
+  prep: '按考纲缺口、题量和遗忘水位备课。',
+  maintenance: '维护遵守配额，学习时让路。',
+  deep_analyst: '证据不足时交给深度分析。',
 };
-const prepare = ({ radar, ...input }: Input) => prepareScoutTriage({
-  radar: buildLivingMineRadar({ snap, generatedAt: now, ...radar }),
-  now, foregroundActive: false, obsolete: [], directives: [], forgetting: [],
-  backgroundSlots: 10, maintenanceUsed: 0, inFlight: [], inventoryCount: 0, fragile: [], memo: [],
-  digest: '学习水位已更新。', ...input,
-});
+const short = (value: string, cap: number) => Array.from(value).slice(0, cap).join('');
+type RadarStub = {
+  readonly carePaused?: boolean;
+  readonly highConfidenceMisses?: readonly { readonly attemptId: string }[];
+  readonly examConcepts?: readonly { readonly id: string; readonly title: string; readonly attemptCount: number; readonly inExamScope?: boolean }[];
+  readonly supplyConcepts?: readonly { readonly id: string; readonly title: string; readonly totalQuestionCount: number; readonly unexposedVariantCount: number; readonly activeChapter?: boolean }[];
+  readonly derivationTargets?: readonly { readonly id: string; readonly title: string; readonly currentDeriverVersion: number; readonly targetDeriverVersion: number; readonly highFrequencyArchetype?: boolean }[];
+  readonly kbEntropyRadar?: { readonly coarseConcepts?: readonly { readonly conceptId: string; readonly title: string; readonly linkedQuestionCount: number }[] };
+};
+type Input = Omit<Partial<Parameters<typeof decideScoutWork>[0]>, 'candidates' | 'carePaused' | 'maintenanceBudget'> & {
+  readonly radar?: RadarStub;
+  readonly forgetting?: readonly { ref: string; crossingAt: string }[];
+  readonly ambiguousRef?: string;
+  readonly requestedWork?: ScoutWork;
+  readonly backgroundSlots?: number;
+  readonly maintenanceUsed?: number;
+  readonly inFlight?: readonly string[];
+  readonly inventoryCount?: number;
+  readonly fragile?: readonly string[];
+  readonly memo?: readonly { text: string; expiresAt: string }[];
+  readonly digest?: string;
+};
+function prepare({ radar = {}, ...rest }: Input) {
+  const input = {
+    now, foregroundActive: false, obsolete: [] as readonly string[], directives: [] as readonly Directive<unknown, unknown>[],
+    forgetting: [] as readonly { ref: string; crossingAt: string }[], backgroundSlots: 10, maintenanceUsed: 0,
+    inFlight: [] as readonly string[], inventoryCount: 0, fragile: [] as readonly string[],
+    memo: [] as readonly { text: string; expiresAt: string }[], digest: '学习水位已更新。', ...rest,
+  };
+  const nowMs = Date.parse(input.now);
+  const forgetting = input.forgetting.filter(({ crossingAt }) => {
+    const crossing = Date.parse(crossingAt);
+    return nowMs < crossing && crossing <= nowMs + dayMs;
+  });
+  const warmItems = (radar.derivationTargets ?? []).filter(t => t.currentDeriverVersion < t.targetDeriverVersion);
+  const budgetCap = Math.floor(input.backgroundSlots * 0.2);
+  const maintenanceBudget = Math.max(0, budgetCap - input.maintenanceUsed);
+  const make = (refs: readonly string[], goal: string, family: ScoutWork['family'], gardening = false) =>
+    refs.map((r): ScoutWork => ({
+      ref: r, goal, intent_key: `${goal}/${r}`, family,
+      priority: family === 'maintenance' ? 'P1' : 'P0', autonomyTier: 2, ...(gardening && { gardening }),
+    }));
+  const missRefs = (radar.highConfidenceMisses ?? []).map(m => m.attemptId);
+  const gapRefs = (radar.examConcepts ?? []).filter(c => c.inExamScope !== false && c.attemptCount === 0).map(c => c.id);
+  const supplyRefs = (radar.supplyConcepts ?? []).filter(c => c.activeChapter !== false && c.totalQuestionCount === 0).map(c => c.id);
+  const entropyRefs = (radar.kbEntropyRadar?.coarseConcepts ?? []).filter(c => c.linkedQuestionCount >= 50).map(c => c.conceptId);
+  const candidates = [
+    ...(input.requestedWork ? [input.requestedWork] : []),
+    ...make(missRefs, 'review', 'reactive'),
+    ...make(gapRefs, 'exam_gap', 'prep'),
+    ...make(supplyRefs, 'supply', 'prep'),
+    ...make(forgetting.map(risk => risk.ref), 'forgetting', 'prep'),
+    ...make(input.ambiguousRef ? [input.ambiguousRef] : [], 'investigate', 'deep_analyst'),
+    ...make(warmItems.slice(0, budgetCap).map(item => item.id), 'backfill', 'maintenance'),
+    ...make(entropyRefs, 'gardening', 'maintenance', true),
+  ];
+  const decision = decideScoutWork({ ...input, carePaused: radar.carePaused === true, candidates, maintenanceBudget });
+  const families = [...new Set(candidates.map(candidate => candidate.family))].slice(0, 2);
+  const snapshot = JSON.stringify({
+    radar: [
+      input.fragile.slice(0, 3).map(value => short(value, 40)),
+      forgetting.length, missRefs.length, gapRefs.length, supplyRefs.length, warmItems.length, entropyRefs.length,
+      { work: input.inFlight.slice(0, 3).map(value => short(value, 40)), stock: input.inventoryCount },
+    ],
+    memo: input.memo.filter(memo => Date.parse(memo.expiresAt) > nowMs).slice(0, 3)
+      .map(memo => ({ text: short(memo.text, 30), until: new Date(memo.expiresAt).toISOString() })),
+    digest: short(input.digest, 120),
+    cards: families.map(family => scoutCards[family]),
+    foreground: input.foregroundActive,
+    maintenanceBudget,
+  });
+  const tokens = estimateScoutTokens(snapshot);
+  if (tokens > scoutTokenCeiling) throw new RangeError('Scout snapshot exceeds its token ceiling');
+  return { snapshot, tokens, decision };
+}
 
 function scout(name: string, input: Input, expected: object, verify?: () => void | Promise<void>): GoldenScenario {
   return {
@@ -56,7 +126,7 @@ function measureJit() {
     slots: {
       anchor: { version: evidence, draftDiff: evidence, uiState: evidence, shownHints: evidence },
       misconception: evidence,
-      bridge: { notion: evidence, oldMistake: evidence, masteredProblem: evidence },
+      bridge: { note: evidence, oldMistake: evidence, masteredProblem: evidence },
       pedagogy: { playbooks: [evidence, evidence], refusal: evidence },
       rules: { rule: evidence, unpresentedSteps: evidence },
     },

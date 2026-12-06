@@ -1,41 +1,28 @@
-// workbook-v2 API 适配层。JSON 走顶层 api()；附件为 multipart，单独 fetch（surfaces 不受 runtime 禁限）。
 import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
 import type {
-  AppealView,
-  AttachmentReceipt,
-  AttachmentScope,
-  DualBacktraceResult,
-  L0Source,
-  NearMissVerifyResult,
-  OwnWordsConceptWitness,
-  OwnWordsOpening,
-  PreSubmitPitfall,
-  PreSubmitRevisionPayload,
-  QuestionAttachmentsPayload,
-  ReviewAttachment,
-  ReviewAttachmentsMap,
-  SelfEvaluationVerdict,
-  SelfEvaluationView,
-  TakeawayReview,
-  TakeawaySaveReceipt,
-  TakeawayUndoReceipt,
-  WorkbookReviewActions,
-  WorkbookV2Detail,
+  AppealView, AttachmentReceipt, AttachmentScope, DualBacktraceResult, L0Source, NearMissVerifyResult,
+  OwnWordsConceptWitness, PreSubmitPitfall, QuestionAttachmentsPayload, SelfEvaluationVerdict,
+  SelfEvaluationView, TakeawayReview, WorkbookReviewActions, WorkbookV2Detail,
 } from './types.ts';
 
 export { requestId, submissionId, deletedSubmission, ApiError };
 export { authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin } from '../api.ts';
 export type { AuthorQuestionsInput, AuthorQuestionsResponse, AuthoredQuestionSummary } from '../api.ts';
+export type { CompanionCitation } from './types.ts';
 
 const enc = encodeURIComponent;
+const paperPath = (paperId: string, suffix = '') => `/papers/${enc(paperId)}${suffix}`;
+const attemptPath = (paperId: string, attemptId: string, suffix = '') =>
+  `${paperPath(paperId)}/attempts/${enc(attemptId)}${suffix}`;
+const getNoStore = <T>(path: string, signal?: AbortSignal) =>
+  api<T>(path, { ...(signal ? { signal } : {}), cache: 'no-store' });
+const post = <T>(path: string, body: object) => api<T>(path, { method: 'POST', body });
 
-// ---------- 卷面 ----------
 export function loadPaper(paperId: string, signal?: AbortSignal) {
-  return api<WorkbookV2Detail>(`/papers/${enc(paperId)}`, { ...(signal ? { signal } : {}), cache: 'no-store' });
+  return getNoStore<WorkbookV2Detail>(paperPath(paperId), signal);
 }
 
-// ---------- 附件（域 1 定稿） ----------
-// progress 需要 XHR 才能拿到 upload progress；fetch 无 upload 进度，用 XHR。
+// Progress reporting requires XHR; fetch does not expose upload progress.
 export function uploadAttachment(
   paperId: string,
   args: { file: File; itemId?: string; scope?: AttachmentScope; requestId?: string; signal?: AbortSignal },
@@ -53,82 +40,55 @@ export function uploadAttachment(
     if (args.requestId) form.append('requestId', args.requestId);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/papers/${enc(paperId)}/attachments`);
+    xhr.open('POST', `/api${paperPath(paperId, '/attachments')}`);
     xhr.responseType = 'json';
     const onAbortSignal = () => xhr.abort();
     args.signal?.addEventListener('abort', onAbortSignal, { once: true });
     const cleanup = () => args.signal?.removeEventListener('abort', onAbortSignal);
 
-    xhr.upload.onprogress = (event) => {
+    xhr.upload.onprogress = event => {
       if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
     };
     xhr.onload = () => {
       cleanup();
-      const body = xhr.response as unknown;
-      if ((xhr.status === 201 || xhr.status === 200) && body && typeof body === 'object') {
-        const receipt = body as Partial<AttachmentReceipt>;
-        if (typeof receipt.originalId === 'string' && typeof receipt.rev === 'number') {
-          resolve({
-            originalId: receipt.originalId,
-            rev: receipt.rev,
-            url: typeof receipt.url === 'string' ? receipt.url : '',
-            mimeType: typeof receipt.mimeType === 'string' ? receipt.mimeType : args.file.type,
-            scope: receipt.scope === 'once' ? 'once' : 'inherit',
-          });
-          return;
-        }
+      const body = xhr.response as Partial<AttachmentReceipt> & { error?: unknown; code?: unknown } | null;
+      if ((xhr.status === 200 || xhr.status === 201) && body && typeof body.originalId === 'string' && typeof body.rev === 'number') {
+        resolve({
+          originalId: body.originalId,
+          rev: body.rev,
+          url: typeof body.url === 'string' ? body.url : '',
+          mimeType: typeof body.mimeType === 'string' ? body.mimeType : args.file.type,
+          scope: body.scope === 'once' ? 'once' : 'inherit',
+        });
+        return;
       }
-      reject(toApiError(xhr.status, body));
+      reject(new ApiError(
+        xhr.status,
+        typeof body?.error === 'string' ? body.error : undefined,
+        typeof body?.code === 'string' ? body.code : undefined,
+      ));
     };
-    xhr.onerror = () => {
-      cleanup();
-      reject(new ApiError(0, '网络异常，未能上传图片。'));
-    };
-    xhr.onabort = () => {
-      cleanup();
-      reject(new ApiError(0, '上传已取消。', 'aborted'));
-    };
+    xhr.onerror = () => { cleanup(); reject(new ApiError(0, '网络异常，未能上传图片。')); };
+    xhr.onabort = () => { cleanup(); reject(new ApiError(0, '上传已取消。', 'aborted')); };
     xhr.send(form);
   });
 }
 
-function toApiError(status: number, body: unknown): ApiError {
-  const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
-  return new ApiError(
-    status,
-    typeof record?.error === 'string' ? record.error : undefined,
-    typeof record?.code === 'string' ? record.code : undefined,
-  );
-}
-
-// ---------- 交卷 ----------
 export type SubmitAttemptBody = {
   requestId: string;
   answers: Record<string, string | null>;
   questionAttachments?: QuestionAttachmentsPayload;
   confidence?: Record<string, number>;
   paperRev?: number;
-  preSubmitRevisions?: readonly PreSubmitRevisionPayload[];
+  preSubmitRevisions?: readonly { readonly draftRequestId: string; readonly paperRev: number; readonly itemId: string; readonly originalAnswer: string | readonly unknown[] | null }[];
+  assessmentConsent?: 'send-question-answer-rubric' | string[];
 };
 export function submitAttempt(paperId: string, body: SubmitAttemptBody) {
-  return api<WorkbookV2Detail>(`/papers/${enc(paperId)}/attempts`, { method: 'POST', body });
+  return post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
 }
-
 export function loadPreSubmitPitfalls(paperId: string, signal?: AbortSignal) {
-  return api<readonly PreSubmitPitfall[]>(`/papers/${enc(paperId)}/pre-submit-pitfalls`, {
-    ...(signal ? { signal } : {}),
-    cache: 'no-store',
-  });
+  return getNoStore<readonly PreSubmitPitfall[]>(paperPath(paperId, '/pre-submit-pitfalls'), signal);
 }
-
-// ---------- Rubric 批改 + 错题订正（契约见 runtime/studio workbook.ts） ----------
-export type AssessmentRoute = {
-  providerId: string;
-  model: string;
-  protocol: string;
-  baseUrl: string;
-  reasoningEffort: string;
-};
 
 export function assessRubric(
   paperId: string,
@@ -138,127 +98,86 @@ export function assessRubric(
     questionId: string;
     consent: 'send-question-answer-rubric';
     providerBaseUrl: string;
-    route?: AssessmentRoute;
+    route?: { providerId: string; model: string; protocol: string; baseUrl: string; reasoningEffort: string };
     publicSearchQuery?: string;
   },
 ) {
-  return api<WorkbookV2Detail>(
-    `/papers/${enc(paperId)}/attempts/${enc(attemptId)}/assessments`,
-    { method: 'POST', body },
-  );
+  return post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/assessments'), body);
+}
+export function markCorrected(paperId: string, attemptId: string, body: { requestId: string; attemptRev: number; itemId: string }) {
+  return post<unknown>(attemptPath(paperId, attemptId, '/corrections'), body);
 }
 
-export function markCorrected(
-  paperId: string,
-  attemptId: string,
-  body: { requestId: string; attemptRev: number; itemId: string },
-) {
-  return api<unknown>(
-    `/papers/${enc(paperId)}/attempts/${enc(attemptId)}/corrections`,
-    { method: 'POST', body },
-  );
-}
-
-// ---------- 能力 22 · 自留口诀 ----------
 export function saveTakeaway(
   paperId: string,
   attemptId: string,
   body: { requestId: string; attemptRev: number; itemId: string; text: string; concept?: OwnWordsConceptWitness | string },
 ) {
-  return api<TakeawaySaveReceipt>(
-    `/papers/${enc(paperId)}/attempts/${enc(attemptId)}/takeaways`,
-    { method: 'POST', body },
-  );
+  return post<{ id: string; rev: number; undo_token: string }>(attemptPath(paperId, attemptId, '/takeaways'), body);
 }
 export function undoTakeaway(paperId: string, undoToken: string) {
-  return api<TakeawayUndoReceipt>(`/papers/${enc(paperId)}/takeaways/undo`, {
-    method: 'POST',
-    body: { undo_token: undoToken },
-  });
+  return post<{ status: 'withdrawn'; id: string }>(paperPath(paperId, '/takeaways/undo'), { undo_token: undoToken });
 }
-
-// ---------- 能力 22 · 事前 L0 防剧透 ----------
-export function openOwnWords(
-  paperId: string,
-  body: { paperRev: number; itemId: string } & L0Source,
-) {
-  return api<OwnWordsOpening>(`/papers/${enc(paperId)}/takeaways/open`, { method: 'POST', body });
+export function openOwnWords(paperId: string, body: { paperRev: number; itemId: string } & L0Source) {
+  return post<{ kind: 'own-words'; text: string; displayRef: string }>(paperPath(paperId, '/takeaways/open'), body);
 }
-export function confirmOwnWordsDisplay(
-  paperId: string,
-  body: { paperRev: number; itemId: string; displayRef: string } & L0Source,
-) {
-  return api<{ recorded: true; displayRef: string }>(
-    `/papers/${enc(paperId)}/takeaways/display`,
-    { method: 'POST', body },
-  );
+export function confirmOwnWordsDisplay(paperId: string, body: { paperRev: number; itemId: string; displayRef: string } & L0Source) {
+  return post<{ recorded: true; displayRef: string }>(paperPath(paperId, '/takeaways/display'), body);
 }
-
-// ---------- 交卷后口诀对照 ----------
 export function loadTakeawayReview(paperId: string, attemptId: string, itemId: string, signal?: AbortSignal) {
-  return api<TakeawayReview>(
-    `/papers/${enc(paperId)}/attempts/${enc(attemptId)}/takeaways/${enc(itemId)}`,
-    { ...(signal ? { signal } : {}), cache: 'no-store' },
+  return getNoStore<TakeawayReview>(attemptPath(paperId, attemptId, `/takeaways/${enc(itemId)}`), signal);
+}
+
+export type HintExposureLevel = 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
+export type LateralChannelWire = 'extreme_case' | 'geometric_picture' | 'life_analogy';
+export type FaultPatternWire = {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly patternKey: string;
+  readonly anchor: { readonly lureCue: string; readonly holdOldIntuition: string; readonly tenSecondCheck: string; readonly formatted: string };
+  readonly genesis?: { readonly id: string; readonly title: string; readonly impasse: string; readonly oldModel: string; readonly breakthroughCounterexample: string };
+  readonly competition: {
+    readonly state: 'observed' | 'unknown';
+    readonly loadStatus: 'unknown' | 'suppressed_low_load' | 'relapsed_under_load' | 'inhibited_under_load';
+    readonly quietNotice: string;
+    readonly neverProactiveProbe: true;
+  };
+  readonly quietMode: true;
+};
+
+export function recordHintExposure(paperId: string, body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire }) {
+  return post<{ recorded: true; id: string; itemId: string; level: HintExposureLevel; order?: number }>(paperPath(paperId, '/help-exposure'), body);
+}
+export function loadFaultPatterns(conceptId?: string, signal?: AbortSignal) {
+  return getNoStore<{ readonly patterns: readonly FaultPatternWire[]; readonly quietMode: true }>(
+    `/fault-patterns${conceptId ? `?conceptId=${enc(conceptId)}` : ''}`,
+    signal,
   );
 }
-
-// ---------- Wave Feature-4 · 错题双通道回溯 & Wave C-1 无剧透微变式核验 ----------
-export function loadDualBacktrace(paperId: string, questionId: string, signal?: AbortSignal) {
-  return api<DualBacktraceResult>(
-    `/papers/${enc(paperId)}/items/${enc(questionId)}/backtrace`,
-    { ...(signal ? { signal } : {}), cache: 'no-store' },
+export function loadDualBacktrace(paperId: string, questionId: string, signal?: AbortSignal, attemptId?: string) {
+  return getNoStore<DualBacktraceResult>(
+    paperPath(paperId, `/items/${enc(questionId)}/backtrace${attemptId ? `?attemptId=${enc(attemptId)}` : ''}`),
+    signal,
   );
 }
-
-export function triggerNearMissVerify(
-  paperId: string,
-  itemId: string,
-  body: { requestId: string },
-) {
-  return api<NearMissVerifyResult>(
-    `/papers/${enc(paperId)}/items/${enc(itemId)}/near-miss-verify`,
-    { method: 'POST', body },
-  );
+export function triggerNearMissVerify(paperId: string, itemId: string, body: { requestId: string }) {
+  return post<NearMissVerifyResult>(paperPath(paperId, `/items/${enc(itemId)}/near-miss-verify`), body);
 }
-
-// 复盘附件（由 attempt.questionAttachments 透传，单独类型守卫）
-export function reviewAttachmentsOf(
-  attempt: { questionAttachments?: ReviewAttachmentsMap } | null | undefined,
-  itemId: string,
-): readonly ReviewAttachment[] {
-  const map = attempt?.questionAttachments;
-  const list = map?.[itemId];
-  return Array.isArray(list) ? list : [];
-}
-
 export function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
-
-export type { CompanionCitation } from './types.ts';
-
-function reviewPath(paperId: string, attemptId: string) {
-  return `/papers/${enc(paperId)}/attempts/${enc(attemptId)}`;
-}
-
 export function loadReviewActions(paperId: string, attemptId: string, signal: AbortSignal) {
-  return api<WorkbookReviewActions>(reviewPath(paperId, attemptId) + '/review-actions', { signal });
+  return api<WorkbookReviewActions>(attemptPath(paperId, attemptId, '/review-actions'), { signal });
 }
-
 export function saveSelfEvaluation(paperId: string, attemptId: string, itemId: string, verdict: SelfEvaluationVerdict, note: string) {
-  return api<SelfEvaluationView>(reviewPath(paperId, attemptId) + '/self-evaluations', {
-    method: 'POST', body: { requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}) },
+  return post<SelfEvaluationView>(attemptPath(paperId, attemptId, '/self-evaluations'), {
+    requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}),
   });
 }
-
 export function submitGradeAppeal(paperId: string, attemptId: string, itemId: string, reason: string) {
-  return api<AppealView>(reviewPath(paperId, attemptId) + '/appeals', {
-    method: 'POST', body: { requestId: requestId(), itemId, reason },
-  });
+  return post<AppealView>(attemptPath(paperId, attemptId, '/appeals'), { requestId: requestId(), itemId, reason });
 }
-
 export function reevaluateGradeAppeal(paperId: string, attemptId: string, itemId: string) {
-  return api<AppealView>(reviewPath(paperId, attemptId) + `/appeals/${enc(itemId)}/reevaluate`, {
-    method: 'POST', body: { requestId: requestId() },
-  });
+  return post<AppealView>(attemptPath(paperId, attemptId, `/appeals/${enc(itemId)}/reevaluate`), { requestId: requestId() });
 }

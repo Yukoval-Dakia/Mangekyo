@@ -1,282 +1,84 @@
-/* 学习记录详情：M3E 双栏全域数据流动工作台 */
-.record-flow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
-  gap: 18px;
-  align-items: start;
-  width: 100%;
-  min-width: 0;
-}
-
-.record-flow-main {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-
-.record-flow-side {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  position: sticky;
-  top: calc(var(--top-bar-height, 60px) + 12px);
-}
-
-.record-identity {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-container-low);
-}
-
-.record-identity-copy {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-
-.record-identity-copy strong {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-
-.record-identity-copy small {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.record-body {
-  display: grid;
-  gap: 12px;
-  padding: 18px;
-  border-radius: var(--radius-lg);
-  background: var(--surface-container-lowest);
-  border: 1px solid var(--line);
-  min-width: 0;
-}
-
-.record-body :where(p, ul, ol, pre) {
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-
-.record-body :where(img, table) {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
-.record-section {
-  display: grid;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--surface-container-low);
-  min-width: 0;
-}
-
-.record-section-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.record-section-head strong {
-  font-size: 13.5px;
-}
-
-.record-section-head small {
-  color: var(--muted);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.record-mastery-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.record-mastery-copy {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-  flex: 1 1 140px;
-}
-
-.record-mastery-copy strong {
-  font-size: 14px;
-}
-
-.record-mastery-copy small {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.record-timeline {
-  list-style: none;
-  display: grid;
-  gap: 0;
-  margin: 0;
-  padding: 0 0 0 10px;
-  border-inline-start: 2px solid var(--line);
-}
-
-.record-timeline li {
-  position: relative;
-  padding: 6px 0 6px 12px;
-}
-
-.record-timeline li::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: -6px;
-  top: 14px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--surface-container-highest);
-  border: 2px solid var(--line-strong);
-}
-
-.record-timeline li[data-verdict="correct"]::before {
-  background: var(--primary);
-  border-color: var(--primary);
-}
-
-.record-timeline li[data-verdict="incorrect"]::before {
-  background: var(--m3e-amber);
-  border-color: var(--m3e-amber);
-}
-
-/* 数据溯源脉络：来源 → 当前 → 下游派生 */
-.record-prov-section {
-  gap: 12px;
-}
-
-.record-prov-band {
-  display: grid;
-  gap: 7px;
-  min-width: 0;
-}
-
-.record-prov-label {
-  margin: 0;
-  font-size: 11.5px;
-  font-weight: 660;
-  letter-spacing: .02em;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.record-prov-label span {
-  font-size: 12px;
-}
-
-.record-prov-list {
-  margin: 0;
-}
-
-.record-prov-link {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  color: inherit;
-  text-decoration: none;
-}
-
-.record-prov-link:hover .record-prov-title {
-  color: var(--primary);
-}
-
-.record-prov-card-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-.record-prov-meta {
-  color: var(--muted);
-  font-size: 11px;
-  min-width: 0;
-}
-
-.record-prov-title {
-  display: block;
-  font-size: 13px;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-}
-
-.record-prov-excerpt {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.record-prov-empty {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-
-.record-flow-actions {
-  position: sticky;
-  inset-block-end: 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  justify-content: center;
-  padding-block-start: 4px;
-}
-
-.record-flow-notice {
-  margin: 0;
-  padding: 8px 14px;
-  border-radius: var(--radius-pill);
-  background: var(--secondary-container);
-  color: var(--on-secondary-container);
-  font-size: 12.5px;
-  line-height: 1.5;
-  max-width: min(100%, 480px);
-  text-align: center;
-}
-
-.record-related-list {
-  list-style: none;
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-}
-
-.record-related-list a {
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.record-related-list a:hover {
-  text-decoration: underline;
-}
-
-@media (max-width: 880px) {
+@layer surfaces {
   .record-flow {
-    grid-template-columns: 1fr;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+    width: 100%;
+    max-width: 780px;
+    margin-inline: auto;
+    min-width: 0;
+  }
+  .record-flow-main, .record-flow-side { display: grid; gap: 14px; min-width: 0; }
+  .record-mastery-label { justify-self: start; }
+  .record-body { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); min-width: 0; }
+  .record-body :where(p, ul, ol, pre) { overflow-wrap: anywhere; min-width: 0; }
+  .record-body :where(img, table) { max-width: 100%; overflow-x: auto; }
+
+  .record-section {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+    min-width: 0;
+  }
+  .record-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .record-section-head strong { font-size: var(--type-body-sm); }
+  .record-section-head small { color: var(--on-surface-variant); font-size: var(--type-meta); white-space: nowrap; }
+  .record-prov-section { gap: 12px; }
+  .record-prov-band { display: grid; gap: 7px; min-width: 0; }
+  .record-prov-label {
+    margin: 0;
+    font-size: var(--type-meta);
+    font-weight: 660;
+    color: var(--on-surface-variant);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
-  .record-flow-side {
-    position: static;
+  .record-row { display: grid; gap: 5px; padding: 9px 11px; color: inherit; text-decoration: none; }
+  .record-row:hover .record-row-title { color: var(--primary); }
+  .record-row-title { display: block; font-size: var(--type-body-sm); color: var(--on-surface); overflow-wrap: anywhere; }
+  .record-row-text { font-size: var(--type-body-sm); line-height: 1.5; color: var(--on-surface); overflow-wrap: anywhere; }
+  .record-row-link { color: var(--primary); font-size: var(--type-meta); font-weight: 600; }
+  .record-chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .record-meta { color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.5; overflow-wrap: anywhere; margin: 0; }
+  .record-neighbor {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .record-neighbor-body { min-width: 0; flex: 1; }
+
+  .record-timeline { list-style: none; display: grid; margin: 0; padding: 0 0 0 10px; border-inline-start: 2px solid var(--outline-variant); }
+  .record-timeline li { position: relative; padding: 6px 0 6px 12px; }
+  .record-timeline li::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: -6px;
+    top: 14px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--surface-container-highest);
+    border: 2px solid var(--outline);
+  }
+  .record-timeline li[data-verdict="correct"]::before { background: var(--primary); border-color: var(--primary); }
+  .record-timeline li[data-verdict="incorrect"]::before { background: var(--tertiary); border-color: var(--tertiary); }
+  .record-timeline-link { display: grid; gap: 4px; color: inherit; text-decoration: none; }
+
+  .record-flow-actions { display: grid; gap: 8px; min-width: 0; }
+  .record-action-bar { display: flex; gap: 8px; flex-wrap: wrap; }
+  .record-related-list { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; }
+  .record-related-list a { color: var(--primary); font-weight: 600; }
+
+  @media (max-width: 600px) {
+    .record-flow { max-width: none; }
+    .record-body { border-radius: var(--shape-md); }
   }
 }

@@ -1,31 +1,20 @@
 export const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
 
-export function isUlid(value: unknown): value is string {
-  return typeof value === 'string' && ULID_PATTERN.test(value);
-}
+export const isUlid = (value: unknown): value is string =>
+  typeof value === 'string' && ULID_PATTERN.test(value);
 
-/** Returns trimmed non-empty string, or undefined. */
 export function readTrimmed(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** Returns original string when non-blank, otherwise fallback. */
-export function readNonEmptyString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
-}
+export const readNonEmptyString = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' && value.trim().length > 0 ? value : fallback;
 
-/** Returns string or empty string (preserves whitespace when needed). */
-export function readRawString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-/** Picks the first trimmed non-empty string among candidate keys on a record. */
 export function pickString(record: Record<string, unknown>, ...keys: readonly string[]): string | undefined {
   for (const key of keys) {
     const clean = readTrimmed(record[key]);
@@ -34,32 +23,18 @@ export function pickString(record: Record<string, unknown>, ...keys: readonly st
   return undefined;
 }
 
-export function readNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-export function readNumeric(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
+export const readNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
 export function readSafeInt(value: unknown, min?: number): number | undefined {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined;
-  if (min !== undefined && value < min) return undefined;
-  return value;
+  return min !== undefined && value < min ? undefined : value;
 }
 
-export function readBoolean(value: unknown, fallback = false): boolean {
-  return typeof value === 'boolean' ? value : fallback;
-}
+export const readBoolean = (value: unknown, fallback = false): boolean =>
+  typeof value === 'boolean' ? value : fallback;
 
-export function clampUnit(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
+export const clampUnit = (value: number): number => Math.max(0, Math.min(1, value));
 
 export function readStringList(value: unknown, dedupe = false): string[] {
   if (!Array.isArray(value)) return [];
@@ -71,10 +46,7 @@ export function readStringList(value: unknown, dedupe = false): string[] {
   return items;
 }
 
-export function readArray<T>(
-  value: unknown,
-  mapper: (entry: unknown, index: number) => T | null | undefined,
-): T[] {
+export function readArray<T>(value: unknown, mapper: (entry: unknown, index: number) => T | null | undefined): T[] {
   if (!Array.isArray(value)) return [];
   const result: T[] = [];
   for (let i = 0; i < value.length; i += 1) {
@@ -86,66 +58,24 @@ export function readArray<T>(
 
 export function safeParseJson<T = unknown>(raw: string | null | undefined): T | null {
   if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
+  try { return JSON.parse(raw) as T; } catch { return null; }
 }
 
-export function normalizeConceptTags(tags: readonly string[] | undefined, max = 6): string[] {
-  return [...new Set(tags?.map((tag) => tag.trim()).filter(Boolean) ?? [])].slice(0, max);
-}
-
-export function readFileAsDataUrl(file: File, errorMessage = '图片预览读取失败'): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error(errorMessage));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error(errorMessage));
-    reader.readAsDataURL(file);
-  });
-}
+export const normalizeConceptTags = (tags: readonly string[] | undefined, max = 6): string[] =>
+  [...new Set(tags?.map((tag) => tag.trim()).filter(Boolean) ?? [])].slice(0, max);
 
 export type QuickPaperResult =
   | { readonly kind: 'paper'; readonly paperId: string; readonly href?: string }
   | { readonly kind: 'empty'; readonly message: string };
 
-export function parseQuickPaperResponse(
-  result: unknown,
-  emptyFallback = '该知识点暂时还没有可自测的题目。',
-): QuickPaperResult {
+export function parseQuickPaperResponse(result: unknown, emptyFallback = '该知识点暂时还没有可自测的题目。'): QuickPaperResult {
   if (!isRecord(result)) throw new Error('抽题响应格式无法识别。');
-  if (result.kind === 'empty') {
-    const message = pickString(result, 'reason', 'message') ?? emptyFallback;
-    return { kind: 'empty', message };
-  }
+  if (result.kind === 'empty') return { kind: 'empty', message: pickString(result, 'reason', 'message') ?? emptyFallback };
   const nestedId = isRecord(result.paper) ? result.paper.id : undefined;
   const paperId = readTrimmed(result.paperId ?? nestedId ?? result.id);
-  if (paperId) {
-    const href = readTrimmed(result.href);
-    return { kind: 'paper', paperId, ...(href ? { href } : {}) };
-  }
-  throw new Error('抽题响应未包含试卷标识。');
-}
-
-export async function fetchOptionalJson(url: string, signal?: AbortSignal): Promise<unknown | null> {
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      ...(signal ? { signal } : {}),
-    });
-    if (!response.ok) return null;
-    const contentType = response.headers.get('content-type') ?? '';
-    if (contentType && !contentType.toLowerCase().includes('json')) return null;
-    return await response.json().catch(() => null);
-  } catch {
-    return null;
-  }
+  if (!paperId) throw new Error('抽题响应未包含试卷标识。');
+  const href = readTrimmed(result.href);
+  return { kind: 'paper', paperId, ...(href ? { href } : {}) };
 }
 
 export type StructuredBankAnswerRow = {
@@ -162,9 +92,7 @@ export function parseStructuredBankAnswerRows(raw: string, emptyAsArray = false)
   if (!Array.isArray(parsed)) return null;
   const rows: StructuredBankAnswerRow[] = [];
   for (const entry of parsed) {
-    if (!isRecord(entry) || typeof entry.slotId !== 'string' || typeof entry.path !== 'string' || !isRecord(entry.value)) {
-      return null;
-    }
+    if (!isRecord(entry) || typeof entry.slotId !== 'string' || typeof entry.path !== 'string' || !isRecord(entry.value)) return null;
     rows.push({ slotId: entry.slotId, path: entry.path, value: entry.value });
   }
   return rows;

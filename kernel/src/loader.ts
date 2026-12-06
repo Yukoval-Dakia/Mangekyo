@@ -10,29 +10,21 @@ export type LoadedModule = {
   readonly commands: ReadonlyMap<string, Record<string, unknown>>;
   readonly derivers: ReadonlyMap<string, Record<string, unknown>>;
 };
-
 export type ImportModuleFile = (filename: string) => Promise<unknown>;
 
-async function importFile(filename: string): Promise<unknown> {
-  return import(pathToFileURL(filename).href);
-}
+const importFile = (filename: string): Promise<unknown> => import(pathToFileURL(filename).href);
 
 function defaultExport(exports: unknown, filename: string): unknown {
   if (typeof exports !== 'object' || exports === null || !('default' in exports)) {
     throw new Error(`${filename} must have one default declaration export`);
   }
-  const keys = Object.keys(exports);
-  if (keys.some((key) => key !== 'default')) {
+  if (Object.keys(exports).some(key => key !== 'default')) {
     throw new Error(`${filename} must not export named declarations`);
   }
   return exports.default;
 }
 
-async function declarations(
-  directory: string,
-  kind: 'fact' | 'slot' | 'command' | 'deriver',
-  importModule: ImportModuleFile,
-): Promise<Record<string, unknown>[]> {
+async function declarations(directory: string, kind: 'fact' | 'slot' | 'command' | 'deriver', importModule: ImportModuleFile) {
   let entries;
   try {
     entries = await readdir(directory, { withFileTypes: true });
@@ -41,9 +33,8 @@ async function declarations(
     throw error;
   }
   const files = entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts'))
-    .map((entry) => entry.name)
-    .sort();
+    .filter(e => e.isFile() && e.name.endsWith('.ts') && !e.name.endsWith('.test.ts'))
+    .map(e => e.name).sort();
   const loaded: Record<string, unknown>[] = [];
   for (const file of files) {
     const filename = path.join(directory, file);
@@ -52,9 +43,9 @@ async function declarations(
   return loaded;
 }
 
-function index(declarations: Record<string, unknown>[], label: string): Map<string, Record<string, unknown>> {
+function index(items: Record<string, unknown>[], label: string) {
   const result = new Map<string, Record<string, unknown>>();
-  for (const declaration of declarations) {
+  for (const declaration of items) {
     const key = label === 'deriver name' ? declaration.name : declaration.type;
     if (typeof key !== 'string') throw new Error(`${label} has no public name`);
     if (result.has(key)) throw new Error(`Duplicate ${label}: ${key}`);
@@ -63,22 +54,17 @@ function index(declarations: Record<string, unknown>[], label: string): Map<stri
   return result;
 }
 
-export async function loadModuleDirectory(
-  directory: string,
-  importModule: ImportModuleFile = importFile,
-): Promise<LoadedModule> {
+export async function loadModuleDirectory(directory: string, importModule: ImportModuleFile = importFile): Promise<LoadedModule> {
   const moduleFile = path.join(directory, 'module.ts');
-  const definition = declarationOf(
-    defaultExport(await importModule(moduleFile), moduleFile),
-    'module',
-  ) as unknown as ModuleDefinition;
-  const facts = await declarations(path.join(directory, 'facts'), 'fact', importModule);
-  const slots = await declarations(path.join(directory, 'slots'), 'slot', importModule);
-  const commands = await declarations(path.join(directory, 'commands'), 'command', importModule);
-  const derivers = await declarations(path.join(directory, 'derivers'), 'deriver', importModule);
+  const definition = declarationOf(defaultExport(await importModule(moduleFile), moduleFile), 'module') as unknown as ModuleDefinition;
+  const [facts, slots, commands, derivers] = await Promise.all([
+    declarations(path.join(directory, 'facts'), 'fact', importModule),
+    declarations(path.join(directory, 'slots'), 'slot', importModule),
+    declarations(path.join(directory, 'commands'), 'command', importModule),
+    declarations(path.join(directory, 'derivers'), 'deriver', importModule),
+  ]);
   for (const deriver of derivers) {
-    const slot = deriver.slot;
-    if (typeof slot !== 'string' || !slots.some((candidate) => candidate.type === slot)) {
+    if (typeof deriver.slot !== 'string' || !slots.some(candidate => candidate.type === deriver.slot)) {
       throw new Error(`Deriver ${String(deriver.name)} references an undeclared slot`);
     }
   }

@@ -1,4 +1,4 @@
-import { isOpaqueUlid } from './ref.ts';
+import { isOpaqueUlid, isUuidV4 } from './ref.ts';
 
 export const coordinatorWorkflowType = 'mangekyoCoordinator';
 export const coordinatorWakeSignal = 'wakeCoordinator';
@@ -13,9 +13,7 @@ export type CoordinatorDecision =
   | { status: 'waiting'; recheckAtMs?: number }
   | { status: 'disabled' };
 
-export function isCoordinatorRef(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
-}
+export const isCoordinatorRef = isUuidV4;
 
 export function isCoordinatorRequest(request: CoordinatorRequest): boolean {
   return isCoordinatorRef(request?.coordinatorRef)

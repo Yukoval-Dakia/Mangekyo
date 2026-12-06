@@ -101,39 +101,26 @@ function toCaseResult(caseId: string, outcome: SpawnedOutcome, input: Normalized
   return { caseId, status: 'runtime_error', durationMs, exitCode: outcome.exitCode ?? 1, ...diagnostics };
 }
 
-// Process mode boundary: same host uid but zero ambient env, no writable shared state,
-// read-only staged sources, Node --permission deny-by-default for JS/TS, rlimits for
-// Python, per-case scratch directories and group-wide SIGKILL on every limit breach.
 async function runInProcessMode(input: NormalizedRequest): Promise<CodeSandboxRunReportWire> {
-  const startedAt = Date.now();
-  const deadlineAt = startedAt + totalBudgetOf(input);
-  const tmpRoot = await realpath(tmpdir());
+  const startedAt = Date.now(), deadlineAt = startedAt + totalBudgetOf(input), tmpRoot = await realpath(tmpdir());
   const results: CaseResult[] = [];
-  let timedOut = false;
-  let peakRssKb = 0;
-  let compileError: string | undefined;
+  let timedOut = false, peakRssKb = 0, compileError: string | undefined;
   throwIfAborted(input.signal);
   const preBudget = Math.min(5000, Math.max(2000, input.limits.timeoutMs), Math.max(1, deadlineAt - Date.now()));
-  const preMaxBytes = Math.max(input.limits.maxOutputBytes, PRECHECK_DIAGNOSTIC_BYTES);
   const precheck = await withCaseRun(tmpRoot, input, (student, caseDir) =>
-    spawnCase(student, caseDir, input, 'check', preBudget, preMaxBytes));
+    spawnCase(student, caseDir, input, 'check', preBudget, Math.max(input.limits.maxOutputBytes, PRECHECK_DIAGNOSTIC_BYTES)));
   if (precheck.kind === 'aborted') throwIfAborted(input.signal);
   peakRssKb = Math.max(peakRssKb, precheck.rssKb);
   if (!(precheck.kind === 'exit' && precheck.exitCode === 0)) {
-    // A precheck starved by the shrinking total budget is an honest overall timeout
-    // (ungradable downstream), never a fabricated zero-score syntax error.
     if (precheck.kind === 'timeout' && (preBudget < 2000 || Date.now() >= deadlineAt)) timedOut = true;
     else {
       const detail = precheck.stderr.trim();
-      const fallback = precheck.kind === 'timeout' ? '语法预检超时（疑似资源耗尽构造）。' : '语法预检失败。';
-      compileError = capText(detail.length > 0 ? detail : fallback, input.limits.maxOutputBytes);
+      compileError = capText(detail || (precheck.kind === 'timeout' ? '语法预检超时（疑似资源耗尽构造）。' : '语法预检失败。'), input.limits.maxOutputBytes);
       const exitCode = precheck.exitCode ?? 1;
-      for (const testCase of input.cases) {
-        results.push({ caseId: testCase.caseId, status: 'syntax_error', durationMs: 0, stderr: compileError, exitCode });
-      }
+      for (const tc of input.cases) results.push({ caseId: tc.caseId, status: 'syntax_error', durationMs: 0, stderr: compileError, exitCode });
     }
   } else {
-    for (const testCase of input.cases) {
+    for (const tc of input.cases) {
       throwIfAborted(input.signal);
       const remaining = deadlineAt - Date.now();
       if (remaining <= 0) {
@@ -142,20 +129,14 @@ async function runInProcessMode(input: NormalizedRequest): Promise<CodeSandboxRu
       }
       const budget = Math.min(input.limits.timeoutMs, remaining);
       const outcome = await withCaseRun(tmpRoot, input, (student, caseDir) =>
-        spawnCase(student, caseDir, input, 'run', budget, input.limits.maxOutputBytes, testCase.input));
+        spawnCase(student, caseDir, input, 'run', budget, input.limits.maxOutputBytes, tc.input));
       if (outcome.kind === 'aborted') throwIfAborted(input.signal);
       peakRssKb = Math.max(peakRssKb, outcome.rssKb);
-      results.push(toCaseResult(testCase.caseId, outcome, input));
-      // Only a genuine case timeout starved by the shrinking total budget counts as
-      // an overall timeout; a passing case that merely finishes near the deadline is not.
-      const starved = outcome.kind === 'timeout' && (budget < input.limits.timeoutMs || Date.now() >= deadlineAt);
-      if (starved) timedOut = true;
+      results.push(toCaseResult(tc.caseId, outcome, input));
+      if (outcome.kind === 'timeout' && (budget < input.limits.timeoutMs || Date.now() >= deadlineAt)) timedOut = true;
     }
   }
-  return assembleReport({
-    input, startedAt, results, timedOut, peakRssKb,
-    ...(compileError === undefined ? {} : { compileError }),
-  });
+  return assembleReport({ input, startedAt, results, timedOut, peakRssKb, ...(compileError === undefined ? {} : { compileError }) });
 }
 
 export async function runCodeSandbox(request: CodeSandboxRunRequest): Promise<CodeSandboxRunReportWire> {

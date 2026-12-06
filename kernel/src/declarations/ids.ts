@@ -1,11 +1,14 @@
-export type Brand<Value, Name extends string> = Value & { readonly __brand: Name };
+import type {
+  Brand,
+  CommandId,
+  DerivationId,
+  FactId,
+  LearnerId,
+  Revision,
+  Tick,
+} from '../../../packages/contracts/primitives.ts';
 
-export type LearnerId = Brand<string, 'LearnerId'>;
-export type FactId = Brand<string, 'FactId'>;
-export type CommandId = Brand<string, 'CommandId'>;
-export type DerivationId = Brand<string, 'DerivationId'>;
-export type Tick = Brand<string, 'Tick'>;
-export type Revision = Brand<number, 'Revision'>;
+export type { Brand, CommandId, DerivationId, FactId, LearnerId, Revision, Tick };
 
 function ulid<Id extends string>(value: string, kind: string): Id {
   if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) {

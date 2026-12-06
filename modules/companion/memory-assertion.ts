@@ -1,8 +1,9 @@
 import { factId, type FactId, type Revision, type Tick } from '@mangekyo/kernel';
-import { memoryReviewRequest, type MemoryReviewDirection } from './memory-review.ts';
+import { memoryReviewRequest, type MemoryReviewDirection } from './understanding.ts';
 
 export const memoryAssertionType = 'companion.memoryAssertion';
 export const manageMemoryAssertionCommand = 'companion.manageMemoryAssertion';
+export const hiddenMemoryPurpose = 'memory-undo';
 export const memoryLinkKinds = ['source', 'concept', 'family'] as const;
 export type MemoryLink = { kind: typeof memoryLinkKinds[number]; id: FactId };
 
@@ -75,7 +76,6 @@ export function memoryAssertionInput(value: unknown) {
   if (input.action === 'retract') return { action: input.action, id, expectedRev: revision(input.expectedRev) } as const;
   if (input.action === 'teaching' && typeof input.enabled === 'boolean')
     return { action: input.action, id, expectedRev: revision(input.expectedRev), enabled: input.enabled } as const;
-  if (input.action !== 'save') throw new Error('记忆操作无效。');
-  const expectedRev = input.expectedRev === undefined ? undefined : revision(input.expectedRev);
-  return { action: input.action, id, expectedRev, data: assertionData(input.data) } as const;
+  if (input.action === 'save') throw new Error('旧版 V1 记忆断言写入已退役，请使用 V2 实证理解。');
+  throw new Error('记忆操作无效。');
 }

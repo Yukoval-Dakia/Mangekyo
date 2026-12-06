@@ -1,5 +1,5 @@
 import { defineDeriver, type DerivationId, type GatherContext } from '@mangekyo/kernel';
-import { reconcileRetention, reconciliationType, type RetentionForecast, type RetentionObservation } from '../retention.ts';
+import { reconcileRetention, reconciliationType, type RetentionForecast, type RetentionObservation } from '../views/retention.ts';
 
 type Input = { forecastId: DerivationId; forecast: RetentionForecast; observation: RetentionObservation };
 

@@ -1,7 +1,7 @@
 import { factId, learnerId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { checkTextbookBasis, isPurposeWidenedContinuation } from '../asset.ts';
-import { KnowledgeEdgeBasisError, readKnowledgeUse } from '../knowledge-edge.ts';
+import { checkTextbookBasis, isPurposeWidenedContinuation } from '../views/asset-contract.ts';
+import { KnowledgeEdgeBasisError, readKnowledgeUse } from '../views/knowledge-edge.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const id = factId('01KFS4AAA00000000000000002');

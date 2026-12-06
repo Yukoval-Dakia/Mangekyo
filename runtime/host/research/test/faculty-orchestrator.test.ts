@@ -1,0 +1,211 @@
+import { describe, expect, it } from 'vitest';
+import { zeroEffectCircuitState, type ZeroEffectOutcome } from '../../../../modules/companion/data-entropy.ts';
+import { beatBudgetSplit } from '../../../../modules/companion/faculty-overview.ts';
+import { directiveMatchesEvent, standingDirective } from '../../../../modules/companion/standing-directive.ts';
+import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
+import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
+import {
+  dreamingAdmission, dreamingFailureCircuitState,
+  type DreamingFailureRecord,
+} from '../faculty-orchestrator.ts';
+import {
+  classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
+} from '../faculty-orchestrator.ts';
+import { appendDreamingOutcome, dreamingOutcomeState, MAX_DREAMING_OUTCOME_WINDOW } from '../../../../modules/companion/dreaming-outcome.ts';
+
+function zeroEffects(count: number, atMs: number): ZeroEffectOutcome[] {
+  return Array.from({ length: count }, (_, index) => ({ atMs: atMs - index * 1000, wroteFactCount: 0 }));
+}
+
+function failures(count: number, atMs: number): DreamingFailureRecord[] {
+  return Array.from({ length: count }, (_, index) => ({ atMs: atMs - index * 1000, failed: true }));
+}
+
+describe('zero-effect breaker (two consecutive empty writebacks)', () => {
+  it('opens after exactly two consecutive zero-effect outcomes and backs off exponentially', () => {
+    const nowMs = 1_000_000;
+    expect(zeroEffectCircuitState(zeroEffects(1, nowMs), nowMs).open).toBe(false);
+    const tripped = zeroEffectCircuitState(zeroEffects(2, nowMs), nowMs);
+    expect(tripped.open).toBe(true);
+    expect(tripped.cooldownUntilMs).toBeGreaterThan(nowMs);
+    const longer = zeroEffectCircuitState(zeroEffects(4, nowMs), nowMs);
+    expect(longer.cooldownUntilMs!).toBeGreaterThanOrEqual(tripped.cooldownUntilMs!);
+  });
+
+  it('closes as soon as any run persists writes, regardless of earlier strikes', () => {
+    const nowMs = 1_000_000;
+    const outcomes = [{ atMs: nowMs, wroteFactCount: 1 }, ...zeroEffects(3, nowMs - 1000)];
+    expect(zeroEffectCircuitState(outcomes, nowMs).open).toBe(false);
+  });
+
+  it('reopens after the cooldown expires', () => {
+    const nowMs = 1_000_000;
+    const tripped = zeroEffectCircuitState(zeroEffects(2, nowMs), nowMs);
+    expect(zeroEffectCircuitState(zeroEffects(2, nowMs), tripped.cooldownUntilMs! + 1).open).toBe(false);
+  });
+});
+
+describe('dreaming failure circuit (three consecutive failures)', () => {
+  it('trips only at three consecutive failures and resets on success', () => {
+    const nowMs = 1_000_000;
+    expect(dreamingFailureCircuitState(failures(2, nowMs), nowMs).open).toBe(false);
+    expect(dreamingFailureCircuitState(failures(3, nowMs), nowMs).open).toBe(true);
+    const mixed = [{ atMs: nowMs, failed: false }, ...failures(3, nowMs - 1000)];
+    expect(dreamingFailureCircuitState(mixed, nowMs).open).toBe(false);
+  });
+});
+
+describe('85/15 beat budget split', () => {
+  it('caps exploration at 15% for medium and slow beats', () => {
+    const split = beatBudgetSplit('medium', 1);
+    expect(split.explorationUsd).toBeCloseTo(0.15, 4);
+    expect(split.maintenanceUsd).toBeCloseTo(0.85, 4);
+    expect(beatBudgetSplit('slow', 2).explorationUsd).toBeCloseTo(0.3, 4);
+  });
+
+  it('fast beats are pure maintenance and non-positive budgets yield zero', () => {
+    expect(beatBudgetSplit('fast', 1).explorationUsd).toBe(0);
+    expect(beatBudgetSplit('medium', 0)).toEqual({ maintenanceUsd: 0, explorationUsd: 0 });
+  });
+});
+
+describe('standing directive pre-filter', () => {
+  const base = { text: '盯着课堂录音库', status: 'active' as const, directivesVersion: 1 as const, fireCount: 0 };
+  it('keyword matches are lowercase-insensitive and paused directives never fire', () => {
+    const keyword = standingDirective({ ...base, match: { kind: 'keywords', keywords: ['notion', '录音'] } });
+    expect(directiveMatchesEvent(keyword, { kind: 'connector.delta', summary: 'Notion 新增了一条录音笔记' })).toBe(true);
+    expect(directiveMatchesEvent(keyword, { kind: 'connector.delta', summary: '无关变更' })).toBe(false);
+    expect(directiveMatchesEvent({ ...keyword, status: 'paused' }, { kind: 'connector.delta', summary: 'Notion 录音' })).toBe(false);
+  });
+
+  it('event_kinds matches exactly while any_delta matches everything', () => {
+    const kinds = standingDirective({ ...base, match: { kind: 'event_kinds', eventKinds: ['connector.delta'] } });
+    expect(directiveMatchesEvent(kinds, { kind: 'connector.delta', summary: '' })).toBe(true);
+    expect(directiveMatchesEvent(kinds, { kind: 'learning.milestone', summary: '' })).toBe(false);
+    const any = standingDirective({ ...base, match: { kind: 'any_delta' } });
+    expect(directiveMatchesEvent(any, { kind: 'learning.milestone', summary: '' })).toBe(true);
+  });
+});
+
+describe('cruise output suppression and caps', () => {
+  const input: FacultyCruiseInput = {
+    beat: 'medium', currentDate: '2026-12-05', nowMs: 1_000_000,
+    maintenanceUsd: 0.85, explorationUsd: 0.15,
+    overview: {
+      pendingTodos: [], revisitCandidates: [], recentSignals: [],
+      dismissedKeys: ['dismissed-key'], inquiryBacklog: [], entropyTop: [],
+      activeWatches: [{ dedupKey: 'watched-key', expiresAtMs: 2_000_000 }],
+      firedWatches: [],
+    },
+    mandateTexts: [],
+  };
+  const nowDecision = (key: string) => ({
+    decision: 'Now', dedupKey: key, goal: '修订旧讲义', scopeKey: `scope-${key}`, budgetUsd: 0.1, rationale: '发现旧讲义与新证据矛盾',
+  });
+
+  it('suppresses decisions whose keys are dismissed or already watched', () => {
+    const output = parseFacultyCruiseOutput({
+      decisions: [nowDecision('dismissed-key'), nowDecision('watched-key'), nowDecision('fresh-key')],
+    }, input);
+    expect(output.decisions.map(decision => decision.dedupKey)).toEqual(['fresh-key']);
+  });
+
+  it('caps decisions at four and drops duplicate dedup keys', () => {
+    const output = parseFacultyCruiseOutput({
+      decisions: ['key-a', 'key-a', 'key-b', 'key-c', 'key-d', 'key-e'].map(nowDecision),
+    }, input);
+    expect(output.decisions).toHaveLength(4);
+    expect(output.decisions.map(decision => decision.dedupKey)).toEqual(['key-a', 'key-b', 'key-c', 'key-d']);
+  });
+
+  it('charges the whole batch against the lane cap, including inquiry proposals', () => {
+    const decisions = ['first', 'second', 'third'].map(key => ({ ...nowDecision(key), budgetUsd: 0.55 }));
+    const result = parseFacultyCruiseOutput({ decisions, inquiryProposals: [
+      { dedupKey: 'over-budget', kind: 'reverify_stale_exam_spec', rationale: '回查依据', suggestedSmallBudget: 0.01 },
+    ] }, input);
+    expect(result.decisions.map(decision => decision.decision === 'Now' && decision.budgetUsd)).toEqual([0.55, 0.30]);
+    expect(result.inquiryProposals).toEqual([]);
+  });
+});
+
+it('rejects a blind-review finding whose quote cannot be verified against the draft', () => {
+  const input = { targetArtifactId: 'p', targetKind: 'textbook_page' as const, artifactTitle: '标题',
+    artifactBody: '第一段正文', antiPatterns: [], localRubricOverlays: [] };
+  const finding = { severity: 'blocker', category: 'step_skip', detail: '推导跳步', evidenceQuote: '第一段' };
+  const parse = (evidenceQuote: string) => facultyBlindRehearsalSkill.parse(
+    { verdict: 'pass', findings: [{ ...finding, evidenceQuote }] }, '', input,
+  );
+  expect(parse('第一段').verdict).toBe('rework');
+  expect(() => parse('不存在的引文')).toThrow();
+});
+
+it('requires a verifiable original-source quote before approving a draft', () => {
+  const input = { targetArtifactId: 'p', targetKind: 'textbook_page' as const, artifactTitle: '区间',
+    artifactBody: '核对两段边界。', antiPatterns: [], localRubricOverlays: [],
+    sources: [{ id: 'source', title: '原作', excerpt: '两处边界需要分别检查。' }] };
+  const review = (quote: string) => facultyBlindRehearsalSkill.parse({
+    verdict: 'pass', findings: [], checkedSources: [{ id: 'source', quote }],
+  }, '', input);
+  expect(review('核对两段边界').verdict).toBe('rework');
+  expect(review('分别检查').verdict).toBe('pass');
+});
+
+describe('beat classification', () => {
+  it('explicit hints win, event wakes are fast, absence is medium', () => {
+    expect(classifyCruiseBeat({ beat: 'slow' })).toBe('slow');
+    expect(classifyCruiseBeat({ eventKind: 'connector.delta' })).toBe('fast');
+    expect(classifyCruiseBeat(undefined)).toBe('medium');
+    expect(classifyCruiseBeat({})).toBe('medium');
+  });
+});
+
+describe('dreaming admission', () => {
+  it('zero-effect circuit wins over failure circuit and reports cooldown', () => {
+    const nowMs = 1_000_000;
+    const decision = dreamingAdmission({
+      zeroEffectOutcomes: zeroEffects(2, nowMs),
+      failures: [],
+      nowMs,
+    });
+    expect(decision.status).toBe('skip');
+    if (decision.status === 'skip') expect(decision.reason).toBe('zero_effect_circuit');
+    expect(dreamingAdmission({ zeroEffectOutcomes: [], failures: [], nowMs }).status).toBe('run');
+  });
+});
+
+describe('dreaming outcome window', () => {
+  it('appends are bounded and malformed entries parse away', () => {
+    let state = dreamingOutcomeState({ outcomes: [], outcomeVersion: 1 });
+    for (let index = 0; index < MAX_DREAMING_OUTCOME_WINDOW + 5; index += 1) {
+      state = appendDreamingOutcome(state, { atMs: index + 1, failed: false, wroteFactCount: 1, netReduction: 0 });
+    }
+    expect(state.outcomes).toHaveLength(MAX_DREAMING_OUTCOME_WINDOW);
+    expect(state.outcomes[0]!.atMs).toBe(6);
+    expect(dreamingOutcomeState({ outcomes: 'garbage', outcomeVersion: 1 }).outcomes).toHaveLength(0);
+  });
+});
+
+describe('frozen envelope conformance', () => {
+  it('Now keeps the validated entrypoint and budget, Dismiss carries cooldown', () => {
+    const nowEnvelope = toOrchestratorDecisionEnvelope({
+      decision: 'Now', dedupKey: 'key-frozen', goal: 'g', scopeKey: 's', budgetUsd: 0.4,
+      needsBlindReview: true, entrypoint: 'playbook-distiller', rationale: 'r',
+    });
+    expect(nowEnvelope).toMatchObject({ decision: 'Now', entrypoint: 'playbook-distiller', budgetUsd: 0.4 });
+    const dismiss = toOrchestratorDecisionEnvelope({ decision: 'Dismiss', dedupKey: 'key-gone', dismissReason: '否定', coolDownDays: 30 });
+    expect(dismiss).toMatchObject({ decision: 'Dismiss', dismissReason: '否定', coolDownDays: 30 });
+  });
+
+  it('step outcome drops invalid refs instead of crashing the lane crossing', () => {
+    const outcome = conformFlywheelStepOutcome({
+      status: 'mutated',
+      wroteFactRefs: [
+        { id: 'f1', rev: 2, type: 'content.textbookPage' },
+        { id: 'bad', rev: 0, type: 'content.textbookPage' },
+      ],
+    });
+    expect(outcome.wroteFactRefs).toHaveLength(1);
+    expect(outcome.wroteFactRefs[0]).toMatchObject({ id: 'f1', rev: 2 });
+  });
+});
+

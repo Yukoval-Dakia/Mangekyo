@@ -1,15 +1,15 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { assetType, questionAsset } from '../asset.ts';
-import { fields, pageId, record, revision } from '../parse.ts';
-import { parseQuestionDisposition, readQuestionState } from '../question-state.ts';
+import { assetType, questionAsset } from '../views/asset-contract.ts';
+import { fields, pageId, record, revision } from '../views/parse.ts';
+import { parseQuestionDisposition, readQuestionState } from '../views/question-state.ts';
 
 export default defineCommand({
-  type: 'content.disposeQuestion',
-  destructive: true,
+  type: 'content.disposeQuestion', destructive: true,
   schema: { parse(input: unknown) {
     const value = record(input);
     fields(value, 'id', 'expectedRev', 'stateRev', 'disposition');
-    return { id: pageId(value.id), expectedRev: revision(value.expectedRev),
+    return {
+      id: pageId(value.id), expectedRev: revision(value.expectedRev),
       stateRev: revision(value.stateRev), disposition: parseQuestionDisposition(value.disposition),
     };
   } },
@@ -22,7 +22,8 @@ export default defineCommand({
     const restrictions = disposition.action === 'recheck' ? state.restrictions
       : state.restrictions.filter(entry => entry.scope !== disposition.scope);
     if (disposition.action === 'stop' || disposition.action === 'withdraw') restrictions.push(disposition);
-    return [{ kind: 'correct', id: snapshot.ref.id, expectedRev: stateRev,
+    return [{
+      kind: 'correct', id: snapshot.ref.id, expectedRev: stateRev,
       data: { ...state, restrictions, last: disposition, recheck: state.recheck + Number(disposition.action === 'recheck') },
     }];
   },

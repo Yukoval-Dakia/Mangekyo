@@ -3,26 +3,33 @@
 # 说明：docs/deploy/self-hosted.md
 
 FROM node:26.10.0-bookworm-slim AS base
-RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
+RUN npm install -g pnpm@10.33.0
 WORKDIR /app
 
 # ---- 依赖层：只复制清单，利用构建缓存 ----
 FROM base AS deps
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY kernel/package.json kernel/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
 COPY modules/activity/package.json modules/activity/package.json
 COPY modules/capture/package.json modules/capture/package.json
 COPY modules/companion/package.json modules/companion/package.json
 COPY modules/content/package.json modules/content/package.json
 COPY modules/learner/package.json modules/learner/package.json
 COPY modules/plan/package.json modules/plan/package.json
+COPY executors/agent-platform/package.json executors/agent-platform/package.json
+COPY executors/code-sandbox/package.json executors/code-sandbox/package.json
+COPY executors/connectors/package.json executors/connectors/package.json
 COPY executors/document-extraction/package.json executors/document-extraction/package.json
+COPY executors/llm-transport/package.json executors/llm-transport/package.json
+COPY executors/memory-engine/package.json executors/memory-engine/package.json
 COPY executors/python-deriver/package.json executors/python-deriver/package.json
+COPY ops/release-updater/package.json ops/release-updater/package.json
 COPY executors/teaching/package.json executors/teaching/package.json
 COPY executors/temporal/package.json executors/temporal/package.json
-COPY runtime/studio/package.json runtime/studio/package.json
+COPY runtime/host/package.json runtime/host/package.json
 COPY surfaces/web/package.json surfaces/web/package.json
-RUN pnpm install --frozen-lockfile --prefer-offline
+RUN pnpm install --frozen-lockfile --prefer-offline --fetch-retries 8 --fetch-retry-maxtimeout 120000
 
 # ---- 构建层：内核声明 + Web 前端 ----
 FROM base AS build
@@ -44,8 +51,13 @@ RUN apt-get update \
 COPY --from=docker:27.5.1-cli /usr/local/bin/docker /usr/local/bin/docker
 RUN python3 --version && docker --version
 COPY --from=build /app .
-# 数据目录：原件/配置/会话文件，compose 中挂载为持久卷。
-RUN mkdir -p /data/intake /data/config && chmod 700 /data /data/intake /data/config
+# 数据目录：原件/配置/会话文件与容器内自更新 release store，compose 中挂载为持久卷。
+RUN mkdir -p /data/intake /data/config /data/releases && chmod 700 /data /data/intake /data/config && chown -R node:node /data /app
 VOLUME ["/data"]
 EXPOSE 4317
-CMD ["pnpm", "--filter", "@mangekyo/studio", "exec", "tsx", "server.ts"]
+USER node
+# 默认由零 docker.sock 的 PID 1 更新监管器拉起 Studio；本地开发仍可覆盖 CMD 直接运行 @mangekyo/runtime-host。
+ENV MANGEKYO_CONTAINER_SUPERVISOR=1 \
+    MANGEKYO_RELEASE_STORE=/data/releases \
+    MANGEKYO_BOOTSTRAP_DIR=/app
+CMD ["node", "--import", "/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs", "ops/release-updater/main.ts"]

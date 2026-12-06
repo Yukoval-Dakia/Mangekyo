@@ -2,24 +2,15 @@ import {createContext, useContext, useEffect, useState, useSyncExternalStore, ty
 import {api, ApiError} from './api';
 import {capsuleLabel, type ReadingContextEntry} from './paper-reading-capsule';
 import {
-  CalcBindingBadge,
   CalcBindingStrip,
-  extractCalcBindingsFromUnknown,
   type CalcArtifactBinding,
-  type CalcBindingFreezeEntry,
-  type CalcBindingFreezeStatus,
   type CalcBindingsFreezeVerification,
-  type CalcMediaKind,
 } from './presentation/CalcBindingBadge';
 
 export {
-  CalcBindingBadge,
   CalcBindingStrip,
   type CalcArtifactBinding,
-  type CalcBindingFreezeEntry,
-  type CalcBindingFreezeStatus,
   type CalcBindingsFreezeVerification,
-  type CalcMediaKind,
 };
 
 function onVisibilityChange(notify: () => void) {
@@ -121,10 +112,8 @@ export function useQuestionPresentation(itemId: string) {
   // A successful snapshot covers the whole mount, including items omitted because they have no cards.
   const matchedItem = labels?.items.find(item => item.itemId === itemId);
   const confirmed = labels && (matchedItem?.readingContext ?? []);
-  const itemCalc = extractCalcBindingsFromUnknown(matchedItem);
-  const labelCalc = extractCalcBindingsFromUnknown(labels);
-  const calcBindings = itemCalc?.bindings ?? labelCalc?.bindings ?? providerBindings;
-  const calcVerification = itemCalc?.verification ?? labelCalc?.verification ?? providerVerification;
+  const calcBindings = matchedItem?.calcBindings ?? labels?.calcBindings ?? providerBindings;
+  const calcVerification = matchedItem?.calcVerification ?? labels?.calcVerification ?? providerVerification;
   return {
     paper,
     permit,

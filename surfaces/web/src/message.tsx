@@ -1,15 +1,16 @@
-import { createContext, lazy, Suspense, useContext } from 'react';
+import { createContext, lazy, memo, Suspense, useContext, useMemo } from 'react';
 import { SpeechReadAloudButton } from './shared/SpeechControls';
-import { stabilizeStreamingText } from './stream-delta';
 import { stripCitationsText, stripPendingCiteTail, type IndexedCitation } from './shell/inline-citations';
+import { ErrorBoundary } from './ui/ErrorBoundary';
+import { remendStreamingMarkdown } from './math-blocks';
+
 const MathText = lazy(() => import('./math-text'));
 
 export const ReadReply = createContext(false);
 
-export function Message({
+export const Message = memo(function Message({
   text,
   streaming = false,
-  citations,
   onNavigate,
 }: {
   text: string;
@@ -17,15 +18,21 @@ export function Message({
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const displayed = streaming ? stripPendingCiteTail(stabilizeStreamingText(text)) : text;
-  const fallbackText = stripCitationsText(displayed);
+  const readReply = useContext(ReadReply);
+  const displayed = streaming ? stripPendingCiteTail(remendStreamingMarkdown(text)) : text;
+  const spokenText = useMemo(
+    () => (!streaming && readReply ? stripCitationsText(text) : ''),
+    [streaming, readReply, text],
+  );
   return (
     <div className={`turn-message formatted-reply${streaming ? ' mk-streaming' : ''}`}>
-      <Suspense fallback={<p>{fallbackText}</p>}>
-        <MathText text={displayed} citations={citations} onNavigate={onNavigate} />
-      </Suspense>
-      {streaming && <span className="mk-stream-cursor" aria-hidden="true" />}
-      {useContext(ReadReply) && <SpeechReadAloudButton text={stripCitationsText(text)} />}
+      <ErrorBoundary scope="card" resetKey={displayed.slice(0, 64)} title="这段内容暂时无法格式化显示">
+        <Suspense fallback={<p>{stripCitationsText(displayed)}</p>}>
+          {/* 不向正文透传 citations，确保正文零 [1][2] 学术角标；依据统一收敛至文末 1 行淡尾注 */}
+          <MathText text={displayed} streaming={streaming} onNavigate={onNavigate} />
+        </Suspense>
+      </ErrorBoundary>
+      {!streaming && readReply && spokenText && <SpeechReadAloudButton text={spokenText} />}
     </div>
   );
-}
+});

@@ -1,6 +1,6 @@
 import type { FactId } from '@mangekyo/kernel';
-import { arithmeticPractice } from '@mangekyo/module-content/facts/arithmetic-practice';
-import { workbookAttempt } from './workbook-values.ts';
+import { arithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { workbookAttempt } from './views/workbook-values.ts';
 
 // Match a complete integer exercise, including commuted operands.
 function arithmeticStatement(prompt: string) {

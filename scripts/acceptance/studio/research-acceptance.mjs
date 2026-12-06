@@ -15,7 +15,7 @@ async function api(path, method = 'GET', data, status = 200) {
 }
 
 const settings = 'research/settings';
-assert.deepEqual(await api(settings), { enabled: false, revision: 0, paidBudget: 0 });
+assert.equal((await api(settings)).enabled, true);
 const paper = await api('papers', 'POST', { title: '矩形面积', questions: [
   { kind: 'numeric', prompt: '长 6 厘米、宽 4 厘米，面积是多少平方厘米？', answer: 24, tolerance: 0 },
 ] }, 201);
@@ -25,10 +25,11 @@ const { attempts: [attempt] } = await api(attempts, 'POST', { answers: { [questi
 const path = attempts + '/' + attempt.id + '/research';
 await api(path + '-permission', 'PUT', { revision: 1, allowed: true });
 assert.deepEqual(await api(path), { worksheet: null });
-await api(settings, 'PUT', { revision: 0, enabled: true });
-let view;
-view = await pollUntil(async () => (await api(path)).failure && await api(path), { attempts: 30, interval: 500 });
-assert.deepEqual(view, { worksheet: null, failure: 'model_unavailable' });
+const view = await pollUntil(async () => {
+  const current = await api(path);
+  return current.worksheet && current;
+}, { attempts: 30, interval: 500 });
+assert.equal(view.worksheet.method, 'deterministic-v1');
 assert.deepEqual(await api(path), view);
 await api(path + '/' + paper.id + '/source', 'GET', undefined, 404);
 await api(path + '-permission', 'PUT', { revision: 2, allowed: false });

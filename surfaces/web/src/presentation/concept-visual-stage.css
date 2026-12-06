@@ -1,0 +1,83 @@
+@layer surfaces {
+  .concept-visual-stage {
+    display: grid;
+    gap: 16px;
+    padding: clamp(14px, 2.6vw, 22px);
+    border-radius: 20px;
+    background: var(--surface-container-low);
+    border: 1px solid var(--line);
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .concept-visual-head { display: grid; gap: 8px; min-width: 0; }
+  .concept-visual-head p { margin: 0; color: var(--muted); font-size: var(--type-body-sm); line-height: var(--type-body-sm-leading); }
+  .concept-visual-head > span { justify-self: start; }
+  .concept-visual-head h2 { font-size: var(--type-title-lg); margin: 0; }
+  .concept-stage-readouts { display: flex; flex-wrap: wrap; gap: 5px 16px; color: var(--primary); font-weight: 650; font-variant-numeric: tabular-nums; }
+  .concept-stage-conclusion { margin: 0; font-size: var(--type-body-sm); }
+
+  .concept-formula-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
+
+  .concept-formula-card {
+    display: grid;
+    gap: 8px;
+    align-content: start;
+    padding: 14px;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--secondary-container) 58%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--line));
+    min-width: 0;
+  }
+  .concept-formula-card strong { font-size: 13.5px; }
+  .concept-formula-card small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+  .concept-formula-math {
+    display: grid;
+    place-items: center;
+    min-height: 72px;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    text-align: center;
+  }
+  .concept-formula-math .katex-display { margin: 0; padding: 0; max-width: 100%; }
+  .concept-formula-math :is(.katex, > *) { min-width: 0; max-width: 100%; }
+
+  .concept-comparison-card {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+    padding: 14px;
+    border-radius: 18px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    min-width: 0;
+  }
+  .concept-comparison-card > div { display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .concept-comparison-card p { margin: 0; font-size: 13.5px; line-height: 1.65; }
+
+  .concept-visual-stage .av-sheet {
+    max-width: none;
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 20px;
+    box-shadow: none;
+    background: transparent;
+    padding: 0;
+  }
+  .concept-visual-stage .av-sheet section:first-child { margin-top: 0; }
+  .concept-visual-stage .av-figure svg { max-height: 230px; }
+
+  @media (max-width: 599px) {
+    .concept-visual-stage { padding: 12px; border-radius: 18px; }
+    .concept-formula-grid { grid-template-columns: minmax(0, 1fr); }
+    .concept-visual-stage .av-figure { padding: 10px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .concept-visual-stage, .concept-visual-stage * { scroll-behavior: auto; }
+  }
+}

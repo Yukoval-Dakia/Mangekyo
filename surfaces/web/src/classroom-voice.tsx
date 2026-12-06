@@ -1,134 +1,172 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Icon } from './icons';
+import { speakLocal, stopActiveSpeech, useLocalSpeech } from './shared/local-speech';
+import { Button } from './ui';
 
 type Recognition = {
-  lang: string;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult: ((event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  lang: string; interimResults?: boolean; start(): void; stop(): void; abort(): void;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
   onend: (() => void) | null;
 };
 
 function recognizer() {
-  const browser = window as Window & {
-    SpeechRecognition?: new () => Recognition;
-    webkitSpeechRecognition?: new () => Recognition;
-  };
-  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+  if (typeof window === 'undefined') return undefined;
+  const w = window as Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
-export function Dictation({ append }: { append(text: string): void }) {
+function useStopOnHide(onStop: () => void, resetKey?: string) {
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden) onStop();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', onStop);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', onStop);
+      onStop();
+    };
+  }, [onStop, resetKey]);
+}
+
+function splitSpeechChunks(raw: string): string[] {
+  const cleaned = raw.replace(/```[\s\S]*?```/g, ' 代码段已略过。 ').replace(/[#*_`>]/g, '').trim();
+  if (!cleaned) return [];
+  return cleaned.split(/(?<=[。！？；.!?\n])\s*/u).filter(Boolean).flatMap(part => {
+    if (part.length <= 160) return [part];
+    const slices: string[] = [];
+    for (let i = 0; i < part.length; i += 140) slices.push(part.slice(i, i + 140));
+    return slices;
+  });
+}
+
+const speakerIcon = (
+  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M11 5 6 9H3v6h3l5 4V5ZM15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" />
+  </svg>
+);
+
+export function Dictation({ append, compact = false }: { append(text: string): void; compact?: boolean | undefined }) {
   const active = useRef<Recognition | null>(null);
-  const [listening, setListening] = useState(false);
-  const [notice, report] = useState('');
+  const [state, setState] = useState({ listening: false, interim: '', notice: '' });
   const callback = useRef(append);
   callback.current = append;
-  useEffect(() => {
-    function abort() {
-      const current = active.current;
-      active.current = null;
-      current?.abort();
-      setListening(false);
-    }
-    function onVisibility() { if (document.hidden) abort(); }
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', abort);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', abort);
-      abort();
-    };
+
+  const stopRec = useCallback(() => {
+    const cur = active.current;
+    active.current = null;
+    cur?.abort();
+    setState(s => (s.listening || s.interim ? { ...s, listening: false, interim: '' } : s));
   }, []);
+  useStopOnHide(stopRec);
+
   function toggle() {
-    if (active.current) { active.current.stop(); return; }
+    if (active.current) return active.current.stop();
     const Engine = recognizer();
     if (!Engine) return;
-    const recognition = new Engine();
-    recognition.lang = 'zh-CN';
-    recognition.onresult = event => {
-      if (active.current !== recognition) return;
-      const text = Array.from(event.results).slice(event.resultIndex).filter(result => result.isFinal).map(result => result[0].transcript).join('').trim();
-      if (text) callback.current(text);
+    const rec = new Engine();
+    rec.lang = 'zh-CN';
+    rec.interimResults = true;
+    rec.onresult = event => {
+      if (active.current !== rec) return;
+      let finalText = '';
+      let preview = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i];
+        if (!piece) continue;
+        if (piece.isFinal) finalText += piece[0].transcript;
+        else preview += piece[0].transcript;
+      }
+      setState(s => ({ ...s, interim: preview.trim() }));
+      if (finalText.trim()) callback.current(finalText.trim());
     };
-    recognition.onerror = event => {
-      if (active.current === recognition)
-        report(event.error === 'not-allowed' ? '麦克风未获授权，可继续打字。' : '未能完成转写，可重试或打字。');
+    rec.onerror = event => {
+      if (active.current !== rec) return;
+      setState(s => ({ ...s, interim: '', notice: event.error === 'not-allowed' ? '麦克风未获授权，可继续打字。' : '未能完成转写，可重试或继续打字。' }));
     };
-    recognition.onend = () => {
-      if (active.current !== recognition) return;
-      active.current = null;
-      setListening(false);
+    rec.onend = () => {
+      if (active.current === rec) stopRec();
     };
     try {
-      active.current = recognition;
-      recognition.start();
-      setListening(true);
-      report('');
+      active.current = rec;
+      rec.start();
+      setState({ listening: true, interim: '', notice: '' });
     } catch {
       active.current = null;
-      report('无法开始口述，请检查麦克风权限。');
+      setState(s => ({ ...s, notice: '无法开始口述，请检查麦克风权限。' }));
     }
   }
-  return <div>
-    <button type="button" className="tonal-button" disabled={!recognizer()} aria-pressed={listening} onClick={toggle}>
-      {listening ? '结束口述' : '口述输入'}
-    </button>
-    <small>{recognizer() ? '使用浏览器语音服务，可能在线转写。可编辑后发送。' : '此浏览器不支持口述，可使用系统听写。'}</small>
-    {notice && <span role="status">{notice}</span>}
-  </div>;
+
+  const supported = Boolean(recognizer());
+  if (compact && !supported) return null;
+  return (
+    <div className="cl-dictation">
+      <Button
+        variant={state.listening ? 'danger' : compact ? 'text' : 'tonal'} size="sm" disabled={!supported} aria-pressed={state.listening}
+        icon={state.listening ? <span className="cl-rec-dot" aria-hidden="true" /> : <Icon name="mic" />} onClick={toggle}
+      >{state.listening ? '结束口述' : compact ? '口述' : '口述输入'}</Button>
+      {state.interim && <span className="cl-voice-note" role="status">{state.interim}</span>}
+      {!state.interim && state.listening && <small className="cl-voice-note">正在聆听，可编辑后发送…</small>}
+      {!compact && !supported && <small className="cl-voice-note">当前浏览器不支持口述，可用系统听写。</small>}
+      {state.notice && <small className="cl-voice-note" role="status">{state.notice}</small>}
+    </div>
+  );
 }
 
-let stopCurrentReading: (() => void) | undefined;
-
-export function ReadAloud({ text }: { text: string }) {
-  const active = useRef<SpeechSynthesisUtterance | null>(null);
+export function ReadAloud({ text, compact = false, stepTitle }: { text: string; compact?: boolean | undefined; stepTitle?: string | undefined }) {
+  const { status, voice, stop: stopHook } = useLocalSpeech(text);
   const [reading, setReading] = useState(false);
   const [notice, report] = useState('');
-  const speech = window.speechSynthesis;
-  function stop() {
-    if (!active.current) return;
-    active.current = null;
-    stopCurrentReading = undefined;
-    speech.cancel();
+  const queue = useRef({ cancelled: true, index: 0, chunks: [] as string[] });
+
+  const finishQueue = () => {
+    queue.current.cancelled = true;
     setReading(false);
+  };
+  const stop = useCallback(() => {
+    finishQueue();
+    stopHook();
+    stopActiveSpeech();
+  }, [stopHook]);
+  useStopOnHide(stop, text);
+
+  if (typeof Audio === 'undefined') return null;
+
+  function playNext() {
+    const s = queue.current;
+    const chunk = !s.cancelled && voice ? s.chunks[s.index] : undefined;
+    if (!chunk || !voice) return finishQueue();
+    const cancel = speakLocal(chunk, voice, done => {
+      if (s.cancelled) return;
+      if (!done) return finishQueue();
+      s.index += 1;
+      playNext();
+    });
+    if (!cancel) finishQueue();
   }
-  useEffect(() => {
-    function onVisibility() { if (document.hidden) stop(); }
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', stop);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', stop);
-      stop();
-    };
-  }, [text]);
-  if (!speech) return null;
+
   function toggle() {
-    if (reading) { stop(); return; }
-    stopCurrentReading?.();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'zh-CN';
-    const voice = speech.getVoices().find(v => v.localService && v.lang.startsWith('zh'));
-    if (!voice) { report('本机暂无可用的中文朗读声音。'); return; }
-    utterance.voice = voice;
-    active.current = utterance;
-    stopCurrentReading = stop;
-    const end = () => {
-      if (active.current !== utterance) return;
-      active.current = null;
-      stopCurrentReading = undefined;
-      setReading(false);
-    };
-    utterance.onend = end;
-    utterance.onerror = event => {
-      if (active.current === utterance && !['canceled', 'interrupted'].includes(event.error)) report('朗读服务暂不可用。');
-      end();
-    };
+    if (reading) return stop();
+    if (status === 'loading') return report('正在加载本机语音…');
+    if (!voice) return report('本机暂无匹配的离线朗读声音。');
+    const chunks = splitSpeechChunks(text);
+    if (!chunks.length) return;
     report('');
+    queue.current = { cancelled: false, index: 0, chunks };
     setReading(true);
-    speech.speak(utterance);
+    playNext();
   }
-  return <><button type="button" className="text-button" aria-pressed={reading} onClick={toggle}>
-    {reading ? '停止朗读' : '朗读回复'}</button>{notice && <small role="status">{notice}</small>}</>;
+
+  return (
+    <span className="cl-voice-read">
+      <Button
+        variant={reading ? 'tonal' : 'text'} size="sm" disabled={status === 'unavailable'} aria-pressed={reading}
+        aria-label={reading ? `停止朗读${stepTitle ? `「${stepTitle}」` : ''}` : `朗读${stepTitle ? `「${stepTitle}」` : '回复'}`}
+        icon={reading ? <span className="cl-eq" aria-hidden="true"><i /><i /><i /></span> : speakerIcon} onClick={toggle}
+      >{reading ? '停止' : compact ? '朗读' : '朗读回复'}</Button>
+      {notice && <small className="cl-voice-note" role="status">{notice}</small>}
+    </span>
+  );
 }

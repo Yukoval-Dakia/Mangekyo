@@ -1,34 +1,39 @@
-import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { editSequence, fields, list, pageId, record, text } from '../parse.ts';
-import { checkTextbookBasis, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, textbookPageType, verifyTextbookBodyReference } from '../textbook-page.ts';
+import { defineCommand, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
+import { edgePurposes, knowledgeEdgeType, parseEdgeWrite, verifyKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { editSequence, fields, list, pageId, purposeList, record } from '../views/parse.ts';
+import { checkTextbookBasis, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, textbookPageType, verifyTextbookBodyReference } from '../views/textbook-page.ts';
 
 export default defineCommand({
-  type: 'content.createTextbookPage',
-  destructive: false,
-  schema: {
-    parse(input: unknown) {
-      const value = record(input);
-      fields(value, 'id', 'clientEditSeq', 'purpose', 'page');
-      const purpose = value.purpose === undefined
-        ? ['storage']
-        : list(value.purpose).map(entry => text(entry, '用途'));
-      if (!purpose.length || new Set(purpose).size !== purpose.length) throw new Error('教材用途无效。');
-      return { id: pageId(value.id), clientEditSeq: editSequence(value.clientEditSeq), purpose, page: parseTextbookPage(value.page) };
-    },
-  },
-  write: async (ctx, input): Promise<readonly FactWrite[]> => {
-    if (input.page.archived || input.page.retiredBlockIds || input.page.movedBlocks || input.page.mergedFrom) {
-      throw new Error('教材归档或移动记录必须由现有页生成。');
-    }
-    if (input.page.parentPageId) {
-      const parent = textbookPageFrom(await ctx.read.fact(input.page.parentPageId, { mode: 'following' }));
-      if (parent.archived) throw new Error('教材父页已归档。');
-    }
-    if (input.page.basis) await checkTextbookBasis(ctx.read, input.page.basis);
-    for (const block of input.page.blocks) {
-      if (input.page.basis) requireTextbookBodyBasis(block.body, input.page.basis);
+  type: 'content.createTextbookPage', destructive: false,
+  schema: { parse(input: unknown) {
+    const value = record(input);
+    fields(value, 'id', 'clientEditSeq', 'purpose', 'page', 'authoredEdges');
+    const authoredEdges = value.authoredEdges === undefined ? [] : list(value.authoredEdges).map(parseEdgeWrite);
+    if (authoredEdges.length > 12) throw new Error('教材关联过多。');
+    return { id: pageId(value.id), clientEditSeq: editSequence(value.clientEditSeq), purpose: purposeList(value.purpose, '教材用途'), page: parseTextbookPage(value.page), authoredEdges };
+  } },
+  async write(ctx, input): Promise<readonly FactWrite[]> {
+    const { page } = input;
+    if (page.archived || page.retiredBlockIds || page.movedBlocks || page.mergedFrom) throw new Error('教材归档或移动记录必须由现有页生成。');
+    if (page.parentPageId && textbookPageFrom(await ctx.read.fact(page.parentPageId, { mode: 'following' })).archived) throw new Error('教材父页已归档。');
+    if (page.basis) await checkTextbookBasis(ctx.read, page.basis);
+    for (const block of page.blocks) {
+      if (page.basis) requireTextbookBodyBasis(block.body, page.basis);
       await verifyTextbookBodyReference(ctx, block.body);
     }
-    return [{ kind: 'create', id: input.id, factType: textbookPageType, data: input.page, purpose: input.purpose }];
+    const data = { ...page, updatedAt: page.updatedAt ?? new Date().toISOString() };
+    const writes: FactWrite[] = [{ kind: 'create', id: input.id, factType: textbookPageType, data, purpose: input.purpose }];
+    const created: FactSnapshot = { ref: { id: input.id, learner: ctx.learner, rev: 1 as Revision }, type: textbookPageType, value: data, purpose: input.purpose, accessEpoch: '0' as Tick };
+    const readWithCreated = { ...ctx.read, fact: (id: typeof input.id, opts: Parameters<typeof ctx.read.fact>[1]) => id === input.id ? Promise.resolve(created) : ctx.read.fact(id, opts) };
+    for (const { id, edge, purpose } of input.authoredEdges) {
+      const target = edge.to.sourceUse;
+      if ((edge.kind !== 'explains' && edge.kind !== 'derived_from') || edge.from.kind !== 'chapter' || edge.from.sourceUse.id !== input.id ||
+          target.id === input.id || !page.basis?.some(b => b.id === target.id && b.rev === target.rev && b.epoch === target.accessEpoch)) {
+        throw new Error('教材关联必须指向已核对的教材依据。');
+      }
+      const sources = await verifyKnowledgeEdge({ ...ctx, read: readWithCreated }, edge);
+      writes.push({ kind: 'create', id, factType: knowledgeEdgeType, data: edge, purpose: edgePurposes(purpose, sources) });
+    }
+    return writes;
   },
 });

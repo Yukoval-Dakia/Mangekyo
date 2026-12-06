@@ -1,8 +1,7 @@
-import { isWorksheetProfile } from '../worker-consent.ts';
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { matchesWorkbookAttachmentBasis } from '@mangekyo/module-activity/facts/workbook-attachments';
+import { matchesWorkbookAttachmentBasis } from '@mangekyo/module-activity/views/workbook-attachments';
 import { parseWorksheetAttachmentBasis, publishWorksheet, readResearchBasis, researchOrder, researchPurpose,
-  researchWorksheetType, retentionReviewPermission, retentionReviewPermissionType, ResearchBasisChanged, worksheetDraft, worksheetBilling } from '../research.ts';
+  researchWorksheetType, retentionReviewPermission, retentionReviewPermissionType, ResearchBasisChanged, worksheetDraft, worksheetBilling, isWorksheetProfile } from '../research.ts';
 
 export default defineCommand({
   type: publishWorksheet,

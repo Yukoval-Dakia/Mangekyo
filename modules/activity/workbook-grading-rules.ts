@@ -1,0 +1,68 @@
+import { isRecord } from '@mangekyo/kernel';
+import type { AssessmentCriterion, AssessmentRelease } from './views/assessment-values.ts';
+import { isStorable, sameJsonValue } from './validation.ts';
+
+export const workbookTextEvaluator = { id: 'workbook-text-rubric', version: '1' } as const;
+
+export const gradingText = (value: unknown, limit: number): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= limit && isStorable(value);
+
+export type GradingConstraints = {
+  moduleScope?: string;
+  requiredActor?: string;
+  criterionRef?: Record<string, { paragraphId: string; charSpan: [number, number] }>;
+  paragraphs?: Record<string, string>;
+};
+
+export function workbookGradingConstraints(criteria: readonly AssessmentCriterion[], prompt: string): GradingConstraints {
+  const constraints: GradingConstraints = {};
+  const refs = new Map<string, { paragraphId: string; charSpan: [number, number] }>();
+  const passages = new Map<string, string>();
+  for (const { parameters } of criteria) {
+    if (!isRecord(parameters)) continue;
+    for (const key of ['moduleScope', 'requiredActor'] as const) {
+      const value = parameters[key];
+      if (value === undefined) continue;
+      if (!gradingText(value, 100) || (constraints[key] !== undefined && constraints[key] !== value)) {
+        throw new Error('同题评分标准的模块或主体要求无效或冲突。');
+      }
+      constraints[key] = value;
+    }
+    const { criterionRef, paragraphs } = parameters;
+    if (criterionRef === undefined && paragraphs === undefined) continue;
+    if (!isRecord(criterionRef) || !isRecord(paragraphs)) throw new Error('评分项须绑定原文段落。');
+    for (const [id, ref] of Object.entries(criterionRef)) {
+      if (!gradingText(id, 100) || !isRecord(ref) || !gradingText(ref.paragraphId, 100) ||
+          !Array.isArray(ref.charSpan) || ref.charSpan.length !== 2) throw new Error('原文引用无效。');
+      const { paragraphId, charSpan: [start, end] } = ref;
+      const passage = paragraphs[paragraphId];
+      if (!gradingText(passage, 16_000) || !prompt.includes(passage) ||
+          typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+          start < 0 || start >= end || end > passage.length || !passage.slice(start, end).trim() ||
+          (passages.has(paragraphId) && passages.get(paragraphId) !== passage) ||
+          (refs.has(id) && !sameJsonValue(refs.get(id), ref))) throw new Error('评分项与本卷原文范围不匹配。');
+      refs.set(id, { paragraphId, charSpan: [start, end] });
+      passages.set(paragraphId, passage);
+    }
+  }
+  if (refs.size) {
+    constraints.criterionRef = Object.fromEntries(refs);
+    constraints.paragraphs = Object.fromEntries(passages);
+  }
+  return constraints;
+}
+
+export function bankTextRubric(item: AssessmentRelease['items'][number]): string | undefined {
+  const criterion = item.criteria.find(rule => sameJsonValue(rule.evaluator, workbookTextEvaluator));
+  if (!criterion) return;
+  const slot = item.slots[0];
+  const parameters = criterion.parameters;
+  if (item.criteria.length !== 1 || item.slots.length !== 1 || slot?.fields.length !== 1 ||
+      slot.fields[0]?.kind !== 'text' || slot.fields[0].path !== '' || criterion.inputs.length !== 1 ||
+      criterion.inputs[0]?.slotId !== slot.slotId || criterion.inputs[0].path !== '' ||
+      !isRecord(parameters) || !gradingText(parameters.rubric, 8000) || typeof parameters.routeId !== 'string' ||
+      !/^[a-zA-Z0-9_./:@-]{1,128}$/.test(parameters.routeId)) {
+    throw new Error('题库主观题须绑定文字作答位、量规与评阅路由。');
+  }
+  return parameters.rubric;
+}

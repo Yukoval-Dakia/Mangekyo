@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult, isInformationGainResult } from './schema.ts';
+import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
-import { isInterventionLiftInput, isInterventionLiftOutcome } from './intervention-lift-schema.ts';
+import { isInterventionLiftInput, isInterventionLiftOutcome, isInterventionLiftV2Input, isInterventionLiftV2Outcome } from './intervention-lift-schema.ts';
 
 export type DeriveOutcome =
   | { readonly kind: 'value'; readonly value: unknown }
@@ -14,192 +14,216 @@ export type DeriveResult =
   | { readonly kind: 'failed'; readonly reason: string };
 
 type Pending = {
+  readonly id: string;
+  readonly payload: string;
   readonly resolve: (result: DeriveResult) => void;
-  readonly timer: NodeJS.Timeout;
   readonly methodVersion: string;
   readonly frozenInput?: unknown;
+  timer?: NodeJS.Timeout;
+  settled?: boolean;
 };
+
+type WorkerSlot = { readonly child: ChildProcess; readonly reader: Interface; active?: Pending | undefined; dead: boolean };
 
 function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOutcome {
-  if (request.methodVersion === 'intervention-lift@1')
-    return isInterventionLiftInput(request.frozenInput) && isInterventionLiftOutcome(outcome, request.frozenInput);
-  if (!outcome || typeof outcome !== 'object' || !('kind' in outcome) || outcome.kind !== 'value' || !('value' in outcome))
-    return false;
-  if (request.methodVersion === 'plan/exam-pacing@1')
-    return isExamPacingInput(request.frozenInput) && isExamPacingResult(outcome.value, request.frozenInput);
-  if (request.methodVersion === examTimeValueMethod)
-    return isExamTimeValueInput(request.frozenInput) && isExamTimeValueResult(outcome.value, request.frozenInput);
-  if (request.methodVersion === 'plan/information-gain@1' || request.methodVersion === 'plan/information-gain@2')
-    return isCanonicalEvidenceSlice(request.frozenInput) && isInformationGainResult(outcome.value, request.frozenInput) &&
-      outcome.value.method_version === request.methodVersion;
-  return isCognitionResult(outcome.value) && outcome.value.method_version === request.methodVersion;
+  const { methodVersion, frozenInput } = request;
+  if (methodVersion === 'intervention-lift@1') return isInterventionLiftInput(frozenInput) && isInterventionLiftOutcome(outcome, frozenInput);
+  if (methodVersion === 'intervention-lift@2') return isInterventionLiftV2Input(frozenInput) && isInterventionLiftV2Outcome(outcome, frozenInput);
+  if (!outcome || typeof outcome !== 'object' || !('kind' in outcome) || outcome.kind !== 'value' || !('value' in outcome)) return false;
+  if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(frozenInput) && isExamPacingResult(outcome.value, frozenInput);
+  if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(frozenInput) && isExamTimeValueResult(outcome.value, frozenInput);
+  return isCognitionResult(outcome.value) && outcome.value.method_version === methodVersion;
 }
 
-const MAX_INPUT_BYTES = 256 * 1024;
-const REQUEST_TIMEOUT_MS = 30_000;
-const RESTART_DELAY_MS = 250;
+function validateInput(methodVersion: string, input: unknown): string | undefined {
+  if (methodVersion === 'intervention-lift@1') return isInterventionLiftInput(input) ? undefined : 'invalid intervention Lift input';
+  if (methodVersion === 'intervention-lift@2') return isInterventionLiftV2Input(input) ? undefined : 'invalid intervention-lift@2 input';
+  if (methodVersion === 'plan/exam-pacing@1') return isExamPacingInput(input) ? undefined : 'invalid exam pacing input';
+  if (methodVersion === examTimeValueMethod) return isExamTimeValueInput(input) ? undefined : 'invalid exam time-value input';
+  return isCanonicalEvidenceSlice(input) ? undefined : 'invalid CanonicalEvidenceSlice@v1';
+}
 
-export type PythonDeriveOptions = {
-  readonly priorBundle?: 'shipped';
-};
-
+export type PythonDeriveOptions = { readonly priorBundle?: 'shipped' | 'builtin' };
 export type PythonDeriverHost = {
   readonly derive: (deriver: string, input: unknown, options?: PythonDeriveOptions) => Promise<DeriveResult>;
   readonly warmup: () => void;
   readonly close: () => Promise<void>;
 };
-
 export type PythonDeriverOptions = {
   readonly python?: string;
   readonly workerPath?: string;
   readonly timeoutMs?: number;
   readonly restartDelayMs?: number;
   readonly maxInputBytes?: number;
+  readonly maxWorkers?: number;
   readonly spawnProcess?: (command: string, args: readonly string[]) => ChildProcess;
 };
 
-// Long-lived Python worker host. The child is a pure calculator: the host
-// passes one sealed gather payload per line and matches replies by id.
-// Timeouts, crashes and malformed replies resolve as `failed`, never as a
-// value - the surrounding work/fence decides whether the work retries.
+/**
+ * Isolated worker-slot Python deriver host: each worker runs one request at a time so
+ * a single timed-out or crashed request recycles ONLY its own slot, never failing peers.
+ */
 export function createPythonDeriverHost(options: PythonDeriverOptions = {}): PythonDeriverHost {
   const python = options.python ?? process.env.MANGEKYO_PYTHON ?? 'python3';
   const workerPath = options.workerPath ?? fileURLToPath(new URL('./worker.py', import.meta.url));
-  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const restartDelayMs = options.restartDelayMs ?? RESTART_DELAY_MS;
-  const maxInputBytes = options.maxInputBytes ?? MAX_INPUT_BYTES;
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const restartDelayMs = options.restartDelayMs ?? 250;
+  const maxInputBytes = options.maxInputBytes ?? 256 * 1024;
+  const maxWorkers = Math.max(1, Math.min(8, Math.floor(options.maxWorkers ?? 2)));
   const spawnProcess = options.spawnProcess ?? ((command: string, args: readonly string[]) =>
     spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }));
 
-  const pending = new Map<string, Pending>();
-  let child: ChildProcess | undefined;
-  let reader: Interface | undefined;
+  const workers = new Set<WorkerSlot>();
+  const waitQueue: Pending[] = [];
   let nextId = 0n;
   let closed = false;
   let restartTimer: NodeJS.Timeout | undefined;
 
-  function failAll(reason: string) {
-    const requests = [...pending.values()];
-    pending.clear();
-    for (const request of requests) {
-      clearTimeout(request.timer);
-      request.resolve({ kind: 'failed', reason });
+  const settle = (request: Pending, result: DeriveResult) => {
+    if (request.settled) return;
+    request.settled = true;
+    if (request.timer) clearTimeout(request.timer);
+    request.resolve(result);
+  };
+
+  function teardownSlot(slot: WorkerSlot, reason: string, scheduleDrain = true) {
+    if (slot.dead) return;
+    slot.dead = true;
+    workers.delete(slot);
+    slot.reader.close();
+    slot.child.kill('SIGKILL');
+    const active = slot.active;
+    slot.active = undefined;
+    if (active) settle(active, { kind: 'failed', reason });
+    if (closed || !scheduleDrain || waitQueue.length === 0) return;
+    if (restartDelayMs > 0 && workers.size === 0) {
+      if (restartTimer === undefined) {
+        restartTimer = setTimeout(() => {
+          restartTimer = undefined;
+          drainQueue();
+        }, restartDelayMs);
+        restartTimer.unref();
+      }
+    } else {
+      drainQueue();
     }
   }
 
-  function teardown(target: ChildProcess, reason: string) {
-    if (child !== target) return;
-    child = undefined;
-    reader?.close();
-    reader = undefined;
-    target.kill('SIGKILL');
-    failAll(reason);
-    if (!closed && restartDelayMs > 0 && restartTimer === undefined) {
-      restartTimer = setTimeout(() => { restartTimer = undefined; }, restartDelayMs);
-      restartTimer.unref();
-    }
-  }
-
-  function onLine(target: ChildProcess, line: string) {
-    if (child !== target) return;
+  function onLine(slot: WorkerSlot, line: string) {
+    if (slot.dead) return;
     let response: unknown;
     try {
       response = JSON.parse(line);
     } catch {
-      teardown(target, 'python deriver returned malformed JSON');
+      teardownSlot(slot, 'python deriver returned malformed JSON');
       return;
     }
-    if (!response || typeof response !== 'object' || Array.isArray(response) ||
-        !('id' in response) || typeof response.id !== 'string') {
-      teardown(target, 'python deriver returned a malformed response');
+    if (!response || typeof response !== 'object' || Array.isArray(response)
+      || !('id' in response) || typeof response.id !== 'string') {
+      teardownSlot(slot, 'python deriver returned a malformed response');
       return;
     }
-    const request = pending.get(response.id);
-    if (!request) return;
-    pending.delete(response.id);
-    clearTimeout(request.timer);
+    const request = slot.active;
+    if (!request || request.id !== response.id) return;
+    slot.active = undefined;
     if ('error' in response && typeof response.error === 'string' && !('value' in response)) {
-      request.resolve({ kind: 'failed', reason: 'python deriver error: ' + response.error.slice(0, 400) });
+      const detail = 'detail' in response && typeof response.detail === 'string' && response.detail
+        ? `${response.error}: ${response.detail}`
+        : response.error;
+      settle(request, { kind: 'failed', reason: 'python deriver error: ' + detail.slice(0, 400) });
     } else if ('value' in response && !('error' in response) && acceptsOutcome(request, response.value)) {
-      request.resolve({ kind: 'ok', outcome: response.value });
+      settle(request, { kind: 'ok', outcome: response.value });
     } else {
-      request.resolve({ kind: 'failed', reason: 'python deriver returned a malformed outcome' });
+      settle(request, { kind: 'failed', reason: 'python deriver returned a malformed outcome' });
     }
+    drainQueue();
   }
 
-  function ensureChild(): ChildProcess {
-    if (child) return child;
-    const spawned = spawnProcess(python, ['-I', '-B', '-S', '-X', 'utf8', workerPath]);
-    spawned.once('error', () => teardown(spawned, 'python deriver worker failed to start'));
-    if (!spawned.stdin || !spawned.stdout) {
-      spawned.kill('SIGKILL');
+  function spawnSlot(): WorkerSlot {
+    const child = spawnProcess(python, ['-I', '-B', '-S', '-X', 'utf8', workerPath]);
+    if (!child.stdin || !child.stdout) {
+      child.kill('SIGKILL');
       throw new Error('python deriver requires piped stdin and stdout');
     }
-    child = spawned;
-    reader = createInterface({ input: spawned.stdout, crlfDelay: Infinity });
-    reader.on('line', line => onLine(spawned, line));
-    spawned.once('close', () => teardown(spawned, 'python deriver worker exited'));
-    spawned.stdin.on('error', () => teardown(spawned, 'python deriver worker write failed'));
-    spawned.stderr?.resume();
-    return spawned;
+    const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const slot: WorkerSlot = { child, reader, dead: false };
+    workers.add(slot);
+    reader.on('line', line => onLine(slot, line));
+    child.once('error', () => teardownSlot(slot, 'python deriver worker failed to start'));
+    child.once('close', () => teardownSlot(slot, 'python deriver worker exited'));
+    child.stdin.on('error', () => teardownSlot(slot, 'python deriver worker write failed'));
+    child.stderr?.resume();
+    return slot;
+  }
+
+  function assignToSlot(slot: WorkerSlot, request: Pending) {
+    slot.active = request;
+    if (request.timer) clearTimeout(request.timer);
+    request.timer = setTimeout(() => {
+      if (slot.active === request) teardownSlot(slot, `python deriver timed out after ${timeoutMs} ms`);
+    }, timeoutMs);
+    request.timer.unref();
+    slot.child.stdin!.write(request.payload + '\n', error => {
+      if (error) teardownSlot(slot, 'python deriver worker write failed');
+    });
+  }
+
+  function drainQueue() {
+    while (!closed && waitQueue.length > 0) {
+      let slot = [...workers].find(candidate => !candidate.dead && !candidate.active);
+      if (!slot) {
+        if (workers.size >= maxWorkers || restartTimer) return;
+        try { slot = spawnSlot(); }
+        catch {
+          settle(waitQueue.shift()!, { kind: 'failed', reason: 'python deriver worker is unavailable' });
+          continue;
+        }
+      }
+      const next = waitQueue.shift()!;
+      if (!next.settled) assignToSlot(slot, next);
+    }
   }
 
   function warmup() {
-    if (!closed && !restartTimer) {
-      try {
-        ensureChild();
-      } catch {
-        // The real derive path reports process startup failures after validation.
-      }
+    if (!closed && !restartTimer && workers.size === 0) {
+      try { spawnSlot(); } catch { /* Startup errors report on derive after validation. */ }
     }
   }
 
-  async function derive(deriver: string, input: unknown, options?: PythonDeriveOptions): Promise<DeriveResult> {
+  async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
     if (closed) return { kind: 'failed', reason: 'python deriver host is closed' };
     const methodVersion = getMethodVersion(deriver);
-    if (!methodVersion) return { kind: 'failed', reason: 'unregistered python deriver' };
-    if (options?.priorBundle !== undefined && (options.priorBundle !== 'shipped' || methodVersion !== 'cognition@4'))
-      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@4' };
+    if (!methodVersion) return { kind: 'failed', reason: 'unsupported deriver' };
+    if (deriveOptions?.priorBundle !== undefined && (
+      (deriveOptions.priorBundle !== 'shipped' && deriveOptions.priorBundle !== 'builtin')
+      || (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1')
+    )) {
+      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@6 and cognition@6.1' };
+    }
     let payload: string;
     let frozenInput: unknown;
     const id = `req-${++nextId}`;
     try {
-      if (methodVersion === 'intervention-lift@1') {
-        if (!isInterventionLiftInput(input)) return { kind: 'failed', reason: 'invalid intervention Lift input' };
-      } else if (methodVersion === 'plan/exam-pacing@1') {
-        if (!isExamPacingInput(input)) return { kind: 'failed', reason: 'invalid exam pacing input' };
-      } else if (methodVersion === examTimeValueMethod) {
-        if (!isExamTimeValueInput(input)) return { kind: 'failed', reason: 'invalid exam time-value input' };
-      } else if (!isCanonicalEvidenceSlice(input)) return { kind: 'failed', reason: 'invalid CanonicalEvidenceSlice@v1' };
+      const invalid = validateInput(methodVersion, input);
+      if (invalid) return { kind: 'failed', reason: invalid };
       payload = JSON.stringify(
-        options?.priorBundle === 'shipped' ? { id, deriver, input, priorBundle: 'shipped' } : { id, deriver, input },
+        deriveOptions?.priorBundle !== undefined ? { id, deriver, input, priorBundle: deriveOptions.priorBundle } : { id, deriver, input },
       );
-      if (Buffer.byteLength(payload) > maxInputBytes)
-        return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
-      if (methodVersion === 'intervention-lift@1' || methodVersion === 'plan/exam-pacing@1' ||
-        methodVersion === examTimeValueMethod || methodVersion === 'plan/information-gain@1' ||
-        methodVersion === 'plan/information-gain@2')
-        frozenInput = JSON.parse(payload).input;
+      if (Buffer.byteLength(payload) > maxInputBytes) return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
+      if (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1') frozenInput = JSON.parse(payload).input;
     } catch {
       return { kind: 'failed', reason: 'deriver input is not JSON serializable' };
     }
-    if (restartTimer) return { kind: 'failed', reason: 'python deriver worker restarting' };
     return new Promise<DeriveResult>(resolve => {
-      let target: ChildProcess;
-      try {
-        target = ensureChild();
-      } catch {
-        resolve({ kind: 'failed', reason: 'python deriver worker is unavailable' });
-        return;
-      }
-      const timer = setTimeout(() => {
-        teardown(target, `python deriver timed out after ${timeoutMs} ms`);
-      }, timeoutMs);
-      timer.unref();
-      pending.set(id, { resolve, timer, methodVersion, frozenInput });
-      target.stdin!.write(payload + '\n', error => {
-        if (error) teardown(target, 'python deriver worker write failed');
-      });
+      const request: Pending = { id, payload, resolve, methodVersion, frozenInput };
+      request.timer = setTimeout(() => {
+        const idx = waitQueue.indexOf(request);
+        if (idx >= 0) waitQueue.splice(idx, 1);
+        settle(request, { kind: 'failed', reason: `python deriver timed out after ${timeoutMs} ms` });
+      }, Math.max(timeoutMs * 2, timeoutMs + restartDelayMs + 500));
+      request.timer.unref();
+      waitQueue.push(request);
+      drainQueue();
     });
   }
 
@@ -209,17 +233,26 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       clearTimeout(restartTimer);
       restartTimer = undefined;
     }
-    failAll('python deriver host is closed');
-    const current = child;
-    child = undefined;
-    reader?.close();
-    reader = undefined;
-    if (current) {
-      await new Promise<void>(resolve => {
-        current.once('close', () => resolve());
-        current.kill('SIGKILL');
-      });
+    for (const queued of waitQueue.splice(0)) {
+      settle(queued, { kind: 'failed', reason: 'python deriver host is closed' });
     }
+    const current = [...workers];
+    workers.clear();
+    await Promise.all(current.map(slot => new Promise<void>(resolve => {
+      slot.dead = true;
+      slot.reader.close();
+      if (slot.active) {
+        const active = slot.active;
+        slot.active = undefined;
+        settle(active, { kind: 'failed', reason: 'python deriver host is closed' });
+      }
+      if (slot.child.exitCode !== null || slot.child.signalCode !== null) {
+        resolve();
+        return;
+      }
+      slot.child.once('close', () => resolve());
+      slot.child.kill('SIGKILL');
+    })));
   }
 
   return { derive, warmup, close };

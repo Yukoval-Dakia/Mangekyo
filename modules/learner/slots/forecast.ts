@@ -1,5 +1,5 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { forecastType } from '../retention.ts';
+import { forecastType } from '../views/retention.ts';
 
 export default defineSlot({
   type: forecastType,

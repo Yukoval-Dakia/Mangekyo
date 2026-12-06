@@ -1,0 +1,279 @@
+{
+  "version": "0.15.0",
+  "navTabs": ["今天", "课堂", "同伴", "材料", "我"],
+  "forbiddenLeakKeys": ["answer", "solution", "rubric", "verified"],
+  "antiInterrogationBannedTexts": ["练同类变式题", "再来一道变式", "小测一下"],
+  "antiInterrogationBannedSelectors": [".mistake-variant-bar", "[data-testid='micro-probe-modal']", ".tripwire-mask"],
+  "smokeRoutes": [
+    { "route": "/today", "title": "今天" },
+    { "route": "/classroom", "title": "课堂" },
+    { "route": "/companion", "title": "同伴" },
+    { "route": "/materials", "title": "材料" },
+    { "route": "/me", "title": "我" }
+  ],
+  "dryRunPageTemplate": "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>*{box-sizing:border-box}body{margin:0;font-family:sans-serif;overflow-x:hidden}nav{display:flex;gap:8px;flex-wrap:wrap;padding:8px}main{padding:12px;max-width:100%}.specimen-handle{width:36px;height:36px;background:#2563eb;border-radius:18px;touch-action:none}.plot-box{width:200px;height:100px;border:1px solid #999}</style></head><body><nav class=\"side-rail mobile-nav\" aria-label=\"主导航\">{{NAV}}</nav><main data-artifact-view=\"true\"><section class=\"artifact-view\">{{BODY}}</section></main></body></html>",
+  "dryRunRouteBodies": {
+    "default": "<section>Mangekyo v0.15</section>",
+    "/today": "<section><span data-primitive-family=\"param-field\">参数场</span><span data-primitive-family=\"scene-handle\">标本</span><span data-primitive-family=\"plot\">图像</span><span data-primitive-family=\"topology\">拓扑</span><span data-primitive-family=\"linkedText\">精读</span><p>已稳阵地：牛顿第二定律</p><p>晚间轻收口：做完这一项今晚收工</p><div data-fading-fallback=\"full-support\">考前48h全支架回退</div></section>",
+    "/classroom": "<section><div class=\"specimen-stage\"><div class=\"specimen-handle\" id=\"sh\">拖拽标本</div><div id=\"sh-status\">静摩擦平衡</div></div><div class=\"plot-box\" data-plot-node=\"true\"></div><button type=\"button\" data-plot-submit=\"true\">提交预测</button><div id=\"plot-res\"></div>{{UNDO_BLOCK_HTML}}<button type=\"button\" data-undo-btn=\"true\">10秒撤销</button><script>const sh=document.getElementById('sh'),st=document.getElementById('sh-status');let drag=false;sh.addEventListener('pointerdown',()=>{drag=true;sh.style.transform='translateX(0px)';});window.addEventListener('pointermove',e=>{if(drag){sh.style.transform='translateX(40px)';st.textContent='临界滑动';}});window.addEventListener('pointerup',()=>{drag=false});document.querySelector('[data-plot-submit]').addEventListener('click',()=>{document.getElementById('plot-res').innerHTML='<span data-plot-verified=\"true\">精确分叉点</span>';});document.querySelector('[data-undo-btn]').addEventListener('click',async()=>{await fetch('/api/textbooks/undo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({undo_token:'undo-j2-01'})});const t=document.querySelector('[data-undo-target]');if(t)t.remove();});</script></section>",
+    "/materials": "<section><article data-q-group=\"true\"><span>(1) 受力分析</span><span>(2) 临界角推导</span></article></section>",
+    "/materials/workspace": "<section><article data-reading-anchor=\"lu-xun\">朝花夕拾 · 原文锚定精读工作台</article></section>",
+    "/papers": "<section><input type=\"file\" data-paper-upload=\"true\" multiple><div class=\"paper-diagnostic-overlay\" data-crop-overlay=\"true\">原图裁剪锚点</div><button type=\"button\" data-toggle-18s-grader=\"true\">18秒阅卷视角</button><div id=\"grader-panel\"><div data-postmortem-layer=\"1\">1. 审题定位</div><div data-postmortem-layer=\"2\">2. 模型建模</div><div data-postmortem-layer=\"3\">3. 推演过程</div><div data-postmortem-layer=\"4\">4. 核验收尾</div><span>没时间做</span><span>考场算错</span></div><script>document.querySelector('[data-toggle-18s-grader]').addEventListener('click',e=>{document.getElementById('grader-panel').classList.add('grader-18s-active');e.target.textContent='18秒阅卷视角（已开启）';});</script></section>",
+    "/textbooks": "<section><div data-rethickened=\"true\">+21d 自动返厚章节</div><div data-mastery-mirror=\"true\">Mastery Mirror 镜像对照</div><button type=\"button\" data-expand-all-btn=\"true\">全展开查表</button><div id=\"tb-sec\">摘要锚点</div><script>document.querySelector('[data-expand-all-btn]').addEventListener('click',()=>{document.getElementById('tb-sec').setAttribute('data-expanded','true');});</script></section>",
+    "/companion": "<section><div data-critique-stage=\"true\">Brief → Spine → Draft</div><div data-critique-anchor=\"1\">锚点1</div><div data-critique-anchor=\"2\">锚点2</div><button type=\"button\" data-critique-advance=\"true\">推进至 v2 → portfolio</button><div id=\"crit-out\"></div><script>document.querySelector('[data-critique-advance]').addEventListener('click',()=>{document.getElementById('crit-out').textContent='v2 → portfolio 完成';});</script></section>",
+    "/me/memory": "<section><button type=\"button\" data-mute-mastered-btn=\"true\">我已经会了</button><div id=\"mute-state\"></div>{{CLAIMS_HTML}}<script>document.querySelector('[data-mute-mastered-btn]').addEventListener('click',()=>{document.getElementById('mute-state').textContent='已静音（静默归档）';});</script></section>"
+  },
+  "dryRunRoutes": {
+    "GET /api/research/settings": { "status": 200, "body": { "ok": true, "paidOptOutLock": false, "defaultCompilerTrack": "deterministic-zero-cost" } },
+    "GET /api/today": { "status": 200, "body": { "ok": true, "autoCompiled": true, "items": [{ "id": "t1", "tag": "physics", "domain": "mechanics", "title": "牛顿第二定律" }], "boundaryLabel": "做完这一项今晚收工" } },
+    "GET /api/classrooms": { "status": 200, "body": { "ok": true, "classrooms": [{ "id": "cls-dry-01", "specimenId": "spec-incline" }], "items": [{ "id": "blk-1", "submitted": false, "prompt": "预测临界角" }] } },
+    "POST /api/jobs": { "status": 202, "body": { "ok": true, "job": { "id": "job-dry-01", "status": "queued" }, "id": "job-dry-01" } },
+    "POST /api/classrooms/:id/adjust": { "status": 202, "body": { "ok": true, "adjustedBlock": "unpresented" } },
+    "POST /api/textbooks/distill": { "status": 200, "body": { "ok": true, "undo_token": "undo-j2-01", "textbookId": "tb-01" } },
+    "GET /api/iqdb/questions": { "status": 200, "body": { "ok": true, "items": [{ "id": "q1", "submitted": false, "stem": "(1) 求加速度 (2) 求位移" }] } },
+    "GET /api/materials/exam-spec": { "status": 200, "body": { "ok": true, "region": "zhejiang", "sourceUrl": "https://zjzs.example.edu/spec", "updatedAt": "2026-12-04T00:00:00Z" } },
+    "POST /api/materials/packet-triage": { "status": 200, "body": { "ok": true, "crossOutRatio": 0.72, "flaggedWrongKey": true, "flaggedOutOfSyllabus": true } },
+    "GET /api/lifecycle": { "status": 200, "body": { "ok": true, "deletionWatermark": "1" } },
+    "POST /api/intake": { "status": 201, "body": { "ok": true, "paperId": "pap-dry-01", "cognitionDelta": 0 } },
+    "GET /api/papers": { "status": 200, "body": { "ok": true, "cognitionDelta": 0, "items": [{ "id": "pap-dry-01", "submitted": false, "cropRef": "crop-1" }] } },
+    "GET /api/retention/comparisons": { "status": 200, "body": { "ok": true, "retentionMethod": "cognition@6.1", "engines": ["cognition@6.1"] } },
+    "GET /api/research/strategic-alignment": { "status": 200, "body": { "ok": true, "phase": "converge", "arc": "sync->converge->shield" } },
+    "GET /api/research/playbooks/effectiveness": { "status": 200, "body": { "ok": true, "entries": [{ "id": "pb-1", "title": "先画受力再列式" }] } },
+    "GET /api/conversations": { "status": 200, "body": { "ok": true, "cognitionDelta": 0, "items": [{ "id": "conv-1", "mode": "critique" }] } },
+    "GET /api/memory/overview": { "status": 200, "body": { "ok": true, "lanes": ["semantic", "episodic", "procedural"] } },
+    "GET /api/knowledge/graph": { "status": 200, "body": { "ok": true, "posttestInversionHits": 0, "motifs": [] } },
+    "GET /api/system/embeddings": { "status": 200, "body": { "ok": true, "model": "qwen3-embed", "dimensions": 512 } },
+    "GET /api/memory/claims": { "status": 200, "body": { "ok": true, "claims": [{ "id": "clm-1", "sourceId": "src-ext-01", "text": "外部来源条目 src-ext-01" }] } }
+  },
+  "journeys": [
+    {
+      "id": 1,
+      "code": "J1",
+      "title": "Always-On Living Textbook & 21:30/22:05/T-1d Calm Close",
+      "features": ["MAN-3", "MAN-4", "MAN-7", "MAN-14", "MAN-19"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "researchSettingsNoPaidLock", "method": "GET", "path": "/api/research/settings", "expectedStatus": 200, "assertNoPaidLock": true },
+        { "kind": "apiCheck", "name": "todayAutoCompiled", "method": "GET", "path": "/api/today", "expectedStatus": 200, "scanSpoiler": true, "assertPathEqual": { "autoCompiled": true } },
+        { "kind": "clock", "name": "installClock2130", "action": "install", "preset": "21:30" },
+        { "kind": "navigate", "name": "openToday2130", "route": "/today", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "calmSettle5s", "maxPrimitiveFamilies": 6, "absentText": ["练同类变式题"], "requiredText": ["已稳", "收工"] },
+        { "kind": "clock", "name": "advance2205", "action": "setTime", "preset": "22:05" },
+        { "kind": "navigate", "name": "verifyEveningClose", "route": "/today", "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "eveningCloseNonEmpty", "requiredText": ["轻收口"] },
+        { "kind": "clock", "name": "advanceTMinus1d", "action": "setTime", "preset": "T-1d" },
+        { "kind": "navigate", "name": "openTodayT1d", "route": "/today", "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "shieldUnknownSilenced", "selector": ".tv2-unknown-line", "maxCount": 0 },
+        { "kind": "apiCheck", "name": "trifoldAndAudioExport", "method": "GET", "path": "/api/today?format=trifold-meta", "expectedStatus": 200 },
+        { "kind": "chaos", "name": "commuteOffline", "action": "offline", "offline": true },
+        { "kind": "navigate", "name": "offlineRoamToday", "route": "/today?roam=1", "spa": true, "waitForSelector": "main", "expectOffline": true },
+        { "kind": "chaos", "name": "commuteOnline", "action": "offline", "offline": false },
+        { "kind": "screenshot", "name": "j1-today-calm-close" }
+      ]
+    },
+    {
+      "id": 2,
+      "code": "J2",
+      "title": "Classroom 2.0 Live Handout & Unified Generative UI",
+      "features": ["MAN-3", "MAN-4", "MAN-8", "MAN-10"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "requiresRestart": true,
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "listClassrooms", "method": "GET", "path": "/api/classrooms?status=active", "expectedStatus": 200, "scanSpoiler": true },
+        { "kind": "navigate", "name": "openClassroom", "route": "/classroom", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "unifiedArtifactViewOnly", "selector": "[data-artifact-view], .artifact-view, main", "minCount": 1, "forbiddenSelectors": [".legacy-interactive-artifact"] },
+        { "kind": "interact", "name": "specimenDrag60fpsZeroApi", "action": "dragRaf", "selector": ".specimen-handle", "dx": 120, "steps": 60, "maxP95Ms": 22, "maxMedianMs": 18, "maxFrameMs": 55, "maxApiCalls": 0, "expectText": "临界滑动" },
+        { "kind": "interact", "name": "plotNodeSketchSubmit", "action": "sketch", "selector": "[data-plot-node]", "submitSelector": "[data-plot-submit]", "expectSelector": "[data-plot-verified]" },
+        { "kind": "chaos", "name": "dropPostAndReplay", "action": "dropAndReplay", "urlPattern": "**/api/jobs**", "replayPath": "/api/jobs", "status": 502, "payload": { "kind": "submission", "input": { "blockId": "b-1" }, "requestId": "req-j2-idempotent" } },
+        { "kind": "apiCheck", "name": "aiAdjustUnpresentedOnly", "method": "POST", "path": "/api/classrooms/{classroomId}/adjust", "body": { "requestId": "req-j2-adjust", "targetBlock": "unpresented" }, "expectedStatus": [200, 202] },
+        { "kind": "chaos", "name": "freezeSseTab", "action": "freezeSse", "frozen": true },
+        { "kind": "chaos", "name": "restartStudio", "action": "restartStudio", "composeFile": "deploy/docker-compose.orb.yml" },
+        { "kind": "chaos", "name": "unfreezeSseTab", "action": "freezeSse", "frozen": false },
+        { "kind": "chaos", "name": "verifySseLastSeqResume", "action": "verifyLastSeq", "eventsPath": "/api/jobs/{jobId}/events", "lastSeq": 0 },
+        { "kind": "apiCheck", "name": "distillWithUndoToken", "method": "POST", "path": "/api/textbooks/distill", "body": { "requestId": "req-j2-distill", "classroomId": "{classroomId}" }, "expectedStatus": [200, 202], "assertFieldsWhen200": ["undo_token"] },
+        { "kind": "interact", "name": "clickUndoRollback10s", "action": "click", "selector": "[data-undo-btn], button:has-text('撤销')", "absentSelector": "[data-undo-target]" },
+        { "kind": "navigate", "name": "verifyUndoPersistsAfterReload", "route": "/classroom", "reload": true, "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "undoTargetNotResurrected", "selector": "[data-undo-target]", "maxCount": 0 },
+        { "kind": "screenshot", "name": "j2-classroom-handout" }
+      ]
+    },
+    {
+      "id": 3,
+      "code": "J3",
+      "title": "Question Bank Grouping, Lu Xun Reading (ExamSpecProfile) & 40p Triage",
+      "features": ["MAN-5", "MAN-17", "MAN-18"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "iqdbGroupedQuestionsNoLeak", "method": "GET", "path": "/api/iqdb/questions", "expectedStatus": 200, "scanSpoiler": true },
+        { "kind": "navigate", "name": "openMaterialsBank", "route": "/materials?view=iqdb", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "noVariantNoiseAndGrouped", "forbiddenSelectors": [".mistake-variant-bar"], "absentText": ["练同类变式题"], "requiredText": ["(1)", "(2)"] },
+        { "kind": "apiCheck", "name": "examSpecProfileCheck", "method": "GET", "path": "/api/materials/exam-spec?region=zhejiang", "expectedStatus": 200, "assertFieldsWhen200": ["sourceUrl", "updatedAt"] },
+        { "kind": "navigate", "name": "openReadingWorkspace", "route": "/materials/workspace", "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "apiCheck", "name": "packetTriage40p", "method": "POST", "path": "/api/materials/packet-triage", "body": { "requestId": "req-j3-triage", "pageCount": 40, "plantedWrongKey": true, "plantedOutOfSyllabus": true }, "expectedStatus": [200, 202], "minCrossOutRatio": 0.65 },
+        { "kind": "screenshot", "name": "j3-materials-reading-triage" }
+      ]
+    },
+    {
+      "id": 4,
+      "code": "J4",
+      "title": "Zero-Typing Paper Process & 18s Grader Dual-Track",
+      "features": ["MAN-4", "MAN-9", "MAN-13"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "lifecycleWatermark", "method": "GET", "path": "/api/lifecycle", "expectedStatus": 200 },
+        { "kind": "navigate", "name": "openPapersOnline", "route": "/papers", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "chaos", "name": "captureWhileOffline", "action": "offline", "offline": true },
+        { "kind": "navigate", "name": "offlinePapersSpa", "route": "/papers?capture=offline", "spa": true, "waitForSelector": "main", "expectOffline": true },
+        { "kind": "interact", "name": "offlineMultiPageAttach", "action": "upload", "selector": "input[type='file'][data-paper-upload], input[type='file']", "fileCount": 4 },
+        { "kind": "chaos", "name": "reconnectOnline", "action": "offline", "offline": false },
+        { "kind": "apiCheck", "name": "intakeWithWatermark", "method": "POST", "path": "/api/intake", "useWatermark": true, "body": { "requestId": "req-j4-intake", "purposePreset": "learning", "pageCount": 4 }, "expectedStatus": [200, 201, 202] },
+        { "kind": "navigate", "name": "openPaperOverlay", "route": "/papers", "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "cropStepOverlayPresent", "selector": ".paper-diagnostic-overlay, [data-crop-overlay]", "minCount": 1 },
+        { "kind": "interact", "name": "toggle18sGraderView", "action": "click", "selector": "[data-toggle-18s-grader], button:has-text('18秒阅卷视角')", "expectSelector": ".grader-18s-active", "expectText": "18秒阅卷视角" },
+        { "kind": "domAssert", "name": "postmortemAndTailBlankPills", "selector": "[data-postmortem-layer]", "minCount": 4, "requiredText": ["没时间做", "考场算错"], "forbiddenSelectors": ["[data-testid='micro-probe-modal']"], "absentText": ["小测一下"] },
+        { "kind": "apiCheck", "name": "listPapersDualTrackZeroDelta", "method": "GET", "path": "/api/papers", "expectedStatus": 200, "scanSpoiler": true, "assertZeroDelta": true },
+        { "kind": "screenshot", "name": "j4-papers-dual-track" }
+      ]
+    },
+    {
+      "id": 5,
+      "code": "J5",
+      "title": "Single cognition@6.1 + Strategic Director + Elastic Textbook & Craft Playbook",
+      "features": ["MAN-1", "MAN-4", "MAN-6", "MAN-7", "MAN-9", "MAN-10", "MAN-11", "MAN-19"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "retentionCognition61Only", "method": "GET", "path": "/api/retention/comparisons", "expectedStatus": 200, "forbidText": ["cognition@4", "memorize-schedule"], "assertPathEqual": { "retentionMethod": "cognition@6.1" } },
+        { "kind": "apiCheck", "name": "strategicAlignmentArc", "method": "GET", "path": "/api/research/strategic-alignment", "expectedStatus": 200, "assertFieldsWhen200": ["phase"] },
+        { "kind": "clock", "name": "installClock", "action": "install", "preset": "21:30" },
+        { "kind": "clock", "name": "advancePlus21Days", "action": "fastForward", "preset": "+21d" },
+        { "kind": "navigate", "name": "openTextbooksPlus21d", "route": "/textbooks", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "rethickenedZeroTripwire", "selector": "[data-rethickened='true']", "minCount": 1, "forbiddenSelectors": [".tripwire-mask", "[data-tripwire-mask]"] },
+        { "kind": "interact", "name": "oneTapExpandAllReference", "action": "click", "selector": "[data-expand-all-btn], button:has-text('全展开查表')", "expectSelector": "[data-expanded='true']" },
+        { "kind": "domAssert", "name": "masteryMirrorVisible", "selector": "[data-mastery-mirror]", "minCount": 1 },
+        { "kind": "apiCheck", "name": "craftPlaybookBounded12", "method": "GET", "path": "/api/research/playbooks/effectiveness", "expectedStatus": 200, "maxPlaybookEntries": 12 },
+        { "kind": "screenshot", "name": "j5-textbook-plus21d-playbook" }
+      ]
+    },
+    {
+      "id": 6,
+      "code": "J6",
+      "title": "Studio Critique + curiosity Wilderness + Fading",
+      "features": ["MAN-10", "MAN-20"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "navigate", "name": "openCompanionCritique", "route": "/companion", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "critiqueStagesAndAnchors", "selector": "[data-critique-stage]", "minCount": 1, "requiredText": ["Brief", "Spine", "Draft"] },
+        { "kind": "interact", "name": "advanceCritiquePortfolio", "action": "click", "selector": "[data-critique-advance], button:has-text('portfolio')", "expectText": "portfolio" },
+        { "kind": "domAssert", "name": "anchorsBounded3NoRewrite", "selector": "[data-critique-anchor]", "maxCount": 3, "absentText": ["自动重写"] },
+        { "kind": "apiCheck", "name": "critiqueZeroCognitionPollution", "method": "GET", "path": "/api/conversations", "expectedStatus": 200, "assertZeroDelta": true },
+        { "kind": "apiCheck", "name": "curiosityZeroTodayHit", "method": "GET", "path": "/api/today", "expectedStatus": 200, "forbidTag": "curiosity" },
+        { "kind": "clock", "name": "installClockT48h", "action": "install", "preset": "T-1d" },
+        { "kind": "navigate", "name": "verifyFadingSupportFallback", "route": "/today", "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "fadingFullSupportFallback", "selector": "[data-fading-fallback='full-support']", "minCount": 1 },
+        { "kind": "screenshot", "name": "j6-studio-critique-fading" }
+      ]
+    },
+    {
+      "id": 7,
+      "code": "J7",
+      "title": "Native pgvector Memory + Past Contrast + Shell-Strip + Revocation",
+      "features": ["MAN-5", "MAN-6", "MAN-11", "MAN-12"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "apiCheck", "name": "memoryOverview3Lane", "method": "GET", "path": "/api/memory/overview", "expectedStatus": 200 },
+        { "kind": "navigate", "name": "openMemory3Lane", "route": "/me/memory", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "interact", "name": "silentMuteMastered", "action": "click", "selector": "[data-mute-mastered-btn], button:has-text('我已经会了')", "expectText": "已静音" },
+        { "kind": "apiCheck", "name": "knowledgeGraphZeroInversion", "method": "GET", "path": "/api/knowledge/graph", "expectedStatus": 200, "assertPathEqual": { "posttestInversionHits": 0 } },
+        { "kind": "apiCheck", "name": "embeddingsHealth", "method": "GET", "path": "/api/system/embeddings", "expectedStatus": 200 },
+        { "kind": "apiCheck", "name": "fetchClaimsAndSourceId", "method": "GET", "path": "/api/memory/claims", "expectedStatus": 200, "assertFieldsWhen200": ["sourceId"] },
+        { "kind": "apiCheck", "name": "revokeExternalSource", "method": "POST", "path": "/api/memory/claims/sources/{sourceId}/revoke", "body": { "reason": "owner_revoked" }, "expectedStatus": 200 },
+        { "kind": "apiCheck", "name": "verifyZeroApiLeakAfterRevoke", "method": "GET", "path": "/api/memory/claims", "expectedStatus": 200, "forbidText": ["{sourceId}"] },
+        { "kind": "navigate", "name": "reloadMemoryZeroLeak", "route": "/me/memory", "reload": true, "waitForSelector": "main", "checkOverflow": true },
+        { "kind": "domAssert", "name": "activeAndReloadZeroLeak", "absentTextVar": ["{sourceId}"] },
+        { "kind": "navigate", "name": "printViewZeroLeak", "route": "/me/memory?print=1", "waitForSelector": "main" },
+        { "kind": "domAssert", "name": "printZeroLeak", "absentTextVar": ["{sourceId}"] },
+        { "kind": "screenshot", "name": "j7-memory-motif-revocation" }
+      ]
+    },
+    {
+      "id": 8,
+      "code": "J8",
+      "title": "Site-Wide Quiet Evidence / Anti-Interrogation Patrol",
+      "features": ["MAN-1", "MAN-3", "MAN-8", "MAN-9", "MAN-13", "MAN-14", "MAN-15", "MAN-17"],
+      "viewports": ["desktop", "mobile", "overflow375"],
+      "assertions": {
+        "maxConsoleErrors": 0,
+        "maxPageErrors": 0,
+        "maxUnexpected5xx": 0,
+        "checkOverflowAt375": true,
+        "requiredNavTabs": ["今天", "课堂", "同伴", "材料", "我"],
+        "forbiddenKeys": ["answer", "solution", "rubric", "verified"]
+      },
+      "steps": [
+        { "kind": "navigate", "name": "patrolToday", "route": "/today", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "navigate", "name": "patrolClassroom", "route": "/classroom", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "navigate", "name": "patrolCompanion", "route": "/companion", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "navigate", "name": "patrolMaterials", "route": "/materials", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "navigate", "name": "patrolMe", "route": "/me", "waitForSelector": "main", "assertTabs": true, "checkOverflow": true },
+        { "kind": "domAssert", "name": "siteWideQuietPatrol", "forbiddenSelectors": [".mistake-variant-bar", "[data-testid='micro-probe-modal']", ".tripwire-mask"], "absentText": ["练同类变式题", "小测一下"] },
+        { "kind": "screenshot", "name": "j8-anti-interrogation-patrol" }
+      ]
+    }
+  ]
+}

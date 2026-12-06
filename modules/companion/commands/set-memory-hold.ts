@@ -1,0 +1,25 @@
+import { defineCommand, factId, isFactNotFound, stableId, type FactWrite } from '@mangekyo/kernel';
+import { ClaimInputError } from '../claim.ts';
+import { memoryHoldType, memoryHoldValue, setMemoryHoldCommand } from '../memory-keypoints.ts';
+
+export default defineCommand({
+  type: setMemoryHoldCommand,
+  destructive: true,
+  schema: { parse: memoryHoldValue },
+  async write(ctx, hold): Promise<readonly FactWrite[]> {
+    const id = factId(stableId('memory-hold', hold.target));
+    const target = await ctx.read.fact(hold.target, { mode: 'following' });
+    if (!['companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.preference', 'learner.playbook'].includes(target.type))
+      throw new ClaimInputError('这条记录不支持暂不带入。');
+    const current = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
+      if (!isFactNotFound(error)) throw error;
+      return undefined;
+    });
+    if (!current) return hold.held ? [{ kind: 'create', id, factType: memoryHoldType, purpose: ['storage'], data: hold }] : [];
+    if (current.type !== memoryHoldType) throw new ClaimInputError('暂不带入标记不可用。');
+    const prior = memoryHoldValue(current.value);
+    if (prior.target !== hold.target) throw new ClaimInputError('暂不带入标记的目标不可变更。');
+    if (prior.held === hold.held) return [];
+    return [{ kind: 'correct', id, expectedRev: current.ref.rev, data: hold }];
+  },
+});

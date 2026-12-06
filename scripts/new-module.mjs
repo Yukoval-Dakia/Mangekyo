@@ -63,7 +63,8 @@ const templates = {
   "exports": {
     ".": "./module.ts",
     "./facts/*": "./facts/*.ts",
-    "./slots/*": "./slots/*.ts"
+    "./slots/*": "./slots/*.ts",
+    "./views/*": "./views/*.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"
@@ -258,7 +259,7 @@ export async function generateModule(moduleName, root = sourceRoot) {
 
   const moduleRoot = path.join(resolvedRoot, 'modules', moduleName);
   const files = [
-    ['AGENTS.md', '# '+moduleName+'\n\n- 本模块只拥有自己的事实；经 kernel 声明命令和推导器。\n- 修改行为前读根 docs/implementation-contract.md；样例在 samples/。\n- 跨模块只导入公开 facts/slots 类型，执行环境能力留给 kernel。\n- 验收以具体输入和期望输出为准，样例模式不代表真实学习旅程。\n'],
+    ['AGENTS.md', '# '+moduleName+'\n\n- 本模块只拥有自己的事实；经 kernel 声明命令和推导器。\n- 修改行为前读根 docs/ARCHITECTURE.md 与 docs/adr/0013-module-five-primitives-and-host-assembly.md；样例在 samples/。\n- 跨模块只导入公开 facts/slots/views 导出，宿主装配留给 runtime/host。\n- 验收以具体输入和期望输出为准，样例模式不代表真实学习旅程。\n'],
     ['package.json', render(templates['package.json'], values)],
     ['module.ts', render(templates['module.ts'], values)],
     ['facts/note.ts', render(templates['facts/note.ts'], values)],

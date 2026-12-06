@@ -1,0 +1,485 @@
+{
+  "version": "0.15.0",
+  "source": "PROJECT.md § Feature Inventory & TEST_INFRA.md",
+  "summary": {
+    "featureCount": 21,
+    "tier1MinPerFeature": 5,
+    "tier2MinPerFeature": 5,
+    "tier3MinTotal": 21,
+    "tier4Journeys": 8,
+    "tier4RedTeamGates": 4
+  },
+  "features": [
+    {
+      "id": 1,
+      "linear": "MAN-1",
+      "feature": "Dead code, V1 surfaces & TS FSRS removal",
+      "milestone": "M0",
+      "tier4Refs": ["J5", "J8", "RT:bundle"],
+      "tier1": [
+        { "id": "F01-T1-01", "name": "V1 legacy pages absent from router", "expected": "0 references to today.tsx/workbook.tsx/iqdb.tsx" },
+        { "id": "F01-T1-02", "name": "TS FSRS memorize-schedule deleted", "expected": "memorize-schedule.ts removed; python cognition@6.1 sole scheduler" },
+        { "id": "F01-T1-03", "name": "Legacy cognition@1/@2/@3/v5 purged", "expected": "schema.json exposes only cognition@4|@6|@6.1 as configured" },
+        { "id": "F01-T1-04", "name": "cognition_primitives.py extracted cleanly", "expected": "Shared math primitives importable without circular deps" },
+        { "id": "F01-T1-05", "name": "release-updater daemon test green", "expected": "daemon.test.ts:119 passes under vitest" }
+      ],
+      "tier2": [
+        { "id": "F01-T2-01", "name": "Request to deleted V1 route /workbook", "expected": "Redirects cleanly to /papers without 500" },
+        { "id": "F01-T2-02", "name": "Call to removed information_gain deriver", "expected": "Returns structured error, never crashes worker" },
+        { "id": "F01-T2-03", "name": "Test budget stays below 8.5% post-Wave0 / <10% overall", "expected": "check-test-budget ratio < 0.1" },
+        { "id": "F01-T2-04", "name": "Dead companion panel symbols unreferenced", "expected": "0 CalibrationAndPlaybooksCard / GardeningInboxPanel DOM nodes" },
+        { "id": "F01-T2-05", "name": "Direct import of deleted TS FSRS module fails resolution", "expected": "No fallback TS FSRS schedule drift" }
+      ]
+    },
+    {
+      "id": 2,
+      "linear": "MAN-2",
+      "feature": "5-domain runtime/* split, LEGACY_HOST_FILES=0 & single-source schema",
+      "milestone": "M0",
+      "tier4Refs": ["RT:bundle"],
+      "tier1": [
+        { "id": "F02-T1-01", "name": "Unified runtime/host domain sub-folders present", "expected": "runtime/host/{core,companion,classroom-workbook,knowledge,research} under @mangekyo/runtime-host" },
+        { "id": "F02-T1-02", "name": "LEGACY_HOST_FILES equals 0", "expected": "pnpm check:structure reports 0 legacy host files" },
+        { "id": "F02-T1-03", "name": "Each runtime domain <= 8,000 lines", "expected": "check-structure domain line cap satisfied" },
+        { "id": "F02-T1-04", "name": "RoutePack & StudioDomainContext assemble cleanly", "expected": "GET /api/system/version returns 200" },
+        { "id": "F02-T1-05", "name": "Single-source presentation + Python schema convergence", "expected": "interactive-artifact.ts removed; C2 imported from kernel" }
+      ],
+      "tier2": [
+        { "id": "F02-T2-01", "name": "Cross-domain direct internal import blocked", "expected": "test:boundary & check:structure pass with 0 violations" },
+        { "id": "F02-T2-02", "name": "Disallowed Host header rejected", "expected": "HTTP 403 on non-loopback untrusted Host" },
+        { "id": "F02-T2-03", "name": "Disallowed cross-site Origin header rejected", "expected": "HTTP 403 on mismatched Origin" },
+        { "id": "F02-T2-04", "name": "Dockerfile.studio boots runtime/host entrypoint", "expected": "Container /api/system/version responds 200" },
+        { "id": "F02-T2-05", "name": "Missing MANGEKYO_DATABASE_SCHEMA invalid format rejected", "expected": "Regex ^[a-z][a-z0-9_]{0,62}$ rejects SQL injection strings" }
+      ]
+    },
+    {
+      "id": 3,
+      "linear": "MAN-3",
+      "feature": "AgentPlatform harness, thin Skills & Onboarding Option D",
+      "milestone": "M0",
+      "tier4Refs": ["J1", "J2", "J8"],
+      "tier1": [
+        { "id": "F03-T1-01", "name": "AgentRunner executes tool-calling turn cleanly", "expected": "ToolRegistry dispatches registered tool and returns typed result" },
+        { "id": "F03-T1-02", "name": "steer and followUp signals accepted mid-turn", "expected": "Turn queues followUp without dropping active context" },
+        { "id": "F03-T1-03", "name": "PromptComposer loads 10 thin declarative skills", "expected": "Skills compose without monolithic Onboarding code" },
+        { "id": "F03-T1-04", "name": "Onboarding Option D non-blocking entry", "expected": "/today loads directly without blocking first-screen gate" },
+        { "id": "F03-T1-05", "name": "vision-ocr skill processes uploaded page image", "expected": "Structured blocks extracted with image coordinates" }
+      ],
+      "tier2": [
+        { "id": "F03-T2-01", "name": "Unregistered tool call rejected by ToolRegistry", "expected": "Structured tool_not_found error returned to AgentRunner" },
+        { "id": "F03-T2-02", "name": "Monolithic OnboardingSurface <= 300L thin skill", "expected": "5,227L legacy onboarding stack absent" },
+        { "id": "F03-T2-03", "name": "Aborted turn releases steer lock cleanly", "expected": "Subsequent turn starts without stale lock" },
+        { "id": "F03-T2-04", "name": "Empty workspace without onboarding data loads calm Today", "expected": "No redirect loop or blank error boundary" },
+        { "id": "F03-T2-05", "name": "Oversized skill prompt truncated/rejected within budget", "expected": "Token budget guard prevents context overflow" }
+      ]
+    },
+    {
+      "id": 4,
+      "linear": "MAN-4",
+      "feature": "Unified async durable plane (Temporal 3-lane + PG LISTEN/NOTIFY + SSE/Outbox)",
+      "milestone": "M0",
+      "tier4Refs": ["J1", "J2", "J4", "J5"],
+      "tier1": [
+        { "id": "F04-T1-01", "name": "POST /api/jobs routes to 3 Temporal lanes", "expected": "interactive-fast, user-async, bg-staff-speculative dispatch cleanly" },
+        { "id": "F04-T1-02", "name": "PG LISTEN/NOTIFY delivers SSE events without 500ms polling", "expected": "Event latency < 100ms under active listener" },
+        { "id": "F04-T1-03", "name": "SSE reconnect with ?after=<seq> or Last-Event-ID", "expected": "Zero duplicate frames <= lastSeq and zero lost frames" },
+        { "id": "F04-T1-04", "name": "Single IndexedDB offline-outbox queues mutations offline", "expected": "Mutations flush in order upon reconnect" },
+        { "id": "F04-T1-05", "name": "X-Deletion-Watermark echoed on offline-guarded endpoints", "expected": "Response includes current watermark header" }
+      ],
+      "tier2": [
+        { "id": "F04-T2-01", "name": "Stale deletionWatermark rejected fail-closed", "expected": "HTTP 409 deletion_watermark_stale or 410" },
+        { "id": "F04-T2-02", "name": "Duplicate requestId yields idempotent 202 replay", "expected": "No duplicate job or duplicate DB side-effect" },
+        { "id": "F04-T2-03", "name": "CDP frozen tab + Studio restart resumes SSE via lastSeq", "expected": "Stream picks up cleanly from seq > lastSeq" },
+        { "id": "F04-T2-04", "name": "In-process durable-jobs active/launch/resumeInterrupted absent", "expected": "All async execution delegated to Temporal plane" },
+        { "id": "F04-T2-05", "name": "Job cancellation transitions cleanly to cancelled", "expected": "POST /api/jobs/:id/cancel terminates SSE stream" }
+      ]
+    },
+    {
+      "id": 5,
+      "linear": "MAN-5",
+      "feature": "ConnectorPlatform + ExternalSourceGuard + capture.source ingestion",
+      "milestone": "M0",
+      "tier4Refs": ["J3", "J7"],
+      "tier1": [
+        { "id": "F05-T1-01", "name": "CredentialVault encrypts secrets with AES-256-GCM", "expected": "Plaintext secret never persisted in DB/logs" },
+        { "id": "F05-T1-02", "name": "McpTransport & BoundedHttp respect timeout/size bounds", "expected": "External fetch succeeds within bounded envelope" },
+        { "id": "F05-T1-03", "name": "Notion isolated to single connector <= 1,350L", "expected": "No Notion logic leaked into kernel or unrelated modules" },
+        { "id": "F05-T1-04", "name": "Unified capture.source pipeline ingests uploads", "expected": "POST /api/intake creates source fact + provenance" },
+        { "id": "F05-T1-05", "name": "ExternalSourceGuard authorizes teaching/all purposes", "expected": "AuthorizedFactReader serves valid external claims" }
+      ],
+      "tier2": [
+        { "id": "F05-T2-01", "name": "External 502 outage handled gracefully with retry", "expected": "BoundedHttp surfaces recoverable error without crashing host" },
+        { "id": "F05-T2-02", "name": "Revoked external source immediately excluded", "expected": "0% revocation leak across retrieval & UI" },
+        { "id": "F05-T2-03", "name": "Oversized payload > 25MB rejected", "expected": "HTTP 413 without memory exhaustion" },
+        { "id": "F05-T2-04", "name": "SSRF / private non-allowlisted host blocked by BoundedHttp", "expected": "Disallowed external host rejected before socket connect" },
+        { "id": "F05-T2-05", "name": "Corrupt AES-256-GCM auth tag fails closed", "expected": "Decryption throws and refuses credential use" }
+      ]
+    },
+    {
+      "id": 6,
+      "linear": "MAN-6",
+      "feature": "cognition@6.1 6 math fixes + PG18 pgvector halfvec + C1-C4 freeze",
+      "milestone": "M0",
+      "tier4Refs": ["J5", "J7", "RT:shadow", "RT:retrieval"],
+      "tier1": [
+        { "id": "F06-T1-01", "name": "EKF_LEARN_FAIL === 0.0 and rank-1 Woodbury active", "expected": "Failed attempt never increases mean mastery; rank-1 update exact" },
+        { "id": "F06-T1-02", "name": "fit_status emits prior_locked or intercept_adapted", "expected": "Never emits regularized_map / individualized_map" },
+        { "id": "F06-T1-03", "name": "state_vector[].r_now === beliefs_v2[].r_now === r_curve", "expected": "Unified recall probability across both views" },
+        { "id": "F06-T1-04", "name": "PG18 pgvector halfvec(512) HNSW + bitemporal DDL applied", "expected": "Schema migration succeeds and HNSW index exists" },
+        { "id": "F06-T1-05", "name": "FROZEN.sha256 verifies C1-C4 integrity", "expected": "All frozen contract checksums match" }
+      ],
+      "tier2": [
+        { "id": "F06-T2-01", "name": "Assisted exposure (hinted/solution_seen) Delta prob === 0", "expected": "Assisted event causes zero mastery gain" },
+        { "id": "F06-T2-02", "name": "NaN/Inf in cognition_v6.py output rejected", "expected": "allow_nan=False enforces finite numeric outputs" },
+        { "id": "F06-T2-03", "name": "rollup_retrieval_use splits positive vs negative posttest", "expected": "retrieval-utilization.ts:26 polarity split prevents ghost inversion" },
+        { "id": "F06-T2-04", "name": "Zero-variance boundary in Woodbury update", "expected": "Denominator stays strictly positive without division by zero" },
+        { "id": "F06-T2-05", "name": "Mutation of frozen C1-C4 file detected by sha256 check", "expected": "FROZEN.sha256 verification fails on drift" }
+      ]
+    },
+    {
+      "id": 7,
+      "linear": "MAN-7",
+      "feature": "Single-brain cognition@6.1 rollout + optimal stopping + offline card queue",
+      "milestone": "M1",
+      "tier4Refs": ["J1", "J5", "RT:shadow"],
+      "tier1": [
+        { "id": "F07-T1-01", "name": "Default retention method is cognition@6.1", "expected": "Server/runtime uses cognition@6.1 across web, memorize, today" },
+        { "id": "F07-T1-02", "name": "vocab_encounter records continuous RT", "expected": "Reaction time stored in ms and reflected in belief update" },
+        { "id": "F07-T1-03", "name": "3-lane lexicographic controller schedules due items", "expected": "control_state and env_policy drive queue ordering" },
+        { "id": "F07-T1-04", "name": "FIRe encompasses propagation updates parent/child KCs", "expected": "Implicit credit flows along encompasses edges" },
+        { "id": "F07-T1-05", "name": "useMemorizeSession enqueues offline card reviews", "expected": "Offline marks replay cleanly via offline-outbox" }
+      ],
+      "tier2": [
+        { "id": "F07-T2-01", "name": "Zero-magic-number optimal stopping signal triggers", "expected": "stopping_signal halts drill when marginal gain saturates" },
+        { "id": "F07-T2-02", "name": "Extreme continuous RT (50ms / 120,000ms) clamped safely", "expected": "No NaN or unstable EKF jump" },
+        { "id": "F07-T2-03", "name": "Offline queue duplicate card submission deduplicated", "expected": "Single review event recorded per requestId" },
+        { "id": "F07-T2-04", "name": "Empty candidate pool returns graceful empty stopping state", "expected": "HTTP 200 with stopping_signal.stop=true" },
+        { "id": "F07-T2-05", "name": "No legacy cognition@4 fallback when cognition@6.1 active", "expected": "0 references to cognition@4 in active session responses" }
+      ]
+    },
+    {
+      "id": 8,
+      "linear": "MAN-8",
+      "feature": "Classroom 2.0 Handout + unified Generative UI + live AI adjustments",
+      "milestone": "M1",
+      "tier4Refs": ["J2", "J8"],
+      "tier1": [
+        { "id": "F08-T1-01", "name": "First-class Handout renders ordered blocks", "expected": "explanation + questionRef + ArtifactView blocks render" },
+        { "id": "F08-T1-02", "name": "65/35 live classroom layout across 1440px desktop", "expected": "Primary handout + companion rail render without overlap" },
+        { "id": "F08-T1-03", "name": "In-place submission updates handout block state", "expected": "Submission saved without leaving /classroom/:ulid" },
+        { "id": "F08-T1-04", "name": "AI tutor adjusts unpresented/unanswered blocks", "expected": "Live adjustment emits SSE delta and updates upcoming block" },
+        { "id": "F08-T1-05", "name": "Post-lesson archive freeze & 1-click textbook distill", "expected": "Archived handout immutable; distill creates textbook proposal with undo_token" }
+      ],
+      "tier2": [
+        { "id": "F08-T2-01", "name": "AI tutor blocked from mutating presented/answered block", "expected": "Already-presented/answered blocks remain bit-for-bit immutable" },
+        { "id": "F08-T2-02", "name": "Classroom strictly uses ArtifactView (0 parallel UI stacks)", "expected": "No legacy interactive-artifact renderer present" },
+        { "id": "F08-T2-03", "name": "Invalid baseRevision on handout patch returns conflict", "expected": "HTTP 409 prevents stale overwrite" },
+        { "id": "F08-T2-04", "name": "Mobile 390px/375px classroom collapses cleanly", "expected": "scrollWidth <= innerWidth with accessible controls" },
+        { "id": "F08-T2-05", "name": "10s undo_token reverses 1-click textbook distill", "expected": "Textbook reverts to pre-distill snapshot" }
+      ]
+    },
+    {
+      "id": 9,
+      "linear": "MAN-9",
+      "feature": "Quiet competing mental models + inhibition anchors + master-teacher craft",
+      "milestone": "M1",
+      "tier4Refs": ["J4", "J5", "J8"],
+      "tier1": [
+        { "id": "F09-T1-01", "name": "model-competition@1 resolves unknown on <2 natural errors", "expected": "State stays unknown with 0 diagnostic probes" },
+        { "id": "F09-T1-02", "name": "Competing model activates after >=2 natural errors", "expected": "Ternary FaultPattern diagnosed from natural work" },
+        { "id": "F09-T1-03", "name": "3-sentence Genesis explanation attached", "expected": "Concise <=3-sentence root-cause genesis rendered" },
+        { "id": "F09-T1-04", "name": "Lateral intuition translation + [看高手前 30 秒]", "expected": "Master-teacher first-30s craft toggle opens cleanly" },
+        { "id": "F09-T1-05", "name": "Inhibition anchor suppresses recurring slip", "expected": "Anchor linked to natural mistake trigger without popup fatigue" }
+      ],
+      "tier2": [
+        { "id": "F09-T2-01", "name": "Single error (count=1) never promotes competing model", "expected": "Remains unknown (no premature labeling)" },
+        { "id": "F09-T2-02", "name": "Zero micro-probe questionnaires injected", "expected": "0 diagnostic popup modals in DOM" },
+        { "id": "F09-T2-03", "name": "Genesis exceeds 3 sentences rejected/capped", "expected": "Output respects 3-sentence budget" },
+        { "id": "F09-T2-04", "name": "Unknown model displays cleanly without error state", "expected": "No NaN or missing label crash" },
+        { "id": "F09-T2-05", "name": "Assisted error excluded from model promotion", "expected": "Hinted work does not forge false competence or false fault" }
+      ]
+    },
+    {
+      "id": 10,
+      "linear": "MAN-10",
+      "feature": "Elastic living textbook + classroom patch + Craft Playbook & Mastery Mirror",
+      "milestone": "M1",
+      "tier4Refs": ["J2", "J5", "J6"],
+      "tier1": [
+        { "id": "F10-T1-01", "name": "Quiet elastic textbook expands/collapses by mastery", "expected": "0 tripwire masks blocking content" },
+        { "id": "F10-T1-02", "name": "1-Tap expand-all reveals full textbook sections", "expected": "All collapsed layers expand in 1 click" },
+        { "id": "F10-T1-03", "name": "T-48h shield suppresses anxious unknown noise", "expected": "tv2-unknown-line === 0 within 48h of exam" },
+        { "id": "F10-T1-04", "name": "thoughtPin attaches physical page coordinates", "expected": "Page/bbox coordinates persisted and clickable" },
+        { "id": "F10-T1-05", "name": "L1/L2 blockId patch + Craft Playbook + Mastery Mirror", "expected": "Patch includes undo_token; Playbook <= 12 items; Mirror renders" }
+      ],
+      "tier2": [
+        { "id": "F10-T2-01", "name": "Crossing +21d crossing_at triggers auto-rethickening", "expected": "Fading section auto-rethicks without manual reset" },
+        { "id": "F10-T2-02", "name": "Craft Playbook capped at <= 12 entries", "expected": "13th entry replaces/consolidates instead of unbounded growth" },
+        { "id": "F10-T2-03", "name": "Expired undo_token (>10s or invalid) rejected cleanly", "expected": "HTTP 409/410 undo_expired without partial corruption" },
+        { "id": "F10-T2-04", "name": "Zero tripwire mask overlays in textbook DOM", "expected": "0 blur/lock tripwire mask selectors" },
+        { "id": "F10-T2-05", "name": "Empty textbook shelf renders clean empty state", "expected": "0 console.error on empty /textbooks" }
+      ]
+    },
+    {
+      "id": 11,
+      "linear": "MAN-11",
+      "feature": "Silent past-work contrast + monster shell-strip + cross-domain motif graph",
+      "milestone": "M1",
+      "tier4Refs": ["J5", "J7"],
+      "tier1": [
+        { "id": "F11-T1-01", "name": "archetype-folding-input.ts:36 fix active", "expected": "Folding inputs group accurately by archetype" },
+        { "id": "F11-T1-02", "name": "Silent past-work contrast renders side-by-side diff", "expected": "Past work contrasted without interrupting drill" },
+        { "id": "F11-T1-03", "name": "Monster shell-strip overlay runs inside ArtifactView", "expected": "Strips superficial shell revealing structural core" },
+        { "id": "F11-T1-04", "name": "Cross-domain motif graph centers archetype/method hubs", "expected": "Mandatory analogy breakdown point rendered" },
+        { "id": "F11-T1-05", "name": "capped/parked nodes visually dimmed", "expected": "Non-active motifs dimmed without clutter" }
+      ],
+      "tier2": [
+        { "id": "F11-T2-01", "name": "Missing analogy breakdown field rejected by validation", "expected": "Schema enforces mandatory analogy breakdown column" },
+        { "id": "F11-T2-02", "name": "Motif graph handles isolated zero-edge node safely", "expected": "Renders node without layout NaN" },
+        { "id": "F11-T2-03", "name": "Shell-strip overlay preserves original problem text toggle", "expected": "Learner can toggle original vs stripped view" },
+        { "id": "F11-T2-04", "name": "Parked/capped filter hides dimmed nodes on request", "expected": "Graph declutters cleanly on mobile 390px" },
+        { "id": "F11-T2-05", "name": "Quick-paper from motif node avoids variant-slop flood", "expected": "Respects budget and Quiet Evidence limits" }
+      ]
+    },
+    {
+      "id": 12,
+      "linear": "MAN-12",
+      "feature": "Native pgvector filtered retrieval + row-stochastic PPR + 3-lane glass-box memory",
+      "milestone": "M1",
+      "tier4Refs": ["J7", "RT:retrieval"],
+      "tier1": [
+        { "id": "F12-T1-01", "name": "Filtered HNSW query uses halfvec(512) index scan", "expected": "EXPLAIN shows Index Scan using hnsw with iterative_scan" },
+        { "id": "F12-T1-02", "name": "Dynamic Qwen3 Instruct: prefix applied per query lane", "expected": "Embeddings generated at 512d via :4391" },
+        { "id": "F12-T1-03", "name": "15-step HippoRAG-2 PPR strictly row-stochastic", "expected": "Each transition row sums to 1.0 (spectral radius <= 1)" },
+        { "id": "F12-T1-04", "name": "Bitemporal cognitive_state separates active vs resolved", "expected": "Resolved pitfalls excluded from active pitfall recall" },
+        { "id": "F12-T1-05", "name": "3-lane /me/memory UI + silent 「我已经会了」 mute", "expected": "Mute sets resolved_at without quiz interrogation" }
+      ],
+      "tier2": [
+        { "id": "F12-T2-01", "name": "5k facts + 10k edges cold wakeup Recall@5 >= 0.85, P95 < 30ms", "expected": "Meets latency & accuracy SLA" },
+        { "id": "F12-T2-02", "name": "Ghost pitfall (resolved/posttest_positive) recall rate === 0%", "expected": "Muted/resolved items never resurface" },
+        { "id": "F12-T2-03", "name": "Revoked source recall rate === 0%", "expected": "ExternalSourceGuard + trigger clear retrieval_index" },
+        { "id": "F12-T2-04", "name": "Disconnected subgraph in PPR retains probability mass", "expected": "Dangling nodes teleport cleanly to reset vector v" },
+        { "id": "F12-T2-05", "name": "Wrong embedding dimension (!= 512) rejected", "expected": "Vector length guard rejects mismatched embeddings" }
+      ]
+    },
+    {
+      "id": 13,
+      "linear": "MAN-13",
+      "feature": "Zero-typing paper process + 18s grader dual-track + 4-layer exam postmortem",
+      "milestone": "M1",
+      "tier4Refs": ["J4", "J8"],
+      "tier1": [
+        { "id": "F13-T1-01", "name": "Two-stage vision process graph from photo upload", "expected": "Original crop step overlay generated with 0 typing" },
+        { "id": "F13-T1-02", "name": "Dual-track competence_evidence vs grader_audit", "expected": "Grader deductions tracked separately from knowledge mastery" },
+        { "id": "F13-T1-03", "name": "1-Tap 18s grader audit toggle", "expected": "Switches between competence and grader rubric view in 1 tap" },
+        { "id": "F13-T1-04", "name": "execution_fingerprint classifies mistake origin", "expected": "Distinguishes slip vs concept vs time pressure" },
+        { "id": "F13-T1-05", "name": "4-layer exam postmortem + tail-blank pills", "expected": "「没时间做」 and 「考场算错」 pills work with 0 probe popups" }
+      ],
+      "tier2": [
+        { "id": "F13-T2-01", "name": "0 micro-probe popups on paper upload/review", "expected": "Zero interruption dialogs" },
+        { "id": "F13-T2-02", "name": "Red-pen slip does not pollute cognition mastery", "expected": "grader_audit slip produces 0% negative cognition shift" },
+        { "id": "F13-T2-03", "name": "Blurry/empty photo crop gracefully degrades", "expected": "Returns manual crop fallback without 500" },
+        { "id": "F13-T2-04", "name": "Offline multi-page paper capture queues and syncs to Today", "expected": "All pages sync in order when online" },
+        { "id": "F13-T2-05", "name": "Repeated tail-blank pill click idempotent", "expected": "Toggling pill updates state cleanly without duplicate facts" }
+      ]
+    },
+    {
+      "id": 14,
+      "linear": "MAN-14",
+      "feature": "Event-driven Always-On + blind rehearsal + calm Today + 6-primitive UI",
+      "milestone": "M1",
+      "tier4Refs": ["J1", "J8", "RT:rehearsal"],
+      "tier1": [
+        { "id": "F14-T1-01", "name": "Always-On compiler triggers on events (0 idle spin)", "expected": "New capture compiles living skeleton without manual trigger" },
+        { "id": "F14-T1-02", "name": "Foreground preemption < 200ms over bg-staff-speculative", "expected": "Interactive turn preempts background work cleanly" },
+        { "id": "F14-T1-03", "name": "faculty.blindRehearsal + weeklyAudit run in shadow", "expected": "Blind rehearsal catches >= 80% planted curriculum faults" },
+        { "id": "F14-T1-04", "name": "Calm Today: roam mode, 2-line close, A4 trifold PDF, 5m audio", "expected": "All 4 calm artifacts render/export cleanly" },
+        { "id": "F14-T1-05", "name": "Frontend built strictly on 6 UI primitives", "expected": "No bloated custom UI kits outside 6 primitives" }
+      ],
+      "tier2": [
+        { "id": "F14-T2-01", "name": "No paid-model default opt-out lock on 23h compiler", "expected": "Research settings do not force paid model lock" },
+        { "id": "F14-T2-02", "name": "22:05 virtual clock triggers light evening close", "expected": "Over-window suppresses heavy tasks into calm 2-line close" },
+        { "id": "F14-T2-03", "name": "Hot-path foreground latency overhead === +0ms", "expected": "Speculative cache hit adds zero blocking wait" },
+        { "id": "F14-T2-04", "name": "Offline commute roam renders cached A4/audio/today", "expected": "0 network errors break roam mode when offline" },
+        { "id": "F14-T2-05", "name": "5s anxiety settle verified after capture on Today", "expected": "No flashing spinner loops or urgent red badges" }
+      ]
+    },
+    {
+      "id": 15,
+      "linear": "MAN-17",
+      "feature": "Structured question bank + Left-Right reading workspace + site-wide UI de-noise",
+      "milestone": "M1",
+      "tier4Refs": ["J3", "J8"],
+      "tier1": [
+        { "id": "F15-T1-01", "name": "(1)(2) sub-questions grouped via part_of/sharedMaterial", "expected": "Grouped card renders stem + ordered sub-questions" },
+        { "id": "F15-T1-02", "name": "Rich KaTeX math blocks render cleanly", "expected": ".katex elements present with 0 parse error spans" },
+        { "id": "F15-T1-03", "name": "Left-Right reading workspace uses unified ArtifactView", "expected": "Passage on left, interactive analysis on right" },
+        { "id": "F15-T1-04", "name": "Site-wide variant/probe UI noise removed", "expected": "0 MistakeVariantBar / variant-drill banners in DOM" },
+        { "id": "F15-T1-05", "name": "Mobile 390px/375px stacks Left-Right reading cleanly", "expected": "No horizontal overflow at 375px" }
+      ],
+      "tier2": [
+        { "id": "F15-T2-01", "name": "Unsubmitted question card never leaks answer/solution/rubric", "expected": "Spoiler scanner finds 0 forbidden unrevealed keys" },
+        { "id": "F15-T2-02", "name": "Orphan sub-question without sharedMaterial renders gracefully", "expected": "No crash when parent material absent" },
+        { "id": "F15-T2-03", "name": "Malformed LaTeX falls back safely without pageerror", "expected": "0 uncaught pageerror on edge math string" },
+        { "id": "F15-T2-04", "name": "Zero reentry probe intercepts on /materials/workspace", "expected": "Direct access without quiz gate" },
+        { "id": "F15-T2-05", "name": "Zero variant-slop generation buttons on question detail", "expected": "No '练同类变式题' slop CTA" }
+      ]
+    },
+    {
+      "id": 16,
+      "linear": "MAN-18",
+      "feature": "External ExamSpecProfile + public passage Grounding + 40-page packet triage",
+      "milestone": "M1",
+      "tier4Refs": ["J3"],
+      "tier1": [
+        { "id": "F16-T1-01", "name": "ExamSpecProfile includes authoritative URL and date", "expected": "Profile populated via ConnectorPlatform with provenance" },
+        { "id": "F16-T1-02", "name": "Lu Xun public passage grounded verbatim + SHA hash verified", "expected": "Verbatim passage hash matches authoritative corpus" },
+        { "id": "F16-T1-03", "name": "packet_triage@1 crosses out >= 65% of 40-page packet", "expected": "Cross-out ratio >= 0.65 saving learner time" },
+        { "id": "F16-T1-04", "name": "Planted wrong-key & out-of-syllabus errata flagged", "expected": "Errata audit catches both wrong-key and out-of-syllabus items" },
+        { "id": "F16-T1-05", "name": "source_reconciler@1 reconciles conflicting editions", "expected": "Diff highlighted clearly with canonical choice" }
+      ],
+      "tier2": [
+        { "id": "F16-T2-01", "name": "Unverified ExamSpecProfile defaults to unknown", "expected": "Never hallucinates unverified exam syllabus specs" },
+        { "id": "F16-T2-02", "name": "Tampered passage failing SHA hash check rejected", "expected": "Grounding guard rejects paraphrased/altered public text" },
+        { "id": "F16-T2-03", "name": "Single-page packet triage handles small input without divide-by-zero", "expected": "Ratio bounded in [0, 1]" },
+        { "id": "F16-T2-04", "name": "Connector offline returns cached verified spec or unknown", "expected": "Zero 500 errors on offline ExamSpec lookup" },
+        { "id": "F16-T2-05", "name": "40-page packet with 0 errata reports clean 0 errata", "expected": "No false-positive errata warnings" }
+      ]
+    },
+    {
+      "id": 17,
+      "linear": "MAN-19",
+      "feature": "Cross-semester strategic director (Campaign Arc + Triage + Capacity + School Pulse)",
+      "milestone": "M1",
+      "tier4Refs": ["J1", "J5"],
+      "tier1": [
+        { "id": "F17-T1-01", "name": "5-phase campaignArc tracks sync -> converge -> shield", "expected": "Phase transitions reflect exam horizon" },
+        { "id": "F17-T1-02", "name": "4-tier triagePolicy ranks subjects by ROI", "expected": "Subjects assigned clear posture (push/maintain/cap/park)" },
+        { "id": "F17-T1-03", "name": "$0 capacity-ledger@1 stop-loss sheet allocates weekly minutes", "expected": "Total planned hours never exceed learner capacity" },
+        { "id": "F17-T1-04", "name": "L0 school-pulse@1 + L2 alignment card in research route", "expected": "runtime/host/research/strategic-alignment.ts serves valid pulse" },
+        { "id": "F17-T1-05", "name": "capped/parked subjects stop nagging on Today", "expected": "Today queue excludes parked subject drills" }
+      ],
+      "tier2": [
+        { "id": "F17-T2-01", "name": "Zero capacity budget (0 min available) triggers clean stop-loss", "expected": "capacity-ledger@1 enters shield/parked without negative minutes" },
+        { "id": "F17-T2-02", "name": "Negative or NaN exam countdown rejected", "expected": "Input validation guards date math" },
+        { "id": "F17-T2-03", "name": "School pulse unavailable falls back to L0 unknown", "expected": "Does not fabricate school schedule" },
+        { "id": "F17-T2-04", "name": "Over-allocated multi-exam collision triggers triage compression", "expected": "Lower-ROI tasks auto-parked cleanly" },
+        { "id": "F17-T2-05", "name": "Parked subject cannot be silently re-enabled by bg-staff", "expected": "User posture lock respected" }
+      ]
+    },
+    {
+      "id": 18,
+      "linear": "MAN-20",
+      "feature": "Studio Critique workshop + curiosity wilderness + Fading the Tutor",
+      "milestone": "M1",
+      "tier4Refs": ["J6"],
+      "tier1": [
+        { "id": "F18-T1-01", "name": "Studio Critique follows Brief -> Spine -> Draft -> v2 -> portfolio", "expected": "All 5 workflow stages persist cleanly via ArtifactView" },
+        { "id": "F18-T1-02", "name": "Critique emits <= 3 layered critique anchors (0 full rewrite)", "expected": "Anchor count <= 3 and no GPT full-draft replacement" },
+        { "id": "F18-T1-03", "name": "curiosity wilderness strictly isolated in kernel", "expected": "0% appearance in forgetting curve or Today todos" },
+        { "id": "F18-T1-04", "name": "autonomyReadiness fades scaffolds on mature domain", "expected": "Craft Playbook echoed lightly instead of step-by-step handholding" },
+        { "id": "F18-T1-05", "name": "Fatigue or T-48h triggers immediate full-support fallback", "expected": "Scaffolds restore automatically on fatigue/T-48h" }
+      ],
+      "tier2": [
+        { "id": "F18-T2-01", "name": "Studio Critique produces 0 cognition mastery pollution", "expected": "cognition state unchanged after critique turn" },
+        { "id": "F18-T2-02", "name": "Attempt to emit >3 critique anchors truncated/blocked", "expected": "Hard cap <= 3 enforced" },
+        { "id": "F18-T2-03", "name": "curiosity topic never enters retrieval_index pitfall queue", "expected": "0% cross-contamination into exam prep" },
+        { "id": "F18-T2-04", "name": "Empty draft cannot bypass Brief->Spine validation", "expected": "Helpful stage guidance returned" },
+        { "id": "F18-T2-05", "name": "T-48h virtual clock overrides high autonomyReadiness", "expected": "Full support restored within 48h window" }
+      ]
+    },
+    {
+      "id": 19,
+      "linear": "MAN-16 (prep)",
+      "feature": "E2E Testing Track Infra, 8 Golden Journeys & Quantitative Red-Team Harness",
+      "milestone": "M2",
+      "tier4Refs": ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "RT:shadow", "RT:retrieval", "RT:rehearsal", "RT:bundle"],
+      "tier1": [
+        { "id": "F19-T1-01", "name": "Dynamic Playwright resolver finds Chrome / headless shell", "expected": "Launches Chromium reliably on macOS ARM64" },
+        { "id": "F19-T1-02", "name": "Dual-viewport (1440x900 + 390x844) + 375px overflow patrol", "expected": "scrollWidth <= innerWidth verified" },
+        { "id": "F19-T1-03", "name": "Virtual clock + offline/502 + CDP freeze chaos injectors", "expected": "All chaos primitives operational in dry-run and live" },
+        { "id": "F19-T1-04", "name": "validateJourneyCatalog passes 21 features & 8 journeys", "expected": "ok: true with >=105 T1, >=105 T2, >=21 T3, 8 T4" },
+        { "id": "F19-T1-05", "name": "Evidence dir writes screenshots + acceptance.json outside repo", "expected": "Zero artifacts written to .agents/teamwork or working tree" }
+      ],
+      "tier2": [
+        { "id": "F19-T2-01", "name": "Dry-run mode never touches :4317 or mangekyo_studio PG", "expected": "Uses ephemeral 127.0.0.1:0 smoke server only" },
+        { "id": "F19-T2-02", "name": "Studio restart blocked unless allowRestart: true", "expected": "Throws safety error if restart invoked without opt-in" },
+        { "id": "F19-T2-03", "name": "Spoiler-key scanner flags unrevealed answer/solution/rubric/verified", "expected": "Scanner detects nested leak keys reliably" },
+        { "id": "F19-T2-04", "name": "console.error / pageerror / 5xx fails journey run", "expected": "Telemetry collector catches and fails on any runtime error" },
+        { "id": "F19-T2-05", "name": "Combined M2.1 .mjs files remain <= 580 lines & budget < 10%", "expected": "pnpm check:test-budget exits 0" }
+      ]
+    },
+    {
+      "id": 20,
+      "linear": "MAN-15",
+      "feature": "4-batch serial merge train + central shell/5-tab/bundle governance",
+      "milestone": "M3",
+      "tier4Refs": ["J8", "RT:bundle"],
+      "tier1": [
+        { "id": "F20-T1-01", "name": "5 primary nav tabs locked (今天 · 课堂 · 同伴 · 材料 · 我)", "expected": "Both .side-rail and .mobile-nav render exact 5 tabs" },
+        { "id": "F20-T1-02", "name": "Entry JS <= 140 kB gzip and <= 450 kB raw", "expected": "Bundle governance passes on dist/assets" },
+        { "id": "F20-T1-03", "name": "Every lazy chunk <= 120 kB gzip & total CSS <= 35 kB gzip", "expected": "Route code-splitting bounds respected" },
+        { "id": "F20-T1-04", "name": "SW precacheAssets <= 1.5 MB raw", "expected": "offline-shell.js precache list within budget" },
+        { "id": "F20-T1-05", "name": "FROZEN.sha256 matches and :4317 rolls cleanly", "expected": "auto-roll-orb.sh succeeds and serves updated commit SHA" }
+      ],
+      "tier2": [
+        { "id": "F20-T2-01", "name": "6th primary nav tab rejected by governance check", "expected": "Exact 5-tab invariant enforced" },
+        { "id": "F20-T2-02", "name": "Entry JS > 140 kB gzip fails bundle gate", "expected": "Bundle governance rejects bloat" },
+        { "id": "F20-T2-03", "name": "node: or kernel/src import in client bundle fails Vite build", "expected": "vite.config.ts boundary plugin blocks server leakage" },
+        { "id": "F20-T2-04", "name": "Check:structure 0 errors after 4-batch merge train", "expected": "All layer caps and boundary rules pass" },
+        { "id": "F20-T2-05", "name": "Multiple capture sheets / competing shells absent", "expected": "Single UnifiedCaptureSheet across all routes" }
+      ]
+    },
+    {
+      "id": 21,
+      "linear": "MAN-16",
+      "feature": "Final 8 real-browser golden journeys E2E & quantitative red-team gate + Linear sync",
+      "milestone": "M3",
+      "tier4Refs": ["J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "RT:shadow", "RT:retrieval", "RT:rehearsal", "RT:bundle"],
+      "tier1": [
+        { "id": "F21-T1-01", "name": "All 8 Golden Journeys pass against rolled :4317", "expected": "8/8 journeys passed in desktop + mobile + 375px" },
+        { "id": "F21-T1-02", "name": "Shadow Replay meets AUC/Brier/ECE/assisted gates", "expected": "AUC>=v4+0.015 & >=0.78, Brier<=v4-0.008 & <=0.185, ECE<=0.05, assisted Δ=0" },
+        { "id": "F21-T1-03", "name": "Retrieval+PPR meets Recall@5>=0.85 & P95<30ms on 5k/10k", "expected": "EXPLAIN HNSW scan, 0% ghost pitfalls, 0% revocation leaks" },
+        { "id": "F21-T1-04", "name": "Blind Rehearsal catch rate >= 80% & preemption < 200ms", "expected": "Hot path +0ms overhead" },
+        { "id": "F21-T1-05", "name": "0 console.error, 0 pageerror, 0 unexpected 5xx across suite", "expected": "Clean telemetry across all runs" }
+      ],
+      "tier2": [
+        { "id": "F21-T2-01", "name": "5k-fact/10k-edge DB benchmark isolated to test_rt_<hex> schema", "expected": "Live mangekyo_studio schema untouched" },
+        { "id": "F21-T2-02", "name": "Journey 2 container restart leaves PG/Temporal healthy", "expected": "Studio reconnects cleanly without data loss" },
+        { "id": "F21-T2-03", "name": "Any single failed quantitative threshold fails overall gate", "expected": "Strict AND aggregation across all 4 red-team gates" },
+        { "id": "F21-T2-04", "name": "Invalid target URL unreachable fails cleanly with diagnostics", "expected": "Structured failure output in acceptance.json" },
+        { "id": "F21-T2-05", "name": "No test files leak into production bundle or vitest unit run", "expected": "*.spec.mjs excluded from vitest.config.ts" }
+      ]
+    }
+  ],
+  "tier3Pairwise": [
+    { "id": "P01", "viewport": "1440x900", "clock": "21:30", "network": "online", "tab": "今天", "cognition": "cognition@6.1", "journey": "J1" },
+    { "id": "P02", "viewport": "390x844", "clock": "22:05", "network": "online", "tab": "今天", "cognition": "cognition@6.1", "journey": "J1" },
+    { "id": "P03", "viewport": "375x812", "clock": "T-1d", "network": "offline", "tab": "今天", "cognition": "shielded", "journey": "J1" },
+    { "id": "P04", "viewport": "1440x900", "clock": "realtime", "network": "dropAndReplay", "tab": "课堂", "cognition": "cognition@6.1", "journey": "J2" },
+    { "id": "P05", "viewport": "390x844", "clock": "realtime", "network": "sse_frozen+restart", "tab": "课堂", "cognition": "cognition@6.1", "journey": "J2" },
+    { "id": "P06", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "课堂", "cognition": "archived", "journey": "J2" },
+    { "id": "P07", "viewport": "1440x900", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "unsubmitted", "journey": "J3" },
+    { "id": "P08", "viewport": "390x844", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "grounded_sha", "journey": "J3" },
+    { "id": "P09", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "packet_triage@1", "journey": "J3" },
+    { "id": "P10", "viewport": "390x844", "clock": "realtime", "network": "offline->online", "tab": "今天", "cognition": "watermark_guard", "journey": "J4" },
+    { "id": "P11", "viewport": "1440x900", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "grader_audit", "journey": "J4" },
+    { "id": "P12", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "tail_blank_pill", "journey": "J4" },
+    { "id": "P13", "viewport": "1440x900", "clock": "+21d", "network": "online", "tab": "材料", "cognition": "crossing_at", "journey": "J5" },
+    { "id": "P14", "viewport": "390x844", "clock": "realtime", "network": "online", "tab": "我", "cognition": "capped/parked", "journey": "J5" },
+    { "id": "P15", "viewport": "1440x900", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "playbook<=12", "journey": "J5" },
+    { "id": "P16", "viewport": "1440x900", "clock": "realtime", "network": "online", "tab": "同伴", "cognition": "0_cognition_pollution", "journey": "J6" },
+    { "id": "P17", "viewport": "390x844", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "curiosity_isolated", "journey": "J6" },
+    { "id": "P18", "viewport": "375x812", "clock": "T-1d", "network": "online", "tab": "课堂", "cognition": "fading_fallback", "journey": "J6" },
+    { "id": "P19", "viewport": "1440x900", "clock": "realtime", "network": "online", "tab": "我", "cognition": "3lane_memory", "journey": "J7" },
+    { "id": "P20", "viewport": "390x844", "clock": "realtime", "network": "online", "tab": "我", "cognition": "muted_resolved", "journey": "J7" },
+    { "id": "P21", "viewport": "1440x900", "clock": "realtime", "network": "source_revoked", "tab": "材料", "cognition": "0_revocation_leak", "journey": "J7" },
+    { "id": "P22", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "今天", "cognition": "anti_interrogation", "journey": "J8" },
+    { "id": "P23", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "课堂", "cognition": "anti_interrogation", "journey": "J8" },
+    { "id": "P24", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "同伴", "cognition": "anti_interrogation", "journey": "J8" },
+    { "id": "P25", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "材料", "cognition": "anti_interrogation", "journey": "J8" },
+    { "id": "P26", "viewport": "375x812", "clock": "realtime", "network": "online", "tab": "我", "cognition": "anti_interrogation", "journey": "J8" },
+    { "id": "P27", "viewport": "1440x900", "clock": "realtime", "network": "host_origin_403", "tab": "今天", "cognition": "security_guard", "journey": "J8" },
+    { "id": "P28", "viewport": "390x844", "clock": "realtime", "network": "stale_watermark_409", "tab": "材料", "cognition": "watermark_guard", "journey": "J4" }
+  ]
+}

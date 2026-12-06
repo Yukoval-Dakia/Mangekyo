@@ -1,5 +1,5 @@
 export { runCodeSandbox } from './runner.ts';
-export { buildContainerRunArgs } from './container.ts';
+export { buildContainerRunArgs, removeDockerContainer, runDockerCommand, type DockerCommandOutcome } from './container.ts';
 export { isolatedCodeSandboxKind } from './shared.ts';
 export {
   CodeSandboxExecutorError, CodeSandboxInputError,

@@ -1,0 +1,212 @@
+@layer surfaces {
+  .dw-hover-wrap { position: relative; display: inline-block; }
+
+  .dw-hover-card {
+    position: absolute;
+    inset-block-end: calc(100% + 8px);
+    inset-inline-start: 0;
+    z-index: 45;
+    width: min(320px, calc(100vw - 32px));
+    max-width: calc(100vw - 32px);
+    display: grid;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--shape-lg);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    box-shadow: var(--elevation-3);
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+    pointer-events: none;
+  }
+
+  .dw-hover-summary {
+    color: var(--on-surface-variant);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .dw-hover-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .dw-pill {
+    font-style: normal;
+    padding: 2px 8px;
+    border-radius: var(--shape-full);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-size: var(--type-meta);
+    font-weight: 600;
+  }
+
+  .dw-ask-bar {
+    position: fixed;
+    transform: translateX(-50%);
+    z-index: 50;
+    padding: 4px;
+    border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--outline-variant));
+    border-radius: var(--shape-full);
+    background: var(--surface-container-lowest);
+    color: var(--primary);
+    box-shadow: var(--elevation-3);
+    font: 600 var(--type-body-sm) / 1.3 var(--font-sans);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    white-space: nowrap;
+  }
+
+  .dw-ask-bar button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 5px 10px;
+    border-radius: var(--shape-full);
+    cursor: pointer;
+  }
+
+  .dw-ask-bar button:hover:not(:disabled) {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+  }
+
+  .dw-ask-bar button:disabled { opacity: 0.5; cursor: default; }
+  .dw-hl-dots { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; }
+
+  .dw-ask-bar .dw-hl-dot {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--on-surface) 22%, transparent);
+    transition: transform var(--dur-effects-fast) var(--motion-effects-fast);
+  }
+
+  .dw-ask-bar .dw-hl-dot:hover:not(:disabled) { transform: scale(1.14); background: inherit; }
+  .dw-ask-bar .dw-hl-dot[data-hl-dot="yellow"] { background: #facc15; }
+  .dw-ask-bar .dw-hl-dot[data-hl-dot="green"] { background: #4ade80; }
+  .dw-ask-bar .dw-hl-dot[data-hl-dot="blue"] { background: #60a5fa; }
+  .dw-ask-bar .dw-hl-dot[data-hl-dot="pink"] { background: #f472b6; }
+  .dw-ask-sep { width: 1px; height: 16px; background: var(--outline-variant); margin: 0 2px; }
+
+  .dw-ask-note input {
+    border: 0;
+    background: transparent;
+    color: var(--on-surface);
+    font: 400 var(--type-body-sm) / 1.3 var(--font-sans);
+    padding: 5px 4px 5px 10px;
+    min-width: 160px;
+    outline: none;
+  }
+
+  .dw-ask-confirm { padding: 5px 12px; color: var(--on-surface-variant); }
+
+  .dw-diff,
+  .dw-triage {
+    display: grid;
+    min-width: 0;
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low);
+  }
+
+  .dw-diff { gap: 8px; padding: 12px 14px; margin: 8px 0; border-radius: var(--shape-lg); }
+  .dw-triage { gap: 12px; padding: 16px; border-radius: var(--shape-xl); }
+
+  .dw-diff-head,
+  .dw-triage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+
+  .dw-diff-body { display: grid; gap: 6px; font-size: var(--type-body-sm); line-height: 1.65; }
+  .dw-diff-body :is(del, ins) { display: block; padding: 6px 10px; border-radius: var(--shape-md); }
+
+  .dw-diff-body del {
+    background: color-mix(in srgb, var(--outline-variant) 34%, transparent);
+    color: var(--on-surface-variant);
+    text-decoration: line-through;
+  }
+
+  .dw-diff-body ins {
+    background: color-mix(in srgb, var(--secondary-container) 62%, transparent);
+    color: var(--on-surface);
+    text-decoration: none;
+  }
+
+  .dw-diff-actions,
+  .dw-triage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .dw-diff-actions button,
+  .dw-triage-actions button {
+    padding: 6px 12px;
+    border-radius: var(--shape-md);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    font-size: var(--type-body-sm);
+    cursor: pointer;
+  }
+
+  .dw-diff-actions button:first-child,
+  .dw-triage-actions button:first-child {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--on-primary);
+  }
+
+  .dw-triage-head label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+  .dw-triage-card {
+    padding: 14px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-lowest);
+    border: 1px solid var(--outline-variant);
+    display: grid;
+    gap: 6px;
+  }
+
+  .dw-triage-card p,
+  .dw-triage-empty { margin: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
+
+  @media (max-width: 839px) {
+    .dw-hover-card {
+      position: fixed;
+      inset-inline: 16px;
+      inset-block-start: auto;
+      inset-block-end: calc(var(--shell-bottom-nav-h, 64px) + 16px);
+      width: auto;
+      max-width: calc(100vw - 32px);
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 839px) {
+    .dw-ask-bar,
+    .dw-diff-actions button,
+    .dw-triage-actions button,
+    .dw-triage-head label { min-height: 44px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dw-hover-card,
+    .dw-ask-bar,
+    .dw-diff,
+    .dw-triage-card {
+      animation: none !important;
+      transition: opacity 120ms ease !important;
+    }
+  }
+}

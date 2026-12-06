@@ -1,0 +1,19 @@
+{
+  "name": "@mangekyo/executor-connectors",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./vault": "./credential-vault.ts",
+    "./http": "./bounded-http.ts",
+    "./mcp": "./mcp-transport.ts",
+    "./types": "./connector-types.ts",
+    "./registry": "./registry.ts",
+    "./notion": "./notion/index.ts"
+  },
+  "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
+    "@mangekyo/kernel": "workspace:*"
+  }
+}

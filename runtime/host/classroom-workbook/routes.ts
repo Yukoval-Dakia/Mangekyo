@@ -1,0 +1,783 @@
+import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
+import {
+  canonicalJsonString,
+  commandId,
+  createCommandReadContext,
+  factId,
+  isFactUnavailable,
+  LifecycleError,
+  listActiveFactsByTypes,
+  mapKernelError,
+  parseManifest,
+  readEffectiveDerivation,
+  readFactCommandBirth,
+  snapshotFactReaders,
+  type CanonicalEvidenceSliceV1,
+  type CommandHooks,
+  type Db,
+  type DurableJobManager,
+  type ExternalSourceCheck,
+  type FactId,
+  type ModelCompetitionOutputV1,
+  type ReadTransaction,
+} from '../../../kernel/src/host-api.ts';
+import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
+import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';
+import type { CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
+import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
+import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../../modules/activity/exam-pacing-slice.ts';
+import { storagePurpose } from '../../../modules/activity/library-values.ts';
+import {
+  buildNodePracticeInput,
+  collectRedPenQuestionIds,
+  mapQuickPaperDraft,
+  type NodePracticeQuestion,
+} from '../../../modules/activity/node-practice-candidates.ts';
+import {
+  practiceInput,
+  practiceSubmission,
+  ridingPaper,
+  ridingPracticeCommand,
+  ridingPracticePurpose,
+  ridingPracticeType,
+  type PracticeAttempt,
+  type PracticeInput,
+  type PracticeView,
+} from '../../../modules/activity/practice-values.ts';
+import {
+  parseWorkbookAttachmentMultipart,
+  workbookAttachmentErrorStatus,
+  workbookAttachmentFileLimit,
+} from '../../../modules/activity/views/workbook-attachments.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import {
+  recordWorkbookPresentationCommand,
+  workbookPresentation,
+  workbookPresentationType,
+} from '../../../modules/activity/workbook-presentation.ts';
+import { ridingReview } from '../../../modules/activity/workbook-views.ts';
+import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
+import { blindDropAlignmentTemplatePdf } from '../../../modules/capture/blind-drop-alignment.ts';
+import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '../../../modules/capture/intake-operations.ts';
+import { intakeFactType, intakeFileLimit, materialType } from '../../../modules/capture/views/intake-document.ts';
+import {
+  projectFaultPatterns,
+  type FaultBacktraceMistakeSource,
+  type FaultMistakeCrystalSource,
+} from '../../../modules/companion/fault-pattern.ts';
+import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
+import {
+  applyAssetQuestionSolutions,
+  parseAsset,
+  questionPrompt,
+  questionSolutionFields,
+  resolveQuestionSharedMaterials,
+} from '../../../modules/content/views/asset-contract.ts';
+import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../../modules/learner/diagnosis-slice.ts';
+import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
+import {
+  buildUnifiedExposureLocks,
+  finalizeQuestionSelection,
+  recallSelectionCandidates,
+  type QuestionSelectionPlan,
+} from '../../../modules/learner/views/question-selection.ts';
+import {
+  projectExamPacingReview,
+  type ExamPacingResultLike,
+  type ExamPacingReview,
+} from '../../../modules/plan/exam-pacing-and-reentry.ts';
+import {
+  finalizeNodePracticeSelection,
+  nodePracticeRequest,
+  quickPaperReceipt,
+  readNodeQuickPaperReplay,
+  selectQuestionsForConceptNode,
+} from '../../../modules/plan/views/node-practice.ts';
+import {
+  captureBlindDrop,
+  clientRequest,
+  createExternalSourceReader,
+  createStudioCommandHooks,
+  endpointFactId,
+  intakeIdFor,
+  loadAuthorizedRecordFlowSnapshot,
+  openStudioEndpointHost,
+  readBody,
+  readJsonBody,
+  RequestError,
+  runAbortable,
+  sendJson,
+  stableId,
+  storageRead,
+  studioHost,
+  studyMethodRoutePack,
+  submittedWatermark,
+  type openIntake,
+  type RoutePack,
+  type StudioRouteKit,
+} from '../core/index.ts';
+import { loadExposedQuestionIds } from '../knowledge/iqdb.ts';
+import { readIntakeDiagramPng } from '../knowledge/routes.ts';
+import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
+import type { openTextbook } from '../knowledge/textbook.ts';
+import { paperProcessReviewRoutePack, type openCapturePapers } from './capture-papers.ts';
+import { factId as cid, type openClassrooms } from './classroom.ts';
+import type { openLibrary } from './library.ts';
+import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
+import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
+import { isPracticeWorkbook, type openPracticeAdmission } from './sealed-practice.ts';
+import {
+  grantsPurpose,
+  loadWorkbookAttempt,
+  manifestValidFor,
+  openFact,
+  openUnconfirmedHost,
+  parseUlid,
+  scanTypedFacts,
+  sendPrivateBinary,
+} from './shared.ts';
+import type { openTakeaway } from './takeaway.ts';
+import { workbookAppealRoutePack } from './workbook-appeal.ts';
+import { readWorkbookAssessment } from './workbook-assessment.ts';
+import type { openWorkbook } from './workbook.ts';
+
+export type ExamPacingDeriver = (
+  deriver: string,
+  input: unknown,
+) => Promise<
+  | { readonly kind: 'failed'; readonly reason: string }
+  | { readonly kind: string; readonly outcome: { readonly kind: string; readonly value?: unknown } }
+>;
+export type { ExamPacingReview };
+
+const emptyPacingResult: ExamPacingResultLike = {
+  method_version: 'plan/exam-pacing@1',
+  attempts: [],
+  strategy: { kind: 'unknown', reason: 'insufficient-comparable-attempts' },
+};
+
+export async function runExamPacingHostReview<T extends { readonly slice: CanonicalEvidenceSliceV1 }>(deps: {
+  readonly gather: () => Promise<T>;
+  readonly verify: (gathered: T) => Promise<boolean>;
+  readonly derive?: ExamPacingDeriver;
+}): Promise<ExamPacingReview> {
+  const gathered = await deps.gather();
+  let result: ExamPacingResultLike = emptyPacingResult;
+  if (gathered.slice.events.length && deps.derive) {
+    try {
+      const derived = await deps.derive('plan/exam-pacing@1', gathered.slice);
+      const value = derived.kind !== 'failed' && 'outcome' in derived ? derived.outcome?.value : undefined;
+      if (
+        value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        (value as Record<string, unknown>).method_version === 'plan/exam-pacing@1' &&
+        (await deps.verify(gathered))
+      ) {
+        result = value as ExamPacingResultLike;
+      }
+    } catch {
+      result = emptyPacingResult;
+    }
+  }
+  return projectExamPacingReview(result);
+}
+
+function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver } } = {}): RoutePack {
+  const host = openUnconfirmedHost(db);
+  const pacingDeps = (tx: ReadTransaction, check: ExternalSourceCheck): ExamPacingSliceDeps => ({
+    read: createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
+    isPracticeWorkbook,
+    readFormal: (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
+  });
+  return kit =>
+    kit.get('/api/papers/exam-pacing', (_params, url) => {
+      const rawPaper = url.searchParams.get('paperId');
+      const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
+      return runExamPacingHostReview({
+        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
+        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
+        ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
+      });
+    });
+}
+
+export function readWorkbookDisplayAccess(db: Db, paper: string, attempt: string, after: string | null) {
+  if (after !== null && !ulidCursorPattern.test(after)) throw new RequestError(400, '展示记录翻页位置无效。');
+  const host = studioHost(db);
+  const unavailableMsg = '找不到这次作答的展示记录。';
+  return host.snapshot(async tx => {
+    const read = host.read(tx, 'storage');
+    try {
+      const { attempt: work } = await loadWorkbookAttempt(read, factId(paper), factId(attempt), unavailableMsg);
+      const items: { id: FactId; rev: number; teaching: boolean; paperRev: number; numbers: number[] }[] = [];
+      let hasMore = false;
+      let cursor = after ? factId(after) : undefined;
+      while (!hasMore) {
+        const { rows } = await listActiveFactsByTypes(tx, {
+          types: [workbookPresentationType],
+          purpose: 'storage',
+          ...(cursor ? { afterId: cursor } : {}),
+          limit: 100,
+        });
+        if (!rows.length) break;
+        for (const { id } of rows) {
+          const fact = await read.fact(id, { mode: 'following' });
+          let display: ReturnType<typeof workbookPresentation>;
+          try {
+            display = workbookPresentation(fact.value);
+          } catch {
+            continue;
+          }
+          if (
+            display.kind !== 'solution' ||
+            display.phase !== 'displayed' ||
+            display.paper.id !== paper ||
+            display.submission?.id !== attempt
+          )
+            continue;
+          const birth = await readFactCommandBirth(tx, id, {
+            rev: 1,
+            factType: workbookPresentationType,
+            commandTypes: [recordWorkbookPresentationCommand],
+            author: 'learner',
+          });
+          if (!birth || canonicalJsonString(birth.data) !== canonicalJsonString(fact.value)) continue;
+          if (items.length === 20) {
+            hasMore = true;
+            break;
+          }
+          items.push({
+            id,
+            rev: fact.ref.rev,
+            teaching: grantsPurpose(fact.purpose, 'teaching'),
+            paperRev: display.paper.rev,
+            numbers: mapDisplayedQuestionNumbers(work.paper.questions, display.items),
+          });
+        }
+        if (rows.length < 100) break;
+        cursor = rows.at(-1)!.id;
+      }
+      return { items, next: hasMore ? items.at(-1)!.id : null };
+    } catch (error) {
+      if (isFactUnavailable(error)) throw new RequestError(404, unavailableMsg);
+      throw error;
+    }
+  });
+}
+
+const faultBacktraces = (attemptId: string, data: unknown): FaultBacktraceMistakeSource[] => {
+  const feedback = (data as { feedback?: { questionId?: string; result?: string; errorStage?: string }[] } | null)?.feedback;
+  return Array.isArray(feedback)
+    ? feedback.flatMap(row =>
+        (row?.result === 'incorrect' || row?.result === 'partial') && typeof row.questionId === 'string'
+          ? [
+              {
+                attemptId,
+                itemId: row.questionId,
+                verdict: row.result,
+                ...(typeof row.errorStage === 'string' ? { errorStage: row.errorStage } : {}),
+              },
+            ]
+          : [],
+      )
+    : [];
+};
+
+export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
+  return openStudioEndpointHost(db).snapshot(async tx => {
+    const read = openStudioEndpointHost(db).read(tx, storagePurpose);
+    const crystals: FaultMistakeCrystalSource[] = [];
+    const attributed = new Set<string>();
+    for await (const snap of scanTypedFacts(tx, read, mistakeCrystalType, {
+      purpose: storagePurpose,
+      order: 'changed_desc',
+      limit: 60,
+      ...(conceptId ? { jsonField: ['conceptId', conceptId] as const } : {}),
+    })) {
+      let crystal: ReturnType<typeof mistakeCrystal>;
+      try {
+        crystal = mistakeCrystal(snap.value);
+      } catch {
+        continue;
+      }
+      if (crystal.withdrawn) continue;
+      const evidence = await Promise.all(
+        crystal.sourceRefs.map(async ref => {
+          const source = await openFact(read, ref.id, { mode: 'pinned', rev: ref.rev });
+          return source?.type === workbookAttemptType && source.accessEpoch === ref.accessEpoch
+            ? (faultBacktraces(ref.id, source.value).find(row => row.itemId === ref.itemId) ?? null)
+            : null;
+        }),
+      );
+      if (evidence.some(row => row === null)) continue;
+      for (const ref of crystal.sourceRefs) attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
+      crystals.push({
+        id: snap.ref.id,
+        conceptId: crystal.conceptId,
+        patternKey: crystal.patternKey,
+        rule: crystal.rule,
+        backtraces: evidence.filter(row => row !== null),
+      });
+    }
+    const conceptTitles: Record<string, string> = {};
+    const competitions: Record<string, ModelCompetitionOutputV1> = {};
+    for (const id of new Set(crystals.map(crystal => crystal.conceptId))) {
+      const data = (await openFact(read, factId(id)))?.value as { title?: unknown; canonicalName?: unknown } | undefined;
+      const title = data?.title ?? data?.canonicalName;
+      if (typeof title === 'string' && title.trim()) conceptTitles[id] = title;
+      const existing = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: id, requireCurrent: true });
+      if (
+        existing &&
+        isModelCompetitionOutput(existing.value) &&
+        (await manifestValidFor(tx, parseManifest(existing.manifest), storagePurpose, true))
+      ) {
+        competitions[id] = existing.value;
+      }
+    }
+    const unattributed: FaultBacktraceMistakeSource[] = [];
+    if (!conceptId) {
+      for await (const snap of scanTypedFacts(tx, read, workbookAttemptType, {
+        purpose: storagePurpose,
+        order: 'created_desc',
+        limit: 80,
+      })) {
+        unattributed.push(
+          ...faultBacktraces(snap.ref.id, snap.value).filter(row => !attributed.has(`${snap.ref.id}:${snap.ref.rev}:${row.itemId}`)),
+        );
+      }
+    }
+    return {
+      patterns: projectFaultPatterns({ mistakeCrystals: crystals, conceptTitles, competitions }),
+      unattributed,
+      quietMode: true as const,
+    };
+  });
+}
+
+export const faultPatternRoutePack =
+  (db: Db): RoutePack =>
+  kit =>
+    kit.get('/api/fault-patterns', (_params, url) =>
+      loadFaultPatternsForLearner(db, url.searchParams.get('conceptId')?.trim() || undefined),
+    );
+
+export async function issueGraphQuickPaperResponse(
+  db: Db,
+  workbook: ReturnType<typeof openWorkbook>,
+  nodeIdValue: string,
+  input: Record<string, unknown>,
+  pythonHost?: PythonDeriverHost,
+) {
+  const nodeId = parseUlid(nodeIdValue, '知识点标识无效。');
+  const request = nodePracticeRequest(input, nodeId, stableId);
+  if ('error' in request) throw new RequestError(400, request.error);
+  const { canonicalId, paperIds, count, durationMinutes } = request;
+  const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
+    const read = snapshotFactReaders(tx)('storage', () => true);
+    const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
+    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
+    if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
+    const links = graph.questionConceptLinks.filter(
+      l => l.conceptId === nodeId || graph.edges.some(e => e.kind === 'prereq_of' && e.toId === nodeId && e.fromId === l.conceptId),
+    );
+    const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
+      workbook.readPaperSnapshot(tx, factId(id)).then(
+        snapshot => snapshot.paper,
+        error => (error instanceof RequestError && error.status === 404 ? null : Promise.reject(error)),
+      ),
+    );
+    if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
+    if (replay?.body) return { kind: 'replay' as const, body: replay.body };
+    const questions: NodePracticeQuestion[] = [];
+    const materialIds = new Set<FactId>();
+    const solutions = new Map<FactId, ReturnType<typeof questionSolutionFields>>();
+    for (const link of links) {
+      const opened = await openFact(gated, link.questionId);
+      if (opened?.type === 'content.asset') {
+        const asset = parseAsset(opened.value);
+        for (const source of asset.basis ?? []) if (source.type === 'activity.textMaterial') materialIds.add(source.id);
+        if (asset.kind === 'question' && questionPrompt(asset).trim()) {
+          const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
+          if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) continue;
+          solutions.set(opened.ref.id, questionSolutionFields(asset));
+          questions.push({
+            id: opened.ref.id,
+            rev: opened.ref.rev,
+            kind: 'content.asset',
+            prompt: questionPrompt(asset),
+            ...(sharedMaterials.length ? { sharedMaterials } : {}),
+          });
+        }
+      } else if (opened?.type === 'activity.workspaceEntry') {
+        const value = workspaceEntry(opened.value);
+        if (value.kind === 'question' && value.body.trim()) {
+          questions.push({
+            id: opened.ref.id,
+            rev: opened.ref.rev,
+            kind: 'activity.workspaceEntry',
+            prompt: value.body,
+            ...(value.answer !== undefined ? { answer: value.answer } : {}),
+            ...(value.rubric !== undefined ? { rubric: value.rubric } : {}),
+          });
+        }
+      }
+    }
+    const redPenIds = await collectRedPenQuestionIds(
+      (await Promise.all([...materialIds].map(id => openFact(gated, intakeIdFor(id))))).map(d => d?.value),
+    );
+    for (const [i, q] of questions.entries()) if (redPenIds.has(q.id)) questions[i] = { ...q, isRedPenError: true };
+    const evidence = await readConceptAttemptEvidence(tx, { ...storageRead(tx), fact: gated.fact }, links, isFactUnavailable);
+    const mastery = projectBatchConceptMastery({
+      asOf: new Date().toISOString(),
+      conceptIds: graph.nodes.map(i => i.id),
+      attempts: evidence.attempts,
+      forecasts: [],
+      incompleteConceptIds: evidence.incompleteConceptIds,
+      activeMisconceptionConceptIds: new Set(),
+    });
+    const legacyInput = buildNodePracticeInput({
+      graph,
+      nodeId,
+      masteryByConcept: mastery,
+      attempts: evidence.attempts,
+      readableQuestions: questions,
+      ...(count !== undefined ? { count } : {}),
+    });
+    const selection = selectQuestionsForConceptNode(legacyInput);
+    const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
+    const candidates = recallSelectionCandidates(
+      { conceptIds: [nodeId] },
+      {
+        snap,
+        questions: questions.map(q => ({
+          id: q.id,
+          rev: q.rev,
+          title: q.prompt.slice(0, 80),
+          prompt: q.prompt,
+          conceptIds: links.filter(link => link.questionId === q.id).map(link => link.conceptId),
+        })),
+      },
+    );
+    const selectionInput = {
+      snap,
+      candidates,
+      exposureLocks: buildUnifiedExposureLocks({ snap, exposedQuestionIds: await loadExposedQuestionIds(tx) }),
+    };
+    return selection.kind === 'empty'
+      ? { ...selection, selectionInput }
+      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput };
+  });
+  if (prepared.kind === 'replay') return { status: 201, body: prepared.body };
+  const selectionPlan: QuestionSelectionPlan | undefined = pythonHost
+    ? finalizeQuestionSelection({
+        request: { conceptIds: [nodeId], ...(durationMinutes !== undefined ? { durationMinutes } : {}) },
+        candidates: prepared.selectionInput.candidates,
+        exposureLocks: prepared.selectionInput.exposureLocks,
+        infoGain: { kind: 'unavailable', reason: 'information-gain deriver retired' },
+        snap: prepared.selectionInput.snap,
+        ...(count !== undefined ? { maxSelected: count } : {}),
+      })
+    : undefined;
+  const planField = selectionPlan ? { selectionPlan } : {};
+  if (prepared.kind !== 'ready')
+    return { status: 200, body: { kind: 'empty', suggestedAction: prepared.suggestedAction, reason: prepared.reason, ...planField } };
+  const selection = finalizeNodePracticeSelection({
+    practice: prepared.legacyInput,
+    initial: prepared.selection,
+    selectionPlan,
+    lockIds: prepared.selectionInput.exposureLocks.lockIds,
+    fillEarlierSiblings: durationMinutes === undefined,
+    redPenRefs: prepared.questions.filter(q => q.isRedPenError).map(q => q.id),
+  });
+  const rawDraft = mapQuickPaperDraft({ title: selection.title, questionRefs: selection.questionRefs.map(factId) }, prepared.questions);
+  const draft = rawDraft && applyAssetQuestionSolutions(rawDraft, prepared.solutions);
+  if (!draft) return { status: 200, body: { kind: 'empty', suggestedAction: 'start_classroom', reason: selection.reason, ...planField } };
+  const paper = await workbook.save({ requestId: canonicalId, ...draft, materialId: null });
+  return {
+    status: 201,
+    body: {
+      ...quickPaperReceipt(paper.id, selection.title, draft.questions.length),
+      reason: selection.reason,
+      basis: selection.basis,
+      ...planField,
+    },
+  };
+}
+
+export function registerBlindDropRoutes(kit: StudioRouteKit, intake: Pick<ReturnType<typeof openIntake>, 'capture'>, db: Db) {
+  kit.raw('POST', '/api/papers/blind-drop', async (req, res) => {
+    const rawType = req.headers['content-type'] ?? '';
+    const mediaType = rawType.split(';', 1)[0]?.toLowerCase() ?? '';
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    let bytes: Buffer;
+    let upload;
+    if (mediaType === 'multipart/form-data') {
+      const body = await readBody(req, intakeFileLimit + 512 * 1024);
+      const form = await new Response(new Uint8Array(body), { headers: { 'Content-Type': rawType } }).formData().catch(() => {
+        throw new RequestError(400, '文件表单无法读取。');
+      });
+      const parsed = parseMultipartIntakeForm(form, false, submittedWatermark, { allowMultiple: false });
+      if (parsed.kind !== 'capture') throw new RequestError(400, '盲投每次接收一份 PDF 或照片。');
+      bytes = Buffer.from(await parsed.file.arrayBuffer());
+      upload = parsed;
+    } else {
+      upload = buildHeaderIntakeInput(req.headers, requireHeaderRequestId(req.headers), mediaType, submittedWatermark);
+      bytes = await readBody(req, intakeFileLimit);
+    }
+    const result = await captureBlindDrop(intake, { ...upload.fields, bytes, signal: controller.signal });
+    if (controller.signal.aborted) return;
+    res.setHeader('X-Deletion-Watermark', upload.watermark);
+    sendJson(res, 'extraction' in result && result.extraction.status === 'pending' ? 202 : 201, result);
+  });
+  kit.raw('GET', '/api/papers/blind-drop/template', async (_req, res) => {
+    res
+      .writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="scratch-a4.pdf"',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      .end(blindDropAlignmentTemplatePdf());
+  });
+  kit.raw('GET', '/api/papers/blind-drop/:ulid/diagram/:item', async (_req, res, [materialId, draftId]) => {
+    if (!materialId || !draftId) throw new RequestError(404, '找不到图式裁切。');
+    const host = studioHost(db);
+    const found = await host
+      .lockedTx(async tx => {
+        const read = createCommandReadContext(tx, 'storage');
+        const [id, options] = [factId(materialId), { mode: 'following', requirePurpose: 'teaching' } as const];
+        const [material, document] = await Promise.all([read.fact(id, options), read.fact(intakeIdFor(id), options)]);
+        const image =
+          material.type === materialType && document.type === intakeFactType
+            ? await readIntakeDiagramPng(host.boundDb(tx), document, draftId)
+            : undefined;
+        if (!image) return false;
+        res
+          .writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
+          .end(image);
+        return true;
+      })
+      .catch(error => (isFactUnavailable(error) || error instanceof RequestError ? false : Promise.reject(error)));
+    if (!found) throw new RequestError(404, '图式裁切已更新或原件不可用。');
+  });
+}
+
+export type ClassroomWorkbookRouteDeps = {
+  readonly db: Db;
+  readonly classrooms: ReturnType<typeof openClassrooms>;
+  readonly library: ReturnType<typeof openLibrary>;
+  readonly practice: ReturnType<typeof openPractice>;
+  readonly workbook: ReturnType<typeof openWorkbook>;
+  readonly takeaways: ReturnType<typeof openTakeaway>;
+  readonly capturePapers: ReturnType<typeof openCapturePapers>;
+  readonly practiceAdmission?: ReturnType<typeof openPracticeAdmission>;
+  readonly pythonHost?: PythonDeriverHost;
+  readonly textbook?: ReturnType<typeof openTextbook>;
+  readonly jobs?: DurableJobManager;
+};
+
+export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDeps): RoutePack {
+  const { db, classrooms, library, practice, workbook, takeaways, capturePapers, pythonHost } = deps;
+  const requireAdmission = () => {
+    if (!deps.practiceAdmission) throw new RequestError(404, '这个入口不存在。');
+    return deps.practiceAdmission;
+  };
+  return kit => {
+    const { raw, get, post, offline, getOne, putOne, postOne, abortablePost } = kit;
+    raw('POST', '/api/knowledge/graph/:seg/quick-paper', async (req, res, [id]) => {
+      const r = await issueGraphQuickPaperResponse(db, workbook, id!, await readJsonBody(req), pythonHost);
+      sendJson(res, r.status, r.body);
+    });
+    get('/api/capture/papers', () => capturePapers.list());
+    post('/api/capture/papers/(issue|collect|reprint|displayed)', (input, [op]) =>
+      capturePapers[op as 'issue' | 'collect' | 'reprint' | 'displayed'](input),
+    );
+    paperProcessReviewRoutePack(capturePapers)(kit);
+    registerPdfRoundtripRoutes(kit, db, capturePapers);
+    get('/api/papers', () => workbook.list());
+    post('/api/papers', input => workbook.save(input), 201);
+    offline('/api/papers/sealed-practice', (input, wm) => requireAdmission().admit(input, wm), 201);
+    getOne('/api/papers/sealed-practice/:ulid/teaching', id => requireAdmission().getTeaching(id));
+    putOne('/api/papers/sealed-practice/:ulid/teaching', (id, input) => requireAdmission().teaching(id, input));
+    get('/api/papers/:ulid/attempts/:ulid/answer-displays', ([p, a], url) =>
+      readWorkbookDisplayAccess(db, p!, a!, url.searchParams.get('after')),
+    );
+    post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
+    offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
+    offline('/api/papers/:ulid(?:/attempts/:ulid)?/takeaways(?:/(open|display|undo))?', (input, _wm, [p, a, action]) =>
+      takeaways.mutate(p!, a, (action ?? 'save') as 'save' | 'open' | 'display' | 'undo', input),
+    );
+    postOne('/api/papers/:ulid/help-exposure', (id, input) => takeaways.recordHintExposure(id, input));
+    get('/api/papers/:ulid/attempts/:ulid/takeaways/:item', ([p, a, item]) => takeaways.read(p!, a!, item!));
+    get('/api/papers/:ulid(?:/(print|pre-submit-pitfalls))?', ([id, op]) =>
+      op === 'print' ? workbook.sheet(id!) : op ? workbook.preSubmitPitfalls(id!) : workbook.get(id!),
+    );
+    offline('/api/papers/:ulid/attempts', (input, _wm, [id]) => workbook.submit(id!, input));
+    raw('POST', '/api/papers/:ulid/attachments', async (req, res, [id]) => {
+      const wm = typeof req.headers['x-deletion-watermark'] === 'string' ? req.headers['x-deletion-watermark'] : undefined;
+      const upload = await parseWorkbookAttachmentMultipart(
+        await readBody(req, workbookAttachmentFileLimit + 256 * 1024),
+        req.headers['content-type'],
+        wm,
+      ).catch(e => {
+        const s = workbookAttachmentErrorStatus(e);
+        if (s) throw new RequestError(s, (e as Error).message);
+        throw e;
+      });
+      const { receipt, watermark } = await workbook.uploadAttachment(id!, { ...upload, bytes: Buffer.from(upload.bytes) });
+      res.setHeader('X-Deletion-Watermark', watermark);
+      sendJson(res, 201, receipt);
+    });
+    raw('GET', '/api/papers/:ulid/reading-context', (_req, res, [id], url) =>
+      runAbortable(res, s => workbook.readingLabels(id!, url.searchParams, s)),
+    );
+    abortablePost('/api/papers/:ulid/reading-context', (input, signal, [id]) => workbook.readingContext(id!, input, signal));
+    postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
+    get('/api/review', async () => [...(await workbook.review()), ...ridingReview(await practice.read())]);
+    get('/api/workspace', () => library.snapshot());
+    get('/api/materials/:ulid/reading', ([id]) => library.reading(id!));
+    get('/api/materials/vocab-cues', (_p, url) => library.vocabCue.list((url.searchParams.get('ids') ?? '').split(',').filter(Boolean)));
+    get('/api/materials/:ulid/vocab-cue', ([id]) => library.vocabCue.read(id!));
+    offline(
+      '/api/materials/:ulid/vocab-cue',
+      (input, wm, [id]) => library.vocabCue.mark({ ...input, materialId: id, deletionWatermark: wm }),
+      201,
+    );
+    offline('/api/materials', ({ requestId, title, text }, wm) => library.capture({ requestId, title, text }, wm), 201);
+    post('/api/goal', ({ requestId, text }) => library.setGoal({ requestId, text }));
+    get('/api/practice/riding', () => practice.read());
+    offline('/api/practice/riding', input => practice.submit(input));
+    get('/api/classrooms', (_p, url) => {
+      const status = url.searchParams.get('status');
+      if (status === 'active') return classrooms.listActive();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      return classrooms.list({ status, limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(100, Math.floor(rawLimit)) : 20 });
+    });
+    post('/api/classrooms', input => classrooms.start(input), 202);
+    post('/api/classrooms/prep', input => classrooms.prep(input, deps.jobs), 202);
+    getOne('/api/classrooms/:ulid', id => classrooms.get(cid(id)));
+    getOne('/api/classrooms/:ulid/print', id => classrooms.print(cid(id)));
+    postOne('/api/classrooms/:ulid/chat', (id, input) => classrooms.chat(cid(id), input), 202);
+    postOne('/api/classrooms/:ulid/handout-patch', (id, input) => classrooms.patchHandout(cid(id), input));
+    post('/api/classrooms/:ulid/blocks/:seg/submit', (input, [id, seg]) => classrooms.submitBlock(cid(id!), seg!, input));
+    post('/api/classrooms/:ulid/blocks/:seg/state', (input, [id, seg]) => classrooms.updateBlockState(cid(id!), seg!, input));
+    post('/api/classrooms/:ulid/blocks/:seg/distill', (input, [id, seg]) => classrooms.distillBlock(cid(id!), seg!, input, deps.textbook));
+    post('/api/classrooms/:ulid/(adjust|advance|skip|finish|archive)', (input, [id, op]) =>
+      classrooms.mutate(cid(id!), op as ClassroomOperation, input),
+    );
+    postOne('/api/sessions/:ulid/artifact-actions', (id, input) => actOnArtifact(db, id, input));
+    raw('GET', '/api/calc-artifacts/:ulid', async (_req, res, [id]) => {
+      const artifact = await readCalcArtifactById(db, id!);
+      if (artifact.buffer)
+        return sendPrivateBinary(res, artifact.mediaType, artifact.buffer, {
+          'Cache-Control': 'private, immutable',
+          'X-Calc-Output-Sha256': artifact.outputSha256,
+        });
+      res.setHeader('Cache-Control', 'private, immutable');
+      res.setHeader('X-Calc-Output-Sha256', artifact.outputSha256);
+      sendJson(res, 200, artifact.json ?? {});
+    });
+  };
+}
+
+export function openPractice(db: Db, activity: LoadedModule, hooks: CommandHooks = createStudioCommandHooks()) {
+  const host = studioHost(db);
+  const handle = host.boundHandler([activity], hooks);
+  const read = (selected?: FactId): Promise<PracticeView> =>
+    host.snapshot(async tx => {
+      const history: PracticeAttempt[] = [];
+      for await (const fact of readFactCollection(tx, createCommandReadContext(tx, ridingPracticePurpose), [ridingPracticeType])) {
+        history.push({ id: fact.ref.id, ...practiceSubmission(fact.value) });
+      }
+      const submission = selected ? history.find(({ id }) => id === selected) : history.at(-1);
+      if (selected && !submission) throw new RequestError(403, '这份练习记录当前不可读取。');
+      return { paper: ridingPaper, submission: submission ?? null, history };
+    });
+
+  async function replay(attemptId: FactId, input: unknown): Promise<PracticeView | null> {
+    let archived;
+    try {
+      archived = await host.snapshot(async tx => {
+        await assertUnburned(tx, 'fact', [attemptId]);
+        await assertDeletionWatermark(tx, submittedWatermark(input));
+        return practiceSubmission((await createCommandReadContext(tx, ridingPracticePurpose).fact(attemptId, { mode: 'following' })).value);
+      });
+    } catch (error) {
+      return mapKernelError(error, {
+        not_found: () => null,
+        denied: () => {
+          throw new RequestError(403, '这份练习记录当前不可读取。');
+        },
+      });
+    }
+    let data: PracticeInput;
+    try {
+      data = practiceInput(input, archived.paper);
+    } catch {
+      throw new RequestError(409, '同一个提交标识已经用于不同的作答。');
+    }
+    if (archived.feedback.some(({ questionId, answer }) => data.answers[questionId] !== answer))
+      throw new RequestError(409, '同一个提交标识已经用于不同的作答。');
+    return read(attemptId);
+  }
+
+  return {
+    read: () => read(),
+    submit: async (input: unknown): Promise<PracticeView> => {
+      const attemptId = factId(stableId('starter-practice', 'riding', clientRequest((input as { requestId?: unknown } | null)?.requestId)));
+      const prior = await replay(attemptId, input);
+      if (prior) return prior;
+      const run = async <T>(work: () => T | Promise<T>, onFail?: (e: unknown) => never) => {
+        try {
+          return await work();
+        } catch (error) {
+          if (error instanceof LifecycleError) throw error;
+          const accepted = await replay(attemptId, input);
+          if (accepted) return accepted;
+          if (onFail) onFail(error);
+          throw error;
+        }
+      };
+      const data = await run(
+        () => practiceInput(input),
+        error => {
+          throw new RequestError(400, error instanceof Error ? error.message : '练习提交格式无效。');
+        },
+      );
+      if ('submission' in data) return data;
+      await run(() =>
+        handle({
+          purpose: ridingPracticePurpose,
+          type: ridingPracticeCommand,
+          id: commandId(stableId('submit-starter-practice', attemptId)),
+          deletionWatermark: submittedWatermark(input),
+          input: { id: attemptId, data },
+        }),
+      );
+      return read(attemptId);
+    },
+  };
+}
+
+export function w5RoutePack(
+  db: Db,
+  deps: {
+    readonly pythonHost?: { derive: ExamPacingDeriver };
+    readonly hooks?: CommandHooks;
+    readonly runCodeSandbox?: CodeSandboxRunner;
+  } = {},
+): RoutePack {
+  const packs = [
+    workbookAppealRoutePack(db, deps.hooks, deps.runCodeSandbox ? { runCodeSandbox: deps.runCodeSandbox } : {}),
+    studyMethodRoutePack(db),
+    examPacingRoutePack(db, deps.pythonHost ? { pythonHost: deps.pythonHost } : {}),
+  ];
+  return kit => {
+    for (const pack of packs) pack(kit);
+  };
+}

@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  anthropicRequestBody,
+  checkCompletionRequest,
+  checkProviderOutcome,
+  inferModelCapabilities,
+  requestCompletion,
+  resolveModelMaxOutputTokens,
+  runWithRouteFallback,
+  classifyFatalProviderError,
+  createStreamWatchdog,
+  DEFAULT_IDLE_MS,
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_MS,
+  DEFAULT_TTFT_MS,
+  LlmTransportError,
+  parseDiscoveredModel,
+  postWatchedCompletion,
+  profileFor,
+  retryBackoffMs,
+  runWithWatchdog,
+  TeachingError,
+} from './index.ts';
+import { prepareOpenAiCacheTopology, resolveModelAliases, verifyTeachingModel } from './provider.ts';
+
+describe('@mangekyo/executor-llm-transport', () => {
+  it('leaves the static prefix and cache key stable as turn data changes', () => {
+    const constitution = { role: 'system', cache: 'static', content: 'Ask for reasoning without exposing the answer. '.repeat(30) };
+    const conversation = [
+      { role: 'user', content: 'first' }, { role: 'assistant', content: 'reply one' },
+      { role: 'user', content: 'second' },
+    ];
+    const body = (dynamic: string) => ({
+      model: 'claude-sonnet-4-5', max_tokens: 300, cache_ttl: '1h',
+      messages: [constitution, { role: 'system', cache: 'dynamic', content: dynamic }, ...conversation],
+      tools: [{ type: 'function', function: { name: 'find_tools', parameters: { type: 'object' } } }],
+    });
+    const claude = ['Monday', 'Tuesday'].map(day => anthropicRequestBody(body(day)));
+    expect(claude[0]).toMatchObject({ system: [{ text: constitution.content, cache_control: { ttl: '1h' } }] });
+    expect(claude[0]?.system).toEqual(claude[1]?.system);
+    expect(claude[0]?.tools).toEqual(claude[1]?.tools);
+    const [monday, tuesday] = claude.map(value => value.messages as { content: unknown[] }[]);
+    expect(monday?.slice(0, 2)).toEqual(tuesday?.slice(0, 2));
+    expect(monday?.[0]?.content).toMatchObject([{ text: 'first', cache_control: { ttl: '1h' } }]);
+    expect(tuesday?.[2]?.content.at(-1)).toMatchObject({ text: 'Tuesday' });
+
+    const [openMonday, openTuesday] = ['Monday', 'Tuesday'].map(day =>
+      JSON.parse(prepareOpenAiCacheTopology(JSON.stringify(body(day)))));
+    expect(openMonday.prompt_cache_key).toEqual(openTuesday.prompt_cache_key);
+    expect(openMonday.prompt_cache_key).toMatch(/^mgy:/);
+    expect(openMonday.messages.slice(0, -1)).toEqual(openTuesday.messages.slice(0, -1));
+    expect(openTuesday.messages.at(-1).content).toBe('Tuesday');
+  });
+
+  it('preserves the tool tail, call ID and cache key when dynamic context changes', () => {
+    const system = { role: 'system', content: 'Stable policy. '.repeat(30) };
+    const call = { role: 'assistant', tool_calls: [{ id: 'calc', type: 'function' }] };
+    const tool = { role: 'tool', tool_call_id: 'calc', content: '42' };
+    const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } };
+    const wire = (dynamic: string, user?: unknown) => JSON.parse(prepareOpenAiCacheTopology(JSON.stringify({
+      messages: [system, { role: 'system', content: dynamic, cache: 'dynamic' }, ...(user ? [user] : []), call, tool],
+    })));
+    const text = wire('first', { role: 'user', content: 'question' });
+    const mixed = wire('second', { role: 'user', content: [image] });
+    expect(text.prompt_cache_key).toMatch(/^mgy:/);
+    expect(mixed.prompt_cache_key).toBe(text.prompt_cache_key);
+    expect(text.messages).toEqual([system, { role: 'user', content: 'question\n\nfirst' }, call, tool]);
+    expect(mixed.messages).toEqual([system, { role: 'user', content: [image, { type: 'text', text: 'second' }] }, call, tool]);
+    expect(wire('no user').messages).toEqual([system, { role: 'system', content: 'no user' }, call, tool]);
+  });
+
+  it('keeps a small selected model for short prompts and uses only authorized fallbacks', async () => {
+    const caps = inferModelCapabilities('llama-3');
+    const profiles = ['small', 'denied', 'large'].map(id => ({
+      id, label: id, baseUrl: 'https://model.test/v1', model: id, protocol: 'openai' as const,
+      reasoningEffort: 'default', apiKey: '', credentialRevision: id,
+      capabilities: { ...caps, contextWindow: id === 'small' ? 4_096 : 128_000, maxOutputTokens: 512 },
+    }));
+    const settings = { providers: profiles, activeProviderId: 'small', fallbackRoutes: { assessment: ['denied', 'large'] },
+      mcpServers: [], allowSearch: false };
+    class Denied extends Error {}
+    const attempts: string[] = [];
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+    }));
+    const run = (text: string, businessError?: Error) => runWithRouteFallback(settings, 'assessment', async ({ profile, routeId }) => {
+      attempts.push(routeId);
+      if (businessError) throw businessError;
+      if (routeId === 'denied') throw new Denied();
+      if (text === 'retry' && routeId === 'small') checkProviderOutcome({ rejectedHttpStatus: 429 });
+      const body = JSON.stringify({ max_tokens: 512, messages: [{ role: 'user', content: text }] });
+      await requestCompletion('https://model.test', body, undefined, routeId, {}, profile);
+      return { result: routeId, servedModel: profile.model };
+    }, { isUnauthorized: (error): error is Denied => error instanceof Denied });
+    try {
+      await expect(run('hello')).resolves.toMatchObject({ result: 'small', audit: { fallbackHop: 0 } });
+      await expect(run('长'.repeat(3_000))).resolves.toMatchObject({ result: 'large',
+        audit: { fallbackHop: 2, fallbackReason: 'capability_mismatch', skippedUnauthorizedRoutes: ['denied'] } });
+      await expect(run('retry')).resolves.toMatchObject({ result: 'large', audit: { fallbackReason: 'rate_limit' } });
+      const businessError = new Error('写入失败：HTTP 503 timeout');
+      await expect(run('hello', businessError)).rejects.toBe(businessError);
+      const imageBody = JSON.stringify({ max_tokens: 512, messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://img.test' } }] }] });
+      await expect(requestCompletion('https://model.test', imageBody, undefined, 'no-image', {}, profiles[0])).rejects.toThrow('不支持图像');
+      expect(attempts).toEqual(['small', 'small', 'denied', 'large', 'small', 'denied', 'large', 'small']);
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally { send.mockRestore(); }
+  });
+
+  it('enforces TTFT 90s / idle 60s defaults, 5x exponential backoff, and watchdog timeouts', async () => {
+    expect(DEFAULT_TTFT_MS).toBe(90_000);
+    expect(DEFAULT_IDLE_MS).toBe(60_000);
+    expect(DEFAULT_MAX_RETRIES).toBe(5);
+    expect(DEFAULT_RETRY_BASE_MS).toBe(1_000);
+
+    const wd = createStreamWatchdog();
+    expect(wd.ttftMs).toBe(90_000);
+    expect(wd.idleMs).toBe(60_000);
+    expect(wd.phase()).toBe('ttft');
+    wd.touch();
+    expect(wd.phase()).toBe('idle');
+    wd.dispose();
+
+    const shortTtft = createStreamWatchdog({ ttftMs: 15, idleMs: 25 });
+    await expect(
+      runWithWatchdog(new Promise(() => {}), shortTtft, (r, m) => new LlmTransportError('provider_timeout', `${r}:${m}`)),
+    ).rejects.toThrow(/^ttft:/);
+
+    const shortIdle = createStreamWatchdog({ ttftMs: 50, idleMs: 15 });
+    shortIdle.touch();
+    await expect(
+      runWithWatchdog(new Promise(() => {}), shortIdle, (r, m) => new LlmTransportError('provider_timeout', `${r}:${m}`)),
+    ).rejects.toThrow(/^idle:/);
+
+    const delays = [1, 2, 3, 4, 5].map(attempt => retryBackoffMs(attempt, DEFAULT_RETRY_BASE_MS));
+    expect(delays[0]).toBeGreaterThanOrEqual(850);
+    expect(delays[0]).toBeLessThanOrEqual(1150);
+    expect(delays[4]).toBeLessThanOrEqual(15_000);
+    expect(delays[3]!).toBeGreaterThan(delays[0]! * 4);
+    expect(retryBackoffMs(1, 1000, '3')).toBe(3000);
+  });
+
+  it('fast-fails 401/402/403 and billing/auth error patterns without retrying', async () => {
+    expect(classifyFatalProviderError(401, 'bad key')).toContain('HTTP 401');
+    expect(classifyFatalProviderError(402, '')).toContain('HTTP 402');
+    expect(classifyFatalProviderError(403, '')).toContain('HTTP 403');
+    expect(classifyFatalProviderError(500, 'insufficient_quota on account')).toContain('余额或额度不足');
+    expect(classifyFatalProviderError(500, 'invalid_api_key provided')).toContain('鉴权或权限不足');
+
+    const fetchSpy=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(JSON.stringify({error:{message:'insufficient_quota'}}),{status:402}),);
+    try {
+      const outcome = await postWatchedCompletion(
+        'https://example.com/v1/chat/completions',
+        new Headers({ 'content-type': 'application/json' }),
+        '{}',
+        { maxRetries: 5 },
+        undefined,
+        async () => ({ content: 'ok' }),
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(outcome).toMatchObject({ rejectedHttpStatus: 402 });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    expect(TeachingError).toBe(LlmTransportError);
+  });
+
+  it('translates user image_url data & https blocks for Anthropic and rejects invalid image URLs cleanly', () => {
+    const translated=anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'system',content:'OCR engine'},{role:'user',content:[{type:'text',text:'转写试卷'},{type:'image_url',image_url:{url:'data:image/jpg;base64,Zm9v YmFy',detail:'high'}},{type:'image_url',image_url:{url:'https://cdn.example.com/page1.png'}},],},],});
+    const userMsgs = translated.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    expect(userMsgs[0]?.content).toEqual([{type:'text',text:'转写试卷'},{type:'image',source:{type:'base64',media_type:'image/jpeg',data:'Zm9vYmFy'}},{type:'image',source:{type:'url',url:'https://cdn.example.com/page1.png'}},]);
+
+    expect(()=>anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'user',content:[{type:'image_url',image_url:{url:'http://insecure.example.com/a.png'}}]}],}),).toThrow(LlmTransportError);
+
+    expect(()=>anthropicRequestBody({model:'claude-sonnet-4-5',max_tokens:1024,messages:[{role:'user',content:[{type:'image_url',image_url:{url:'data:text/plain;base64,QQ=='}}]}],}),).toThrow(LlmTransportError);
+  });
+
+  it('gates reasoningEffort by supportsReasoning and remote catalog reasoningLevels', () => {
+    const discovered=parseDiscoveredModel({id:'vendor/custom-reasoner',reasoning:true,reasoning_levels:['medium','high'],});
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'high', capabilities: discovered?.capabilities }).reasoningEffort).toBe('high');
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'low', capabilities: discovered?.capabilities }).reasoningEffort).toBe('default');
+    expect(profileFor({baseUrl:'https://api.example.com/v1',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true},}).reasoningEffort).toBe('default');
+    const huge = { baseUrl: 'https://api.example.com/v1', model: 'group/powerful', capabilities: { contextWindow: 1_048_576, maxOutputTokens: 1_048_576, supportsVision: true, supportsReasoning: true, supportsTools: true } };
+    const msgs = [{ role: 'user', content: '解释康德的先验范畴' }];
+    const maxOut = resolveModelMaxOutputTokens(huge, { messages: msgs });
+    expect(maxOut).toBeGreaterThan(1_000_000);
+    expect(() => checkCompletionRequest(huge, JSON.stringify({ model: huge.model, max_tokens: maxOut, messages: msgs }))).not.toThrow();
+    expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' })).toBe(128_000);
+    expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
+  });
+
+  it('verifies model families and configurable alias maps without hardcoded private vendor aliases', () => {
+    expect(verifyTeachingModel('vendor/default-2026-01-01', undefined, 'default')).toBe('vendor/default-2026-01-01');
+    expect(() => verifyTeachingModel('unrelated-model', undefined, 'default')).toThrow(LlmTransportError);
+    const fromCsv = resolveModelAliases('team/main=gateway/alias-a,gateway/alias-b');
+    expect(verifyTeachingModel('gateway/alias-b', undefined, 'team/main', fromCsv)).toBe('gateway/alias-b');
+    const fromJson = resolveModelAliases(JSON.stringify({ 'gateway/mapped': 'team/main' }));
+    expect(verifyTeachingModel('gateway/mapped', undefined, 'team/main', fromJson)).toBe('gateway/mapped');
+  });
+});

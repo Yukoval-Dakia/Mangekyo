@@ -1,23 +1,53 @@
+import type { ArtifactVisualMode, ContextWitness } from '@mangekyo/contracts';
+import { readSseFrames, SseParseError, type SseFrame } from '@mangekyo/kernel/sse-parser';
 import { mountQuery, type PartialMountPermissions } from './presentation/mount-coverage.ts';
-import { bindDeletionWatermark, guardedPath, recordNewSubmission, synchronizeDeletion, verifyGenerationReceipt } from './deletion-watermark';
-export interface TeachingCase {
-  id: string;
-  title: string;
-  description: string;
-  question: string;
-  initialAnswer: string;
+import {
+  bindDeletionWatermark,
+  guardedPath,
+  recordNewSubmission,
+  synchronizeDeletion,
+  verifyGenerationReceipt,
+} from './deletion-watermark';
+
+export type ProviderProtocol = 'openai' | 'anthropic';
+export type ModelTaskKey = 'companion' | 'preparation' | 'diagnostic' | 'assessment' | 'vision' | 'authoring' | 'onboarding' | 'background';
+
+export interface ModelCapabilities {
+  contextWindow: number;
+  maxOutputTokens: number;
+  autoCompactTokenLimit?: number;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  reasoningLevels?: string[];
+  supportsTools: boolean;
+  supportsPromptCaching?: boolean;
+  inputModalities?: string[];
+  source?: 'endpoint' | 'catalog' | 'manual';
 }
 
-export type ProviderProtocol = "openai" | "anthropic";
+export interface DiscoveredModel {
+  id: string;
+  displayName: string;
+  ownedBy?: string;
+  capabilities: ModelCapabilities;
+}
+export interface DiscoverModelsResponse {
+  models: DiscoveredModel[];
+  sourceUrl: string;
+  protocol: ProviderProtocol;
+}
 
 export interface ProviderProfileSummary {
   accountRevision?: string;
   id: string;
+  vendorId?: string | undefined;
+  vendorName?: string | undefined;
   label: string;
   baseUrl: string;
   protocol: ProviderProtocol;
   model: string;
   reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
   hasKey: boolean;
 }
 
@@ -32,62 +62,46 @@ export interface McpServerSummary {
 
 export interface Settings {
   accountRevision?: string;
-  routes?: Partial<Record<"companion"|"preparation"|"diagnostic"|"assessment", string>>;
+  routes?: Partial<Record<ModelTaskKey, string>>;
+  routeEfforts?: Partial<Record<ModelTaskKey, string>>;
   baseUrl: string;
   model: string;
   protocol: ProviderProtocol;
   reasoningEffort: string;
+  capabilities?: ModelCapabilities | undefined;
   activeProviderId: string;
   providers: ProviderProfileSummary[];
   mcpServers: McpServerSummary[];
   hasKey: boolean;
   hasExaKey: boolean;
   allowSearch: boolean;
+  visualMode?: ArtifactVisualMode;
 }
 
-export interface ProviderProfileInput {
-  id?: string;
-  label?: string;
-  baseUrl?: string;
-  protocol?: ProviderProtocol;
-  model?: string;
-  reasoningEffort?: string;
-  apiKey?: string;
-}
+export type ProviderProfileInput = Partial<Omit<ProviderProfileSummary, 'hasKey' | 'accountRevision'>> & { apiKey?: string };
+export type McpServerInput = Partial<Omit<McpServerSummary, 'hasToken'>> & { token?: string };
+export type SettingsUpdate = Partial<
+  Pick<Settings, 'routes' | 'routeEfforts' | 'activeProviderId' | 'allowSearch' | 'visualMode'> &
+    Pick<ProviderProfileInput, 'baseUrl' | 'apiKey' | 'protocol' | 'model' | 'reasoningEffort'>
+> & { providers?: ProviderProfileInput[]; mcpServers?: McpServerInput[]; exaApiKey?: string };
 
-export interface McpServerInput {
-  id?: string;
-  label?: string;
-  url?: string;
-  token?: string;
-  allowedTools?: string[];
-  enabled?: boolean;
-}
+export type StudyAttachment = {
+  id: string;
+  title: string;
+  text: string;
+  mode: 'ask' | 'prepare';
+  selection?: { materialRev: number; intakeRev: number; once?: true };
+};
 
-export interface SettingsUpdate {
-  routes?: Settings["routes"];
-  activeProviderId?: string;
-  providers?: ProviderProfileInput[];
-  mcpServers?: McpServerInput[];
-  exaApiKey?: string;
-  allowSearch?: boolean;
-  baseUrl?: string;
-  apiKey?: string;
-  protocol?: ProviderProtocol;
-  model?: string;
-  reasoningEffort?: string;
-}
-
-export type StudyAttachment = { id: string; title: string; text: string; mode: 'ask' | 'prepare' };
 export type PageWrite =
-  | {status: 'saved'; undo_token: string}
-  | {status: 'proposed'; proposalId: string}
-  | {status: 'withdrawn' | 'reverted' | 'changed'};
+  | { status: 'saved'; undo_token: string }
+  | { status: 'proposed'; proposalId: string }
+  | { status: 'withdrawn' | 'reverted' | 'changed' };
 
 export type RelationWrite =
-  | {status: 'saved'; undo_token: string}
-  | {status: 'proposed'; proposalId: string}
-  | {status: 'withdrawn' | 'changed'};
+  | { status: 'saved'; undo_token: string }
+  | { status: 'proposed'; proposalId: string }
+  | { status: 'withdrawn' | 'changed' };
 
 export interface TurnCarePause {
   triggered?: boolean;
@@ -98,19 +112,34 @@ export interface TurnCarePause {
   version?: string;
 }
 
+export interface TurnWorkspaceWitness extends ContextWitness {
+  readonly writeBasis?: true;
+  readonly jitBasis?: true;
+  readonly title?: string;
+  readonly kind?: string;
+}
+
 export interface Turn {
   workspaceBasis?: readonly TurnWorkspaceWitness[];
-  backgroundUnderstanding?: {allowed: boolean; rev: number; accessEpoch: string};
+  backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };
   turnId?: string;
   artifacts?: unknown;
   trace?: string[];
-  writes?: {id: string; rev: number; title: string; page?: PageWrite; relation?: RelationWrite; observation?:
-    {status: 'saved'; text: string; undo_token: string} | {status: 'changed'} | {status: 'withdrawn'};
-    memory?: {status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string} |
-      {status: 'changed'} | {status: 'withdrawn'}}[];
+  writes?: {
+    id: string;
+    rev: number;
+    title: string;
+    page?: PageWrite;
+    relation?: RelationWrite;
+    observation?: { status: 'saved'; text: string; undo_token: string } | { status: 'changed' } | { status: 'withdrawn' };
+    memory?:
+      | { status: 'saved'; action: 'remember' | 'correct' | 'forget'; undo_token: string }
+      | { status: 'changed' }
+      | { status: 'withdrawn' };
+  }[];
   recall?: { title: string; lesson: string; items: import('./recall-cards').RecallItem[] };
   answer?: string;
-  action: "diagnostic_question" | "transfer_question" | "targeted_explanation" | "clarifying_question" | "companion_reply";
+  action: 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question' | 'companion_reply';
   rationale: string;
   message: string;
   reads: { id: string; title: string; text: string; workspace?: boolean }[];
@@ -121,30 +150,14 @@ export interface Turn {
   carePause?: TurnCarePause;
 }
 
-export function isCarePauseTurn(turn: Turn | undefined): boolean {
-  return Boolean(turn?.carePause && (turn.carePause.triggered || turn.carePause.active));
-}
-
-export interface TurnWorkspaceWitness {
-  readonly id: string;
-  readonly rev: number;
-  readonly epoch: string;
-  readonly type: string;
-  readonly mode?: 'pinned' | 'following';
-  readonly writeBasis?: true;
-  readonly jitBasis?: true;
-  readonly title?: string;
-  readonly kind?: string;
-}
-
 export interface Session extends PartialMountPermissions {
-  currentObject?: import("./current-record").BoundObject;
+  currentObject?: import('./current-record').BoundObject;
   artifacts?: unknown;
   attachment?: StudyAttachment;
   id: string;
   caseId: string;
   turns: Turn[];
-  status: "pending" | "ready" | "failed" | "unknown";
+  status: 'pending' | 'ready' | 'failed' | 'unknown';
   error?: string;
   pendingAnswer?: string;
   currentTurnId?: string | null;
@@ -152,23 +165,440 @@ export interface Session extends PartialMountPermissions {
 
 export type SessionEvent = PartialMountPermissions & {
   authorizedMountIds?: string[];
-  session: Pick<Session, "id" | "caseId" | "status" | "currentTurnId" | "pendingAnswer">;
-  phase?: "queued" | "thinking" | "reading" | "checking" | "replying";
+  session: Pick<Session, 'id' | 'caseId' | 'status' | 'currentTurnId' | 'pendingAnswer'>;
+  phase?: 'queued' | 'thinking' | 'reading' | 'checking' | 'replying';
   message?: string;
 };
 
-export function sessionEvents(id: string, known: string[]) {
-  return new EventSource(mountQuery(`/api${sessionPath(id)}/events`, known));
+export type SessionEventsOptions = { readonly includeMounts?: boolean; readonly watchMounts?: boolean };
+
+export const isCarePauseTurn = (turn: Turn | undefined): boolean =>
+  Boolean(turn?.carePause && (turn.carePause.triggered || turn.carePause.active));
+
+export const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`;
+
+export function sessionEvents(id: string, known: string[], options?: SessionEventsOptions) {
+  const query = options?.watchMounts ? '?watchMounts=1' : options?.includeMounts ? '?includeMounts=1' : '';
+  return new EventSource(mountQuery(`/api${sessionPath(id)}/events${query}`, known));
+}
+
+const RAW_ULID_RE = /(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}/g;
+const RAW_HTTP_RE = /^HTTP\s+\d{3}$/i;
+const RAW_SLUG_ERROR_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
+const ASCII_ONLY_RE = /^[\x00-\x7F]+$/;
+
+const SLUG_LABELS: Readonly<Record<string, string>> = {
+  model_unavailable: '尚未配置可用的 AI 模型，请先前往设置配置模型。',
+  model_failed: '模型暂时未能完成回复，请稍后重试。',
+  rate_limit_exceeded: '模型请求有点频繁，请稍等片刻再试。',
+  'knowledge-maintenance-call-v1': '知识库整理',
+  'knowledge-maintenance-v1': '知识库整理',
+  'research-worker-v1': '后台教研',
+  'background-research-scout-v1': '后台教研',
+};
+
+const HTTP_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  401: '当前操作需要确认访问权限。',
+  403: '当前操作需要确认访问权限。',
+  404: '找不到对应的内容，可能已经被移动或删除。',
+  408: '等待响应超时了，请稍后重试。',
+  409: '内容刚刚有更新，请刷新后再试。',
+  413: '提交的内容或文件过大，请精简后再试。',
+  415: '文件或请求格式暂不支持。',
+  422: '当前配置或输入无法直接处理，请核对后再试。',
+  429: '请求有点频繁，请稍等片刻再试。',
+  502: '模型或服务暂时繁忙，可稍后重试或切换模型。',
+  503: '模型或服务暂时繁忙，可稍后重试或切换模型。',
+  504: '等待响应超时了，请稍后重试。',
+};
+
+export function httpStatusMessage(status: number): string {
+  return HTTP_STATUS_MESSAGES[status] ?? (status >= 500 ? '服务遇到了一点小问题，请稍后重试。' : '请求未能完成，请稍后重试。');
+}
+
+function isUsableLearnerText(text: string): boolean {
+  return Boolean(text) && !RAW_HTTP_RE.test(text) && !RAW_SLUG_ERROR_RE.test(text) && !ASCII_ONLY_RE.test(text);
+}
+
+/** 清理内部工程词、裸 ULID、裸 HTTP 状态码与内部 slug，不让工程黑话暴露给学习者。 */
+export function sanitizeLearnerText(raw: string): string {
+  const trimmed = raw.trim();
+  const direct = SLUG_LABELS[trimmed.toLowerCase()];
+  if (direct) return direct;
+  return trimmed
+    .replace(/缺少适用评估或事前冻结的标定区间。?/g, '还没有足够的独立练习记录，做完几次独立练习后就能估算区间。')
+    .replace(/knowledge-maintenance-call-v1|knowledge-maintenance-v1/gi, '知识库整理')
+    .replace(/research-worker-v1|background-research-scout-v1/gi, '后台教研')
+    .replace(/model_unavailable/gi, '尚未配置可用模型')
+    .replace(RAW_ULID_RE, '')
+    .replace(/\s*[（(]\s*HTTP\s+\d{3}\s*[）)]/gi, '')
+    .replace(/(?:[：:]\s*)?\bHTTP\s+\d{3}\b/gi, '')
+    .replace(/[：:]\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    message = `HTTP ${status}`,
+    message?: string,
     readonly code?: string,
     readonly next?: string,
   ) {
-    super(message);
+    const normalized = message ? sanitizeLearnerText(message) : '';
+    super(isUsableLearnerText(normalized) ? normalized : httpStatusMessage(status));
+  }
+}
+
+/** 全局统一学习者友好错误翻译器：替代裸 TypeError / HTTP 500 / ULID / 上游英文报错。 */
+export function formatLearnerError(error: unknown, fallback = '操作暂时没有完成，请稍后重试。'): string {
+  if (error instanceof ApiError) {
+    const cleaned = sanitizeLearnerText(error.message ?? '');
+    return isUsableLearnerText(cleaned) ? cleaned : httpStatusMessage(error.status);
+  }
+  const messageOnly = error instanceof Error ? (error.message ?? '').trim() : typeof error === 'string' ? error.trim() : '';
+  const raw = error instanceof Error ? `${error.name ? `${error.name}: ` : ''}${messageOnly}`.trim() : messageOnly;
+  if (!raw) return fallback;
+  if (/AbortError/i.test(raw)) return '请求已取消。';
+  if (/QuotaExceededError/i.test(raw)) return '浏览器本地存储空间不足，清理部分缓存后再试。';
+  if (/Failed to fetch|Load failed|NetworkError|ECONNREFUSED|fetch failed|socket hang up/i.test(raw)) {
+    return '本机服务暂时连不上，草稿已保留，稍后重试。';
+  }
+  const bareHttp = /^HTTP\s+(\d{3})$/i.exec(messageOnly);
+  if (bareHttp) return httpStatusMessage(Number(bareHttp[1]));
+  if (/rate_limit|429|too many requests/i.test(raw)) return '模型请求有点频繁，请稍等片刻再试。';
+  if (/upstream|502|503|504|ETIMEDOUT|timeout|timed out/i.test(raw)) return '模型或服务暂时繁忙，可稍后重试或切换模型。';
+  const cleaned = sanitizeLearnerText(messageOnly);
+  return isUsableLearnerText(cleaned) ? cleaned : fallback;
+}
+
+export type ApiRequestOptions = { method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; signal?: AbortSignal; cache?: RequestCache };
+
+async function readApiError(response: Response, fallbackMessage?: string): Promise<ApiError> {
+  const failure = await response.json().catch(() => null);
+  return new ApiError(
+    response.status,
+    typeof failure?.error === 'string' ? failure.error : fallbackMessage,
+    typeof failure?.code === 'string' ? failure.code : undefined,
+    typeof failure?.next === 'string' ? failure.next : undefined,
+  );
+}
+
+/** 统一 JSON 传输核心：处理删除水位校验、JSON 编解码与错误归一化。 */
+export async function apiJson<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+  const body = options.body;
+  let watermark: string | undefined;
+  if (options.method === 'POST' && guardedPath(path)) {
+    if (!body || !('requestId' in body) || typeof body.requestId !== 'string') throw new Error('缺少提交标识。');
+    watermark = bindDeletionWatermark(body.requestId);
+    if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('提交与原删除水位不符。');
+    await synchronizeDeletion();
+  }
+  const response = await fetch(`/api${path}`, {
+    ...(options.method && { method: options.method }),
+    ...(options.cache && { cache: options.cache }),
+    ...(options.signal && { signal: options.signal }),
+    ...(body && {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(watermark === undefined ? body : { ...body, deletionWatermark: watermark }),
+    }),
+  });
+  if (watermark !== undefined) verifyGenerationReceipt(response, watermark);
+  if (!response.ok) throw await readApiError(response);
+  return response.json() as Promise<T>;
+}
+
+export const apiPost = <T>(path: string, body: object, options: Omit<ApiRequestOptions, 'method' | 'body'> = {}): Promise<T> =>
+  apiJson<T>(path, { ...options, method: 'POST', body });
+
+export const api = apiJson;
+
+export function requestId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const parts = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${parts.slice(0, 8)}-${parts.slice(8, 12)}-4${parts.slice(13, 16)}-8${parts.slice(17, 20)}-${parts.slice(20)}`;
+}
+
+export function remembered(key: string) {
+  try {
+    return localStorage.getItem(`mangekyo:${key}`);
+  } catch {
+    return null;
+  }
+}
+
+export function remember(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(`mangekyo:${key}`);
+    else localStorage.setItem(`mangekyo:${key}`, value);
+  } catch {
+    /* storage disabled */
+  }
+}
+
+export const submissionId = () => recordNewSubmission(requestId());
+export const deletedSubmission = (error: unknown) =>
+  error instanceof ApiError && (error.status === 410 || error.code === 'deletion_watermark_stale');
+
+export type DurableJobStatus = 'running' | 'done' | 'failed' | 'cancelled';
+export interface DurableJobError {
+  code: string;
+  message: string;
+  status: number;
+  next?: string;
+  stage?: string;
+}
+export interface DurableJobStreamEvent {
+  seq: number;
+  event: string;
+  data: unknown;
+}
+export interface DurableJobRecord<TResult = unknown> {
+  id: string;
+  kind: string;
+  requestId: string;
+  status: DurableJobStatus;
+  stage: string | null;
+  input: Record<string, unknown>;
+  checkpoint: unknown;
+  result: TResult | null;
+  error: DurableJobError | null;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  lastSeq: number;
+}
+
+function durableJobApiError(
+  err: { status?: unknown; message?: unknown; code?: unknown; next?: unknown; stage?: unknown } | null | undefined,
+  fallbackMessage = '后台任务执行失败，请重试。',
+): ApiError & { stage?: string } {
+  const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 502;
+  const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  const error = new ApiError(status, str(err?.message) ?? fallbackMessage, str(err?.code), str(err?.next)) as ApiError & { stage?: string };
+  const stage = str(err?.stage);
+  if (stage) error.stage = stage;
+  return error;
+}
+
+function settleTerminalJob<TResult>(
+  job: DurableJobRecord<TResult>,
+  onEvent?: (event: DurableJobStreamEvent) => void,
+): { done: true; value: TResult } | { done: false } {
+  if (job.status === 'done') {
+    onEvent?.({ seq: job.lastSeq, event: 'done', data: job.result });
+    return { done: true, value: job.result as TResult };
+  }
+  if (job.status === 'failed' || job.status === 'cancelled') {
+    const err = durableJobApiError(job.error, job.status === 'cancelled' ? '任务已取消。' : undefined);
+    onEvent?.({
+      seq: job.lastSeq,
+      event: 'error',
+      data: {
+        message: err.message,
+        code: err.code,
+        status: err.status,
+        ...(err.stage ? { stage: err.stage } : {}),
+        ...(err.next ? { next: err.next } : {}),
+      },
+    });
+    throw err;
+  }
+  return { done: false };
+}
+
+const abortError = () => new DOMException('Aborted', 'AbortError');
+const isAbortLike = (error: unknown) =>
+  (error instanceof DOMException && error.name === 'AbortError') || (error instanceof SseParseError && error.code === 'aborted');
+
+function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      globalThis.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+      if (typeof window !== 'undefined') window.removeEventListener('online', finish);
+    };
+    const finish = () => {
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') finish();
+    };
+    const timer = globalThis.setTimeout(finish, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    if (typeof window !== 'undefined') window.addEventListener('online', finish);
+  });
+}
+
+export async function listDurableJobs<TResult = unknown>(
+  kind?: string,
+  status?: DurableJobStatus,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<DurableJobRecord<TResult>[]> {
+  const params = new URLSearchParams();
+  if (kind) params.set('kind', kind);
+  if (status) params.set('status', status);
+  if (limit !== undefined) params.set('limit', String(limit));
+  const query = params.toString();
+  return (
+    await apiJson<{ jobs: DurableJobRecord<TResult>[] }>(`/jobs${query ? `?${query}` : ''}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    })
+  ).jobs;
+}
+
+export const startDurableJob = async <TResult = unknown>(
+  kind: string,
+  requestIdValue: string,
+  input: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<DurableJobRecord<TResult>> =>
+  (await apiPost<{ job: DurableJobRecord<TResult> }>('/jobs', { kind, requestId: requestIdValue, input }, signal ? { signal } : {})).job;
+
+export const getDurableJob = async <TResult = unknown>(id: string, signal?: AbortSignal): Promise<DurableJobRecord<TResult>> =>
+  (
+    await apiJson<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    })
+  ).job;
+
+export const cancelDurableJob = async <TResult = unknown>(id: string): Promise<DurableJobRecord<TResult>> =>
+  (await apiPost<{ job: DurableJobRecord<TResult> }>(`/jobs/${encodeURIComponent(id)}/cancel`, {})).job;
+
+export async function subscribeDurableJobEvents<TResult = unknown>(
+  jobId: string,
+  onEvent?: (event: DurableJobStreamEvent) => void,
+  signal?: AbortSignal,
+  afterSeq = 0,
+): Promise<TResult> {
+  let lastSeq = Math.max(0, Math.trunc(afterSeq));
+  let attempt = 0;
+
+  for (;;) {
+    if (signal?.aborted) throw abortError();
+    const state: { terminalError: (ApiError & { stage?: string }) | null; finished: { value: TResult } | null; receivedFrame: boolean } = {
+      terminalError: null,
+      finished: null,
+      receivedFrame: false,
+    };
+
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${lastSeq}`, {
+        headers: { Accept: 'text/event-stream', ...(lastSeq > 0 ? { 'Last-Event-ID': String(lastSeq) } : {}) },
+        cache: 'no-store',
+        ...(signal ? { signal } : {}),
+      });
+      if ([400, 401, 403, 404].includes(response.status)) {
+        throw await readApiError(response, `任务流不可用（HTTP ${response.status}）。`);
+      }
+      if (response.ok && response.body) {
+        await readSseFrames(
+          response,
+          (frame: SseFrame) => {
+            const parsedSeq = frame.id ? Number(frame.id.trim()) : 0;
+            const frameSeq = Number.isFinite(parsedSeq) && parsedSeq > 0 ? Math.trunc(parsedSeq) : 0;
+            let payload: unknown;
+            try {
+              payload = JSON.parse(frame.data);
+            } catch {
+              return;
+            }
+            state.receivedFrame = true;
+            if (frameSeq > 0) {
+              if (frameSeq <= lastSeq) return;
+              lastSeq = frameSeq;
+            }
+            onEvent?.({ seq: frameSeq, event: frame.event, data: payload });
+            if (frame.event === 'done') {
+              state.finished = { value: payload as TResult };
+              return true;
+            }
+            if (frame.event === 'error') {
+              state.terminalError = durableJobApiError(
+                payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null,
+              );
+              return true;
+            }
+            return;
+          },
+          {
+            ...(signal ? { signal } : {}),
+            onActivity: () => {
+              state.receivedFrame = true;
+            },
+          },
+        );
+      }
+    } catch (error) {
+      if (signal?.aborted || isAbortLike(error)) throw abortError();
+      if (error instanceof ApiError && [400, 401, 403, 404].includes(error.status)) throw error;
+    }
+
+    if (state.terminalError) throw state.terminalError;
+    if (state.finished) return state.finished.value;
+    if (signal?.aborted) throw abortError();
+
+    try {
+      const settled = settleTerminalJob(await getDurableJob<TResult>(jobId, signal), onEvent);
+      if (settled.done) return settled.value;
+    } catch (pollError) {
+      if (signal?.aborted || isAbortLike(pollError)) throw abortError();
+      if (pollError instanceof ApiError && ![502, 503, 504].includes(pollError.status)) throw pollError;
+    }
+
+    if (state.receivedFrame) attempt = 0;
+    attempt += 1;
+    if (attempt > 15) {
+      throw new ApiError(0, '连接多次中断，任务仍在后台运行，请稍后刷新查看进度。', 'stream_reconnect_exhausted');
+    }
+    await waitForReconnect(Math.min(8_000, Math.round(500 * Math.pow(1.5, attempt - 1))), signal);
+  }
+}
+
+export async function runDurableJob<TResult = unknown>(
+  kind: string,
+  requestIdValue: string,
+  input: Record<string, unknown>,
+  options: {
+    signal?: AbortSignal;
+    onJob?: (job: DurableJobRecord<TResult>) => void;
+    onEvent?: (event: DurableJobStreamEvent) => void;
+  } = {},
+): Promise<TResult> {
+  const job = await startDurableJob<TResult>(kind, requestIdValue, input, options.signal);
+  options.onJob?.(job);
+  const settled = settleTerminalJob(job);
+  if (settled.done) return settled.value;
+  return subscribeDurableJobEvents<TResult>(job.id, options.onEvent, options.signal, 0);
+}
+
+async function runJobWithFallback<TResult>(
+  kind: string,
+  fallbackPath: string,
+  reqId: string,
+  jobInput: Record<string, unknown>,
+  fallbackBody: object,
+  options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<TResult>) => void },
+): Promise<TResult> {
+  try {
+    return await runDurableJob<TResult>(kind, reqId, jobInput, options);
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      return apiPost<TResult>(fallbackPath, fallbackBody, options?.signal ? { signal: options.signal } : {});
+    }
+    throw error;
   }
 }
 
@@ -178,7 +608,6 @@ export interface GenerateTextbookInput {
   conceptId?: string;
   mode?: 'full' | 'cheatsheet';
 }
-
 export interface GenerateTextbookResponse {
   id: string;
   title: string;
@@ -187,11 +616,7 @@ export interface GenerateTextbookResponse {
   href: string;
   basisCount: number;
 }
-
-export function generatePersonalTextbook(input: GenerateTextbookInput) {
-  return api<GenerateTextbookResponse>('/textbooks/generate', {method: 'POST', body: input});
-}
-
+export type QuestionAuthorFormat = 'auto' | 'text' | 'interactive';
 export interface AuthorQuestionsInput {
   requestId: string;
   mode: 'concept_gap' | 'mistake_variant';
@@ -203,32 +628,14 @@ export interface AuthorQuestionsInput {
   forceGenerate?: boolean;
   format?: QuestionAuthorFormat;
 }
-
-export type QuestionAuthorFormat = 'auto' | 'text' | 'interactive';
-
 export interface AuthoredQuestionSummary {
   id: string;
   prompt: string;
   difficulty?: string;
   href: string;
   format?: 'text' | 'interactive';
-  verification?: {
-    status: 'verified' | 'conflict' | 'unverified';
-    method: string;
-    pythonChecked?: boolean;
-    summary?: string;
-  };
+  verification?: { status: 'verified' | 'conflict' | 'unverified'; method: string; pythonChecked?: boolean; summary?: string };
 }
-
-export interface AuthorQuestionsResponse {
-  questions: AuthoredQuestionSummary[];
-  paperId?: string;
-  paperHref?: string;
-  source?: 'variant_pool' | 'ai_authored';
-  selectionPlan?: QuestionSelectionPlan;
-}
-
-// 与域 3 W2-1 契约精确对齐的可解释选题方案。
 export interface SelectionPlanSelectedItem {
   readonly id: string;
   readonly rev: number;
@@ -247,21 +654,25 @@ export interface SelectionPlanSelectedItem {
   readonly score: number;
   readonly novelty: 'same' | 'isomorphic' | 'transfer';
 }
-
 export interface SelectionPlanEliminatedItem {
   readonly id: string;
   readonly rev: number;
   readonly title: string;
   readonly reasonCode:
-    | 'exposed_attempted' | 'exposed_posttest' | 'exposed_help'
-    | 'variant_spoiled' | 'explicit_exclude' | 'over_budget'
-    | 'low_info_gain' | 'unmapped_concepts' | 'duplicate_coverage';
+    | 'exposed_attempted'
+    | 'exposed_posttest'
+    | 'exposed_help'
+    | 'variant_spoiled'
+    | 'explicit_exclude'
+    | 'over_budget'
+    | 'low_info_gain'
+    | 'unmapped_concepts'
+    | 'duplicate_coverage';
   readonly reasonLabel: string;
   readonly detail: string;
   readonly estMin?: number;
   readonly infoGain?: number | null;
 }
-
 export interface SelectionPlanCoverageItem {
   readonly target: string;
   readonly conceptId?: string;
@@ -269,16 +680,19 @@ export interface SelectionPlanCoverageItem {
   readonly statusLabel: string;
   readonly matchedQuestionIds: readonly string[];
 }
-
 export interface SelectionPlanGapItem {
-  readonly kind: 'zero_question_concept' | 'all_exposed_need_variant' | 'error_stage_unaddressed' | 'budget_shortfall' | 'deriver_unavailable';
+  readonly kind:
+    | 'zero_question_concept'
+    | 'all_exposed_need_variant'
+    | 'error_stage_unaddressed'
+    | 'budget_shortfall'
+    | 'deriver_unavailable';
   readonly target?: string;
   readonly conceptId?: string;
   readonly errorStage?: string;
   readonly detail: string;
   readonly suggestedAction?: 'author_concept_gap' | 'author_mistake_variant';
 }
-
 export interface QuestionSelectionPlan {
   readonly selected: readonly SelectionPlanSelectedItem[];
   readonly eliminated: readonly SelectionPlanEliminatedItem[];
@@ -286,28 +700,17 @@ export interface QuestionSelectionPlan {
   readonly coverageReport: readonly SelectionPlanCoverageItem[];
   readonly gaps: readonly SelectionPlanGapItem[];
   readonly deriverStatus:
-    | { readonly kind: 'ok'; readonly methodVersion: 'plan/information-gain@1' | 'plan/information-gain@2' }
+    | { readonly kind: 'ok'; readonly methodVersion: string }
     | { readonly kind: 'unavailable'; readonly reason: string };
   readonly exposureLockCount: number;
 }
-
-export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
-  if (response.source === 'variant_pool') {
-    return '秒开 · 命中题库未曝光同族变式';
-  }
-  const verified = response.questions.filter((question) => question.verification?.status === 'verified');
-  if (verified.length > 0) {
-    return verified.some((question) => question.verification?.pythonChecked)
-      ? '已过独立双解 + Python 验算'
-      : '已过独立双解验算';
-  }
-  return null;
+export interface AuthorQuestionsResponse {
+  questions: AuthoredQuestionSummary[];
+  paperId?: string;
+  paperHref?: string;
+  source?: 'variant_pool' | 'ai_authored';
+  selectionPlan?: QuestionSelectionPlan;
 }
-
-export function authorIqdbQuestions(input: AuthorQuestionsInput) {
-  return api<AuthorQuestionsResponse>('/iqdb/author', {method: 'POST', body: input});
-}
-
 export interface AuthoringUiError {
   kind: 'model_unavailable' | 'no_basis' | 'model_failed' | 'failed';
   message: string;
@@ -315,101 +718,100 @@ export interface AuthoringUiError {
   actionLabel?: string;
 }
 
+export function generatePersonalTextbook(
+  input: GenerateTextbookInput,
+  options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<GenerateTextbookResponse>) => void },
+): Promise<GenerateTextbookResponse> {
+  return runJobWithFallback(
+    'textbook_generate',
+    '/textbooks/generate',
+    input.requestId,
+    input as unknown as Record<string, unknown>,
+    input,
+    options,
+  );
+}
+
+export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
+  if (response.source === 'variant_pool') return '秒开 · 命中题库未曝光同族变式';
+  const verified = response.questions.filter(q => q.verification?.status === 'verified');
+  if (!verified.length) return null;
+  return verified.some(q => q.verification?.pythonChecked) ? '已过独立双解 + Python 验算' : '已过独立双解验算';
+}
+
+export function authorIqdbQuestions(
+  input: AuthorQuestionsInput,
+  options?: { signal?: AbortSignal; onJob?: (job: DurableJobRecord<AuthorQuestionsResponse>) => void },
+): Promise<AuthorQuestionsResponse> {
+  return runJobWithFallback('iqdb_author', '/iqdb/author', input.requestId, input as unknown as Record<string, unknown>, input, options);
+}
+
 export function describeAuthoringError(error: unknown): AuthoringUiError {
   if (error instanceof ApiError) {
-    if (error.status === 503 || error.code === 'model_unavailable') return {
-      kind: 'model_unavailable',
-      message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。',
-      actionHref: '/me?section=settings',
-      actionLabel: '前往配置模型',
-    };
-    if (error.status === 404) return {
-      kind: 'no_basis',
-      message: error.message || '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。',
-      actionHref: '/intake',
-      actionLabel: '去交入资料',
-    };
-    if (error.status === 502 || error.code === 'model_failed') return {
-      kind: 'model_failed',
-      message: error.message || 'AI 生成暂时失败，请稍后重试。',
-    };
-    return {kind: 'failed', message: error.message || '生成暂时失败，请稍后重试。'};
+    if (error.status === 503 || error.code === 'model_unavailable') {
+      return {
+        kind: 'model_unavailable',
+        message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。',
+        actionHref: '/me?section=models',
+        actionLabel: '前往配置模型',
+      };
+    }
+    if (error.status === 404) {
+      return {
+        kind: 'no_basis',
+        message: formatLearnerError(error, '当前还没有足够的学习资料或练习记录作为依据，请先交入资料或完成至少一次练习。'),
+        actionHref: '/intake',
+        actionLabel: '去交入资料',
+      };
+    }
+    if (error.status === 502 || error.code === 'model_failed') {
+      return { kind: 'model_failed', message: formatLearnerError(error, 'AI 生成暂时失败，请稍后重试。') };
+    }
+    return { kind: 'failed', message: formatLearnerError(error, '生成暂时失败，请稍后重试。') };
   }
-  return {
-    kind: 'failed',
-    message: error instanceof Error && error.message ? error.message : '生成暂时失败，请检查网络后重试。',
-  };
+  return { kind: 'failed', message: formatLearnerError(error, '生成暂时失败，请检查网络后重试。') };
 }
 
-export async function api<T>(
-  path: string,
-  options: { method?: "POST" | "PUT"; body?: object; signal?: AbortSignal; cache?: RequestCache } = {},
-): Promise<T> {
-  const body = options.body;
-  let watermark:string|undefined;
-  if (options.method === 'POST' && guardedPath(path)) {
-    if (!body || !('requestId' in body) || typeof body.requestId !== 'string') throw new Error('缺少提交标识。');
-    watermark = bindDeletionWatermark(body.requestId);
-    if ('deletionWatermark' in body && body.deletionWatermark !== watermark)
-      throw new Error('提交与原删除水位不符。');
-    await synchronizeDeletion();
+export type ReadingAidAddress = { sourceId: string; rev: number; blockId: string };
+export type ReadingAidLinks = {
+  comparison: readonly [string, string] | null;
+  prerequisites: readonly { prereqId: string; label: string; ref: string }[];
+};
+export type ReadingAidSelection = { mode: 'comparison' | 'prerequisite'; refs: readonly string[] };
+type ReadingAidPassage = { ref: string; title: string; href: string; rev: number; latestRev: number; quote: string };
+export type ReadingAidDetails = {
+  comparison: {
+    kind: 'material_conflict' | 'scope_difference';
+    passages: readonly [ReadingAidPassage, ReadingAidPassage];
+    conditions: readonly [string, string];
+    action: string;
+  } | null;
+  prerequisites: readonly {
+    prereqId: string;
+    label: string;
+    status: 'weak' | 'shaky';
+    explanation: ReadingAidPassage;
+    evidence: { id: string; rev: number; itemId: string; href?: string };
+  }[];
+};
+
+export function readReadingAids(address: ReadingAidAddress, signal: AbortSignal): Promise<ReadingAidLinks>;
+export function readReadingAids(
+  address: ReadingAidAddress,
+  signal: AbortSignal,
+  selection: ReadingAidSelection,
+): Promise<ReadingAidDetails>;
+export function readReadingAids({ sourceId, rev, blockId }: ReadingAidAddress, signal: AbortSignal, selection?: ReadingAidSelection) {
+  const params = new URLSearchParams({ sourceId, rev: String(rev), blockId });
+  if (selection) {
+    params.set('mode', selection.mode);
+    for (const ref of selection.refs) params.append('ref', ref);
   }
-  const response = await fetch(`/api${path}`, {
-    ...(options.method && { method: options.method }),
-    ...(options.cache && { cache: options.cache }),
-    ...(options.signal && { signal: options.signal }),
-    ...(options.body && {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(watermark === undefined ? body : {...body,deletionWatermark:watermark}),
-    }),
-  });
-  if (watermark !== undefined) verifyGenerationReceipt(response,watermark);
-  if (!response.ok) {
-    const failure = await response.json().catch(() => null);
-    throw new ApiError(response.status, typeof failure?.error === 'string' ? failure.error : undefined,
-      typeof failure?.code === 'string' ? failure.code : undefined,
-      typeof failure?.next === 'string' ? failure.next : undefined);
-  }
-  return response.json() as Promise<T>;
-}
-
-export function sessionPath(id: string) {
-  return `/sessions/${encodeURIComponent(id)}`;
-}
-
-export function requestId() {
-  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
-
-  // A local HTTP installation may not expose randomUUID outside localhost.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const parts = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${parts.slice(0, 8)}-${parts.slice(8, 12)}-4${parts.slice(13, 16)}-8${parts.slice(17, 20)}-${parts.slice(20)}`;
-}
-
-export function remembered(key: string) {
-  try {
-    return localStorage.getItem(`mangekyo:${key}`);
-  } catch {
-    return null;
-  }
-}
-
-export function remember(key: string, value: string | null) {
-  try {
-    if (value === null) localStorage.removeItem(`mangekyo:${key}`);
-    else localStorage.setItem(`mangekyo:${key}`, value);
-  } catch {
-    // The current conversation still works when storage is disabled.
-  }
-}
-
-export function submissionId() { return recordNewSubmission(requestId()); }
-
-export function deletedSubmission(error:unknown) {
-  return error instanceof ApiError && (error.status === 410 || error.code === 'deletion_watermark_stale');
+  return apiJson<ReadingAidLinks | ReadingAidDetails>(`/bus/reading-aids?${params}`, { signal, cache: 'no-store' });
 }
 
 export interface OnboardingStatus {
+  needsOnboarding?: boolean;
   completed: boolean;
   hasGoal: boolean;
   hasDisciplines: boolean;
@@ -425,329 +827,13 @@ export interface OnboardingStatus {
   questionCount: number;
   upcomingExamCount: number;
 }
-
-export interface OnboardingQuickPrefs {
-  stage?: string;
-  dailyMinutes?: number;
-  campaign?: 'steady' | 'sprint' | 'recovery';
-  teachingStyle?: string;
+export interface OnboardingRunResult {
+  applied: { goalId: string; disciplineCount: number; conceptCount: number; questionCount: number };
+  undoToken: string;
+  expiresAtMs: number;
+  honestyNote: string;
+  links: { today: string; graph: string; bank: string };
 }
-
-export interface OnboardingProposeInput {
-  profileText: string;
-  timeZone: string;
-  quickPrefs?: OnboardingQuickPrefs | undefined;
-  mode?: 'llm' | 'offline_manual' | undefined;
-}
-
-export interface OnboardingCompletedExam {
-  subject: string;
-  examName: string;
-  status: 'completed' | 'upcoming' | 'exempt';
-  confidence: 'high' | 'needs_confirm';
-  reason: string;
-}
-
-export interface OnboardingUpcomingExam {
-  id: string;
-  title: string;
-  date: string;
-  dateCertainty: 'exact' | 'estimated';
-  scope: string[];
-  weights: { topic: string; weight: number }[];
-  note: string;
-}
-
-export interface OnboardingProposal {
-  learnerSummary: {
-    headline: string;
-    stage: string;
-    regionOrSchool: string;
-    selectedSubjects: string[];
-    inferredPeriod: string;
-    dailyMinutes: number;
-    teachingStyle: string;
-  };
-  examStatus: {
-    completedExams: OnboardingCompletedExam[];
-    upcomingExams: OnboardingUpcomingExam[];
-  };
-  studyPlan: {
-    goalText: string;
-    campaign: 'steady' | 'sprint' | 'recovery';
-    dailyWindow: { weekday: number | null; start: number; end: number; label: string };
-    progressTopics: { topic: string; stage: 'current' | 'preview' }[];
-    companionMemo: string;
-    preferenceNotes: string[];
-  };
-  disciplines: {
-    key: string;
-    title: string;
-    learningScope: string;
-    mastery: string;
-    assessment: string[];
-    boundaries: string[];
-  }[];
-  knowledgeGraph: {
-    concepts: {
-      key: string;
-      subject: string;
-      title: string;
-      summary: string;
-      semesterTag: string;
-      selected: boolean;
-    }[];
-    edges: {
-      fromKey: string;
-      toKey: string;
-      kind: 'prereq_of' | 'related_to';
-      rationale: string;
-    }[];
-  };
-  starterQuestions: {
-    key: string;
-    subject: string;
-    title: string;
-    prompt: string;
-    answer: string;
-    rubric: string;
-    conceptKeys: string[];
-    difficulty: 'foundation' | 'core' | 'stretch';
-    selected: boolean;
-    parts?: {
-      key: string;
-      label: string;
-      prompt: string;
-      answer: string;
-      rubric: string;
-      conceptKeys: string[];
-    }[];
-  }[];
-  meta: {
-    generatedAt: string;
-    currentDate: string;
-    timeZone: string;
-    source: 'llm' | 'offline_manual';
-    model?: string;
-    honestyNote: string;
-  };
-}
-
-export interface OnboardingProposeResponse {
-  proposal: OnboardingProposal;
-}
-
-export type OnboardingStreamStageId =
-  | 'connect'
-  | 'profile_exams'
-  | 'disciplines_plan'
-  | 'knowledge_graph'
-  | 'starter_questions'
-  | 'verify';
-
-export type OnboardingStreamFindingKind =
-  | 'subject'
-  | 'exam'
-  | 'discipline'
-  | 'concept'
-  | 'edge'
-  | 'question'
-  | 'goal'
-  | 'search'
-  | 'verify'
-  | 'repair';
-
-export type OnboardingStreamEvent =
-  | { event: 'meta'; data: { model?: string; currentDate?: string; timeZone?: string } }
-  | { event: 'stage'; data: { stage: OnboardingStreamStageId; status: 'active' | 'done' | 'error'; detail?: string } }
-  | { event: 'thinking'; data: { stage: OnboardingStreamStageId; delta: string } }
-  | { event: 'finding'; data: { stage: OnboardingStreamStageId; kind: OnboardingStreamFindingKind; label: string; detail?: string } }
-  | { event: 'done'; data: { proposal: OnboardingProposal; mode?: 'llm' | 'offline_manual' } }
-  | { event: 'error'; data: { message: string; code?: string; stage?: OnboardingStreamStageId; next?: string } };
-
-export interface OnboardingStreamResult {
-  proposal: OnboardingProposal;
-  mode?: 'llm' | 'offline_manual' | undefined;
-}
-
-function onboardingStreamFailure(
-  message: string,
-  code?: string,
-  next?: string,
-  stage?: OnboardingStreamStageId,
-): ApiError & { stage?: OnboardingStreamStageId } {
-  const failure = new ApiError(0, message, code, next) as ApiError & { stage?: OnboardingStreamStageId };
-  if (stage) failure.stage = stage;
-  return failure;
-}
-
-/**
- * POST /api/onboarding/propose/stream 的健壮 SSE 消费。
- * 服务端尚未部署流式端点（404/405）时优雅回退到同步 proposeOnboarding；
- * 回退路径只透传真实 connect 阶段与 done，绝不伪造思考文本。
- */
-export async function proposeOnboardingStream(
-  input: OnboardingProposeInput,
-  onEvent: (event: OnboardingStreamEvent) => void,
-  signal?: AbortSignal,
-): Promise<OnboardingStreamResult> {
-  const response = await fetch('/api/onboarding/propose/stream', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify(input),
-    ...(signal ? { signal } : {}),
-  });
-
-  if (response.status === 404 || response.status === 405) {
-    onEvent({ event: 'stage', data: { stage: 'connect', status: 'active', detail: '正在请求方案生成…' } });
-    const fallback = await proposeOnboarding(input, signal);
-    const result: OnboardingStreamResult = {
-      proposal: fallback.proposal,
-      mode: fallback.proposal.meta?.source === 'offline_manual' ? 'offline_manual' : 'llm',
-    };
-    onEvent({ event: 'done', data: { proposal: result.proposal, ...(result.mode ? { mode: result.mode } : {}) } });
-    return result;
-  }
-
-  const contentType = response.headers.get('Content-Type') ?? '';
-  if (!response.ok) {
-    const failure = await response.json().catch(() => null);
-    const stage = typeof failure?.stage === 'string' ? (failure.stage as OnboardingStreamStageId) : undefined;
-    const message = typeof failure?.error === 'string' && failure.error
-      ? failure.error
-      : `推演请求失败（HTTP ${response.status}）。`;
-    const code = typeof failure?.code === 'string' ? failure.code : undefined;
-    const next = typeof failure?.next === 'string' ? failure.next : undefined;
-    onEvent({ event: 'error', data: { message, ...(code ? { code } : {}), ...(stage ? { stage } : {}), ...(next ? { next } : {}) } });
-    const error = new ApiError(response.status, message, code, next) as ApiError & { stage?: OnboardingStreamStageId };
-    if (stage) error.stage = stage;
-    throw error;
-  }
-
-  if (!response.body) {
-    throw onboardingStreamFailure('推演流不可用，请重试。');
-  }
-  if (!contentType.includes('text/event-stream')) {
-    // 兼容服务端以 JSON 直出 { proposal } 的降级响应。
-    const fallback = await response.json().catch(() => null);
-    const proposal = (fallback as OnboardingProposeResponse | null)?.proposal;
-    if (proposal) {
-      const mode = proposal.meta?.source === 'offline_manual' ? 'offline_manual' : 'llm';
-      onEvent({ event: 'done', data: { proposal, mode } });
-      return { proposal, mode };
-    }
-    throw onboardingStreamFailure('推演响应格式无法识别，请重试。');
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let finished: OnboardingStreamResult | null = null;
-
-  const dispatchFrame = (frame: string) => {
-    let eventName = 'message';
-    const dataLines: string[] = [];
-    for (const rawLine of frame.split('\n')) {
-      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-      if (!line || line.startsWith(':')) continue;
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).replace(/^ /, ''));
-      }
-    }
-    if (dataLines.length === 0) return;
-    let payload: unknown;
-    try {
-      payload = JSON.parse(dataLines.join('\n'));
-    } catch {
-      return; // 心跳或非 JSON 帧安全跳过
-    }
-    const streamEvent = { event: eventName, data: payload } as OnboardingStreamEvent;
-    onEvent(streamEvent);
-    if (streamEvent.event === 'done') {
-      finished = { proposal: streamEvent.data.proposal, mode: streamEvent.data.mode };
-    } else if (streamEvent.event === 'error') {
-      const data = streamEvent.data;
-      throw onboardingStreamFailure(
-        typeof data?.message === 'string' && data.message ? data.message : '推演暂时失败，请重试。',
-        data?.code,
-        data?.next,
-        data?.stage,
-      );
-    }
-  };
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      buffer = buffer.replace(/\r\n/g, '\n');
-      let boundary = buffer.indexOf('\n\n');
-      while (boundary >= 0) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        if (frame.trim()) dispatchFrame(frame);
-        boundary = buffer.indexOf('\n\n');
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) dispatchFrame(buffer);
-  } finally {
-    reader.cancel().catch(() => {});
-  }
-
-  if (!finished) {
-    throw onboardingStreamFailure('推演流意外中断，未收到完成事件，请重试。');
-  }
-  return finished;
-}
-
-export interface OnboardingApplyInput {
-  requestId: string;
-  proposal: OnboardingProposal;
-}
-
-export interface OnboardingApplyResponse {
-  applied: {
-    goalId: string;
-    ruleCount: number;
-    disciplineCount: number;
-    conceptCount: number;
-    edgeCount: number;
-    questionCount: number;
-    memoryUpdated: boolean;
-    skippedExistingConcepts: number;
-  };
-  links: {
-    today: string;
-    graph: string;
-    bank: string;
-    companion: string;
-    me: string;
-  };
-}
-
-export function onboardingStatus() {
-  return api<OnboardingStatus>('/onboarding/status', { cache: 'no-store' });
-}
-
-export function proposeOnboarding(input: OnboardingProposeInput, signal?: AbortSignal) {
-  return api<OnboardingProposeResponse>('/onboarding/propose', {
-    method: 'POST',
-    body: input,
-    ...(signal ? { signal } : {}),
-  });
-}
-
-export function applyOnboarding(input: OnboardingApplyInput) {
-  return api<OnboardingApplyResponse>('/onboarding/apply', {
-    method: 'POST',
-    body: { requestId: input.requestId, proposal: input.proposal },
-  });
-}
-
 export interface ResearchMaintenanceRunResponse {
   ran: boolean;
   reason: string;
@@ -756,16 +842,28 @@ export interface ResearchMaintenanceRunResponse {
   prepNoteId?: string | null;
 }
 
-export function runResearchMaintenance(signal?: AbortSignal) {
-  return api<ResearchMaintenanceRunResponse>('/research/maintenance/run', {
-    method: 'POST',
-    body: { requestId: requestId() },
-    ...(signal ? { signal } : {}),
-  });
+export const undoOnboarding = (undoToken: string) =>
+  apiPost<{ ok: true; status: 'undone'; revertedCount: number }>('/onboarding/undo', { undoToken });
+
+export const runAdversarialActivity = <TResult>(
+  body: Record<string, unknown> & { requestId: string },
+  signal?: AbortSignal,
+): Promise<TResult> =>
+  runJobWithFallback('adversarial_activity', '/activities/adversarial', body.requestId, body, body, signal ? { signal } : undefined);
+
+export function runResearchMaintenance(signal?: AbortSignal): Promise<ResearchMaintenanceRunResponse> {
+  const reqId = requestId();
+  return runJobWithFallback(
+    'research_maintenance',
+    '/research/maintenance/run',
+    reqId,
+    { force: true },
+    { requestId: reqId },
+    signal ? { signal } : undefined,
+  );
 }
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';
-
 export interface RecordFlowIdentity {
   id: string;
   rev: number;
@@ -775,14 +873,12 @@ export interface RecordFlowIdentity {
   updatedAt: string | null;
   author: string;
 }
-
 export interface RecordFlowMastery {
   level: RecordFlowMasteryLevel;
   score: number | null;
   retrievability: number | null;
   evidenceCount: number;
 }
-
 export interface RecordFlowMisconception {
   id: string;
   summary: string;
@@ -792,7 +888,6 @@ export interface RecordFlowMisconception {
   contradictCount: number;
   evidenceHref?: string;
 }
-
 export interface RecordFlowAttempt {
   paperId: string;
   paperTitle: string;
@@ -804,7 +899,6 @@ export interface RecordFlowAttempt {
   occurredAt: string | null;
   href: string;
 }
-
 export interface RecordFlowDiscussion {
   sessionId: string;
   turnId: string;
@@ -813,7 +907,6 @@ export interface RecordFlowDiscussion {
   occurredAt: string | null;
   href: string;
 }
-
 export interface RecordFlowProvenance {
   readonly id: string;
   readonly rev?: number;
@@ -824,7 +917,6 @@ export interface RecordFlowProvenance {
   readonly excerpt?: string;
   readonly href: string | null;
 }
-
 export interface RecordFlowNeighbor {
   id: string;
   title: string;
@@ -833,13 +925,11 @@ export interface RecordFlowNeighbor {
   direction: 'in' | 'out';
   href: string;
 }
-
 export interface RecordFlowNextAction {
   kind: 'practice' | 'review_mistake' | 'ask_companion' | 'open_graph';
   label: string;
   href: string;
 }
-
 export interface RecordFlowView {
   identity: RecordFlowIdentity;
   mastery: RecordFlowMastery;
@@ -852,49 +942,69 @@ export interface RecordFlowView {
   readonly derived?: readonly RecordFlowProvenance[];
 }
 
-export interface WorkspaceRecordFlowSummary {
-  masteryLevel?: RecordFlowMasteryLevel;
-  errorStageCount: number;
-  attemptCount: number;
-  discussionCount: number;
-  neighborCount: number;
-  conceptTags: readonly string[];
-  readonly originLabel?: string;
-}
-
-export function workspaceRecordFlow(id: string, signal?: AbortSignal) {
-  return api<RecordFlowView>('/workspace/records/' + encodeURIComponent(id) + '/flow', signal ? { signal } : {});
-}
+export const workspaceRecordFlow = (id: string, signal?: AbortSignal) =>
+  apiJson<RecordFlowView>(`/workspace/records/${encodeURIComponent(id)}/flow`, signal ? { signal } : {});
 
 export type GraphQuickPaperResponse =
-  | {
-      kind: 'paper';
-      paperId: string;
-      title: string;
-      questionCount: number;
-      reason?: string;
-      href: string;
-    }
-  | {
-      kind: 'empty';
-      suggestedAction?: string;
-      reason?: string;
-    };
+  | { kind: 'paper'; paperId: string; title: string; questionCount: number; reason?: string; href: string }
+  | { kind: 'empty'; suggestedAction?: string; reason?: string };
 
 export function issueGraphQuickPaper(
   nodeId: string,
   idOrOptions: string | { readonly requestId?: string; readonly count?: number; readonly durationMinutes?: number } = requestId(),
 ) {
   const opts = typeof idOrOptions === 'string' ? { requestId: idOrOptions } : idOrOptions;
-  return api<GraphQuickPaperResponse>(
-    `/knowledge/graph/${encodeURIComponent(nodeId)}/quick-paper`,
-    {
-      method: 'POST',
-      body: {
-        requestId: opts.requestId ?? requestId(),
-        ...(opts.count !== undefined ? { count: opts.count } : {}),
-        ...(opts.durationMinutes !== undefined ? { durationMinutes: opts.durationMinutes } : {}),
-      },
-    },
-  );
+  return apiPost<GraphQuickPaperResponse>(`/knowledge/graph/${encodeURIComponent(nodeId)}/quick-paper`, {
+    requestId: opts.requestId ?? requestId(),
+    ...(opts.count !== undefined ? { count: opts.count } : {}),
+    ...(opts.durationMinutes !== undefined ? { durationMinutes: opts.durationMinutes } : {}),
+  });
+}
+
+export type GoalLifecycleStatus = 'active' | 'paused' | 'completed' | 'exited';
+export interface TodayGoalSnapshot {
+  id: string;
+  rev: number;
+  text: string | null;
+  status: GoalLifecycleStatus;
+}
+
+export const updateTodayGoalStatus = (input: { id: string; expectedRev: number; status: GoalLifecycleStatus; requestId?: string }) =>
+  apiPost<{ id: string; rev: number }>('/today/goal', {
+    id: input.id,
+    expectedRev: input.expectedRev,
+    status: input.status,
+    requestId: input.requestId ?? requestId(),
+  });
+
+export async function downloadLearnerArchive(): Promise<{
+  filename: string;
+  factCount: number;
+  derivationCount: number;
+  deletionWatermark: string;
+}> {
+  const response = await fetch('/api/data/export', { cache: 'no-store' });
+  if (!response.ok) throw await readApiError(response, '导出失败，请稍后重试。');
+  const text = await response.text();
+  const parsed = JSON.parse(text) as {
+    exportedAt?: string;
+    deletionWatermark?: string;
+    summary?: { factCount?: number; derivationCount?: number };
+  };
+  const day = typeof parsed.exportedAt === 'string' ? parsed.exportedAt.slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const filename = `mangekyo-export-${day}.json`;
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return {
+    filename,
+    factCount: parsed.summary?.factCount ?? 0,
+    derivationCount: parsed.summary?.derivationCount ?? 0,
+    deletionWatermark: parsed.deletionWatermark ?? '0',
+  };
 }

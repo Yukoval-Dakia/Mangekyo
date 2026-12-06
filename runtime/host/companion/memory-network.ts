@@ -1,0 +1,297 @@
+import { factId, type Db, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { readGoal } from '../../../modules/activity/learning-overview.ts';
+import { claimType } from '../../../modules/companion/claim.ts';
+import { assembleKeypointBrief, softKeypointsFromSignals } from '../../../modules/companion/memory-keypoints.ts';
+import type { KeypointBrief, KeypointCandidate, NetworkSignal, OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
+import { memoryPreferenceWriteError, validateMemoryPreference } from '../../../modules/companion/memory-preference-write.ts';
+import {
+  declarePreferenceCommand,
+  retractPreferenceCommand,
+  revisePreferenceCommand,
+  setPreferencePurposesCommand,
+} from '../../../modules/learner/preference-values.ts';
+import {
+  describeBasisFact,
+  projectLearnerModelFlowSignals,
+  recordFlowStudyMarks,
+  type FlowGraphSnapshot,
+} from '../../../modules/learner/views/record-flow.ts';
+import { createStudioCommandHooks } from '../core/command-hooks.ts';
+import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
+import { stableId, studioModule } from '../core/identity.ts';
+import { listMemoryHolds, readMemoryChangeCounts } from '../research/research-reads.ts';
+import type { MemoryOverviewResponse } from './memory-overview.ts';
+
+export type HardMemoryInput = { source: 'goal' | 'refusal' | 'preference'; id: string; rev: number; text: string; declared?: boolean };
+export type MemoryNetworkView = Awaited<ReturnType<typeof readMemoryNetwork>>;
+
+const STATUS_TEXT = {
+  fragile: '近期独立作答仍出错，需要巩固。',
+  shaky: '有过进展但不稳定，容易误判。',
+  steady: '近期独立作答稳定。',
+  unknown: '还缺少独立作答证据。',
+} as const;
+type PreferenceAction = 'declare' | 'revise' | 'retract' | 'purposes';
+const preferenceCommands: Record<PreferenceAction, string> = {
+  declare: declarePreferenceCommand,
+  revise: revisePreferenceCommand,
+  retract: retractPreferenceCommand,
+  purposes: setPreferencePurposesCommand,
+};
+
+/** Uniform hard-keypoint candidates shared by the turn injection and the memory-network page. */
+export function hardKeypointCandidates(inputs: readonly HardMemoryInput[]): KeypointCandidate[] {
+  return inputs.map(input => {
+    const base = {
+      state: 'active',
+      text: input.text,
+      truncated: false,
+      sourceRefs: [{ id: input.id, rev: input.rev }],
+      factRef: { id: input.id, rev: input.rev },
+    };
+    if (input.source === 'goal')
+      return { ...base, lane: 'hard' as const, topic: 'goal' as const, priority: 3, why: '当前生效的学习目标是教学的硬底线。' };
+    if (input.source === 'refusal')
+      return { ...base, lane: 'hard' as const, topic: 'refusal' as const, priority: 1, why: '学习者明确拒绝的边界，绝不越过。' };
+    return {
+      ...base,
+      lane: 'hard' as const,
+      topic: 'preference' as const,
+      priority: 2,
+      why: input.declared ? '学习者本人声明的核心学习偏好。' : '学习者保留的核心学习偏好。',
+    };
+  });
+}
+
+/** The exact brief pipeline shared by automatic injection and the learner-facing preview. */
+export function buildKeypointBrief(input: {
+  readonly hard: readonly HardMemoryInput[];
+  readonly extraSoft?: readonly KeypointCandidate[];
+  readonly signals: readonly NetworkSignal[];
+  readonly scopeLinkIds: readonly string[];
+  readonly held: ReadonlySet<string>;
+  readonly revisionFor?: (id: string) => number | undefined;
+  readonly dropped?: readonly { cause: OmissionCause; count: number }[];
+  readonly byteBudget?: number;
+}): KeypointBrief {
+  const { candidates: softCandidates, graph } = softKeypointsFromSignals(
+    input.signals,
+    input.scopeLinkIds,
+    input.revisionFor ?? (() => undefined),
+  );
+  return assembleKeypointBrief({
+    candidates: [...hardKeypointCandidates(input.hard), ...(input.extraSoft ?? []), ...softCandidates],
+    held: input.held,
+    ...(input.dropped ? { dropped: input.dropped } : {}),
+    graph,
+    ...(input.byteBudget ? { byteBudget: input.byteBudget } : {}),
+  });
+}
+
+async function readMemoryNetwork({
+  tx,
+  snap,
+  mastery,
+  weaknessConceptIds,
+  overview,
+  mayReadForTeaching,
+}: {
+  tx: ReadTransaction;
+  snap: FlowGraphSnapshot;
+  mastery: ReadonlyMap<string, { status: string; independentCount: number }>;
+  weaknessConceptIds: readonly string[];
+  overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses'>;
+  mayReadForTeaching: (id: string) => Promise<boolean>;
+}) {
+  const rawGoal = await readGoal(tx, { callerPurpose: 'storage', maySend: () => true });
+  const masteryEntries = [...mastery.entries()];
+  const focus = masteryEntries.filter(([, view]) => view.status !== 'unknown').map(([id]) => id);
+  const focusIds = [...new Set([...weaknessConceptIds, ...focus])].slice(0, 8);
+  const signals = projectLearnerModelFlowSignals(focusIds, snap, 6);
+  const held = await listMemoryHolds(tx);
+  const recallSignals = [];
+  for (const signal of signals) {
+    if (signal.witnessFactIds.length && (await Promise.all(signal.witnessFactIds.map(mayReadForTeaching))).every(Boolean))
+      recallSignals.push(signal);
+  }
+  const {
+    rows: [changes],
+  } = await readMemoryChangeCounts(tx, claimType, new Date(Date.now() - 7 * 86_400_000).toISOString());
+  const goal =
+    rawGoal.state === 'set' && (await mayReadForTeaching(rawGoal.witness.id))
+      ? rawGoal
+      : rawGoal.state === 'set'
+        ? { ...rawGoal, status: 'unavailable' as const }
+        : rawGoal;
+
+  const directiveById = new Map(overview.stickyDirectives.map(item => [item.id, item]));
+  const histories = new Map<string, readonly string[] | undefined>(overview.hypotheses.map(item => [item.id, item.history]));
+  const allManageable = [
+    ...overview.stickyDirectives,
+    ...overview.hypotheses.flatMap(item =>
+      directiveById.has(item.id)
+        ? []
+        : [
+            {
+              ...item,
+              category: 'hypothesis',
+              kind: item.kind === 'misconception' ? ('misconception' as const) : ('hypothesis' as const),
+            },
+          ],
+    ),
+  ];
+  const heldIds: string[] = allManageable.filter(item => held.has(item.id)).map(item => item.id);
+  const heldSet = new Set<string>(heldIds);
+
+  const threads = signals.map(signal => {
+    const mStatus = mastery.get(signal.id)?.status;
+    const level = mStatus === 'steady' ? 'solid' : mStatus === 'fading' || mStatus === 'fragile' ? 'fragile' : 'unknown';
+    const status = (
+      level === 'solid'
+        ? 'steady'
+        : level === 'unknown'
+          ? 'unknown'
+          : signal.misconceptions.some(i => i.contradictCount > 0)
+            ? 'shaky'
+            : 'fragile'
+    ) as keyof typeof STATUS_TEXT;
+    const recent = signal.recentAttempts[0];
+    const attempts = signal.recentAttempts
+      .slice(0, 4)
+      .reverse()
+      .map((a, idx) => ({
+        ordinal: idx + 1,
+        verdict: (a.verdict === 'correct' || a.verdict === 'incorrect' || a.verdict === 'partial' ? a.verdict : 'unknown') as
+          | 'correct'
+          | 'incorrect'
+          | 'partial'
+          | 'unknown',
+        occurredAt: a.occurredAt,
+        ...(a.errorStage ? { errorStage: a.errorStage } : {}),
+        ...(a.href ? { href: a.href } : {}),
+      }));
+    const misconceptions = signal.misconceptions.map(item => ({
+      id: item.id,
+      summary: item.summary,
+      status: item.status,
+      supportCount: item.supportCount,
+      contradictCount: item.contradictCount,
+      held: heldSet.has(item.id),
+      ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
+    }));
+    const history = misconceptions.flatMap(item => histories.get(item.id) ?? []);
+    return {
+      conceptId: signal.id,
+      title: signal.title,
+      status,
+      statusText: STATUS_TEXT[status],
+      attempts,
+      ...(recent?.attemptId && recent.attemptRev
+        ? { companionHref: `/companion?record=attempt&id=${recent.attemptId}&rev=${recent.attemptRev}` }
+        : {}),
+      ...(history.length ? { history } : {}),
+      studyMarks: recordFlowStudyMarks(snap, signal.id),
+      misconceptions,
+      neighbors: signal.graphNeighbors.slice(0, 4).map(item => ({
+        id: item.id,
+        title: item.title,
+        relation: item.relation,
+        direction: item.direction,
+        ...(item.href ? { href: item.href } : {}),
+      })),
+      evidenceHrefs: attempts.flatMap(item => (item.href ? [item.href] : [])).slice(0, 4),
+    };
+  });
+
+  const directives = [];
+  const hardInputs: HardMemoryInput[] =
+    goal.state === 'set' && goal.status === 'active' && goal.text != null && goal.witness
+      ? [{ source: 'goal', id: goal.witness.id, rev: goal.witness.rev, text: goal.text }]
+      : [];
+  for (const item of overview.stickyDirectives) {
+    if (item.category !== 'refusal' && item.category !== 'preference') continue;
+    directives.push({
+      id: item.id,
+      rev: item.rev,
+      accessEpoch: item.accessEpoch,
+      kind: item.category,
+      text: item.text,
+      held: held.has(item.id),
+      ...(item.actions.correct ? { correct: item.actions.correct } : {}),
+      ...(item.actions.forget ? { forget: item.actions.forget } : {}),
+    });
+    if (item.mayTeach)
+      hardInputs.push({
+        source: item.category,
+        id: item.id,
+        rev: item.rev,
+        text: item.text,
+        ...(item.factType === 'learner.preference' ? { declared: true } : {}),
+      });
+  }
+
+  const brief = buildKeypointBrief({
+    hard: hardInputs,
+    signals: recallSignals,
+    scopeLinkIds: focusIds,
+    revisionFor: id => snap.factsById.get(id)?.rev,
+    held,
+    byteBudget: 3200,
+  });
+  const unknownConcepts = masteryEntries.flatMap(([id, view]) =>
+    view.status === 'unknown'
+      ? [
+          {
+            conceptId: id,
+            title: describeBasisFact('content.asset', snap.factsById.get(id)?.data).title ?? '未命名知识点',
+            reason: view.independentCount ? '已有独立作答，现有证据还不足以判断。' : '缺少独立作答证据。',
+          },
+        ]
+      : [],
+  );
+
+  return {
+    heldIds,
+    keypoints: brief.keypoints,
+    keypointOmissions: brief.omissions,
+    graph: brief.graph,
+    threads,
+    manageActions: allManageable,
+    directives: {
+      goal: goal.state === 'set' && goal.text != null && goal.witness ? { text: goal.text, witnessId: goal.witness.id } : null,
+      items: directives,
+    },
+    unknowns: { count: unknownConcepts.length, items: unknownConcepts.slice(0, 12) },
+    recentActivity: changes ?? { corrections: 0, forgotten: 0 },
+  };
+}
+
+export function openMemoryNetwork(db: Db) {
+  const host = openStudioEndpointHost(db);
+  async function preferenceWrite(action: PreferenceAction, input: Record<string, unknown>) {
+    const handle = host.boundHandler([await studioModule('learner')], createStudioCommandHooks());
+    const request = endpointRequestId(input);
+    const id = action === 'declare' ? factId(stableId('learner-preference', request)) : factId(String(input.id));
+    const body =
+      action === 'declare'
+        ? { id, teach: true, research: input.research !== false, data: { text: input.text ?? null, tags: [], scope: {} } }
+        : action === 'revise'
+          ? { id, expectedRev: input.expectedRev, preserveScope: true, data: { text: input.text ?? null, tags: [], scope: {} } }
+          : action === 'purposes'
+            ? { id, expectedRev: input.expectedRev, teaching: input.teaching === true, research: input.research === true }
+            : { id, expectedRev: input.expectedRev };
+    const receipt = await handle(
+      endpointCommand('storage', preferenceCommands[action], stableId('memory-preference-command', action, id, request), body as Json),
+    );
+    return { ref: receipt.wrote[0] ?? { id, rev: 0 } };
+  }
+  return {
+    readNetwork: readMemoryNetwork,
+    mutatePreference: async (action: PreferenceAction, input: Record<string, unknown>) => {
+      if (action !== 'purposes') validateMemoryPreference(action, input, requestError);
+      return preferenceWrite(action, input).catch(error => {
+        throw memoryPreferenceWriteError(error, requestError);
+      });
+    },
+  };
+}

@@ -1,0 +1,56 @@
+@layer surfaces {
+  .tb-reading-layout { display: flex; align-items: flex-start; gap: 16px; min-width: 0; }
+  .tb-reading-layout > main { flex: 1 1 0; min-width: 0; }
+  .ro-rail {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    flex: none;
+    display: grid;
+    gap: 12px;
+    width: 210px;
+    min-width: 0;
+    padding-inline-start: 14px;
+    border-inline-start: 1px solid var(--outline-variant);
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+  .ro-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ro-toc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .ro-toc-list li[data-depth="1"] { padding-inline-start: 10px; }
+  .ro-toc-list li[data-depth="2"] { padding-inline-start: 20px; }
+  .ro-toc-list a {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    border-radius: var(--shape-sm);
+    color: var(--on-surface-variant);
+    text-decoration: none;
+    line-height: 1.4;
+  }
+  .ro-toc-list a[aria-current="location"] {
+    color: var(--on-surface);
+    font-weight: 600;
+    background: color-mix(in srgb, var(--secondary-container) 45%, transparent);
+  }
+  .ro-dot { flex: none; width: 7px; height: 7px; border-radius: var(--shape-full); background: var(--outline); }
+  .ro-dot.is-high { background: var(--primary); }
+  .ro-dot.is-mid { background: color-mix(in srgb, var(--primary) 48%, var(--outline)); }
+  .ro-dot.is-low { background: var(--tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tertiary) 22%, transparent); }
+  @media (max-width: 959px) {
+    .tb-reading-layout { flex-direction: column; align-items: stretch; gap: 12px; }
+    .tb-reading-layout > main { flex: none; width: 100%; }
+    .ro-rail {
+      position: static;
+      width: 100%;
+      padding-inline-start: 0;
+      padding-top: 12px;
+      border-inline-start: 0;
+      border-top: 1px solid var(--outline-variant);
+    }
+  }
+  @media (pointer: coarse), (max-width: 767px) {
+    .ro-toc-list a { min-height: 44px; }
+  }
+}

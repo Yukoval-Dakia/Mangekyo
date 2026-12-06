@@ -10,7 +10,7 @@
 | 前哨和工作单 | 只允许 active 且文本非空的当前目标派发备课。排队、实际发出和采纳前重新跟随目标与拒绝意图。重排只产生视图。进行中的活动、草稿和已完成活动的写入权在 Activity。 |
 | 排期入口 | 加载 `plan.today` 和 `plan/today@1`。在 gatherSnapshot 内读当前目标、有效规则与预测槽位，调用 deriver.gather(ctx, read)。生产宿主负责通过当前用途和接收方复验的事实或槽位构建 TodayInput。将已发放活动定位到固定版本，保留 manifest 中的引用。当前日期、筛选模式、规则新增/撤回、活动状态变化及时段边界均需重新请求视图。 |
 | Python 和 Activity | 原样传入 CanonicalEvidenceSliceV1.constraints；把 candidate_pool.ref、ranked_candidates.ref 与实际可重开的发放版本关联，使用 est_min、info_gain 和适用情境的 r_now，未知数值省略。将高信心错答对应到同概念的最小反例。曝光、适用范围、权限及答案冲突在来源处裁决，未备齐时 open 为 null。同伴阅读 shortlist 中获准的真实题目，返回 contentOrder，再调用同一规划函数；无模型时省略该字段。 |
-| 真实入口 | `GET /api/today` 由 `runtime/studio/organizer.ts` 在同一读快照中执行 `gatherSnapshot → todayDeriver.gather → todayDeriver.derive`。它直接执行推导，声明的 slot 供内核加载。Web 入口是 `surfaces/web/src/today.tsx`。每项的 candidate.open、durationBasis、evidence、delayImpact 及 why 分别用于打开、估时和解释。证据句柄由宿主按本人权限映射。budget_min 为 null 且没有其他时间信息时，assumedMinutes 为 15。本人给 0 时保留休息。 |
+| 真实入口 | `GET /api/today` 由 `runtime/host/knowledge/organizer.ts` 在同一读快照中执行 `gatherSnapshot → todayDeriver.gather → todayDeriver.derive`。它直接执行推导，声明的 slot 供内核加载。Web 入口是 `surfaces/web/src/today.tsx`。每项的 candidate.open、durationBasis、evidence、delayImpact 及 why 分别用于打开、估时和解释。证据句柄由宿主按本人权限映射。budget_min 为 null 且没有其他时间信息时，assumedMinutes 为 15。本人给 0 时保留休息。 |
 | 操作 | 以稳定的规划候选 id 写 lock、defer、replace 或 rest 规则。defer.until 是可重新出现的第一个本地日期；撤回休息或锁定时使用该规则的当前修订。使用已获准的活动引用恢复 draftRef。只传本人的当前有效规则；同一选择的下一次修订沿用同一事实 ID。 |
 | 产物发放和离线 | activity 引用由宿主打开已有课堂、练习或后测；pack 引用由 `openPack(id,rev)` 打开。浏览器缓存发布版题面与本人的选择。无模型时 `checkPack(id,rev,choice)` 提供确定性自检；离线正式提交使用既有命令队列，重连后按冻结题面复核。record 是 `activity.recordEvidence` 已有的 title/text 输入，学习者主动保存并同意该命令的 teaching 用途时才写入；统一结构化答卷与时长仍由 Activity 发放/提交入口记录。 |
 | 战役态与回归 | 自动冲刺从考前七天至考试当日，自动减压为随后两天，本人可指定 campaign。冲刺以同读快照中获准候选的 `examPrep` 参数提权。母题覆盖数来自同范围且仍可读的 `instance_of` 边去重，急救卡和限时模拟来自已有可打开产物。最长三分钟的急救卡才获得短卡权重。减压至多建议一个现成复盘，额外最多十分钟，保留硬保护，长假摸底延后。lastOpenedAt 取本次返回前的访问时刻，摸底提交后按新判断重排。 |
@@ -31,7 +31,7 @@
 在装好依赖并构建 kernel 的工作区运行：
 
 ```sh
-pnpm --filter @mangekyo/studio exec tsx ../../modules/plan/test/today-acceptance.mjs
+pnpm --filter @mangekyo/runtime-host exec tsx ../../scripts/acceptance/plan/today-acceptance.mjs
 ```
 
 样例固定在东京 2026-11-18 20:00。20 分钟中锁定项占 4 分钟。周四已有换算作业时选择 graph、units，各 8 分钟；撤销作业后变为 convert、graph。两次锁定对象相同。另验三周回归、单手 3 分钟、自述到期、跨日草稿、三种战役、推迟、替换、休息。PGlite 从空库加载真实模块，核验无模型包的正误反馈、学习记录保存及重复提交、本人决定目标变更、旧修订冲突、约束撤回、gather 的跟随见证。

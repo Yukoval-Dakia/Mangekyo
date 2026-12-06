@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@mangekyo/kernel": "workspace:*"
+    "@mangekyo/contracts": "workspace:*",
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/executor-code-sandbox": "workspace:*",
+    "@mangekyo/executor-connectors": "workspace:*",
+    "@mangekyo/executor-llm-transport": "workspace:*",
+    "@mangekyo/executor-agent-platform": "workspace:*"
   }
 }

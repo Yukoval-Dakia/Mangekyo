@@ -1,12 +1,28 @@
-# Mangekyo
+# Mangekyō
 
-一位学习者的私人教研团。本仓库为 pnpm Monorepo，包含 `kernel/`（内核与声明契约）、`modules/`（领域模块）、`executors/`（教学与 Python 推导等执行器）、`runtime/`（运行时与持久化宿主）、`surfaces/web/`（Web 表面），以及离线校准研究目录 `research/gpu-lab/`（离线 GPU 标杆与先验包实验，线上推导保持纯标准库零 GPU）。
+一位学习者的私人教研团。本仓库为 pnpm Monorepo（Node >= 22.12.0，pnpm 10）：
+- `packages/contracts/`：`@mangekyo/contracts` 零外部依赖跨包类型与协议契约
+- `kernel/`：`@mangekyo/kernel` 内核（事实、推导、生效协议、统一总线、用途/擦除生命周期、耐久作业、PG18 迁移）
+- `modules/{capture,content,activity,learner,plan,companion}/`：6 个按事实所有权划分的纯领域模块（五构件）
+- `executors/{llm-transport,agent-platform,connectors,teaching,temporal,python-deriver,code-sandbox,document-extraction,memory-engine}/`：执行器与平台基础设施（`python-deriver/` 永久纯 Python stdlib、零 GPU/网络/重依赖；本仓库不含离线 `research/gpu-lab/`）
+- `runtime/host/`：`@mangekyo/runtime-host` 统一薄宿主装配包（按 `core / knowledge / research / classroom-workbook / companion` 五子目录分层装配，HTTP/SSE 与跨命令副作用编排，入口 `runtime/host/server.ts`）
+- `surfaces/{shared,web}/`：Material 3 Expressive 响应式 Web（5 个独立顶级地方：**今天 / 课堂 / 同伴 / 材料 / 我** + 随处**交入**）
 
-- 产品、结构与验收以 `docs/PRD.md` 为准。新能力必须是它 §5 列出的四种可写的东西之一；做不到时停下来报告，这是 §11 的推翻信号。
-- 实现从 `docs/kernel-design.md`（规格）与 `docs/BACKLOG.md`（排好序的工作单元）开始；拿单元先读这两份。
-- 实现边界、预算与验收契约参照 `docs/implementation-contract.md`。
-- 术语以 `GLOSSARY.md` 为准，含义变化时就地修改它。
-- 难以反悔的决定记在 `docs/adr/`。
-- `docs/prior-design/` 是被取代的早先设计，只作背景。
-- 旧项目 the-learning-project 的代码不复制进本仓库。
-- 与 owner 交流用中文。
+## 权威文档（冲突时自上而下裁决）
+1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
+2. **不可逆架构裁决**：`docs/adr/`（10 份现行生效 ADR；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
+3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
+4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
+
+## 硬约束
+- **模块五构件与零泄漏**：`modules/*` 仅写事实类型（`facts/`）、命令（`commands/`）、推导器与槽位（`derivers/` + `slots/`）、只读视图（`views/`）、块（`blocks/`）；严禁建表、直连 DB/SQL、网络、模型 SDK、`process.env` 或新增 `*-host*`/`studio-*`；跨模块仅经 `@mangekyo/kernel`、`@mangekyo/contracts` 与真实 `./facts/*`、`./slots/*`、`./views/*` 导出。五构件无法表达时停下按 `docs/PRD.md §11` 报告。
+- **单一写入、耐久执行与三色自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途 `{storage}`；统一三色自治——绿灯（0 级静默 / 1 级授权内直落带 `undo_token`）、黄灯（2 级 `sticky`/园艺非打扰待审提议）、红灯（3 级目标/锁定/覆写原创/外发授权/超预算/永久删除须显式确认）。
+- **先查地图再动手**：新建任何能力前先查 `docs/ARCHITECTURE.md §5` 平台原语地图，已有原语必须直接复用或扩展，严禁重复造轮子；平台原语变更须同提交更新地图。
+- **反作弊与代码纪律**：严禁靠压行、改名、伪 `./facts/*` 导出、新增 `*Ports`/`*Deps` DI 袋或全局服务定位器绕过门禁；不复制旧项目 `the-learning-project` 代码；提交与验收关联 Linear `MAN-*`；与 owner 中文交流；重大不可逆裁决记入新 ADR。
+
+## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
+- `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
+- `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
+- `pnpm check:structure`：导入方向、运行时全局禁令、全层反压行（含 `surfaces/web`）、7 项语义棘轮（含 `overlongCodeLines` 反水平压缩）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
+- `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，按层统计测试占比并检查 `surfaces/web` 交互测试覆盖）
+- `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）

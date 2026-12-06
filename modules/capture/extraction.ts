@@ -1,64 +1,44 @@
 import type { EffectReceipt, EffectRequest, FactId, FactSnapshot, GatherContext, GatherInput, Outcome, ReadContext } from '@mangekyo/kernel';
-import { questionPrompt, type QuestionAsset } from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease } from '@mangekyo/module-content/facts/question-release';
-import { captureObject, captureRef, captureText } from './parse.ts';
+import { questionPrompt, sameJsonValue, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease } from '@mangekyo/module-content/views/question-release';
+import { captureObject, captureRef, captureText, compact } from './parse.ts';
 import { captureSourceType, requireSourceCropPage, sourceEnvelope, sourceBlocks, validSourceCropPage,
   type Block, type SourceEnvelope } from './source.ts';
 
 export const layeredExtractionSlot = 'capture.layeredExtraction';
 export const layeredExtractionDeriver = 'capture/layered-extraction-v1';
 export const visualExtractionVersion = 'capture-visual-v1';
-export const voiceTranscriptionVersion = 'capture-voice-v1';
-export const visualExtractionEffect = 'capture.extractLayers';
-export const voiceTranscriptionEffect = 'capture.transcribeVoice';
+const voiceTranscriptionVersion = 'capture-voice-v1';
+const visualExtractionEffect = 'capture.extractLayers';
+const voiceTranscriptionEffect = 'capture.transcribeVoice';
+const isVisualKind = (kind: SourceEnvelope['kind']) => kind === 'photo' || kind === 'pdf' || kind === 'paper-return';
 
 type VisualSource = Pick<SourceEnvelope, 'kind' | 'originals'>;
+export type LayeredExtractionKey = {
+  readonly target: ReturnType<typeof captureRef>; readonly accessEpoch: string;
+  readonly modelMethod: string; readonly redInkMeaning?: string;
+};
+type LayeredPlan = {
+  readonly basis: { readonly target: ReturnType<typeof captureRef>; readonly learner: FactSnapshot['ref']['learner']; readonly accessEpoch: string; readonly modelMethod: string };
+  readonly source: VisualSource; readonly effect: EffectRequest;
+};
+export type LayeredExtractionValue = { readonly basis: LayeredPlan['basis']; readonly originals: SourceEnvelope['originals']; readonly blocks: readonly Block[] };
 
-export function visualExtractionRequest(source: VisualSource, redInkMeaning?: string, modelMethod = visualExtractionVersion): EffectRequest {
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return')
-    throw new Error('分层识别需要图像或 PDF。');
+function visualExtractionRequest(source: VisualSource, redInkMeaning?: string, modelMethod = visualExtractionVersion): EffectRequest {
+  if (!isVisualKind(source.kind)) throw new Error('分层识别需要图像或 PDF。');
   return {
-    label: visualExtractionEffect,
-    stepKey: visualExtractionVersion,
+    label: visualExtractionEffect, stepKey: visualExtractionVersion,
     input: {
-      version: visualExtractionVersion,
-      modelMethod: captureText(modelMethod, '识别方法版本', 200),
-      originals: source.originals,
-      redInkMeaning: redInkMeaning === undefined ? null : captureText(redInkMeaning, '红笔说明', 400),
+      version: visualExtractionVersion, modelMethod: captureText(modelMethod, '识别方法版本', 200),
+      originals: source.originals, redInkMeaning: redInkMeaning === undefined ? null : captureText(redInkMeaning, '红笔说明', 400),
     },
   };
 }
 
-export type LayeredExtractionKey = {
-  readonly target: ReturnType<typeof captureRef>;
-  readonly accessEpoch: string;
-  readonly modelMethod: string;
-  readonly redInkMeaning?: string;
-};
-
-type LayeredPlan = {
-  readonly basis: {
-    readonly target: ReturnType<typeof captureRef>;
-    readonly learner: FactSnapshot['ref']['learner'];
-    readonly accessEpoch: string;
-    readonly modelMethod: string;
-  };
-  readonly source: VisualSource;
-  readonly effect: EffectRequest;
-};
-
-export type LayeredExtractionValue = {
-  readonly basis: LayeredPlan['basis'];
-  readonly originals: SourceEnvelope['originals'];
-  readonly blocks: readonly Block[];
-};
-
 export async function gatherLayeredExtraction(ctx: GatherContext, key: LayeredExtractionKey): Promise<GatherInput<LayeredPlan>> {
   const target = captureRef(key.target);
   const fact = await ctx.read.fact(target.id, { mode: 'pinned', rev: target.rev });
-  if (fact.type !== captureSourceType || fact.accessEpoch !== key.accessEpoch ||
-      !mayExtract(fact))
-    throw new Error('原件版本或识别用途已变更。');
+  if (fact.type !== captureSourceType || fact.accessEpoch !== key.accessEpoch || !mayExtract(fact)) throw new Error('原件版本或识别用途已变更。');
   const { kind, originals } = sourceEnvelope(fact.value);
   const source = { kind, originals };
   const modelMethod = captureText(key.modelMethod, '识别方法版本', 200);
@@ -70,36 +50,23 @@ export async function gatherLayeredExtraction(ctx: GatherContext, key: LayeredEx
 
 export function settleLayeredExtraction(plan: LayeredPlan, receipts: readonly EffectReceipt[]): Outcome<LayeredExtractionValue> {
   const [receipt] = receipts;
-  if (receipt && !sameJson(receipt.request, plan.effect))
-    return { kind: 'unknown', reason: '识别回执与冻结请求不匹配。' };
+  if (receipt && !sameJsonValue(receipt.request, plan.effect)) return { kind: 'unknown', reason: '识别回执与冻结请求不匹配。' };
   const result = visualExtractionResult(plan.source, receipts);
-  return result.kind === 'unknown' ? result : {
-    kind: 'value', value: { basis: plan.basis, originals: plan.source.originals, blocks: result.value },
-  };
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' ||
-      Array.isArray(left) !== Array.isArray(right)) return false;
-  const leftKeys = Object.keys(left);
-  return leftKeys.length === Object.keys(right).length && leftKeys.every(key =>
-    Object.hasOwn(right, key) && sameJson(Reflect.get(left, key), Reflect.get(right, key)));
+  return result.kind === 'unknown' ? result : { kind: 'value', value: { basis: plan.basis, originals: plan.source.originals, blocks: result.value } };
 }
 
 function parsedExtractionForSource(fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue> | null) {
   if (outcome?.kind !== 'value') return null;
   const { basis, originals, blocks } = outcome.value;
   if (!mayExtract(fact) || basis.target.id !== fact.ref.id || basis.learner !== fact.ref.learner || basis.target.rev > fact.ref.rev ||
-      basis.accessEpoch !== fact.accessEpoch || !sameJson(originals, source.originals)) return null;
+      basis.accessEpoch !== fact.accessEpoch || !sameJsonValue(originals, source.originals)) return null;
   return parseExtractionBlocks(source, blocks);
 }
 
 function validCropBranches(source: SourceEnvelope, blocks: readonly Block[]) {
   const retained = new Set<string>();
   return blocks.filter(({ id, parentId, body }) => {
-    if ((parentId !== null && !retained.has(parentId)) ||
-        (body.crop_ref && !validSourceCropPage(body.crop_ref, source.originals))) return false;
+    if ((parentId !== null && !retained.has(parentId)) || (body.crop_ref && !validSourceCropPage(body.crop_ref, source.originals))) return false;
     retained.add(id);
     return true;
   });
@@ -115,13 +82,10 @@ export function frozenPaperBlocks(fact: FactSnapshot, source: SourceEnvelope, ou
   const all = parsedExtractionForSource(fact, source, outcome);
   if (!all) throw new Error('分层抽取未获准用于此卷。');
   const valid = validCropBranches(source, all);
-  return { current: () => mergeExtraction(source, valid),
-    historical: valid.length === all.length ? null : () => mergeExtraction(source, all) };
+  return { current: () => mergeExtraction(source, valid), historical: valid.length === all.length ? null : () => mergeExtraction(source, all) };
 }
 
-export function mayExtract(fact: FactSnapshot) {
-  return fact.purpose.includes('teaching') || fact.purpose.includes('learning');
-}
+export const mayExtract = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('learning');
 
 export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
   if (fact.type !== captureSourceType) throw new Error('不是捕获原件。');
@@ -135,8 +99,7 @@ export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredE
     const key = cropKey(previous);
     const next = byId.get(previous.id) ?? (key ? byCrop.get(key) : undefined);
     if (next?.body.status === 'known' && next.body.text === previous.body.text && next.body.layer === previous.body.layer &&
-        next.body.itemId === previous.body.itemId && next.body.slotId === previous.body.slotId)
-      return [];
+        next.body.itemId === previous.body.itemId && next.body.slotId === previous.body.slotId) return [];
     return [{ blockId: previous.id, candidate: next?.body ?? null }];
   });
   return { source: { ...source, unit: { ...source.unit, blocks: mergeExtraction(source, candidate) } }, differences };
@@ -145,16 +108,14 @@ export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredE
 function parseExtractionBlocks(source: VisualSource, input: unknown): readonly Block[] {
   const blocks = sourceBlocks(input, source.kind, source.originals);
   for (const { body } of blocks) {
-    if (body.status === 'known' ? body.sticky : body.clarification !== 'pending')
-      throw new Error('自动抽取不得声明本人更正或已澄清。');
-    if ((body.layer === 'prompt' || body.layer === 'handwriting') && !body.itemId)
-      throw new Error('题干或手写内容缺少题目锚点。');
+    if (body.status === 'known' ? body.sticky : body.clarification !== 'pending') throw new Error('自动抽取不得声明本人更正或已澄清。');
+    if ((body.layer === 'prompt' || body.layer === 'handwriting') && !body.itemId) throw new Error('题干或手写内容缺少题目锚点。');
     if (body.layer === 'handwriting' && !body.slotId) throw new Error('手写内容缺少作答位。');
   }
   return blocks;
 }
 
-export function extractedBlocks(source: VisualSource, input: unknown): readonly Block[] {
+function extractedBlocks(source: VisualSource, input: unknown): readonly Block[] {
   const blocks = parseExtractionBlocks(source, input);
   for (const { body } of blocks) requireSourceCropPage(body.crop_ref, source.originals);
   return blocks;
@@ -169,41 +130,33 @@ function effectResult(receipts: readonly EffectReceipt[], version: string, label
   return result;
 }
 
-export function visualExtractionResult(source: VisualSource, receipts: readonly EffectReceipt[]): Outcome<readonly Block[]> {
+function visualExtractionResult(source: VisualSource, receipts: readonly EffectReceipt[]): Outcome<readonly Block[]> {
   try {
     const result = effectResult(receipts, visualExtractionVersion, visualExtractionEffect);
-    return result ? { kind: 'value', value: extractedBlocks(source, result.blocks) }
-      : { kind: 'unknown', reason: '分层识别未完成。' };
+    return result ? { kind: 'value', value: extractedBlocks(source, result.blocks) } : { kind: 'unknown', reason: '分层识别未完成。' };
   } catch {
     return { kind: 'unknown', reason: '分层识别返回的块或坐标无效。' };
   }
 }
 
-// The host resolves the short-lived handle. The command that saves a confirmed
-// transcript separately checks whether the learner opted to retain any audio.
-export function voiceTranscriptionRequest(audioRef: string): EffectRequest {
-  return {
-    label: voiceTranscriptionEffect,
-    stepKey: voiceTranscriptionVersion,
-    input: { version: voiceTranscriptionVersion, audioRef: captureText(audioRef, '录音句柄', 500) },
-  };
-}
+export const voiceTranscriptionRequest = (audioRef: string): EffectRequest => ({
+  label: voiceTranscriptionEffect, stepKey: voiceTranscriptionVersion,
+  input: { version: voiceTranscriptionVersion, audioRef: captureText(audioRef, '录音句柄', 500) },
+});
 
 export function voiceTranscriptionResult(request: EffectRequest, receipts: readonly EffectReceipt[]): Outcome<string> {
   try {
-    if (!receipts[0] || !sameJson(receipts[0].request, request))
-      return { kind: 'unknown', reason: '转写回执与当前录音不匹配。' };
+    if (!receipts[0] || !sameJsonValue(receipts[0].request, request)) return { kind: 'unknown', reason: '转写回执与当前录音不匹配。' };
     const result = effectResult(receipts, voiceTranscriptionVersion, voiceTranscriptionEffect);
-    return result ? { kind: 'value', value: captureText(result.transcript, '待确认转写', 2_000_000) }
-      : { kind: 'unknown', reason: '录音转写未完成。' };
+    return result ? { kind: 'value', value: captureText(result.transcript, '待确认转写', 2_000_000) } : { kind: 'unknown', reason: '录音转写未完成。' };
   } catch {
     return { kind: 'unknown', reason: '录音转写结果无效。' };
   }
 }
 
-export function extractionTarget(input: unknown) {
+export function extractionBlockTarget(input: unknown) {
   const row = captureObject(input);
-  return { target: captureRef(row.target), row };
+  return compact({ target: captureRef(row.target), blockId: captureText(row.blockId, '块标识', 200), anchor: row.anchor, row });
 }
 
 export function extractionAnchor(source: SourceEnvelope, blockId: string, input: unknown): Block | undefined {
@@ -212,31 +165,29 @@ export function extractionAnchor(source: SourceEnvelope, blockId: string, input:
   if (saved || input === undefined) return saved;
   const row = captureObject(input);
   const parentId = source.unit.blocks.some(block => block.id === row.parentId) ? row.parentId : null;
-  const blocks = sourceBlocks([...source.unit.blocks, { ...row, parentId }], source.kind, source.originals);
-  const block = blocks.at(-1);
+  const block = sourceBlocks([...source.unit.blocks, { ...row, parentId }], source.kind, source.originals).at(-1);
   if (!block || block.id !== blockId || !block.body.crop_ref ||
-      (block.body.status === 'unknown' ? block.body.clarification !== 'pending' : block.body.sticky))
+      (block.body.status === 'unknown' ? block.body.clarification !== 'pending' : block.body.sticky)) {
     throw new Error('请先打开原件的抽取位置。');
-  const key = cropKey(block);
+  }
   requireSourceCropPage(block.body.crop_ref, source.originals);
+  const key = cropKey(block);
   return source.unit.blocks.find(entry => cropKey(entry) === key && keepLearnerState(entry)) ?? block;
 }
 
 export function extractionInput(input: unknown) {
-  const { target, row } = extractionTarget(input);
+  const row = captureObject(input);
   if (!Array.isArray(row.blocks)) throw new Error('缺少分层抽取块。');
-  return { target, blocks: row.blocks };
+  return { target: captureRef(row.target), blocks: row.blocks };
 }
 
 export async function extractionRevision(read: ReadContext, input: ReturnType<typeof extractionInput>) {
   const { id, rev } = input.target;
   const fact = await read.fact(id, { mode: 'following' });
   if (fact.type !== captureSourceType || fact.ref.rev !== rev) throw new Error('原件版本已变更。');
-  if (!mayExtract(fact))
-    throw new Error('原件未获准学习使用。');
+  if (!mayExtract(fact)) throw new Error('原件未获准学习使用。');
   const source = sourceEnvelope(fact.value);
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return')
-    throw new Error('分层抽取需要卷面原件。');
+  if (!isVisualKind(source.kind)) throw new Error('分层抽取需要卷面原件。');
   const blocks = mergeExtraction(source, extractedBlocks(source, input.blocks));
   if (JSON.stringify(blocks) === JSON.stringify(source.unit.blocks)) return null;
   return { id, expectedRev: rev, data: sourceEnvelope({ ...source, unit: { ...source.unit, blocks } }) };
@@ -247,11 +198,9 @@ export function cropKey(block: Block): string | undefined {
   return crop && JSON.stringify([block.body.layer, crop.original, crop.page, ...crop.bbox]);
 }
 
-function keepLearnerState({ body }: Block): boolean {
-  return body.status === 'unknown' ? body.clarification === 'asked' : body.sticky === true;
-}
+const keepLearnerState = ({ body }: Block): boolean => (body.status === 'unknown' ? body.clarification === 'asked' : body.sticky === true);
 
-export function mergeExtraction(original: SourceEnvelope, candidate: readonly Block[]) {
+function mergeExtraction(original: SourceEnvelope, candidate: readonly Block[]) {
   const prior = new Map(original.unit.blocks.map(block => [block.id, block]));
   const protectedAtCrop = new Map<string, Block>();
   for (const block of prior.values()) {
@@ -293,11 +242,9 @@ export function mergeExtraction(original: SourceEnvelope, candidate: readonly Bl
   return [...ordered.values()];
 }
 
-export function waitingAnswerSlots(blocks: readonly Block[]) {
-  return blocks.flatMap(({ id, body }) => body.status === 'unknown' && body.itemId && (body.layer === 'handwriting' || body.layer === 'prompt')
-    ? [{ blockId: id, itemId: body.itemId, slotId: body.slotId ?? null, status: 'waiting' as const }]
-    : []);
-}
+const waitingAnswerSlots = (blocks: readonly Block[]) => blocks.flatMap(({ id, body }) =>
+  (body.status === 'unknown' && body.itemId && (body.layer === 'handwriting' || body.layer === 'prompt')
+    ? [{ blockId: id, itemId: body.itemId, slotId: body.slotId ?? null, status: 'waiting' as const }] : []));
 
 /** Call with the recipient-authorized original and slot. Region coordinates are normalized to one source page. */
 export function clarificationRegions(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
@@ -305,8 +252,7 @@ export function clarificationRegions(fact: FactSnapshot, outcome: Outcome<Layere
   const source = sourceEnvelope(fact.value);
   const candidate = extractionForSource(fact, source, outcome);
   const seen = new Set<string>();
-  const blocks = candidate ? mergeExtraction(source, candidate) : source.unit.blocks;
-  return blocks.flatMap(block => {
+  return (candidate ? mergeExtraction(source, candidate) : source.unit.blocks).flatMap(block => {
     const { body } = block;
     if (body.status !== 'unknown' || !validSourceCropPage(body.crop_ref, source.originals)) return [];
     const key = cropKey(block)!;
@@ -341,26 +287,20 @@ function questionBlocks(blocks: readonly Block[], itemId: string) {
     if (body.layer !== 'prompt' || !owner) continue;
     itemIds.add(owner);
     if (owner !== itemId) continue;
-    let ancestor = parent;
-    while (ancestor && !ancestors.has(ancestor.block.id)) {
+    for (let ancestor = parent; ancestor && !ancestors.has(ancestor.block.id);
+      ancestor = ancestor.block.parentId === null ? undefined : publicBlocks.get(ancestor.block.parentId)) {
       ancestors.add(ancestor.block.id);
-      ancestor = ancestor.block.parentId === null ? undefined : publicBlocks.get(ancestor.block.parentId);
     }
   }
-  return Array.from(publicBlocks.values()).flatMap(({ block, owner }) => {
-    if (owner === itemId || ancestors.has(block.id)) return [block];
-    // A single-item paper may supply its passage as a separate top-level material.
-    if (itemIds.size === 1 && !owner && block.body.layer === 'material') return [block];
-    return [];
-  });
+  return Array.from(publicBlocks.values()).flatMap(({ block, owner }) =>
+    owner === itemId || ancestors.has(block.id) || (itemIds.size === 1 && !owner && block.body.layer === 'material') ? [block] : []);
 }
 
 export function firstAnswerBlocks(blocks: readonly Block[], itemId?: string) {
   const allowed = new Map<string, string | undefined>();
   return blocks.filter(({ id, body, parentId }) => {
     const handwriting = body.layer === 'handwriting' && (itemId === undefined || body.itemId === itemId);
-    if ((body.layer !== 'material' && body.layer !== 'prompt' && !handwriting) ||
-        (parentId !== null && !allowed.has(parentId))) return false;
+    if ((body.layer !== 'material' && body.layer !== 'prompt' && !handwriting) || (parentId !== null && !allowed.has(parentId))) return false;
     const owner = parentId === null ? undefined : allowed.get(parentId);
     if (itemId === undefined && handwriting && owner && owner !== body.itemId) return false;
     allowed.set(id, body.itemId ?? owner);
@@ -368,28 +308,19 @@ export function firstAnswerBlocks(blocks: readonly Block[], itemId?: string) {
   });
 }
 
-type AssessmentSource = {
-  readonly sourceId: FactId;
-  readonly itemId: string;
-  readonly extraction?: 'saved' | 'layered';
-  readonly questionId?: FactId;
-};
-
 async function matchesCapturedPassages(
   read: ReadContext, source: FactSnapshot['ref'], saved: readonly Block[], asset: QuestionAsset,
   passages: readonly { blockId: string; text: string }[],
 ) {
-  const materials = asset.blocks.flatMap(({ body }) => body.kind === 'sharedMaterial' ? [body.source] : []);
+  const materials = asset.blocks.flatMap(({ body }) => (body.kind === 'sharedMaterial' ? [body.source] : []));
   if (materials.length !== passages.length) return false;
   const revisions = new Map([[source.rev, saved]]);
   for (const [index, { fact, type, anchor }] of materials.entries()) {
     const passage = passages[index]!;
-    if (type !== captureSourceType || fact.id !== source.id || anchor.kind !== 'block' || anchor.blockId !== passage.blockId)
-      return false;
+    if (type !== captureSourceType || fact.id !== source.id || anchor.kind !== 'block' || anchor.blockId !== passage.blockId) return false;
     let blocks = revisions.get(fact.rev);
     if (!blocks) {
-      const pinned = await read.fact(fact.id, { mode: 'pinned', rev: fact.rev });
-      blocks = sourceEnvelope(pinned.value).unit.blocks;
+      blocks = sourceEnvelope((await read.fact(fact.id, { mode: 'pinned', rev: fact.rev })).value).unit.blocks;
       revisions.set(fact.rev, blocks);
     }
     const original = blocks.find(block => block.id === anchor.blockId)?.body;
@@ -399,27 +330,28 @@ async function matchesCapturedPassages(
 }
 
 /** Server-side grading input. Keep the ready result within the authorized assessment host. */
-export async function openCapturedAssessment(read: ReadContext, request: AssessmentSource) {
+export async function openCapturedAssessment(
+  read: ReadContext,
+  request: { readonly sourceId: FactId; readonly itemId: string; readonly extraction?: 'saved' | 'layered'; readonly questionId?: FactId },
+) {
   const { sourceId, itemId, questionId } = request;
   const fact = await read.fact(sourceId, { mode: 'following' });
   if (fact.type !== captureSourceType || !mayExtract(fact)) throw new Error('卷面原件未获准学习使用。');
   const source = sourceEnvelope(fact.value);
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return')
-    throw new Error('需要照片或 PDF 卷面。');
+  if (!isVisualKind(source.kind)) throw new Error('需要照片或 PDF 卷面。');
   const waiting = (reason: string) => ({ kind: 'waiting' as const, reason });
-  const outcome = request.extraction === 'layered' ? (await read.slot<LayeredExtractionValue>(
-    { learner: fact.ref.learner, type: layeredExtractionSlot, key: sourceId }, { mode: 'following' },
-  )).outcome : null;
+  const outcome = request.extraction === 'layered'
+    ? (await read.slot<LayeredExtractionValue>({ learner: fact.ref.learner, type: layeredExtractionSlot, key: sourceId }, { mode: 'following' })).outcome
+    : null;
   if (outcome?.kind === 'unknown') return waiting(outcome.reason);
   const candidate = extractionForSource(fact, source, outcome);
   if (outcome && !candidate) return waiting('分层识别与当前原件或授权不匹配。');
   const { blocks: saved } = source.unit;
   const blocks = candidate ? mergeExtraction(source, candidate) : saved;
   const visible = questionBlocks(blocks, itemId);
-  if (!visible.some(({ body }) => body.layer === 'prompt' && body.itemId === itemId))
-    return waiting('尚未识别到此题的题干。');
-  const passages = [];
-  const prompts = [];
+  if (!visible.some(({ body }) => body.layer === 'prompt' && body.itemId === itemId)) return waiting('尚未识别到此题的题干。');
+  const passages: { blockId: string; text: string }[] = [];
+  const prompts: string[] = [];
   for (const { id, body } of visible) {
     if (body.status === 'unknown' || !body.text.trim()) return waiting('题干或共享材料尚待澄清。');
     if (body.layer === 'material') passages.push({ blockId: id, text: body.text });
@@ -437,8 +369,7 @@ export async function openCapturedAssessment(read: ReadContext, request: Assessm
     throw new Error('核验题目的题干或共享材料与拍卷题位不符。');
   }
   const slotIds = new Set(slots.map(slot => slot.slotId));
-  if (answers.some(({ body }) => !body.slotId || !slotIds.has(body.slotId)))
-    return waiting('手写位置尚未与已核验作答位对应。');
+  if (answers.some(({ body }) => !body.slotId || !slotIds.has(body.slotId))) return waiting('手写位置尚未与已核验作答位对应。');
   const submitted = new Set(answers.filter(({ body }) => body.status === 'known' && body.text.trim()).map(({ body }) => body.slotId));
   if (slots.some(slot => !submitted.has(slot.slotId))) return waiting('有作答位尚未收到首次作答。');
   return { kind: 'ready' as const, source: fact.ref, itemId, answers, question: question.ref, contract: question.contract };

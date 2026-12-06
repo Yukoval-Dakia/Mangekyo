@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import { resolveAppealEvaluation } from './workbook-appeal-host.ts';
+import { resolveAppealEvaluation } from '../../runtime/host/classroom-workbook/workbook-appeal.ts';
 
 it.each([
   ['incorrect', 0, 'upheld'],

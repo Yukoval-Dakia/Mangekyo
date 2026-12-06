@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import resource
@@ -7,19 +6,11 @@ import traceback
 import types
 
 
-def syntax_detail(exc):
-    parts = ['{} at line {}'.format(exc.msg, exc.lineno or '?')]
+def diagnostics_json(exc):
+    parts = [f'{exc.msg} at line {exc.lineno or "?"}']
     if exc.text:
         parts.append(exc.text.strip()[:200])
-    return '; '.join(parts)
-
-
-def diagnostics_json(exc):
-    return json.dumps({
-        'detail': syntax_detail(exc),
-        'lineno': exc.lineno,
-        'offset': exc.offset,
-    })
+    return json.dumps({'detail': '; '.join(parts), 'lineno': exc.lineno, 'offset': exc.offset})
 
 
 def apply_limits(cpu_sec, memory_mb):
@@ -29,9 +20,8 @@ def apply_limits(cpu_sec, memory_mb):
     try:
         memory_bytes = memory_mb * 1024 * 1024
         current, _ = resource.getrlimit(resource.RLIMIT_AS)
-        if memory_bytes < current or current == resource.RLIM_INFINITY:
-            if memory_bytes >= 32 * 1024 * 1024:
-                resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
+        if memory_bytes >= 32 * 1024 * 1024 and (memory_bytes < current or current == resource.RLIM_INFINITY):
+            resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
     except (ValueError, OSError):
         pass
 
@@ -47,18 +37,10 @@ ORIG_STDOUT_FD = dup_fd(1)
 ORIG_STDERR_FD = dup_fd(2)
 
 
-def load_stdin():
-    try:
-        return sys.stdin.read()
-    except OSError:
-        return ''
-
-
 def write_fd(fd, fallback, text):
-    data = text.encode('utf-8', 'replace')
     if fd is not None:
         try:
-            os.write(fd, data)
+            os.write(fd, text.encode('utf-8', 'replace'))
             return
         except (OSError, ValueError):
             pass
@@ -86,11 +68,6 @@ def format_value(value):
         return str(value)
 
 
-def run_script(source):
-    namespace = {'__name__': '__main__'}
-    exec(compile(source, '<student>', 'exec'), namespace)
-
-
 def run_entrypoint(source, entrypoint):
     namespace = {'__name__': '<student>'}
     try:
@@ -100,9 +77,13 @@ def run_entrypoint(source, entrypoint):
         raise SystemExit(71)
     fn = namespace.get(entrypoint)
     if not callable(fn):
-        write_err('entrypoint {!r} is not defined\n'.format(entrypoint))
+        write_err(f'entrypoint {entrypoint!r} is not defined\n')
         raise SystemExit(69)
-    value = fn(load_stdin())
+    try:
+        stdin_text = sys.stdin.read()
+    except OSError:
+        stdin_text = ''
+    value = fn(stdin_text)
     if value is not None:
         try:
             sys.stdout.flush()
@@ -117,15 +98,8 @@ def syntax_check(source):
     except SyntaxError as exc:
         write_err(diagnostics_json(exc) + '\n')
         return 65
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as exc:
-        write_err(diagnostics_json(exc) + '\n')
-        return 65
-    try:
-        compile(tree, '<student>', 'exec')
     except (ValueError, RecursionError, MemoryError) as exc:
-        detail = '{}: {}'.format(type(exc).__name__, exc)
+        detail = f'{type(exc).__name__}: {exc}'
         write_err(json.dumps({'detail': detail[:2000], 'lineno': None, 'offset': None}) + '\n')
         return 65
     return 0
@@ -137,61 +111,45 @@ def report_memory(meta_fd, meta_nonce):
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     usage_kb = usage // 1024 if sys.platform == 'darwin' else usage
     try:
-        os.write(meta_fd, '\nMGKYO_RSS_{}={}\n'.format(meta_nonce, usage_kb).encode('ascii'))
+        os.write(meta_fd, f'\nMGKYO_RSS_{meta_nonce}={usage_kb}\n'.encode('ascii'))
     except (OSError, ValueError):
         pass
 
 
-def read_source(path):
-    with open(path, 'r', encoding='utf-8') as handle:
-        return handle.read()
-
-
-def isolate_student_namespace():
-    sys.argv = ['<student>']
-    sys.modules['__main__'] = types.ModuleType('__main__')
-
-
 def main(argv):
-    if len(argv) < 3:
-        write_err('harness misconfigured\n')
-        raise SystemExit(70)
-    mode = argv[1]
-    if mode == 'check':
-        if len(argv) < 5:
+    def require_argc(n):
+        if len(argv) < n:
             write_err('harness misconfigured\n')
             raise SystemExit(70)
+
+    require_argc(3)
+    if argv[1] == 'check':
+        require_argc(5)
         apply_limits(int(argv[3]), int(argv[4]))
-        return syntax_check(read_source(argv[2]))
-    if len(argv) < 6:
-        write_err('harness misconfigured\n')
-        raise SystemExit(70)
+        with open(argv[2], 'r', encoding='utf-8') as handle:
+            return syntax_check(handle.read())
+    require_argc(6)
     apply_limits(int(argv[4]), int(argv[5]))
     if os.path.getsize(argv[2]) == 0:
         return 0
-    source = read_source(argv[2])
+    with open(argv[2], 'r', encoding='utf-8') as handle:
+        source = handle.read()
+    sys.argv = ['<student>']
+    sys.modules['__main__'] = types.ModuleType('__main__')
     if argv[3] == 'entry':
-        if len(argv) < 7:
-            write_err('harness misconfigured\n')
-            raise SystemExit(70)
-        entrypoint = argv[6]
-        if not entrypoint.isidentifier():
+        require_argc(7)
+        if not argv[6].isidentifier():
             write_err('invalid entrypoint\n')
             return 70
-        isolate_student_namespace()
-        run_entrypoint(source, entrypoint)
+        run_entrypoint(source, argv[6])
     else:
-        isolate_student_namespace()
-        run_script(source)
+        exec(compile(source, '<student>', 'exec'), {'__name__': '__main__'})
     return 0
 
 
 def format_student_error(exc):
     frames = [frame for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == '<student>']
-    lines = ['Traceback (most recent call last):\n']
-    lines.extend(traceback.format_list(frames))
-    lines.extend(traceback.format_exception_only(type(exc), exc))
-    return ''.join(lines)
+    return ''.join(['Traceback (most recent call last):\n', *traceback.format_list(frames), *traceback.format_exception_only(type(exc), exc)])
 
 
 def supervised():

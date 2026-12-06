@@ -1,0 +1,97 @@
+/* ==========================================================================
+ * Mangekyō M3E Continuous Physical Motion & Single Reduced-Motion Authority
+ * GPU compositor-only animations (transform / opacity).
+ * ========================================================================== */
+
+@keyframes m3-stage-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes m3-calm-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes m3-pulse-ring {
+  0% { opacity: 0.65; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(2.4); }
+}
+
+@keyframes m3-loader-morph {
+  0%, 100% { transform: rotate(0deg) scale(0.92); border-radius: 50%; }
+  33% { transform: rotate(120deg) scale(1); border-radius: 32% 68% 42% 58% / 58% 36% 64% 42%; }
+  66% { transform: rotate(240deg) scale(0.96); border-radius: 26%; }
+}
+
+.page-stage { min-width: 0; animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-expressive-spatial-default); }
+.m3-calm-empty { animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default); }
+.m3-calm-crossfade { transition: opacity var(--dur-effects-default) var(--motion-effects-default); }
+
+.m3-breathe {
+  position: relative;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pulse);
+  flex: none;
+}
+
+.m3-breathe::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--pulse);
+  animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-expressive-spatial-fast: 0ms;
+    --dur-expressive-spatial-default: 0ms;
+    --dur-standard-spatial-fast: 0ms;
+    --dur-standard-spatial-default: 0ms;
+    --dur-effects-fast: 120ms;
+    --dur-effects-default: 120ms;
+    --motion-expressive-spatial-fast: linear;
+    --motion-expressive-spatial-default: linear;
+    --motion-standard-spatial-fast: linear;
+    --motion-standard-spatial-default: linear;
+  }
+
+  .page-stage,
+  .m3-calm-empty,
+  .m3-breathe::after,
+  .m3-loader-shape,
+  .m3-job-progress-fill--indeterminate { animation: none !important; }
+
+  .m3-btn:active,
+  .m3-connected-item:active,
+  dialog.settings-dialog,
+  .m3-dialog,
+  .m3-dialog--bottom,
+  .m3-capture-sheet,
+  .m3-toast { transform: none !important; }
+
+  .settings-disclosure-button svg { transition: none; }
+
+  dialog.settings-dialog,
+  dialog.settings-dialog::backdrop,
+  .m3-sheet,
+  .m3-dialog,
+  .m3-dialog::backdrop,
+  .m3-job-progress-fill,
+  .m3-calm-crossfade,
+  .m3-toast,
+  .m3e-collapse,
+  .m3e-disclosure-trigger,
+  .m3e-disclosure-chevron,
+  .m3e-btn-group > *,
+  .m3e-seg-item,
+  .m3e-tonal-chip,
+  .agent-step,
+  .agent-done-toggle,
+  .agent-done-toggle svg { transition: opacity 120ms ease !important; }
+}

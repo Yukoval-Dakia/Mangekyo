@@ -1,15 +1,12 @@
 import { useState } from 'react';
-import MathText from '../math-text.tsx';
 import { errorStageLabel } from '../learning-labels.ts';
+import MathText from '../math-text.tsx';
+import { Button, Chip } from '../ui';
 import type { WorkbookV2Assessment } from './types.ts';
 
-// 既有调用方从本模块导入，保持 re-export 以兼容。
 export { errorStageLabel };
 
-export function verdictMeta(assessment: Pick<WorkbookV2Assessment, 'verdict'> | undefined): {
-  label: string;
-  tone: 'ok' | 'warn' | 'info';
-} | null {
+export function verdictMeta(assessment: Pick<WorkbookV2Assessment, 'verdict'> | undefined): { label: string; tone: 'ok' | 'warn' | 'info' } | null {
   if (!assessment || assessment.verdict === 'pending') return null;
   if (assessment.verdict === 'correct') return { label: '正确', tone: 'ok' };
   if (assessment.verdict === 'partial') return { label: '部分正确', tone: 'info' };
@@ -23,27 +20,21 @@ export function RubricAssessmentCard({ assessment }: { assessment: WorkbookV2Ass
     <section className="wbv2-rubric" aria-label="评分标准批改结果">
       {(stage || score) && (
         <div className="wbv2-rubric-meta">
-          {stage && <span className="wbv2-stage-badge">错因环节 · {stage}</span>}
-          {score && <span className="wbv2-score-badge">得分 {score.earned} / {score.maximum}</span>}
+          {stage && <Chip tone="amber">错因 · {stage}</Chip>}
+          {score && <Chip tone="info">得分 {score.earned} / {score.maximum}</Chip>}
         </div>
       )}
       {assessment.feedback.trim() !== '' && (
         <div className="wbv2-feedback-row">
-          <span className="wbv2-feedback-label">AI 评语</span>
-          <div className="wbv2-feedback-value">
-            <MathText text={assessment.feedback} />
-          </div>
+          <span className="wbv2-feedback-label">批改说明</span>
+          <div className="wbv2-feedback-value"><MathText text={assessment.feedback} /></div>
         </div>
       )}
       {assessment.evidence.length > 0 && (
         <div className="wbv2-feedback-row">
           <span className="wbv2-feedback-label">原文依据</span>
           <ul className="wbv2-evidence-list">
-            {assessment.evidence.map((entry, index) => (
-              <li key={index}>
-                <MathText text={entry} />
-              </li>
-            ))}
+            {assessment.evidence.map((entry, idx) => <li key={idx}><MathText text={entry} /></li>)}
           </ul>
         </div>
       )}
@@ -51,62 +42,31 @@ export function RubricAssessmentCard({ assessment }: { assessment: WorkbookV2Ass
   );
 }
 
-export function AssessTrigger({
-  assessing,
-  onAssess,
-}: {
+export function AssessTrigger({ assessing, onAssess, destination }: {
   assessing: boolean;
   onAssess: () => void;
+  destination: { model: string; baseUrl: string };
 }) {
   const [confirming, setConfirming] = useState(false);
-  if (assessing) {
-    return (
-      <p className="wbv2-attach-note info" role="status">
-        正在请模型按评分标准批改…
-      </p>
-    );
-  }
-  if (!confirming) {
-    return (
-      <button type="button" className="wbv2-btn wbv2-btn--tonal" onClick={() => setConfirming(true)}>
-        按评分标准批改
-      </button>
-    );
-  }
+  if (assessing) return <p className="wbv2-attach-note info" role="status">正在按评分标准批改…</p>;
+  if (!confirming) return <Button variant="tonal" size="sm" onClick={() => setConfirming(true)}>按评分标准批改</Button>;
   return (
     <div className="wbv2-confirm" role="group" aria-label="确认批改">
-      <p className="wbv2-confirm-text">将本题与你的作答发往当前评阅模型按评分标准批改。</p>
+      <p className="wbv2-confirm-text">本题、你的作答与评分标准会发送到以下服务，可能产生模型费用。</p>
+      <p className="wbv2-assessment-target"><strong>{destination.model}</strong><small>{destination.baseUrl}</small></p>
       <div className="wbv2-confirm-actions">
-        <button type="button" className="wbv2-btn wbv2-btn--primary" onClick={() => { setConfirming(false); onAssess(); }}>
-          确认批改
-        </button>
-        <button type="button" className="wbv2-btn wbv2-btn--ghost" onClick={() => setConfirming(false)}>
-          取消
-        </button>
+        <Button variant="filled" size="sm" onClick={() => { setConfirming(false); onAssess(); }}>确认批改</Button>
+        <Button variant="text" size="sm" onClick={() => setConfirming(false)}>取消</Button>
       </div>
     </div>
   );
 }
 
-export function MarkCorrectedButton({
-  busy,
-  recorded,
-  onMark,
-}: {
-  busy: boolean;
-  recorded: boolean;
-  onMark: () => void;
-}) {
-  if (recorded) {
-    return (
-      <span className="wbv2-verdict is-ok wbv2-corrected-badge" role="status">
-        已订正
-      </span>
-    );
-  }
+export function MarkCorrectedButton({ busy, recorded, onMark }: { busy: boolean; recorded: boolean; onMark: () => void }) {
+  if (recorded) return <Chip tone="sage" className="wbv2-corrected-badge">已订正</Chip>;
   return (
-    <button type="button" className="wbv2-btn wbv2-btn--tonal" disabled={busy} onClick={onMark}>
+    <Button variant="tonal" size="sm" loading={busy} disabled={busy} onClick={onMark}>
       {busy ? '正在记录…' : '标记已完成订正'}
-    </button>
+    </Button>
   );
 }

@@ -1,5 +1,5 @@
 import { defineDeriver, type GatherContext } from '@mangekyo/kernel';
-import { evaluateRetention, forecastType, readAnyRetentionMethod, type RetentionInput } from '../retention.ts';
+import { evaluateRetention, forecastType, readAnyRetentionMethod, type RetentionInput } from '../views/retention.ts';
 
 export default defineDeriver({
   name: 'learner/retention-forecast',

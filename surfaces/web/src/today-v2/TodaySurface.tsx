@@ -1,299 +1,153 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   api,
   ApiError,
   authorIqdbQuestions,
   describeAuthoringError,
   issueGraphQuickPaper,
-  onboardingStatus,
-  remember,
-  remembered,
   requestId,
+  submissionId,
   type AuthoringUiError,
 } from '../api';
+import { bindDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { enqueue } from '../offline/offline-outbox';
 import { navigateHref } from '../shared/safe-navigation';
-import { isRecord, readNumber, safeParseJson } from '../shared/safe-values';
-import { todayParams } from '../today-pack';
-import { MicroDrillWorkbench } from '../workbook-v2';
-import { ResearchHandoffPanel, type PanelHandoff, type PanelProposal } from './ResearchHandoffPanel';
-import { ResumeBreadcrumb } from './ResumeBreadcrumb';
-import { BreathDot, Dot, cleanHumanText, handleSpaNavigation, isTechnicalIdentifier, useToggle } from './shared';
+import { citeToCompanionDrawer } from '../shell/AppShell';
 import {
-  ResumeRoomStrip,
-  TodayAuxPanels,
-  TodayBudgetCard,
-  TodayHeroCard,
-  TodayQueueCard,
-} from './TodayCards';
+  Banner,
+  Button,
+  CalmEmptyCard,
+  Chip,
+  ConnectedGroup,
+  Disclosure,
+  DurableJobProgressBar,
+  LoadingIndicator,
+  SegmentedList,
+  SurfaceCard,
+  type ConnectedOption,
+} from '../ui';
+import { ExamTaperSection } from './ExamTaperToday';
+import { formatExpiredWindowLabel, useMemorizeOverview, useTodayPlan } from './today-plan';
 import {
-  ANSWER_MODE_OPTIONS,
-  CAMPAIGN_LABELS,
-  FREE_TIME_OPTIONS,
-  answerModeLabel,
-  conceptRecordHref,
   formatDayLabel,
-  isBlockedCandidate,
-  isConceptCandidate,
-  kindLabel,
-  type ActiveRoom,
-  type CandidateKind,
+  openLink,
+  todayParams,
   type CompanionCitation,
-  type Confirmable,
-  type GoalStatus,
-  type HandoffItem,
-  type NightHandoff,
-  type PendingOperation,
+  type Duration,
   type PlanRulePayload,
   type RuleAction,
   type ScheduledEntry,
   type StoredRule,
   type TodayCandidate,
   type TodayMode,
-  type TodayPlanItem,
-  type TodayPlanV2,
   type TodaySurfaceProps,
 } from './today-types';
+import { TodayCoPilotPanel } from './TodayCoPilotPanel';
+import {
+  FocusRoomCard,
+  FocusTaskCard,
+  ReadyMemorizeItem,
+  ReadyTaskItem,
+  ResumeCard,
+  TodayArrangementPanel,
+  TodayEmptyStart,
+  TodayReentryCard,
+} from './TodayTasks';
 import './today-v2.css';
 
-export {
-  kindLabel,
-  type CandidateKind,
-  type CompanionCitation,
-  type Confirmable,
-  type GoalStatus,
-  type HandoffItem,
-  type NightHandoff,
-  type PlanRulePayload,
-  type RuleAction,
-  type StoredRule,
-  type TodayCandidate,
-  type TodayMode,
-  type TodayPlanItem,
-  type TodayPlanV2,
-  type TodaySurfaceProps,
-};
+export type { CompanionCitation, TodaySurfaceProps };
 
-type AiActivitySnapshot = {
-  asOf?: string;
-  running?: readonly { id: string; kind: string; state: string; title: string }[];
-  handoffs?: readonly PanelHandoff[];
-  pendingProposals?: readonly PanelProposal[];
-};
+type FilterKey = 'all' | '3min' | '15min' | '30min+';
+const FILTER_OPTIONS: readonly ConnectedOption<FilterKey>[] = [
+  { value: 'all', label: '全部', href: '/today?' + todayParams('any') },
+  { value: '3min', label: '3分单手', href: '/today?' + todayParams('one-hand', '3min') },
+  { value: '15min', label: '15分', href: '/today?' + todayParams('any', '15min') },
+  { value: '30min+', label: '30+', href: '/today?' + todayParams('any', '30min+') },
+];
 
-function nextCalendarDay(day: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-    return new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
-  }
-  const [y, m, d] = day.split('-').map(Number);
-  return new Date(Date.UTC(y!, m! - 1, d! + 1)).toISOString().slice(0, 10);
-}
-
-function readPendingOperation(): PendingOperation | null {
-  const saved = safeParseJson<unknown>(remembered('today-pending-rule'));
-  if (
-    isRecord(saved) &&
-    (saved.path === '/today/rules' || saved.path === '/today/goal') &&
-    typeof saved.requestId === 'string' &&
-    isRecord(saved.payload)
-  ) {
-    return saved as PendingOperation;
-  }
-  return null;
-}
+const activeFilterKey = (mode: TodayMode, duration?: Duration): FilterKey =>
+  mode === 'one-hand' || duration === '3min' || duration === '5min'
+    ? '3min'
+    : duration === '15min'
+      ? '15min'
+      : duration === '30min+' || duration === '45min+'
+        ? '30min+'
+        : 'all';
 
 export function TodaySurface({
   mode = 'any',
   duration,
-  handoff,
   reentry,
   onNavigate,
   onFocusDraft,
   onOpenOnboarding,
-  onOpenAiActivity,
   onCiteToCompanion,
-  confirmables,
   emptyLibrary,
 }: TodaySurfaceProps) {
-  const [onboardingNudge, setOnboardingNudge] = useState<'hidden' | 'checking' | 'show'>('checking');
-  const [onboardingCompleted, setOnboardingCompleted] = useState(false);
-  const [plan, setPlan] = useState<TodayPlanV2 | null>(null);
-  const [aiActivity, setAiActivity] = useState<AiActivitySnapshot | null>(null);
-  const [error, setError] = useState('');
-  const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [reloadTick, setReloadTick] = useState(0);
-  const [swapTargetId, setSwapTargetId] = useState('');
+  const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
-  const [dismissedConfirmKeys, setDismissedConfirmKeys] = useState<string[]>([]);
-  const [confirmingKey, setConfirmingKey] = useState('');
-  const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
-  const [basisOpen, toggleBasis] = useToggle();
-  const [goalOpen, toggleGoal] = useToggle();
-  const [overviewOpen, toggleOverview] = useToggle();
-  const [conflictsOpen, toggleConflicts] = useToggle();
+  const [conflictActivity, setConflictActivity] = useState<TodayCandidate>();
+  const [queuedNotice, setQueuedNotice] = useState('');
   const [issuingConceptId, setIssuingConceptId] = useState('');
-  const [activeDripId, setActiveDripId] = useState('');
-  const [digestingDripId, setDigestingDripId] = useState('');
+  const [conceptIssueError, setConceptIssueError] = useState<{ conceptId: string; message: string } | null>(null);
   const [authoringToday, setAuthoringToday] = useState(false);
   const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
+  const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
+  const [signOffDismissed, setSignOffDismissed] = useState(false);
+
   const busyLockRef = useRef(false);
   const issuingConceptLockRef = useRef(false);
-  const digestingDripLockRef = useRef(false);
+  const quickPaperRequestIdsRef = useRef(new Map<string, string>());
   const authoringTodayLockRef = useRef(false);
-  const confirmingKeyLockRef = useRef('');
-  const lastVisitRef = useRef(remembered('today-last-open'));
-  const [pendingOperation, setPendingOperation] = useState<PendingOperation | null>(readPendingOperation);
+  const frictionTimestampsRef = useRef<number[]>([]);
+  const todayBodyFocus = useRef<HTMLDivElement>(null);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
-  useEffect(() => {
-    const refreshOnResume = () => {
-      if (!document.hidden) setReloadTick((count) => count + 1);
-    };
-    window.addEventListener('online', refreshOnResume);
-    document.addEventListener('visibilitychange', refreshOnResume);
-    return () => {
-      window.removeEventListener('online', refreshOnResume);
-      document.removeEventListener('visibilitychange', refreshOnResume);
-    };
-  }, []);
+  const { plan, error, offline, cachedSavedAt, loading, activeRoom, reload } = useTodayPlan(
+    mode,
+    duration,
+    timeZone,
+    probeOptIn,
+    friction !== null,
+  );
+  const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
+  const memorizeOverview = useMemorizeOverview(memorizeActive);
 
-  useEffect(() => {
-    if (!navigator.onLine || sessionStorage.getItem('mangekyo:onboarding-dismissed') === '1') {
-      setOnboardingNudge('hidden');
-      return;
-    }
-    const controller = new AbortController();
-    onboardingStatus()
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        setOnboardingCompleted(value.completed === true);
-        setOnboardingNudge(value.completed ? 'hidden' : 'show');
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setOnboardingNudge('hidden');
-      });
-    return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    if (!navigator.onLine) {
-      setAiActivity(null);
-      setActiveRoom(null);
-      return;
-    }
-    const controller = new AbortController();
-    void api<AiActivitySnapshot>('/ai/activity', { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) setAiActivity(isRecord(value) ? value : null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setAiActivity(null);
-      });
-    void api<{ items?: ActiveRoom[] }>('/classrooms?status=active', {
-      signal: controller.signal,
-      cache: 'no-store',
-    })
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        const room = Array.isArray(value?.items)
-          ? value.items.find((item) => item && typeof item.id === 'string' && item.id.length > 0)
-          : undefined;
-        setActiveRoom(room ?? null);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setActiveRoom(null);
-      });
-    return () => controller.abort();
-  }, [reloadTick]);
-
-  useEffect(() => {
-    if (!modeMenuOpen) return;
-    const dismiss = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.tv2-mode-menu')) {
-        setModeMenuOpen(false);
-      }
-    };
-    document.addEventListener('click', dismiss);
-    return () => document.removeEventListener('click', dismiss);
-  }, [modeMenuOpen]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const params = todayParams(mode, duration);
-    params.set('timeZone', Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-    if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
-    if (!navigator.onLine) {
-      setPlan(null);
-      setOffline(true);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    void api<TodayPlanV2>('/today?' + params, { signal: controller.signal })
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        if (
-          !Array.isArray(value?.items) ||
-          !Array.isArray(value.protectedItems) ||
-          !Array.isArray(value.rules) ||
-          !Array.isArray(value.alternatives) ||
-          !Number.isFinite(value.totalMinutes)
-        ) {
-          throw new Error('今日安排回执不完整。');
-        }
-        setOffline(false);
-        setPlan({
-          ...value,
-          campaign: typeof value.campaign === 'string' ? value.campaign : '',
-          conflicts: Array.isArray(value.conflicts) ? value.conflicts : [],
-          actions: Array.isArray(value.actions) ? value.actions : [],
-          schoolMinutes: readNumber(value.schoolMinutes) ?? 0,
-          budgetMinutes: readNumber(value.budgetMinutes) ?? 0,
-          budgetBasis: typeof value.budgetBasis === 'string' ? value.budgetBasis : '',
-        });
-        if (typeof value.openedAt === 'string') remember('today-last-open', value.openedAt);
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted) return;
-        setPlan(null);
-        setOffline(failure instanceof TypeError);
-        setError(
-          failure instanceof ApiError && failure.status !== 404
-            ? failure.message
-            : '暂时读不到今天的安排。',
-        );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [mode, duration, reloadTick]);
-
-  async function commitOperation(operation: PendingOperation) {
+  async function applyRule(data: PlanRulePayload | null, existing?: StoredRule) {
+    if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
     if (busy || busyLockRef.current) return;
     busyLockRef.current = true;
     setBusy(true);
     setMutationError('');
-    setPendingOperation(operation);
-    remember('today-pending-rule', JSON.stringify(operation));
-    const clearPending = () => {
-      setPendingOperation(null);
-      remember('today-pending-rule', null);
-    };
+    setConflictActivity(undefined);
+    setQueuedNotice('');
+    const id = submissionId();
+    const payload = existing ? { id: existing.id, expectedRev: existing.rev, data } : { expectedRev: null, data };
     try {
-      await api(operation.path, { method: 'POST', body: { ...operation.payload, requestId: operation.requestId } });
-      clearPending();
-      setSwapTargetId('');
-      setReloadTick((count) => count + 1);
+      if (!navigator.onLine) {
+        await enqueue({ kind: 'today-rule', id, path: '/today/rules', payload });
+        setQueuedNotice('已存入本机待发，连网后自动同步。');
+        return;
+      }
+      await api('/today/rules', { method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) } });
+      reload();
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
-        clearPending();
-        setReloadTick((count) => count + 1);
-        setMutationError(failure.message + ' 请核对最新安排。');
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
+        void synchronizeDeletion().catch(() => {});
+        reload();
+        setMutationError('删除状态已变化，已丢弃过期调整并刷新最新安排。');
+      } else if (failure instanceof ApiError && failure.status === 409) {
+        reload();
+        const activityId = data?.activityId ?? plan?.rules.find(r => r.id === existing?.id)?.data.activityId;
+        setConflictActivity(
+          [...(plan?.protectedItems ?? []), ...(plan?.alternatives ?? []), ...(plan?.items.map(i => i.candidate) ?? [])].find(
+            c => c.id === activityId,
+          ),
+        );
+        setMutationError('今日安排已更新，请按最新安排调整。');
       } else {
-        setMutationError('结果尚未确认，可用原请求继续核对。');
+        setMutationError(failure instanceof ApiError ? failure.message : '调整暂时没有生效，请稍后再试。');
       }
     } finally {
       busyLockRef.current = false;
@@ -301,194 +155,104 @@ export function TodaySurface({
     }
   }
 
-  function changeRule(data: PlanRulePayload | null, previous?: StoredRule) {
-    void commitOperation({
-      path: '/today/rules',
-      requestId: requestId(),
-      payload: { ...(previous && { id: previous.id }), expectedRev: previous?.rev ?? null, data },
-    });
+  function recordLocalFriction(explicitTopic?: string) {
+    const now = Date.now();
+    const recent = [...frictionTimestampsRef.current, now].slice(-8).filter(t => now - t <= 90_000);
+    frictionTimestampsRef.current = recent;
+    if (explicitTopic || recent.length >= 2) setFriction({ focusTopic: explicitTopic ?? null });
   }
 
-  const titleByActivityId = useMemo(() => {
-    const map = new Map<string, string>();
-    if (!plan) return map;
-    for (const item of plan.protectedItems) map.set(item.id, item.title);
-    for (const item of plan.items) map.set(item.candidate.id, item.candidate.title);
-    for (const item of plan.alternatives) map.set(item.id, item.title);
-    if (plan.reentryPlan) {
-      const allReentry = [
-        ...plan.reentryPlan.probeItems,
-        ...plan.reentryPlan.buckets.likelyStillSolid,
-        ...plan.reentryPlan.buckets.likelyFaded,
-        ...plan.reentryPlan.buckets.uncertainNeedsProbe,
-      ];
-      for (const item of allReentry) {
-        if (!map.has(`concept:${item.conceptId}`)) map.set(`concept:${item.conceptId}`, item.title);
-      }
-    }
-    return map;
-  }, [plan]);
+  function handoffToCompanion(title: string, text: string, topic?: string) {
+    const payload = { title, text, ...(topic ? { topic } : {}) };
+    if (onCiteToCompanion) onCiteToCompanion(payload);
+    else citeToCompanionDrawer(payload);
+  }
 
-  const activeHandoff = handoff !== undefined ? handoff : (plan?.handoff ?? null);
-  const pendingProposals = Array.isArray(aiActivity?.pendingProposals) ? aiActivity.pendingProposals : [];
-  const activityHandoffs = Array.isArray(aiActivity?.handoffs) ? aiActivity.handoffs : [];
-  const activityRunning = Array.isArray(aiActivity?.running) ? aiActivity.running : [];
-  const hasPanelContent =
-    pendingProposals.some((item) => item && item.status === 'pending') ||
-    activityHandoffs.length > 0 ||
-    activityRunning.length > 0 ||
-    activeHandoff !== null;
-  const canRunMaintenance = Boolean(
-    onboardingCompleted && plan && !plan.resting && !plan.paused && !offline && navigator.onLine,
-  );
-  const showResearchPanel = hasPanelContent || (onboardingCompleted && !offline);
-
-  if (loading && !plan) {
+  if (loading && !plan)
     return (
-      <section className="tv2" aria-busy="true" aria-label="今天">
-        <div className="tv2-loading-shell" role="status">
-          <BreathDot />
-          <span>正在整理今天的安排…</span>
-        </div>
+      <section className="tv2" aria-label="今天">
+        <LoadingIndicator label="正在整理今天的安排…" />
       </section>
     );
-  }
-
   if (!plan) {
     return (
       <section className="tv2" aria-label="今天">
-        {showResearchPanel && (
-          <ResearchHandoffPanel
-            pendingProposals={pendingProposals}
-            handoffs={activityHandoffs}
-            runningCount={activityRunning.length}
-            canRunMaintenance={false}
-            onOpenAiActivity={onOpenAiActivity}
-            onNavigate={onNavigate}
-            onRefresh={() => setReloadTick((count) => count + 1)}
-          />
-        )}
-        <div className="tv2-hero tv2-hero--calm">
-          <h2>{offline ? '当前处于离线状态' : '暂时读不到今天的安排'}</h2>
-          <p className="tv2-why">
-            {offline ? '连网后会自动刷新今天的组合，也可以先交入一份讲义或试卷。' : error}
-          </p>
-          {!offline && (
-            <div className="tv2-hero-actions">
-              <button
-                type="button"
-                className="tv2-btn tv2-btn--primary"
-                onClick={() => setReloadTick((count) => count + 1)}
-              >
-                重新读取
-              </button>
-            </div>
-          )}
-        </div>
+        <CalmEmptyCard
+          title={offline ? '离线且尚无缓存的今日安排' : error || '暂时读不到今天的安排'}
+          description={offline ? '连网后会自动刷新。' : '刷新试试，或直接去交入新材料。'}
+          action={
+            <Button variant="tonal" onClick={reload}>
+              重新读取
+            </Button>
+          }
+          offlineAction={
+            <Button variant="text" href="/intake" onNavigate={onNavigate}>
+              去交入材料
+            </Button>
+          }
+        />
       </section>
     );
   }
 
-  const locked = busy || loading || !!pendingOperation;
-  const restRule = plan.rules.find((rule) => rule.data.kind === 'rest' && rule.data.date === plan.day);
-  const recipeRule = [...plan.rules].reverse().find((rule) => rule.data.kind === 'recipe');
-  const usableProtected = plan.protectedItems.filter((candidate) => !isBlockedCandidate(candidate));
-  const usableItems = plan.items.filter((item) => !isBlockedCandidate(item.candidate));
-  const usableAlternatives = plan.alternatives.filter((candidate) => !isBlockedCandidate(candidate));
-  const activeProtected = usableProtected.filter((candidate) => candidate.state !== 'completed');
-  const completedProtected = usableProtected.filter((candidate) => candidate.state === 'completed');
-  const scheduledCandidates = [...usableProtected, ...usableItems.map((item) => item.candidate)];
+  const locked = busy || Boolean(issuingConceptId) || authoringToday;
+  const restRule = plan.rules.find(r => r.data.kind === 'rest' && r.data.date === plan.day);
+  const roamRule = plan.rules.find(r => r.data.kind === 'roam' && r.data.date === plan.day);
+  const stormRule = plan.rules.find(
+    r =>
+      r.data.kind === 'storm' && typeof r.data.date === 'string' && r.data.date <= plan.day && (!r.data.until || r.data.until >= plan.day),
+  );
+  const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
+  const navigateTo = (href: string) => navigateHref(href, onNavigate);
 
-  let heroEntry: ScheduledEntry | null = null;
-  let backupEntries: ScheduledEntry[] = [];
-  if (!plan.resting) {
-    if (activeProtected.length > 0) {
-      heroEntry = { candidate: activeProtected[0]!, why: [], actions: [], isProtected: true };
-      backupEntries = [
-        ...activeProtected.slice(1).map((candidate) => ({
-          candidate,
-          why: [],
-          actions: [] as RuleAction[],
-          isProtected: true,
-        })),
-        ...usableItems.map((item) => ({ ...item, isProtected: false })),
-      ].slice(0, 2);
-    } else if (usableItems.length > 0) {
-      heroEntry = { ...usableItems[0]!, isProtected: false };
-      backupEntries = usableItems.slice(1, 3).map((item) => ({ ...item, isProtected: false }));
-    }
+  function toggleRoamMode() {
+    if (!plan || locked) return;
+    if (!roamActive) void applyRule({ kind: 'roam', date: plan.day });
+    else if (roamRule) void applyRule(null, roamRule);
+    else navigateTo('/today?' + todayParams('any', duration));
   }
 
-  const navigateTo = (target: string) => navigateHref(target, onNavigate);
-
-  async function submitDripDigest(
-    drip: { readonly dripId: string; readonly conceptId: string; readonly errorStage: string },
-    selfCheck: 'recalled' | 'hesitated',
-  ) {
-    if (digestingDripId || digestingDripLockRef.current) return;
-    digestingDripLockRef.current = true;
-    setDigestingDripId(drip.dripId);
-    setMutationError('');
-    try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-      await api('/activities/micro-drill/evaluate', {
-        method: 'POST',
-        body: {
-          kind: 'fault_microcard',
-          taskId: drip.dripId,
-          requestId: requestId(),
-          timeZone: tz,
-          payload: { conceptId: drip.conceptId, errorStage: drip.errorStage, selfCheck },
-        },
-      });
-      setActiveDripId('');
-      setReloadTick((count) => count + 1);
-    } catch (failure) {
-      setMutationError(failure instanceof ApiError && failure.message ? failure.message : '微卡回忆记录失败，请稍后重试。');
-    } finally {
-      digestingDripLockRef.current = false;
-      setDigestingDripId('');
-    }
-  }
-
-  async function startReentryProbe(conceptId: string) {
-    if (!conceptId || issuingConceptId || issuingConceptLockRef.current) return;
+  async function issueConceptPaper(conceptId: string, count = 1) {
+    if (!conceptId || issuingConceptLockRef.current || issuingConceptId !== '') return;
     issuingConceptLockRef.current = true;
     setIssuingConceptId(conceptId);
-    const fallbackHref = '/materials/records/' + encodeURIComponent(conceptId);
+    setConceptIssueError(null);
+    const intent = `${conceptId}:${count}`;
+    const id = quickPaperRequestIdsRef.current.get(intent) ?? requestId();
+    quickPaperRequestIdsRef.current.set(intent, id);
     try {
-      const result = await issueGraphQuickPaper(conceptId, { count: 1 });
-      navigateTo(result.kind === 'paper' && result.href ? result.href : fallbackHref);
-    } catch {
-      navigateTo(fallbackHref);
+      const result = await issueGraphQuickPaper(conceptId, { requestId: id, count });
+      quickPaperRequestIdsRef.current.delete(intent);
+      if (result.kind === 'paper' && result.paperId) navigateTo(`/papers/${encodeURIComponent(result.paperId)}?from=/today`);
+      else setConceptIssueError({ conceptId, message: result.reason || '这个概念暂时没有可练的题目。' });
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) quickPaperRequestIdsRef.current.delete(intent);
+      const message =
+        failure instanceof ApiError
+          ? failure.status === 409
+            ? '题目或授权刚刚发生变化，组题未完成。请重试。'
+            : failure.status === 403 || failure.status === 404
+              ? '这个概念或关联题目当前无法读取。若已恢复授权，可以重试。'
+              : '暂时无法组题，请稍后重试。'
+          : '无法连接，组题未完成。请检查网络后重试。';
+      setConceptIssueError({ conceptId, message });
     } finally {
       issuingConceptLockRef.current = false;
       setIssuingConceptId('');
     }
   }
 
-  async function startConceptPractice(candidate: TodayCandidate) {
-    const open = candidate.open;
-    if (!open || issuingConceptId || issuingConceptLockRef.current) return;
-    issuingConceptLockRef.current = true;
-    setIssuingConceptId(open.id);
-    try {
-      const result = await issueGraphQuickPaper(open.id);
-      navigateTo(result.kind === 'paper' && result.href ? result.href : conceptRecordHref(candidate));
-    } catch {
-      navigateTo(conceptRecordHref(candidate));
-    } finally {
-      issuingConceptLockRef.current = false;
-      setIssuingConceptId('');
-    }
-  }
+  const startConceptPractice = (candidate: TodayCandidate) => {
+    const count = candidate.linkedQuestionCount ?? 0;
+    if (candidate.open && count > 0) void issueConceptPaper(candidate.open.id, Math.min(count, 5));
+  };
 
   async function authorTodayPaper() {
-    if (authoringToday || authoringTodayLockRef.current) return;
-    const concept = scheduledCandidates.find(isConceptCandidate)?.open?.id;
+    if (authoringTodayLockRef.current || authoringToday) return;
     authoringTodayLockRef.current = true;
     setAuthoringToday(true);
     setAuthoringTodayError(null);
+    const concept = plan?.reentryPlan?.probeItems[0]?.conceptId;
     try {
       const result = await authorIqdbQuestions({
         requestId: requestId(),
@@ -499,7 +263,10 @@ export function TodaySurface({
       });
       const href = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
       if (!href) throw new Error('组卷回执未包含可开练的试卷。');
-      navigateTo(href);
+      const paper = new URL(href, location.origin);
+      if (paper.origin !== location.origin || !/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(paper.pathname)) throw new Error('组卷入口无效。');
+      paper.searchParams.set('from', '/today');
+      navigateTo(paper.pathname + paper.search + paper.hash);
     } catch (failure) {
       setAuthoringTodayError(describeAuthoringError(failure));
     } finally {
@@ -508,574 +275,335 @@ export function TodaySurface({
     }
   }
 
-  const campaignText = CAMPAIGN_LABELS[plan.campaign] ?? '';
-  const allConfirmables: { key: string; entry: Confirmable }[] = [];
-  for (const [index, entry] of [...(confirmables ?? []), ...(plan.pendingConfirmations ?? [])].entries()) {
-    if (!entry?.text || isTechnicalIdentifier(entry.text)) continue;
-    const key = entry.id ?? `confirm-${index}-${entry.text}`;
-    if (!dismissedConfirmKeys.includes(key) && !allConfirmables.some((item) => item.key === key)) {
-      allConfirmables.push({ key, entry });
-    }
-  }
-  if (
-    allConfirmables.length === 0 &&
-    plan.returning &&
-    plan.overview &&
-    !dismissedConfirmKeys.includes('auto-unknown-probe')
-  ) {
-    const cleanUnknown = plan.overview.unknown.map(cleanHumanText).filter((v): v is string => Boolean(v));
-    if (cleanUnknown.length > 0) {
-      const moreCount = cleanUnknown.length > 2 ? ` 等 ${cleanUnknown.length} 项` : '';
-      allConfirmables.push({
-        key: 'auto-unknown-probe',
-        entry: {
-          text: `「${cleanUnknown.slice(0, 2).join('、')}」${moreCount}的表现仍待核对，可以用 3 分钟短摸底先摸清现状。`,
-          confirmLabel: '切到 3 分钟摸底',
-          dismissLabel: '稍后',
-          onConfirm: () => navigateTo('/today?' + todayParams('one-hand', '3min')),
-        },
-      });
-    }
-  }
+  const scheduledEntries: ScheduledEntry[] = plan.resting
+    ? []
+    : [
+        ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
+        ...plan.items.map(item => ({ ...item, isProtected: false })),
+      ];
+  const openEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
+  const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
+  const personalCount = memorizeActive ? (memorizeOverview?.personal.length ?? 0) : 0;
+  const personalMinutes = Math.min(10, Math.max(2, Math.ceil(personalCount / 2)));
+  const activeDay = !plan.paused && !plan.resting;
+  const resumeSnapshot = activeDay ? (reentry ?? plan.reentry ?? null) : null;
+  const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
+  const manualItems = plan.manualItems ?? [];
+  const autopsy =
+    plan.postExamAutopsy?.originalHref &&
+    plan.postExamAutopsy.state === 'window' &&
+    !plan.paused &&
+    (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
+      ? plan.postExamAutopsy
+      : null;
 
-  const visibleConfirmables = allConfirmables.slice(0, 2);
-  const extraConfirmCount = Math.max(0, allConfirmables.length - visibleConfirmables.length);
-  const undoableRules = plan.rules.filter(
-    (rule) =>
-      (rule.data.kind === 'defer' && Boolean(rule.data.until) && rule.data.until! > plan.day) ||
-      (rule.data.kind === 'replace' && rule.data.date === plan.day),
-  );
+  const focusKind = resumeSnapshot
+    ? 'resume'
+    : activeRoom && activeDay
+      ? 'room'
+      : openEntries.length > 0 && activeDay
+        ? 'task'
+        : personalCount > 0 && activeDay
+          ? 'memorize'
+          : 'none';
 
-  const dismissConfirmKey = (key: string) =>
-    setDismissedConfirmKeys((previous) => (previous.includes(key) ? previous : [...previous, key]));
+  const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
+  const showMemorizeInList = focusKind !== 'memorize' && activeDay && personalCount > 0;
+  const readyLimit = showMemorizeInList ? 1 : 2;
+  const visibleReadyEntries = remainingEntries.slice(0, readyLimit);
+  const overflowReadyEntries: ScheduledEntry[] = [
+    ...remainingEntries.slice(readyLimit),
+    ...manualItems.map(i => ({ ...i, isProtected: false })),
+  ];
+  const conflictOpen =
+    !loading &&
+    conflictActivity &&
+    ([...scheduledEntries.map(e => e.candidate), ...manualItems.map(i => i.candidate), ...plan.alternatives].find(
+      c => c.id === conflictActivity.id,
+    )?.open ??
+      conflictActivity.open);
+  const tasksById = new Map(scheduledEntries.map(({ candidate }) => [candidate.id, candidate.title]));
+  const locks = plan.rules.filter(r => r.data.kind === 'lock' && r.data.date === plan.day);
+  const alternateChoices = plan.alternatives.filter(c => c.open && !tasksById.has(c.id));
+  const unknownItems = plan.overview?.unknown?.filter(Boolean) ?? [];
+  const signOff = !signOffDismissed && plan.signOffCard?.visible ? plan.signOffCard : null;
+
+  const renderReadyItems = (entries: readonly ScheduledEntry[]) =>
+    entries.map(entry => (
+      <ReadyTaskItem
+        key={entry.candidate.id}
+        entry={entry}
+        mode={mode}
+        duration={duration}
+        roamActive={roamActive}
+        issuingConceptId={issuingConceptId}
+        conceptIssueError={conceptIssueError}
+        onStartConceptPractice={startConceptPractice}
+        onNavigate={onNavigate}
+      />
+    ));
 
   return (
     <section className="tv2" aria-busy={loading} aria-label="今天">
-      {showResearchPanel && (
-        <ResearchHandoffPanel
-          pendingProposals={pendingProposals}
-          handoffs={activityHandoffs}
-          runningCount={activityRunning.length}
-          canRunMaintenance={canRunMaintenance}
-          onOpenAiActivity={onOpenAiActivity}
-          onNavigate={onNavigate}
-          onRefresh={() => setReloadTick((count) => count + 1)}
-        />
-      )}
-
-      {onboardingNudge === 'show' && (
-        <div className="tv2-onboard" role="status">
-          <span className="tv2-onboard-copy">
-            <strong>30 秒告诉 Mangekyō 你在学什么</strong>
-            <span className="tv2-onboard-sep" aria-hidden="true">·</span>
-            <span>自动配好考试日程、知识图谱与摸底题库</span>
-          </span>
-          <span className="tv2-onboard-actions">
-            <button type="button" className="tv2-btn tv2-btn--primary tv2-btn--sm" onClick={onOpenOnboarding}>
-              开始配置
-            </button>
-            <button
-              type="button"
-              className="tv2-btn tv2-btn--ghost tv2-btn--sm"
-              onClick={() => {
-                try {
-                  sessionStorage.setItem('mangekyo:onboarding-dismissed', '1');
-                } catch {}
-                setOnboardingNudge('hidden');
-              }}
-            >
-              先自己逛逛
-            </button>
-          </span>
-        </div>
-      )}
-
       <header className="tv2-bar">
         <div className="tv2-bar-title">
           <h1>今天</h1>
           <span className="tv2-muted tnum">
             {formatDayLabel(plan.day)}
-            {campaignText && ` · ${campaignText}`}
-            {mode === 'one-hand' && ' · 单手模式'}
-            {mode === 'voice' && ' · 语音模式'}
+            {plan.totalMinutes > 0 && ` · 约 ${plan.totalMinutes} 分钟`}
+            {roamActive && ' · 只听不考'}
           </span>
         </div>
-        {activeRoom && !plan.paused && (
-          <div className="tv2-bar-actions">
-            <span className="tv2-muted" role="status">有进行中的课堂</span>
-          </div>
-        )}
+        <div className="tv2-bar-controls">
+          <Button variant={roamActive ? 'filled' : 'tonal'} size="sm" disabled={locked} aria-pressed={roamActive} onClick={toggleRoamMode}>
+            {roamActive ? '已开启：今天只听不考' : '今天只听不考'}
+          </Button>
+          <ConnectedGroup
+            options={FILTER_OPTIONS}
+            value={activeFilterKey(mode, duration)}
+            onNavigate={onNavigate}
+            ariaLabel="按可用时间筛选"
+          />
+        </div>
       </header>
 
-      {activeRoom && !plan.paused && <ResumeRoomStrip room={activeRoom} onNavigate={onNavigate} />}
-
-      <div className="tv2-filterline">
-        <span className="tv2-filterline-label">现在有空：</span>
-        <nav className="tv2-seg tv2-seg--compact" aria-label="可用时间">
-          {FREE_TIME_OPTIONS.map((option) => {
-            const href = '/today?' + todayParams(mode, option.value);
-            return (
-              <a
-                key={option.value ?? 'any'}
-                href={href}
-                aria-current={duration === option.value ? 'page' : undefined}
-                onClick={(event) => handleSpaNavigation(event, href, onNavigate)}
-              >
-                {option.label}
-              </a>
-            );
-          })}
-        </nav>
-        <div className="tv2-mode-menu">
-          <button
-            type="button"
-            className="tv2-btn tv2-btn--ghost tv2-btn--sm"
-            aria-haspopup="listbox"
-            aria-expanded={modeMenuOpen}
-            onClick={() => setModeMenuOpen((current) => !current)}
-          >
-            作答方式：{answerModeLabel(mode)} ▾
-          </button>
-          {modeMenuOpen && (
-            <div className="tv2-mode-menu-pop" role="listbox" aria-label="作答方式">
-              {ANSWER_MODE_OPTIONS.map((option) => {
-                const href = '/today?' + todayParams(option.value, duration);
-                return (
-                  <a
-                    key={option.value}
-                    role="option"
-                    aria-selected={mode === option.value}
-                    href={href}
-                    onClick={(event) => {
-                      setModeMenuOpen(false);
-                      handleSpaNavigation(event, href, onNavigate);
-                    }}
-                  >
-                    {option.label}
-                  </a>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {mutationError && <p className="tv2-error" role="alert">{mutationError}</p>}
-      {pendingOperation && !offline && (
-        <div className="tv2-confirm" role="status">
-          <Dot tone="amber" />
-          <span>上一次安排调整尚未确认，可以用原请求继续核对。</span>
-          <button
-            type="button"
-            className="tv2-btn tv2-btn--tonal tv2-btn--sm"
-            disabled={busy}
-            onClick={() => void commitOperation(pendingOperation)}
-          >
-            核对安排
-          </button>
-        </div>
+      {plan.roamMode?.suggested && !roamActive && (
+        <Banner
+          tone="sage"
+          action={
+            <Button variant="text" size="sm" disabled={locked} onClick={toggleRoamMode}>
+              一键切到只听不考
+            </Button>
+          }
+        >
+          根据你近期的学习节奏，今天切到「只听不考」漫游模式会更省力。
+        </Banner>
       )}
-
-      {visibleConfirmables.map(({ key, entry }) => (
-        <div className="tv2-confirm" key={key} role="status">
-          <Dot tone="amber" />
-          <span className="tv2-confirm-copy">{entry.text}</span>
-          <div className="tv2-confirm-actions">
-            {entry.onConfirm && (
-              <button
-                type="button"
-                className="tv2-btn tv2-btn--primary tv2-btn--sm"
-                disabled={confirmingKey === key}
-                onClick={() => {
-                  if (confirmingKeyLockRef.current) return;
-                  confirmingKeyLockRef.current = key;
-                  setConfirmingKey(key);
-                  setMutationError('');
-                  Promise.resolve(entry.onConfirm?.())
-                    .then(() => dismissConfirmKey(key))
-                    .catch((failure) => {
-                      setMutationError(
-                        failure instanceof ApiError && failure.message
-                          ? failure.message
-                          : '这项确认暂时未能完成，请重试。',
-                      );
-                    })
-                    .finally(() => {
-                      confirmingKeyLockRef.current = '';
-                      setConfirmingKey('');
-                    });
-                }}
-              >
-                {entry.confirmLabel ?? '确认'}
-              </button>
-            )}
-            <button
-              type="button"
-              className="tv2-btn tv2-btn--ghost tv2-btn--sm"
-              disabled={confirmingKey === key}
-              onClick={() => {
-                dismissConfirmKey(key);
-                entry.onDismiss?.();
-              }}
-            >
-              {entry.dismissLabel ?? '稍后'}
-            </button>
-          </div>
-        </div>
-      ))}
-      {extraConfirmCount > 0 && onOpenAiActivity && (
-        <div className="tv2-confirm tv2-confirm--more" role="status">
-          <Dot tone="amber" />
-          <span className="tv2-confirm-copy">还有 {extraConfirmCount} 项教研提议等待你的确认。</span>
-          <button type="button" className="tv2-btn tv2-btn--ghost tv2-btn--sm" onClick={onOpenAiActivity}>
-            查看全部
-          </button>
-        </div>
+      {offline && cachedSavedAt && <Banner tone="info">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</Banner>}
+      {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
+      {mutationError && (
+        <Banner
+          tone="danger"
+          action={
+            conflictOpen ? (
+              <Button variant="text" size="sm" onClick={() => navigateTo(openLink(conflictOpen, mode, duration))}>
+                打开行动
+              </Button>
+            ) : undefined
+          }
+        >
+          {conflictActivity && `「${conflictActivity.title}」 · `}
+          {mutationError}
+        </Banner>
       )}
-
-      {!plan.paused && !plan.resting && (
-        <ResumeBreadcrumb
-          reentry={reentry !== undefined ? reentry : (plan.reentry ?? undefined)}
-          activeRoom={activeRoom}
-          candidateTitles={titleByActivityId}
-          onNavigate={onNavigate}
-          onFocusDraft={onFocusDraft}
+      {(authoringToday || issuingConceptId !== '') && (
+        <DurableJobProgressBar
+          job={{ status: 'running', stage: 'thinking', error: null }}
+          stageLabels={{ thinking: authoringToday ? '正在按你的薄弱点组卷…' : '正在抽取概念练习…' }}
+          compact
         />
       )}
 
-      {!plan.paused && !plan.resting && plan.reentryPlan?.triggered && (
-        <section className="tv2-section" aria-label="长假回归摸底计划">
-          <div className="tv2-section-head">
-            <h3>{plan.reentryPlan.headline}</h3>
-            <span className="wbv2-bt-chip wbv2-bt-chip--amber">
-              阔别 {plan.reentryPlan.inactiveDays} 天
-            </span>
+      {signOff && !plan.resting && (
+        <SurfaceCard as="section" tone="low" className="tv2-signoff" aria-label="今日安心收工">
+          <div className="tv2-signoff-copy">
+            <strong>{signOff.line1}</strong>
+            <p className="tv2-muted">{signOff.line2}</p>
           </div>
-          <div className="wbv2-card">
-            <p className="tv2-muted">
-              {plan.reentryPlan.reassuranceMessage}
-              {plan.reentryPlan.suppressedOverdueCount > 0
-                ? `（已温柔折叠 ${plan.reentryPlan.suppressedOverdueCount} 项逾期积压）`
-                : ''}
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '8px 0' }}>
-              <span className="wbv2-bt-chip wbv2-bt-chip--ok">
-                可能仍稳固 {plan.reentryPlan.buckets.likelyStillSolid.length}
-              </span>
-              <span className="wbv2-bt-chip">
-                待摸底确认 {plan.reentryPlan.buckets.uncertainNeedsProbe.length}
-              </span>
-              <span className="wbv2-bt-chip wbv2-bt-chip--warn">
-                可能已变淡 {plan.reentryPlan.buckets.likelyFaded.length}
-              </span>
-            </div>
-            {plan.reentryPlan.probeItems.length > 0 ? (
-              <ul className="m3e-seg-list">
-                {plan.reentryPlan.probeItems.map((item) => (
-                  <li key={item.conceptId} className="wbv2-card">
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <strong>{item.title}</strong>
-                      <div style={{ display: 'flex', gap: 8 }}>
-                        <button
-                          type="button"
-                          className="wbv2-action"
-                          disabled={locked || Boolean(issuingConceptId)}
-                          onClick={() => void startReentryProbe(item.conceptId)}
-                        >
-                          {issuingConceptId === item.conceptId ? '正在备题…' : '开始轻量摸底'}
-                        </button>
-                        <button
-                          type="button"
-                          className="wbv2-bt-link"
-                          disabled={locked}
-                          onClick={() =>
-                            changeRule({
-                              kind: 'defer',
-                              until: nextCalendarDay(plan.day),
-                              activityId: `concept:${item.conceptId}`,
-                            })
-                          }
-                        >
-                          今天暂不测
-                        </button>
-                      </div>
-                    </div>
-                    <p className="tv2-muted">{item.reasonLabel}</p>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="tv2-muted">当前暂无待摸底项，可按下方主推荐直接起步。</p>
+          <div className="tv2-focus-actions">
+            {plan.actions.includes('rest') && (
+              <Button variant="tonal" size="sm" disabled={locked} onClick={() => void applyRule({ kind: 'rest', date: plan.day })}>
+                今天就到这里
+              </Button>
             )}
-            {plan.reentryPlan.filteredRefusedCount > 0 && (
-              <p className="tv2-muted" style={{ marginTop: 6 }}>
-                已按你的意愿跳过 {plan.reentryPlan.filteredRefusedCount} 项回归摸底。
-              </p>
-            )}
+            <Button variant="text" size="sm" onClick={() => setSignOffDismissed(true)}>
+              再看一会儿
+            </Button>
           </div>
-        </section>
+        </SurfaceCard>
       )}
 
-      <TodayHeroCard
-        plan={plan}
-        heroEntry={heroEntry}
-        restRule={restRule}
-        usableAlternatives={usableAlternatives}
-        completedProtectedCount={completedProtected.length}
-        scheduledCount={scheduledCandidates.length}
-        emptyLibrary={emptyLibrary}
-        mode={mode}
-        duration={duration}
-        locked={locked}
-        basisOpen={basisOpen}
-        onToggleBasis={toggleBasis}
-        swapTargetId={swapTargetId}
-        onSwapTargetChange={setSwapTargetId}
-        issuingConceptId={issuingConceptId}
-        authoringToday={authoringToday}
-        authoringTodayError={authoringTodayError}
-        onChangeRule={changeRule}
-        onStartConceptPractice={(candidate) => void startConceptPractice(candidate)}
-        onAuthorTodayPaper={() => void authorTodayPaper()}
-        onOpenOnboarding={onOpenOnboarding}
-        onNavigate={onNavigate}
-        navigateTo={navigateTo}
-        onCiteToCompanion={onCiteToCompanion}
-      />
-
-      {backupEntries.length > 0 && (
-        <section className="tv2-section" aria-label="备选队列">
-          <div className="tv2-section-head">
-            <h3>接下来 · 备选</h3>
-            <span className="tv2-muted">{backupEntries.length} 项</span>
+      {friction && (
+        <SurfaceCard as="section" tone="low" className="tv2-friction" aria-label="温和接手建议">
+          <div className="tv2-focus-chips">
+            <Chip tone="sage">已暂停加题 · 不记错题账</Chip>
           </div>
-          <ul className="m3e-seg-list">
-            {backupEntries.map((entry) => (
-              <TodayQueueCard
-                key={entry.candidate.id}
-                plan={plan}
-                entry={entry}
-                usableAlternatives={usableAlternatives}
+          <p className="tv2-focus-why">看起来今天状态有点卡顿，先不再额外加题。要不要让同伴接手一半，陪你轻松把这一段走完？</p>
+          <div className="tv2-focus-actions">
+            <Button
+              variant="filled"
+              size="sm"
+              onClick={() => {
+                const topic = friction.focusTopic || openEntries[0]?.candidate.title || '今天的任务';
+                handoffToCompanion(
+                  `同伴接手半程 · ${topic}`,
+                  `我今天在「${topic}」有点卡顿，请你先帮我接手前半程思路，我们拆成很小的一步一起慢慢过，不用考我。`,
+                  topic,
+                );
+              }}
+            >
+              让同伴接手半程
+            </Button>
+            {!roamActive && (
+              <Button variant="tonal" size="sm" disabled={locked} onClick={toggleRoamMode}>
+                切到只听不考
+              </Button>
+            )}
+            <Button variant="text" size="sm" onClick={() => setFriction(null)}>
+              我自己继续
+            </Button>
+          </div>
+        </SurfaceCard>
+      )}
+
+      <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
+        <ExamTaperSection
+          mode={mode}
+          {...(duration ? { duration } : {})}
+          {...(onNavigate ? { onNavigate } : {})}
+          onFocusToday={() => todayBodyFocus.current?.focus()}
+        />
+        <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
+        {plan.resting ? (
+          <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="今天休息">
+            <h2>今晚先休息</h2>
+            <p className="tv2-focus-why">今天已标记为休息，不会计入任何欠账。</p>
+            {restRule && (
+              <div className="tv2-focus-actions">
+                <Button variant="tonal" disabled={locked} onClick={() => void applyRule(null, restRule)}>
+                  恢复今天的安排
+                </Button>
+              </div>
+            )}
+          </SurfaceCard>
+        ) : (
+          <>
+            {reentryPlan && (
+              <TodayReentryCard
+                reentryPlan={reentryPlan}
+                maxMinutes={plan.reentryConstraint?.active ? plan.reentryConstraint.maxMinutes : undefined}
+                offline={offline}
+                locked={locked}
+                probeOptIn={probeOptIn}
+                issuingConceptId={issuingConceptId}
+                canRest={plan.actions.includes('rest')}
+                onEnableProbe={() => setProbeOptIn(true)}
+                onIssueConcept={conceptId => void issueConceptPaper(conceptId, 1)}
+                onRest={() => void applyRule({ kind: 'rest', date: plan.day })}
+              />
+            )}
+            {autopsy && (
+              <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="考后恢复">
+                <h2>考后安静恢复</h2>
+                <div className="tv2-focus-actions">
+                  {autopsy.originalHref && (
+                    <a className="tonal-button" href={autopsy.originalHref}>
+                      打开这次的卷子
+                    </a>
+                  )}
+                  {autopsy.correction && (
+                    <Button variant="tonal" size="sm" disabled={offline} onClick={() => navigateTo(autopsy.correction!.href)}>
+                      订正一题
+                    </Button>
+                  )}
+                </div>
+              </SurfaceCard>
+            )}
+            {focusKind === 'resume' && resumeSnapshot && (
+              <ResumeCard snapshot={resumeSnapshot} onFocusDraft={onFocusDraft} onNavigate={onNavigate} />
+            )}
+            {focusKind === 'room' && activeRoom && <FocusRoomCard room={activeRoom} onNavigate={onNavigate} />}
+            {focusKind === 'task' && openEntries[0] && (
+              <FocusTaskCard
+                entry={openEntries[0]}
                 mode={mode}
                 duration={duration}
-                locked={locked}
-                swapTargetId={swapTargetId}
-                onSwapTargetChange={setSwapTargetId}
+                roamActive={roamActive}
                 issuingConceptId={issuingConceptId}
-                onChangeRule={changeRule}
-                onStartConceptPractice={(candidate) => void startConceptPractice(candidate)}
+                conceptIssueError={conceptIssueError}
+                onStartConceptPractice={startConceptPractice}
+                onSignalFriction={c => recordLocalFriction(c.title)}
                 onNavigate={onNavigate}
               />
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {completedProtected.length > 0 && (
-        <section className="tv2-section" aria-label="今日已完成">
-          <div className="tv2-section-head">
-            <h3>今日已完成</h3>
-            <span className="tv2-muted">{completedProtected.length} 项</span>
-          </div>
-          <ul className="m3e-seg-list">
-            {completedProtected.map((candidate) => (
-              <TodayQueueCard
-                key={candidate.id}
-                plan={plan}
-                entry={{ candidate, why: [], actions: [], isProtected: true }}
-                usableAlternatives={usableAlternatives}
-                mode={mode}
-                duration={duration}
-                locked={locked}
-                swapTargetId={swapTargetId}
-                onSwapTargetChange={setSwapTargetId}
-                issuingConceptId={issuingConceptId}
-                onChangeRule={changeRule}
-                onStartConceptPractice={(item) => void startConceptPractice(item)}
+            )}
+            {focusKind === 'memorize' && (
+              <ReadyMemorizeItem count={personalCount} minutes={personalMinutes} featured onNavigate={onNavigate} />
+            )}
+            {(showMemorizeInList || visibleReadyEntries.length > 0) && (
+              <section className="tv2-section" aria-label="备好任务">
+                <div className="tv2-section-head">
+                  <h2>{roamActive ? '今天只听不考 · 轻浏览' : '接下来备好了'}</h2>
+                </div>
+                <SegmentedList ariaLabel="备好任务列表">
+                  {showMemorizeInList && <ReadyMemorizeItem count={personalCount} minutes={personalMinutes} onNavigate={onNavigate} />}
+                  {renderReadyItems(visibleReadyEntries)}
+                </SegmentedList>
+              </section>
+            )}
+            {overflowReadyEntries.length > 0 && (
+              <Disclosure variant="inline" summary={manualItems.length ? '继续做' : '更多备选任务'}>
+                <SegmentedList ariaLabel="更多备选任务">{renderReadyItems(overflowReadyEntries)}</SegmentedList>
+              </Disclosure>
+            )}
+            {doneEntries.length > 0 && (
+              <Disclosure variant="inline" summary={`今天已完成 ${doneEntries.length} 项`}>
+                <SegmentedList ariaLabel="已完成任务">{renderReadyItems(doneEntries)}</SegmentedList>
+              </Disclosure>
+            )}
+            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.paused && (
+              <TodayEmptyStart
+                emptyLibrary={emptyLibrary}
+                hasGoal={Boolean(plan.goal)}
+                roamActive={roamActive}
+                expiredWindowLabel={formatExpiredWindowLabel(plan)}
+                authoringToday={authoringToday}
+                authoringTodayError={authoringTodayError}
+                onAuthorTodayPaper={() => void authorTodayPaper()}
+                onOpenOnboarding={onOpenOnboarding}
                 onNavigate={onNavigate}
+                navigateTo={navigateTo}
               />
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {plan.tomorrowWarmup &&
-        (plan.tomorrowWarmup.state === 'suggested' || plan.tomorrowWarmup.state === 'locked') && (
-          <section className="tv2-section" aria-label="明日热身预告">
-            <div className="tv2-section-head">
-              <h3>明日 3 分钟热身</h3>
-              <span className="wbv2-bt-chip">
-                {plan.tomorrowWarmup.state === 'locked' ? '已锁定' : `建议 · ${plan.tomorrowWarmup.day}`}
-              </span>
-            </div>
-            <div className="wbv2-card">
-              <strong>{plan.tomorrowWarmup.title}</strong>
-              <p className="tv2-muted">
-                预计 {plan.tomorrowWarmup.minutes} 分钟 · 明天（{plan.tomorrowWarmup.day}）打开即进入首步热身
-              </p>
-              {plan.tomorrowWarmup.state === 'suggested' && (
-                <button
-                  type="button"
-                  className="wbv2-action"
-                  disabled={locked}
-                  onClick={() => {
-                    const warmup = plan.tomorrowWarmup;
-                    if (!warmup || warmup.state !== 'suggested') return;
-                    changeRule({
-                      kind: 'lock',
-                      date: warmup.day,
-                      activityId: warmup.activityId,
-                      warmup: { timeZone: warmup.timeZone, open: warmup.open },
-                    });
-                  }}
-                >
-                  锁定为明日热身
-                </button>
-              )}
-            </div>
-          </section>
+            )}
+          </>
         )}
 
-      {!plan.paused &&
-        ((plan.faultMicrocardDrips && plan.faultMicrocardDrips.length > 0) ||
-          plan.rules.some((rule) => rule.data.kind === 'drip_revoke')) && (() => {
-          const activeDrips = plan.faultMicrocardDrips ?? [];
-          const revokedDripRules = plan.rules.filter((rule) => rule.data.kind === 'drip_revoke');
-          return (
-            <section className="tv2-section" aria-label="错因微卡析出">
-              <div className="tv2-section-head">
-                <h3>错因微卡析出</h3>
-                <span className="tv2-muted">可随时撤销 · 不锁定高阶任务</span>
-              </div>
-              {activeDrips.length > 0 && (
-                <ul className="m3e-seg-list">
-                  {activeDrips.map((drip) => {
-                    const checking = activeDripId === drip.dripId;
-                    const digesting = digestingDripId === drip.dripId;
-                    return (
-                      <li key={drip.dripId} className="wbv2-card">
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <strong>{drip.conceptTitle}</strong>
-                          <div style={{ display: 'flex', gap: 6 }}>
-                            {drip.reentrySuggestion && <span className="wbv2-bt-chip wbv2-bt-chip--ok">微卡已稳固</span>}
-                            <span className="wbv2-bt-chip">{drip.cardCount} 张微卡</span>
-                          </div>
-                        </div>
-                        <p className="tv2-muted">{drip.caption}</p>
-                        {drip.reentrySuggestion && <p className="tv2-muted">{drip.reentrySuggestion.reason}</p>}
-                        {checking && (
-                          <div style={{ margin: '8px 0', padding: '8px 10px', borderRadius: 8, background: 'var(--surface-2, rgba(0,0,0,0.03))' }}>
-                            <p className="tv2-muted" style={{ marginBottom: 6 }}>
-                              不看原题，尝试用一句话复述「{drip.conceptTitle}」的易错边界与防坑条件：
-                            </p>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                              <button
-                                type="button"
-                                className="wbv2-action"
-                                disabled={locked || Boolean(digestingDripId)}
-                                onClick={() => void submitDripDigest(drip, 'recalled')}
-                              >
-                                {digesting ? '记录中…' : '已讲清错因边界'}
-                              </button>
-                              <button
-                                type="button"
-                                className="wbv2-bt-link"
-                                disabled={locked || Boolean(digestingDripId)}
-                                onClick={() => void submitDripDigest(drip, 'hesitated')}
-                              >
-                                还模糊，稍后再看
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-                          {drip.reentrySuggestion ? (
-                            <button
-                              type="button"
-                              className="wbv2-action"
-                              disabled={locked || Boolean(issuingConceptId)}
-                              onClick={() => void startReentryProbe(drip.conceptId)}
-                            >
-                              {issuingConceptId === drip.conceptId ? '正在备题…' : '顺势回攻 1 道同构变式'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="wbv2-action"
-                              disabled={locked || Boolean(digestingDripId)}
-                              onClick={() => setActiveDripId(checking ? '' : drip.dripId)}
-                            >
-                              {checking ? '收起回忆卡' : '碎片回忆 1 次'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="wbv2-bt-link"
-                            disabled={locked}
-                            onClick={() => changeRule({ kind: 'drip_revoke', dripId: drip.dripId, conceptId: drip.conceptId })}
-                          >
-                            撤销
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {revokedDripRules.length > 0 && (
-                <details style={{ marginTop: activeDrips.length > 0 ? 8 : 0 }}>
-                  <summary className="tv2-muted">已撤销 {revokedDripRules.length} 条微卡析出（点击可恢复）</summary>
-                  <ul className="m3e-seg-list" style={{ marginTop: 6 }}>
-                    {revokedDripRules.map((rule) => (
-                      <li key={rule.id} className="wbv2-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span className="tv2-muted">已撤销微卡析出（{rule.data.dripId ?? rule.id}）</span>
-                        <button
-                          type="button"
-                          className="wbv2-bt-link"
-                          disabled={locked}
-                          onClick={() => changeRule(null, rule)}
-                        >
-                          恢复此析出
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </section>
-          );
-        })()}
+        {!plan.paused && (
+          <TodayCoPilotPanel
+            day={plan.day}
+            timeZone={timeZone}
+            offline={offline}
+            preClassHook={plan.preClassHook ?? null}
+            {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
+            schoolStorm={plan.schoolStorm ?? null}
+            stormRule={stormRule}
+            onRetractStorm={rule => void applyRule(null, rule)}
+            onPlanChanged={reload}
+            onCompanionHandoff={handoffToCompanion}
+          />
+        )}
+      </div>
 
-      <MicroDrillWorkbench
-        day={plan.day}
-        recipe={plan.asymmetricRecipe}
-        allocation={plan.asymmetricAllocation}
-        locked={locked}
-        onSaveRecipe={(recipe) => changeRule({ kind: 'recipe', recipe }, recipeRule)}
-      />
+      {activeDay && (openEntries.length > 0 || locks.length > 0 || plan.actions.includes('rest')) && (
+        <TodayArrangementPanel
+          day={plan.day}
+          summary={plan.assumedMinutes ? `${plan.budgetBasis} · 调整今日安排` : '调整今日安排'}
+          locks={locks}
+          tasksById={tasksById}
+          adjustableEntries={[...openEntries.filter(e => !e.isProtected), ...manualItems]}
+          alternateChoices={alternateChoices}
+          planActions={plan.actions}
+          locked={locked}
+          defaultOpen={new URLSearchParams(location.search).has('adjust')}
+          onApplyRule={(data, existing) => void applyRule(data, existing)}
+        />
+      )}
 
-      <TodayBudgetCard
-        plan={plan}
-        scheduledCount={scheduledCandidates.length}
-        restRule={restRule}
-        undoableRules={undoableRules}
-        titleByActivityId={titleByActivityId}
-        locked={locked}
-        onChangeRule={changeRule}
-      />
-
-      <TodayAuxPanels
-        plan={plan}
-        titleByActivityId={titleByActivityId}
-        locked={locked}
-        conflictsOpen={conflictsOpen}
-        onToggleConflicts={toggleConflicts}
-        goalOpen={goalOpen}
-        onToggleGoal={toggleGoal}
-        overviewOpen={overviewOpen}
-        onToggleOverview={toggleOverview}
-        onCommitOperation={(operation) => void commitOperation(operation)}
-      />
+      {unknownItems.length > 0 && (
+        <p className="tv2-unknown-line">
+          还不确定掌握情况：{unknownItems.slice(0, 2).join('、')}
+          {unknownItems.length > 2 ? ` 等 ${unknownItems.length} 项` : ''} · 有空顺手摸底即可
+        </p>
+      )}
     </section>
   );
 }

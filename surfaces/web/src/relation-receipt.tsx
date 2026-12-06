@@ -9,7 +9,7 @@ type Description = {
 type Saved = {status: 'saved'; ref: Reference; rev: number; undo_token: string};
 type Result = Saved | {status: 'withdrawn' | 'changed'};
 type Proposal = Partial<Description> & {
-  proposalId: string; status: 'pending' | 'confirmed' | 'conflict' | 'rejected'; result?: Result;
+  proposalId: string; status: 'pending' | 'confirmed' | 'conflict' | 'rejected' | 'expired'; result?: Result;
 };
 
 function describes(value: Partial<Description>): value is Description {
@@ -114,12 +114,16 @@ function Review({id}: {id: string}) {
     setBusy(true);
     report('');
     try {
-      const receipt = await api<{proposalId: string} & (Saved | {status: 'rejected'})>(path, {method: 'POST', body: {decision}});
+      const receipt = await api<{proposalId: string} & (Saved | {status: 'rejected' | 'expired'})>(path, {method: 'POST', body: {decision}});
+      if (receipt.proposalId === id && receipt.status === 'expired') {
+        show({proposalId: id, status: 'expired'});
+        return;
+      }
       if (receipt.proposalId !== id || (decision === 'reject' ? receipt.status !== 'rejected' :
           receipt.status !== 'saved' || !receipt.undo_token || receipt.ref?.fact.rev !== receipt.rev))
         throw new Error('unexpected receipt');
-      show(receipt.status === 'rejected' ? {proposalId: id, status: 'rejected'} :
-        {proposalId: id, status: 'confirmed', result: receipt});
+      show(receipt.status === 'saved' ? {proposalId: id, status: 'confirmed', result: receipt} :
+        {proposalId: id, status: receipt.status});
     } catch (cause) {
       show(undefined);
       if (cause instanceof ApiError && cause.status === 409) refresh(v => v + 1);
@@ -132,6 +136,9 @@ function Review({id}: {id: string}) {
     report(''); refresh(v => v + 1);
   }}>重新读取</button></div> : <span role="status">正在读取关系提议…</span>;
   if (proposal.status === 'rejected') return <strong role="status">已拒绝关系提议</strong>;
+  if (proposal.status === 'expired' || proposal.status === 'conflict') {
+    return <span role="status">来源已更新，这项建议已从待处理列表移除。</span>;
+  }
   if (proposal.status === 'confirmed') {
     if (proposal.result?.status === 'saved') return <SavedRelation accepted saved={proposal.result} />;
     if (proposal.result) return <FinalStatus status={proposal.result.status} />;

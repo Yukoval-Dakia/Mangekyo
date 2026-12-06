@@ -11,7 +11,7 @@ import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { createPropagationHooks } from '../../kernel/src/derivations/propagation.ts';
 import { enqueueWork } from '../../kernel/src/work/todos.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from '../../runtime/studio/test/modules.ts';
+import { loadStudioTestModule } from '../../runtime/host/companion/test/modules.ts';
 import propose from './commands/propose-playbook.ts';
 import retire from './commands/retire-playbook.ts';
 import lift from './derivers/intervention-lift.ts';
@@ -142,14 +142,20 @@ it('经 Python worker 和真实内核采纳 Lift，生成待审黄灯提案', {t
       const proposalId = command(101);
       await expect(handler({...scope, ...proposal.command, id: proposalId, actor: 'companion'})).resolves.toMatchObject({state: 'proposed'});
       await expect(handler.decideProposal({...scope, id: command(102), type: retire.type,
-        proposalId, selection: 'accept'}, async (_tx, input) => input)).rejects.toThrow('slot reads are not implemented');
-      expect(await db.snapshot(scope, tx => readCommandProposals(tx, retire.type, {}, proposalId))).toMatchObject([{state: 'pending'}]);
+        proposalId, selection: 'accept'}, async (_tx, input) => input)).resolves.toMatchObject({state: 'done', wrote: [{id, learner, rev: 2}]});
+      expect(await db.snapshot(scope, tx => readCommandProposals(tx, retire.type, {}, proposalId))).toMatchObject([{state: 'confirmed'}]);
       expect(verifiedStatus(id, data, {id: measured.id, slot: {learner, type: lift.slot, key: liftKey},
         outcome: {kind: 'value', value: {...identity, version: 2, verdict: 'negative'}}}).status).toBe('candidate');
     }
     const source = positive[0]!.posttest!.submission;
+    await expect(gather(gatherState)).rejects.toThrow('is retracted');
+    const liveId = ref(98).id;
+    await handler({...scope, id: command(105), input: {id: liveId, data}, type: propose.type, actor: 'learner'});
+    await run(lift.slot, interventionLiftKey(liveId, 1), lift.name,
+      ctx => lift.gather(ctx, async () => ({...identity, playbookId: liveId, interventions: positive.map(row => ({...row, playbookId: liveId})), asOf})),
+      async payload => { const result = await worker.derive(interventionLiftMethod, payload); return result.kind === 'ok' ? result.outcome : result; });
     await apply([{kind: 'set_purpose', id: source.id, expectedRev: source.rev, purpose: ['teaching']}], 103);
     await apply([{kind: 'set_purpose', id: source.id, expectedRev: 2 as Revision, purpose: [purpose, 'teaching']}], 104);
-    await expect(gather(gatherState)).rejects.toThrow('Derivation input is invalid or denied');
+    await expect(gather(ctx => status.gather(ctx, {playbookId: liveId}))).rejects.toThrow('Derivation input is invalid or denied');
   }, {postgres: Boolean(testDatabaseUrl)});
 });

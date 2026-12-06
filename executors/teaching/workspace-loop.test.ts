@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest';
-import {runStudyAgent} from './study-agent.ts';
+import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
 import {deps, mockChat, toolCall} from './test/chat.ts';
 
 it.each(['continue', 'stop', 'empty'])('passes the tool error back and honors the next model decision: %s', async decision => {

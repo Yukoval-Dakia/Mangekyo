@@ -1,6 +1,6 @@
 import { factId, learnerId, stableId, type CriterionObservationV2, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, it, vi } from 'vitest';
-import { gatherExamScoreForecast } from './exam-score-forecast-host.ts';
+import { gatherExamScoreForecast } from '../../runtime/host/research/transparency.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from './exam-score-forecast.ts';
 
 const input: ExamScoreForecastInput = {

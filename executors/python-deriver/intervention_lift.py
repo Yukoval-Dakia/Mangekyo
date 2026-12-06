@@ -1,6 +1,6 @@
 """Deterministic reconciliation of prospectively paired teaching interventions."""
 from datetime import datetime, timezone
-from math import isfinite, log, sqrt
+from math import erf, isfinite, log, sqrt
 import re
 
 METHOD_VERSION = "intervention-lift@1"
@@ -132,4 +132,310 @@ def derive(input, method_version=METHOD_VERSION):
         **{key: input[key] for key in _IDENTITY}, "verdict": verdict, "interval": [low, high],
         "pairedMean": total / eligible, "eligible": eligible, "unresolved": unresolved, "pending": pending,
         "verificationRefs": refs,
+    }}
+
+
+# ---------------------------------------------------------------------------
+# intervention-lift@2 — cognitive-residue empirical-Bayes engine.
+#
+# Lane 1 consumes memory_utilization(feedback='used') exposures followed by
+# natural independent attempts within 1-21 days. Confounding is removed by the
+# cognitive residue r = y - p_prior where p_prior is the cognition@6.1 expected
+# accuracy for exactly that attempt context; multiple playbooks sharing one
+# exposure dilute attribution by 1/sqrt(m). Lane 2 keeps the explicit frozen
+# 3-14 day independent-pair task contract with the >= 8 eligible floor and
+# pessimistic missing bounds. Normal-Normal shrinkage (kappa0 = 2.0, episode
+# variance 0.09) with 45-day half-life x 0.92 serial decay drives both lanes.
+# Asymmetric stop-loss: explicit negative feedback is immediately decisive,
+# two consecutive residues <= -0.15 or two resistance events demote. Evidence
+# older than 60 days without refresh degrades gently to stale_review. There is
+# no weekly reset anywhere in this engine.
+
+LIFT2_METHOD_VERSION = "intervention-lift@2"
+
+_KAPPA0 = 2.0
+_EPISODE_VAR = 0.09
+_HALF_LIFE_MS = 45 * _DAY_MS
+_SERIAL_DECAY = 0.92
+_PROMOTE_MU = 0.12
+_PROMOTE_PROB = 0.85
+_MIN_PAIRS = 8
+_NEG_STOP = -0.15
+_STALE_MS = 60 * _DAY_MS
+_NATURAL_MIN_MS = 1 * _DAY_MS
+_NATURAL_MAX_MS = 21 * _DAY_MS
+_EXPLICIT_MIN_MS = 3 * _DAY_MS
+_EXPLICIT_MAX_MS = 14 * _DAY_MS
+
+_LIFT2_IDENTITY = ("playbookId", "version", "strategyId", "polarity")
+
+
+def _probability(value):
+    return type(value) in (float, int) and isfinite(value) and 0 <= value <= 1
+
+
+def _attempt(value):
+    if not _object(value, ("submission", "occurredAt", "score", "pPrior")):
+        return False
+    _instant(value["occurredAt"])
+    return _ref(value["submission"]) and _probability(value["score"]) and _probability(value["pPrior"])
+
+
+def _episode(value):
+    base = ("exposure", "exposedAt", "feedback", "coExposureCount", "attempts")
+    if not (_object(value, base) or _object(value, (*base, "resistanceCount"))):
+        return False
+    if (not _ref(value["exposure"]) or value["feedback"] not in ("used", "negative")
+            or not _integer(value["coExposureCount"]) or value["coExposureCount"] > 16
+            or ("resistanceCount" in value and (not _integer(value["resistanceCount"] - 1) or value["resistanceCount"] > 64))
+            or not isinstance(value["attempts"], list) or len(value["attempts"]) > 64):
+        return False
+    _instant(value["exposedAt"])
+    return all(_attempt(item) for item in value["attempts"])
+
+
+def _arm(value):
+    if value is None:
+        return True
+    keys = ("submission", "occurredAt", "score", "independent")
+    if not (_object(value, keys) or _object(value, (*keys, "novelty"))):
+        return False
+    _instant(value["occurredAt"])
+    score = value["score"]
+    return (_ref(value["submission"]) and isinstance(value["independent"], bool)
+            and (score is None or _probability(score))
+            and ("novelty" not in value or value["novelty"] in ("same", "isomorphic", "transfer")))
+
+
+def _pair(value):
+    if not _object(value, ("intervention", "deliveredAt", "baseline", "posttest")):
+        return False
+    _instant(value["deliveredAt"])
+    return _ref(value["intervention"]) and _arm(value["baseline"]) and _arm(value["posttest"])
+
+
+def is_lift2_input(value):
+    if not _object(value, (*_LIFT2_IDENTITY, "asOf", "episodes", "pairs")):
+        return False
+    if (not _matches(_ID, value["playbookId"]) or not _integer(value["version"])
+            or not isinstance(value["strategyId"], str) or not value["strategyId"].strip(_JS_SPACE)
+            or value["polarity"] not in ("effective", "anti_pattern")
+            or not isinstance(value["episodes"], list) or not isinstance(value["pairs"], list)
+            or len(value["episodes"]) > 512 or len(value["pairs"]) > 512):
+        return False
+    try:
+        _instant(value["asOf"])
+        return all(_episode(item) for item in value["episodes"]) and all(_pair(item) for item in value["pairs"])
+    except ValueError:
+        return False
+
+
+def _normal_posterior(total_w, mean):
+    mu_hat = (total_w * mean) / (_KAPPA0 + total_w)
+    sd = sqrt(_EPISODE_VAR / (_KAPPA0 + total_w))
+    prob = 1.0 - 0.5 * (1.0 + erf((-mu_hat) / (sd * sqrt(2.0)))) if sd > 0 else (1.0 if mu_hat > 0 else 0.0)
+    return mu_hat, prob
+
+
+def _decay_weight(occurred_ms, ref_ms, order_index, total_count):
+    age = max(0.0, ref_ms - occurred_ms)
+    return (2.0 ** (-age / _HALF_LIFE_MS)) * (_SERIAL_DECAY ** (total_count - 1 - order_index))
+
+
+def _posterior(weighted):
+    # `weighted` rows are (decayed_weight, residue, attribution_weight).
+    # Effective sample size counts attribution (dilution) only so serial/time decay
+    # does not make the n_eff >= 3 floor unreachable.
+    if not weighted:
+        return 0.0, 0.0, 0.5, 0.0
+    n_eff = sum(a for _w, _r, a in weighted)
+    total_w = sum(w for w, _r, _a in weighted)
+    r_bar = sum(w * r for w, r, _a in weighted) / total_w if total_w > 0 else 0.0
+    mu_hat, prob = _normal_posterior(total_w, r_bar)
+    return mu_hat, n_eff, prob, total_w
+
+
+def derive2(input, method_version=LIFT2_METHOD_VERSION):
+    if method_version != LIFT2_METHOD_VERSION or not is_lift2_input(input):
+        raise ValueError("invalid intervention-lift@2 input or method")
+    as_of = _instant(input["asOf"])
+    polarity = input["polarity"]
+    verification = []
+    seen_exposures = set()
+    seen_submissions = set()
+
+    # ---- stop-loss scan (asymmetric, decisive before promotion logic) ----
+    negative_feedback = 0
+    latest_direct_feedback = None
+    resistance_total = 0
+    residue_series = []
+    natural_episodes = []
+    for episode in sorted(input["episodes"], key=lambda item: item["exposedAt"]):
+        exposure = episode["exposure"]
+        if exposure["id"] in seen_exposures:
+            raise ValueError("duplicate exposure episode")
+        seen_exposures.add(exposure["id"])
+        exposed_ms = _instant(episode["exposedAt"])
+        if exposed_ms > as_of:
+            continue
+        verification.append(exposure)
+        if episode["feedback"] == "negative":
+            negative_feedback += 1
+        resistance = int(episode.get("resistanceCount", 0))
+        resistance_total += resistance
+        if episode["feedback"] == "negative" or resistance:
+            latest_direct_feedback = exposed_ms
+        dilution = 1.0 / sqrt(episode["coExposureCount"])
+        residues = []
+        for attempt in sorted(episode["attempts"], key=lambda item: item["occurredAt"]):
+            occurred_ms = _instant(attempt["occurredAt"])
+            gap = occurred_ms - exposed_ms
+            if not _NATURAL_MIN_MS <= gap <= _NATURAL_MAX_MS or occurred_ms > as_of:
+                continue
+            sub = attempt["submission"]
+            if sub["id"] in seen_submissions:
+                raise ValueError("attempt reused across episodes")
+            seen_submissions.add(sub["id"])
+            verification.append(sub)
+            residue = attempt["score"] - attempt["pPrior"]
+            residues.append((occurred_ms, residue))
+            residue_series.append((occurred_ms, residue))
+        if residues:
+            natural_episodes.append((exposed_ms, dilution, residues))
+
+    negative_streak = 0
+    max_negative_streak = 0
+    for _at, residue in sorted(residue_series):
+        negative_streak = negative_streak + 1 if residue <= _NEG_STOP else 0
+        max_negative_streak = max(max_negative_streak, negative_streak)
+
+    # ---- lane 1: residue posterior ----
+    weighted = []
+    ordered = sorted(natural_episodes, key=lambda item: item[0])
+    ref_ms = max((at for _ex, _d, rs in ordered for at, _r in rs), default=None)
+    episode_index = 0
+    for _exposed_ms, dilution, residues in ordered:
+        episode_residue = sum(r for _at, r in residues) / len(residues)
+        episode_at = max(at for at, _r in residues)
+        weight = dilution * _decay_weight(episode_at, ref_ms or episode_at, episode_index, len(ordered))
+        weighted.append((weight, episode_residue, dilution))
+        episode_index += 1
+    mu_residue, n_eff_residue, prob_residue, _tw = _posterior(weighted)
+    distinct_days = len({datetime.fromtimestamp(at / 1000, tz=timezone.utc).date()
+                         for _ex, _d, rs in ordered for at, _r in rs})
+
+    # ---- lane 2: explicit pairs with pessimistic missing bounds ----
+    pair_differences = []
+    eligible = 0
+    unresolved = 0
+    pending = 0
+    seen_pair_submissions = set()
+    for pair in sorted(input["pairs"], key=lambda item: item["deliveredAt"]):
+        intervention = pair["intervention"]
+        if intervention["id"] in seen_exposures:
+            raise ValueError("intervention duplicated as exposure")
+        seen_exposures.add(intervention["id"])
+        start = _instant(pair["deliveredAt"])
+        if start > as_of:
+            continue
+        verification.append(intervention)
+        if as_of < start + _EXPLICIT_MAX_MS:
+            pending += 1
+            continue
+        before, after = pair["baseline"], pair["posttest"]
+        valid = (
+            before is not None and after is not None
+            and before["independent"] and after["independent"]
+            and before["score"] is not None and after["score"] is not None
+            and after["novelty"] in ("isomorphic", "transfer")
+            and _instant(before["occurredAt"]) < start
+            and start + _EXPLICIT_MIN_MS <= _instant(after["occurredAt"]) <= start + _EXPLICIT_MAX_MS
+        )
+        if valid:
+            for arm in (before, after):
+                sid = arm["submission"]["id"]
+                if sid in seen_pair_submissions:
+                    raise ValueError("submission reused across pairs")
+                seen_pair_submissions.add(sid)
+                verification.append(arm["submission"])
+            eligible += 1
+            pair_differences.append((_instant(after["occurredAt"]), after["score"] - before["score"]))
+        else:
+            unresolved += 1
+    pair_weighted = []
+    for index, (at, diff) in enumerate(sorted(pair_differences)):
+        pair_weighted.append((_decay_weight(at, ref_ms or at, index, len(pair_differences)), diff, 1.0))
+    mu_pairs, n_eff_pairs, prob_pairs, _twp = _posterior(pair_weighted)
+    closed = eligible + unresolved
+    if closed > 0:
+        conservative_mean = (sum(diff for _at, diff in pair_differences) - unresolved) / closed
+        pair_total_w = sum(w for w, _d, _a in pair_weighted)
+        if pair_total_w > 0:
+            mu_pairs, prob_pairs = _normal_posterior(pair_total_w, conservative_mean)
+
+    # ---- verdict arbitration ----
+    last_evidence = max((at for at in (ref_ms, latest_direct_feedback) if at is not None), default=None)
+    pair_latest = max((at for at, _d in pair_differences), default=None)
+    if pair_latest is not None and (last_evidence is None or pair_latest > last_evidence):
+        last_evidence = pair_latest
+
+    lane2_positive = (eligible >= _MIN_PAIRS and mu_pairs >= _PROMOTE_MU and prob_pairs >= _PROMOTE_PROB)
+    stop_loss = negative_feedback > 0 or max_negative_streak >= 2 or resistance_total >= 2
+
+    # Asymmetric arbitration: negative evidence is decisive even against
+    # accumulated positive signals. Verdicts are polarity-aware — confirmation
+    # of an anti_pattern blacklist is itself an "anti_verified" outcome, while
+    # positive residue evidence contradicts it.
+    if stop_loss:
+        if polarity == "anti_pattern":
+            verdict = "anti_verified"
+            reason = "抵触与负残差证实该雷区，拉黑结论生效。"
+        else:
+            verdict = "demoted"
+            reason = "显式负反馈或连续负残差触发果断止损。"
+    elif last_evidence is not None and as_of - last_evidence > _STALE_MS:
+        # 60 days without new effectiveness evidence gates promotion itself:
+        # a candidate that sat untouched through the semester must not be
+        # promoted on stale measurements, and a verified playbook gently
+        # decays into review. Stop-loss above stays decisive even when old
+        # because explicit learner rejection does not expire.
+        verdict = "stale_review"
+        reason = "60 天无新证据，温和降权待复核。"
+    elif lane2_positive:
+        # Residuals are observational. Only the prospectively frozen comparison
+        # can establish that adopting this craft improves the outcome.
+        if polarity == "anti_pattern":
+            verdict = "demoted"
+            reason = "独立前后测显示该做法其实有效，解除雷区标记。"
+        else:
+            verdict = "verified"
+            reason = "独立前后测越过晋升门槛。"
+    else:
+        verdict = "inconclusive"
+        reason = "证据不足以晋升或止损。"
+
+    mu_hat = mu_residue if n_eff_residue >= n_eff_pairs else mu_pairs
+    n_eff = max(n_eff_residue, n_eff_pairs)
+    prob_positive = prob_residue if n_eff_residue >= n_eff_pairs else prob_pairs
+
+    def _iso(ms):
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{ms % 1000:03d}Z"
+
+    return {"kind": "value", "value": {
+        "playbookId": input["playbookId"],
+        "version": input["version"],
+        "strategyId": input["strategyId"],
+        "polarity": polarity,
+        "summary": {
+            "verdict": verdict,
+            "muHat": mu_hat,
+            "probPositive": prob_positive,
+            "nEff": n_eff,
+            "distinctDays": distinct_days,
+            "eligiblePairs": eligible,
+            "lastEvidenceAt": _iso(last_evidence) if last_evidence is not None else None,
+            "computedAt": input["asOf"],
+            "reason": reason,
+        },
+        "verificationRefs": verification,
     }}

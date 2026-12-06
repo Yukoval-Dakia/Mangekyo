@@ -1,15 +1,8 @@
 import { derivationId, type DerivationId, type FactId, type Json, type JsonObject, type ManifestInput, type Tick } from '@mangekyo/kernel';
-import type { ClassroomModelEvidence } from './classroom-evidence.ts';
+import type { ClassroomModelEvidence } from './skills/classroom-skill.ts';
 import type { TeachingModelStep } from './index.ts';
 
-export type TurnFactInput = {
-  kind: 'fact';
-  id: FactId;
-  rev: number;
-  accessEpoch: Tick;
-  mode: 'pinned' | 'following';
-};
-
+export type TurnFactInput = { kind: 'fact'; id: FactId; rev: number; accessEpoch: Tick; mode: 'pinned' | 'following' };
 export type TurnSlotInput = {
   kind: 'slot';
   slotType: string;
@@ -17,16 +10,9 @@ export type TurnSlotInput = {
   derivationId: DerivationId;
   mode: 'pinned' | 'following' | 'asof';
 };
-
 export type TurnRangeInput = Extract<ManifestInput, { kind: 'range' }>;
-
 export type TurnManifestInput = TurnFactInput | TurnSlotInput | TurnRangeInput;
-
-export type TurnFactWitness = {
-  ref: { id: FactId; rev: number };
-  accessEpoch: Tick;
-};
-
+export type TurnFactWitness = { ref: { id: FactId; rev: number }; accessEpoch: Tick };
 export type TurnWorkspaceWitness = {
   id: string;
   rev: number;
@@ -36,36 +22,21 @@ export type TurnWorkspaceWitness = {
   writeBasis?: true;
   jitBasis?: true;
 };
-
-export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = {
-  slot: TSlot;
-  facts: readonly TurnFactInput[];
-};
-
+export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = { slot: TSlot; facts: readonly TurnFactInput[] };
 export type TurnMemoryPacket<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   context?: string | undefined;
-  receipt: {
-    digest: string;
-    expiresAt?: string | null | undefined;
-    basis: readonly TWitness[];
-    sent: readonly { id: string }[];
-  };
+  receipt: { digest: string; expiresAt?: string | null | undefined; basis: readonly TWitness[]; sent: readonly { id: string }[] };
 };
-
 export type TurnTrackedReply<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   id: string;
   manifest: { inputs: readonly TurnManifestInput[] };
-  memoryBasis: {
-    ids: ReadonlySet<string>;
-    objects: readonly TWitness[];
-  };
+  memoryBasis: { ids: ReadonlySet<string>; objects: readonly TWitness[] };
 };
-
 export type ObservedClassroomItem<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   snapshot: { stateRev: number; prediction: ClassroomModelEvidence['prediction'] };
   source: TurnFactWitness;
   basis: readonly TurnManifestInput[];
-  notionWitnesses: readonly TWitness[];
+  externalWitnesses: readonly TWitness[];
   history: readonly { id: string; witness: TurnFactWitness; action: ClassroomModelEvidence['action'] }[];
   assessment?: { score: ClassroomModelEvidence['assessment']; derivationId?: string } | null | undefined;
   assessmentSlot?: { slot_type: string; slot_key: string; derivationId: string } | undefined;
@@ -83,100 +54,63 @@ export function createTurnWitnessLedger<
   canonicalKey: (input: TurnManifestInput) => string;
 }) {
   const { slotType, toInput, proofKey, canonicalKey } = options;
-  const inputs = new Map<string, TurnManifestInput>();
-  const assessments = new Map<string, TAssessment>();
-  const retention = new Map<string, TRetention>();
-  const notionWitnesses = new Map<string, TWitness>();
-  const memoryPackets: TMemoryPacket[] = [];
-  const learningReadBasis = new Map<string, TWitness>();
+  const inputs = new Map<string, TurnManifestInput>(),
+    assessments = new Map<string, TAssessment>();
+  const retention = new Map<string, TRetention>(),
+    externalWitnesses = new Map<string, TWitness>();
+  const memoryPackets: TMemoryPacket[] = [],
+    learningReadBasis = new Map<string, TWitness>();
   let protectWorkspaceDispatch = false;
 
-  const trackNotion = (witness: TWitness) => {
-    if (witness.type === 'capture.source') notionWitnesses.set(`${witness.id}:${witness.rev}`, witness);
+  const trackExternal = (w: TWitness) => {
+    if (w.type === 'capture.source') externalWitnesses.set(`${w.id}:${w.rev}`, w);
   };
-
-  function trackAssessment(basis: TAssessment) {
-    const { slot, facts } = basis;
-    assessments.set(slot.derivationId, basis);
-    inputs.set('assessment:' + slot.derivationId, slot);
-    for (const fact of facts) {
-      inputs.set(`assessment-fact:${fact.id}:${fact.rev}:${fact.accessEpoch}:${fact.mode}`, fact);
+  const trackWitness = (key: string, w: TWitness) => {
+    trackExternal(w);
+    inputs.set(key, toInput(w));
+  };
+  const trackSlotBasis = <T extends TurnSlotBasis>(map: Map<string, T>, prefix: string, basis: T) => {
+    map.set(basis.slot.derivationId, basis);
+    inputs.set(`${prefix}:${basis.slot.derivationId}`, basis.slot);
+    for (const f of basis.facts) inputs.set(`${prefix}-fact:${f.id}:${f.rev}:${f.accessEpoch}:${f.mode}`, f);
+  };
+  const trackAssessment = (basis: TAssessment) => trackSlotBasis(assessments, 'assessment', basis);
+  const trackRetention = (basis: TRetention) => trackSlotBasis(retention, 'retention', basis);
+  const trackFact = (id: string, fact: TurnFactWitness, mode: 'pinned' | 'following' = 'following') => {
+    inputs.set(id, { kind: 'fact', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode });
+  };
+  const trackFeedback = (id: string, reply: TurnTrackedReply<TWitness>) => {
+    inputs.set('feedback:' + id, { kind: 'slot', slotType, slotKey: id, derivationId: derivationId(reply.id), mode: 'following' });
+    for (const i of reply.manifest.inputs) {
+      if (i.kind === 'fact' && reply.memoryBasis.ids.has(i.id)) inputs.set(`feedback-basis:${i.id}:${i.rev}:${i.accessEpoch}:${i.mode}`, i);
     }
-  }
-
-  function trackRetention(basis: TRetention) {
-    const { slot, facts } = basis;
-    retention.set(slot.derivationId, basis);
-    inputs.set('retention:' + slot.derivationId, slot);
-    for (const fact of facts) {
-      inputs.set(`retention-fact:${fact.id}:${fact.rev}:${fact.accessEpoch}:${fact.mode}`, fact);
-    }
-  }
-
-  function trackFact(id: string, fact: TurnFactWitness, mode: 'pinned' | 'following' = 'following') {
-    inputs.set(id, {
-      kind: 'fact',
-      id: fact.ref.id,
-      rev: fact.ref.rev,
-      accessEpoch: fact.accessEpoch,
-      mode,
-    });
-  }
-
-  function trackFeedback(id: string, reply: TurnTrackedReply<TWitness>) {
-    inputs.set('feedback:' + id, {
-      kind: 'slot',
-      slotType,
-      slotKey: id,
-      derivationId: derivationId(reply.id),
-      mode: 'following',
-    });
-    for (const input of reply.manifest.inputs) {
-      if (input.kind === 'fact' && reply.memoryBasis.ids.has(input.id)) {
-        inputs.set(`feedback-basis:${input.id}:${input.rev}:${input.accessEpoch}:${input.mode}`, input);
-      }
-    }
-    for (const witness of reply.memoryBasis.objects) {
-      trackNotion(witness);
-      inputs.set(`feedback-object:${witness.id}:${witness.rev}:${witness.mode}`, toInput(witness));
-    }
+    for (const w of reply.memoryBasis.objects) trackWitness(`feedback-object:${w.id}:${w.rev}:${w.mode}`, w);
     if (reply.memoryBasis.ids.size) protectWorkspaceDispatch = true;
-  }
-
-  function trackWorkspace(witness: TWitness, checkAtDispatch?: true) {
-    trackNotion(witness);
-    inputs.set('workspace:' + proofKey(witness), toInput(witness));
+  };
+  const trackWorkspace = (w: TWitness, checkAtDispatch?: true) => {
+    trackWitness('workspace:' + proofKey(w), w);
     if (checkAtDispatch) protectWorkspaceDispatch = true;
-  }
-
-  function trackMemory(packet: TMemoryPacket) {
+  };
+  const trackMemory = (packet: TMemoryPacket) => {
     memoryPackets.push(packet);
-    for (const entry of packet.receipt.basis) {
-      trackNotion(entry);
-      inputs.set(`learning-memory:${entry.id}:${entry.rev}`, toInput(entry));
-    }
-  }
-
-  function trackJitBasis(basis: readonly TWitness[]) {
+    for (const e of packet.receipt.basis) trackWitness(`learning-memory:${e.id}:${e.rev}`, e);
+  };
+  const trackJitBasis = (basis: readonly TWitness[]) => {
     for (const item of basis) {
-      trackNotion(item);
+      trackExternal(item);
       const input = toInput(item);
       inputs.set('jit:' + canonicalKey(input), input);
     }
-  }
-
-  function trackClassroomSources(basis: readonly TWitness[]) {
-    for (const witness of basis) {
-      inputs.set('classroom-source:' + witness.id, toInput(witness));
-    }
-  }
-
-  function trackClassroomAdjust(observed: readonly ObservedClassroomItem<TWitness>[]): ClassroomModelEvidence[] {
-    const evidence: ClassroomModelEvidence[] = [];
-    for (const item of observed) {
+  };
+  const trackClassroomSources = (basis: readonly TWitness[]) => {
+    for (const w of basis) inputs.set('classroom-source:' + w.id, toInput(w));
+  };
+  const trackClassroomAdjust = (observed: readonly ObservedClassroomItem<TWitness>[]): ClassroomModelEvidence[] => {
+    protectWorkspaceDispatch = true;
+    return observed.map(item => {
       trackFact(item.source.ref.id, item.source, 'pinned');
-      for (const input of item.basis) inputs.set('classroom:' + canonicalKey(input), input);
-      item.notionWitnesses.forEach(trackNotion);
+      for (const i of item.basis) inputs.set('classroom:' + canonicalKey(i), i);
+      item.externalWitnesses.forEach(trackExternal);
       for (const row of item.history) trackFact(row.id, row.witness, 'pinned');
       if (item.assessmentSlot) {
         inputs.set('classroom-score:' + item.assessmentSlot.derivationId, {
@@ -187,29 +121,21 @@ export function createTurnWitnessLedger<
           mode: 'following',
         });
       }
-      evidence.push({
+      return {
         mountId: item.source.ref.id,
         stateRev: item.snapshot.stateRev,
         action: item.history.at(-1)?.action,
         prediction: item.snapshot.prediction,
         assessment: item.assessment?.score ?? null,
-      });
-    }
-    protectWorkspaceDispatch = true;
-    return evidence;
-  }
+      };
+    });
+  };
 
-  function keepLearningBasis(witness: TWitness) {
+  const keepLearningBasis = (witness: TWitness) => {
     learningReadBasis.set(proofKey(witness), witness);
-  }
-
-  function draftBasis() {
-    return [...inputs.values()].flatMap(input =>
-      input.kind === 'fact' ? [{ id: input.id, rev: input.rev, epoch: input.accessEpoch }] : [],
-    );
-  }
-
-  function pageBasis(turnKey: string, memoryBasis: readonly TWitness[] = [], jitBasis: readonly TWitness[] = []) {
+  };
+  const draftBasis = () => [...inputs.values()].flatMap(i => (i.kind === 'fact' ? [{ id: i.id, rev: i.rev, epoch: i.accessEpoch }] : []));
+  const pageBasis = (turnKey: string, memoryBasis: readonly TWitness[] = [], jitBasis: readonly TWitness[] = []) => {
     const turnInput = inputs.get(turnKey);
     return [
       ...(turnInput?.kind === 'fact'
@@ -218,71 +144,60 @@ export function createTurnWitnessLedger<
       ...memoryBasis,
       ...jitBasis,
     ];
-  }
-
-  function mergedWorkspaceBasis(workspaceBasis?: readonly TWitness[]) {
-    if (!workspaceBasis?.length && !notionWitnesses.size) return undefined;
-    return [
-      ...new Map([...notionWitnesses.values(), ...(workspaceBasis ?? [])].map(witness => [proofKey(witness), witness])).values(),
-    ];
-  }
-
-  function sourceIdsForDigest(workspaceBasis: readonly { id: string }[] | undefined, memoryId: string) {
-    return [
-      ...(workspaceBasis ?? []).filter(item => item.id !== memoryId),
-      ...memoryPackets.flatMap(packet => packet.receipt.sent),
-    ].map(item => item.id);
-  }
-
-  function hasExpiredMemory(nowIso: string) {
-    return memoryPackets.some(item => item.receipt.expiresAt && item.receipt.expiresAt <= nowIso);
-  }
-
-  function buildStepBasis(params: {
+  };
+  const mergedWorkspaceBasis = (workspaceBasis?: readonly TWitness[]) =>
+    !workspaceBasis?.length && !externalWitnesses.size
+      ? undefined
+      : [...new Map([...externalWitnesses.values(), ...(workspaceBasis ?? [])].map(w => [proofKey(w), w])).values()];
+  const sourceIdsForDigest = (workspaceBasis: readonly { id: string }[] | undefined, memoryId?: string) =>
+    [...(workspaceBasis ?? []).filter(i => !memoryId || i.id !== memoryId), ...memoryPackets.flatMap(p => p.receipt.sent)].map(i => i.id);
+  const hasExpiredMemory = (nowIso: string) => memoryPackets.some(i => i.receipt.expiresAt && i.receipt.expiresAt <= nowIso);
+  const buildStepBasis = ({
+    step,
+    jitReceipt,
+    selectionReceipt,
+    hasMemorySend,
+  }: {
     step: TeachingModelStep;
     jitReceipt?: Json | undefined;
     selectionReceipt: readonly JsonObject[];
     hasMemorySend: boolean;
-  }): JsonObject {
-    const { step, jitReceipt, selectionReceipt, hasMemorySend } = params;
-    return {
-      ...(step.jitContext && jitReceipt !== undefined ? { jitBasis: jitReceipt } : {}),
-      ...(selectionReceipt.length ? { notionBasis: [...selectionReceipt] } : {}),
-      ...(hasMemorySend ? { memoryBasis: memoryPackets.flatMap(packet => packet.receipt.basis) as unknown as Json } : {}),
-      ...(assessments.size ? { assessmentBasis: [...assessments.values()] as unknown as Json } : {}),
-      ...(retention.size ? { retentionBasis: [...retention.values()] as unknown as Json } : {}),
-    };
-  }
-
-  function buildMemorySend(params: {
+  }): JsonObject => ({
+    ...(step.jitContext && jitReceipt !== undefined ? { jitBasis: jitReceipt } : {}),
+    ...(selectionReceipt.length ? { externalBasis: [...selectionReceipt] } : {}),
+    ...(hasMemorySend ? { memoryBasis: memoryPackets.flatMap(p => p.receipt.basis) as unknown as Json } : {}),
+    ...(assessments.size ? { assessmentBasis: [...assessments.values()] as unknown as Json } : {}),
+    ...(retention.size ? { retentionBasis: [...retention.values()] as unknown as Json } : {}),
+  });
+  const buildMemorySend = ({
+    step,
+    learningMemoryContext,
+    purpose,
+    providerId,
+    protocol,
+    workspaceRevision,
+  }: {
     step: TeachingModelStep;
     learningMemoryContext?: string | undefined;
     purpose: string;
     providerId: string;
     protocol: string;
     workspaceRevision?: string | undefined;
-  }): JsonObject | undefined {
-    const { step, learningMemoryContext, purpose, providerId, protocol, workspaceRevision } = params;
-    if (!step.learningMemory || !learningMemoryContext) return undefined;
-    return {
-      purpose,
-      recipient: {
-        id: providerId,
-        endpoint: step.provider,
-        protocol,
-        model: step.model,
-        workspaceRevision: workspaceRevision!,
-      },
-      requestDigest: step.requestDigest,
-      fragments: memoryPackets.flatMap(packet => packet.receipt.sent) as unknown as Json,
-    };
-  }
+  }): JsonObject | undefined =>
+    !step.learningMemory || !learningMemoryContext
+      ? undefined
+      : {
+          purpose,
+          recipient: { id: providerId, endpoint: step.provider, protocol, model: step.model, workspaceRevision: workspaceRevision! },
+          requestDigest: step.requestDigest,
+          fragments: memoryPackets.flatMap(p => p.receipt.sent) as unknown as Json,
+        };
 
   return {
     inputs,
     assessments,
     retention,
-    notionWitnesses,
+    externalWitnesses,
     memoryPackets,
     learningReadBasis,
     get protectWorkspaceDispatch() {
@@ -291,10 +206,9 @@ export function createTurnWitnessLedger<
     markWorkspaceDispatch() {
       protectWorkspaceDispatch = true;
     },
-    needsFreshEvidence(hasJit: boolean, hasMemorySend: boolean) {
-      return Boolean(hasJit || notionWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend);
-    },
-    trackNotion,
+    needsFreshEvidence: (hasJit: boolean, hasMemorySend: boolean) =>
+      Boolean(hasJit || externalWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend),
+    trackExternal,
     trackAssessment,
     trackRetention,
     trackFact,

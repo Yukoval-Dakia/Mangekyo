@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest';
-import {assessWithAgent} from './assessment-agent.ts';
+import { assessWithAgent } from './skills/assessment-skill.ts';
 import {bodyOf, chatReply, deps, mockChat, toolCall, watchFetch} from './test/chat.ts';
 
 it.each([
@@ -67,4 +67,37 @@ it('admits witnessed 5-value error_stage and rejects invalid or full-credit valu
   expect((await run({verdict:'partial', checks})).errorStage).toBeUndefined();
   expect((await run({verdict:'correct', error_stage:'execution', checks:[{criterion:'答案', status:'correct', reference:'50', quote:'50'}]}, '50')).errorStage).toBeUndefined();
   expect(await run({verdict:'partial', error_stage:'guessing', checks})).toMatchObject({verdict:'pending'});
+});
+
+it.each([
+  ['moduleScope', '政治与法治', '经济与社会', '说明政府依法行政', 'modeling'],
+  ['requiredActor', '基层政府', '村委会', '基层政府管理村务', 'reading'],
+] as const)('applies the %s hard gate to an otherwise full-score model grade', async (field, value, expected, quote, errorStage) => {
+  mockChat(() => JSON.stringify({ verdict: 'correct', gates: { [field]: { value, quote } },
+    checks: [{ criterion: '原理', status: 'correct', reference: '解释原理', quote, earned: 4, possible: 4 }] }));
+  const outcome = await assessWithAgent({ question: '结合材料回答', answer: quote, rubric: '总分4分。', [field]: expected }, deps);
+  expect(outcome).toMatchObject({ verdict: 'incorrect', score: { earned: 0, maximum: 4 }, errorStage, evidence: [quote] });
+});
+
+it.each([false, true])('grounds linked criteria in their frozen paragraph spans (quoted=%s)', async quoted => {
+  const quote = quoted ? '村民代表参加议事会，体现民主协商。' : '体现民主协商。';
+  mockChat(() => JSON.stringify({ verdict: quoted ? 'correct' : 'partial', checks: [
+    { criterion: '原理', status: 'correct', reference: '民主协商', quote: '民主协商', earned: 2, possible: 2 },
+    { criterion: '材料', criterionRef: 'link', status: quoted ? 'correct' : 'incorrect', reference: '引用活动',
+      quote, earned: quoted ? 2 : 0, possible: 2, ...(quoted ? { materialQuote: '参加议事会' } : { principleMet: true }) },
+  ] }));
+  const outcome = await assessWithAgent({ question: '结合材料解释', answer: quote, rubric: '总分4分。',
+    criterionRef: { link: { paragraphId: 'p2', charSpan: [0, 9] } }, paragraphs: { p2: '村民代表参加议事会。' } }, deps);
+  if (quoted) expect(outcome).toMatchObject({ verdict: 'correct', score: { earned: 4, maximum: 4 },
+    materialEvidence: [{ criterionRef: 'link', paragraphId: 'p2', charSpan: [0, 9], materialQuote: '参加议事会', quote }] });
+  else expect(outcome).toMatchObject({ verdict: 'partial', score: { earned: 2, maximum: 4 }, errorStage: 'expression' });
+});
+
+it('rejects a valid material quotation when it falls outside the criterion span', async () => {
+  const answer = '开会并投票。';
+  mockChat(() => JSON.stringify({ verdict: 'correct', checks: [{ criterion: '材料', criterionRef: 'link',
+    status: 'correct', reference: '会议记录', quote: answer, materialQuote: '投票' }] }));
+  const result = await assessWithAgent({ question: '引用材料', answer, rubric: '结合指定材料。',
+    criterionRef: { link: { paragraphId: 'p', charSpan: [0, 2] } }, paragraphs: { p: answer } }, deps);
+  expect(result).toMatchObject({ verdict: 'pending', evidence: [] });
 });

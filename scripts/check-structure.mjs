@@ -3,34 +3,56 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { checkNoOrphanWiring } from './no-orphan-wiring.mjs';
 
-const MAX_SOURCE_LINES = 15_000;
-const MAX_RUNTIME_LINES = 8_000;
-const MAX_WEB_LINES = 48_000;
-const MAX_WEB_FILE_LINES = 1_650;
+const DEFAULT_MAX_SOURCE_LINES = 15_000;
+const DEFAULT_MAX_RUNTIME_LINES = 8_000;
+const DEFAULT_MAX_SHARED_LINES = 2_000;
+const DEFAULT_MAX_WEB_LINES = 48_000;
+const DEFAULT_MAX_WEB_FILE_LINES = 1_650;
+const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
+const MAX_CODE_LINE_LENGTH = 220;
+
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
-const WEB_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
-const WEB_GENERATED_PATTERN = /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
-const TEST_FILE_PATTERN = /(?:^|[./_-])(?:test|spec|tests|specs)(?:[./_-]|$)|\.d\.ts$/i;
-const TEST_DIR_PATTERN = /(?:^|[./_-])(?:test|tests|spec|specs|__tests__|fixtures)(?:[./_-]|$)/i;
-const GENERATED_DIR_PATTERN = /(?:^|[./_-])(?:dist|build|out|coverage|node_modules)(?:[./_-]|$)|\.min\.[cm]?[jt]sx?$/i;
+const WEB_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.css']);
+const WEB_JS_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
+
+const TEST_FILE_PATTERN =
+  /(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|\.(?:test|spec|contract)\.[cm]?[jt]sx?$|\.d\.ts$/i;
+const GENERATED_DIR_PATTERN =
+  /(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
+
+const HOST_FILE_PATTERN = /(?:^|\/)[^/]+-host\.[cm]?[jt]sx?$/i;
+const SMUGGLED_HOST_FILE_PATTERN =
+  /(?:^|\/)(?:[^/]+-host(?:-[^/]+)?|studio-[^/]+)\.[cm]?[jt]sx?$/i;
+const CORE_DML_PATTERN =
+  /\b(?:INSERT\s+INTO|UPDATE(?:\s+ONLY)?|DELETE\s+FROM(?:\s+ONLY)?)\s+(?:(?:[A-Za-z_][A-Za-z0-9_]*|"[^"]+"|\$\{\.\.\.\})\.)?"?(?:facts|fact_revs|derivations|slot_state|effects|work)"?\b/gi;
+
 const KERNEL_PACKAGE = '@mangekyo/kernel';
-const LEGACY_PACKED_COUNTS = new Map([
-  ['modules/activity/workbook-capsules.ts', 1], ['modules/content/archetype-folding.ts', 1],
-  ['modules/content/code-sandbox-contract.ts', 1], ['modules/content/dual-backtrace.ts', 1],
-  ['executors/document-extraction/vision-ocr.ts', 2], ['executors/teaching/onboarding-agent.ts', 2],
-  ['runtime/studio/http.ts', 1], ['runtime/studio/intake.ts', 2],
-  ['runtime/studio/memory-gateway.ts', 1], ['runtime/studio/python-attempts.ts', 2],
-  ['runtime/studio/research-correction.ts', 1], ['runtime/studio/research-triage-host.ts', 1],
-  ['runtime/studio/retention-workbook.ts', 1], ['runtime/studio/server.ts', 2],
-  ['runtime/studio/stream.ts', 2], ['runtime/studio/teach.ts', 1],
-  ['runtime/studio/turn-memory.ts', 1], ['runtime/studio/workbook-diagnosis.ts', 1],
-  ['runtime/studio/workspace-access.ts', 2], ['runtime/studio/workspace-agent.ts', 2],
+const CONTRACTS_PACKAGE = '@mangekyo/contracts';
+const RATCHET_REL_PATH = path.join('scripts', 'ratchet-baselines.json');
+const WORKSPACE_CATEGORIES = ['modules', 'executors', 'runtime', 'surfaces', 'packages'];
+const SEMANTIC_RATCHET_KEYS = [
+  'fakeModuleExports',
+  'nonKernelRawSqlCalls',
+  'nonKernelCoreDmlWrites',
+  'smuggledHostFiles',
+  'modulePortsBags',
+  'studioServiceLocatorCalls',
+  'overlongCodeLines',
+];
+
+const LEGACY_SHARED_IMPORTS = new Set([
+  'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/views/assessment-values.ts',
 ]);
 
+function normalizeRel(relPath) {
+  return relPath.split(path.sep).join('/');
+}
+
 function isTestOrGeneratedPath(relPath) {
-  const normalized = relPath.split(path.sep).join('/');
-  return TEST_FILE_PATTERN.test(normalized) || TEST_DIR_PATTERN.test(normalized) || GENERATED_DIR_PATTERN.test(normalized);
+  const normalized = normalizeRel(relPath);
+  return TEST_FILE_PATTERN.test(normalized) || GENERATED_DIR_PATTERN.test(normalized);
 }
 
 function isSourceFile(relPath) {
@@ -40,9 +62,21 @@ function isSourceFile(relPath) {
 
 function isWebSourceFile(relPath) {
   const ext = path.extname(relPath).toLowerCase();
-  const normalized = relPath.split(path.sep).join('/');
-  const webTestPattern = /(?:^|[./_-])(?:test|spec)(?:[./_-]|$)|(?:^|[./_-])(?:fixtures|__tests__)(?:[./_-]|$)/i;
-  return WEB_SOURCE_EXTENSIONS.has(ext) && !webTestPattern.test(normalized) && !WEB_GENERATED_PATTERN.test(normalized);
+  return WEB_SOURCE_EXTENSIONS.has(ext) && !isTestOrGeneratedPath(relPath);
+}
+
+async function listSubdirectories(dir) {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+    .map(entry => ({ dir: path.join(dir, entry.name), name: entry.name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function listSourceFiles(dir, baseDir = dir, predicate = isSourceFile) {
@@ -66,6 +100,28 @@ async function listSourceFiles(dir, baseDir = dir, predicate = isSourceFile) {
   return results;
 }
 
+async function fileExists(targetPath) {
+  try {
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadRatchetBaselines(rootDir) {
+  const filePath = path.join(rootDir, RATCHET_REL_PATH);
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    return { exists: true, path: filePath, data: JSON.parse(raw) };
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { exists: false, path: filePath, data: null };
+    }
+    throw error;
+  }
+}
+
 async function readPackageName(dir) {
   try {
     const manifest = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
@@ -76,15 +132,8 @@ async function readPackageName(dir) {
 }
 
 async function workspacePackageNames(dir) {
-  let entries;
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch (error) {
-    if (error?.code === 'ENOENT') return new Set();
-    throw error;
-  }
-  const names = await Promise.all(entries.filter(entry => entry.isDirectory())
-    .map(entry => readPackageName(path.join(dir, entry.name))));
+  const subdirs = await listSubdirectories(dir);
+  const names = await Promise.all(subdirs.map(entry => readPackageName(entry.dir)));
   return new Set(names.filter(Boolean));
 }
 
@@ -100,11 +149,14 @@ function literalText(node) {
   return null;
 }
 
+function lineOf(sourceFile, node) {
+  return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+}
+
 // Returns { specifiers: string[], dynamicUnknown: number } for one source file.
 // import('expr') / require(expr) with a non-literal argument is counted in
 // dynamicUnknown so module callers can fail closed.
-function scanSpecifiers(filePath, source) {
-  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
+function scanSpecifiers(sourceFile) {
   const specifiers = [];
   let dynamicUnknown = 0;
   const visit = node => {
@@ -154,9 +206,13 @@ function isForbiddenRuntimePattern(node) {
     const member = ts.isPropertyAccessExpression(node)
       ? node.name.text
       : ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : null;
-    if (member === 'env' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) return 'process.env';
+    if (member === 'env' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) {
+      return 'process.env';
+    }
     if (member === 'fetch' && ['globalThis', 'global', 'window', 'self'].includes(target)) return 'global fetch';
-    if (member === 'argv' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) return 'process.argv';
+    if (member === 'argv' && (target === 'process' || target === 'globalThis.process' || target === 'global.process')) {
+      return 'process.argv';
+    }
     if (member === 'sendBeacon' && target === 'navigator') return 'navigator.sendBeacon';
     if (member === 'cookie' && target === 'document') return 'document.cookie';
     if (member === 'localStorage' || member === 'sessionStorage' || member === 'indexedDB') {
@@ -165,7 +221,7 @@ function isForbiddenRuntimePattern(node) {
   }
   if (ts.isIdentifier(node)) {
     if (['XMLHttpRequest', 'WebSocket', 'EventSource'].includes(node.text)) return node.text;
-    if (node.text === 'fetch' || node.text === 'localStorage' || node.text === 'sessionStorage' || node.text === 'indexedDB') return node.text;
+    if (['fetch', 'localStorage', 'sessionStorage', 'indexedDB'].includes(node.text)) return node.text;
   }
   if (ts.isCallExpression(node)) {
     const callee = node.expression;
@@ -174,18 +230,13 @@ function isForbiddenRuntimePattern(node) {
   return null;
 }
 
-// Module-only runtime boundary: environment reads, network globals, storage.
-// Property names inside string literals or comments are not AST nodes, so
-// they cannot trigger this. `ctx.fetch` style member calls on non-global
-// receivers are ignored; only bare/global receivers match.
-function findForbiddenRuntimeAccess(filePath, source) {
-  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
+// Module/contracts runtime boundary: environment reads, network globals, storage.
+function findForbiddenRuntimeAccess(relToRoot, sourceFile) {
   const violations = [];
   const visit = node => {
     const hit = isForbiddenRuntimePattern(node);
     if (hit) {
-      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      violations.push(`${filePath}:${line + 1}: forbidden runtime access "${hit}"`);
+      violations.push(`${relToRoot}:${lineOf(sourceFile, node)}: forbidden runtime access "${hit}"`);
     }
     ts.forEachChild(node, visit);
   };
@@ -207,8 +258,7 @@ function isExecutableStatement(statement) {
     ts.isDebuggerStatement(statement) || ts.isLabeledStatement(statement);
 }
 
-function findPackedExecutableStatements(filePath, source) {
-  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
+function findPackedExecutableStatements(relToRoot, sourceFile) {
   const packed = [];
   const inspect = statements => {
     const byLine = new Map();
@@ -220,62 +270,315 @@ function findPackedExecutableStatements(filePath, source) {
       byLine.set(line, entries);
     }
     for (const [line, entries] of byLine) {
-      if (entries.length >= 3) packed.push(`${filePath}:${line + 1}: ${entries.length} executable statements share one line`);
+      if (entries.length >= 3) packed.push(`${relToRoot}:${line + 1}: ${entries.length} executable statements share one line`);
     }
   };
   const visit = node => {
-    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) inspect(node.statements);
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isCaseClause(node) || ts.isDefaultClause(node)) {
+      inspect(node.statements);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  const allowed = LEGACY_PACKED_COUNTS.get(filePath) ?? 0;
-  return packed.length > allowed ? packed.slice(allowed) : [];
+  return packed;
 }
 
-function legacyWebImportAllowed(relToRoot, specifier) {
-  const allowed = new Set([
-    'surfaces/web/src/expected-view.tsx|../../../modules/activity/workbook-values.ts',
+// AST-aware anti-compression check: detects production code lines exceeding MAX_CODE_LINE_LENGTH
+// while excluding pure comment lines and lines dominated by a single unbroken string/template/regex/JSX-text literal.
+function findOverlongCodeLines(relToRoot, sourceFile, source, limit = MAX_CODE_LINE_LENGTH) {
+  const lines = source.split('\n');
+  const candidateLines = new Set();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.length <= limit) continue;
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+    candidateLines.add(i);
+  }
+  if (candidateLines.size === 0) return [];
+
+  const exempt = new Set();
+  const visit = node => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node) ||
+      ts.isRegularExpressionLiteral(node) ||
+      ts.isJsxText(node)
+    ) {
+      const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
+      for (let ln = start.line; ln <= end.line; ln += 1) {
+        if (!candidateLines.has(ln)) continue;
+        const lineLen = lines[ln].length;
+        const colStart = ln === start.line ? start.character : 0;
+        const colEnd = ln === end.line ? end.character : lineLen;
+        if (colEnd - colStart >= Math.max(140, lineLen * 0.55)) {
+          exempt.add(ln);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  const hits = [];
+  for (const ln of candidateLines) {
+    if (!exempt.has(ln)) {
+      hits.push(`${relToRoot}:${ln + 1}: ${lines[ln].length} chars exceeds ${limit}-char code line ceiling`);
+    }
+  }
+  return hits;
+}
+
+function collectExportTargets(value, out) {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) collectExportTargets(child, out);
+  }
+}
+
+async function scanFakeModuleExports(moduleDirs) {
+  const hits = [];
+  const allowedPrefixes = ['./facts/', './slots/', './views/'];
+  for (const { dir, name } of moduleDirs) {
+    const pkgPath = path.join(dir, 'package.json');
+    let manifest;
+    try {
+      manifest = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    const exportsField = manifest?.exports;
+    if (!exportsField || typeof exportsField !== 'object') continue;
+    for (const [exportKey, exportVal] of Object.entries(exportsField)) {
+      const prefix = allowedPrefixes.find(candidate => exportKey.startsWith(candidate));
+      if (!prefix) continue;
+      const expectedDir = prefix.slice(2);
+      const targets = [];
+      collectExportTargets(exportVal, targets);
+      const valid = targets.length > 0 && targets.every(target => (
+        target.startsWith('./') && path.posix.normalize(target).startsWith(expectedDir)
+      ));
+      if (!valid) {
+        hits.push(`modules/${name}/package.json: export "${exportKey}" -> ${JSON.stringify(exportVal)}`);
+      }
+    }
+  }
+  return hits;
+}
+
+function isBusQueryCall(callNode) {
+  const callee = callNode.expression;
+  const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)
+    ? callee.expression
+    : null;
+  if (!receiver) return false;
+
+  const isCreateBusScopeCall =
+    ts.isCallExpression(receiver) && (
+      (ts.isIdentifier(receiver.expression) && receiver.expression.text === 'createBusScope') ||
+      (ts.isPropertyAccessExpression(receiver.expression) && receiver.expression.name.text === 'createBusScope')
+    );
+  const isBusIdentifier =
+    (ts.isIdentifier(receiver) && /^bus(?:Scope)?$/i.test(receiver.text)) ||
+    (ts.isPropertyAccessExpression(receiver) && /^bus(?:Scope)?$/i.test(receiver.name.text));
+  if (!isCreateBusScopeCall && !isBusIdentifier) return false;
+
+  const firstArg = callNode.arguments[0];
+  if (!firstArg) return false;
+  if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg) || ts.isTemplateExpression(firstArg)) {
+    return false;
+  }
+  if (ts.isObjectLiteralExpression(firstArg)) {
+    const hasSqlKey = firstArg.properties.some(prop => {
+      if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) return false;
+      const propName = ts.isIdentifier(prop.name) ? prop.name.text : literalText(prop.name);
+      return propName === 'text' || propName === 'sql';
+    });
+    return !hasSqlKey;
+  }
+  return isCreateBusScopeCall;
+}
+
+function findRawSqlCalls(relToRoot, sourceFile) {
+  const hits = [];
+  const visit = node => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const isQueryProp = ts.isPropertyAccessExpression(callee) && callee.name.text === 'query';
+      const isQueryIndex = ts.isElementAccessExpression(callee) && literalText(callee.argumentExpression) === 'query';
+      if ((isQueryProp || isQueryIndex) && !isBusQueryCall(node)) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
+function findCoreDmlWrites(relToRoot, sourceFile) {
+  const hits = [];
+  const visit = node => {
+    let text = null;
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      text = node.text;
+    } else if (ts.isTemplateExpression(node)) {
+      text = node.head.text + node.templateSpans.map(span => '${...}' + span.literal.text).join('');
+    }
+    if (text !== null) {
+      for (const match of text.matchAll(CORE_DML_PATTERN)) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${match[0]}`);
+      }
+      if (ts.isTemplateExpression(node)) {
+        for (const span of node.templateSpans) visit(span.expression);
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
+function isFunctionTypeNode(typeNode) {
+  if (!typeNode) return false;
+  if (ts.isFunctionTypeNode(typeNode)) return true;
+  if (ts.isParenthesizedTypeNode(typeNode)) return isFunctionTypeNode(typeNode.type);
+  if (ts.isUnionTypeNode(typeNode)) return typeNode.types.some(part => isFunctionTypeNode(part));
+  return false;
+}
+
+function countFunctionMembers(members) {
+  let count = 0;
+  for (const member of members) {
+    if (ts.isMethodSignature(member)) count += 1;
+    else if (ts.isPropertySignature(member) && isFunctionTypeNode(member.type)) count += 1;
+  }
+  return count;
+}
+
+function countFunctionPropsInType(typeNode) {
+  if (!typeNode) return 0;
+  if (ts.isTypeLiteralNode(typeNode)) return countFunctionMembers(typeNode.members);
+  if (ts.isParenthesizedTypeNode(typeNode)) return countFunctionPropsInType(typeNode.type);
+  if (ts.isIntersectionTypeNode(typeNode)) {
+    return typeNode.types.reduce((sum, part) => sum + countFunctionPropsInType(part), 0);
+  }
+  if (
+    ts.isTypeReferenceNode(typeNode) &&
+    ts.isIdentifier(typeNode.typeName) &&
+    ['Readonly', 'Partial', 'Required'].includes(typeNode.typeName.text) &&
+    typeNode.typeArguments?.length === 1
+  ) {
+    return countFunctionPropsInType(typeNode.typeArguments[0]);
+  }
+  return 0;
+}
+
+function isExecutableFunctionLike(node) {
+  return ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node);
+}
+
+function findModulePortsBags(relToRoot, sourceFile) {
+  const hits = [];
+  const visit = node => {
+    if (ts.isInterfaceDeclaration(node)) {
+      const name = node.name.text;
+      const fnCount = countFunctionMembers(node.members);
+      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: interface ${name} (${fnCount} fns)`);
+      }
+    } else if (ts.isTypeAliasDeclaration(node)) {
+      const name = node.name.text;
+      const fnCount = countFunctionPropsInType(node.type);
+      if (/(?:Ports|Deps)$/.test(name) || fnCount >= 3) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: type ${name} (${fnCount} fns)`);
+      }
+    } else if (ts.isParameter(node) && isExecutableFunctionLike(node.parent) && node.type) {
+      const fnCount = countFunctionPropsInType(node.type);
+      if (fnCount >= 3) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: inline parameter bag (${fnCount} fns)`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
+function findServiceLocatorCalls(relToRoot, sourceFile) {
+  const hits = [];
+  const visit = node => {
+    if (ts.isCallExpression(node)) {
+      let calleeName = null;
+      if (ts.isIdentifier(node.expression)) calleeName = node.expression.text;
+      else if (ts.isPropertyAccessExpression(node.expression)) calleeName = node.expression.name.text;
+      else if (ts.isElementAccessExpression(node.expression)) {
+        calleeName = literalText(node.expression.argumentExpression);
+      }
+      if (calleeName === 'registerStudioService' || calleeName === 'requireService') {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${calleeName}()`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
+function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
+  const key = `${relToRoot}|${specifier}`;
+  if (key === 'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts') return true;
+  if (!typeOnly) return false;
+  const typeOnlyAllowed = new Set([
     'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
-    'surfaces/web/src/workbook.tsx|../../../modules/activity/workbook-values.ts',
-    'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts',
     'surfaces/web/src/starter.tsx|../../../modules/activity/practice-values.ts',
-    'surfaces/web/src/bank-question.tsx|../../../modules/activity/assessment-values',
-    'surfaces/web/src/bank-question.tsx|../../../modules/activity/workbook-values',
+    'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/assessment-values',
+    'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/workbook-values',
     'surfaces/web/src/concept-reading.tsx|../../../modules/activity/source-values',
-    'surfaces/web/src/textbook/pulse-projection.ts|../../../../modules/activity/source-values',
-    'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/workbook-values',
-    'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/retention',
-    'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/workbook-values',
-    'surfaces/web/src/research.tsx|../../../modules/activity/workbook-values.ts',
-    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-page.ts',
+    'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/views/workbook-values',
+    'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/views/retention',
+    'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/views/workbook-values',
+    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/views/textbook-page.ts',
     'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-edits.ts',
   ]);
-  return allowed.has(`${relToRoot}|${specifier}`);
+  return typeOnlyAllowed.has(key);
 }
 
-function webBoundaryViolations(filePath, source, rootDir) {
-  const relToRoot = path.relative(rootDir, filePath).split(path.sep).join('/');
-  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
+function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames) {
+  const relToRoot = normalizeRel(path.relative(rootDir, filePath));
   const violations = [];
   const report = (node, message) => {
-    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-    violations.push(`${relToRoot}:${line + 1}: ${message}`);
+    violations.push(`${relToRoot}:${lineOf(sourceFile, node)}: ${message}`);
   };
+  const webSafeKernelSubpaths = new Set(['presentation-contract', 'sse-parser']);
   const packageViolation = (node, specifier, typeOnly) => {
     const packageName = packageNameOf(specifier);
-    if (packageName === KERNEL_PACKAGE && (!typeOnly || subpathOf(specifier, KERNEL_PACKAGE) !== '')) {
-      report(node, `web may only use a pure type import/export from "${KERNEL_PACKAGE}"`);
+    if (contractsNames.has(packageName)) return;
+    const subpath = subpathOf(specifier, KERNEL_PACKAGE);
+    if (packageName === KERNEL_PACKAGE && !webSafeKernelSubpaths.has(subpath) && (!typeOnly || subpath !== '')) {
+      report(node, `web may only use a pure type import/export from "${KERNEL_PACKAGE}" (or value imports from web-safe subpaths)`);
     }
-    if (packageName.startsWith('@mangekyo/module-') || packageName.startsWith('@mangekyo/executor-') ||
-        packageName.startsWith('@mangekyo/runtime-')) {
+    if (
+      packageName.startsWith('@mangekyo/module-') ||
+      packageName.startsWith('@mangekyo/executor-') ||
+      packageName.startsWith('@mangekyo/runtime-')
+    ) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
-  const relativeViolation = (node, specifier) => {
+  const relativeViolation = (node, specifier, typeOnly) => {
     if (!specifier.startsWith('.')) return;
     const resolved = path.resolve(path.dirname(filePath), specifier);
-    const relParts = path.relative(rootDir, resolved).split(path.sep).join('/').split('/');
-    if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier)) {
+    const relParts = normalizeRel(path.relative(rootDir, resolved)).split('/');
+    if (relParts[0] === 'packages' && relParts[1] === 'contracts') return;
+    if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier, typeOnly)) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
   };
@@ -293,18 +596,32 @@ function webBoundaryViolations(filePath, source, rootDir) {
   const visit = node => {
     if (ts.isImportDeclaration(node)) {
       const specifier = literalText(node.moduleSpecifier);
-      if (specifier !== null) { packageViolation(node, specifier, pureImport(node)); relativeViolation(node, specifier); }
+      if (specifier !== null) {
+        const typeOnly = pureImport(node);
+        packageViolation(node, specifier, typeOnly);
+        relativeViolation(node, specifier, typeOnly);
+      }
     } else if (ts.isExportDeclaration(node)) {
       const specifier = node.moduleSpecifier ? literalText(node.moduleSpecifier) : null;
-      if (specifier !== null) { packageViolation(node, specifier, pureExport(node)); relativeViolation(node, specifier); }
+      if (specifier !== null) {
+        const typeOnly = pureExport(node);
+        packageViolation(node, specifier, typeOnly);
+        relativeViolation(node, specifier, typeOnly);
+      }
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       const specifier = literalText(node.moduleReference.expression);
-      if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier); }
+      if (specifier !== null) {
+        packageViolation(node, specifier, false);
+        relativeViolation(node, specifier, false);
+      }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === 'require')) {
         const specifier = node.arguments[0] ? literalText(node.arguments[0]) : null;
-        if (specifier !== null) { packageViolation(node, specifier, false); relativeViolation(node, specifier); }
+        if (specifier !== null) {
+          packageViolation(node, specifier, false);
+          relativeViolation(node, specifier, false);
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -313,91 +630,215 @@ function webBoundaryViolations(filePath, source, rootDir) {
   return violations;
 }
 
+function formatRatchetBreach(metricName, actual, limit, hits) {
+  const sample = hits.slice(0, 8).join('; ');
+  const suffix = hits.length > 8 ? `; ... (+${hits.length - 8} more)` : '';
+  return `ratchet [${metricName}]: ${actual} exceeds shrink-only ceiling ${limit}${sample ? ` (${sample}${suffix})` : ''}`;
+}
+
 export async function checkStructure(root) {
   const rootDir = path.resolve(root);
   const violations = [];
-  const stats = { kernelFiles: 0, moduleFiles: 0, executorFiles: 0, runtimeFiles: 0, runtimeLines: 0, webFiles: 0, webLines: 0 };
+  const ratchetFile = await loadRatchetBaselines(rootDir);
+  const baselines = ratchetFile.data;
+
+  if (!ratchetFile.exists && await fileExists(path.join(rootDir, 'pnpm-workspace.yaml'))) {
+    violations.push(`missing ${RATCHET_REL_PATH}: workspace root requires shrink-only ratchet baselines`);
+  }
+
+  const lineBudgets = baselines?.lineBudgets ?? {};
+  const singleFileMax = lineBudgets.singleFileMax ?? DEFAULT_MAX_SOURCE_LINES;
+  const webFileMax = lineBudgets.surfacesWebFileMax ?? DEFAULT_MAX_WEB_FILE_LINES;
+  const kernelLimit = lineBudgets.kernel ?? DEFAULT_MAX_SOURCE_LINES;
+  const runtimeTotalLimit = lineBudgets.runtimeTotal ?? DEFAULT_MAX_RUNTIME_LINES;
+  const sharedLimit = lineBudgets.surfacesShared ?? DEFAULT_MAX_SHARED_LINES;
+  const webLimit = lineBudgets.surfacesWeb ?? DEFAULT_MAX_WEB_LINES;
+  const contractsLimit = lineBudgets.packagesContracts ?? DEFAULT_MAX_CONTRACTS_LINES;
+
+  const stats = {
+    kernelFiles: 0,
+    kernelLines: 0,
+    contractsFiles: 0,
+    contractsLines: 0,
+    moduleFiles: 0,
+    executorFiles: 0,
+    runtimeFiles: 0,
+    runtimeLines: 0,
+    sharedFiles: 0,
+    sharedLines: 0,
+    webFiles: 0,
+    webCodeLines: 0,
+    webCssLines: 0,
+    webLines: 0,
+    moduleLines: {},
+    executorLines: {},
+    existingPackages: {},
+    semanticRatchets: {
+      fakeModuleExports: 0,
+      nonKernelRawSqlCalls: 0,
+      nonKernelCoreDmlWrites: 0,
+      smuggledHostFiles: 0,
+      modulePortsBags: 0,
+      studioServiceLocatorCalls: 0,
+      overlongCodeLines: 0,
+    },
+    auditedCommands: 0,
+    auditedDerivers: 0,
+    auditedTools: 0,
+    auditedRoutes: 0,
+  };
 
   const kernelDir = path.join(rootDir, 'kernel');
   const modulesDir = path.join(rootDir, 'modules');
   const executorsDir = path.join(rootDir, 'executors');
   const runtimeDir = path.join(rootDir, 'runtime');
-  const [runtimeNames, surfaceNames] = await Promise.all([
-    workspacePackageNames(runtimeDir),
-    workspacePackageNames(path.join(rootDir, 'surfaces')),
+  const surfacesDir = path.join(rootDir, 'surfaces');
+  const packagesDir = path.join(rootDir, 'packages');
+  const sharedDir = path.join(surfacesDir, 'shared');
+  const contractsDir = path.join(packagesDir, 'contracts');
+
+  const [moduleDirs, executorDirs, runtimeDirs, surfaceDirs, packageDirs] = await Promise.all([
+    listSubdirectories(modulesDir),
+    listSubdirectories(executorsDir),
+    listSubdirectories(runtimeDir),
+    listSubdirectories(surfacesDir),
+    listSubdirectories(packagesDir),
   ]);
 
-  const kernelPackageName = await readPackageName(kernelDir);
-  const kernelNames = new Set([KERNEL_PACKAGE, kernelPackageName].filter(Boolean));
+  const discoveredPackages = {
+    modules: moduleDirs.map(entry => entry.name),
+    executors: executorDirs.map(entry => entry.name),
+    runtime: runtimeDirs.map(entry => entry.name),
+    surfaces: surfaceDirs.map(entry => entry.name),
+    packages: packageDirs.map(entry => entry.name),
+  };
+  stats.existingPackages = discoveredPackages;
 
-  const moduleDirs = [];
-  try {
-    for (const entry of await fs.readdir(modulesDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) moduleDirs.push({ dir: path.join(modulesDir, entry.name), name: entry.name });
+  if (baselines?.approvedPackages) {
+    for (const category of WORKSPACE_CATEGORIES) {
+      const approved = new Set(baselines.approvedPackages[category] ?? []);
+      for (const name of discoveredPackages[category]) {
+        if (!approved.has(name)) {
+          violations.push(
+            `unauthorized workspace package "${category}/${name}": not in ${RATCHET_REL_PATH} approvedPackages.${category}`,
+          );
+        }
+      }
     }
-  } catch (error) {
-    if (!error || error.code !== 'ENOENT') throw error;
   }
+
+  const [runtimeNames, surfaceNames, kernelPackageName, contractsPackageName] = await Promise.all([
+    workspacePackageNames(runtimeDir),
+    workspacePackageNames(surfacesDir),
+    readPackageName(kernelDir),
+    readPackageName(contractsDir),
+  ]);
+  const kernelNames = new Set([KERNEL_PACKAGE, kernelPackageName].filter(Boolean));
+  const contractsNames = new Set([CONTRACTS_PACKAGE, contractsPackageName].filter(Boolean));
+
   const modulePackages = new Map();
+  const modulePackageNames = new Map();
   for (const { dir, name } of moduleDirs) {
     const packageName = await readPackageName(dir);
     modulePackages.set(name, packageName);
-  }
-  const modulePackageNames = new Map();
-  for (const [dirName, packageName] of modulePackages) {
-    if (packageName) modulePackageNames.set(packageName, dirName);
+    if (packageName) modulePackageNames.set(packageName, name);
   }
 
-  const executorDirs = [];
-  try {
-    for (const entry of await fs.readdir(executorsDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) executorDirs.push({ dir: path.join(executorsDir, entry.name), name: entry.name });
-    }
-  } catch (error) {
-    if (!error || error.code !== 'ENOENT') throw error;
-  }
   const executorPackages = new Map();
+  const executorPackageNames = new Map();
   for (const { dir, name } of executorDirs) {
     const packageName = await readPackageName(dir);
     executorPackages.set(name, packageName);
-  }
-  const executorPackageNames = new Map();
-  for (const [dirName, packageName] of executorPackages) {
-    if (packageName) executorPackageNames.set(packageName, dirName);
+    if (packageName) executorPackageNames.set(packageName, name);
   }
 
   const groups = [];
-  try {
-    await fs.access(kernelDir);
-    groups.push({ dir: kernelDir, kind: 'kernel', label: 'kernel/' });
-  } catch { /* kernel absent */ }
-  for (const { dir, name } of moduleDirs) groups.push({ dir, kind: 'module', label: `modules/${name}/`, packageName: modulePackages.get(name) });
-  for (const { dir, name } of executorDirs) groups.push({ dir, kind: 'executor', label: `executors/${name}/`, packageName: executorPackages.get(name) });
+  if (await fileExists(kernelDir)) {
+    groups.push({ dir: kernelDir, kind: 'kernel', name: 'kernel', label: 'kernel/' });
+  }
+  if (await fileExists(contractsDir)) {
+    groups.push({ dir: contractsDir, kind: 'contracts', name: 'contracts', label: 'packages/contracts/' });
+  }
+  for (const { dir, name } of moduleDirs) {
+    groups.push({ dir, kind: 'module', name, label: `modules/${name}/`, packageName: modulePackages.get(name) });
+  }
+  for (const { dir, name } of executorDirs) {
+    groups.push({ dir, kind: 'executor', name, label: `executors/${name}/`, packageName: executorPackages.get(name) });
+  }
+  if (runtimeDirs.length > 0) {
+    for (const { dir, name } of runtimeDirs) {
+      groups.push({ dir, kind: 'runtime', name, label: `runtime/${name}/` });
+    }
+  } else if (await fileExists(runtimeDir)) {
+    groups.push({ dir: runtimeDir, kind: 'runtime', name: 'runtime', label: 'runtime/' });
+  }
+  groups.push({ dir: sharedDir, kind: 'shared', name: 'shared', label: 'surfaces/shared/' });
 
-  groups.push({ dir: runtimeDir, kind: 'runtime', label: 'runtime/' });
+  const semanticHits = {
+    fakeModuleExports: await scanFakeModuleExports(moduleDirs),
+    nonKernelRawSqlCalls: [],
+    nonKernelCoreDmlWrites: [],
+    smuggledHostFiles: [],
+    modulePortsBags: [],
+    studioServiceLocatorCalls: [],
+    overlongCodeLines: [],
+  };
 
   for (const group of groups) {
     const files = await listSourceFiles(group.dir);
     let totalLines = 0;
+
     for (const file of files) {
-      const relToRoot = path.relative(rootDir, file).split(path.sep).join('/');
+      const relToRoot = normalizeRel(path.relative(rootDir, file));
       const source = await fs.readFile(file, 'utf8');
       const lines = lineCount(source);
       totalLines += lines;
       stats[`${group.kind}Files`] += 1;
-      if (lines > MAX_SOURCE_LINES) {
-        violations.push(`${relToRoot}: ${lines} lines exceeds ${MAX_SOURCE_LINES} line limit`);
+
+      if (lines > singleFileMax) {
+        violations.push(`${relToRoot}: ${lines} lines exceeds ${singleFileMax} line limit`);
       }
-      const { specifiers, dynamicUnknown } = scanSpecifiers(file, source);
-      if (group.kind === 'module' && dynamicUnknown > 0) {
-        violations.push(`${relToRoot}: ${dynamicUnknown} dynamic import/require call(s) with non-literal specifier; modules must use static literal specifiers`);
+
+      if (group.kind === 'module' || (group.kind === 'kernel' && relToRoot.startsWith('kernel/src/'))) {
+        if (HOST_FILE_PATTERN.test(relToRoot)) {
+          violations.push(
+            `${relToRoot}: new *-host file forbidden in ${group.kind} per ADR-0012/0013; place orchestration in runtime/<domain>/ or pure projection in modules/<mod>/views/`,
+          );
+        }
+        if (SMUGGLED_HOST_FILE_PATTERN.test(relToRoot)) {
+          semanticHits.smuggledHostFiles.push(relToRoot);
+        }
+      }
+
+      const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      const { specifiers, dynamicUnknown } = scanSpecifiers(sourceFile);
+
+      if ((group.kind === 'module' || group.kind === 'contracts') && dynamicUnknown > 0) {
+        violations.push(
+          `${relToRoot}: ${dynamicUnknown} dynamic import/require call(s) with non-literal specifier; ${group.kind} must use static literal specifiers`,
+        );
+      }
+      if (group.kind === 'module' || group.kind === 'contracts') {
+        for (const v of findForbiddenRuntimeAccess(relToRoot, sourceFile)) violations.push(v);
+      }
+      if (['kernel', 'contracts', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
+        for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) violations.push(v);
+        semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+      }
+
+      if (['module', 'runtime', 'executor'].includes(group.kind)) {
+        semanticHits.nonKernelRawSqlCalls.push(...findRawSqlCalls(relToRoot, sourceFile));
+      }
+      if (group.kind !== 'kernel') {
+        semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
       }
       if (group.kind === 'module') {
-        for (const v of findForbiddenRuntimeAccess(relToRoot, source)) violations.push(v);
+        semanticHits.modulePortsBags.push(...findModulePortsBags(relToRoot, sourceFile));
       }
-      if (['kernel', 'module', 'executor', 'runtime'].includes(group.kind)) {
-        for (const v of findPackedExecutableStatements(relToRoot, source)) violations.push(v);
+      if (group.kind === 'runtime') {
+        semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(relToRoot, sourceFile));
       }
+
       for (const spec of specifiers) {
         const error = checkImport({
           kind: group.kind,
@@ -405,8 +846,8 @@ export async function checkStructure(root) {
           fromFile: file,
           rootDir,
           groupDir: group.dir,
-          groupPackageName: group.packageName,
           kernelNames,
+          contractsNames,
           modulePackageNames,
           executorPackageNames,
           runtimeNames,
@@ -415,30 +856,115 @@ export async function checkStructure(root) {
         if (error) violations.push(`${relToRoot}: ${error}`);
       }
     }
-    if (group.kind === 'runtime') stats.runtimeLines = totalLines;
-    const limit = group.kind === 'runtime' ? MAX_RUNTIME_LINES : MAX_SOURCE_LINES;
-    if (totalLines > limit) {
-      violations.push(`${group.label}total ${totalLines} lines exceeds ${limit} line limit`);
+
+    if (group.kind === 'kernel') {
+      stats.kernelLines = totalLines;
+      if (totalLines > kernelLimit) {
+        violations.push(`kernel/ total ${totalLines} lines exceeds shrink-only ceiling ${kernelLimit}`);
+      }
+    } else if (group.kind === 'contracts') {
+      stats.contractsLines = totalLines;
+      if (totalLines > contractsLimit) {
+        violations.push(`packages/contracts/ total ${totalLines} lines exceeds ceiling ${contractsLimit}`);
+      }
+    } else if (group.kind === 'module') {
+      stats.moduleLines[group.name] = totalLines;
+      const moduleLimit = lineBudgets.modules?.[group.name] ?? DEFAULT_MAX_SOURCE_LINES;
+      if (totalLines > moduleLimit) {
+        violations.push(`modules/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${moduleLimit}`);
+      }
+    } else if (group.kind === 'executor') {
+      stats.executorLines[group.name] = totalLines;
+      const executorLimit = lineBudgets.executors?.[group.name] ?? DEFAULT_MAX_SOURCE_LINES;
+      if (totalLines > executorLimit) {
+        violations.push(`executors/${group.name}/ total ${totalLines} lines exceeds shrink-only ceiling ${executorLimit}`);
+      }
+    } else if (group.kind === 'runtime') {
+      stats.runtimeLines += totalLines;
+    } else if (group.kind === 'shared') {
+      stats.sharedLines = totalLines;
+      if (totalLines > sharedLimit) {
+        violations.push(`surfaces/shared/ total ${totalLines} lines exceeds shrink-only ceiling ${sharedLimit}`);
+      }
     }
   }
 
-  const webDir = path.join(rootDir, 'surfaces', 'web', 'src');
-  const webFiles = await listSourceFiles(webDir, webDir, isWebSourceFile);
+  // Merged runtime/ ceiling across ALL runtime subpackages (eliminates per-subpackage splitting loophole).
+  if (stats.runtimeLines > runtimeTotalLimit) {
+    violations.push(`runtime/ merged total ${stats.runtimeLines} lines exceeds shrink-only ceiling ${runtimeTotalLimit}`);
+  }
+
+  // surfaces/web/ includes both code (.ts/.tsx/.js/.jsx) and stylesheets (.css).
+  const webRootDir = path.join(surfacesDir, 'web');
+  const webFiles = await listSourceFiles(webRootDir, webRootDir, isWebSourceFile);
   for (const file of webFiles) {
-    const relToRoot = path.relative(rootDir, file).split(path.sep).join('/');
+    const relToRoot = normalizeRel(path.relative(rootDir, file));
+    const ext = path.extname(file).toLowerCase();
     const source = await fs.readFile(file, 'utf8');
     const lines = lineCount(source);
     stats.webFiles += 1;
     stats.webLines += lines;
-    if (lines > MAX_WEB_FILE_LINES) violations.push(`${relToRoot}: ${lines} lines exceeds ${MAX_WEB_FILE_LINES} line limit`);
-    for (const v of webBoundaryViolations(file, source, rootDir)) violations.push(v);
+    if (ext === '.css') {
+      stats.webCssLines += lines;
+    } else {
+      stats.webCodeLines += lines;
+    }
+    if (lines > webFileMax) {
+      violations.push(`${relToRoot}: ${lines} lines exceeds ${webFileMax} line limit`);
+    }
+    if (WEB_JS_EXTENSIONS.has(ext)) {
+      const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+      for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) {
+        violations.push(v);
+      }
+      semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
+      for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames)) {
+        violations.push(v);
+      }
+      semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
+    }
   }
-  if (stats.webLines > MAX_WEB_LINES) violations.push(`surfaces/web/src/total ${stats.webLines} lines exceeds ${MAX_WEB_LINES} line limit`);
+  if (stats.webLines > webLimit) {
+    violations.push(
+      `surfaces/web/ total ${stats.webLines} lines (${stats.webCodeLines} code + ${stats.webCssLines} css) exceeds shrink-only ceiling ${webLimit}`,
+    );
+  }
+
+  // Enforce all 6 semantic Anti-Goodhart ratchets (default ceiling 0 if no ratchet file exists).
+  const ratchetCeilings = baselines?.semanticRatchets ?? {};
+  for (const key of SEMANTIC_RATCHET_KEYS) {
+    const hits = semanticHits[key];
+    const actual = hits.length;
+    stats.semanticRatchets[key] = actual;
+    const limit = typeof ratchetCeilings[key] === 'number' ? ratchetCeilings[key] : 0;
+    if (actual > limit) {
+      violations.push(formatRatchetBreach(key, actual, limit, hits));
+    }
+  }
+
+  const wiring = await checkNoOrphanWiring(rootDir);
+  for (const v of wiring.violations) violations.push(v);
+  stats.auditedCommands = wiring.stats.commands;
+  stats.auditedDerivers = wiring.stats.derivers;
+  stats.auditedTools = wiring.stats.tools;
+  stats.auditedRoutes = wiring.stats.routes;
 
   return { ok: violations.length === 0, violations, stats };
 }
 
-function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackageName, kernelNames, modulePackageNames, executorPackageNames, runtimeNames, surfaceNames }) {
+function checkImport({
+  kind,
+  specifier,
+  fromFile,
+  rootDir,
+  groupDir,
+  kernelNames,
+  contractsNames,
+  modulePackageNames,
+  executorPackageNames,
+  runtimeNames,
+  surfaceNames,
+}) {
   const isRelative = specifier.startsWith('./') || specifier.startsWith('../') || specifier === '.' || specifier === '..';
   if (isRelative) {
     const resolved = path.resolve(path.dirname(fromFile), specifier);
@@ -446,12 +972,19 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
     if (relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) {
       return `relative import escapes repository root: "${specifier}"`;
     }
-    const relParts = relToRoot.split(path.sep).join('/').split('/');
+    const relParts = normalizeRel(relToRoot).split('/');
+    if (kind === 'contracts') {
+      const insideOwn = groupDir && resolved.startsWith(groupDir + path.sep);
+      if (insideOwn) return null;
+      return `packages/contracts must be zero-dependency and stay inside packages/contracts; got "${specifier}"`;
+    }
     if (relParts[0] === 'runtime' && kind !== 'runtime') {
       return `${kind} must not depend on runtime; got "${specifier}"`;
     }
-    if (kind === 'runtime' && ((relParts[0] === 'surfaces' && relParts[1] !== 'shared') ||
-        ['scripts', 'docs'].includes(relParts[0]))) {
+    if (
+      kind === 'runtime' &&
+      ((relParts[0] === 'surfaces' && relParts[1] !== 'shared') || ['scripts', 'docs'].includes(relParts[0]))
+    ) {
       return `runtime may only compose production packages and shared presentation; got "${specifier}"`;
     }
     if (kind === 'module') {
@@ -460,8 +993,11 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
       if (relParts[0] === 'kernel') {
         return `module must import kernel via package specifier "${KERNEL_PACKAGE}"; got relative "${specifier}"`;
       }
+      if (relParts[0] === 'packages' && relParts[1] === 'contracts') {
+        return `module must import contracts via package specifier "${CONTRACTS_PACKAGE}"; got relative "${specifier}"`;
+      }
       if (relParts[0] === 'modules' && relParts.length >= 3) {
-        return `module must not use relative imports across module boundaries; use the target module's package "./facts/*" or "./slots/*" export instead: "${specifier}"`;
+        return `module must not use relative imports across module boundaries; use the target module's package "./facts/*", "./slots/*", or "./views/*" export instead: "${specifier}"`;
       }
       if (relParts[0] === 'modules') {
         return `module relative import must stay inside its own package or target another module's package exports: "${specifier}"`;
@@ -472,6 +1008,7 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
       return `module relative import must stay inside its own package; got "${specifier}"`;
     }
     if (kind === 'kernel') {
+      if (relParts[0] === 'packages' && relParts[1] === 'contracts') return null;
       if (relParts[0] === 'modules' || relParts[0] === 'executors' || relParts[0] === 'surfaces') {
         return `kernel must not depend on modules, executors, or surfaces; got "${specifier}"`;
       }
@@ -480,21 +1017,61 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
     if (kind === 'executor') {
       const insideOwn = groupDir && resolved.startsWith(groupDir + path.sep);
       if (insideOwn) return null;
+      if (relParts[0] === 'packages' && relParts[1] === 'contracts') {
+        return `executor must import contracts via package specifier "${CONTRACTS_PACKAGE}"; got relative "${specifier}"`;
+      }
       if (relParts[0] === 'modules' || relParts[0] === 'executors' || relParts[0] === 'surfaces') {
-        return `executors may only depend on kernel; got "${specifier}"`;
+        return `executors may only depend on kernel and contracts; got "${specifier}"`;
       }
       return `executor relative import must stay inside its own package; got "${specifier}"`;
+    }
+    if (kind === 'shared') {
+      const relFrom = normalizeRel(path.relative(rootDir, fromFile));
+      if (
+        (relParts[0] === 'surfaces' && relParts[1] === 'shared') ||
+        relParts[0] === 'kernel' ||
+        (relParts[0] === 'packages' && relParts[1] === 'contracts')
+      ) {
+        return null;
+      }
+      if (relParts[0] === 'modules' && LEGACY_SHARED_IMPORTS.has(`${relFrom}|${specifier}`)) return null;
+      if (relParts[0] === 'surfaces') return `shared must not depend on other surfaces; got "${specifier}"`;
+      if (['modules', 'executors', 'scripts', 'docs'].includes(relParts[0])) {
+        return `shared must not depend on "${relParts[0]}"; got "${specifier}"`;
+      }
+      return `shared relative import must stay inside surfaces/shared, kernel, or packages/contracts; got "${specifier}"`;
     }
     return null;
   }
 
   const packageName = packageNameOf(specifier);
   const subpath = subpathOf(specifier, packageName);
-  if (kind !== 'runtime' && runtimeNames.has(packageName)) {
+
+  if (kind === 'contracts') {
+    return `packages/contracts must be zero-dependency; got "${specifier}"`;
+  }
+  if (contractsNames.has(packageName)) {
+    return null;
+  }
+  if (kind !== 'runtime' && (runtimeNames.has(packageName) || packageName.startsWith('@mangekyo/runtime-'))) {
     return `${kind} must not depend on runtime; got "${specifier}"`;
   }
   if (kind === 'runtime' && surfaceNames.has(packageName)) {
     return `runtime must not depend on a surface package; got "${specifier}"`;
+  }
+  if (kind === 'shared') {
+    if (surfaceNames.has(packageName) || packageName === '@mangekyo/web') {
+      return `shared must not depend on a surface package; got "${specifier}"`;
+    }
+    if (
+      modulePackageNames.has(packageName) ||
+      executorPackageNames.has(packageName) ||
+      packageName.startsWith('@mangekyo/module-') ||
+      packageName.startsWith('@mangekyo/executor-')
+    ) {
+      return `shared must not depend on modules or executors; got "${specifier}"`;
+    }
+    return null;
   }
   if (kind === 'module') {
     if (kernelNames.has(packageName)) {
@@ -505,15 +1082,20 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
     }
     const targetDir = modulePackageNames.get(packageName);
     if (targetDir !== undefined) {
-      if (subpath === '' || (!subpath.startsWith('facts/') && !subpath.startsWith('slots/'))) {
-        return `module may only import other modules' "./facts/*" or "./slots/*" exports; got "${specifier}"`;
+      if (subpath === '' || (!subpath.startsWith('facts/') && !subpath.startsWith('slots/') && !subpath.startsWith('views/'))) {
+        return `module may only import other modules' "./facts/*", "./slots/*", or "./views/*" exports; got "${specifier}"`;
       }
       return null;
     }
-    return `module may only depend on "${KERNEL_PACKAGE}" and other modules' facts/slots exports; got "${specifier}"`;
+    return `module may only depend on "${KERNEL_PACKAGE}", "${CONTRACTS_PACKAGE}", and other modules' facts/slots/views exports; got "${specifier}"`;
   }
   if (kind === 'kernel') {
-    if (modulePackageNames.has(packageName) || executorPackageNames.has(packageName) || packageName.startsWith('@mangekyo/module-') || packageName.startsWith('@mangekyo/executor-')) {
+    if (
+      modulePackageNames.has(packageName) ||
+      executorPackageNames.has(packageName) ||
+      packageName.startsWith('@mangekyo/module-') ||
+      packageName.startsWith('@mangekyo/executor-')
+    ) {
       return `kernel must not depend on modules or executors; got "${specifier}"`;
     }
     return null;
@@ -521,21 +1103,161 @@ function checkImport({ kind, specifier, fromFile, rootDir, groupDir, groupPackag
   if (kind === 'executor') {
     if (kernelNames.has(packageName) && subpath === '') return null;
     if (modulePackageNames.has(packageName) || packageName.startsWith('@mangekyo/module-')) {
-      return `executors may only depend on kernel; got "${specifier}"`;
+      return `executors may only depend on kernel and contracts; got "${specifier}"`;
     }
     return null;
   }
   return null;
 }
 
+export async function updateRatchetBaselines(root) {
+  const rootDir = path.resolve(root);
+  const ratchetFile = await loadRatchetBaselines(rootDir);
+  if (!ratchetFile.exists || !ratchetFile.data) {
+    return {
+      ok: false,
+      changed: false,
+      changes: [],
+      violations: [`cannot update ratchet: missing ${RATCHET_REL_PATH}`],
+    };
+  }
+
+  const checkResult = await checkStructure(rootDir);
+  if (!checkResult.ok) {
+    return {
+      ok: false,
+      changed: false,
+      changes: [],
+      violations: [
+        'refusing to update ratchet baselines while structure checks fail (ratchets may only shrink, never rise)',
+        ...checkResult.violations,
+      ],
+    };
+  }
+
+  const current = structuredClone(ratchetFile.data);
+  const changes = [];
+  const { stats } = checkResult;
+
+  // Monotonically shrink approvedPackages (only drop removed packages; never add new ones).
+  if (current.approvedPackages) {
+    for (const category of WORKSPACE_CATEGORIES) {
+      const oldList = Array.isArray(current.approvedPackages[category]) ? current.approvedPackages[category] : [];
+      const existing = new Set(stats.existingPackages[category] ?? []);
+      // Keep reserved optional packages/* entry when packages/ does not exist yet.
+      if (category === 'packages' && existing.size === 0) continue;
+      const nextList = oldList.filter(name => existing.has(name));
+      if (nextList.length < oldList.length) {
+        const removed = oldList.filter(name => !existing.has(name));
+        current.approvedPackages[category] = nextList;
+        changes.push(`approvedPackages.${category}: removed ${removed.join(', ')}`);
+      }
+    }
+  }
+
+  // Monotonically shrink lineBudgets.
+  if (current.lineBudgets) {
+    const shrinkScalar = (field, actual) => {
+      if (typeof current.lineBudgets[field] === 'number' && actual < current.lineBudgets[field]) {
+        changes.push(`lineBudgets.${field}: ${current.lineBudgets[field]} -> ${actual}`);
+        current.lineBudgets[field] = actual;
+      }
+    };
+    shrinkScalar('kernel', stats.kernelLines);
+    shrinkScalar('runtimeTotal', stats.runtimeLines);
+    shrinkScalar('surfacesShared', stats.sharedLines);
+    shrinkScalar('surfacesWeb', stats.webLines);
+
+    if (current.lineBudgets.modules && typeof current.lineBudgets.modules === 'object') {
+      const nextModules = {};
+      for (const [name, ceiling] of Object.entries(current.lineBudgets.modules)) {
+        if (!(name in stats.moduleLines)) {
+          changes.push(`lineBudgets.modules.${name}: removed (${ceiling} -> deleted)`);
+          continue;
+        }
+        const actual = stats.moduleLines[name];
+        const nextVal = Math.min(ceiling, actual);
+        if (nextVal < ceiling) changes.push(`lineBudgets.modules.${name}: ${ceiling} -> ${nextVal}`);
+        nextModules[name] = nextVal;
+      }
+      current.lineBudgets.modules = nextModules;
+    }
+
+    if (current.lineBudgets.executors && typeof current.lineBudgets.executors === 'object') {
+      const nextExecutors = {};
+      for (const [name, ceiling] of Object.entries(current.lineBudgets.executors)) {
+        if (!(name in stats.executorLines)) {
+          changes.push(`lineBudgets.executors.${name}: removed (${ceiling} -> deleted)`);
+          continue;
+        }
+        const actual = stats.executorLines[name];
+        const nextVal = Math.min(ceiling, actual);
+        if (nextVal < ceiling) changes.push(`lineBudgets.executors.${name}: ${ceiling} -> ${nextVal}`);
+        nextExecutors[name] = nextVal;
+      }
+      current.lineBudgets.executors = nextExecutors;
+    }
+  }
+
+  // Monotonically shrink all 6 semanticRatchets.
+  if (current.semanticRatchets && typeof current.semanticRatchets === 'object') {
+    for (const key of SEMANTIC_RATCHET_KEYS) {
+      const ceiling = current.semanticRatchets[key];
+      const actual = stats.semanticRatchets[key];
+      if (typeof ceiling === 'number' && actual < ceiling) {
+        changes.push(`semanticRatchets.${key}: ${ceiling} -> ${actual}`);
+        current.semanticRatchets[key] = actual;
+      }
+    }
+  }
+
+  if (changes.length > 0) {
+    await fs.writeFile(ratchetFile.path, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+  }
+
+  return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [] };
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  const root = args[0] ? path.resolve(args[0]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const updateRatchet = args.includes('--update-ratchet');
+  const positional = args.filter(arg => !arg.startsWith('--'));
+  const root = positional[0]
+    ? path.resolve(positional[0])
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+  if (updateRatchet) {
+    const updated = await updateRatchetBaselines(root);
+    if (!updated.ok) {
+      console.error('check-structure --update-ratchet: FAIL');
+      for (const violation of updated.violations) console.error(`  ${violation}`);
+      process.exit(1);
+    }
+    if (updated.changed) {
+      console.log('check-structure --update-ratchet: RATCHETED DOWN');
+      for (const change of updated.changes) console.log(`  ${change}`);
+    } else {
+      console.log('check-structure --update-ratchet: OK (already at current floor)');
+    }
+    process.exit(0);
+  }
+
   const result = await checkStructure(root);
   if (result.ok) {
-    console.log(`check-structure: OK (${result.stats.kernelFiles} kernel files, ${result.stats.moduleFiles} module files, ` +
-      `${result.stats.executorFiles} executor files, ${result.stats.runtimeFiles} runtime files / ${result.stats.runtimeLines} lines, ` +
-      `${result.stats.webFiles} web files / ${result.stats.webLines} lines)`);
+    const r = result.stats.semanticRatchets;
+    console.log(
+      `check-structure: OK (${result.stats.kernelFiles} kernel / ${result.stats.kernelLines}L, ` +
+      `${result.stats.contractsFiles} contracts / ${result.stats.contractsLines}L, ` +
+      `${result.stats.moduleFiles} module files, ${result.stats.executorFiles} executor files, ` +
+      `${result.stats.runtimeFiles} runtime / ${result.stats.runtimeLines}L merged, ` +
+      `${result.stats.sharedFiles} shared / ${result.stats.sharedLines}L, ` +
+      `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
+      `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
+      `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
+      `overlong=${r.overlongCodeLines}; ` +
+      `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
+      `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
+    );
     process.exit(0);
   }
   console.error('check-structure: FAIL');

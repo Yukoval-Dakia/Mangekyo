@@ -1,34 +1,28 @@
-import type { FactId, FactRef, FactSnapshot, LearnerId, ReadContext, Revision, Tick } from '@mangekyo/kernel';
-import type { AdmittedHelpEvent } from './help-exposure.ts';
 import {
-  helpExposure, helpExposureType, recordHelpExposureCommand, type HelpPresentation, type HelpRef,
-} from './help-exposure-values.ts';
+  createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows,
+  listRevisionProvenance, readCurrentFactValues, readFactCommandBirth, readFactOrigin, revisionsOnlyChangeGrants,
+  type FactId, type FactRef, type FactSnapshot, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
+} from '@mangekyo/kernel';
+import { activityHelpProcess, controlledWorkbookHelp, projectMountedHelpProcess } from './views/evidence.ts';
+import type { AdmittedHelpEvent } from './views/help-exposure.ts';
+import { helpAppliesTo, helpExposure, helpExposureType, recordHelpExposureCommand, type HelpPresentation, type HelpRef, type HelpTarget } from './help-exposure-values.ts';
 import { recallSubmissionType, submitRecallCommand } from './recall-values.ts';
-import { closedPosttest, issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
-import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './workbook-values.ts';
-import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation.ts';
+import { closedPosttest, issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './views/retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './sealed-practice.ts';
-import { projectHelpExposure } from './help-exposure.ts';
-import { helpAppliesTo, type HelpTarget } from './help-exposure-values.ts';
-import { activityHelpProcess } from './evidence-slice.ts';
+import { allowsPurpose, asReadTx, asRecords, denialReasonOf, openFactOrNull, optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId } from './validation.ts';
+import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation.ts';
+import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './views/workbook-values.ts';
 
 export type ActivityEvidenceReadScope = {
   learner: LearnerId;
-  query<Row>(sql: string, params: readonly (string | number | null | readonly string[])[]):
-    Promise<{ rows: readonly Row[] }>;
+  query<Row>(sql: string, params: readonly (string | number | null | readonly string[])[]): Promise<{ rows: readonly Row[] }>;
 };
-
-/** The fact's first-revision tick, when it exists. */
-export async function factBirthTick(tx: ActivityEvidenceReadScope, id: FactId) {
-  const { rows: [row] } = await tx.query<{ tick: Tick }>(
-    `SELECT tick::text FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=1`,
-    [tx.learner, id],
-  );
-  return row?.tick;
-}
-
-export type FactReadChecks = {
-  readonly isFactNotFound: (error: unknown) => boolean; readonly isFactReadDenied: (error: unknown) => boolean;
+export type ActivityFactReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
+export type WorkbookHistoryTarget = { paper: HelpRef; itemId: string };
+export type WorkbookItemHelpProcess = ReturnType<typeof activityHelpProcess>;
+export type Rev1FactRow = {
+  readonly id: FactId; readonly type: string; readonly tick: Tick; readonly author: string;
+  readonly data: unknown; readonly currentData: unknown; readonly currentRev: number;
 };
 
 const submissionCommands = {
@@ -36,91 +30,134 @@ const submissionCommands = {
   [posttestSubmissionType]: submitWorkbookAttemptCommand,
   [recallSubmissionType]: submitRecallCommand,
 } as const;
+const rev1 = 1 as Revision;
+const asText = (v: unknown) => (v == null ? null : String(v));
+const hasItem = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
+const hasFeedbackFor = (data: Record<string, unknown>, itemId: string) =>
+  asRecords(data.feedback).some(b => b.questionId === itemId && b.result !== 'unanswered');
+const birthOf = (tx: ReadTransaction, id: FactId, factType: string, commandTypes: readonly string[], author?: string) =>
+  readFactCommandBirth(tx, id, { rev: 1, factType, commandTypes, ...(author ? { author } : {}) });
 
-/** A later single-fact grant may license the same frozen question. Every intervening revision
- * must preserve the complete original, including its private scoring fields.
- * The host still opens the selected copy and its dependencies for the actual recipient.
- */
+export function jsonContains(target: unknown, needle: unknown): boolean {
+  if (needle === null || typeof needle !== 'object') return target === needle;
+  if (Array.isArray(needle)) return Array.isArray(target) && needle.every(item => target.some(t => jsonContains(t, item)));
+  if (target === null || typeof target !== 'object' || Array.isArray(target)) return false;
+  return Object.entries(needle).every(([k, v]) => Object.hasOwn(target, k) && jsonContains((target as Record<string, unknown>)[k], v));
+}
+
+export async function readRevisionData(
+  tx: ReadTransaction, id: FactId, rev: Revision, currentRev: number, retractedRev: number | null, currentData?: unknown,
+): Promise<unknown> {
+  const current = async () => (currentData !== undefined ? currentData : (await readCurrentFactValues(tx, [id]))[0]?.value);
+  if (rev === currentRev) return current();
+  const fromCmd = (await readFactCommandBirth(tx, id, { rev }))?.data;
+  if (fromCmd !== undefined) return fromCmd;
+  return retractedRev === null && await revisionsOnlyChangeGrants(tx, id, rev, currentRev as Revision) ? current() : undefined;
+}
+
+export async function readRev1Facts(tx: ActivityEvidenceReadScope, types: readonly string[]): Promise<Rev1FactRow[]> {
+  const readTx = asReadTx(tx);
+  const ids = await listFactIds(readTx, { types, includeRetracted: true });
+  if (!ids.length) return [];
+  const [statuses, currents, origins] = await Promise.all([
+    listFactsStatus(readTx, ids), readCurrentFactValues(readTx, ids),
+    listRevisionProvenance(readTx, ids.map(id => ({ id, rev: rev1 }))),
+  ]);
+  const statusById = new Map(statuses.map(s => [s.id, s]));
+  const currentById = new Map(currents.map(c => [c.id, c.value]));
+  const originById = new Map(origins.map(o => [o.id, o]));
+  const rows: Rev1FactRow[] = [];
+  for (const id of ids) {
+    const status = statusById.get(id);
+    const origin = originById.get(id);
+    if (!status || !origin) continue;
+    const currentData = currentById.get(id);
+    const data = await readRevisionData(readTx, id, rev1, status.currentRev, status.retractedRev, currentData);
+    if (data != null) rows.push({ id, type: status.type, tick: origin.tick, author: origin.author, data, currentData, currentRev: status.currentRev });
+  }
+  return rows;
+}
+
+export const throughTick = (tick: Tick) => String(BigInt(tick) + 1n) as Tick;
+export const factBirthTick = async (tx: ActivityEvidenceReadScope, id: FactId) => (await readFactOrigin(asReadTx(tx), id))?.tick;
+
 export async function licensedQuestionCopy(tx: ActivityEvidenceReadScope, source: WorkbookSourceQuestionRef, purpose: string) {
-  const {rows: [copy]} = await tx.query<{rev: Revision}>(`
-    SELECT f.current_rev AS rev FROM facts f
-    JOIN fact_revs original ON (original.learner_id,original.fact_id,original.rev)=(f.learner_id,f.id,$3)
-    WHERE f.learner_id=$1 AND f.id=$2 AND f.retracted_rev IS NULL AND $4=ANY(f.purpose)
-      AND NOT original.purpose && ARRAY[$4,'all'] AND original.kind='value' AND original.rev<f.current_rev
-      AND NOT EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-        AND r.rev>original.rev AND (r.kind<>'value' OR r.data IS DISTINCT FROM original.data))`,
-    [tx.learner, source.id, source.rev, purpose]);
-  return copy ? {...source, rev: copy.rev} : source;
+  const readTx = asReadTx(tx);
+  const read = createCommandReadContext(readTx, purpose);
+  const id = factId(source.id);
+  const current = await openFactOrNull(read, id, { mode: 'following' });
+  if (!current || !current.purpose.includes(purpose) || current.ref.rev <= source.rev) return source;
+  try {
+    await read.fact(id, { mode: 'pinned', rev: source.rev });
+    return source;
+  } catch (error) {
+    if (denialReasonOf(error) !== 'purpose') return source;
+  }
+  return await revisionsOnlyChangeGrants(readTx, id, source.rev, current.ref.rev) ? { ...source, rev: current.ref.rev } : source;
 }
 
 export async function frozenWorkbookRevision(tx: ActivityEvidenceReadScope, id: FactId, cutoff: Tick, releaseRevision: Revision | null) {
-  const { rows: [version] } = await tx.query<{ rev: Revision }>(
-    `SELECT rev FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND tick<$3::bigint AND kind='value'
-       AND ($4::int IS NULL OR rev=$4) ORDER BY rev DESC LIMIT 1`,
-    [tx.learner, id, cutoff, releaseRevision],
-  );
-  return version;
+  const readTx = asReadTx(tx);
+  const [status] = await listFactsStatus(readTx, [id]);
+  if (!status) return undefined;
+  const limit = BigInt(cutoff);
+  for (let rev = releaseRevision ?? status.currentRev; rev >= (releaseRevision ?? 1); rev--) {
+    const r = rev as Revision;
+    const origin = await readFactOrigin(readTx, id, r);
+    if (!origin || BigInt(origin.tick) >= limit) continue;
+    if (rev === 1 || await readRevisionData(readTx, id, r, status.currentRev, status.retractedRev) != null) return { rev: r };
+  }
+  return undefined;
 }
 
-export async function readActivitySubmissionBirth(
-  tx: ActivityEvidenceReadScope, ref: FactRef, type: keyof typeof submissionCommands,
-) {
+export async function readActivitySubmissionBirth(tx: ActivityEvidenceReadScope, ref: FactRef, type: keyof typeof submissionCommands) {
   if (ref.learner !== tx.learner) return;
-  const { rows: [birth] } = await tx.query<{
-    tick: Tick; recorded_tick: Tick; unchanged: boolean; submitted_at: string | null; condition: string | null;
-  }>(
-    `SELECT r.tick::text AS tick, c.input->'input'->'data'->>'submittedAt' AS submitted_at,
-       selected.tick::text AS recorded_tick, selected.data=r.data AS unchanged,
-       c.input->'input'->>'condition' AS condition
-     FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-     JOIN fact_revs selected ON (selected.learner_id,selected.fact_id,selected.rev)=(r.learner_id,r.fact_id,$5)
-     JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-     WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=1 AND r.kind='value' AND r.author='learner'
-       AND selected.kind='value' AND f.type=$3 AND c.type=$4 AND c.state='done'`,
-    [tx.learner, ref.id, type, submissionCommands[type], ref.rev],
-  );
-  const condition = type === posttestSubmissionType ? closedPosttest : null;
-  return birth?.condition === condition
-    ? {tick: birth.tick, recordedAt: birth.recorded_tick, unchanged: birth.unchanged, submittedAt: birth.submitted_at}
-    : undefined;
+  const readTx = asReadTx(tx);
+  const birth = await birthOf(readTx, ref.id, type, [submissionCommands[type]], 'learner');
+  const cmdInput = recordAt(birth?.commandInput, 'input');
+  if (!birth || birth.data === null || asText(cmdInput?.condition) !== (type === posttestSubmissionType ? closedPosttest : null)) return;
+  const [[status], birthOrigin] = await Promise.all([listFactsStatus(readTx, [ref.id], type), readFactOrigin(readTx, ref.id, rev1)]);
+  if (!status || !birthOrigin) return;
+  let recordedAt = birthOrigin.tick;
+  let unchanged = true;
+  if (ref.rev !== 1) {
+    const selectedOrigin = await readFactOrigin(readTx, ref.id, ref.rev);
+    const selectedData = selectedOrigin ? await readRevisionData(readTx, ref.id, ref.rev, status.currentRev, status.retractedRev) : undefined;
+    if (!selectedOrigin || selectedData == null) return;
+    recordedAt = selectedOrigin.tick;
+    unchanged = sameJsonValue(selectedData, birth.data);
+  }
+  return { tick: birthOrigin.tick, recordedAt, unchanged, submittedAt: asText(recordAt(cmdInput, 'data')?.submittedAt) };
 }
-
-export type HelpEventQuery = {
-  activities: readonly FactId[]; cutoff: Tick; mode: 'pinned' | 'following'; issuance?: HelpRef; includeOpens?: boolean;
-};
 
 export async function readActivityHelpEvents(
-  tx: ActivityEvidenceReadScope, read: {fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot>},
-  query: HelpEventQuery,
-  admit: ((fact: FactSnapshot, event: HelpPresentation) => Promise<boolean>) | undefined,
-  unavailable: (error: unknown) => boolean,
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader,
+  query: { activities: readonly FactId[]; cutoff: Tick; mode: 'pinned' | 'following'; issuance?: HelpRef; includeOpens?: boolean },
+  admit?: (fact: FactSnapshot, event: HelpPresentation) => Promise<boolean>,
+  unavailable: (error: unknown) => boolean = isFactUnavailable,
 ) {
-  const { rows } = await tx.query<{ id: FactId; tick: Tick; unchanged: boolean }>(
-    `SELECT f.id, r.tick::text, visible.data=r.data AS unchanged
-     FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-     JOIN fact_revs visible ON (visible.learner_id,visible.fact_id,visible.rev)=(f.learner_id,f.id,f.current_rev)
-     JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-     WHERE r.learner_id=$1 AND f.type=$2 AND c.type=$3 AND c.state='done'
-       AND r.rev=1 AND r.kind='value' AND r.tick<$4::bigint AND r.data->>'kind'=ANY($5::text[])
-       AND (r.data->'mount'->>'activityId'=ANY($6::text[]) OR r.data->'mount'->'issuance'->>'id'=ANY($6::text[]))
-       AND ($7::jsonb IS NULL OR r.data->'mount'->'issuance' @> $7::jsonb)`,
-    [tx.learner, helpExposureType, recordHelpExposureCommand, query.cutoff,
-      query.includeOpens ? ['opened','displayed'] : ['displayed'], query.activities,
-      query.issuance ? JSON.stringify(query.issuance) : null],
-  );
+  const readTx = asReadTx(tx);
+  const cutoff = BigInt(query.cutoff);
+  const kinds = query.includeOpens ? ['opened', 'displayed'] : ['displayed'];
+  const activitySet = new Set<string>(query.activities);
   const events: AdmittedHelpEvent[] = [];
   let omitted = false;
-  for (const row of rows) {
+  for (const row of await readRev1Facts(readTx, [helpExposureType])) {
+    if (BigInt(row.tick) >= cutoff) continue;
+    const data = optionalRecord(row.data);
+    const mount = optionalRecord(data?.mount);
+    const issuance = optionalRecord(mount?.issuance);
+    if (!data || typeof data.kind !== 'string' || !kinds.includes(data.kind) ||
+        (!activitySet.has(String(mount?.activityId ?? '')) && !activitySet.has(String(issuance?.id ?? ''))) ||
+        (query.issuance && !jsonContains(issuance, query.issuance)) || !await birthOf(readTx, row.id, helpExposureType, [recordHelpExposureCommand])) continue;
     try {
-      if (query.mode === 'following' && !row.unchanged) {
+      if (query.mode === 'following' && !(row.currentData !== null && sameJsonValue(row.currentData, row.data))) {
         omitted = true;
         continue;
       }
-      const fact = await read.fact(row.id, query.mode === 'pinned'
-        ? { mode: 'pinned', rev: 1 as Revision } : { mode: 'following' });
+      const fact = await read.fact(row.id, query.mode === 'pinned' ? { mode: 'pinned', rev: rev1 } : { mode: 'following' });
       const value = helpExposure(fact.value);
-      if (value.kind !== 'displayed' && value.kind !== 'opened') continue;
-      if (!admit || await admit(fact, value)) {
+      if ((value.kind === 'displayed' || value.kind === 'opened') && (!admit || await admit(fact, value))) {
         events.push({ ref: fact.ref, value, admittedAt: row.tick });
       }
     } catch (error) {
@@ -131,313 +168,299 @@ export async function readActivityHelpEvents(
   return { events, omitted };
 }
 
-export async function readEarlierControlledPosttests(
-  tx: ActivityEvidenceReadScope, paperId: FactId, started: Tick, cutoff: Tick,
-) {
-  // Include earlier issuances of the same frozen source, where a solution could have been released.
-  // Withdrawal of a help record cannot restore complete coverage.
-  const { rows } = await tx.query<{ id: string; competing_submission: boolean }>(
-    `SELECT i.fact_id AS id, EXISTS (
-       SELECT 1 FROM fact_revs r JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id
-       WHERE r.learner_id=i.learner_id AND r.rev=1 AND r.data->>'paperId'=i.fact_id AND f.type=$4
-         AND r.tick>$5::bigint AND r.tick<$6::bigint
-     ) AS competing_submission
-     FROM fact_revs i JOIN facts f ON f.learner_id=i.learner_id AND f.id=i.fact_id
-     WHERE i.learner_id=$1 AND i.rev=1 AND f.type=$2 AND i.data->'paper'->>'id'=$3 AND i.tick<$6::bigint`,
-    [tx.learner, posttestIssuanceType, paperId, posttestSubmissionType, started, cutoff],
-  );
-  return rows;
-}
-
 export async function readPosttestIssuanceBirth(tx: ActivityEvidenceReadScope, id: FactId) {
-  const { rows: [birth] } = await tx.query<{ tick: Tick }>(
-    `SELECT r.tick::text FROM fact_revs r
-     JOIN commands c ON c.learner_id=r.learner_id AND c.id=r.command_id
-     WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=1 AND r.kind='value' AND r.author='learner'
-       AND c.type=$3 AND c.state='done' AND r.data=c.input->'input'->'data'`,
-    [tx.learner, id, issuePosttestCommand],
-  );
-  return birth;
+  const readTx = asReadTx(tx);
+  const birth = await readFactCommandBirth(readTx, id, { rev: 1, commandTypes: [issuePosttestCommand], author: 'learner' });
+  const cmdData = recordAt(birth?.commandInput, 'input')?.data;
+  if (!birth || cmdData === undefined || !sameJsonValue(birth.data, cmdData)) return undefined;
+  const origin = await readFactOrigin(readTx, id);
+  return origin ? { tick: origin.tick } : undefined;
 }
 
-export type WorkbookHistoryTarget = { paper: HelpRef; itemId: string };
-
-export function throughTick(tick: Tick) {
-  return String(BigInt(tick) + 1n) as Tick;
-}
-
-/** A confirmed answer display is a candidate only. The host still reopens each
- * current, purpose-authorized witness for the actual recipient. The stored
- * question, frozen workbook and submitted feedback must identify the same item.
- */
 export async function workbookAnswerDisplayCandidates(
   tx: ActivityEvidenceReadScope, source: WorkbookSourceQuestionRef, through: Tick, purpose: string, limit: number,
 ) {
-  const { rows } = await tx.query<{ display_id: FactId; paper_id: FactId; attempt_id: FactId }>(`
-    SELECT d.id AS display_id, p.id AS paper_id, a.id AS attempt_id
-    FROM facts d
-    JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(d.learner_id,d.id,1)
-    JOIN commands dc ON (dc.learner_id,dc.id)=(born.learner_id,born.command_id)
-    JOIN fact_revs display ON (display.learner_id,display.fact_id,display.rev)=(d.learner_id,d.id,d.current_rev)
-    JOIN facts p ON (p.learner_id,p.id)=(d.learner_id,born.data#>>'{paper,id}')
-    JOIN fact_revs frozen ON (frozen.learner_id,frozen.fact_id)=(p.learner_id,p.id)
-      AND frozen.rev::text=born.data#>>'{paper,rev}'
-    JOIN fact_revs pc ON (pc.learner_id,pc.fact_id,pc.rev)=(p.learner_id,p.id,p.current_rev)
-    JOIN fact_revs pb ON (pb.learner_id,pb.fact_id,pb.rev)=(p.learner_id,p.id,1)
-    JOIN commands sc ON (sc.learner_id,sc.id)=(pb.learner_id,pb.command_id)
-    JOIN facts a ON (a.learner_id,a.id)=(d.learner_id,born.data#>>'{submission,id}')
-    JOIN fact_revs ab ON (ab.learner_id,ab.fact_id,ab.rev)=(a.learner_id,a.id,1)
-    JOIN commands ac ON (ac.learner_id,ac.id)=(ab.learner_id,ab.command_id)
-    JOIN fact_revs submitted ON (submitted.learner_id,submitted.fact_id)=(a.learner_id,a.id)
-      AND submitted.rev::text=born.data#>>'{submission,rev}'
-    JOIN fact_revs actual ON (actual.learner_id,actual.fact_id,actual.rev)=(a.learner_id,a.id,a.current_rev)
-    JOIN fact_revs question ON (question.learner_id,question.fact_id,question.rev)=(d.learner_id,$2,$3)
-    WHERE d.learner_id=$1 AND d.type=$4 AND p.type=$5 AND a.type=$6
-      AND d.purpose && ARRAY[$7,'all'] AND p.purpose && ARRAY[$7,'all'] AND a.purpose && ARRAY[$7,'all']
-      AND d.retracted_rev IS NULL AND p.retracted_rev IS NULL AND a.retracted_rev IS NULL
-      AND born.data=display.data AND born.author='learner' AND dc.type=$8 AND dc.state='done'
-      AND born.tick<=$9::bigint AND born.data->>'kind'='solution' AND born.data->>'phase'='displayed'
-      AND pb.data=frozen.data AND frozen.data=pc.data AND sc.type=ANY($10::text[]) AND sc.state='done'
-      AND ab.data=submitted.data AND submitted.data=actual.data AND ab.author='learner'
-      AND ac.type=$11 AND ac.state='done' AND ab.tick<born.tick
-      AND ab.data->>'paperId'=p.id AND ab.data->'paper'=frozen.data
-      AND EXISTS (
-        SELECT 1 FROM jsonb_array_elements(frozen.data->'questions') AS q
-        JOIN fact_revs pinned ON pinned.learner_id=d.learner_id AND pinned.fact_id=$2
-          AND pinned.rev::text=q#>>'{sourceQuestionRef,rev}'
-        WHERE q#>>'{sourceQuestionRef,id}'=$2 AND pinned.kind='value' AND pinned.data=question.data
-          AND (born.data->'items') ? (q->>'id')
-      )
-    ORDER BY born.tick DESC,d.id LIMIT $12`,
-  [tx.learner, source.id, source.rev, workbookPresentationType, workbookPaperType, workbookAttemptType,
-    purpose, recordWorkbookPresentationCommand, through, [saveWorkbookPaperCommand,releasePracticeFeedbackCommand], submitWorkbookAttemptCommand, limit]);
-  return rows;
+  const readTx = asReadTx(tx);
+  const limitTick = BigInt(through);
+  const sourceId = factId(source.id);
+  const [sourceStatus] = await listFactsStatus(readTx, [sourceId]);
+  const questionData = sourceStatus ? await readRevisionData(readTx, sourceId, source.rev, sourceStatus.currentRev, sourceStatus.retractedRev) : undefined;
+  if (!sourceStatus || questionData == null) return [];
+  const [displays, papers, attempts] = await Promise.all([
+    listLiveFactRows(readTx, { types: [workbookPresentationType], purposes: [purpose], order: 'created_desc' }),
+    listLiveFactRows(readTx, { types: [workbookPaperType], purposes: [purpose] }),
+    listLiveFactRows(readTx, { types: [workbookAttemptType], purposes: [purpose] }),
+  ]);
+  const paperById = new Map(papers.map(row => [row.id, row]));
+  const attemptById = new Map(attempts.map(row => [row.id, row]));
+  const pinnedCache = new Map<number, boolean>();
+  const matchesPinned = async (rev: number) => {
+    if (pinnedCache.has(rev)) return pinnedCache.get(rev)!;
+    const data = rev === source.rev ? questionData : await readRevisionData(readTx, sourceId, rev as Revision, sourceStatus.currentRev, sourceStatus.retractedRev);
+    const ok = data != null && sameJsonValue(data, questionData);
+    pinnedCache.set(rev, ok);
+    return ok;
+  };
+  const out: { display_id: FactId; paper_id: FactId; attempt_id: FactId }[] = [];
+  for (const d of displays) {
+    if (out.length >= limit) break;
+    const dData = optionalRecord(d.data);
+    const [pRef, sRef] = [optionalRecord(dData?.paper), optionalRecord(dData?.submission)];
+    const pRow = typeof pRef?.id === 'string' ? paperById.get(pRef.id as FactId) : undefined;
+    const aRow = typeof sRef?.id === 'string' ? attemptById.get(sRef.id as FactId) : undefined;
+    if (BigInt(d.createdTick) > limitTick || dData?.kind !== 'solution' || dData.phase !== 'displayed' ||
+        !pRow || !aRow || typeof pRef?.rev !== 'number' || typeof sRef?.rev !== 'number' || BigInt(aRow.createdTick) >= BigInt(d.createdTick)) continue;
+    const [dBirth, pBirth, aBirth] = await Promise.all([
+      birthOf(readTx, d.id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner'),
+      birthOf(readTx, pRow.id, workbookPaperType, [saveWorkbookPaperCommand, releasePracticeFeedbackCommand]),
+      birthOf(readTx, aRow.id, workbookAttemptType, [submitWorkbookAttemptCommand], 'learner'),
+    ]);
+    if (!dBirth || !pBirth || !aBirth || !sameJsonValue(dBirth.data, d.data)) continue;
+    const [frozenPaper, submittedAttempt] = await Promise.all([
+      readRevisionData(readTx, pRow.id, pRef.rev as Revision, pRow.currentRev, null, pRow.data),
+      readRevisionData(readTx, aRow.id, sRef.rev as Revision, aRow.currentRev, null, aRow.data),
+    ]);
+    const aData = optionalRecord(aBirth.data);
+    if (frozenPaper === undefined || submittedAttempt === undefined || !aData || aData.paperId !== pRow.id ||
+        !sameJsonValue(pBirth.data, frozenPaper) || !sameJsonValue(frozenPaper, pRow.data) ||
+        !sameJsonValue(aBirth.data, submittedAttempt) || !sameJsonValue(submittedAttempt, aRow.data) || !sameJsonValue(aData.paper, frozenPaper)) continue;
+    for (const q of asRecords(optionalRecord(frozenPaper)?.questions)) {
+      const qRef = optionalRecord(q.sourceQuestionRef);
+      if (qRef?.id === source.id && typeof qRef.rev === 'number' && typeof q.id === 'string' && hasItem(dData.items, q.id) && await matchesPinned(qRef.rev)) {
+        out.push({ display_id: d.id, paper_id: pRow.id, attempt_id: aRow.id });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
-/** These queries identify candidates or check a watermark. The caller still opens each witness. */
 export async function workbookLinkCandidates(
   tx: ActivityEvidenceReadScope, type: string, source: WorkbookSourceQuestionRef, through: Tick,
   kinds: readonly ('targets_concept' | 'variant_of')[], eligibility?: 'unspoiled-variant',
 ) {
-  const { rows } = await tx.query<{ id: FactId }>(
-    `SELECT f.id FROM facts f JOIN fact_revs r
-       ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.type=$2 AND r.tick<=$3 AND r.data->>'kind'=ANY($4::text[])
-       AND ($6::text IS NULL OR r.data#>>'{variant,spoilsNext}'='none')
-       AND (r.data->'from'->'sourceUse' @> $5::jsonb OR
-            (r.data->>'kind'='variant_of' AND r.data->'to'->'sourceUse' @> $5::jsonb))
-     ORDER BY f.id`, [tx.learner, type, through, kinds, JSON.stringify(source), eligibility ?? null]);
-  return rows;
+  const limit = BigInt(through);
+  return (await listLiveFactRows(asReadTx(tx), { types: [type], order: 'id' })).flatMap(row => {
+    const data = optionalRecord(row.data);
+    if (BigInt(row.changedTick) > limit || !data || typeof data.kind !== 'string' || !kinds.includes(data.kind as 'targets_concept' | 'variant_of')) return [];
+    if (eligibility && optionalRecord(data.variant)?.spoilsNext !== 'none') return [];
+    return jsonContains(optionalRecord(data.from)?.sourceUse, source) ||
+      (data.kind === 'variant_of' && jsonContains(optionalRecord(data.to)?.sourceUse, source)) ? [{ id: row.id }] : [];
+  });
 }
 
-export async function workbookWitnessesBy(
-  tx: ActivityEvidenceReadScope, refs: readonly { id: FactId; rev: Revision }[], through: Tick,
-) {
-  const { rows: [check] } = await tx.query<{ complete: boolean }>(
-    `SELECT NOT EXISTS (
-       SELECT 1 FROM jsonb_to_recordset($2::jsonb) AS witness(id text,rev integer)
-       LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=($1,witness.id,witness.rev)
-       WHERE r.tick IS NULL OR r.tick>$3
-     ) AS complete`, [tx.learner, JSON.stringify(refs), through]);
-  return check?.complete === true;
+export async function workbookWitnessesBy(tx: ActivityEvidenceReadScope, refs: readonly { id: FactId; rev: Revision }[], through: Tick) {
+  const unique = [...new Map(refs.map(ref => [`${ref.id}:${ref.rev}`, ref])).values()];
+  if (!unique.length) return true;
+  const rows = await listRevisionProvenance(tx, unique);
+  const limit = BigInt(through);
+  return rows.length === unique.length && rows.every(row => BigInt(row.tick) <= limit);
 }
 
-/** Private veto over immutable event births. A new revision of the same source cannot erase exposure.
- * Positive evidence still requires the exact authorized source revision and access epoch.
- * `windowStart` scopes only cross-paper answer feedback to a controlled posttest's open window;
- * old feedback is valid spacing evidence, while hints and solutions remain lifetime vetoes.
- */
 export async function workbookItemHistory(
-  tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick, ownIssuance?: FactId,
-  windowStart?: Tick,
+  tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget, before: Tick, ownIssuance?: FactId, windowStart?: Tick,
 ) {
-  const { rows: [row] } = await tx.query<{ seen: boolean; cross_help: boolean }>(
-    `WITH fence AS (
-      SELECT LEAST($5::bigint, min(r.tick)) AS tick
-      FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-      WHERE r.learner_id=$1 AND r.rev=1 AND r.author='learner' AND f.type=$14 AND c.type=$10
-        AND r.data->>'paperId'=$6
-    ), item AS (
-      SELECT q->'sourceQuestionRef'->>'id' AS source_id FROM fact_revs r
-        CROSS JOIN LATERAL jsonb_array_elements(r.data->'questions') q
-      WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=$3 AND q->>'id'=$4
-    ), releases AS (
-      SELECT p.fact_id AS paper_id, p.fact_id AS mount_id, p.rev AS mount_rev, p.data, false AS controlled
-      FROM fact_revs p JOIN facts f ON (f.learner_id,f.id)=(p.learner_id,p.fact_id)
-      WHERE p.learner_id=$1 AND f.type=ANY($7::text[]) AND p.kind='value' AND p.tick<(SELECT tick FROM fence)
-      UNION ALL
-      SELECT p.fact_id, i.fact_id, i.rev, p.data, true
-      FROM fact_revs i JOIN facts f ON (f.learner_id,f.id)=(i.learner_id,i.fact_id)
-      JOIN commands c ON (c.learner_id,c.id)=(i.learner_id,i.command_id)
-      JOIN fact_revs p ON (p.learner_id,p.fact_id,p.rev)=
-        (i.learner_id,i.data->'paper'->>'id',(i.data->'paper'->>'rev')::int)
-      WHERE i.learner_id=$1 AND f.type=$8 AND c.type=$9 AND i.author='learner' AND i.rev=1
-        AND i.tick<(SELECT tick FROM fence) AND i.fact_id IS DISTINCT FROM $6
-    ), matches AS (
-      SELECT r.paper_id,r.mount_id,r.mount_rev,r.controlled,q->>'id' AS item_id FROM releases r
-        CROSS JOIN LATERAL jsonb_array_elements(r.data->'questions') q CROSS JOIN item
-      WHERE (r.paper_id=$2 AND q->>'id'=$4) OR q->'sourceQuestionRef'->>'id'=item.source_id
-    ), assignments AS (
-      SELECT r.data, f.type, r.tick FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-      WHERE r.learner_id=$1 AND r.rev=1 AND r.author='learner' AND r.tick<(SELECT tick FROM fence) AND c.type=$10
-        AND f.type=ANY($11::text[])
-    ), attempted AS (
-      SELECT DISTINCT m.paper_id, m.controlled, a.tick::text AS attempted_at,
-        EXISTS (SELECT 1 FROM jsonb_array_elements(a.data->'feedback') b
-          WHERE b->>'questionId'=m.item_id AND b->>'result'<>'unanswered') AS feedback
-      FROM assignments a CROSS JOIN item CROSS JOIN LATERAL jsonb_array_elements(a.data->'paper'->'questions') q
-      JOIN matches m ON m.mount_id=a.data->>'paperId' AND m.item_id=q->>'id'
-      WHERE (m.paper_id=$2 AND m.item_id=$4) OR q->'sourceQuestionRef'->>'id'=item.source_id
-    ), helped AS (
-      SELECT DISTINCT m.paper_id FROM fact_revs r
-        JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-        JOIN matches m ON (m.mount_id,m.mount_rev::text)=
-          (r.data->'mount'->'issuance'->>'id',r.data->'mount'->'issuance'->>'rev')
-      WHERE r.learner_id=$1 AND f.type=$12 AND c.type=$13 AND r.rev=1 AND r.tick<(SELECT tick FROM fence)
-        AND r.data->>'kind' IN ('opened','displayed')
-        AND (r.data->'mount'->'item'->>'itemId'=m.item_id OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements(r.data->'alsoAppliesTo') h WHERE h->>'itemId'=m.item_id))
-    ), presented AS (
-      SELECT m.paper_id,r.data->>'kind' AS kind FROM fact_revs r
-        JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-        JOIN matches m ON (m.mount_id,m.mount_rev::text)=(r.data->'paper'->>'id',r.data->'paper'->>'rev')
-      WHERE r.learner_id=$1 AND f.type=$15 AND c.type=$16 AND r.author='learner' AND r.rev=1
-        AND r.tick<(SELECT tick FROM fence) AND (r.data->'items') ? m.item_id
-    )
-    SELECT EXISTS (SELECT 1 FROM matches WHERE controlled) OR EXISTS (SELECT 1 FROM attempted)
-        OR EXISTS (SELECT 1 FROM helped) OR EXISTS (SELECT 1 FROM presented) AS seen,
-      EXISTS (SELECT 1 FROM attempted WHERE paper_id<>$2 AND feedback
-        AND ($17::bigint IS NULL OR attempted_at::bigint>=$17::bigint)) OR
-        EXISTS (SELECT 1 FROM helped WHERE paper_id<>$2) OR
-        EXISTS (SELECT 1 FROM presented WHERE paper_id<>$2 AND kind='solution') AS cross_help`,
-    [tx.learner, target.paper.id, target.paper.rev, target.itemId, before, ownIssuance ?? null,
-      [workbookPaperType, retentionPaperType], posttestIssuanceType, issuePosttestCommand, submitWorkbookAttemptCommand,
-      [workbookAttemptType, posttestSubmissionType], helpExposureType, recordHelpExposureCommand, posttestSubmissionType,
-      workbookPresentationType, recordWorkbookPresentationCommand, windowStart ?? null],
-  );
-  if (!row) throw new Error('Missing workbook item safety result');
-  return row;
+  const readTx = asReadTx(tx);
+  const [targetStatus] = await listFactsStatus(readTx, [target.paper.id]);
+  const targetData = targetStatus ? await readRevisionData(readTx, target.paper.id, target.paper.rev, targetStatus.currentRev, targetStatus.retractedRev) : undefined;
+  const targetQuestion = asRecords(optionalRecord(targetData)?.questions).find(q => q.id === target.itemId);
+  if (!targetQuestion) return { seen: false, cross_help: false };
+  const sourceId = asText(optionalRecord(targetQuestion.sourceQuestionRef)?.id);
+  const [paperIds, rev1Rows] = await Promise.all([
+    listFactIds(readTx, { types: [workbookPaperType, retentionPaperType], includeRetracted: true }),
+    readRev1Facts(readTx, [posttestIssuanceType, workbookAttemptType, posttestSubmissionType, helpExposureType, workbookPresentationType]),
+  ]);
+
+  let fence = BigInt(before);
+  if (ownIssuance) {
+    for (const row of rev1Rows) {
+      if (row.type === posttestSubmissionType && row.author === 'learner' && optionalRecord(row.data)?.paperId === ownIssuance &&
+          BigInt(row.tick) < fence && await birthOf(readTx, row.id, posttestSubmissionType, [submitWorkbookAttemptCommand], 'learner')) {
+        fence = BigInt(row.tick);
+      }
+    }
+  }
+  const [paperStatuses, paperCurrents] = paperIds.length
+    ? await Promise.all([listFactsStatus(readTx, paperIds), readCurrentFactValues(readTx, paperIds)]) : [[], []];
+  const paperCurrentById = new Map(paperCurrents.map(c => [c.id, c.value]));
+  const paperStatusById = new Map(paperStatuses.map(s => [s.id, s]));
+  const revTicks = new Map<string, Tick>();
+  for (let rev = 1; rev <= paperStatuses.reduce((m, s) => Math.max(m, s.currentRev), 0); rev++) {
+    const batch = paperStatuses.filter(s => s.currentRev >= rev).map(s => ({ id: s.id, rev: rev as Revision }));
+    for (const row of await listRevisionProvenance(readTx, batch)) revTicks.set(`${row.id}:${rev}`, row.tick);
+  }
+  const paperRevCache = new Map<string, unknown>();
+  const getPaperRevData = async (id: FactId, rev: Revision) => {
+    const key = `${id}:${rev}`;
+    if (paperRevCache.has(key)) return paperRevCache.get(key);
+    const status = paperStatusById.get(id) ?? (await listFactsStatus(readTx, [id]))[0];
+    const data = status ? await readRevisionData(readTx, id, rev, status.currentRev, status.retractedRev, paperCurrentById.get(id)) : undefined;
+    paperRevCache.set(key, data);
+    return data;
+  };
+  type ReleaseMatch = { paperId: string; mountId: string; mountRev: number; controlled: boolean; itemId: string };
+  const matches: ReleaseMatch[] = [];
+  const matchesTarget = (paperId: string, itemId: string, qSource: string | null) =>
+    (paperId === target.paper.id && itemId === target.itemId) || (sourceId !== null && qSource === sourceId);
+  const collectMatches = (paperId: string, mountId: string, mountRev: number, controlled: boolean, data: unknown) => {
+    for (const q of asRecords(optionalRecord(data)?.questions)) {
+      if (typeof q.id === 'string' && matchesTarget(paperId, q.id, asText(optionalRecord(q.sourceQuestionRef)?.id))) {
+        matches.push({ paperId, mountId, mountRev, controlled, itemId: q.id });
+      }
+    }
+  };
+  for (const status of paperStatuses) {
+    for (let rev = 1; rev <= status.currentRev; rev++) {
+      const tick = revTicks.get(`${status.id}:${rev}`);
+      if (!tick || BigInt(tick) >= fence) continue;
+      const data = await getPaperRevData(status.id, rev as Revision);
+      if (data != null) collectMatches(status.id, status.id, rev, false, data);
+    }
+  }
+  for (const row of rev1Rows) {
+    if (row.type !== posttestIssuanceType || row.author !== 'learner' || row.id === ownIssuance || BigInt(row.tick) >= fence) continue;
+    const pRef = recordAt(row.data, 'paper');
+    if (typeof pRef?.id !== 'string' || typeof pRef.rev !== 'number' || !await birthOf(readTx, row.id, posttestIssuanceType, [issuePosttestCommand], 'learner')) continue;
+    const paperData = await getPaperRevData(pRef.id as FactId, pRef.rev as Revision);
+    if (paperData !== undefined) collectMatches(pRef.id, row.id, 1, true, paperData);
+  }
+  let seen = matches.some(m => m.controlled);
+  let crossHelp = false;
+  const winStart = windowStart === undefined ? undefined : BigInt(windowStart);
+  const matchesByMount = new Map<string, ReleaseMatch[]>();
+  const matchesByMountRev = new Map<string, ReleaseMatch[]>();
+  for (const m of matches) {
+    pushToMap(matchesByMount, m.mountId, m);
+    pushToMap(matchesByMountRev, `${m.mountId}:${m.mountRev}`, m);
+  }
+  for (const row of rev1Rows) {
+    const data = BigInt(row.tick) < fence ? optionalRecord(row.data) : undefined;
+    if (!data) continue;
+    if ((row.type === workbookAttemptType || row.type === posttestSubmissionType) && row.author === 'learner') {
+      const mountMatches = typeof data.paperId === 'string' ? matchesByMount.get(data.paperId) : undefined;
+      const questions = asRecords(optionalRecord(data.paper)?.questions);
+      if (!mountMatches?.length || !questions.length || !await birthOf(readTx, row.id, row.type, [submitWorkbookAttemptCommand], 'learner')) continue;
+      for (const q of questions) {
+        if (typeof q.id !== 'string') continue;
+        const qSource = asText(optionalRecord(q.sourceQuestionRef)?.id);
+        for (const m of mountMatches) {
+          if (m.itemId !== q.id || !matchesTarget(m.paperId, m.itemId, qSource)) continue;
+          seen = true;
+          if (m.paperId !== target.paper.id && hasFeedbackFor(data, m.itemId) && (winStart === undefined || BigInt(row.tick) >= winStart)) crossHelp = true;
+        }
+      }
+    } else if (row.type === helpExposureType && (data.kind === 'opened' || data.kind === 'displayed')) {
+      const iss = recordAt(data, 'mount', 'issuance');
+      const mountItemId = recordAt(data, 'mount', 'item')?.itemId;
+      const extras = asRecords(data.alsoAppliesTo).map(h => h.itemId);
+      const hit = (iss ? matchesByMountRev.get(`${iss.id}:${iss.rev}`) : undefined)?.filter(m => mountItemId === m.itemId || extras.includes(m.itemId));
+      if (!hit?.length || !await birthOf(readTx, row.id, helpExposureType, [recordHelpExposureCommand])) continue;
+      seen = true;
+      if (hit.some(m => m.paperId !== target.paper.id)) crossHelp = true;
+    } else if (row.type === workbookPresentationType && row.author === 'learner') {
+      const pRef = optionalRecord(data.paper);
+      const hit = (pRef ? matchesByMountRev.get(`${pRef.id}:${pRef.rev}`) : undefined)?.filter(m => hasItem(data.items, m.itemId));
+      if (!hit?.length || !await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner')) continue;
+      seen = true;
+      if (data.kind === 'solution' && hit.some(m => m.paperId !== target.paper.id)) crossHelp = true;
+    }
+  }
+  return { seen, cross_help: crossHelp };
 }
 
 export async function validatesWorkbookHistory(
   tx: ActivityEvidenceReadScope, target: WorkbookHistoryTarget & { condition: string },
-  before: Tick, ownIssuance?: FactId, independent = false,
-  windowStart?: Tick,
+  before: Tick, ownIssuance?: FactId, independent = false, windowStart?: Tick,
 ) {
   if (target.condition !== 'variant' && !independent) return true;
   const { seen, cross_help } = await workbookItemHistory(tx, target, before, ownIssuance, windowStart);
   return !(target.condition === 'variant' && seen) && !(independent && cross_help);
 }
 
-export type WorkbookItemHelpProcess = ReturnType<typeof activityHelpProcess>;
-export type PreSubmitObservation = {
-  question_displayed: boolean; printed: boolean; solution_presented: boolean; prior_attempt_feedback: boolean;
-};
+export async function readControlledWorkbookHelp(
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader,
+  input: { readonly target: WorkbookHistoryTarget; readonly submission: FactRef; readonly issuanceId: FactId; readonly started: Tick; readonly cutoff: Tick },
+  openRelease: (id: FactId) => Promise<HelpRef | undefined>,
+  admit: (fact: FactSnapshot, event: HelpPresentation) => Promise<boolean>,
+  unavailable: (error: unknown) => boolean = isFactUnavailable,
+): Promise<WorkbookItemHelpProcess> {
+  const { target, submission, issuanceId, started, cutoff } = input;
+  const rows = await readRev1Facts(tx, [posttestIssuanceType, posttestSubmissionType]);
+  const [startTick, cutoffTick] = [BigInt(started), BigInt(cutoff)];
+  const competing = new Set(rows.flatMap(row => {
+    const pid = row.type === posttestSubmissionType && BigInt(row.tick) > startTick && BigInt(row.tick) < cutoffTick ? optionalRecord(row.data)?.paperId : undefined;
+    return typeof pid === 'string' ? [pid] : [];
+  }));
+  const releases = rows.filter(row => row.type === posttestIssuanceType && BigInt(row.tick) < cutoffTick && recordAt(row.data, 'paper')?.id === target.paper.id);
+  const visible = (await Promise.all(releases.map(row => openRelease(row.id)))).filter((ref): ref is HelpRef => ref !== undefined);
+  const mounts: HelpTarget[] = [target.paper, ...visible].map(({ id, rev }) => ({ activityId: id, issuance: { id, rev }, item: { itemId: target.itemId } }));
+  const { events, omitted } = await readActivityHelpEvents(tx, read, { activities: mounts.map(m => m.activityId), cutoff, mode: 'pinned', includeOpens: true }, admit, unavailable);
+  const process = controlledWorkbookHelp(submission, cutoff, mounts, events, omitted || visible.length !== releases.length, releases.some(r => competing.has(r.id)));
+  return process.helpLevel === 'independent' && (await workbookItemHistory(tx, target, cutoff, issuanceId, started)).cross_help
+    ? activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []) : process;
+}
 
-/** Pre-submit exposure process for one ordinary-workbook item: expands the witnessed
- * issuance mounts, separates on-topic display events, and vets independence
- * against display coverage, item history and event completeness. */
 export async function mountedWorkbookItemProcess(
-  tx: ActivityEvidenceReadScope,
-  read: {fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot>},
-  submission: FactRef, paper: HelpRef, itemId: string, cutoff: Tick, observed: PreSubmitObservation,
-  unavailable: (error: unknown) => boolean, ownIssuance?: FactId, windowStart?: Tick,
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, submission: FactRef, paper: HelpRef,
+  itemId: string, cutoff: Tick, unavailable: (error: unknown) => boolean = isFactUnavailable, windowStart?: Tick,
 ): Promise<{ process: WorkbookItemHelpProcess; relevant: AdmittedHelpEvent[] }> {
-  const { events, omitted } = await readActivityHelpEvents(tx, read, {
-    activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true,
-  }, undefined, unavailable);
-  const revs = new Set<Revision>([paper.rev, 1 as Revision]);
-  for (const { value } of events) {
-    if (value.kind === 'opened' || value.kind === 'displayed') {
-      if (value.mount.issuance.id === paper.id) revs.add(value.mount.issuance.rev);
+  const readTx = asReadTx(tx);
+  const cutoffTick = BigInt(cutoff);
+  const [livePresentations, rev1Rows] = await Promise.all([
+    listLiveFactRows(readTx, { types: [workbookPresentationType], purposes: ['storage'] }),
+    readRev1Facts(readTx, [workbookPresentationType, workbookAttemptType]),
+  ]);
+  const livePresById = new Map(livePresentations.map(row => [row.id, row]));
+  const storageRead = createCommandReadContext(readTx, 'storage');
+  let [questionDisplayed, printed, solutionPresented, priorAttemptFeedback] = [false, false, false, false];
+  for (const row of rev1Rows) {
+    const data = BigInt(row.tick) < cutoffTick ? optionalRecord(row.data) : undefined;
+    if (!data) continue;
+    if (row.type === workbookPresentationType) {
+      const pRef = optionalRecord(data.paper);
+      if (pRef?.id !== paper.id) continue;
+      const isPrint = 'issuanceId' in data;
+      const isSolution = data.kind === 'solution' && hasItem(data.items, itemId);
+      const live = livePresById.get(row.id);
+      const isDisplay = !questionDisplayed && live !== undefined && row.author === 'learner' &&
+        data.kind === 'question' && data.phase === 'displayed' && pRef.rev === paper.rev &&
+        !isPrint && !('attemptRef' in data) && hasItem(data.items, itemId) && typeof data.permit === 'string' && sameJsonValue(row.data, live.data);
+      if (!isPrint && !isSolution && !isDisplay) continue;
+      const birth = await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand]);
+      if (!birth) continue;
+      printed ||= isPrint;
+      solutionPresented ||= isSolution;
+      if (isDisplay && birth.author === 'learner') {
+        const permitId = tryFactId(data.permit);
+        const permit = permitId ? await openFactOrNull(storageRead, permitId, { mode: 'following' }) : undefined;
+        if (permit && allowsPurpose(permit.purpose, 'storage')) questionDisplayed = true;
+      }
+    } else if (!priorAttemptFeedback && row.type === workbookAttemptType && row.author === 'learner' &&
+        data.paperId === paper.id && hasFeedbackFor(data, itemId) &&
+        await birthOf(readTx, row.id, workbookAttemptType, [submitWorkbookAttemptCommand], 'learner')) {
+      priorAttemptFeedback = true;
     }
   }
-  const mounts: HelpTarget[] = [...revs].map(rev => ({
-    activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId },
-  }));
-  const relevant = events.filter(({ value }) =>
-    (value.kind === 'opened' || value.kind === 'displayed') && mounts.some(mount => helpAppliesTo(value, mount)));
-  const history = await workbookItemHistory(tx, { paper, itemId }, cutoff, ownIssuance, windowStart);
-  const complete = observed.question_displayed && !observed.printed && !observed.solution_presented &&
-    !observed.prior_attempt_feedback && !omitted &&
+  const { events, omitted } = await readActivityHelpEvents(tx, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true }, undefined, unavailable);
+  const revs = new Set<Revision>([paper.rev, rev1]);
+  for (const { value } of events) {
+    if ((value.kind === 'opened' || value.kind === 'displayed') && value.mount.issuance.id === paper.id) revs.add(value.mount.issuance.rev);
+  }
+  const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
+  const relevant = events.filter(({ value }) => (value.kind === 'opened' || value.kind === 'displayed') && mounts.some(mount => helpAppliesTo(value, mount)));
+  const history = await workbookItemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart);
+  const complete = questionDisplayed && !printed && !solutionPresented && !priorAttemptFeedback && !omitted &&
     !relevant.some(({ value }) => value.kind === 'opened') && !history.cross_help;
-  const results = mounts.map(target => projectHelpExposure({
-    submission: { ref: submission, target, cutoff }, events: relevant,
-    coverage: complete ? { submission, target, through: cutoff } : null,
-  }));
-  const evidenceRefs = results.flatMap(result => result.evidenceRefs).sort((a, b) => a.id.localeCompare(b.id));
-  const exposure = evidenceRefs.length ? { kind: 'exposed' as const, evidenceRefs }
-    : results.find(result => result.kind === 'unknown') ?? results[0]!;
-  return { process: activityHelpProcess(exposure, relevant), relevant };
+  return { process: projectMountedHelpProcess(submission, cutoff, mounts, relevant, complete), relevant };
 }
 
-export async function readWorkbookPreSubmitObservation(
-  tx: ActivityEvidenceReadScope, paper: HelpRef, itemId: string, cutoff: Tick,
-) {
-  const { rows: [row] } = await tx.query<PreSubmitObservation>(
-    `SELECT
-      EXISTS (
-        SELECT 1 FROM facts f
-        JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)
-        JOIN fact_revs cur ON (cur.learner_id,cur.fact_id,cur.rev)=(f.learner_id,f.id,f.current_rev)
-        JOIN commands c ON (c.learner_id,c.id)=(born.learner_id,born.command_id)
-        JOIN facts p ON (p.learner_id,p.id)=(f.learner_id,born.data->>'permit')
-        WHERE f.learner_id=$1 AND f.type=$5 AND f.retracted_rev IS NULL AND p.retracted_rev IS NULL
-          AND f.purpose && ARRAY['storage','all']::text[] AND p.purpose && ARRAY['storage','all']::text[]
-          AND born.author='learner' AND born.kind='value' AND cur.kind='value' AND born.data=cur.data
-          AND c.type=$6 AND c.state='done' AND born.tick<$4::bigint
-          AND born.data->>'kind'='question' AND born.data->>'phase'='displayed'
-          AND born.data#>>'{paper,id}'=$2 AND (born.data#>>'{paper,rev}')::int=$3
-          AND NOT (born.data ? 'issuanceId') AND NOT (born.data ? 'attemptRef')
-          AND (born.data->'items') ? $7
-          AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id IN (f.id, p.id))
-      ) AS question_displayed,
-      EXISTS (
-        SELECT 1 FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-        WHERE r.learner_id=$1 AND f.type=$5 AND c.type=$6 AND c.state='done'
-          AND r.rev=1 AND r.kind='value' AND r.tick<$4::bigint
-          AND r.data#>>'{paper,id}'=$2 AND (r.data ? 'issuanceId')
-      ) AS printed,
-      EXISTS (
-        SELECT 1 FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-        WHERE r.learner_id=$1 AND f.type=$5 AND c.type=$6 AND c.state='done'
-          AND r.rev=1 AND r.kind='value' AND r.tick<$4::bigint
-          AND r.data#>>'{paper,id}'=$2 AND r.data->>'kind'='solution'
-          AND (r.data->'items') ? $7
-      ) AS solution_presented,
-      EXISTS (
-        SELECT 1 FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
-        WHERE r.learner_id=$1 AND f.type=$8 AND c.type=$9 AND c.state='done'
-          AND r.rev=1 AND r.kind='value' AND r.author='learner' AND r.tick<$4::bigint
-          AND r.data->>'paperId'=$2
-          AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements(r.data->'feedback') b
-            WHERE b->>'questionId'=$7 AND b->>'result'<>'unanswered'
-          )
-      ) AS prior_attempt_feedback`,
-    [
-      tx.learner, paper.id, paper.rev, cutoff,
-      workbookPresentationType, recordWorkbookPresentationCommand, itemId,
-      workbookAttemptType, submitWorkbookAttemptCommand,
-    ],
-  );
-  if (!row) throw new Error('Missing workbook pre-submit observation result');
-  return row;
-}
-
-export function workbookReadAtWatermark(tx: ActivityEvidenceReadScope, base: ReadContext, tracked: ReadContext,
-  cutoff: Tick, unavailable: () => Error,
-): ReadContext {
-  return { ...tracked, async fact(id, options) {
+export const workbookReadAtWatermark = (
+  tx: ActivityEvidenceReadScope, base: ReadContext, tracked: ReadContext, cutoff: Tick, unavailable: () => Error,
+): ReadContext => ({
+  ...tracked,
+  async fact(id, options) {
     const snapshot = await base.fact(id, options);
     if (!await workbookWitnessesBy(tx, [snapshot.ref], cutoff)) throw unavailable();
     return tracked.fact(id, options);
-  } };
-}
+  },
+});

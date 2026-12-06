@@ -15,18 +15,6 @@ export function formatIsoDate(raw: unknown): string | null {
   return `${year}-${month}-${day}`;
 }
 
-export function formatShortDateTime(value: string | null | undefined, fallback = ''): string {
-  if (!value) return fallback;
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return fallback;
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-}
-
 export function formatDurationZh(durationMs: number): string {
   const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
   const minutes = Math.floor(totalSeconds / 60);
@@ -40,17 +28,6 @@ export function nextIsoDay(day: string): string {
   const date = new Date(`${day}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + 1);
   return date.toISOString().slice(0, 10);
-}
-
-export function parseTimestampMs(value: unknown): number | null {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) && value > 0 ? value : null;
-  }
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  }
-  return null;
 }
 
 export function formatUsdMicros(value: string | number | null | undefined): string | null {

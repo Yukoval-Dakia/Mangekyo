@@ -1,235 +1,196 @@
+/* ==========================================================================
+ * Mangekyō M3E Design System v2 — Canonical Tokens
+ * Google Material 3 Expressive (2025–2026) · Warm Botanical Paper / Soft Charcoal
+ * ========================================================================== */
+
 :root {
   color-scheme: light;
-  font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
-  color: var(--ink);
-  background: var(--paper);
+
+  /* 1. Typography Stacks & Optical Defaults */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-display: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+    "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  --font-serif: ui-serif, "New York", "Songti SC", "Noto Serif CJK SC", Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  color: var(--on-surface);
+  background: var(--surface);
 
-  /* Material 3 Neutral Surface Ramp (Light) */
-  --paper: #FAFBF9;
-  --surface: #FFFFFF;
+  /* 2. M3 5-Level Surface Ramp (Light: Warm Botanical Paper, Tone 100→90) */
+  --surface: #F8F9F5;
   --surface-container-lowest: #FFFFFF;
-  --surface-container-low: #F4F5F2;
-  --surface-container: #ECEEE9;
-  --surface-container-high: #E4E7E1;
-  --surface-container-highest: #DCDFD8;
-  --rail: var(--surface-container);
-  --tonal: var(--surface-container);
+  --surface-container-low: #F2F4EE;
+  --surface-container: #ECEFE8;
+  --surface-container-high: #E6E9E2;
+  --surface-container-highest: #E0E4DC;
 
-  /* Ink & Outline */
-  --ink: #191C1A;
-  --muted: #525B55;
-  --line: #DCE0DA;
-  --line-strong: #858E88;
+  /* 3. Ink, Outline & Inverse (WCAG AAA Verified) */
+  --on-surface: #181C19;
+  --on-surface-variant: #454E48;
+  --outline: #757E77;
+  --outline-variant: #D3D9D2;
+  --inverse-surface: #2C312D;
+  --inverse-on-surface: #EFF2EC;
 
-  /* Botanical Sage Primary & Semantic Accents */
-  --primary: #1D6342;
-  --primary-hover: #175336;
-  --primary-ink: #FFFFFF;
-  --forest: var(--primary);
-  --forest-hover: var(--primary-hover);
-  --focus: var(--primary);
-  --mark-color: var(--primary);
+  /* 4. Semantic Color Roles (Primary · Secondary · Tertiary · Error · Info) */
+  --primary: #1B6342;
+  --primary-hover: #155135;
+  --on-primary: #FFFFFF;
+  --primary-container: #C9EED6;
+  --on-primary-container: #093721;
 
-  --secondary-container: #D3ECD9;
-  --soft-green: var(--secondary-container);
-  --soft-green-hover: #C2E4CB;
-  --on-secondary-container: #0D3822;
-  --on-soft-green: var(--on-secondary-container);
+  --secondary: #4B6354;
+  --secondary-container: #D6E8DB;
+  --secondary-container-hover: #C5DFCC;
+  --on-secondary-container: #12291C;
 
-  --m3e-amber: #8C5A16;
-  --m3e-amber-container: #FBE8C8;
-  --m3e-on-amber-container: #432802;
+  --tertiary: #875313;
+  --tertiary-container: #FDE3BF;
+  --on-tertiary-container: #3B2200;
 
-  --danger: #BA1A1A;
-  --danger-container: #FFDAD6;
-  --on-danger-container: #410002;
+  --error: #B3261E;
+  --on-error: #FFFFFF;
+  --error-container: #F9DEDC;
+  --on-error-container: #410E0B;
+
+  --info-container: #DCE7F5;
+  --on-info-container: #1B3A5B;
   --pulse: #1F7A4D;
 
-  /* Semantic Extensions */
-  --info-container: #DCE6F3;
-  --on-info-container: #24405F;
+  /* Editorial Cover Extensions */
   --cover-bg: #174B32;
   --cover-ink: #F5FAF6;
   --cover-subtle: #CBE3D2;
   --cover-cta-bg: #D3ECD9;
-  --cover-cta-hover: #E3F5E7;
   --cover-cta-ink: #0D3822;
 
-  /* M3 State Layers & Elevation */
+  /* 5. State Layers & Elevation */
   --state-hover: 8%;
-  --state-press: 12%;
-  --scrim: rgb(25 28 26 / 42%);
-  --shadow-sm: 0 2px 10px rgb(25 28 26 / 6%), 0 1px 2px rgb(25 28 26 / 4%);
-  --shadow: 0 14px 40px rgb(25 28 26 / 12%), 0 2px 8px rgb(25 28 26 / 6%);
+  --scrim: rgb(24 28 25 / 42%);
+  --elevation-1: 0 1px 3px rgb(24 28 25 / 8%), 0 1px 2px rgb(24 28 25 / 5%);
+  --elevation-2: 0 4px 14px rgb(24 28 25 / 10%), 0 1px 3px rgb(24 28 25 / 6%);
+  --elevation-3: 0 14px 36px rgb(24 28 25 / 14%), 0 2px 8px rgb(24 28 25 / 6%);
 
-  /* Typography Scale */
-  --type-display: clamp(24px, 2.8vw, 32px);
+  /* 6. M3E Shape Scale */
+  --shape-xs: 4px;
+  --shape-sm: 8px;
+  --shape-md: 12px;
+  --shape-lg: 16px;
+  --shape-lg-inc: 20px;
+  --shape-xl: 28px;
+  --shape-full: 9999px;
+
+  /* 7. M3E Emphasized & Baseline Type Scale */
+  --type-display: clamp(26px, 2.8vw, 32px);
   --type-display-leading: 1.2;
-  --type-display-tracking: -0.022em;
-  --type-headline: clamp(20px, 2vw, 25px);
+  --type-display-tracking: -0.024em;
+  --type-headline: clamp(20px, 2vw, 24px);
   --type-headline-leading: 1.28;
-  --type-headline-tracking: -0.016em;
-  --type-title-lg: clamp(17px, 1.4vw, 20px);
+  --type-headline-tracking: -0.018em;
+  --type-title-lg: 18px;
   --type-title-lg-leading: 1.35;
   --type-title-lg-tracking: -0.012em;
   --type-title-md: 15.5px;
-  --type-title-md-leading: 1.4;
   --type-title-md-tracking: -0.008em;
-  --type-body: 15px;
-  --type-body-leading: 1.65;
+  --type-body-lg: 16px;
+  --type-body-lg-leading: 1.72;
+  --type-body: 14.5px;
+  --type-body-leading: 1.62;
   --type-body-sm: 13.5px;
   --type-body-sm-leading: 1.55;
-  --type-label: 13px;
-  --type-label-leading: 1.35;
+  --type-label: 13.5px;
   --type-meta: 12px;
   --type-meta-leading: 1.45;
 
-  /* Typography Compat Aliases */
-  --title-page: var(--type-headline);
-  --title-section: var(--type-title-lg);
-  --body-size: var(--type-body);
-  --body-leading: var(--type-body-leading);
-  --meta-size: var(--type-label);
+  /* 8. M3E Motion Physics (Expressive vs Standard · Spatial vs Effects) */
+  --motion-expressive-spatial-fast: cubic-bezier(0.42, 1.67, 0.21, 0.90);
+  --dur-expressive-spatial-fast: 350ms;
+  --motion-expressive-spatial-default: cubic-bezier(0.38, 1.21, 0.22, 1.00);
+  --dur-expressive-spatial-default: 500ms;
 
-  /* Shape & Layout */
-  --radius-xs: 10px;
-  --radius-sm: 14px;
-  --radius-md: 18px;
-  --radius-lg: 22px;
-  --radius-xl: 28px;
-  --radius-pill: 999px;
-  --rail-width: 74px;
+  --motion-standard-spatial-fast: cubic-bezier(0.27, 1.06, 0.18, 1.00);
+  --dur-standard-spatial-fast: 240ms;
+  --motion-standard-spatial-default: cubic-bezier(0.20, 1.02, 0.18, 1.00);
+  --dur-standard-spatial-default: 350ms;
+
+  --motion-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1.00);
+  --dur-effects-fast: 150ms;
+  --motion-effects-default: cubic-bezier(0.34, 0.80, 0.34, 1.00);
+  --dur-effects-default: 200ms;
+
+  /* 9. Adaptive Shell Geometry (Window Size Classes: 600 / 840 / 1200px) */
+  --rail-width: 80px;
+  --rail-expanded-width: 220px;
   --top-bar-height: 56px;
-  --drawer-width: 440px;
-  --gutter: clamp(18px, 3.5vw, 56px);
+  --mobile-bar-height: 64px;
+  --shell-bottom-nav-h: 0px;
+  --drawer-width: 420px;
+  --measure-reading: 42em;
 
-  /* M3 Expressive Physical Springs */
-  --m3e-spring-spatial-fast: cubic-bezier(0.38, 1.21, 0.22, 1);
-  --duration-spatial-fast: 240ms;
-  --m3e-spring-spatial-default: cubic-bezier(0.27, 1.06, 0.18, 1);
-  --duration-spatial: 380ms;
-  --m3e-spring-spatial-slow: cubic-bezier(0.22, 1.04, 0.18, 1);
-  --duration-spatial-slow: 480ms;
-
-  --m3e-spring-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1);
-  --duration-short: 150ms;
-  --m3e-spring-effects-default: cubic-bezier(0.34, 0.88, 0.34, 1);
-  --duration-medium: 240ms;
-
-  /* Motion & Color Compat Aliases */
-  --m3e-spring: var(--m3e-spring-spatial-fast);
-  --ease-standard: var(--m3e-spring-effects-default);
-  --canvas: var(--paper);
-  --question: var(--surface-container);
-  --question-ink: var(--ink);
-  --outline: var(--line);
-  --text: var(--ink);
-  --av-liquid: var(--forest);
+  /* 10. Minimal Aliases Still Consumed by Inline TSX Styles */
+  --ink: var(--on-surface);
+  --muted: var(--on-surface-variant);
+  --line: var(--outline-variant);
+  --primary-ink: var(--on-primary);
+  --av-liquid: var(--primary);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Material 3 Charcoal Neutral Surface Ramp (Dark) */
-  --paper: #111312;
-  --surface: #191C1A;
-  --surface-container-lowest: #0C0E0D;
-  --surface-container-low: #171A18;
-  --surface-container: #1D201E;
-  --surface-container-high: #262A27;
-  --surface-container-highest: #313633;
-  --rail: var(--surface-container);
-  --tonal: var(--surface-container);
+  /* M3 Dark 5-Level Surface Ramp (Monotonic Tone 4 → 6 → 10 → 12 → 17 → 22) */
+  --surface: #111412;
+  --surface-container-lowest: #0C0F0D;
+  --surface-container-low: #191D1A;
+  --surface-container: #1D211E;
+  --surface-container-high: #272C28;
+  --surface-container-highest: #323733;
 
-  --ink: #E6EAE7;
-  --muted: #9FA8A2;
-  --line: #2D322F;
-  --line-strong: #474F4A;
+  --on-surface: #E1E4DF;
+  --on-surface-variant: #A5AEA7;
+  --outline: #8C958E;
+  --outline-variant: #38403A;
+  --inverse-surface: #E1E4DF;
+  --inverse-on-surface: #181C19;
 
   --primary: #8AD4A7;
-  --primary-hover: #9EE0B7;
-  --primary-ink: #06381F;
-  --forest: var(--primary);
-  --forest-hover: var(--primary-hover);
-  --focus: var(--primary);
-  --mark-color: var(--primary);
+  --primary-hover: #9FE0B8;
+  --on-primary: #06381F;
+  --primary-container: #1A4D34;
+  --on-primary-container: #C9EED6;
 
-  --secondary-container: #1E3A2B;
-  --soft-green: var(--secondary-container);
-  --soft-green-hover: #264836;
-  --on-secondary-container: #C9EED5;
-  --on-soft-green: var(--on-secondary-container);
+  --secondary: #B2CCBA;
+  --secondary-container: #2B4033;
+  --secondary-container-hover: #344D3D;
+  --on-secondary-container: #D6E8DB;
 
-  --m3e-amber: #F0C173;
-  --m3e-amber-container: #3E2D12;
-  --m3e-on-amber-container: #FFE0AC;
+  --tertiary: #F0BE73;
+  --tertiary-container: #52360E;
+  --on-tertiary-container: #FDE3BF;
 
-  --danger: #FFB4AB;
-  --danger-container: #5C1B1A;
-  --on-danger-container: #FFDAD6;
+  --error: #F2B8B5;
+  --on-error: #601410;
+  --error-container: #6B1D1A;
+  --on-error-container: #F9DEDC;
+
+  --info-container: #21354B;
+  --on-info-container: #C8DEF7;
   --pulse: #6BD696;
 
-  --info-container: #203144;
-  --on-info-container: #C4DBF5;
   --cover-bg: #173024;
   --cover-ink: #ECF4EE;
   --cover-subtle: #B9D4C2;
   --cover-cta-bg: #8AD4A7;
-  --cover-cta-hover: #9EE0B7;
   --cover-cta-ink: #06381F;
 
   --scrim: rgb(0 0 0 / 64%);
-  --shadow-sm: 0 2px 12px rgb(0 0 0 / 32%);
-  --shadow: 0 20px 52px rgb(0 0 0 / 48%);
-}
-
-html {
-  background: var(--paper);
-  color: var(--ink);
-  font-size: 16px;
-}
-
-body {
-  background: var(--paper);
-  color: var(--ink);
-  font-size: var(--body-size);
-  line-height: var(--body-leading);
-  overflow-x: clip;
-}
-
-.tnum {
-  font-variant-numeric: tabular-nums;
-}
-
-.katex {
-  font-size: 1.04em;
-  color: inherit;
-}
-
-.katex-display {
-  max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  margin: 0.9em 0;
-  padding: 0.25em 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --duration-short: 1ms;
-    --duration-medium: 1ms;
-    --duration-spatial-fast: 1ms;
-    --duration-spatial: 1ms;
-    --duration-spatial-slow: 1ms;
-    --m3e-spring-spatial-fast: linear;
-    --m3e-spring-spatial-default: linear;
-    --m3e-spring-spatial-slow: linear;
-    --m3e-spring-effects-fast: linear;
-    --m3e-spring-effects-default: linear;
-    --m3e-spring: linear;
-    --ease-standard: linear;
-  }
+  --elevation-1: 0 2px 10px rgb(0 0 0 / 30%);
+  --elevation-2: 0 6px 20px rgb(0 0 0 / 38%);
+  --elevation-3: 0 18px 46px rgb(0 0 0 / 50%);
 }

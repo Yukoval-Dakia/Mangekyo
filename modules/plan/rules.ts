@@ -1,17 +1,10 @@
-import {
-  ALL_CURRICULUM_TRACKS,
-  type CurriculumTrack,
-  type SubjectTrackRecipe,
-  type TrackBudgetRule,
-} from './asymmetric-recipe.ts';
+import { ALL_CURRICULUM_TRACKS, type CurriculumTrack, type SubjectTrackRecipe, type TrackBudgetRule } from './asymmetric-recipe.ts';
 import { date, instant, integer, object, oneOf, text } from './validation.ts';
 
 export class TomorrowWarmupConflict extends Error {}
-
 export const planRuleType = 'plan.rule';
 export type WarmupOpen = { kind: 'activity' | 'pack'; id: string; rev: number };
 type WarmupLock = { timeZone: string; open: WarmupOpen };
-
 export type Campaign = 'steady' | 'sprint' | 'recovery';
 export type PlanRule =
   | { kind: 'exam'; date: string; title?: string; maximumScore?: number; scope: string[]; weights: { topic: string; weight: number }[] }
@@ -19,19 +12,22 @@ export type PlanRule =
   | { kind: 'progress'; topic: string; stage: 'current' | 'preview' }
   | { kind: 'window'; weekday: number | null; start: number; end: number }
   | { kind: 'exception' | 'rest'; date: string }
-  | {
-      kind: 'session';
-      date: string;
-      expiresAt: string;
-      minutes: number;
-      condition: 'time' | 'tired' | 'anxious';
-    }
+  | { kind: 'session'; date: string; expiresAt: string; minutes: number; condition: 'time' | 'tired' | 'anxious' }
   | { kind: 'lock'; date: string; activityId: string; warmup?: WarmupLock }
   | { kind: 'defer'; until: string; activityId: string }
   | { kind: 'replace'; date: string; activityId: string; replacementId: string }
   | { kind: 'campaign'; campaign: Campaign }
   | { kind: 'recipe'; recipe: SubjectTrackRecipe }
-  | { kind: 'drip_revoke'; dripId: string; conceptId: string };
+  | { kind: 'drip_revoke'; dripId: string; conceptId: string }
+  | { kind: 'roam'; date: string }
+  | { kind: 'storm'; date: string; until: string; note: string; severity: 'overload' | 'missed_class' };
+
+function boundedOptional(value: unknown, max: number, msg: string): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = text(value).trim();
+  if (trimmed.length > max) throw new Error(msg);
+  return trimmed;
+}
 
 function parseRecipeRule(input: unknown): SubjectTrackRecipe {
   const raw = object(input);
@@ -39,11 +35,11 @@ function parseRecipeRule(input: unknown): SubjectTrackRecipe {
   const subjectLabel = text(raw.subjectLabel).trim();
   if (recipeId.length > 120 || subjectLabel.length > 160) throw new Error('配方名称过长。');
   const totalBudgetMinutes = integer(raw.totalBudgetMinutes, 5, 720);
-  if (!Array.isArray(raw.tracks) || raw.tracks.length === 0 || raw.tracks.length > ALL_CURRICULUM_TRACKS.length) {
+  if (!Array.isArray(raw.tracks) || !raw.tracks.length || raw.tracks.length > ALL_CURRICULUM_TRACKS.length) {
     throw new Error('需要 1 到 4 条有效轨道配置。');
   }
   const seen = new Set<CurriculumTrack>();
-  const tracks: TrackBudgetRule[] = raw.tracks.map((entry) => {
+  const tracks: TrackBudgetRule[] = raw.tracks.map(entry => {
     const item = object(entry);
     const track = oneOf(item.track, ALL_CURRICULUM_TRACKS);
     if (seen.has(track)) throw new Error('配方轨道不能重复。');
@@ -51,41 +47,21 @@ function parseRecipeRule(input: unknown): SubjectTrackRecipe {
     if (typeof item.enabled !== 'boolean') throw new Error('轨道开关必须为布尔值。');
     const maxMinutes = integer(item.maxMinutes, 0, 720);
     const minMinutes = item.minMinutes === undefined ? undefined : integer(item.minMinutes, 0, maxMinutes);
-    const revisitDays = integer(item.revisitDays, 1, 90);
-    return {
-      track,
-      maxMinutes,
-      ...(minMinutes !== undefined ? { minMinutes } : {}),
-      revisitDays,
-      enabled: item.enabled,
-    };
+    return { track, maxMinutes, ...(minMinutes !== undefined ? { minMinutes } : {}), revisitDays: integer(item.revisitDays, 1, 90), enabled: item.enabled };
   });
-  if (!tracks.some((t) => t.enabled && t.maxMinutes > 0)) {
-    throw new Error('至少需要启用一条时长大于 0 的学习轨道。');
-  }
-  let studyStage: string | undefined;
-  if (raw.studyStage !== undefined) {
-    studyStage = text(raw.studyStage).trim();
-    if (studyStage.length > 120) throw new Error('阶段说明过长。');
-  }
-  let targetLevel: string | undefined;
-  if (raw.targetLevel !== undefined) {
-    targetLevel = text(raw.targetLevel).trim();
-    if (targetLevel.length > 120) throw new Error('目标层级过长。');
-  }
+  if (!tracks.some(t => t.enabled && t.maxMinutes > 0)) throw new Error('至少需要启用一条时长大于 0 的学习轨道。');
+  const studyStage = boundedOptional(raw.studyStage, 120, '阶段说明过长。');
+  const targetLevel = boundedOptional(raw.targetLevel, 120, '目标层级过长。');
   let inScopeTopics: readonly string[] | undefined;
   if (raw.inScopeTopics !== undefined) {
     if (!Array.isArray(raw.inScopeTopics) || raw.inScopeTopics.length > 200) throw new Error('范围主题列表无效。');
-    inScopeTopics = raw.inScopeTopics.map((topic) => text(topic).trim());
+    inScopeTopics = raw.inScopeTopics.map(topic => text(topic).trim());
   }
   return {
-    recipeId,
-    subjectLabel,
+    recipeId, subjectLabel, totalBudgetMinutes, tracks,
     ...(studyStage !== undefined ? { studyStage } : {}),
     ...(targetLevel !== undefined ? { targetLevel } : {}),
-    totalBudgetMinutes,
     ...(inScopeTopics !== undefined ? { inScopeTopics } : {}),
-    tracks,
   };
 }
 
@@ -95,20 +71,18 @@ export function planRule(input: unknown): PlanRule {
     case 'exam': {
       if (!Array.isArray(r.scope) || !Array.isArray(r.weights)) throw new Error('需要考试范围与权重列表。');
       const scope = r.scope.map(text);
-      const weights = r.weights.map((raw) => {
+      const weights = r.weights.map(raw => {
         const item = object(raw);
         return { topic: text(item.topic), weight: integer(item.weight, 0, 100) };
       });
-      if (
-        weights.some((item) => !scope.includes(item.topic)) ||
-        new Set(weights.map((w) => w.topic)).size !== weights.length ||
-        weights.reduce((sum, w) => sum + w.weight, 0) > 100
-      )
+      if (weights.some(w => !scope.includes(w.topic)) || new Set(weights.map(w => w.topic)).size !== weights.length || weights.reduce((s, w) => s + w.weight, 0) > 100) {
         throw new Error('范围、权重不一致。');
-      const title = r.title === undefined ? undefined : text(r.title);
-      const maximumScore = r.maximumScore === undefined ? undefined : integer(r.maximumScore, 1, 10_000);
-      return { kind: r.kind, date: date(r.date), scope, weights,
-        ...(title === undefined ? {} : { title }), ...(maximumScore === undefined ? {} : { maximumScore }) };
+      }
+      return {
+        kind: r.kind, date: date(r.date), scope, weights,
+        ...(r.title === undefined ? {} : { title: text(r.title) }),
+        ...(r.maximumScore === undefined ? {} : { maximumScore: integer(r.maximumScore, 1, 10_000) }),
+      };
     }
     case 'schoolwork':
       return { kind: r.kind, date: date(r.date), topic: text(r.topic), minutes: integer(r.minutes, 1, 1440) };
@@ -116,39 +90,40 @@ export function planRule(input: unknown): PlanRule {
       return { kind: r.kind, topic: text(r.topic), stage: oneOf(r.stage, ['current', 'preview']) };
     case 'window': {
       const start = integer(r.start, 0, 1439);
-      return {
-        kind: r.kind,
-        weekday: r.weekday === null ? null : integer(r.weekday, 0, 6),
-        start,
-        end: integer(r.end, start + 1, 1440),
-      };
+      return { kind: r.kind, weekday: r.weekday === null ? null : integer(r.weekday, 0, 6), start, end: integer(r.end, start + 1, 1440) };
     }
-    case 'session':
-      return {
-        kind: r.kind,
-        date: date(r.date),
-        expiresAt: instant(r.expiresAt),
-        minutes: integer(r.minutes, 0, 1440),
-        condition: oneOf(r.condition, ['time', 'tired', 'anxious']),
-      };
+    case 'session': {
+      const ruleDate = date(r.date);
+      const expiresAt = instant(r.expiresAt);
+      const dayStartMs = Date.parse(`${ruleDate}T00:00:00.000Z`);
+      const expiresMs = Date.parse(expiresAt);
+      if (expiresMs < dayStartMs - 14 * 3_600_000 || expiresMs > dayStartMs + 38 * 3_600_000) {
+        throw new Error('单日会话状态（session）有效期不能超过 24 小时。');
+      }
+      return { kind: r.kind, date: ruleDate, expiresAt, minutes: integer(r.minutes, 0, 1440), condition: oneOf(r.condition, ['time', 'tired', 'anxious']) };
+    }
     case 'rest':
     case 'exception':
+    case 'roam':
       return { kind: r.kind, date: date(r.date) };
     case 'lock': {
       const lock = { kind: r.kind, date: date(r.date), activityId: text(r.activityId) } as const;
       if (r.warmup === undefined) return lock;
       const warmup = object(r.warmup);
       const open = object(warmup.open);
-      return { ...lock, warmup: {
-        timeZone: warmupTimeZone(warmup.timeZone),
-        open: { kind: oneOf(open.kind, ['activity', 'pack']), id: text(open.id), rev: integer(open.rev, 1, 2147483647) },
-      } };
+      return {
+        ...lock,
+        warmup: {
+          timeZone: warmupTimeZone(warmup.timeZone),
+          open: { kind: oneOf(open.kind, ['activity', 'pack']), id: text(open.id), rev: integer(open.rev, 1, 2147483647) },
+        },
+      };
     }
     case 'defer':
       return { kind: r.kind, until: date(r.until), activityId: text(r.activityId) };
     case 'replace': {
-      const activityId = text(r.activityId),
-        replacementId = text(r.replacementId);
+      const activityId = text(r.activityId);
+      const replacementId = text(r.replacementId);
       if (activityId === replacementId) throw new Error('请选择不同的活动。');
       return { kind: r.kind, date: date(r.date), activityId, replacementId };
     }
@@ -161,6 +136,14 @@ export function planRule(input: unknown): PlanRule {
       const conceptId = text(r.conceptId).trim();
       if (dripId.length > 200 || conceptId.length > 160) throw new Error('微卡析出标识过长。');
       return { kind: r.kind, dripId, conceptId };
+    }
+    case 'storm': {
+      const ruleDate = date(r.date);
+      const until = date(r.until);
+      if (until < ruleDate) throw new Error('临时风暴结束日期不能早于开始日期。');
+      const note = text(r.note).trim();
+      if (note.length > 240) throw new Error('临时风暴说明过长。');
+      return { kind: r.kind, date: ruleDate, until, note, severity: oneOf(r.severity, ['overload', 'missed_class']) };
     }
     default:
       throw new Error('无法识别的规划约束。');
@@ -191,8 +174,7 @@ export function todayWarmupRules(
     }
     const { open } = rule.warmup;
     if (rule.date === day && rule.warmup.timeZone === timeZone && candidates.some(
-      candidate => candidate.id === rule.activityId && !candidate.refused &&
-        (candidate.minutes === undefined || candidate.minutes <= 3) && sameWarmupOpen(candidate.open, open),
+      c => c.id === rule.activityId && !c.refused && (c.minutes === undefined || c.minutes <= 3) && sameWarmupOpen(c.open, open),
     )) {
       selected ??= rule;
     }
@@ -202,9 +184,5 @@ export function todayWarmupRules(
 }
 
 export function revokedDripIdsFromRules(rules: readonly PlanRule[]): ReadonlySet<string> {
-  const revoked = new Set<string>();
-  for (const rule of rules) {
-    if (rule.kind === 'drip_revoke') revoked.add(rule.dripId);
-  }
-  return revoked;
+  return new Set(rules.filter((r): r is Extract<PlanRule, { kind: 'drip_revoke' }> => r.kind === 'drip_revoke').map(r => r.dripId));
 }

@@ -1,0 +1,213 @@
+{
+  "id": "chinese-classics-easy-miss",
+  "revision": 1,
+  "language": "zh",
+  "definitionLanguage": "zh",
+  "license": "Public-Domain",
+  "title": "语文古诗文易错句",
+  "builtin": true,
+  "entries": [
+    {
+      "id": "chibi-fu-wu",
+      "work": "赤壁赋",
+      "author": "苏轼",
+      "sentence": "舞幽壑之潜蛟，泣孤舟之嫠妇。",
+      "miss": [
+        2,
+        11
+      ],
+      "hint": "「壑」下部是「谷」；「嫠」下部是「女」，不要写成近似形。"
+    },
+    {
+      "id": "chibi-fu-feng",
+      "work": "赤壁赋",
+      "author": "苏轼",
+      "sentence": "清风徐来，水波不兴。",
+      "miss": [
+        8
+      ],
+      "hint": "「兴」在这里读 xīng，指起、动。"
+    },
+    {
+      "id": "chibi-fu-yi",
+      "work": "赤壁赋",
+      "author": "苏轼",
+      "sentence": "纵一苇之所如，凌万顷之茫然。",
+      "miss": [
+        9
+      ],
+      "hint": "「顷」左边是「匕」，不要写成「倾」。"
+    },
+    {
+      "id": "quan-xue-qing",
+      "work": "劝学",
+      "author": "荀子",
+      "sentence": "青，取之于蓝，而青于蓝。",
+      "miss": [
+        4
+      ],
+      "hint": "两个「于」都是介词，不要写成「与」。"
+    },
+    {
+      "id": "quan-xue-bing",
+      "work": "劝学",
+      "author": "荀子",
+      "sentence": "冰，水为之，而寒于水。",
+      "miss": [
+        7
+      ],
+      "hint": "「寒」下面是两点，不要多写一横。"
+    },
+    {
+      "id": "quan-xue-jian",
+      "work": "劝学",
+      "author": "荀子",
+      "sentence": "锲而舍之，朽木不折；锲而不舍，金石可镂。",
+      "miss": [
+        18
+      ],
+      "hint": "「镂」右部是「娄」，不要写成「缕」的「纟」旁。"
+    },
+    {
+      "id": "quan-xue-ji",
+      "work": "劝学",
+      "author": "荀子",
+      "sentence": "故不积跬步，无以至千里；不积小流，无以成江海。",
+      "miss": [
+        3,
+        8
+      ],
+      "hint": "「跬」是「足+圭」；「至」不要写成「致」。"
+    },
+    {
+      "id": "yueyang-lou-yu",
+      "work": "岳阳楼记",
+      "author": "范仲淹",
+      "sentence": "先天下之忧而忧，后天下之乐而乐。",
+      "miss": [
+        4
+      ],
+      "hint": "「忧」是「忄+尤」，不要写成「优」。"
+    },
+    {
+      "id": "yueyang-lou-hao",
+      "work": "岳阳楼记",
+      "author": "范仲淹",
+      "sentence": "浩浩汤汤，横无际涯。",
+      "miss": [
+        2
+      ],
+      "hint": "「汤汤」读 shāng shāng，不要写成「荡荡」。"
+    },
+    {
+      "id": "yueyang-lou-xi",
+      "work": "岳阳楼记",
+      "author": "范仲淹",
+      "sentence": "朝晖夕阴，气象万千。",
+      "miss": [
+        1
+      ],
+      "hint": "「晖」是「日+军」，指阳光，不要写成「辉」。"
+    },
+    {
+      "id": "taohua-yuan-xi",
+      "work": "桃花源记",
+      "author": "陶渊明",
+      "sentence": "芳草鲜美，落英缤纷。",
+      "miss": [
+        7
+      ],
+      "hint": "「缤」是「纟+宾」，不要写成「滨」。"
+    },
+    {
+      "id": "taohua-yuan-yan",
+      "work": "桃花源记",
+      "author": "陶渊明",
+      "sentence": "土地平旷，屋舍俨然，有良田、美池、桑竹之属。",
+      "miss": [
+        7
+      ],
+      "hint": "「俨」是「亻+严」，不要写成「险」。"
+    },
+    {
+      "id": "lanting-ji-yang",
+      "work": "兰亭集序",
+      "author": "王羲之",
+      "sentence": "仰观宇宙之大，俯察品类之盛。",
+      "miss": [
+        7
+      ],
+      "hint": "「俯」是「亻+府」，不要写成「附」。"
+    },
+    {
+      "id": "lanting-ji-shao",
+      "work": "兰亭集序",
+      "author": "王羲之",
+      "sentence": "虽无丝竹管弦之盛，一觞一咏，亦足以畅叙幽情。",
+      "miss": [
+        10
+      ],
+      "hint": "「觞」左部是「角」，不要写成「伤」。"
+    },
+    {
+      "id": "shishuo-xin-yu",
+      "work": "世说新语",
+      "author": "刘义庆",
+      "sentence": "白雪纷纷何所似？撒盐空中差可拟。",
+      "miss": [
+        14
+      ],
+      "hint": "「拟」是「扌+以」，不要写成「似」。"
+    },
+    {
+      "id": "mingsha-xing",
+      "work": "木兰诗",
+      "author": "北朝民歌",
+      "sentence": "万里赴戎机，关山度若飞。",
+      "miss": [
+        3
+      ],
+      "hint": "「戎」里面是「十」，不要写成「戌」。"
+    },
+    {
+      "id": "chun-wang",
+      "work": "春望",
+      "author": "杜甫",
+      "sentence": "国破山河在，城春草木深。",
+      "miss": [
+        1
+      ],
+      "hint": "「破」是「石+皮」，不要写成「被」。"
+    },
+    {
+      "id": "deng-gao",
+      "work": "登高",
+      "author": "杜甫",
+      "sentence": "无边落木萧萧下，不尽长江滚滚来。",
+      "miss": [
+        4
+      ],
+      "hint": "「萧萧」是「艹+肃」，不要写成「箫」。"
+    },
+    {
+      "id": "shuidiao-getou",
+      "work": "水调歌头",
+      "author": "苏轼",
+      "sentence": "但愿人长久，千里共婵娟。",
+      "miss": [
+        9
+      ],
+      "hint": "「婵娟」都是「女」旁，不要写成「蝉」。"
+    },
+    {
+      "id": "nian-nu-jiao",
+      "work": "念奴娇·赤壁怀古",
+      "author": "苏轼",
+      "sentence": "乱石穿空，惊涛拍岸，卷起千堆雪。",
+      "miss": [
+        6
+      ],
+      "hint": "「涛」是「氵+寿」，不要写成「铸」。"
+    }
+  ]
+}

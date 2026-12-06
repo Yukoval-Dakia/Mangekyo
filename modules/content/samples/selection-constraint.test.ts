@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { assert, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import { bindQuestionAssessment, matchesSelectionConstraint } from '../assessment-values.ts';
+import { bindQuestionAssessment, matchesSelectionConstraint } from '../views/assessment.ts';
 import { publicAnswerControls } from '../question-controls.ts';
 
 it('binds independent selection rules to the frozen question and evaluates unseen compositions', () => {

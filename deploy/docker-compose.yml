@@ -1,6 +1,6 @@
 # Mangekyō 私有单机部署 Compose 模板
 #
-# 仅绑定 loopback，守住隐私边界（docs/product-spec.md D06/D07）。
+# 仅绑定 loopback，守住隐私边界（docs/PRD.md / docs/deploy/self-hosted.md D06/D07）。
 # 使用前先复制 deploy/.env.example 为 deploy/.env 并填写真实值。
 # 启动：cd deploy && docker compose --env-file .env up -d --build
 # 说明：docs/deploy/self-hosted.md
@@ -9,7 +9,7 @@ name: mangekyo
 
 services:
   postgres:
-    image: postgres:18.7-alpine3.24
+    image: pgvector/pgvector:0.8.2-pg18-trixie
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mangekyo}
@@ -107,6 +107,10 @@ services:
       # 末尾拼接用户自定义值，改 STUDIO_PORT 时本机地址自动跟随。
       MANGEKYO_ALLOWED_HOSTS: "127.0.0.1:${STUDIO_PORT:-4317},localhost:${STUDIO_PORT:-4317},[::1]:${STUDIO_PORT:-4317},${MANGEKYO_ALLOWED_HOSTS:-}"
       MANGEKYO_PROCESS: studio
+      # 容器内零 docker.sock 自更新监管器（PID 1）与 Studio 共用同一个 release store / UDS 路径。
+      MANGEKYO_CONTAINER_SUPERVISOR: ${MANGEKYO_CONTAINER_SUPERVISOR:-1}
+      MANGEKYO_RELEASE_STORE: /data/releases
+      MANGEKYO_UPDATE_FEED_URL: ${MANGEKYO_UPDATE_FEED_URL:-}
       MANGEKYO_INTAKE_DATA_DIR: /data/intake
       MANGEKYO_SETTINGS_FILE: /data/config/provider.json
       MANGEKYO_WORKSPACE_ACCESS_FILE: /data/config/workspace-access.json
@@ -114,11 +118,12 @@ services:
       # 单机私有 Compose 自动激活全部 7 条 PINNED Worker Deployment（worker.ts 仅放行 loopback 与本 compose 服务 temporal）；
       # MANGEKYO_BUILD_ID 保持缺省，由 sourceBuildId() 自动计算镜像源码指纹防跨版本碰撞（仍可在 .env 显式覆盖）。
       MANGEKYO_ACTIVATE_LOCAL_BUILD: "1"
-      # Python 计算沙箱由宿主机 Docker 提供；挂载 socket 后容器内 docker CLI 可用。
-      DOCKER_HOST: unix:///var/run/docker.sock
+      # 端口仅绑定 127.0.0.1；若向外部开放请在 .env 配置 MANGEKYO_ACCESS_TOKEN 并移除此声明。
+      MANGEKYO_LOOPBACK_ONLY_PROXY: "1"
+      MANGEKYO_ACCESS_TOKEN: ${MANGEKYO_ACCESS_TOKEN:-}
+      # 严禁将宿主机原始 /var/run/docker.sock 直接挂载进 Studio 容器；如需沙箱容器请另配最小权限 Docker Socket Proxy 并指定 DOCKER_HOST / MANGEKYO_CODE_SANDBOX_IMAGE。
     volumes:
       - intakedata:/data
-      - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:${STUDIO_PORT:-4317}:4317"
     healthcheck:

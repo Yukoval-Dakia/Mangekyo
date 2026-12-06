@@ -1,6 +1,6 @@
 import type { BoundWorkbookMount } from './workbook-context-read.ts';
 
-const kinds = ['archetype','backtrace','notion'] as const;
+const kinds = ['archetype','backtrace','external'] as const;
 export type WorkbookCapsuleKind = typeof kinds[number];
 
 /** Two 128-bit MACs preserve the opaque 43-character handle. The outer MAC

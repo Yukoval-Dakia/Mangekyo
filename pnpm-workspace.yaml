@@ -1,6 +1,8 @@
 packages:
   - kernel
+  - packages/*
   - modules/*
   - executors/*
+  - ops/*
   - surfaces/*
   - runtime/*

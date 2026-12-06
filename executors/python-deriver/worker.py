@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 import json
+import re
 import sys
 from pathlib import Path
 
 # The host starts Python in isolated mode. Load only sibling worker modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice, is_information_gain_result
+from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
+
+_CONTROL_WS = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _safe_error_detail(exc):
+    return _CONTROL_WS.sub(" ", str(exc)).strip()[:200]
 
 
 def handle(request):
@@ -19,7 +26,7 @@ def handle(request):
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
         return {"id": request_id, "error": "invalid request"}
-    if prior_bundle_mode is not None and (prior_bundle_mode != "shipped" or version != "cognition@4"):
+    if prior_bundle_mode is not None and (prior_bundle_mode not in ("shipped", "builtin") or version not in ("cognition@6", "cognition@6.1")):
         return {"id": request_id, "error": "invalid request"}
 
     evidence = request["input"]
@@ -27,14 +34,16 @@ def handle(request):
         if version == "intervention-lift@1":
             from intervention_lift import derive
             return {"id": request_id, "value": derive(evidence, method_version=version)}
+        if version == "intervention-lift@2":
+            from intervention_lift import derive2, is_lift2_input
+            if not is_lift2_input(evidence):
+                return {"id": request_id, "error": "invalid intervention-lift@2 input"}
+            return {"id": request_id, "value": derive2(evidence, method_version=version)}
         if version == "plan/exam-pacing@1":
             import exam_pacing
             if not exam_pacing.is_pacing_input(evidence):
                 return {"id": request_id, "error": "invalid exam pacing input"}
-            result = exam_pacing.derive(evidence, method_version=version)
-            if not exam_pacing.is_pacing_result(result, evidence):
-                return {"id": request_id, "error": "invalid exam pacing output"}
-            return {"id": request_id, "value": {"kind": "value", "value": result}}
+            return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive(evidence, method_version=version)}}
         if version == "plan/exam-pacing@2":
             import exam_pacing
             if not exam_pacing.is_time_value_input(evidence):
@@ -42,36 +51,18 @@ def handle(request):
             return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive_time_value(evidence)}}
         if not is_evidence_slice(evidence):
             return {"id": request_id, "error": "invalid CanonicalEvidenceSlice@v1"}
-        if version in ("plan/information-gain@1", "plan/information-gain@2"):
-            import information_gain
-
-            result = information_gain.derive_v2(evidence) if version == "plan/information-gain@2" else information_gain.derive(evidence)
-            if not is_information_gain_result(result) or result["method_version"] != version:
-                return {"id": request_id, "error": "invalid information gain output"}
-            return {"id": request_id, "value": {"kind": "value", "value": result}}
-        if version == "cognition@4":
-            import cognition_v4
-            import priors_v4
-
-            if prior_bundle_mode == "shipped":
-                result = cognition_v4.derive(
-                    evidence,
-                    prior_bundle_path=priors_v4.APPROVED_PRIOR_BUNDLE_PATH,
-                    expected_prior_version=priors_v4.SHIPPED_PRIOR_BUNDLE_VERSION,
-                )
+        if version in ("cognition@6", "cognition@6.1"):
+            import cognition_v6
+            if prior_bundle_mode == "builtin":
+                result = cognition_v6.derive(evidence, prior_bundle_path=None, method_version=version)
             else:
-                result = cognition_v4.derive(evidence)
+                result = cognition_v6.derive(evidence, method_version=version)
             if not is_cognition_result(result) or result["method_version"] != version:
                 return {"id": request_id, "error": "invalid cognition output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
-        from cognition import derive
-
-        result = derive(evidence, method_version=version)
-        if not is_cognition_result(result) or result["method_version"] != version:
-            return {"id": request_id, "error": "invalid cognition output"}
-        return {"id": request_id, "value": {"kind": "value", "value": result}}
-    except Exception:
-        return {"id": request_id, "error": "deriver computation failed"}
+        return {"id": request_id, "error": "unsupported deriver"}
+    except Exception as exc:
+        return {"id": request_id, "error": type(exc).__name__, "detail": _safe_error_detail(exc)}
 
 
 def main():

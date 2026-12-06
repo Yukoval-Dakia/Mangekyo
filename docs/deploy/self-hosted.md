@@ -25,16 +25,21 @@
 
 ```sh
 cd deploy
-cp .env.example .env   # 首次：填写 POSTGRES_PASSWORD 等真实值
 ./start.sh             # 幂等：预检 → 构建 → 启动 → 健康检查 → 迁移确认
 ```
+
+首次启动时如果 `deploy/.env` 不存在，`start.sh` 会自动从 `deploy/.env.example` 复制一份，写入强随机 32 位十六进制 `POSTGRES_PASSWORD`（`openssl rand -hex 16`，无 `openssl` 时回退 `/dev/urandom`），并把权限设为 `600`；日志会打印 `已自动生成 deploy/.env 并写入随机数据库密码` 一行提示，**不会**像旧版那样直接报错退出。如果你已经手动 `cp .env.example .env` 但没改占位符 `CHANGE_ME*`，`start.sh` 仍会拒绝启动并提示你如何修复。
+
+`./start.sh --check` 是严格预检模式：`.env` 缺失时报错而不是悄悄创建。
 
 `start.sh` 会：
 1. 检查 `docker`、`docker compose`、`.env` 是否存在且密码非占位符；
 2. 检查端口占用（仅警告，不阻断）；
 3. `docker compose up -d --build`；
-4. 等待 postgres / temporal / studio 健康检查；
+4. 等待 postgres / temporal / studio 健康检查（用 `docker inspect` 直接读容器 `.State.Health.Status`，**不依赖宿主 `python3`**）；
 5. 探测 `http://127.0.0.1:4317/` 就绪后打印访问地址。
+
+可选：`./start.sh --with-sandbox` 会在启动核心服务的同时，顺带在本机构建 `mangekyo-calculation:1` Python 计算沙箱镜像（详见 §6；沙箱镜像缺失不会阻断核心启动）。
 
 数据库迁移由 Studio 启动时 `applyKernelSchema` 自动执行（版本化迁移，见 `kernel/src/schema.ts`）。如需手动核对：
 
@@ -82,11 +87,11 @@ Temporal UI 改由独立服务 `temporal-ui`（`temporalio/ui:2.42.1`）提供�
 | `MANGEKYO_NOTION_TOKEN` | Notion 集成 | 可选 |
 | `MANGEKYO_PYTHON` / `MANGEKYO_SWIFT` | 本机计算/抽取工具 | 可选 |
 | `MANGEKYO_IQDB_LOCAL_WASM` | IQDB 本机核验模块 | 可选 |
-| `MANGEKYO_RETENTION_METHOD` | 保持方法覆盖 | 默认 `cognition@3` |
+| `MANGEKYO_RETENTION_METHOD` | 保持方法覆盖 | 默认 `cognition@6.1` |
 
 **安全**：`.env` 已被 `.gitignore` 的 `.env*` 规则忽略。`deploy/.env.example` 只含占位符与注释，不含真实密钥。生产环境请使用强随机密码，并通过秘密管理器注入。
 
-**数据库连接**：compose 中 Studio 不再把密码拼进 `postgresql://` URI，而是通过 `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` 独立变量连接 `postgres` 服务，因此密码可安全包含 `@ / ? # : % &` 等 URI 特殊字符。`start.sh` 预检同样改为由 `python3` 只读解析 `.env`（绝不 `source`/`eval`），支持单/双引号与行内注释；若密码含 `$`、空格或 ` #`，建议用单引号包裹。
+**数据库连接**：compose 中 Studio 不再把密码拼进 `postgresql://` URI，而是通过 `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE` 独立变量连接 `postgres` 服务，因此密码可安全包含 `@ / ? # : % &` 等 URI 特殊字符。`start.sh` 预检用一段纯 Bash 的 `.env` 解析器（绝不 `source`/`eval`，也不依赖宿主 `python3`），支持单/双引号与行内注释；若密码含 `$`、空格或 ` #`，建议用单引号包裹。
 
 ## 5. 备份与恢复
 
@@ -175,11 +180,27 @@ scripts/ops/restore.sh \
 3. 无法证明凭据完整覆盖时保持隔离，禁止外发、付费重放和旧执行续跑；
 4. 已擦除内容在旧离线归档中标为 `unverified`，需用户自行清理旧备份文件。
 
-备份默认保留 30 天；删除凭据独立于可回退快照。详见 `docs/product-spec.md` D06 与 `docs/adr/0008-data-lifecycle-and-erasure.md`。
+备份默认保留 30 天；删除凭据独立于可回退快照。详见 `docs/PRD.md#d06` 与 `docs/adr/0008-data-lifecycle-and-erasure.md`。
 
-## 6. Python 计算沙箱镜像
+## 6. Python 计算沙箱镜像（可选，默认未启用）
 
-`executors/teaching/agent-tools.ts` 固定使用 `mangekyo-calculation:1` 镜像运行 Python 计算（无网络、只读、资源受限）。生产宿主需预先构建：
+`executors/teaching/agent-tools.ts` 固定使用 `mangekyo-calculation:1` 镜像运行 Python 计算（无网络、只读、资源受限）。
+
+### 6.1 默认安全姿态：主 Studio 容器零 `docker.sock`
+
+主 Studio 容器**不挂载**宿主机原始 `/var/run/docker.sock`，以非 root `USER node` 运行，并启用 `no-new-privileges:true` —— 即使 Studio 进程被攻破，也无法直接控制宿主 Docker daemon 或加载其他容器。这是 `docker-compose.yml` 的默认姿态，请不要为了方便而改回直接挂载 `docker.sock`。
+
+### 6.2 如何启用 Python 沙箱（可选）
+
+如果你需要使用 Studio 内的 Python 计算沙箱（数学/绘图/数据分析题），需要做两件事：
+
+**步骤 1**：构建沙箱镜像。最方便是用 `start.sh`：
+
+```sh
+./start.sh --with-sandbox
+```
+
+它会在本机用 `docker build` 构建 `mangekyo-calculation:1`（包含 Python 3.12 + numpy 2.3.5 + sympy 1.14.0 + matplotlib 3.10.7）。也可以手动执行：
 
 ```sh
 docker build -t mangekyo-calculation:1 - <<'EOF'
@@ -189,9 +210,34 @@ ENV MPLBACKEND=Agg MPLCONFIGDIR=/tmp/matplotlib OPENBLAS_NUM_THREADS=1
 EOF
 ```
 
-容器内 `docker` CLI 通过挂载 `/var/run/docker.sock` 调用宿主机 Docker；请确保宿主机已构建该镜像。
+**步骤 2**：为 Studio 提供一个最小权限的 Docker Socket Proxy，而不是直接挂载 `/var/run/docker.sock`。推荐使用 [`tecnativa/docker-socket-proxy`](https://github.com/Tecnativa/docker-socket-proxy) 或同等最小授权代理，仅开放 `CONTAINERS`/`IMAGES`/`POST` 必要端点，**不要**开启 `AUTH`/`SECRETS`/`SYSTEM` 等高危权限。例：
 
-## 6.1 Studio 镜像基底与运行时校验
+```yaml
+# 加到 docker-compose.yml（并在 .env 中启用）
+services:
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      IMAGES: "1"
+      POST: "1"
+      # 其他权限默认 0；不要开启 AUTH/SECRETS/SYSTEM/NETWORKS 除非明确需要
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    security_opt:
+      - no-new-privileges:true
+
+  studio:
+    environment:
+      # 让 Studio 通过 socket proxy 调用 Docker，而不是直接看到宿主 daemon
+      DOCKER_HOST: tcp://docker-proxy:2375
+      MANGEKYO_CODE_SANDBOX_IMAGE: mangekyo-calculation:1
+```
+
+ Studio 容器内已预装 `docker` CLI（`COPY --from=docker:27.5.1-cli`），会通过 `DOCKER_HOST` 走 socket proxy 创建一次性 `mangekyo-calculation:1` 容器运行 Python 代码。未设置 `DOCKER_HOST` 或未构建镜像时，Python 沙箱调用会报错，但 Studio 其它功能不受影响。
+
+### 6.3 镜像基底与运行时校验
 
 `deploy/Dockerfile.studio` 基于 `node:26.10.0-bookworm-slim`（Debian glibc），
 保证 `@temporalio/core-bridge` 等 `linux-gnu` 原生 `.node` 二进制在容器内正常加载；
@@ -201,7 +247,50 @@ Alpine musl 缺少 glibc 会导致加载崩溃，已不再使用。
 并通过 `COPY --from=docker:27.5.1-cli` 引入纯 `docker` CLI（无 daemon）。
 构建期硬校验 `RUN python3 --version && docker --version`，任一缺失立刻失败，绝不静默跳过。
 
-## 7. 本机开发（非容器）
+## 7. 容器内自动更新
+
+`v0.15.11` 起 Studio 容器内置发行更新器（`MAN-39`），**无需在 shell 手动执行升级命令**：在 **「我 → 关于与更新」** 面板里点「检查更新」→「立即更新」即可。
+
+### 7.1 工作机制
+
+* **零 `docker.sock`**：更新器是 Studio 容器内的 PID 1 supervisor 子系统，不依赖宿主机 Docker daemon、不需要挂载 `/var/run/docker.sock`。
+* **不可变 release bundle**：每个发行版是一份独立的、带签名与完整 SHA-256 校验的不可变目录树，存放在 `/data/releases/<releaseId>/`（`/data` 已挂载为持久卷）。 bundle 下载完成后必须全部字节验签通过才会进入“可切换”状态。
+* **Ed25519 + SHA-256 双层校验**：发行清单使用 Ed25519 公钥签名（公钥通过 `MANGEKYO_RELEASE_PUBLIC_KEY` 配置），清单内每个文件附 SHA-256。签名验失败、SHA-256 不一致、或 bundle 缺失文件都会拒绝切换。
+* **45s 健康窗口自动回滚**：切换到新版本后，supervisor 会在 45 秒内连续探测 `/api/system/version`；任一次失败或超时即自动切回上一个 healthy release，学习记录与进行中的会话不受影响。
+* **Schema 兼容防护**：仅当目标 release 的 `maxSchemaVersion` ≥ 当前数据库 schema 版本时才允许切换；否则面板会提示 `rollback_schema_incompatible` 或 `schema_unknown` 并拒绝。
+* **`minNodeMajor` 基镜像防护**：release 清单声明所需 Node 大版本。如果当前 Studio 基镜像 Node 版本低于 `minNodeMajor`，面板会提示 `base_image_upgrade_required`，要求先 `git pull` 最新仓库并 `./start.sh` 重建镜像（这是一次性基镜像升级，之后的发行更新都会继续在容器内完成）。
+
+### 7.2 关键环境变量
+
+| 变量 | 默认 | 用途 |
+| --- | --- | --- |
+| `MANGEKYO_UPDATE_FEED_URL` | 构建时注入的官方发行 feed | 版本元数据 feed URL（含最新 releaseId、签名、SHA-256、highlights） |
+| `MANGEKYO_RELEASE_PUBLIC_KEY` | 构建时注入的官方公钥 | Ed25519 发行签名公钥（base64） |
+| `MANGEKYO_RELEASE_STORE` | `/data/releases` | 不可变 release bundle 存储根目录（在持久卷内，升级后保留历史版本以支持回滚） |
+| `MANGEKYO_CONTAINER_SUPERVISOR` | `1`（compose 默认） | 启用容器内 PID 1 supervisor 与自动更新；设为 `0` 退化为纯单进程只读模式 |
+
+一般情况下你**不需要**修改这些变量。只有在自建发行渠道（privately signed fork）时才需要覆盖 feed URL 与公钥。
+
+### 7.3 用户操作流程
+
+1. 打开 Studio → 我 → 关于与更新。
+2. 点「检查更新」。面板会拉取 feed、下载 bundle、验证签名与 SHA-256、检查 schema 与 `minNodeMajor`。
+3. 一切就绪后点「立即更新」。supervisor 会切换到新版本，同时旧版本继续服务进行中的请求，45s 内健康检查失败会自动回滚。
+4. 如果新版本就绪，刷新页面即可。
+
+**不需要**手动 `docker compose pull`、`docker compose up -d --build` 或 `git pull` —— 这些都只在基镜像 Node 大版本升级（`base_image_upgrade_required`）或你想重建镜像时才需要。
+
+## 8. Linux/Docker 容器内 OCR 说明
+
+macOS 上照片与扫描版 PDF 默认走 Vision 框架 + PDFKit 的本机 Swift 抽取；**Docker/Linux 容器没有 Vision/PDFKit**。在容器部署里：
+
+* 图像与扫描页 OCR 默认调用你在「模型设置」里配置的**带视觉能力的 LLM**。
+* 可选：在 `.env` 中设置 `MANGEKYO_MINERU_TOKEN` 使用 MinerU 云识别。
+* 也可在材料详情里手动修正识别结果。
+
+本机原生 macOS 开发（`pnpm dev`）依然使用 Vision/PDFKit，不受影响。
+
+## 9. 本机开发（非容器）
 
 ```sh
 pnpm install --frozen-lockfile
@@ -217,7 +306,7 @@ MANGEKYO_DATABASE_URL=postgresql://... MANGEKYO_ACTIVATE_LOCAL_BUILD=1 pnpm dev
 
 详见仓库根 `README.md` 与 `executors/temporal/README.md`。
 
-## 8. 验证清单
+## 10. 验证清单
 
 - [ ] `deploy/start.sh --check` 预检通过
 - [ ] `docker compose -p mangekyo ps` 全部 healthy

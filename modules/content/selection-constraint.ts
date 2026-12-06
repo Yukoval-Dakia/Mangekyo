@@ -1,18 +1,15 @@
-import type { AssessmentAnswerValue, AssessmentCriterion } from './assessment-values.ts';
-import { fields, list, record, text } from './parse.ts';
+import type { AssessmentAnswerValue, AssessmentCriterion } from './views/assessment.ts';
+import { fields, list, record, text } from './views/parse.ts';
 
 export const selectionConstraintEvaluator = { id: 'selection-constraint', version: '1' } as const;
-
-function selectionIds(value: unknown, label: string) {
-  return list(value).map(id => text(id, label));
-}
+const selectionIds = (value: unknown, label: string) => list(value).map(id => text(id, label));
 
 /** Each input declares how its view-local object IDs map to comparable values. */
 function readRule(criterion: AssessmentCriterion) {
-  if (criterion.evaluator.id !== selectionConstraintEvaluator.id
-    || criterion.evaluator.version !== selectionConstraintEvaluator.version || criterion.maximum === null)
+  if (criterion.evaluator.id !== selectionConstraintEvaluator.id ||
+      criterion.evaluator.version !== selectionConstraintEvaluator.version || criterion.maximum === null) {
     throw new Error('选择约束需要已知判定器版本和冻结满分。');
-
+  }
   const params = record(criterion.parameters);
   fields(params, 'domains', 'test');
   const allDomains = list(params.domains).map(entries => {
@@ -35,20 +32,20 @@ function readRule(criterion: AssessmentCriterion) {
   fields(test, 'kind', 'equals');
   if (test.kind === 'count') {
     const count = test.equals;
-    if (allDomains.length !== 1 || typeof count !== 'number' || !Number.isSafeInteger(count)
-      || count < 0 || count > allDomains[0]!.domain.size) throw new Error('数量约束超出作答位范围。');
+    if (allDomains.length !== 1 || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0 || count > allDomains[0]!.domain.size) {
+      throw new Error('数量约束超出作答位范围。');
+    }
     return { allDomains, test: { kind: 'count' as const, count } };
   }
   if (test.kind !== 'intersection' || allDomains.length < 2) throw new Error('交集约束至少需要两个作答位。');
   const items = selectionIds(test.equals, '交集比较值');
-  if (new Set(items).size !== items.length || items.some(id => !allDomains.every(({values}) => values.has(id))))
+  if (new Set(items).size !== items.length || items.some(id => !allDomains.every(({ values }) => values.has(id)))) {
     throw new Error('期望交集须引用每个作答位均有的不同值。');
+  }
   return { allDomains, test: { kind: 'intersection' as const, items } };
 }
 
-export function validateSelectionConstraint(criterion: AssessmentCriterion) {
-  readRule(criterion);
-}
+export const validateSelectionConstraint = (criterion: AssessmentCriterion) => { readRule(criterion); };
 
 /** The activity caller supplies complete inputs in the frozen criterion's address order. */
 export function matchesSelectionConstraint(criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]): boolean {
@@ -59,9 +56,8 @@ export function matchesSelectionConstraint(criterion: AssessmentCriterion, answe
     const selection = record(answer.value);
     fields(selection, 'kind', 'ids');
     if (selection.kind !== 'selection') throw new Error('请提交选择项。');
-    const ids = selectionIds(selection.ids, '提交的选择项标识');
     const values = new Set<string>();
-    for (const id of ids) {
+    for (const id of selectionIds(selection.ids, '提交的选择项标识')) {
       const value = allDomains[index]!.domain.get(id);
       if (value === undefined || values.has(value)) throw new Error('提交含有重复项或题面之外的选择项。');
       values.add(value);

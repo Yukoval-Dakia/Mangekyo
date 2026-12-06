@@ -1,0 +1,101 @@
+import type { EffectReceipt, EffectRequest, FactId, FactRef, GatherContext, GatherInput } from '@mangekyo/kernel';
+import {
+  externalBlockWitness, isExternalBlockPurpose, openCurrentExternalBlock, planExternalBlockWork,
+  type ExternalBlockPurpose, type ExternalBlockWitness,
+} from './external-blocks.ts';
+import type { SelectedExternalAccess } from './external-source.ts';
+import { assertUnique, captureRef, compact, onlyKeys } from './parse.ts';
+import { externalEpoch, type ExternalFactReader } from './external-selection.ts';
+import { externalRecord } from './external-values.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from './source.ts';
+
+export const externalBlockSlot = 'capture.externalBlock';
+export const externalBlockDeriver = 'capture/external-block';
+const externalBlockLinkEffect = 'resolve-external-block-links';
+
+export const externalBlockLinkRequest = (basis: ExternalBlockWitness) => ({ stepKey: 'links', label: externalBlockLinkEffect, input: basis });
+export const externalBlockWorkKey = (ref: ExternalBlockWitness) => JSON.stringify(externalBlockWitness(ref));
+export const parseExternalBlockWorkKey = (key: string) => externalBlockWitness(JSON.parse(key));
+
+export async function* changedExternalBlockWork(
+  read: ExternalFactReader, purpose: ExternalBlockPurpose, changes: readonly { ref: FactRef; factType: string; kind: string }[],
+) {
+  for (const { ref, factType, kind } of changes) {
+    if (factType !== captureSourceType || (kind !== 'create' && kind !== 'revise')) continue;
+    const current = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
+    const previous = kind === 'create' ? null : await read.fact(ref.id, { mode: 'pinned', rev: (ref.rev - 1) as typeof ref.rev });
+    yield* planExternalBlockWork(previous, current, purpose).rebuild;
+  }
+}
+
+export function planExternalBlockRecovery(access: SelectedExternalAccess, confirmed: ReadonlySet<FactId>, withdrawn: (error: unknown) => boolean) {
+  return async (slotKey: string) => {
+    const basis = parseExternalBlockWorkKey(slotKey);
+    try {
+      await openCurrentExternalBlock(access, basis);
+      return confirmed.has(basis.id) ? 'retry' as const : undefined;
+    } catch (error) {
+      if (withdrawn(error)) return 'cancel' as const;
+      throw error;
+    }
+  };
+}
+
+type Slice = { readonly basis: ExternalBlockWitness; readonly contentHash: string; readonly parentId: string | null };
+type Link = { readonly target: ReturnType<typeof targetWitness>; readonly confidence?: number };
+
+function targetWitness(input: unknown) {
+  const row = externalRecord(input);
+  onlyKeys(row, ['id', 'rev', 'accessEpoch'], '外部连边的概念见证无效。');
+  return { ...captureRef(row), accessEpoch: externalEpoch(row.accessEpoch) };
+}
+
+export async function gatherExternalBlock(ctx: GatherContext, rawKey: string): Promise<GatherInput<Slice>> {
+  const basis = parseExternalBlockWorkKey(rawKey);
+  const fact = await ctx.read.fact(basis.id, { mode: 'pinned', rev: basis.rev });
+  const source = sourceEnvelope(fact.value);
+  const block = source.unit.blocks.find(({ id }) => id === basis.blockId);
+  if (fact.ref.learner !== ctx.learner || fact.type !== captureSourceType || !isExternalSourceData(source) ||
+      fact.accessEpoch !== basis.accessEpoch || !block?.body.contentHash || !fact.purpose.some(isExternalBlockPurpose)) {
+    throw new Error('外部块版本或抽取用途已变更。');
+  }
+  return { kind: 'input', data: { basis, contentHash: block.body.contentHash, parentId: block.parentId }, effects: [externalBlockLinkRequest(basis)] };
+}
+
+function parseLinks(input: unknown): Link[] {
+  if (!Array.isArray(input) || input.length > 32) throw new Error('外部块的概念连边结果无效。');
+  const links = input.map(value => {
+    const row = externalRecord(value);
+    onlyKeys(row, ['target', 'confidence'], '外部连边结果只能携带概念见证。');
+    const confidence = row.confidence;
+    if (confidence !== undefined && (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
+      throw new Error('外部块的连边置信度无效。');
+    }
+    return compact({ target: targetWitness(row.target), confidence });
+  });
+  assertUnique(links, link => link.target.id, '外部块的概念连边重复。');
+  return links;
+}
+
+export async function consumeExternalBlockLink(
+  request: Pick<EffectRequest, 'label' | 'stepKey' | 'input'>, access: SelectedExternalAccess,
+  resolveConcepts?: (input: { readonly basis: ExternalBlockWitness; readonly text: string }) => Promise<readonly Link[]>,
+) {
+  if (request.label !== externalBlockLinkEffect || request.stepKey !== 'links' || !isExternalBlockPurpose(access.purpose)) {
+    throw new Error('外部连边用途或效果无效。');
+  }
+  const basis = externalBlockWitness(request.input);
+  const block = await openCurrentExternalBlock(access, basis);
+  if (!resolveConcepts) throw new Error('尚无获准的外部概念解析器及连边核验回执。');
+  return block.text.trim() ? parseLinks(await resolveConcepts({ basis, text: block.text })) : [];
+}
+
+export function settleExternalBlock({ basis, contentHash, parentId }: Slice, receipts: readonly EffectReceipt[]) {
+  const [receipt] = receipts;
+  if (receipt && (receipts.length !== 1 || receipt.request.label !== externalBlockLinkEffect || receipt.request.stepKey !== 'links' ||
+      externalBlockWorkKey(externalBlockWitness(receipt.request.input)) !== externalBlockWorkKey(basis))) {
+    throw new Error('外部连边结果的块见证不匹配。');
+  }
+  if (!receipt || receipt.state === 'unknown') return { kind: 'unknown' as const, reason: '外部概念连边结果尚未确认。' };
+  return { kind: 'value' as const, value: { slice: { basis, contentHash, parentId }, links: parseLinks(receipt.result) } };
+}

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "version": "0.17.2",
+  "codename": "Botanical M3E · Study Picker, Highlighter & Universal Lenses",
+  "channel": "stable",
+  "minSchemaVersion": 24,
+  "title": "平台化学习项选择器、划选荧光笔与标句菜单、领域无关横向视角、LLM 对话标题与模型自适应输出上限",
+  "highlights": [
+    "新增平台级学习项选择器 StudyObjectPicker，统一接入课堂开课台、学习同伴、侧边伴学抽屉与手工出卷，支持一键选取错因、错题、知识点、题目、讲义与笔记，零手打启动。",
+    "移除做题页顶部常驻「标句」按钮，改为划选文本后就地浮出四色荧光笔（黄/绿/蓝/粉 + 擦除）与「标句/标词入复习」菜单；阅读页划选条同步升级四色荧光笔。",
+    "重构「换个视角看」为领域无关的通用认知视角（反例与边界 / 拆解结构 / 生活类比），不做任何学科硬编码，适用于任意知识领域。",
+    "合并「手写过程图」与「草稿/解题思路」为紧贴作答框的统一辅助工具条（演草纸仅存本机 · 手写图随卷提交），消除重复录入感。",
+    "伴学历史对话标题改由后台 LLM 自动概括生成，不再截取首句原文。",
+    "统一由模型自身 capabilities.maxOutputTokens 与上下文剩余窗口动态决定输出上限，移除伴学/批改/编排/出题技能中的硬编码 token 截断。"
+  ],
+  "fixes": [
+    "executors/llm-transport/routing-policy.ts & executors/agent-platform/{agent-runner,structured-runner}.ts: 新增 resolveModelMaxOutputTokens，所有 Agent 与结构化技能默认按模型能力自动伸缩输出上限。",
+    "runtime/companion/session-titles.ts: 接入平台 runStructuredSkill（background_light）后台生成对话标题，严格隔离隐私与危机对话。",
+    "runtime/knowledge/bus-surface.ts: /api/bus/query 支持 kinds、actions=0 与 workspaceEntry 笔记项。",
+    "surfaces/web: 新增 StudyObjectPicker 与 highlighter.ts 共享原语，重构 MarkLayer、SelectionAskBar、MasterCraftPanel 与 FocusedQuestionCard 辅助台。"
+  ]
+}

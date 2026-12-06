@@ -1,64 +1,92 @@
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, updateTodayGoalStatus, type GoalLifecycleStatus, type TodayGoalSnapshot } from '../api';
 import { Icon } from '../icons';
+import { clearTodayPlanCache } from '../offline/client-store';
+import { Banner, Button, Chip, EmptyState, SurfaceCard, type ChipTone } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import type { GoalsPanelProps } from './types';
 
-type ExamScoreForecast = { kind: 'unknown'; detail: string } |
-  { kind: 'interval'; examTitle: string; low: number; high: number; maximum: number;
-    basisSummary: string; calibrationMae: number; disclaimer: string };
+const STATUS_META: Record<GoalLifecycleStatus, { label: string; tone: ChipTone; actions: readonly { status: GoalLifecycleStatus; label: string }[] }> = {
+  active: { label: '进行中', tone: 'sage', actions: [{ status: 'paused', label: '暂停目标' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' }] },
+  paused: { label: '已暂停', tone: 'amber', actions: [{ status: 'active', label: '恢复进行' }, { status: 'completed', label: '标为完成' }, { status: 'exited', label: '退出目标' }] },
+  completed: { label: '已完成', tone: 'info', actions: [{ status: 'exited', label: '退出目标' }] },
+  exited: { label: '已退出', tone: 'danger', actions: [] },
+};
 
 export function GoalsPanel({ library, onOpenGoalEditor }: GoalsPanelProps) {
-  const forecast = useResource<ExamScoreForecast>('/plan/exam-forecast');
-  const goal = library.data?.goal ?? null;
+  const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const todayGoal = useResource<{ goal: TodayGoalSnapshot | null }>(`/today?timeZone=${tz}`);
+  const [busyStatus, setBusyStatus] = useState<GoalLifecycleStatus | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
+  const prevGoalRef = useRef<string | null | undefined>(library.data?.goal);
+
+  useEffect(() => {
+    if (prevGoalRef.current !== library.data?.goal) {
+      prevGoalRef.current = library.data?.goal;
+      todayGoal.reload();
+    }
+  }, [library.data?.goal, todayGoal.reload]);
+
+  const goalRecord = todayGoal.data?.goal ?? null;
+  const goal = library.data?.goal ?? goalRecord?.text ?? null;
+  const meta = goalRecord ? STATUS_META[goalRecord.status] : null;
+
+  async function changeStatus(next: GoalLifecycleStatus) {
+    if (!goalRecord || busyStatus) return;
+    setBusyStatus(next);
+    setNotice(null);
+    try {
+      await updateTodayGoalStatus({ id: goalRecord.id, expectedRev: goalRecord.rev, status: next });
+      void clearTodayPlanCache();
+      setNotice({ tone: 'sage', text: `目标已更新为「${STATUS_META[next].label}」，今日安排将同步刷新。` });
+      todayGoal.reload();
+      library.reload();
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) todayGoal.reload();
+      setNotice({ tone: 'danger', text: failure instanceof ApiError ? failure.message : '更新目标状态失败，请稍后重试。' });
+    } finally { setBusyStatus(null); }
+  }
+
   return (
-    <>
-      <section className="me-v2-card me-v2-goal" aria-labelledby="me-v2-goal-title">
-        <div className="me-v2-card-head">
-          <div>
+    <SurfaceCard as="section" className="me-v2-card" aria-labelledby="me-v2-goal-title">
+      <div className="me-v2-card-head">
+        <div>
+          <div className="me-v2-goal-title-row">
             <h2 id="me-v2-goal-title">当前学习目标</h2>
-            <p className="me-v2-card-sub">目标会引导同伴与后台教研围绕「你最近想弄懂的事」展开。</p>
+            {goal && meta && <Chip tone={meta.tone}>{meta.label}</Chip>}
           </div>
-          {onOpenGoalEditor && (
-            <button type="button" className="me-v2-pill-button" onClick={onOpenGoalEditor}>
-              <Icon name="plus" />
-              {goal ? '修改目标' : '写下目标'}
-            </button>
-          )}
+          <p className="me-v2-card-sub">目标会引导同伴与后台备课围绕「你最近想弄懂的事」展开。</p>
         </div>
-        <ReadState resource={library} />
-        {library.data && (
-          goal ? (
-            <blockquote className="me-v2-goal-text">
-              <p>{goal}</p>
-            </blockquote>
-          ) : (
-            <div className="me-v2-empty">
-              <h3>还没有设定学习目标</h3>
-              <p>写下你最近希望弄懂的一件事。它会出现在「今天」页顶，陪伴每一次练习与对话。</p>
-              {onOpenGoalEditor && (
-                <button type="button" className="me-v2-tonal" onClick={onOpenGoalEditor}>
-                  设定一个近期目标
-                </button>
-              )}
+        {onOpenGoalEditor && (
+          <Button variant="filled" icon={<Icon name="plus" />} onClick={onOpenGoalEditor}>{goal ? '修改目标' : '写下目标'}</Button>
+        )}
+      </div>
+      <ReadState resource={library} />
+      {library.data && (goal ? (
+        <>
+          <blockquote className="me-v2-goal-text"><p>{goal}</p></blockquote>
+          {meta && meta.actions.length > 0 && (
+            <div className="me-v2-goal-actions" role="group" aria-label="目标状态管理">
+              {meta.actions.map(action => (
+                <Button
+                  key={action.status} variant={action.status === 'exited' ? 'text' : 'tonal'} size="sm"
+                  disabled={busyStatus !== null} loading={busyStatus === action.status}
+                  onClick={() => void changeStatus(action.status)}
+                >{action.label}</Button>
+              ))}
             </div>
-          )
-        )}
-        {goal && (
-          <p className="me-v2-foot">
-            节奏的分配来自「今天」页的安排；想调整强度时，直接修改目标即可。
-          </p>
-        )}
-      </section>
-      <section className="me-v2-card" aria-labelledby="me-v2-exam-forecast-title">
-        <h2 id="me-v2-exam-forecast-title">考试总分预测</h2>
-        <ReadState resource={forecast} />
-        {forecast.data?.kind === 'unknown' && <p>暂不预测总分：{forecast.data.detail}</p>}
-        {forecast.data?.kind === 'interval' && <>
-          <h3>{forecast.data.examTitle}</h3>
-          <p><strong>{forecast.data.low}–{forecast.data.high}</strong> / {forecast.data.maximum} 分</p>
-          <p>{forecast.data.basisSummary} 对账平均绝对误差 {(100 * forecast.data.calibrationMae).toFixed(1)} 个百分点。</p>
-          <p className="me-v2-foot">{forecast.data.disclaimer}</p>
-        </>}
-      </section>
-    </>
+          )}
+          {goalRecord?.status === 'exited' && <p className="me-v2-foot">此目标已退出，不再驱动自动备课；需要新方向时点击「修改目标」。</p>}
+          {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
+        </>
+      ) : (
+        <EmptyState
+          compact title="还没有设定学习目标"
+          description="写下你最近想弄懂的一件事，它会出现在「今天」页顶，陪伴每一次练习与对话。"
+          action={onOpenGoalEditor ? <Button variant="tonal" onClick={onOpenGoalEditor}>设定一个近期目标</Button> : undefined}
+        />
+      ))}
+      {goal && <p className="me-v2-foot">不预测单一考试总分；具体掌握度与错因对账可在「学情与对账」逐项查看原题证据。</p>}
+    </SurfaceCard>
   );
 }

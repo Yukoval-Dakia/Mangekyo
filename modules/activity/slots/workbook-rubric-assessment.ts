@@ -1,5 +1,5 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { workbookAttemptType, workbookRubricAssessmentType } from '../workbook-values.ts';
+import { workbookAttemptType, workbookRubricAssessmentType } from '../views/workbook-values.ts';
 
 export default defineSlot({
   type: workbookRubricAssessmentType, key: (input: { assessment: string }) => input.assessment,

@@ -1,8 +1,8 @@
 import type { FactId, FactSnapshot, ReadContext, Revision } from '@mangekyo/kernel';
-import { findPoolVariant, nearMissPoolEmpty, nearMissPoolHit, poolCandidatePrompt, type VariantPoolCandidate } from '@mangekyo/module-content/facts/near-miss-pool';
-import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
-import { latestItemErrorStage, readPaperItem, verifyFrozenPaperAccess, type PaperReadChecks } from './backtrace-evidence.ts';
-import type { workbookPaper } from './workbook-values.ts';
+import { findPoolVariant, nearMissPoolEmpty, nearMissPoolHit, poolCandidatePrompt, type VariantPoolCandidate } from '@mangekyo/module-plan/views/near-miss-pool';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { latestItemErrorStage, readPaperItem, verifyFrozenPaperAccess } from './backtrace-evidence.ts';
+import type { workbookPaper } from './views/workbook-values.ts';
 
 export type NearMissOutcome = ReturnType<typeof nearMissPoolHit> | ReturnType<typeof nearMissPoolEmpty>;
 export type NearMissScan = {
@@ -36,10 +36,10 @@ export async function scanNearMissVerify(input: {
 
 /** Validate a stored near-miss receipt before replaying it; fail closed if the issued bank paper was later revoked. */
 export async function reopenNearMissReceipt(
-  read: Pick<ReadContext, 'fact'>, stored: unknown, checks?: PaperReadChecks,
+  read: Pick<ReadContext, 'fact'>, stored: unknown, _legacyChecks?: object,
 ): Promise<NearMissOutcome> {
   const outcome = stored as NearMissOutcome;
-  if (outcome.source === 'variant_pool') await verifyFrozenPaperAccess(read, outcome.paperId as FactId, checks);
+  if (outcome.source === 'variant_pool') await verifyFrozenPaperAccess(read, outcome.paperId as FactId);
   return outcome;
 }
 

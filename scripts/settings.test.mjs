@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mcpRevision, resolveMcpGrants, routeMatchesInput } from '../runtime/studio/harness.ts';
-import { loadSettings, publicSettings, saveSettings } from '../runtime/studio/settings.ts';
+import { mcpRevision, resolveMcpGrants, routeMatchesInput } from '../runtime/host/core/harness.ts';
+import { loadSettings, publicSettings, saveSettings } from '../runtime/host/core/settings.ts';
 
 let directory = '';
 let file = '';

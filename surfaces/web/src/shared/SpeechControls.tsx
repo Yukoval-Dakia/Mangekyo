@@ -1,149 +1,257 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
+import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
+import { Icon } from '../icons';
+import { cloudAudioPlayer } from './cloud-tts';
 export { ReadAloud as SpeechReadAloudButton } from '../classroom-voice';
 
-type Recognition = {
-  lang: string;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult: ((event: { results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-};
 type Recording = { cancel(): void; stop(): void };
+const targetRate = 16_000;
+const maxSeconds = 20;
 
-function audioBase64(blob: Blob): Promise<string> {
+function encodeWav(samples: Float32Array, rate: number): Promise<string> {
+  const step = rate / targetRate;
+  const length = Math.min(targetRate * maxSeconds, Math.floor(samples.length / step));
+  if (!length) return Promise.reject(new Error('没有录到语音，请按住麦克风再说。'));
+  const bytes = new ArrayBuffer(44 + length * 2);
+  const view = new DataView(bytes);
+  view.setUint32(0, 0x52494646); // RIFF
+  view.setUint32(4, bytes.byteLength - 8, true);
+  view.setUint32(8, 0x57415645); // WAVE
+  view.setUint32(12, 0x666d7420); // fmt
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  view.setUint32(36, 0x64617461); // data
+  view.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i += 1) {
+    const start = Math.floor(i * step);
+    const end = Math.max(start + 1, Math.floor((i + 1) * step));
+    let sum = 0;
+    for (let j = start; j < end; j += 1) sum += samples[j] ?? 0;
+    view.setInt16(44 + i * 2, Math.max(-32768, Math.min(32767, (sum * 32768) / (end - start))), true);
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);
     reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-    reader.readAsDataURL(blob);
+    reader.readAsDataURL(new Blob([bytes], { type: 'audio/wav' }));
   });
 }
 
-export function SpeechDictationButton({ append }: { append(text: string): void }) {
-  const browser = window as Window & {
-    SpeechRecognition?: new () => Recognition;
-    webkitSpeechRecognition?: new () => Recognition;
-  };
-  const Engine = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-  const canRecord = typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+export function SpeechDictationButton({ append, disabled, send }: { append(text: string): void; disabled: boolean; send: ReactNode }) {
+  const canRecord = typeof AudioContext !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
   const active = useRef<Recording | null>(null);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
-  const [useRecording, setUseRecording] = useState(!Engine);
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState<string>();
+  const listening = phase === 'listening';
+  const label = listening ? '松开转写' : phase === 'starting' ? '等待麦克风' : phase === 'transcribing' ? '转写中' : '按住口述';
 
   useEffect(() => {
-    const cancel = () => { active.current?.cancel(); active.current = null; setPhase('idle'); };
-    const hide = () => { if (document.hidden) cancel(); };
+    if (disabled) active.current?.cancel();
+  }, [disabled]);
+  useEffect(() => {
+    const cancel = () => active.current?.cancel();
+    const hide = () => {
+      if (document.hidden) cancel();
+    };
+    let generation = observedDeletionWatermark();
+    const unsubscribe = subscribeDeletionWatermark(() => {
+      const current = observedDeletionWatermark();
+      if (current !== generation) cancel();
+      generation = current;
+    });
     document.addEventListener('visibilitychange', hide);
+    window.addEventListener('blur', cancel);
     window.addEventListener('pagehide', cancel);
     return () => {
       document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('blur', cancel);
       window.removeEventListener('pagehide', cancel);
-      active.current?.cancel();
-      active.current = null;
+      unsubscribe();
+      cancel();
     };
   }, []);
 
   async function start() {
+    if (disabled || !canRecord || active.current || document.hidden || !document.hasFocus()) return;
+    cloudAudioPlayer.stop();
     setNotice('');
-    const abort = new AbortController();
-    let release = () => {};
-    let stop = () => {};
-    const job: Recording = { cancel: () => { abort.abort(); release(); }, stop: () => stop() };
-    active.current = job;
     setPhase('starting');
+    const abort = new AbortController();
+    const watermark = observedDeletionWatermark();
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
+    let recorder: ScriptProcessorNode | undefined;
     let deadline: ReturnType<typeof setTimeout> | undefined;
-    function finish(text?: string, error?: string) {
+    let checkingCare = false;
+    const careTimer = setInterval(async () => {
+      if (checkingCare || abort.signal.aborted) return;
+      checkingCare = true;
+      try {
+        const result = await api<{ pause: { active: boolean } }>('/care/support', { cache: 'no-store', signal: abort.signal });
+        if (result.pause.active) job.cancel();
+      } catch {
+        /* The host checks carePause again before transcription. */
+      } finally {
+        checkingCare = false;
+      }
+    }, 1000);
+    const release = () => {
       clearTimeout(deadline);
+      stream?.getTracks().forEach(track => track.stop());
+      if (recorder) {
+        recorder.onaudioprocess = null;
+        recorder.disconnect();
+        recorder = undefined;
+      }
+      if (context && context.state !== 'closed') void context.close().catch(() => {});
+      context = undefined;
+    };
+    function finish(text?: string, error?: string) {
+      release();
+      clearInterval(careTimer);
       if (active.current !== job) return;
       active.current = null;
       setPhase('idle');
       if (text?.trim()) setDraft(text.trim().slice(0, 4000));
-      else setNotice(error ?? '没有识别到文字，可重试或继续打字。');
+      else if (!abort.signal.aborted) setNotice(error ?? '没有识别到文字，可继续打字。');
     }
+    const job: Recording = {
+      cancel: () => {
+        abort.abort();
+        finish();
+      },
+      stop: () => job.cancel(),
+    };
+    active.current = job;
     try {
-      if (Engine && !useRecording) {
-        const recognition = new Engine();
-        let text = '';
-        recognition.lang = 'zh-CN';
-        release = () => { clearTimeout(deadline); recognition.abort(); };
-        stop = () => recognition.stop();
-        recognition.onresult = event => {
-          text = Array.from(event.results).filter(result => result.isFinal).map(result => result[0].transcript).join('');
-        };
-        recognition.onend = () => finish(text);
-        recognition.onerror = event => {
-          finish(undefined, event.error === 'not-allowed' ? '麦克风未获授权，可继续打字。' :
-            '浏览器未能转写。可重试、改用录音转写或继续打字。');
-        };
-        recognition.start();
-      } else {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        release = () => stream.getTracks().forEach(track => track.stop());
-        if (abort.signal.aborted) { release(); return; }
-        const mimeType = ['audio/webm', 'audio/ogg', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
-        if (!mimeType) { release(); finish(undefined, '此浏览器无法录制本站支持的音频格式。'); return; }
-        const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 });
-        const chunks: Blob[] = [];
-        let size = 0;
-        stop = () => {
-          if (recorder.state === 'recording') recorder.stop();
-          release();
-          clearTimeout(deadline);
-        };
-        recorder.ondataavailable = ({ data }) => {
-          if (abort.signal.aborted) return;
-          size += data.size;
-          if (size <= 737_280) chunks.push(data);
-          else { stop(); chunks.length = 0; finish(undefined, '录音超过大小限制，请缩短后重试。'); }
-        };
-        recorder.onerror = () => { stop(); finish(undefined, '无法录制语音，请检查麦克风。'); };
-        recorder.onstop = async () => {
-          release();
-          if (abort.signal.aborted || active.current !== job) { chunks.length = 0; return; }
-          setPhase('transcribing');
-          try {
-            const blob = new Blob(chunks, { type: mimeType });
-            chunks.length = 0;
-            const audio = await audioBase64(blob);
-            if (abort.signal.aborted) return;
-            const result = await api<{ text: string }>('/speech/transcribe', {
-              method: 'POST', body: { audio, mimeType, retainAudio: false }, signal: abort.signal,
-            });
-            finish(result.text);
-          } catch (error) { finish(undefined, error instanceof Error ? error.message : '暂时无法转写录音。'); }
-        };
-        recorder.start(1000);
-        job.cancel = () => { abort.abort(); chunks.length = 0; stop(); };
+      context = new AudioContext();
+      void context.resume().catch(() => {});
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+      if (abort.signal.aborted || document.hidden || !document.hasFocus()) {
+        release();
+        job.cancel();
+        return;
       }
-      deadline = setTimeout(() => job.stop(), 30_000);
+      const rate = context.sampleRate;
+      const samples = new Float32Array(rate * maxSeconds);
+      let used = 0;
+      recorder = context.createScriptProcessor(1024, 1, 1);
+      context.createMediaStreamSource(stream).connect(recorder);
+      recorder.connect(context.destination);
+      job.stop = () => {
+        job.stop = () => {};
+        release();
+        setPhase('transcribing');
+        void (async () => {
+          try {
+            const audio = await encodeWav(samples.subarray(0, used), rate);
+            if (abort.signal.aborted || observedDeletionWatermark() !== watermark) {
+              job.cancel();
+              return;
+            }
+            const result = await api<{ text: string }>('/speech/transcribe', {
+              method: 'POST',
+              body: { audio, mimeType: 'audio/wav', retainAudio: false, purpose: 'turn_only' },
+              signal: abort.signal,
+            });
+            if (observedDeletionWatermark() === watermark) finish(result.text);
+          } catch (error) {
+            finish(undefined, error instanceof Error ? error.message : '暂时无法转写录音。');
+          }
+        })();
+      };
+      recorder.onaudioprocess = ({ inputBuffer }) => {
+        const input = inputBuffer.getChannelData(0).subarray(0, samples.length - used);
+        samples.set(input, used);
+        used += input.length;
+        if (used === samples.length) job.stop();
+      };
+      deadline = setTimeout(() => job.stop(), maxSeconds * 1000);
       setPhase('listening');
     } catch {
-      release();
       finish(undefined, '无法开始口述，请检查麦克风权限或继续打字。');
     }
   }
 
-  if (draft !== undefined) return <div>
-    <label>口述转写草稿，确认或修改后填入
-      <textarea rows={2} maxLength={4000} value={draft} onChange={e => setDraft(e.target.value)} />
-    </label>
-    <button type="button" className="tonal-button" disabled={!draft.trim()} onClick={() => { append(draft.trim()); setDraft(undefined); }}>确认填入</button>
-    <button type="button" className="text-button" onClick={() => setDraft(undefined)}>丢弃</button>
-  </div>;
-  return <div>
-    <button type="button" className="text-button" aria-pressed={phase === 'listening'} disabled={phase === 'starting' || phase === 'transcribing' || (!Engine && !canRecord)}
-      onClick={() => active.current ? active.current.stop() : void start()}>
-      {phase === 'listening' ? '结束口述' : phase === 'starting' ? '等待麦克风' : phase === 'transcribing' ? '转写中…' : '口述输入'}
-    </button>
-    {phase === 'idle' && Engine && canRecord && (notice || useRecording) && <button type="button" className="text-button"
-      onClick={() => { setUseRecording(!useRecording); setNotice(''); }}>{useRecording ? '使用浏览器听写' : '改用录音转写'}</button>}
-    <small>{useRecording && canRecord ? '录音发给本站配置的转写服务，本站不保存音频。' :
-      Engine ? '使用浏览器语音服务，可能在线转写。' : '此浏览器不支持口述，可使用系统听写。'}</small>
-    {notice && <small role="status">{notice}</small>}
-  </div>;
+  return (
+    <>
+      {draft !== undefined && (
+        <div>
+          <label>
+            口述转写草稿，确认或修改后填入
+            <textarea rows={2} maxLength={4000} value={draft} onChange={e => setDraft(e.target.value)} />
+          </label>
+          <button
+            type="button"
+            className="tonal-button"
+            disabled={disabled || !draft.trim()}
+            onClick={() => {
+              append(draft.trim());
+              setDraft(undefined);
+            }}
+          >
+            确认填入
+          </button>
+          <button type="button" className="text-button" onClick={() => setDraft(undefined)}>
+            丢弃
+          </button>
+        </div>
+      )}
+      {notice && (
+        <div role="status">
+          <small>{notice}</small>
+        </div>
+      )}
+      <div className="companion-composer-bar">
+        <button
+          type="button"
+          className="companion-icon-button companion-icon-button--mic"
+          data-listening={listening || undefined}
+          aria-pressed={listening}
+          aria-label={label}
+          title={canRecord ? '按住口述，松开后提交给转写服务' : '当前浏览器无法录音，可用系统听写。'}
+          disabled={disabled || draft !== undefined || !canRecord || phase === 'transcribing'}
+          onPointerDown={e => {
+            if (e.button === 0) {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              void start();
+            }
+          }}
+          onPointerUp={() => active.current?.stop()}
+          onPointerCancel={() => active.current?.cancel()}
+          onLostPointerCapture={() => {
+            if (phase === 'starting' || phase === 'listening') active.current?.stop();
+          }}
+          onKeyDown={e => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              if (!e.repeat) void start();
+            }
+          }}
+          onKeyUp={e => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              active.current?.stop();
+            }
+          }}
+          onClick={e => {
+            if (e.detail === 0) {
+              if (active.current) active.current.stop();
+              else void start();
+            }
+          }}
+        >
+          {listening ? <span className="companion-recording-dot" /> : <Icon name="mic" />}
+        </button>
+        {send}
+      </div>
+    </>
+  );
 }

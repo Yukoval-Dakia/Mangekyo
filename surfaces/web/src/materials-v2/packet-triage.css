@@ -1,0 +1,64 @@
+@layer surfaces {
+  .pt-root,
+  .pt-stack {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+  .pt-root { gap: 14px; }
+
+  .pt-section-title {
+    margin: 2px 0 0;
+    font-size: var(--type-title-md);
+    font-weight: 600;
+  }
+
+  .pt-card { display: grid; gap: 8px; }
+  .pt-card--mine { border: 1px solid color-mix(in srgb, var(--error) 32%, transparent); }
+
+  .pt-card-head,
+  .pt-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px 8px;
+    flex-wrap: wrap;
+  }
+  .pt-card-head { justify-content: space-between; }
+
+  .pt-stem {
+    margin: 0;
+    font-size: var(--type-body-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .pt-reason,
+  .pt-strike {
+    margin: 0;
+    font-size: var(--type-label);
+  }
+  .pt-reason { color: var(--primary); }
+  .pt-strike { color: var(--on-surface-variant); }
+
+  .pt-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--outline-variant);
+    font-size: var(--type-body-sm);
+  }
+  .pt-row:last-child { border-bottom: 0; padding-bottom: 0; }
+
+  .pt-struck-copy {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    color: var(--on-surface-variant);
+  }
+  .pt-struck-copy strong { color: var(--on-surface); }
+}

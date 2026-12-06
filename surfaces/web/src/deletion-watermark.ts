@@ -1,4 +1,4 @@
-import {pruneOldWorkbookSubmissions} from './workbook-submission';
+import { pruneStaleClientStore } from './offline/client-store';
 // A command keeps its original generation even if another tab observes a deletion.
 export const latestKey = 'mangekyo:lifecycle-watermark';
 const bindingKey = (id:string) => 'mangekyo:command-watermark:'+id;
@@ -19,7 +19,7 @@ export function subscribeDeletionWatermark(change: () => void) {
   };
 }
 
-export async function synchronizeDeletion() {
+export async function synchronizeDeletionAndPrune() {
   const response = await fetch('/api/lifecycle',{cache:'no-store'});
   if (!response.ok) throw new Error('无法同步删除水位。');
   const state = await response.json();
@@ -32,11 +32,15 @@ export async function synchronizeDeletion() {
     throw new Error('服务端水位低于本机记录，待发内容已暂停。');
   if (last !== state.watermark) {
     localStorage.setItem(latestKey,state.watermark);
-    if (state.tombstones.length) window.dispatchEvent(new Event(latestKey));
+    if (state.tombstones.length && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
   }
-  // Local cleanup only. A later synchronization retries an unavailable browser store.
-  void pruneOldWorkbookSubmissions(state.watermark, bindDeletionWatermark).catch(() => {});
-  return state.watermark as string;
+  const pruned = await pruneStaleClientStore(state.watermark, bindDeletionWatermark).catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
+  return { watermark: state.watermark as string, pruned };
+}
+
+export async function synchronizeDeletion() {
+  const { watermark } = await synchronizeDeletionAndPrune();
+  return watermark;
 }
 
 export function bindDeletionWatermark(id:string):string {
@@ -56,6 +60,10 @@ export function recordNewSubmission(id:string) {
 
 export function guardedPath(path:string) {
   return path === '/iqdb/proposals' || path === '/iqdb/papers' || path === '/materials' || path === '/practice/riding' || path === '/papers/sealed-practice' ||
+    path === '/activities/shadow-observations' || path === '/today/submit' || path === '/kb/gardening/actions' ||
+    path === '/memorize/marks' || path === '/memorize/marks/withdraw' || path === '/memorize/complete' ||
+    path === '/memorize/encounter' || path === '/memorize/import/commit' ||
+    /^\/materials\/[0-9A-HJKMNP-TV-Z]{26}\/vocab-cue$/.test(path) ||
     /^\/textbooks\/[0-9A-HJKMNP-TV-Z]{26}\/pulse\/questions$/.test(path) ||
     /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/items\/[^/]+\/near-miss-verify$/.test(path) ||
     /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}\/attempts(?:\/[0-9A-HJKMNP-TV-Z]{26}\/(?:corrections|self-evaluations|appeals(?:\/[A-Za-z0-9_-]+\/reevaluate)?))?$/.test(path);

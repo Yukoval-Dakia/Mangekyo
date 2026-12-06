@@ -1,15 +1,15 @@
 import { FactNotFoundError, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { readCorrectionMicroVariant } from '@mangekyo/module-content/facts/correction-micro-variant';
-import { readArchetypeCoverage, readFrozenGradeQuestion } from '@mangekyo/module-content/facts/knowledge-reads';
-import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '@mangekyo/module-content/facts/textbook-mastery-pulse';
+import { readCorrectionMicroVariant } from '../correction-micro-variant.ts';
+import { readArchetypeCoverage, readFrozenGradeQuestion } from '../views/knowledge-reads.ts';
+import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../views/textbook-mastery-pulse.ts';
 import { expect, test } from 'vitest';
 import { createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { readActivityHelpEvents } from '../../activity/evidence-read.ts';
 import { projectHelpExposure } from '../../activity/help-exposure.ts';
-import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from '../../../runtime/studio/test/fixtures/correction-micro-variant.ts';
-import { freezeQuestionAssessment, questionAsset } from '../asset.ts';
+import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from '../../../runtime/host/companion/test/fixtures/correction-micro-variant.ts';
+import { freezeQuestionAssessment, questionAsset } from '../views/asset-contract.ts';
 
 const { learner, input, first, second, display } = fixture;
 const unavailable = (error: unknown) => error instanceof FactNotFoundError || error instanceof FactReadDeniedError;

@@ -1,0 +1,217 @@
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { Banner, Button, Chip, FloatingToolbar } from '../ui';
+import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
+import { PdfExportButton } from './PdfExportReturnControls.tsx';
+import type { PaperUploadLock, UploadSummary } from './QuestionAttachmentUploader.tsx';
+import type { SittingDraft } from './sitting-draft.ts';
+import type { FocusedQuestion, PreSubmitPitfall, WorkbookV2Attempt, WorkbookV2Detail } from './types.ts';
+
+const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
+  correct: '正确', incorrect: '待订正', partial: '部分正确', pending: '待批改', unanswered: '未作答',
+};
+
+export function WorkbookHeader({
+  paperId, paper, sitting, submittedAttempt, currentId, answeredCount, total,
+  singleQuestionOnly, busy, preSubmitOpen, busyAction, watermarkReady,
+  retryIds, printHref, reviewHeadingRef,
+  onSelectAttempt, onContinueDraft, onRequestDiscard, onStartRedo, onRefreshPaper, onJumpToQuestion,
+}: {
+  paperId: string; paper: WorkbookV2Detail; sitting: SittingDraft | null; submittedAttempt: WorkbookV2Attempt | null;
+  currentId?: string | undefined; answeredCount: number; total: number; singleQuestionOnly: boolean;
+  busy: boolean; preSubmitOpen: boolean; busyAction: boolean; watermarkReady: boolean;
+  retryIds: readonly string[]; printHref?: string | undefined; reviewHeadingRef: RefObject<HTMLHeadingElement | null>;
+  onSelectAttempt: (attempt: WorkbookV2Attempt) => void; onContinueDraft: () => void;
+  onRequestDiscard: () => void; onStartRedo: (focusIds: string[]) => void;
+  onRefreshPaper: () => void; onJumpToQuestion: (itemId: string) => void;
+}) {
+  if (!submittedAttempt) {
+    if (singleQuestionOnly) return null;
+    return (
+      <header className="wbv2-paper-head">
+        <div className="wbv2-head-copy">
+          <h1 className="wbv2-paper-title" ref={reviewHeadingRef} tabIndex={-1}>{paper.title || '试卷'}</h1>
+          <p className="wbv2-progress tnum">{sitting?.focusIds.length ? '错题重做 · ' : ''}已答 {answeredCount} / {total} 题</p>
+        </div>
+        <div className="wbv2-head-actions">
+          {paper.attempts?.[0] && <Button variant="text" size="sm" disabled={busy || preSubmitOpen} onClick={() => onSelectAttempt(paper.attempts![0]!)}>上次作答</Button>}
+          {printHref && <Button variant="text" size="sm" href={printHref}>打印</Button>}
+          {printHref && <PdfExportButton key={paperId} paperId={paperId} />}
+        </div>
+      </header>
+    );
+  }
+  const formalCriteria = submittedAttempt.formalAssessment?.criteria;
+  const score = submittedAttempt.formalAssessment?.score;
+  const auditScore = score && formalCriteria?.some(c => c.grader_audit)
+    ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0)
+    : undefined;
+  const scoreLabel = score
+    ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
+    : submittedAttempt.total && typeof submittedAttempt.correctCount === 'number'
+      ? `答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}` : '已交卷';
+  const hasHistory = (paper.attempts?.length ?? 0) > 1;
+  return (
+    <section className="wbv2-review-digest" aria-label="本次作答">
+      <div className="wbv2-digest-row">
+        <div className="wbv2-digest-title">
+          <h1 className="wbv2-paper-title" ref={reviewHeadingRef} tabIndex={-1}>{paper.title || '试卷'}</h1>
+          <Chip tone="sage" className="tnum">{scoreLabel}</Chip>
+          {auditScore !== undefined && score && <Chip className="tnum">阅卷 {auditScore} / {score.maximum} 分</Chip>}
+        </div>
+        <div className="wbv2-digest-actions">
+          {sitting ? (
+            <>
+              <Button variant="filled" size="sm" onClick={onContinueDraft}>继续草稿</Button>
+              {!sitting.frozen && <Button variant="text" size="sm" onClick={onRequestDiscard}>放弃草稿</Button>}
+            </>
+          ) : (
+            <>
+              {retryIds.length > 0 && <Button variant="filled" size="sm" disabled={!watermarkReady || busyAction} onClick={() => onStartRedo([...retryIds])}>重做错题（{retryIds.length}）</Button>}
+              <Button variant="tonal" size="sm" disabled={!watermarkReady || busyAction} onClick={() => onStartRedo([])}>整卷重做</Button>
+            </>
+          )}
+          {printHref && <Button variant="text" size="sm" href={printHref}>打印</Button>}
+        </div>
+      </div>
+      {(hasHistory || submittedAttempt.formalAssessment?.state === 'queued' || submittedAttempt.formalAssessment?.reason) && (
+        <div className="wbv2-digest-meta">
+          {hasHistory && (
+            <select aria-label="作答历史" className="wbv2-history-select" value={submittedAttempt.id} disabled={busyAction}
+              onChange={e => { const next = paper.attempts?.find(a => a.id === e.target.value); if (next) onSelectAttempt(next); }}>
+              {paper.attempts?.map((attempt, pos, list) => (
+                <option key={attempt.id} value={attempt.id}>第 {list.length - pos} 次 · {new Date(attempt.submittedAt).toLocaleString('zh-CN')}</option>
+              ))}
+            </select>
+          )}
+          {submittedAttempt.formalAssessment?.state === 'queued' && <Button variant="text" size="sm" onClick={onRefreshPaper}>刷新批改进度</Button>}
+          {submittedAttempt.formalAssessment?.reason && <span className="wbv2-confirm-text" role="status">{submittedAttempt.formalAssessment.reason}</span>}
+        </div>
+      )}
+      <ExamTimeValueBar value={submittedAttempt.examTimeValue} focusedItemId={currentId} onJump={onJumpToQuestion} />
+    </section>
+  );
+}
+
+export function WorkbookQuestionNav({
+  questions, index, submitted, answered, flaggedItems, correctedItemIds, summariesByQuestion, verdictOf, onGo,
+}: {
+  questions: readonly FocusedQuestion[]; index: number; submitted: boolean;
+  answered: ReadonlySet<string>; flaggedItems: ReadonlySet<string>; correctedItemIds: ReadonlySet<string>;
+  summariesByQuestion: Readonly<Record<string, UploadSummary>>; verdictOf: (itemId: string) => string | undefined;
+  onGo: (next: number) => void;
+}) {
+  const navRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    navRef.current?.querySelector<HTMLElement>('[aria-current="step"]')?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [index]);
+
+  return (
+    <div className="wbv2-topbar">
+      <button type="button" className="wbv2-arrow" aria-label="上一题" disabled={index === 0} onClick={() => onGo(index - 1)}>‹</button>
+      <div className="wbv2-nav" role="group" aria-label="题目切换" ref={navRef}>
+        {questions.map((question, order) => {
+          const summary = summariesByQuestion[question.id];
+          const navVerdict = submitted ? verdictOf(question.id) : undefined;
+          const isCorrected = correctedItemIds.has(question.id);
+          const flagged = !submitted && flaggedItems.has(question.id);
+          const isAnswered = !submitted && answered.has(question.id);
+          const classes = [
+            'wbv2-num', isAnswered && 'is-answered', flagged && 'is-flagged',
+            summary?.failed ? 'is-upload-error' : summary?.uploading && 'is-uploading',
+            isCorrected || navVerdict === 'correct' ? 'is-correct' : navVerdict === 'incorrect' ? 'is-incorrect' : navVerdict === 'partial' && 'is-partial',
+          ].filter(Boolean).join(' ');
+          const label = [`第 ${order + 1} 题`, flagged && '存疑', (navVerdict && NAV_VERDICT_LABELS[navVerdict]) || (isAnswered && '已作答')].filter(Boolean).join('，');
+          return (
+            <button key={question.id} type="button" aria-current={order === index ? 'step' : undefined} className={classes}
+              onClick={() => onGo(order)} aria-label={label}>{order + 1}</button>
+          );
+        })}
+      </div>
+      <button type="button" className="wbv2-arrow" aria-label="下一题" disabled={index >= questions.length - 1} onClick={() => onGo(index + 1)}>›</button>
+    </div>
+  );
+}
+
+export function WorkbookSubmitConfirm({
+  answeredCount, total, loading, unavailable, pitfalls, modelGradingIdsCount, modelGradingTotal,
+  modelName, submissionBlocked, onJumpToItem, onSubmit, onBackToBlank,
+}: {
+  answeredCount: number; total: number; loading: boolean; unavailable: boolean;
+  pitfalls: readonly PreSubmitPitfall[]; modelGradingIdsCount: number; modelGradingTotal: number;
+  modelName?: string | undefined; submissionBlocked: boolean;
+  onJumpToItem: (itemId: string) => void; onSubmit: (gradeWithModel: boolean) => void; onBackToBlank: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    containerRef.current?.focus();
+    containerRef.current?.scrollIntoView({ block: 'center' });
+  }, []);
+
+  return (
+    <div className="wbv2-confirm" role="group" aria-label="确认交卷" tabIndex={-1} ref={containerRef}>
+      {answeredCount < total && <p>还有 {total - answeredCount} 题留空。</p>}
+      {(loading || unavailable) && <p role="status">{loading ? '正在自检，可以现在交卷。' : '这次自检暂时不可用，仍可交卷。'}</p>}
+      {pitfalls.length > 0 && (
+        <ul>
+          {pitfalls.map(pitfall => (
+            <li key={pitfall.text}>
+              {pitfall.text}{' '}
+              {pitfall.anchors.map(anchor => (
+                <Button key={anchor.itemId} variant="text" size="sm" onClick={() => onJumpToItem(anchor.itemId)}>第 {anchor.number} 题</Button>
+              ))}
+            </li>
+          ))}
+        </ul>
+      )}
+      {modelGradingIdsCount > 0 ? (
+        <p>模型批改会把 {modelGradingIdsCount} 道已选题的题目、共用阅读材料、评分要求、你的作答和手写图发给{modelName ? ` ${modelName} ` : '已选模型'}。选择「只保存作答」时，这些题只记录答案。</p>
+      ) : modelGradingTotal > 0 && <p>这些题会只保存作答。</p>}
+      <div className="wbv2-confirm-actions">
+        {modelGradingIdsCount > 0 && <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并请已选模型批改</Button>}
+        <Button variant={modelGradingIdsCount ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>
+          {modelGradingTotal ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '交卷'}
+        </Button>
+        <Button variant="text" size="sm" onClick={onBackToBlank}>回去看</Button>
+      </div>
+    </div>
+  );
+}
+
+export function WorkbookBottomDock({
+  questions, currentId, index, total, lock, queuedOffline, error, frozen, busy,
+  watermarkNotice, flagged, submissionBlocked, preSubmitOpen, onGo, onToggleFlag, onBeginSubmit,
+}: {
+  questions: readonly FocusedQuestion[]; currentId?: string | undefined; index: number; total: number;
+  lock: PaperUploadLock; queuedOffline: boolean; error: string; frozen: boolean; busy: boolean;
+  watermarkNotice: ReactNode; flagged: boolean; submissionBlocked: boolean; preSubmitOpen: boolean;
+  onGo: (next: number, focus?: boolean) => void; onToggleFlag: (itemId: string) => void; onBeginSubmit: () => void;
+}) {
+  const otherBlockedIndex = currentId && lock.locked
+    ? questions.findIndex(q => q.id !== currentId && lock.blockedItemIds.includes(q.id))
+    : -1;
+  const blockedAction = otherBlockedIndex >= 0
+    ? <Button variant="text" size="sm" onClick={() => onGo(otherBlockedIndex)}>前往第 {otherBlockedIndex + 1} 题</Button>
+    : undefined;
+
+  return (
+    <div className="wbv2-bottom-dock">
+      {lock.uploading > 0 && <Banner tone="info" action={blockedAction}>尚有 {lock.uploading} 张手写图正在上传，完成后即可交卷。</Banner>}
+      {lock.failed > 0 && <Banner tone="danger" action={blockedAction}>有 {lock.failed} 张图片上传失败，请重试或移除后再交卷。</Banner>}
+      {queuedOffline && <Banner tone="sage">已离线保存本次作答，恢复联网后会自动提交并判分。</Banner>}
+      {error && <p className="wbv2-error" role="alert">{error}</p>}
+      {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">交卷回执待确认，重试会发送同一次作答。</p>}
+      {watermarkNotice}
+      <FloatingToolbar ariaLabel="做题操作" className="wbv2-floating-submit">
+        {currentId && !frozen && (
+          <Button variant={flagged ? 'danger' : 'text'} size="sm" aria-pressed={flagged} onClick={() => onToggleFlag(currentId)}>
+            {flagged ? '取消存疑' : '存疑'}
+          </Button>
+        )}
+        {index < total - 1 && <Button variant="tonal" size="sm" onClick={() => onGo(index + 1, true)}>下一题 ›</Button>}
+        <Button variant="filled" loading={busy} disabled={submissionBlocked || preSubmitOpen} onClick={onBeginSubmit}>
+          {busy ? '交卷中…' : frozen ? '重试交卷' : '交卷'}
+        </Button>
+      </FloatingToolbar>
+    </div>
+  );
+}
