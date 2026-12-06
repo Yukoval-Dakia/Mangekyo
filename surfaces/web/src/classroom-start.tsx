@@ -175,7 +175,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       const title = cleanTopicLabel(c?.topic || c?.title);
       if (!title) continue;
       const note = c?.reason?.trim()
-        ? c.reason.trim().replace(/[。；;]+$/u, '').slice(0, 34)
+        ? c.reason.trim().replace(/[。；;]+$/u, '')
         : '来自你的当前学习进度';
       push({
         key: `today:${c?.id ?? title}`,
