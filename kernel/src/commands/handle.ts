@@ -1,7 +1,7 @@
 import { assertDeletionWatermark, assertUnburned } from '../lifecycle.ts';
 import type { Db, DbTransaction, ReadTransaction } from '../db/types.ts';
 import { lockLearner } from '../db/learner.ts';
-import { commandId, learnerId, type CommandId, type LearnerId, type Tick } from '../declarations/ids.ts';
+import { commandId, factId, learnerId, type CommandId, type FactId, type LearnerId, type Revision, type Tick } from '../declarations/ids.ts';
 import type {
   CommandContext,
   CommandReceipt,
@@ -12,7 +12,8 @@ import type {
 } from '../declarations/types.ts';
 import type { LoadedModule } from '../loader.ts';
 import { canonicalJsonString } from './canonical.ts';
-import { createCommandReadContext } from './reads.ts';
+import { listFactsStatus } from './fact-queries.ts';
+import { createCommandReadContext, FactNotFoundError, FactReadDeniedError, guardAccess } from './reads.ts';
 import type {
   CommandRequest,
   CommandRuntimeOptions,
@@ -171,6 +172,125 @@ function writeOptions(request: CommandRequest): WriteOptions {
   return { actor: request.actor, purpose: request.purpose, commandId: request.id };
 }
 
+const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const tickPattern = /^(?:0|[1-9][0-9]*)$/;
+
+type ProposalBasisRef = {
+  readonly id: FactId;
+  readonly rev?: Revision;
+  readonly accessEpoch?: Tick;
+};
+
+function isJsonRecord(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractProposalBasisRefs(input: Json): readonly ProposalBasisRef[] {
+  if (!isJsonRecord(input)) return [];
+  const refs: ProposalBasisRef[] = [];
+  const seen = new Set<string>();
+
+  const pushRef = (value: unknown): void => {
+    if (!isJsonRecord(value) || typeof value.id !== 'string' || !factIdPattern.test(value.id)) return;
+    const id = factId(value.id);
+    const rev = typeof value.rev === 'number' && Number.isSafeInteger(value.rev) && value.rev >= 1
+      ? (value.rev as Revision)
+      : undefined;
+    const rawEpoch = value.accessEpoch !== undefined ? value.accessEpoch : value.epoch;
+    let accessEpoch: Tick | undefined;
+    if (rawEpoch !== undefined) {
+      if (typeof rawEpoch === 'string' && tickPattern.test(rawEpoch)) {
+        accessEpoch = rawEpoch as Tick;
+      } else if (typeof rawEpoch === 'number' && Number.isSafeInteger(rawEpoch) && rawEpoch >= 0) {
+        accessEpoch = String(rawEpoch) as Tick;
+      } else {
+        throw new FactReadDeniedError('changed', `Fact ${id} has invalid access epoch`);
+      }
+    }
+    const key = `${id}\0${rev ?? ''}\0${accessEpoch ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({
+      id,
+      ...(rev !== undefined ? { rev } : {}),
+      ...(accessEpoch !== undefined ? { accessEpoch } : {}),
+    });
+  };
+
+  const pushList = (value: unknown): void => {
+    if (!Array.isArray(value)) return;
+    for (const entry of value) pushRef(entry);
+  };
+
+  pushList(input.basis);
+  pushList(input.sourceUses);
+  pushList(input.evidence_refs);
+  pushRef(input.verification);
+
+  if (isJsonRecord(input.edge)) {
+    pushList(input.edge.sourceUses);
+    if (isJsonRecord(input.edge.from)) pushRef(input.edge.from.sourceUse);
+    if (isJsonRecord(input.edge.to)) pushRef(input.edge.to.sourceUse);
+  }
+  if (isJsonRecord(input.page)) pushList(input.page.basis);
+  if (isJsonRecord(input.resolution)) pushList(input.resolution.sourceUses);
+  if (Array.isArray(input.children)) {
+    for (const child of input.children) {
+      if (isJsonRecord(child) && isJsonRecord(child.resolution)) {
+        pushList(child.resolution.sourceUses);
+      }
+    }
+  }
+  if (Array.isArray(input.reattachments)) {
+    for (const entry of input.reattachments) {
+      if (!isJsonRecord(entry)) continue;
+      pushRef(entry.edge);
+      pushList(entry.evidence);
+    }
+  }
+  return refs;
+}
+
+async function validateProposalBasis(tx: ReadTransaction, request: CommandRequest): Promise<void> {
+  const refs = extractProposalBasisRefs(request.input);
+  if (!refs.length) return;
+  const uniqueIds = [...new Set(refs.map((ref) => ref.id))];
+  await assertUnburned(tx, 'fact', uniqueIds);
+  if (request.purpose !== 'storage') {
+    for (const ref of refs) {
+      await guardAccess(
+        tx,
+        ref.rev !== undefined
+          ? {
+              id: ref.id,
+              mode: 'pinned',
+              rev: ref.rev,
+              ...(ref.accessEpoch !== undefined ? { accessEpoch: ref.accessEpoch } : {}),
+            }
+          : {
+              id: ref.id,
+              mode: 'following',
+              ...(ref.accessEpoch !== undefined ? { accessEpoch: ref.accessEpoch } : {}),
+            },
+        { purpose: request.purpose, maySend: () => true },
+      );
+    }
+    return;
+  }
+  const statuses = new Map((await listFactsStatus(tx, uniqueIds)).map((row) => [row.id, row]));
+  for (const ref of refs) {
+    const status = statuses.get(ref.id);
+    if (!status) throw new FactNotFoundError(`Fact ${ref.id} does not exist for this learner`);
+    if (status.retractedRev !== null) throw new FactReadDeniedError('retracted', `Fact ${ref.id} is retracted`);
+    if (ref.rev !== undefined && ref.rev > status.currentRev) {
+      throw new FactNotFoundError(`Fact ${ref.id} has no revision ${ref.rev}`);
+    }
+    if (ref.accessEpoch !== undefined && status.accessEpoch !== ref.accessEpoch) {
+      throw new FactReadDeniedError('changed', `Fact ${ref.id} witness no longer matches`);
+    }
+  }
+}
+
 async function saveProposal(
   db: Db,
   request: CommandRequest,
@@ -188,6 +308,7 @@ async function saveProposal(
       await assertUnburned(tx,'fact',subjects);
     }
     declaration.schema.parse(request.input);
+    await validateProposalBasis(tx, request);
     await hooks.beforeProposal?.(tx, request);
     const receipt: CommandReceipt = {
       commandId: request.id,

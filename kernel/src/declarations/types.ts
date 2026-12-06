@@ -115,9 +115,17 @@ export type FactWrite =
     readonly data: Json;
     readonly purpose?: readonly string[];
     readonly sticky?: true;
+    readonly recreateIfRetracted?: true;
   }
   | {
-    readonly kind: 'correct' | 'revise';
+    readonly kind: 'correct';
+    readonly id: FactId;
+    readonly expectedRev: Revision;
+    readonly data: Json;
+    readonly sticky?: boolean;
+  }
+  | {
+    readonly kind: 'revise';
     readonly id: FactId;
     readonly expectedRev: Revision;
     readonly data: Json;

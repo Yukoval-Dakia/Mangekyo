@@ -31,8 +31,9 @@ export async function persistTurnCalcArtifacts(
         const classified = classifyArtifact(art);
         const safeTag = art.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || `art${idx + 1}`;
         const handle = `@calc_s${step}_${idx + 1}_${safeTag}`.slice(0, 64);
-        const payload: StoredCalcArtifact = {
+        const payload: StoredCalcArtifact & { readonly turnId: string } = {
           kind: 'calc_artifact',
+          turnId,
           handle,
           name: art.name,
           mediaKind: classified.mediaKind,
@@ -93,7 +94,8 @@ export async function readCalcArtifactById(db: Db, idRaw: string): Promise<{
     const { rows: [r] } = await tx.query<{ current_rev: number; purpose: string[]; data: unknown }>(
       `SELECT f.current_rev, f.purpose, r.data
        FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND f.retracted_rev IS NULL`,
+       WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND f.retracted_rev IS NULL AND r.kind='value'
+         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
       [studioLearner, id, calcArtifactFactType],
     );
     return r;

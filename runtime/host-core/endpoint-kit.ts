@@ -250,6 +250,13 @@ export function confirmedEndpointCall<T>(
     }, () => invokeEndpointModel(invoke, failure, signal), async outcome => outcome));
 }
 
+type ConfirmedEndpointEnvelope<Result> = {
+  readonly __endpointEffect: 'v1';
+  readonly sourceFactIds: readonly string[];
+  readonly value?: Result;
+  readonly failed?: EndpointFailure;
+};
+
 export async function runConfirmedEndpointEffect<Result>(
   db: Db,
   { scope, requestId, input, facts, maySend, purpose, learner = studioLearner, signal, missing, sourceGuard, authorize }: {
@@ -260,6 +267,10 @@ export async function runConfirmedEndpointEffect<Result>(
   },
   invoke: (providerEffectId: string) => Promise<Result | undefined>,
 ): Promise<Result> {
+  const sourceFactIds = [...new Set([
+    ...[...facts.keys()].filter((key): key is string => typeof key === 'string' && key.trim().length > 0).map(k => k.trim()),
+    ...[...facts.values()].map(fact => fact.ref.id),
+  ])].sort();
   const witnesses = await preConfirmExternalWitnesses(db, externalSourceWitnessesOf(facts.values()), maySend, purpose, learner, sourceGuard)
     .catch(rethrowEndpointError);
   const result = await runDurableEndpointEffect(db,
@@ -269,10 +280,10 @@ export async function runConfirmedEndpointEffect<Result>(
       const value = await confirmedEndpointCall(db, checkDispatch, facts.values(), maySend,
         () => invoke(effectId), failure, learner, purpose, authorize, signal, sourceGuard);
       if (!value) {
-        if (failure.current) return { failed: failure.current } as unknown as Json;
+        if (failure.current) return { __endpointEffect: 'v1', sourceFactIds, failed: failure.current } as unknown as Json;
         throw missing();
       }
-      return value as unknown as Json;
+      return { __endpointEffect: 'v1', sourceFactIds, value } as unknown as Json;
     },
     {
       makeError: requestError, mapError: endpointError, isKnownRequestError: isRequestError,
@@ -287,9 +298,11 @@ export async function runConfirmedEndpointEffect<Result>(
       } : {}),
       ...(signal ? { signal } : {}),
     });
-  const outcome = result as Result & { failed?: EndpointFailure };
-  if (outcome.failed) throw requestError(outcome.failed.status, outcome.failed.message, outcome.failed.code);
-  return outcome;
+  const raw = result as ConfirmedEndpointEnvelope<Result> | (Result & { failed?: EndpointFailure });
+  const isEnvelope = Boolean(raw && typeof raw === 'object' && '__endpointEffect' in raw && raw.__endpointEffect === 'v1');
+  const failed = isEnvelope ? (raw as ConfirmedEndpointEnvelope<Result>).failed : (raw as { failed?: EndpointFailure })?.failed;
+  if (failed) throw requestError(failed.status, failed.message, failed.code);
+  return isEnvelope ? ((raw as ConfirmedEndpointEnvelope<Result>).value as Result) : (raw as Result);
 }
 
 export const readJsonBody = (req: IncomingMessage) => readHttpJsonObject(req, requestError);

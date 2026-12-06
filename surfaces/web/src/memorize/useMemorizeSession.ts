@@ -20,37 +20,31 @@ type Internal = {
 };
 
 async function readSessionSnapshot(key: string) {
+  if (typeof indexedDB === 'undefined') return null;
   try {
-    if (typeof indexedDB !== 'undefined') {
-      const fromIdb = await readGuardedValue(key);
-      const parsed = deserializeSessionSnapshot(fromIdb);
-      if (parsed) return parsed;
-    }
-  } catch { /* fall through to localStorage */ }
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
-    return raw ? deserializeSessionSnapshot(JSON.parse(raw)) : null;
+    const fromIdb = await readGuardedValue(key);
+    return deserializeSessionSnapshot(fromIdb);
   } catch {
     return null;
   }
 }
 
 async function persistSessionSnapshot(key: string, snapshot: ReturnType<typeof serializeSessionSnapshot>) {
+  if (typeof indexedDB === 'undefined') return;
   try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(key, JSON.stringify(snapshot));
-  } catch { /* ignore restricted storage */ }
-  try {
-    if (typeof indexedDB !== 'undefined') await writeGuardedValue(key, snapshot);
-  } catch { /* ignore IDB write error */ }
+    await writeGuardedValue(key, snapshot);
+  } catch {
+    // Ignore IDB write error in restricted storage contexts.
+  }
 }
 
 async function clearSessionSnapshot(key: string) {
+  if (typeof indexedDB === 'undefined') return;
   try {
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(key);
-  } catch { /* ignore */ }
-  try {
-    if (typeof indexedDB !== 'undefined') await deleteGuardedValue(key);
-  } catch { /* ignore */ }
+    await deleteGuardedValue(key);
+  } catch {
+    // Ignore IDB delete error in restricted storage contexts.
+  }
 }
 
 /* 会话状态机：拉队列 → 逐题推进 → 客观作答即上报 encounter（performance.now 实测 latency）；

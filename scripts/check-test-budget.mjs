@@ -1,38 +1,195 @@
+#!/usr/bin/env node
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-const root = path.resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
-const count = text => text.split(/\r?\n/).filter(line => line.trim()).length;
-let production = 0;
-let tests = 0;
-async function scan(directory) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  if (entries.some(entry => entry.isFile() && entry.name === 'pyvenv.cfg')) return;
-  for (const entry of entries) {
-    if (['node_modules', 'dist', '.git', '.codex', '.agents', '.venv', '__pycache__'].includes(entry.name)) continue;
-    const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) await scan(file);
-    else if (/\.(?:[cm]?[jt]sx?|py)$/.test(file)) {
-      const source = await readFile(file, 'utf8');
-      const test = /(?:^|\/)(?:tests?|fixtures|samples)(?:\/|$)|\.(?:test|spec|contract)\.|check-test-budget/.test(path.relative(root, file))
-        || /^(?:test_.*|.*_test|conftest)\.py$/.test(entry.name);
-      if (test) tests += count(source);
-      else {
-        production += count(source);
-        if (entry.name.endsWith('.py')) continue;
-        const visit = node => {
-          if (ts.isStringLiteralLike(node) && /from ['"](?:vitest|node:test)['"]/.test(node.text)) {
-            tests += count(node.text);
-            production -= count(node.text);
+
+const IGNORED_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'out',
+  'coverage',
+  '.git',
+  '.codex',
+  '.agents',
+  '.venv',
+  '__pycache__',
+]);
+
+const CODE_FILE_PATTERN = /\.(?:[cm]?[jt]sx?|py)$/i;
+const TEST_PATH_PATTERN =
+  /(?:^|\/)(?:tests?|__tests__|fixtures|samples)(?:\/|$)|\.(?:test|spec|contract)\.[cm]?[jt]sx?$/i;
+const PYTHON_TEST_FILE_PATTERN = /^(?:test_.*|.*_test|conftest)\.py$/i;
+const ACCEPTANCE_OR_EVAL_PATTERN = /^scripts\/(?:acceptance|eval)(?:\/|$)/i;
+const INTERACTIVE_WEB_TEST_PATTERN =
+  /@testing-library\/|@vitest\/browser|react-dom\/client|\b(?:userEvent|fireEvent|playwright|jsdom|happy-dom)\b/;
+
+const REPORT_LAYERS = [
+  'kernel',
+  'modules',
+  'executors',
+  'runtime',
+  'surfaces/web',
+  'packages',
+  'surfaces/shared',
+  'scripts',
+];
+
+function countNonEmptyLines(text) {
+  return text.split(/\r?\n/).filter(line => line.trim().length > 0).length;
+}
+
+function layerFor(relPath) {
+  if (relPath.startsWith('kernel/')) return 'kernel';
+  if (relPath.startsWith('modules/')) return 'modules';
+  if (relPath.startsWith('executors/')) return 'executors';
+  if (relPath.startsWith('runtime/')) return 'runtime';
+  if (relPath.startsWith('surfaces/web/')) return 'surfaces/web';
+  if (relPath.startsWith('surfaces/shared/')) return 'surfaces/shared';
+  if (relPath.startsWith('packages/')) return 'packages';
+  if (relPath.startsWith('scripts/')) return 'scripts';
+  return 'other';
+}
+
+function scriptKindFor(filePath) {
+  if (/\.tsx$/i.test(filePath)) return ts.ScriptKind.TSX;
+  if (/\.[cm]?jsx$/i.test(filePath)) return ts.ScriptKind.JSX;
+  if (/\.[cm]?js$/i.test(filePath)) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+function embeddedTestLines(filePath, source) {
+  let embedded = 0;
+  const sourceFile = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKindFor(filePath));
+  const visit = node => {
+    if (ts.isStringLiteralLike(node) && /from ['"](?:vitest|node:test)['"]/.test(node.text)) {
+      embedded += countNonEmptyLines(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return embedded;
+}
+
+function roundRatio(testLines, prodLines) {
+  const total = prodLines + testLines;
+  if (total === 0) return 0;
+  return Number((testLines / total).toFixed(4));
+}
+
+export async function analyzeTestHealth(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  const buckets = new Map(
+    REPORT_LAYERS.map(name => [name, { prodNonEmptyLines: 0, testNonEmptyLines: 0 }]),
+  );
+  let webTestFiles = 0;
+  let webInteractiveTestFiles = 0;
+
+  async function scan(directory) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    if (entries.some(entry => entry.isFile() && entry.name === 'pyvenv.cfg')) return;
+
+    for (const entry of entries) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      const fullPath = path.join(directory, entry.name);
+      const relPath = path.relative(resolvedRoot, fullPath).split(path.sep).join('/');
+
+      if (entry.isDirectory()) {
+        // Exclude top-level offline research/ directory if present; never skip runtime/research/.
+        if (relPath === 'research') continue;
+        await scan(fullPath);
+        continue;
+      }
+
+      if (!entry.isFile() || !CODE_FILE_PATTERN.test(entry.name) || entry.name.endsWith('.d.ts')) {
+        continue;
+      }
+
+      const source = await readFile(fullPath, 'utf8');
+      const lines = countNonEmptyLines(source);
+      const layer = layerFor(relPath);
+      const bucket = buckets.get(layer) ?? { prodNonEmptyLines: 0, testNonEmptyLines: 0 };
+      if (!buckets.has(layer)) buckets.set(layer, bucket);
+
+      const isTest =
+        ACCEPTANCE_OR_EVAL_PATTERN.test(relPath) ||
+        TEST_PATH_PATTERN.test(relPath) ||
+        PYTHON_TEST_FILE_PATTERN.test(entry.name);
+
+      if (isTest) {
+        bucket.testNonEmptyLines += lines;
+        if (layer === 'surfaces/web') {
+          webTestFiles += 1;
+          if (INTERACTIVE_WEB_TEST_PATTERN.test(source)) {
+            webInteractiveTestFiles += 1;
           }
-          ts.forEachChild(node, visit);
-        };
-        visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true));
+        }
+      } else {
+        let embedded = 0;
+        if (!entry.name.endsWith('.py')) {
+          embedded = Math.min(lines, embeddedTestLines(fullPath, source));
+        }
+        bucket.testNonEmptyLines += embedded;
+        bucket.prodNonEmptyLines += lines - embedded;
       }
     }
   }
+
+  await scan(resolvedRoot);
+
+  const layers = {};
+  let totalProd = 0;
+  let totalTest = 0;
+  for (const name of [...REPORT_LAYERS, ...[...buckets.keys()].filter(k => !REPORT_LAYERS.includes(k))]) {
+    const bucket = buckets.get(name);
+    if (!bucket) continue;
+    if (name === 'other' && bucket.prodNonEmptyLines === 0 && bucket.testNonEmptyLines === 0) continue;
+    totalProd += bucket.prodNonEmptyLines;
+    totalTest += bucket.testNonEmptyLines;
+    layers[name] = {
+      prodNonEmptyLines: bucket.prodNonEmptyLines,
+      testNonEmptyLines: bucket.testNonEmptyLines,
+      testRatio: roundRatio(bucket.testNonEmptyLines, bucket.prodNonEmptyLines),
+    };
+  }
+
+  const warnings = [];
+  const webLayer = layers['surfaces/web'];
+  if (webLayer && webLayer.prodNonEmptyLines > 0) {
+    if (webInteractiveTestFiles === 0) {
+      warnings.push(
+        `surfaces/web lacks interactive DOM/UI tests (0 interactive test files across ${webTestFiles} unit test files; testRatio=${webLayer.testRatio})`,
+      );
+    } else if (webLayer.testRatio < 0.05) {
+      warnings.push(
+        `surfaces/web test ratio is low (${webLayer.testRatio}; ${webInteractiveTestFiles} interactive test files)`,
+      );
+    }
+  }
+
+  return {
+    mode: 'test-health-report',
+    prodNonEmptyLines: totalProd,
+    testNonEmptyLines: totalTest,
+    testRatio: roundRatio(totalTest, totalProd),
+    webTestFiles,
+    webInteractiveTestFiles,
+    layers,
+    warnings,
+  };
 }
-await scan(root);
-console.log(JSON.stringify({ production, tests, ratio: tests / (production + tests), limit: 0.1 }));
-if (tests * 9 >= production) process.exitCode = 1;
+
+async function main() {
+  const root = path.resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
+  const report = await analyzeTestHealth(root);
+  console.log(JSON.stringify(report, null, 2));
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

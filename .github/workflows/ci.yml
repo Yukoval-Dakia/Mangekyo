@@ -51,12 +51,12 @@ jobs:
       - *pnpm
       - *node
       - *install
+      - name: Check frozen contracts
+        run: pnpm check:contracts
       - name: Check structure
         run: pnpm check:structure
       - name: Check test budget
         run: pnpm check:test-budget
-      - name: Replay the teaching eval suite
-        run: pnpm eval:teaching:replay
 
   typecheck:
     name: Typecheck

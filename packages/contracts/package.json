@@ -1,0 +1,17 @@
+{
+  "name": "@mangekyo/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./primitives": "./primitives.ts",
+    "./tool-error": "./tool-error.ts",
+    "./wire": "./wire.ts",
+    "./presentation": "./presentation.ts",
+    "./pipeline": "./pipeline.ts",
+    "./learner-context": "./learner-context.ts",
+    "./faculty-flywheel": "./faculty-flywheel.ts",
+    "./answer-control": "./answer-control.ts"
+  }
+}

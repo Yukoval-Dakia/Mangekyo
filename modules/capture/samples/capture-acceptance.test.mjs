@@ -18,7 +18,7 @@ const load = file => import(new URL(file, root));
 const { createCommandHandler } = await load('kernel/src/commands/handle.ts');
 const { createStudioCommandHooks } = await load('runtime/host-core/command-hooks.ts');
 const { stableId } = await load('runtime/host-core/identity.ts');
-const { createCommandReadContext, UnsupportedReadError } = await load('kernel/src/commands/reads.ts');
+const { createCommandReadContext, SlotReadError } = await load('kernel/src/commands/reads.ts');
 const { gatherSnapshot } = await load('kernel/src/derivations/gather.ts');
 const { readEffectiveSlotVersion } = await load('kernel/src/derivations/revalidate.ts');
 const { sealCandidate, submitCandidate } = await load('kernel/src/derivations/candidate.ts');
@@ -247,7 +247,7 @@ async function run({ send, read, current, gatherValue, extract, ingestVisual, pr
   const wrapperId = stableId('legacy-with-iqdb-basis');
   await send('activity.saveWorkspaceEntry', { id: wrapperId, entry, basis: [{ id: questionId, rev: bank.ref.rev, epoch: bank.accessEpoch }] });
   const throughPrompt = await legacyWorkbook(wrapperId, 'promptRef');
-  await assert.rejects(send('capture.issuePaper', throughPrompt), UnsupportedReadError);
+  await assert.rejects(send('capture.issuePaper', throughPrompt), SlotReadError);
   const missingReady = await gatherValue(({ read }) => projectNewPaper(read, throughPrompt), 'storage');
   assert.deepEqual(missingReady.plan, {kind:'waiting', targets:[
     {kind:'slot',ref:{learner,type:questionVerificationType,key:questionVerificationKey(bank.ref)}},

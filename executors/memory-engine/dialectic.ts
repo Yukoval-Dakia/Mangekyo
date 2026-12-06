@@ -73,9 +73,25 @@ function extractUpstreamIds(data: Record<string, unknown>): string[] {
   return [...ids];
 }
 
+export type ReasoningChainAuthRow = {
+  readonly id: string;
+  readonly rev: number;
+  readonly epoch: string;
+  readonly type: string;
+  readonly purpose: readonly string[];
+  readonly data: unknown;
+};
+
+export type DialecticPorts = RetrievalPorts & {
+  readonly checkAuthorized?: (row: ReasoningChainAuthRow) => Promise<boolean>;
+  readonly allowedPurposes?: readonly string[];
+};
+
+const EXTERNAL_SOURCE_TYPES = new Set(['capture.source', 'content.externalSource']);
+
 /**
  * Traverses authorized reasoning chains (`source_ids`, `evidence_refs`, `supersedes`) up to maxDepth,
- * strictly enforcing `purpose`, `retracted_rev IS NULL`, `tombstones`, and `held` exclusion.
+ * strictly enforcing `purpose`, `retracted_rev IS NULL`, `r.kind = 'value'`, `tombstones`, and `held` exclusion.
  */
 export async function getReasoningChain(
   tx: RetrievalTransaction,
@@ -84,11 +100,15 @@ export async function getReasoningChain(
     readonly held: ReadonlySet<string>;
     readonly maxDepth?: number;
     readonly maxNodes?: number;
-    readonly checkAuthorized?: (row: { id: string; rev: number; epoch: string; type: string; data: unknown }) => Promise<boolean>;
+    readonly allowedPurposes?: readonly string[];
+    readonly checkAuthorized?: (row: ReasoningChainAuthRow) => Promise<boolean>;
   },
 ): Promise<{ readonly nodes: readonly ReasoningChainNode[]; readonly witnesses: readonly Witness[] }> {
   const maxDepth = Math.max(1, Math.min(4, options.maxDepth ?? 3));
   const maxNodes = Math.max(1, Math.min(32, options.maxNodes ?? 20));
+  const allowedPurposes = options.allowedPurposes?.length
+    ? [...new Set([...options.allowedPurposes, 'all'])]
+    : ['teaching', 'all'];
   const visited = new Set<string>();
   const nodes: ReasoningChainNode[] = [];
   const witnesses: Witness[] = [];
@@ -100,24 +120,29 @@ export async function getReasoningChain(
     batch.forEach(id => visited.add(id));
 
     const { rows } = await tx.query<{
-      id: string; rev: number; epoch: string; type: string; data: unknown;
+      id: string; rev: number; epoch: string; type: string; purpose: string[]; data: unknown;
       conclusion_tier: ConclusionTier | null; cognitive_state: CognitiveState | null; source_ids: string[] | null;
     }>(
-      `SELECT f.id, f.current_rev AS rev, f.access_epoch::text AS epoch, f.type, r.data,
+      `SELECT f.id, f.current_rev AS rev, f.access_epoch::text AS epoch, f.type, f.purpose, r.data,
               i.conclusion_tier, i.cognitive_state, i.source_ids
        FROM facts f
        JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
        LEFT JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(f.learner_id,f.id,f.current_rev)
        WHERE f.learner_id=$1 AND f.id=ANY($2::text[]) AND f.retracted_rev IS NULL
-         AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all']
+         AND f.purpose && $3::text[] AND r.purpose && $3::text[] AND r.kind='value'
          AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
-      [tx.learner, batch],
+      [tx.learner, batch, allowedPurposes],
     );
 
     const nextFrontier: string[] = [];
     for (const row of rows) {
       if (options.held.has(row.id)) continue;
-      if (options.checkAuthorized && !(await options.checkAuthorized(row))) continue;
+      if (!row.purpose.some(p => allowedPurposes.includes(p))) continue;
+      if (options.checkAuthorized) {
+        if (!(await options.checkAuthorized(row))) continue;
+      } else if (EXTERNAL_SOURCE_TYPES.has(row.type)) {
+        continue;
+      }
       const data = asRecord(row.data);
       const upstream = [...new Set([...(row.source_ids ?? []), ...extractUpstreamIds(data)])].filter(id => !options.held.has(id));
       const conclusionTier: ConclusionTier = row.conclusion_tier
@@ -156,7 +181,7 @@ export async function queryLearnerModel(
     readonly anchors?: readonly string[];
     readonly tokenBudget?: number;
   },
-  ports: RetrievalPorts,
+  ports: DialecticPorts,
 ): Promise<DialecticQueryResult> {
   const question = input.question.trim().slice(0, 400);
   const depth: DialecticDepth = input.depth === 'deep' || input.depth === 'dialectic' ? 'deep' : 'quick';
@@ -204,7 +229,30 @@ export async function queryLearnerModel(
   }
 
   const rootIds = items.map(i => i.id).filter(Boolean);
-  const chain = await getReasoningChain(tx, rootIds, { held: ports.held, maxDepth: 3, maxNodes: 24 });
+  const allowedPurposes = ports.allowedPurposes?.length
+    ? [...new Set([...ports.allowedPurposes, 'all'])]
+    : ['teaching', 'all'];
+  const extraWitnesses: Witness[] = [];
+  const checkAuthorized = async (row: ReasoningChainAuthRow): Promise<boolean> => {
+    if (ports.held.has(row.id) || !row.purpose.some(p => allowedPurposes.includes(p))) return false;
+    if (ports.checkAuthorized) {
+      return await ports.checkAuthorized(row);
+    }
+    const node = await ports.openNode(row.id);
+    if (!node || node.witnesses.some(w => ports.held.has(w.id))) return false;
+    const selfWitness = node.witnesses.find(w => w.id === row.id);
+    if (selfWitness && (selfWitness.rev !== row.rev || selfWitness.epoch !== row.epoch)) return false;
+    extraWitnesses.push(...node.witnesses);
+    return true;
+  };
+  const chain = await getReasoningChain(tx, rootIds, {
+    held: ports.held,
+    maxDepth: 3,
+    maxNodes: 24,
+    allowedPurposes,
+    checkAuthorized,
+  });
+  extraWitnesses.forEach(addWitness);
   chain.witnesses.forEach(addWitness);
 
   const contradictions = chain.nodes

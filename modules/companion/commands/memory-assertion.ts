@@ -75,7 +75,7 @@ export default defineCommand({
         if (current.accessEpoch !== input.accessEpoch) throw new ClaimInputError('理解用途已变更。');
         const prior = extractedUnderstanding(current.value);
         if (prior.belief?.forgotten) throw new ClaimInputError('假设已撤回。');
-        return [{ kind: 'correct', id, expectedRev, data: { ...prior, sticky: input.sticky } }];
+        return [{ kind: 'correct', id, expectedRev, data: { ...prior, sticky: input.sticky }, sticky: input.sticky }];
       }
       if (input.action === 'retract') return [{ kind: 'retract', id, expectedRev }];
       if (input.action === 'teaching') {

@@ -225,6 +225,8 @@ importers:
         specifier: workspace:*
         version: link:../learner
 
+  packages/contracts: {}
+
   runtime/classroom-workbook:
     dependencies:
       '@mangekyo/executor-code-sandbox':

@@ -144,13 +144,25 @@ export async function readLinkCandidates(
   factTypes: readonly string[],
   embedding: { readonly model: string; readonly vector: readonly number[] },
 ): Promise<readonly LinkCandidateRow[]> {
-  const { rows: extRows } = await tx.query<{ nspname: string }>(
-    `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1`,
-  ).catch(() => ({ rows: [] as { nspname: string }[] }));
+  const { rows: extRows } = await tx.query<{ nspname: string | null; has_iter: boolean }>(
+    `SELECT
+       (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1) AS nspname,
+       EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan') AS has_iter`,
+  ).catch(() => ({ rows: [] as { nspname: string | null; has_iter: boolean }[] }));
   const ext = extRows[0]?.nspname;
+  const hasIter = Boolean(extRows[0]?.has_iter);
+  const teachingGuard = `i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND i.invalid_at IS NULL
+    AND f.retracted_rev IS NULL
+    AND f.purpose && ARRAY['teaching','all']::text[]
+    AND r.purpose && ARRAY['teaching','all']::text[]
+    AND r.kind='value'
+    AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`;
 
   let candidates: LinkCandidateRow[] = [];
   if (ext && IDENT_RE.test(ext) && embedding.vector.length === 512) {
+    if (hasIter) {
+      await tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order').catch(() => {});
+    }
     const vecLit = `[${embedding.vector.map(v => (Number.isFinite(v) ? v : 0)).join(',')}]`;
     const { rows } = await tx.query<{
       id: string; rev: number; type: string; text: string; similarity: number;
@@ -163,8 +175,8 @@ export async function readLinkCandidates(
        FROM retrieval_embeddings e
        JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
        JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-       WHERE e.learner_id=$1 AND e.model=$3 AND e.vec_half IS NOT NULL
-         AND i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND f.retracted_rev IS NULL
+       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+       WHERE e.learner_id=$1 AND e.model=$3 AND e.vec_half IS NOT NULL AND ${teachingGuard}
        ORDER BY e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512) ASC
        LIMIT 5`,
       [tx.learner, [...factTypes], embedding.model, vecLit],
@@ -185,8 +197,8 @@ export async function readLinkCandidates(
        FROM retrieval_embeddings e
        JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
        JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-       WHERE e.learner_id=$1 AND e.model=$3
-         AND i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND f.retracted_rev IS NULL
+       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+       WHERE e.learner_id=$1 AND e.model=$3 AND ${teachingGuard}
        ORDER BY i.occurred_at DESC
        LIMIT 64`,
       [tx.learner, [...factTypes], embedding.model],

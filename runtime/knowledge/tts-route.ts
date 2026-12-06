@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RoutePack } from '../host-core/context.ts';
@@ -14,6 +14,14 @@ type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & { readonly cache
 const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as const;
 const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
 const memory = new Map<string, SpeechAudio>();
+const DEFAULT_TTS_CACHE_DIR = join(tmpdir(), 'mangekyo-tts-cache');
+const knownCacheDirs = new Set<string>([DEFAULT_TTS_CACHE_DIR]);
+
+export async function purgeTtsCache(cacheDir?: string): Promise<void> {
+  memory.clear();
+  const targets = cacheDir ? [cacheDir] : [...knownCacheDirs];
+  await Promise.all(targets.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
+}
 
 const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
 const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
@@ -61,7 +69,8 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
       throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
     }
   };
-  const cacheDir = options.cacheDir ?? join(tmpdir(), 'mangekyo-tts-cache');
+  const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
+  knownCacheDirs.add(cacheDir);
   return kit => {
     kit.get('/api/tts/settings', () => getTtsSettings());
     kit.post('/api/tts/settings', input => saveTtsSettings(input));

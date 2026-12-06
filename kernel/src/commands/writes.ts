@@ -32,9 +32,17 @@ type PreparedWrite =
     data: Json;
     readonly purpose: readonly string[];
     readonly sticky: boolean;
+    readonly recreateIfRetracted: boolean;
   }
   | {
-    readonly kind: 'correct' | 'revise';
+    readonly kind: 'correct';
+    readonly id: FactId;
+    readonly expectedRev: Revision;
+    data: Json;
+    readonly sticky?: boolean;
+  }
+  | {
+    readonly kind: 'revise';
     readonly id: FactId;
     readonly expectedRev: Revision;
     data: Json;
@@ -110,9 +118,11 @@ function assertKnownFields(write: Record<string, unknown>, allowed: readonly str
 function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: WriteOptions): PreparedWrite {
   if (!isRecord(write)) throw new Error('Each fact write must be an object');
   if (write.kind === 'create') {
-    assertKnownFields(write, ['kind', 'id', 'factType', 'data', 'purpose', 'sticky']);
+    assertKnownFields(write, ['kind', 'id', 'factType', 'data', 'purpose', 'sticky', 'recreateIfRetracted']);
     if (write.sticky !== undefined && (write.sticky !== true || options.actor !== 'learner'))
       throw new Error('Sticky creation requires a learner write');
+    if (write.recreateIfRetracted !== undefined && (write.recreateIfRetracted !== true || options.actor !== 'learner'))
+      throw new Error('Recreating a retracted fact requires a learner write');
     const declaration = typeof write.factType === 'string' && writeTarget(write.factType, write.kind);
     if (!declaration) {
       throw new Error('Create write must target a registry-owned fact type');
@@ -123,15 +133,29 @@ function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: 
       factType: write.factType,
       data: parseFactData(declaration, write.factType, write.data, 'Create write data'),
       sticky: write.sticky === true,
+      recreateIfRetracted: write.recreateIfRetracted === true,
       purpose: write.purpose === undefined ? ['storage'] : validatePurpose(write.purpose, 'Create write purpose'),
     };
   }
-  if (write.kind === 'correct' || write.kind === 'revise') {
-    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data']);
-    if (write.kind === 'correct' && options.actor !== 'learner') throw new Error('Correct writes are learner-only');
-    if (write.kind === 'revise' && options.actor !== 'companion') throw new Error('Only a companion may revise its own draft');
+  if (write.kind === 'correct') {
+    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data', 'sticky']);
+    if (options.actor !== 'learner') throw new Error('Correct writes are learner-only');
+    if (write.sticky !== undefined && typeof write.sticky !== 'boolean') {
+      throw new Error('Correct write sticky flag must be a boolean');
+    }
     return {
-      kind: write.kind,
+      kind: 'correct',
+      id: factId(write.id),
+      expectedRev: validatedRevision(write.expectedRev),
+      data: validateJson(write.data, 'Correct write data'),
+      ...(write.sticky === undefined ? {} : { sticky: write.sticky }),
+    };
+  }
+  if (write.kind === 'revise') {
+    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data']);
+    if (options.actor !== 'companion') throw new Error('Only a companion may revise its own draft');
+    return {
+      kind: 'revise',
       id: factId(write.id),
       expectedRev: validatedRevision(write.expectedRev),
       data: validateJson(write.data, 'Correct write data'),
@@ -262,7 +286,13 @@ export async function applyFactWrites(
   for (const write of validated) {
     const row = await readFactRow(tx, write.id);
     if (write.kind === 'create') {
-      if (row !== null) throw new Error(`Fact already exists: ${write.id}`);
+      if (row !== null) {
+        if (write.recreateIfRetracted && row.retracted_rev !== null && row.type === write.factType) {
+          rows.set(write.id, row);
+          continue;
+        }
+        throw new Error(`Fact already exists: ${write.id}`);
+      }
       continue;
     }
     if (row === null) throw new Error(`Fact does not exist: ${write.id}`);
@@ -286,6 +316,14 @@ export async function applyFactWrites(
       const currentData = await readCurrentData(tx, write.id, validatedRevision(row.current_rev));
       write.data = currentData;
     }
+    if (options.actor === 'companion' && row.sticky) {
+      if (write.kind === 'retract') {
+        throw new Error(`Companion cannot retract sticky fact: ${write.id}`);
+      }
+      if (write.kind === 'set_purpose') {
+        throw new Error(`Companion cannot change purpose of sticky fact: ${write.id}`);
+      }
+    }
     if (write.kind === 'revise' && !await isUneditedCompanionDraft(tx, write.id, row.sticky))
       throw new Error('Only an unedited companion draft can be revised');
     if (write.kind === 'correct' || write.kind === 'revise') {
@@ -297,6 +335,42 @@ export async function applyFactWrites(
   const changes: FactChange[] = [];
   for (const write of validated) {
     if (write.kind === 'create') {
+      const priorRetracted = rows.get(write.id);
+      if (priorRetracted) {
+        const rev = priorRetracted.current_rev + 1;
+        const result = await tx.query(
+          `UPDATE facts
+           SET current_rev = $3,
+               purpose = $4::text[],
+               sticky = $5,
+               retracted_rev = NULL,
+               access_epoch = access_epoch + 1,
+               changed_tick = $6
+           WHERE learner_id = $1 AND id = $2 AND current_rev = $7 AND retracted_rev IS NOT NULL`,
+          [tx.learner, write.id, rev, write.purpose, write.sticky, tick, priorRetracted.current_rev],
+        );
+        if (result.rowCount !== 1) throw new Error('Fact update conflict');
+        await tx.insert('fact_revs', {
+          learner_id: tx.learner,
+          fact_id: write.id,
+          rev,
+          data: JSON.stringify(write.data),
+          purpose: write.purpose,
+          sticky: write.sticky,
+          source_derivation_id: null,
+          kind: 'value',
+          author: options.actor,
+          command_id: auditedCommandId,
+          tick,
+          corrects_rev: priorRetracted.current_rev,
+        });
+        changes.push({
+          ref: { learner: tx.learner, id: write.id, rev: validatedRevision(rev) },
+          factType: write.factType,
+          kind: 'create',
+        });
+        continue;
+      }
       await tx.insert('facts', {
         learner_id: tx.learner,
         id: write.id,
@@ -335,6 +409,9 @@ export async function applyFactWrites(
     if (row === undefined) throw new Error(`Fact does not exist: ${write.id}`);
     const rev = row.current_rev + 1;
     const purpose = write.kind === 'set_purpose' ? write.purpose : row.purpose;
+    const sticky = write.kind === 'correct' && options.actor === 'learner' && write.sticky === false
+      ? false
+      : write.kind === 'correct' || row.sticky;
     const result = await tx.query(
       `UPDATE facts
        SET current_rev = $3,
@@ -349,7 +426,7 @@ export async function applyFactWrites(
         write.id,
         rev,
         purpose,
-        write.kind === 'correct' || row.sticky,
+        sticky,
         write.kind === 'retract' ? rev : null,
         write.kind === 'retract' || write.kind === 'set_purpose',
         tick,
@@ -363,7 +440,7 @@ export async function applyFactWrites(
       rev,
       data: JSON.stringify(write.data),
       purpose,
-      sticky: write.kind === 'correct' || row.sticky,
+      sticky,
       source_derivation_id: null,
       kind: write.kind === 'retract' ? 'retraction' : 'value',
       author: options.actor,

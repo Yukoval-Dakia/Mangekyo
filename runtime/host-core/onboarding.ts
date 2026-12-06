@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, factId, listActiveFactsByTypes, stableId,
-  type CommandHooks, type Db, type DurableJobHandler, type FactId, type Json, type Revision,
+  commandId, factId, listActiveFactsByTypes, listFactsStatus, stableId,
+  type CommandHooks, type CommandId, type Db, type DbTransaction, type DurableJobHandler,
+  type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
 } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { recordCompletedEffect } from '../../kernel/src/work/index.ts';
@@ -9,7 +10,7 @@ import { isLocalZeroCostProvider } from '../../executors/teaching/authoring-shar
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose } from '../../modules/companion/research.ts';
 import { declarePreferenceCommand } from '../../modules/learner/preference-values.ts';
-import { knowledgeNameId } from '../../modules/content/knowledge-entity.ts';
+import { knowledgeNameId, normalizeKnowledgeName } from '../../modules/content/knowledge-entity.ts';
 import { setStudyGoal } from '../../modules/plan/goal-values.ts';
 import { planRule } from '../../modules/plan/rules.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
@@ -19,16 +20,48 @@ import { loadSettings, syncWorkspaceRouteAuthorization, type ProviderSettings } 
 import { readOnboardingAssetCounts, readOnboardingGoalAndExamCount } from './studio-reads.ts';
 
 type ManifestEntry = { factId: string; type: string; priorRev: number; priorRetracted?: boolean };
-type Options = {
-  hooks?: CommandHooks;
-  loadProvider?: () => Promise<ProviderSettings>;
-  now?: () => Date;
-  authorizeModel?: () => Promise<void>;
+type Options = { hooks?: CommandHooks; loadProvider?: () => Promise<ProviderSettings>; now?: () => Date; authorizeModel?: () => Promise<void> };
+type OnboardingFactRow = {
+  readonly type: string; readonly current_rev: number; readonly purpose: string[]; readonly sticky: boolean;
+  readonly retracted_rev: number | null; readonly rev_data: unknown; readonly rev_purpose: string[] | null; readonly rev_sticky: boolean | null;
 };
+type RevisionWrite = {
+  readonly id: FactId; readonly expectedRev: number; readonly kind: 'value' | 'retraction';
+  readonly data: Json; readonly purpose: readonly string[]; readonly sticky: boolean; readonly commandId: CommandId;
+};
+
+async function readFactState(tx: ReadTransaction, id: string, rev?: number): Promise<OnboardingFactRow | undefined> {
+  const { rows: [row] } = await tx.query<OnboardingFactRow>(
+    `SELECT f.type, f.current_rev, f.purpose, f.sticky, f.retracted_rev,
+            r.data AS rev_data, r.purpose AS rev_purpose, r.sticky AS rev_sticky
+     FROM facts f LEFT JOIN LATERAL (
+       SELECT data, purpose, sticky FROM fact_revs
+       WHERE learner_id=f.learner_id AND fact_id=f.id
+         AND (($3::integer IS NOT NULL AND rev=$3) OR ($3::integer IS NULL AND kind='value'))
+       ORDER BY rev DESC LIMIT 1
+     ) r ON true WHERE f.learner_id=$1 AND f.id=$2`,
+    [tx.learner, id, rev ?? null],
+  );
+  return row;
+}
+
+async function appendFactRevision(tx: DbTransaction, tick: Tick, p: RevisionWrite): Promise<Revision | null> {
+  const nextRev = p.expectedRev + 1;
+  const updated = await tx.query(
+    `UPDATE facts SET current_rev=$3, purpose=$4::text[], sticky=$5, retracted_rev=$6, access_epoch=access_epoch+1, changed_tick=$7
+     WHERE learner_id=$1 AND id=$2 AND current_rev=$8`,
+    [tx.learner, p.id, nextRev, [...p.purpose], p.sticky, p.kind === 'retraction' ? nextRev : null, tick, p.expectedRev],
+  );
+  if (updated.rowCount !== 1) return null;
+  await tx.insert('fact_revs', {
+    learner_id: tx.learner, fact_id: p.id, rev: nextRev, data: JSON.stringify(p.data), purpose: [...p.purpose],
+    sticky: p.sticky, source_derivation_id: null, kind: p.kind, author: 'learner', command_id: p.commandId, tick, corrects_rev: p.expectedRev,
+  });
+  return nextRev as Revision;
+}
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 const day = (now: Date, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);
-const deterministicTypes = ['content.knowledgeName', 'companion.researchSettings'];
 const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(
   p && p.baseUrl && (p.apiKey.trim() || (
     isLocalZeroCostProvider(p) &&
@@ -38,7 +71,8 @@ const hasConfiguredModel = (p: ProviderSettings | undefined) => Boolean(
 
 export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: LoadedModule; companion: LoadedModule; learner?: LoadedModule }, options: Options = {}) {
   const host = studioHost(db);
-  const send = host.boundHandler([modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])], options.hooks ?? createStudioCommandHooks());
+  const hooks = options.hooks ?? createStudioCommandHooks();
+  const send = host.boundHandler([modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])], hooks);
   const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
   const now = options.now ?? (() => new Date());
   const authorize = options.authorizeModel ?? (async () => {
@@ -125,13 +159,84 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
           discs.set(d.title, u).set(d.key, u);
         }
         for (const [i, c] of plan.concepts.entries()) {
-          const existing = await host.snapshot(async tx => (await tx.query<{ id: FactId; rev: Revision; epoch: string }>(
-            `SELECT a.id, a.current_rev AS rev, a.access_epoch::text AS epoch FROM facts n JOIN fact_revs nr ON nr.learner_id=n.learner_id AND nr.fact_id=n.id AND nr.rev=n.current_rev JOIN facts a ON a.learner_id=n.learner_id AND a.id=nr.data->>'entityId' WHERE n.learner_id=$1 AND n.id=$2 AND n.retracted_rev IS NULL AND a.retracted_rev IS NULL AND a.purpose && ARRAY['teaching','all']`,
-            [tx.learner, await knowledgeNameId('concept', c.title)],
-          )).rows[0]);
-          if (existing) { concepts.set(c.key, { id: existing.id, rev: existing.rev, accessEpoch: existing.epoch }); continue; }
+          const nameId = await knowledgeNameId('concept', c.title);
+          const lookup = await host.snapshot(async tx => {
+            const { rows: [row] } = await tx.query<{
+              name_rev: number;
+              name_retracted: number | null;
+              asset_id: FactId | null;
+              asset_rev: Revision | null;
+              asset_epoch: string | null;
+            }>(
+              `SELECT n.current_rev AS name_rev, n.retracted_rev AS name_retracted,
+                      CASE WHEN n.retracted_rev IS NULL AND a.retracted_rev IS NULL AND a.purpose && ARRAY['teaching','all'] THEN a.id END AS asset_id,
+                      a.current_rev AS asset_rev, a.access_epoch::text AS asset_epoch
+               FROM facts n
+               LEFT JOIN fact_revs nr ON nr.learner_id=n.learner_id AND nr.fact_id=n.id AND nr.rev=n.current_rev
+               LEFT JOIN facts a ON a.learner_id=n.learner_id AND a.id=nr.data->>'entityId'
+               WHERE n.learner_id=$1 AND n.id=$2`,
+              [tx.learner, nameId],
+            );
+            if (row?.asset_id && row.asset_rev !== null && row.asset_epoch !== null) {
+              return { kind: 'active' as const, active: { id: row.asset_id, rev: row.asset_rev, epoch: row.asset_epoch } };
+            }
+            return row && row.name_retracted !== null
+              ? { kind: 'retracted' as const, nameRev: row.name_rev }
+              : { kind: 'missing' as const };
+          });
+          if (lookup.kind === 'active') {
+            concepts.set(c.key, { id: lookup.active.id, rev: lookup.active.rev, accessEpoch: lookup.active.epoch });
+            continue;
+          }
           const id = mkId('concept', c.key || String(i));
           const src = discs.get(c.subject) ?? discs.values().next().value!;
+          if (lookup.kind === 'retracted') {
+            const summary = (c.summary || c.subject).trim();
+            const restored = await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+              const [existingAsset] = await listFactsStatus(tx, [id]);
+              if (existingAsset) return { rev: existingAsset.currentRev as Revision, epoch: existingAsset.accessEpoch, namePriorRev: lookup.nameRev };
+              const nameRow = await readFactState(tx, nameId);
+              if (!nameRow || nameRow.retracted_rev === null) return null;
+              const allowedPurpose = ['storage', 'teaching'];
+              const cmdId = commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`));
+              const assetData = {
+                kind: 'concept', title: c.title, aliases: [], merged_into: null,
+                blocks: summary ? [{ id: 'summary', parentId: null, body: { kind: 'text', text: summary } }] : [],
+                basis: [{ id: src.id, rev: src.rev, epoch: src.accessEpoch, type: 'content.asset' }],
+              };
+              await tx.insert('facts', {
+                learner_id: tx.learner, id, type: 'content.asset', current_rev: 1, access_epoch: 0,
+                purpose: allowedPurpose, sticky: false, retracted_rev: null, created_tick: tick, changed_tick: tick,
+              });
+              await tx.insert('fact_revs', {
+                learner_id: tx.learner, fact_id: id, rev: 1, data: JSON.stringify(assetData), purpose: allowedPurpose,
+                sticky: false, source_derivation_id: null, kind: 'value', author: 'learner', command_id: cmdId, tick, corrects_rev: null,
+              });
+              const nextNameRev = await appendFactRevision(tx, tick, {
+                id: nameId, expectedRev: nameRow.current_rev, kind: 'value',
+                data: { kind: 'concept', normalized: normalizeKnowledgeName(c.title), entityId: id },
+                purpose: allowedPurpose, sticky: nameRow.sticky, commandId: cmdId,
+              });
+              if (nextNameRev === null) throw new Error('Fact update conflict');
+              await hooks.onFactsChanged(tx, tick, [
+                { ref: { learner: tx.learner, id, rev: 1 as Revision }, factType: 'content.asset', kind: 'create' },
+                { ref: { learner: tx.learner, id: nameId, rev: nextNameRev }, factType: 'content.knowledgeName', kind: 'correct' },
+              ]);
+              return { rev: 1 as Revision, epoch: '0', namePriorRev: nameRow.current_rev };
+            }));
+            if (restored) {
+              if (!seen.has(id)) {
+                seen.add(id);
+                manifest.push({ factId: id, type: 'content.knowledgeEntity', priorRev: 0 });
+              }
+              if (!seen.has(nameId)) {
+                seen.add(nameId);
+                manifest.push({ factId: nameId, type: 'content.knowledgeName', priorRev: restored.namePriorRev, priorRetracted: true });
+              }
+              concepts.set(c.key, { id, rev: restored.rev, accessEpoch: restored.epoch });
+            }
+            continue;
+          }
           const r = await run('content.createKnowledgeEntity', `c:${i}`, {
             id, purpose, summary: c.summary || c.subject,
             entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
@@ -174,13 +279,10 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
             }
           }
         }
-        const readRev = (id: FactId) => host.tx(tx => tx.query<{ current_rev: number; retracted_rev: number | null }>(
-          `SELECT current_rev, retracted_rev FROM facts WHERE learner_id=$1 AND id=$2`, [tx.learner, id],
-        ).then(async ({ rows: [r] }) => {
-          if (r && r.retracted_rev !== null) await tx.query(`UPDATE facts SET retracted_rev=NULL WHERE learner_id=$1 AND id=$2`, [tx.learner, id]);
-          return { rev: r?.current_rev ?? 0, retracted: Boolean(r && r.retracted_rev !== null) };
-        }));
-        const res = await readRev(researchSettingsId);
+        const res = await host.snapshot(async tx => {
+          const [status] = await listFactsStatus(tx, [researchSettingsId]);
+          return { rev: status?.currentRev ?? 0, retracted: Boolean(status && status.retractedRev !== null) };
+        });
         if (modules.learner && plan.companionMemo.trim()) {
           const prefId = mkId('pref', 'memo');
           await run(declarePreferenceCommand, 'pref:memo', {
@@ -193,7 +295,28 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
         if (res.rev === 0) {
           await run(configureResearch, 'research', { id: researchSettingsId, revision: 0, enabled: true }, 'companion.researchSettings', researchSettingsId, 0, researchPurpose).catch(() => {});
         } else if (res.retracted) {
-          manifest.push({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev: res.rev, priorRetracted: true });
+          const priorRev = await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+            const current = await readFactState(tx, researchSettingsId);
+            if (!current || current.retracted_rev === null) return null;
+            const restoredPurpose = current.rev_purpose?.length ? current.rev_purpose : (current.purpose.length ? current.purpose : [researchPurpose]);
+            const restoredSticky = current.rev_sticky ?? current.sticky;
+            const restoredData: Json = current.rev_data && typeof current.rev_data === 'object' && !Array.isArray(current.rev_data)
+              ? { ...(current.rev_data as Record<string, Json>), enabled: true }
+              : { enabled: true, coordinatorRef: randomUUID() };
+            const nextRev = await appendFactRevision(tx, tick, {
+              id: researchSettingsId, expectedRev: current.current_rev, kind: 'value', data: restoredData,
+              purpose: restoredPurpose, sticky: restoredSticky, commandId: commandId(stableId('ob-restore-research', requestId)),
+            });
+            if (nextRev === null) throw new Error('Fact update conflict');
+            await hooks.onFactsChanged(tx, tick, [
+              { ref: { learner: tx.learner, id: researchSettingsId, rev: nextRev }, factType: 'companion.researchSettings', kind: 'correct' },
+            ]);
+            return current.current_rev;
+          }));
+          if (priorRev !== null && !seen.has(researchSettingsId)) {
+            seen.add(researchSettingsId);
+            manifest.push({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
+          }
         }
         await authorize().catch(() => {});
         const undoToken = `undo-ob-${requestId}`, expiresAtMs = now().getTime() + 10_000;
@@ -233,7 +356,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
     undo: async (raw: Record<string, unknown>) => {
       const undoToken = typeof raw.undoToken === 'string' ? raw.undoToken.trim() : '';
       if (!undoToken) throw new RequestError(400, '缺少撤回凭据。');
-      return host.tx(tx => tx.withLearnerWrite(async tick => {
+      return host.lockedTx(tx => tx.withLearnerWrite(async tick => {
         const { rows: [row] } = await tx.query<{ input: { expiresAtMs: number }; result: { manifest: ManifestEntry[]; undoneAtMs: number | null } }>(
           `SELECT input, result FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key='onboarding-undo'`,
           [tx.learner, `onboarding:${undoToken}`],
@@ -241,24 +364,33 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
         if (!row) throw new RequestError(404, '未找到可撤回的初始化记录。');
         if (row.result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: row.result.manifest.length };
         if (now().getTime() > Number(row.input.expiresAtMs)) throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
-        const created = row.result.manifest.filter(i => i.priorRev === 0 && !i.priorRetracted).map(i => i.factId);
-        if (created.length) {
-          await tx.query(`DELETE FROM fact_revs r USING facts f WHERE r.learner_id=$1 AND f.learner_id=$1 AND r.fact_id=f.id AND f.current_rev=1 AND f.type=ANY($3::text[]) AND f.id=ANY($2::text[])`, [tx.learner, created, deterministicTypes]);
-          await tx.query(`DELETE FROM facts WHERE learner_id=$1 AND current_rev=1 AND type=ANY($3::text[]) AND id=ANY($2::text[])`, [tx.learner, created, deterministicTypes]);
-        }
+        const undoCmdId = commandId(stableId('ob-undo', undoToken));
+        const changes: FactChange[] = [];
         for (const item of [...row.result.manifest].reverse()) {
-          if (item.priorRev === 0 || item.priorRetracted) {
-            await tx.query(
-              item.priorRetracted
-                ? `UPDATE facts SET retracted_rev=current_rev, access_epoch=access_epoch+1, changed_tick=$3 WHERE learner_id=$1 AND id=$2 AND retracted_rev IS NULL`
-                : `UPDATE facts SET retracted_rev=current_rev, access_epoch=access_epoch+1, changed_tick=$3 WHERE learner_id=$1 AND id=$2 AND retracted_rev IS NULL AND (type<>ALL($4::text[]) OR current_rev=1)`,
-              item.priorRetracted ? [tx.learner, item.factId, tick] : [tx.learner, item.factId, tick, deterministicTypes],
-            );
-          } else {
-            await tx.query(`UPDATE facts SET current_rev=$3, retracted_rev=NULL, access_epoch=access_epoch+1, changed_tick=$4 WHERE learner_id=$1 AND id=$2`, [tx.learner, item.factId, item.priorRev, tick]);
-            await tx.query(`DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev>$3`, [tx.learner, item.factId, item.priorRev]);
+          const retract = item.priorRev === 0 || item.priorRetracted;
+          const current = await readFactState(tx, item.factId, retract ? undefined : item.priorRev);
+          if (!current) continue;
+          const targetId = factId(item.factId);
+          if (retract) {
+            if (current.retracted_rev !== null) continue;
+            const nextRev = await appendFactRevision(tx, tick, {
+              id: targetId, expectedRev: current.current_rev, kind: 'retraction',
+              data: null, purpose: current.purpose, sticky: current.sticky, commandId: undoCmdId,
+            });
+            if (nextRev !== null) {
+              changes.push({ ref: { learner: tx.learner, id: targetId, rev: nextRev }, factType: current.type, kind: 'retract' });
+            }
+          } else if (current.rev_purpose !== null && current.rev_sticky !== null) {
+            const nextRev = await appendFactRevision(tx, tick, {
+              id: targetId, expectedRev: current.current_rev, kind: 'value',
+              data: current.rev_data as Json, purpose: current.rev_purpose, sticky: current.rev_sticky, commandId: undoCmdId,
+            });
+            if (nextRev !== null) {
+              changes.push({ ref: { learner: tx.learner, id: targetId, rev: nextRev }, factType: current.type, kind: 'correct' });
+            }
           }
         }
+        if (changes.length) await hooks.onFactsChanged(tx, tick, changes);
         await tx.query(`UPDATE effects SET result=jsonb_set(result,'{undoneAtMs}',to_jsonb($3::bigint)) WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key='onboarding-undo'`, [tx.learner, `onboarding:${undoToken}`, now().getTime()]);
         return { ok: true as const, status: 'undone' as const, revertedCount: row.result.manifest.length };
       }));

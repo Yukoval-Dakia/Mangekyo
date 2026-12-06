@@ -813,8 +813,32 @@ export function openStudioExternalSourceHost(
     catch (error) { throw new RequestError(400, error instanceof Error ? error.message : '外部选源配置无效。'); }
   };
 
-  const runCmd = (tx: DbTransaction, input: { type: string; id: CommandId; input: Json; actor?: 'learner' | 'companion' }, watermark: string) =>
-    host.boundHandler([captureModule], hooks, tx)({ purpose: 'storage', ...input, deletionWatermark: watermark });
+  const externalSelectionDecl = captureModule.facts.get(externalSelectionType);
+  const selectionFacts = new Map(captureModule.facts);
+  if (externalSelectionDecl) {
+    for (const cid of sourceConnectorIds(registry)) {
+      const legacyType = `capture.${cid}Selection`;
+      if (!selectionFacts.has(legacyType)) selectionFacts.set(legacyType, externalSelectionDecl);
+    }
+  }
+  const hostCaptureModule: LoadedModule =
+    selectionFacts.size === captureModule.facts.size ? captureModule : { ...captureModule, facts: selectionFacts };
+  const moduleForSelectionType = (factType?: string): LoadedModule => {
+    if (!factType || selectionFacts.has(factType) || !externalSelectionDecl || !/^capture\.[a-z0-9_-]+Selection$/i.test(factType)) {
+      return hostCaptureModule;
+    }
+    const facts = new Map(selectionFacts);
+    facts.set(factType, externalSelectionDecl);
+    return { ...hostCaptureModule, facts };
+  };
+
+  const runCmd = (
+    tx: DbTransaction,
+    input: { type: string; id: CommandId; input: Json; actor?: 'learner' | 'companion' },
+    watermark: string,
+    legacySelectionType?: string,
+  ) =>
+    host.boundHandler([moduleForSelectionType(legacySelectionType)], hooks, tx)({ purpose: 'storage', ...input, deletionWatermark: watermark });
 
   const openFollowing = (tx: ReadTransaction, id: FactId, access: Access) =>
     readStudioExternalSource(tx, id, { mode: 'following' }, access);
@@ -827,12 +851,8 @@ export function openStudioExternalSourceHost(
     return selection;
   }
 
-  async function migrateLegacySelectionType(tx: DbTransaction, rowId: FactId, factType: string) {
-    if (factType === externalSelectionType) return;
-    await tx.query(
-      `UPDATE facts SET type=$3 WHERE learner_id=$1 AND id=$2 AND type<>$3 AND type LIKE 'capture.%Selection' AND retracted_rev IS NULL`,
-      [tx.learner, rowId, externalSelectionType],
-    );
+  async function migrateLegacySelectionType(_tx: DbTransaction, _rowId: FactId, _factType: string) {
+    // facts.type is immutable; legacy capture.<connectorId>Selection rows stay intact and are handled via read/command compatibility.
   }
 
   async function externalSourcesFor(tx: ReadTransaction, selection: ExternalSelection, allGenerations = false) {
@@ -1018,7 +1038,12 @@ export function openStudioExternalSourceHost(
           if (!current && action === 'revoke') throw new RequestError(404, '没有该选源。');
           if (found) await migrateLegacySelectionType(tx, found.id, found.type);
           const cmdInput = found ? { ...withConnector, selectionFactId: found.id } : withConnector;
-          const saved = await runCmd(tx, { type, id: commandId(stableId('external-choice', requestId)), input: cmdInput as Json }, watermark);
+          const saved = await runCmd(
+            tx,
+            { type, id: commandId(stableId('external-choice', requestId)), input: cmdInput as Json },
+            watermark,
+            found?.type,
+          );
           return String(saved.wrote[0]?.rev ?? expectedEpoch);
         }, () => assertDeletionWatermark(tx, watermark));
         const next = await selectionAt(tx, selectionId, connectorId, registry);
@@ -1099,11 +1124,16 @@ export function openStudioExternalSourceHost(
           if (sel.connectorId && sel.connectorId !== connectorId) continue;
           if (mode === 'mcp' ? sel.remote !== 'mcp' : sel.remote === 'mcp') continue;
           await migrateLegacySelectionType(tx, factId(row.id), row.type);
-          await runCmd(tx, {
-            type: revokeExternalSelectionCommand,
-            id: commandId(stableId('external-disconnect', connectorId, sel.id, sel.selectionEpoch)),
-            input: { selectionId: sel.id, expectedEpoch: sel.selectionEpoch, connectorId, selectionFactId: row.id },
-          }, wm);
+          await runCmd(
+            tx,
+            {
+              type: revokeExternalSelectionCommand,
+              id: commandId(stableId('external-disconnect', connectorId, sel.id, sel.selectionEpoch)),
+              input: { selectionId: sel.id, expectedEpoch: sel.selectionEpoch, connectorId, selectionFactId: row.id },
+            },
+            wm,
+            row.type,
+          );
         }
       });
     },

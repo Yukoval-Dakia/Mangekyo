@@ -698,6 +698,19 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     let authoredQuestions = 0;
     let gardenedQuestionMeta = 0;
 
+    const snapshotsForIds = (ids: Iterable<string>): FactSnapshot[] => {
+      const selected: FactSnapshot[] = [];
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const found = snapshots.get(id);
+        if (!found) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
+        selected.push(found);
+      }
+      return selected;
+    };
+
     for (const edge of plan.edgeProposals) {
       const edgePurpose = force || (
         teachingIds.has(edge.fromId) &&
@@ -705,12 +718,21 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         edge.payload.edge.sourceUses.every(u => teachingIds.has(u.id))
       ) ? 'teaching' : 'storage';
       try {
-        const saved = await handle({
-          actor: 'companion',
-          purpose: readPurpose,
-          type: edge.commandType,
-          id: commandId(stableId('knowledge-maintenance', edge.dedupKey)),
-          input: { id: factId(stableId('knowledge-maintenance-edge', edge.dedupKey)), ...edge.payload, purpose: edgePurpose },
+        const edgeSnapshots = snapshotsForIds([
+          edge.fromId,
+          edge.toId,
+          ...edge.payload.edge.sourceUses.map(u => u.id),
+        ]);
+        const saved = await host.lockedTx(async tx => {
+          await live(tx, force, clock().getTime(), settingsRevision);
+          await recheckFacts(tx, edgeSnapshots, maySend);
+          return host.boundHandler(modules, hooks, tx)({
+            actor: 'companion',
+            purpose: readPurpose,
+            type: edge.commandType,
+            id: commandId(stableId('knowledge-maintenance', edge.dedupKey)),
+            input: { id: factId(stableId('knowledge-maintenance-edge', edge.dedupKey)), ...edge.payload, purpose: edgePurpose },
+          });
         });
         if (saved.state === 'proposed') proposedEdges += 1;
       } catch {
@@ -719,26 +741,34 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
 
     if (plan.prepNote) {
-      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', plan.prepNote.dedupKey));
-      const prepPurpose = force || plan.prepNote.basis.every(u => teachingIds.has(u.id)) ? 'teaching' : 'storage';
+      const prepNote = plan.prepNote;
+      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prepNote.dedupKey));
+      const prepPurpose = force || prepNote.basis.every(u => teachingIds.has(u.id)) ? 'teaching' : 'storage';
       try {
-        const saved = await handle({
-          actor: 'companion',
-          purpose: readPurpose,
-          type: 'activity.saveWorkspaceEntry',
-          id: commandId(stableId('knowledge-maintenance-prep-cmd', plan.prepNote.dedupKey)),
-          input: {
-            id: candidatePrepId,
-            purpose: prepPurpose,
-            entry: {
-              kind: 'page',
-              title: plan.prepNote.title,
-              body: `${plan.prepNote.summary}\n\n${plan.prepNote.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(),
-              tags: ['maintenance', 'prep-note'],
-              links: [],
+        const prepSnapshots = prepNote.basis.length
+          ? snapshotsForIds(prepNote.basis.map(u => u.id))
+          : [...snapshots.values()];
+        const saved = await host.lockedTx(async tx => {
+          await live(tx, force, clock().getTime(), settingsRevision);
+          await recheckFacts(tx, prepSnapshots, maySend);
+          return host.boundHandler(modules, hooks, tx)({
+            actor: 'companion',
+            purpose: readPurpose,
+            type: 'activity.saveWorkspaceEntry',
+            id: commandId(stableId('knowledge-maintenance-prep-cmd', prepNote.dedupKey)),
+            input: {
+              id: candidatePrepId,
+              purpose: prepPurpose,
+              entry: {
+                kind: 'page',
+                title: prepNote.title,
+                body: `${prepNote.summary}\n\n${prepNote.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(),
+                tags: ['maintenance', 'prep-note'],
+                links: [],
+              },
+              basis: prepNote.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
             },
-            basis: plan.prepNote.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
-          },
+          });
         });
         if (saved.state === 'done') prepNoteId = candidatePrepId;
       } catch {

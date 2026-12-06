@@ -3,7 +3,8 @@ import path from 'node:path';
 import ts from 'typescript';
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
-const TEST_OR_GEN_PATTERN = /(?:^|[./_-])(?:test|spec|tests|specs|__tests__|fixtures)(?:[./_-]|$)|(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.d\.ts$|\.min\.[cm]?[jt]sx?$/i;
+const TEST_OR_GEN_PATTERN =
+  /(?:^|\/)(?:tests?|__tests__|fixtures)(?:\/|$)|\.(?:test|spec|contract)\.[cm]?[jt]sx?$|\.d\.ts$|(?:^|\/)(?:dist|build|out|coverage|node_modules)(?:\/|$)|\.min\.[cm]?[jt]sx?$/i;
 
 // Documented external, operational, webhook, OAuth, SSE, and public download routes
 // that are intentionally invoked by external clients, browsers directly, or ops probes rather than SPA fetch().
@@ -52,6 +53,10 @@ const LEGACY_ORPHAN_ROUTES = new Set([
   '/api/plan/exam-forecast',
   '/api/retention/comparisons',
   '/api/retention/comparisons/:ulid',
+  // SHRINK-ONLY: pre-existing uncalled routes exposed when route audit expanded from runtime/*/routes.ts to runtime/**/*.ts
+  '/api/memorize/queue',
+  '/api/study-method-templates/undo',
+  '/api/system/embeddings/backfill',
 ]);
 
 function isProdSource(relPath) {
@@ -186,8 +191,38 @@ function hasLiteralRef(corpus, lit) {
   return corpus.includes(`'${lit}'`) || corpus.includes(`"${lit}"`) || corpus.includes(`\`${lit}\``) || corpus.includes(lit);
 }
 
+function resolveRouteStringExpr(node, localConsts) {
+  if (!node) return null;
+  let target = node;
+  if (ts.isAsExpression(target) || ts.isSatisfiesExpression(target) || ts.isParenthesizedExpression(target)) {
+    target = target.expression;
+  }
+  const lit = stringLiteralText(target);
+  if (lit !== null) return lit;
+  if (ts.isIdentifier(target)) {
+    return localConsts.get(target.text) ?? null;
+  }
+  if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = resolveRouteStringExpr(target.left, localConsts);
+    const right = resolveRouteStringExpr(target.right, localConsts);
+    if (left !== null && right !== null) return left + right;
+    return null;
+  }
+  if (ts.isTemplateExpression(target)) {
+    let out = target.head.text;
+    for (const span of target.templateSpans) {
+      const part = resolveRouteStringExpr(span.expression, localConsts);
+      if (part === null) return null;
+      out += part + span.literal.text;
+    }
+    return out;
+  }
+  return null;
+}
+
 function extractRouteCalls(sf) {
   const routes = [];
+  const localConsts = collectLocalStringConsts(sf);
   const routeMethods = new Set([
     'get', 'post', 'put', 'del', 'delete', 'patch', 'offline', 'getOne', 'putOne', 'postOne', 'abortablePost', 'sse',
   ]);
@@ -196,12 +231,12 @@ function extractRouteCalls(sf) {
       let fnName = null;
       if (ts.isIdentifier(node.expression)) fnName = node.expression.text;
       else if (ts.isPropertyAccessExpression(node.expression)) fnName = node.expression.name.text;
-      if (fnName === 'raw' && node.arguments.length >= 2) {
-        const method = stringLiteralText(node.arguments[0]) ?? 'RAW';
-        const routePath = stringLiteralText(node.arguments[1]);
+      if ((fnName === 'raw' || fnName === 'json') && node.arguments.length >= 2) {
+        const method = stringLiteralText(node.arguments[0]) ?? fnName.toUpperCase();
+        const routePath = resolveRouteStringExpr(node.arguments[1], localConsts);
         if (routePath && routePath.startsWith('/api/')) routes.push({ method, path: routePath });
       } else if (fnName && routeMethods.has(fnName) && node.arguments.length >= 1) {
-        const routePath = stringLiteralText(node.arguments[0]);
+        const routePath = resolveRouteStringExpr(node.arguments[0], localConsts);
         if (routePath && routePath.startsWith('/api/')) routes.push({ method: fnName.toUpperCase(), path: routePath });
       }
     }
@@ -310,7 +345,7 @@ function extractExportedRoutePackNames(sf) {
  *   1. Module commands (`modules/<mod>/commands/*.ts`)
  *   2. Module derivers (`modules/<mod>/derivers/*.ts`)
  *   3. Agent learning tools (`executors/teaching/learning-tools.ts`)
- *   4. Runtime HTTP routes & route packs (`runtime/<domain>/routes.ts`)
+ *   4. Runtime HTTP routes & route packs (all production files under `runtime/`)
  */
 export async function checkNoOrphanWiring(rootDir) {
   const violations = [];
@@ -459,38 +494,40 @@ export async function checkNoOrphanWiring(rootDir) {
     }
   }
 
-  // 4. Audit HTTP routes & route packs (runtime/*/routes.ts)
-  const routeFiles = runtimeFiles.filter(f => {
-    const rel = path.relative(rootDir, f).split(path.sep).join('/');
-    return /^runtime\/[^/]+\/routes\.ts$/.test(rel);
-  });
-  if (routeFiles.length > 0) {
-    const webAndExecCorpus = [...webFiles, ...executorFiles, ...sharedFiles].map(f => contentByFile.get(f) ?? '').join('\n');
-    const nonRouteRuntimeCorpus = runtimeFiles
-      .filter(f => !routeFiles.includes(f))
-      .map(f => contentByFile.get(f) ?? '')
-      .join('\n');
-
-    for (const file of routeFiles) {
+  // 4. Audit HTTP routes & route packs across ALL runtime/**/*.ts files
+  if (runtimeFiles.length > 0) {
+    const parsedRuntime = runtimeFiles.map(file => {
       const rel = path.relative(rootDir, file).split(path.sep).join('/');
       const src = contentByFile.get(file) ?? '';
       const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, false, scriptKindFor(file));
-
-      // 4a. Every exported *RoutePack must be referenced outside its own file
       const packNames = extractExportedRoutePackNames(sf);
-      const otherRuntimeCorpus = runtimeFiles
-        .filter(other => other !== file)
-        .map(other => contentByFile.get(other) ?? '')
-        .join('\n');
-      for (const packName of packNames) {
-        if (!hasWordRef(otherRuntimeCorpus, packName)) {
-          violations.push(`no-orphan-wiring [route-pack]: ${rel} exports "${packName}" which is never mounted in runtime/`);
+      const routes = extractRouteCalls(sf);
+      return { file, rel, packNames, routes };
+    });
+
+    const routeFileSet = new Set(parsedRuntime.filter(item => item.routes.length > 0).map(item => item.file));
+    const webAndExecCorpus = [...webFiles, ...executorFiles, ...sharedFiles].map(f => contentByFile.get(f) ?? '').join('\n');
+    const nonRouteRuntimeCorpus = runtimeFiles
+      .filter(f => !routeFileSet.has(f))
+      .map(f => contentByFile.get(f) ?? '')
+      .join('\n');
+    const callerCorpus = webAndExecCorpus + '\n' + nonRouteRuntimeCorpus;
+
+    for (const { file, rel, packNames, routes } of parsedRuntime) {
+      // 4a. Every exported *RoutePack must be referenced outside its own file
+      if (packNames.length > 0) {
+        const otherRuntimeCorpus = runtimeFiles
+          .filter(other => other !== file)
+          .map(other => contentByFile.get(other) ?? '')
+          .join('\n');
+        for (const packName of packNames) {
+          if (!hasWordRef(otherRuntimeCorpus, packName)) {
+            violations.push(`no-orphan-wiring [route-pack]: ${rel} exports "${packName}" which is never mounted in runtime/`);
+          }
         }
       }
 
       // 4b. Every registered /api/* route must be reachable from production web/executor/runtime callers (or server-only)
-      const routes = extractRouteCalls(sf);
-      const callerCorpus = webAndExecCorpus + '\n' + nonRouteRuntimeCorpus;
       for (const route of routes) {
         stats.routes += 1;
         if (isServerOnlyRoute(route.path)) continue;

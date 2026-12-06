@@ -1,5 +1,6 @@
 import type { LearnerInsertScope } from '../db/insert.ts';
 import type { DbQuery } from '../db/types.ts';
+import { eraseDurableJobs } from '../durable-jobs.ts';
 import { eraseSessionPayloads, type SessionErasure } from './session-erasure.ts';
 
 export async function migrateWorkPayloads(tx: DbQuery) {
@@ -60,22 +61,55 @@ export async function erasePayloads(tx: LearnerInsertScope, ids: readonly string
     AND payload_sources IS NOT NULL
     AND (payload_sources && $2::text[] OR COALESCE(result_id,publication_fact_id)=ANY($2))`, [learner,erased]);
   const works = affectedWork.map(row => row.id);
+  const effectTargets = [...new Set([...erased, ...sessions])];
   const { rows: removed } = await tx.query<{
     learner_id: string; provider_effect_id: string | null; owner_id: string; started_tick: string; erased_tick: string;
     settlement: 'done' | 'unknown'; reserved_usd_micros: string | null; actual_usd_micros: string | null;
     budget_route: string | null; owner_kind: string | null; step_key: string | null; label: string | null;
   }>(
-    `DELETE FROM effects WHERE learner_id=$1 AND (payload_work_id=ANY($4::text[])
-       OR owner_id=ANY($2::text[]) OR (owner_kind='session' AND owner_id=ANY($5::text[])))
+    `DELETE FROM effects WHERE learner_id=$1 AND (
+       payload_work_id=ANY($4::text[])
+       OR owner_id=ANY($2::text[])
+       OR (owner_kind='session' AND owner_id=ANY($5::text[]))
+       OR (input_basis IS NOT NULL AND EXISTS (
+         SELECT 1 FROM jsonb_array_elements(COALESCE(input_basis->'manifest'->'inputs', '[]'::jsonb)) bi
+         WHERE bi->>'kind'='fact' AND bi->>'id'=ANY($6::text[])
+       ))
+       OR (input IS NOT NULL AND (
+         (jsonb_typeof(input->'sourceFactIds')='array' AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements_text(input->'sourceFactIds') s(id) WHERE s.id=ANY($6::text[])
+         ))
+         OR COALESCE(input->>'sourceId', '')=ANY($6::text[])
+         OR EXISTS (
+           SELECT 1 FROM jsonb_path_query(input, '$.**') v
+           WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[])
+         )
+       ))
+       OR (result IS NOT NULL AND (
+         (jsonb_typeof(result->'sourceFactIds')='array' AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements_text(result->'sourceFactIds') s(id) WHERE s.id=ANY($6::text[])
+         ))
+         OR COALESCE(result->>'sourceId', '')=ANY($6::text[])
+         OR EXISTS (
+           SELECT 1 FROM jsonb_path_query(result, '$.**') v
+           WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[])
+         )
+         OR (jsonb_typeof(result)='string' AND pg_input_is_valid(result #>> '{}', 'jsonb') AND EXISTS (
+           SELECT 1 FROM jsonb_path_query((result #>> '{}')::jsonb, '$.**') v
+           WHERE jsonb_typeof(v)='string' AND (v #>> '{}')=ANY($6::text[])
+         ))
+       ))
+     )
      RETURNING learner_id,provider_effect_id,owner_id,started_tick::text,$3::text AS erased_tick,
        CASE WHEN state='done' THEN 'done' ELSE 'unknown' END AS settlement,
        reserved_usd_micros::text,actual_usd_micros::text,budget_route,
        CASE WHEN owner_id<>ALL($2) THEN owner_kind END AS owner_kind,
        CASE WHEN owner_id<>ALL($2) THEN step_key END AS step_key,
        CASE WHEN owner_id<>ALL($2) THEN label END AS label`,
-    [learner,erased,tick,works,sessions],
+    [learner, erased, tick, works, sessions, effectTargets],
   );
   await tx.insert('erased_effect_receipts', removed.filter(row => row.provider_effect_id !== null));
+  await eraseDurableJobs(tx, learner, effectTargets);
   await tx.query(`WITH cancelled AS (
     UPDATE work SET state='cancelled',revision=revision+1,generation=generation+1,
       execution_ref=NULL,gather=NULL,gather_manifest=NULL

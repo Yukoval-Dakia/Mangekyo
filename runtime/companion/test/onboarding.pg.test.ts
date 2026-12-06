@@ -96,7 +96,7 @@ studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo
     expect(await api('POST', '/api/onboarding/undo', { undoToken: rerun.result.undoToken })).toMatchObject({ status: 200, body: { ok: true, status: 'undone' } });
     expect((await api('GET', '/api/onboarding/status')).body).toMatchObject({ completed: false, disciplineCount: 0, conceptCount: 0, hasMemory: false });
     const sendCompanion = studioHost(db).boundHandler([companion], createStudioCommandHooks());
-    await expect(sendCompanion({ purpose: researchPurpose, type: configureResearch, id: commandId(stableId('ob-test-res', '1')), input: { id: researchSettingsId, revision: 0, enabled: false } })).resolves.toMatchObject({ wrote: [expect.objectContaining({ id: researchSettingsId, rev: 1 })] });
+    await expect(sendCompanion({ purpose: researchPurpose, type: configureResearch, id: commandId(stableId('ob-test-res', '1')), input: { id: researchSettingsId, revision: 0, enabled: false } })).resolves.toMatchObject({ wrote: [expect.objectContaining({ id: researchSettingsId, rev: 5 })] });
 
     const third = await api('POST', '/api/jobs', { kind: 'onboarding', requestId: 'ob-llm-3', input: { profileText: '高二物理冲刺', timeZone: 'Asia/Shanghai', mode: 'llm' } });
     const done3 = await waitJob(String(third.body.job.id));

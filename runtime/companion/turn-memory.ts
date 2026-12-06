@@ -16,7 +16,7 @@ import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts
 import { extractDeliveredClaimRefs, mergeDeliveredRanges } from '../../modules/companion/memory-slice.ts';
 import type { ActivityCitation } from '../../modules/companion/understanding.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
-import { purpose, stableId, studioHost, studioLearner, studioModule } from '../host-core/identity.ts';
+import { purpose, stableId, studioHost, studioModule } from '../host-core/identity.ts';
 import { hypothesisIsHead, openObjectiveCitations } from '../host-core/studio-reads.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import type { OpenedCurrentLearningObject } from './current-learning-object.ts';
@@ -70,14 +70,6 @@ export function openTurnMemory(options: {
       text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb,
     })).catch(() => null);
   };
-  const reinforceSources = async (factIdToReinforce: string, sourceIds: readonly string[]) => {
-    if (!sourceIds.length) return;
-    await db.tx({ learner: studioLearner }, tx => tx.query(
-      `UPDATE retrieval_index SET source_ids = (SELECT ARRAY(SELECT DISTINCT x FROM unnest(COALESCE(source_ids,'{}'::text[]) || $3::text[]) AS x)), last_used_at = now()
-       WHERE learner_id=$1 AND fact_id=$2`,
-      [tx.learner, factIdToReinforce, [...sourceIds]],
-    )).catch(() => undefined);
-  };
   async function stageHypothesis(args: Record<string, unknown>, step: number) {
     const { action, text, supersedes, quote_excerpt } = args, belief = options.belief!;
     const refs = hypothesisRequest(args, currentObject?.root.id, belief.opened);
@@ -88,10 +80,6 @@ export function openTurnMemory(options: {
     const linkGuard = !target && typeof text === 'string' && text.trim()
       ? await runLinkGuard(text.trim(), [memoryAssertionType, 'companion.mistakeCrystal'], 'deductive', refs.map(r => r.id))
       : null;
-    if (linkGuard?.decision === 'merge' && linkGuard.targetId) {
-      await reinforceSources(linkGuard.targetId, linkGuard.mergedSourceIds ?? refs.map(r => r.id));
-      return;
-    }
     const quote = action === 'forget' ? claimEvidence({ id: turn, ...source, ...quoteFromTurn(answer, quote_excerpt) }) : null;
     const previous = await host.snapshot(async tx => {
       await options.authorize(tx);
@@ -142,10 +130,6 @@ export function openTurnMemory(options: {
       const linkGuard = !target && excerpt
         ? await runLinkGuard(excerpt, ['companion.claim', 'learner.preference'], 'explicit', [turn])
         : null;
-      if (linkGuard?.decision === 'merge' && linkGuard.targetId) {
-        await reinforceSources(linkGuard.targetId, linkGuard.mergedSourceIds ?? [turn]);
-        return pendingMemoryReply('remember');
-      }
       let previous = target ? await host.snapshot(async tx => {
         await options.authorize(tx);
         const fact = await openClaimFact(tx, claimId(target!.id));
@@ -153,13 +137,22 @@ export function openTurnMemory(options: {
         return editableTurnDirective(fact.value, args.kind);
       }) : undefined;
       let autoSupersedes: ReturnType<typeof claimRef> | null = null;
-      if (!target && linkGuard?.decision === 'supersede_win' && linkGuard.targetId) {
+      if (!target && (linkGuard?.decision === 'supersede_win' || linkGuard?.decision === 'merge') && linkGuard.targetId) {
         const resolved = await host.snapshot(async tx => {
           await options.authorize(tx);
           const fact = await openClaimFact(tx, claimId(linkGuard.targetId!));
           if (!fact || fact.type !== 'companion.claim' || targets.has(fact.ref.id)) return null;
           try {
-            return { previous: editableTurnDirective(fact.value, args.kind), ref: claimRef({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }) };
+            const candidate = editableTurnDirective(fact.value, args.kind);
+            if (
+              linkGuard.decision === 'merge' &&
+              candidate.scope.kind === 'object' &&
+              args.scope !== undefined &&
+              !(args.scope === 'current_object' && candidate.scope.object === currentObject?.root.id)
+            ) {
+              return null;
+            }
+            return { previous: candidate, ref: claimRef({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }) };
           } catch { return null; }
         }).catch(() => null);
         if (resolved) {

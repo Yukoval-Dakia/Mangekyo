@@ -23,7 +23,7 @@ export type * from './wire-contracts.ts';
 export type { FactChange } from './commands/contracts.ts';
 export { createCommandHandler } from './commands/handle.ts';
 export type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOptions } from './commands/contracts.ts';
-export { createCommandReadContext, FactReadDeniedError } from './commands/reads.ts';
+export { createCommandReadContext, FactReadDeniedError, SlotReadError } from './commands/reads.ts';
 export { createAuthorizedFactReader, snapshotFactReaders, type AuthorizedFactReaderOptions } from './commands/reads.ts';
 export { readable } from './commands/fact-collection.ts';
 export { LifecycleError } from './lifecycle.ts';

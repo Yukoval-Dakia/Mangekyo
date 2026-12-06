@@ -21,6 +21,7 @@
   },
   "include": [
     "kernel/**/*.ts",
+    "packages/**/*.ts",
     "modules/**/*.ts",
     "executors/**/*.ts",
     "runtime/**/*.ts",
@@ -28,6 +29,7 @@
     "vitest*.ts"
   ],
   "exclude": [
+    "kernel/dist",
     "kernel/test/fixtures",
     "kernel/test/package-boundary"
   ]

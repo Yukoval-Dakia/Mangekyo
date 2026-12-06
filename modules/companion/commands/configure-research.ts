@@ -16,6 +16,7 @@ export default defineCommand({
   async write(ctx, { id, revision, enabled, pace, retentionDays, jitPrep }): Promise<readonly FactWrite[]> {
     if (revision === 0) {
       return [{ kind: 'create', id, factType: researchSettingsType, purpose: [researchPurpose],
+        recreateIfRetracted: true,
         data: { enabled, coordinatorRef: crypto.randomUUID(),
           ...(pace !== undefined && { pace }),
           ...(retentionDays !== undefined && { retentionDays }),

@@ -72,11 +72,11 @@ export function parseContextSurface(raw: string | null | undefined): ContextSurf
   return isSurface(candidate) ? candidate : 'copilot';
 }
 
-function purposeAllowed(factPurposes: readonly string[], requested: readonly string[]): boolean {
-  if (!requested.length) return true;
-  if (factPurposes.includes('all')) return true;
-  return requested.some(p => factPurposes.includes(p));
-}
+const AUTHORIZED_FACT_JOIN = `FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)`;
+const NOT_TOMBSTONED = `NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id = f.learner_id AND t.kind = 'fact' AND t.id = f.id)`;
+const FACT_SELECT = `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch, f.purpose, r.data, f.created_tick::text AS created_tick ${AUTHORIZED_FACT_JOIN}`;
+const authorizedWhere = (purposeParam: string) =>
+  `f.learner_id = $1 AND f.retracted_rev IS NULL AND f.purpose && ${purposeParam}::text[] AND r.purpose && ${purposeParam}::text[] AND r.kind = 'value' AND ${NOT_TOMBSTONED}`;
 
 function toSnapshot(tx: ReadTransaction, row: RawContextFactRow): FactSnapshot {
   return {
@@ -255,15 +255,19 @@ function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): Con
   }
 }
 
-async function readStalenessWatermark(tx: ReadTransaction): Promise<{
-  readonly watermark: readonly StalenessWatermarkCheck[];
-  readonly staleFallbackUsed: boolean;
-}> {
+async function readStalenessWatermark(
+  tx: ReadTransaction,
+  allowedPurposes: readonly string[] = ['teaching', 'all'],
+): Promise<{ readonly watermark: readonly StalenessWatermarkCheck[]; readonly staleFallbackUsed: boolean }> {
+  const purposes = allowedPurposes.length ? [...new Set([...allowedPurposes, 'all'])] : ['teaching', 'all'];
+  const guard = authorizedWhere('$2');
   const { rows: [ticks] } = await tx.query<{ raw_tick: string | null; consolidated_tick: string | null }>(
     `SELECT
-       (SELECT MAX(created_tick)::text FROM facts WHERE learner_id=$1 AND retracted_rev IS NULL AND type IN ('activity.studyTurn','activity.workbookAttempt','learner.preference','companion.claim')) AS raw_tick,
-       (SELECT MAX(created_tick)::text FROM facts WHERE learner_id=$1 AND retracted_rev IS NULL AND type IN ('companion.memoryAssertion','companion.mistakeCrystal')) AS consolidated_tick`,
-    [tx.learner],
+       (SELECT MAX(f.created_tick)::text ${AUTHORIZED_FACT_JOIN}
+        WHERE ${guard} AND f.type IN ('activity.studyTurn','activity.workbookAttempt','learner.preference','companion.claim')) AS raw_tick,
+       (SELECT MAX(f.created_tick)::text ${AUTHORIZED_FACT_JOIN}
+        WHERE ${guard} AND f.type IN ('companion.memoryAssertion','companion.mistakeCrystal')) AS consolidated_tick`,
+    [tx.learner, purposes],
   );
   const latestRawTick = ticks?.raw_tick ?? '0';
   const consolidatedTick = ticks?.consolidated_tick ?? '0';
@@ -279,22 +283,52 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
       const heldFactIds = await listMemoryHolds(tx);
       const nowMs = Date.parse(input.now) || Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       const mask = SURFACE_BLOCK_MASKS[input.surface];
       const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
+      const allowedPurposes = [...new Set([...effectivePurposeMask, 'all'])];
 
       const { rows } = await tx.query<RawContextFactRow>(
-        `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
-                f.purpose, r.data, f.created_tick::text AS created_tick
-         FROM facts f
-         JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-         WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[])
+        `${FACT_SELECT}
+         WHERE ${authorizedWhere('$3')} AND f.type = ANY($2::text[])
          ORDER BY r.tick DESC, f.id ASC
          LIMIT 160`,
-        [tx.learner, [...CONTEXT_FACT_TYPES]],
+        [tx.learner, [...CONTEXT_FACT_TYPES], allowedPurposes],
+      );
+
+      const { rows: omittedRows } = await tx.query<{
+        block_id: ContextBlockId | null;
+        cause: 'save_only' | 'purpose_denied';
+        cnt: number;
+      }>(
+        `SELECT
+           CASE
+             WHEN f.type = 'companion.carePause' THEN CASE WHEN COALESCE(r.data->>'active', 'true') = 'false' OR NULLIF(COALESCE(r.data->>'resumedAt', ''), '') IS NOT NULL THEN NULL ELSE 'B0' END
+             WHEN f.type = 'companion.persona' THEN 'B1'
+             WHEN f.type = 'learner.preference' THEN 'B2'
+             WHEN f.type = 'companion.claim' THEN CASE WHEN r.data->>'action' = 'forget' THEN NULL WHEN r.data->>'category' = 'refusal' THEN 'B0' WHEN r.data->>'authority' = 'directive' THEN 'B2' ELSE 'B6' END
+             WHEN f.type IN ('plan.goal', 'activity.studyGoal', 'plan.rule', 'content.disciplineContext') THEN 'B3'
+             WHEN f.type IN ('learner.playbook', 'content.studyMethodTemplate') THEN 'B5'
+             WHEN f.type = 'companion.mistakeCrystal' THEN CASE WHEN r.data->>'withdrawn' = 'true' OR r.data->>'cognitive_state' = 'resolved' THEN NULL ELSE 'B6' END
+             WHEN f.type = 'companion.memoryAssertion' THEN CASE WHEN r.data->'belief'->>'forgotten' = 'true' OR r.data->>'cognitive_state' = 'resolved' THEN NULL ELSE 'B7' END
+             WHEN f.type = 'content.externalSource' THEN 'B8'
+           END AS block_id,
+           CASE WHEN f.purpose = ARRAY['storage']::text[] THEN 'save_only' ELSE 'purpose_denied' END AS cause,
+           count(*)::int AS cnt
+         ${AUTHORIZED_FACT_JOIN}
+         WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[]) AND r.kind = 'value'
+           AND NOT (f.purpose && $3::text[] AND r.purpose && $3::text[]) AND ${NOT_TOMBSTONED}
+           AND NOT (COALESCE(r.data->>'valid_until', r.data->>'ttl') IS NOT NULL
+             AND pg_input_is_valid(COALESCE(r.data->>'valid_until', r.data->>'ttl'), 'timestamptz')
+             AND COALESCE(r.data->>'valid_until', r.data->>'ttl')::timestamptz <= $4::timestamptz)
+         GROUP BY 1, 2`,
+        [tx.learner, [...CONTEXT_FACT_TYPES], allowedPurposes, nowIso],
       );
 
       const candidates: ContextCandidateItem[] = [];
-      const preOmissions: OmissionLedgerEntry[] = [];
+      const preOmissions: OmissionLedgerEntry[] = omittedRows
+        .filter((row): row is { block_id: ContextBlockId; cause: 'save_only' | 'purpose_denied'; cnt: number } => Boolean(row.block_id) && row.cnt > 0)
+        .map(row => ({ cause: row.cause, blockId: row.block_id, count: row.cnt }));
       const playbooks: (ContextCandidateItem & { antiPattern: boolean; pinned: boolean; legacy: boolean })[] = [];
       const factReaders = snapshotFactReaders(tx);
 
@@ -312,19 +346,8 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
           if (Number.isFinite(expMs) && expMs <= nowMs) continue;
         }
 
-        if (!purposeAllowed(row.purpose, effectivePurposeMask)) {
-          const isSaveOnly = row.purpose.length === 1 && row.purpose[0] === 'storage';
-          preOmissions.push({
-            cause: isSaveOnly ? 'save_only' : 'purpose_denied',
-            blockId,
-            count: 1,
-          });
-          continue;
-        }
-
         const snapshot = toSnapshot(tx, row);
-        const permitted = await input.recipientCheck(snapshot);
-        if (!permitted) {
+        if (!(await input.recipientCheck(snapshot))) {
           preOmissions.push({ cause: 'purpose_denied', blockId, count: 1 });
           continue;
         }
@@ -382,16 +405,10 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
 
       if (input.anchorIds?.length) {
         const { rows: anchorRows } = await tx.query<RawContextFactRow>(
-          `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
-                  f.purpose, r.data, f.created_tick::text AS created_tick
-           FROM facts f
-           JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-           WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.id = ANY($2::text[])
-           LIMIT 8`,
-          [tx.learner, [...input.anchorIds]],
+          `${FACT_SELECT} WHERE ${authorizedWhere('$3')} AND f.id = ANY($2::text[]) LIMIT 8`,
+          [tx.learner, [...input.anchorIds], allowedPurposes],
         );
         for (const aRow of anchorRows) {
-          if (!purposeAllowed(aRow.purpose, effectivePurposeMask)) continue;
           if (!(await input.recipientCheck(toSnapshot(tx, aRow)))) continue;
           const d = asRec(aRow.data);
           const title = asStr(d.title) || asStr(d.name) || asStr(d.text, 120) || aRow.id;
@@ -409,23 +426,18 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
         }
       }
 
-      const { watermark, staleFallbackUsed } = await readStalenessWatermark(tx);
+      const { watermark, staleFallbackUsed } = await readStalenessWatermark(tx, allowedPurposes);
       if (staleFallbackUsed && watermark[0]) {
         const consolidatedTick = watermark[0].consolidatedTick;
         const { rows: freshRaw } = await tx.query<RawContextFactRow>(
-          `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch,
-                  f.purpose, r.data, f.created_tick::text AS created_tick
-           FROM facts f
-           JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-           WHERE f.learner_id = $1 AND f.retracted_rev IS NULL
-             AND f.type IN ('activity.studyTurn', 'activity.workbookAttempt')
-             AND f.created_tick > $2::bigint
+          `${FACT_SELECT}
+           WHERE ${authorizedWhere('$3')} AND f.type IN ('activity.studyTurn', 'activity.workbookAttempt') AND f.created_tick > $2::bigint
            ORDER BY f.created_tick DESC, f.id ASC
            LIMIT 3`,
-          [tx.learner, consolidatedTick],
+          [tx.learner, consolidatedTick, allowedPurposes],
         );
         for (const rRow of freshRaw) {
-          if (heldFactIds.has(rRow.id) || !purposeAllowed(rRow.purpose, effectivePurposeMask)) continue;
+          if (heldFactIds.has(rRow.id)) continue;
           if (!(await input.recipientCheck(toSnapshot(tx, rRow)))) continue;
           const rd = asRec(rRow.data);
           const rawText = rRow.type === 'activity.studyTurn'

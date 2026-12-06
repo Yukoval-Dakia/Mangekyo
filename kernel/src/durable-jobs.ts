@@ -71,6 +71,60 @@ export async function migrateDurableJobs(tx: DbQuery): Promise<void> {
     created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (job_id, seq))`);
 }
 
+const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** Erase and cancel durable jobs + job events referencing any erased fact/session ID inside the caller's erasure transaction. */
+export async function eraseDurableJobs(
+  tx: DbQuery,
+  learner: string,
+  targetIds: readonly string[],
+): Promise<readonly string[]> {
+  const ids = [...new Set(targetIds.filter(Boolean))];
+  if (!ids.length) return [];
+  const { rows: [tables] } = await tx.query<{ has_jobs: boolean; has_events: boolean }>(
+    `SELECT to_regclass('durable_jobs') IS NOT NULL AS has_jobs,
+            to_regclass('durable_job_events') IS NOT NULL AS has_events`,
+  );
+  if (!tables?.has_jobs) return [];
+  const ulids = ids.filter(id => ULID_PATTERN.test(id));
+  const jsonMatches = (col: string) =>
+    `(${col} IS NOT NULL AND EXISTS (`
+    + `SELECT 1 FROM jsonb_path_query(${col}, '$.**') v`
+    + ` WHERE jsonb_typeof(v) = 'string' AND ((v #>> '{}') = ANY($2::text[])`
+    + ` OR (cardinality($3::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($3::text[]) u(id) WHERE strpos(v #>> '{}', u.id) > 0)))))`;
+  const eventMatch = tables.has_events
+    ? ` OR EXISTS (SELECT 1 FROM durable_job_events e WHERE e.job_id = j.id AND ${jsonMatches('e.data')})`
+    : '';
+  const { rows: matched } = await tx.query<{ id: string; status: DurableJobStatus }>(
+    `SELECT j.id, j.status FROM durable_jobs j
+     WHERE j.learner_id = $1 AND (
+       j.id = ANY($2::text[])
+       OR j.request_id = ANY($2::text[])
+       OR (cardinality($3::text[]) > 0 AND EXISTS (SELECT 1 FROM unnest($3::text[]) u(id) WHERE strpos(j.request_id, u.id) > 0))
+       OR ${jsonMatches('j.input')}
+       OR ${jsonMatches('j.checkpoint')}
+       OR ${jsonMatches('j.result')}
+       ${eventMatch}
+     )`,
+    [learner, ids, ulids],
+  );
+  if (!matched.length) return [];
+  const jobIds = matched.map(row => row.id);
+  const runningIds = matched.filter(row => row.status === 'running').map(row => row.id);
+  if (tables.has_events) {
+    await tx.query('DELETE FROM durable_job_events WHERE job_id = ANY($1::text[])', [jobIds]);
+  }
+  await tx.query('DELETE FROM durable_jobs WHERE learner_id = $1 AND id = ANY($2::text[])', [learner, jobIds]);
+  if (runningIds.length) {
+    const storeId = await resolveOptionalStoreId(tx).catch(() => null);
+    const channel = scopedNotificationChannel(DURABLE_JOB_EVENTS_CHANNEL, storeId);
+    for (const jobId of runningIds) {
+      await tx.query('SELECT pg_notify($1, $2)', [channel, JSON.stringify({ jobId, type: 'cancel' })]);
+    }
+  }
+  return jobIds;
+}
+
 type JobRow = {
   id: string; kind: string; request_id: string; lane?: string | null; execution_ref?: string | null; dispatch_state?: string | null;
   status: DurableJobStatus; stage: string | null; input: Record<string, unknown>; checkpoint: unknown; result: unknown;
@@ -186,7 +240,7 @@ export function openDurableJobs(
     return row ? { seq: Number(row.seq), event: row.event, data: row.data } : null;
   }
 
-  async function appendEvent(jobId: string, event: string, data: unknown, opts: { readonly transient?: boolean } = {}): Promise<number> {
+  async function appendEvent(jobId: string, event: string, data: unknown, opts: { readonly transient?: boolean; readonly requireRunning?: boolean } = {}): Promise<number> {
     await ensureSchema();
     const ch = channelFor(DURABLE_JOB_EVENTS_CHANNEL);
     if (opts.transient) {
@@ -196,7 +250,11 @@ export function openDurableJobs(
     }
     const serialized = JSON.stringify(data ?? null);
     const seq = await db.schemaTransaction(async tx => {
-      await tx.query('SELECT id FROM durable_jobs WHERE id = $1 FOR UPDATE', [jobId]);
+      const { rows: [jobRow] } = await tx.query<{ status: DurableJobStatus }>(
+        'SELECT status FROM durable_jobs WHERE id = $1 FOR UPDATE',
+        [jobId],
+      );
+      if (!jobRow || (opts.requireRunning && jobRow.status !== 'running')) return 0;
       const { rows: [inserted] } = await tx.query<{ seq: number }>(
         `INSERT INTO durable_job_events (job_id, seq, event, data)
          SELECT $1, COALESCE(MAX(seq), 0) + 1, $2, $3::jsonb FROM durable_job_events WHERE job_id = $1 RETURNING seq`,
@@ -205,6 +263,7 @@ export function openDurableJobs(
       await tx.query('UPDATE durable_jobs SET updated_at = now() WHERE id = $1', [jobId]);
       return Number(inserted!.seq);
     });
+    if (!seq) return 0;
     const inline = JSON.stringify({ jobId, seq, event, data: data ?? null });
     const notifyPayload = Buffer.byteLength(inline, 'utf8') <= PG_NOTIFY_INLINE_LIMIT_BYTES
       ? inline
@@ -348,7 +407,7 @@ export function openDurableJobs(
     try {
       const result = await handler.run({
         id: job.id, kind: job.kind, requestId: job.requestId, input: job.input, checkpoint: job.checkpoint, signal: controller.signal,
-        emit: async (event, data, opts) => { if (!cancelledViaNotify) await appendEvent(job.id, event, data, opts); },
+        emit: async (event, data, opts) => { if (!cancelledViaNotify) await appendEvent(job.id, event, data, { ...opts, requireRunning: true }); },
         setStage: async stage => { currentStage = stage; await setStage(job.id, stage); },
         saveCheckpoint: cp => saveCheckpoint(job.id, cp),
       });

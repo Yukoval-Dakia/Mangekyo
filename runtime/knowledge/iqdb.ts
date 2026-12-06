@@ -152,19 +152,33 @@ export function conceptLinksFromSnap(
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
   const item = `COALESCE(e.help->'mount'->'item'->>'itemId',e.help->'target'->'item'->>'itemId',e.help->'answer'->'target'->'item'->>'itemId')`;
   const act = `COALESCE(e.help->'mount'->>'activityId',e.help->'target'->>'activityId',e.help->'answer'->'target'->>'activityId')`;
+  const teachingFact = (f: string, r: string) =>
+    `${f}.retracted_rev IS NULL`
+    + ` AND ${f}.purpose && ARRAY['teaching','all']::text[]`
+    + ` AND ${r}.purpose && ARRAY['teaching','all']::text[]`
+    + ` AND ${r}.kind = 'value'`
+    + ` AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=${f}.learner_id AND t.kind='fact' AND t.id=${f}.id)`;
+  const issuedBankPaper = (f: string, r: string) =>
+    `${f}.retracted_rev IS NULL`
+    + ` AND ((${f}.purpose && ARRAY['teaching','all']::text[] AND ${r}.purpose && ARRAY['teaching','all']::text[])`
+    + ` OR (${f}.purpose && ARRAY['workbook-assessment']::text[] AND ${r}.purpose && ARRAY['workbook-assessment']::text[] AND ${r}.data ? 'assessmentRelease'))`
+    + ` AND ${r}.kind = 'value'`
+    + ` AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=${f}.learner_id AND t.kind='fact' AND t.id=${f}.id)`;
   const revJoin = 'FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) '
-    + 'WHERE f.learner_id=$1 AND f.retracted_rev IS NULL';
+    + `WHERE f.learner_id=$1 AND ${teachingFact('f', 'r')}`;
   const paperQuestions = `SELECT q->'sourceQuestionRef'->>'id' AS id FROM facts f
      JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev),
      jsonb_array_elements(COALESCE(r.data->'questions','[]'::jsonb)) q
-     WHERE f.learner_id=$1 AND f.type='activity.workbookPaper' AND f.retracted_rev IS NULL`;
+     WHERE f.learner_id=$1 AND f.type='activity.workbookPaper' AND ${issuedBankPaper('f', 'r')}`;
   const presentationQuestions = `SELECT q->'sourceQuestionRef'->>'id' AS id FROM facts f
      JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     JOIN facts paper ON paper.learner_id=f.learner_id AND paper.id=r.data->'paper'->>'id' AND paper.retracted_rev IS NULL
-     JOIN fact_revs pr ON (pr.learner_id,pr.fact_id,pr.rev)=(paper.learner_id,paper.id,pr.rev),
+     JOIN facts paper ON paper.learner_id=f.learner_id AND paper.id=r.data->'paper'->>'id'
+     JOIN fact_revs pr ON pr.learner_id=paper.learner_id AND pr.fact_id=paper.id
+       AND pr.rev=CASE WHEN (r.data->'paper'->>'rev') ~ '^[1-9][0-9]{0,8}$' THEN (r.data->'paper'->>'rev')::integer END,
      jsonb_array_elements(COALESCE(pr.data->'questions','[]'::jsonb)) q
-     WHERE f.learner_id=$1 AND f.type='activity.workbookPresentation' AND f.retracted_rev IS NULL
-       AND r.data->>'kind'='question' AND pr.rev::text=r.data->'paper'->>'rev'
+     WHERE f.learner_id=$1 AND f.type='activity.workbookPresentation'
+       AND ${teachingFact('f', 'r')} AND ${teachingFact('paper', 'pr')}
+       AND r.data->>'kind'='question'
        AND COALESCE(r.data->>'phase','') <> 'permit'
        AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.data->'items','[]'::jsonb)) it(id)
          WHERE it.id=q->>'id')`;
@@ -175,9 +189,9 @@ export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<Reado
      SELECT DISTINCT id FROM (SELECT q->'sourceQuestionRef'->>'id' id FROM e, jsonb_array_elements(qs) q
        UNION ALL SELECT help->>'itemId' FROM e WHERE help ? 'itemId'
        UNION ALL SELECT help->'content'->>'id' FROM e WHERE help ? 'content' UNION ALL SELECT ${item} FROM e
-       UNION ALL SELECT q->'sourceQuestionRef'->>'id' FROM e JOIN facts p ON p.learner_id=$1 AND p.retracted_rev IS NULL
+       UNION ALL SELECT q->'sourceQuestionRef'->>'id' FROM e JOIN facts p ON p.learner_id=$1
          AND p.type='activity.workbookPaper' AND p.id=${act} JOIN fact_revs pr ON (pr.learner_id,pr.fact_id,pr.rev)=(p.learner_id,p.id,p.current_rev),
-         jsonb_array_elements(COALESCE(pr.data->'questions','[]'::jsonb)) q WHERE q->>'id'=${item}
+         jsonb_array_elements(COALESCE(pr.data->'questions','[]'::jsonb)) q WHERE ${teachingFact('p', 'pr')} AND q->>'id'=${item}
        UNION ALL ${paperQuestions} UNION ALL ${presentationQuestions}) s WHERE id IS NOT NULL`, [tx.learner]);
   return new Set(rows.map(r => r.id));
 }

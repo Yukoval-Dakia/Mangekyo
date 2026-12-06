@@ -677,6 +677,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
               throw requestError(409, '教研依据已变更。', 'basis_stale');
           }
         };
+        const sourceFactIds = [...new Set([
+          ...[...facts.values()].map(fact => fact.ref.id),
+          ...facts.keys(),
+          ...directiveIds,
+          ...phase1.dueWatches.map(watch => watch.id),
+        ])].sort();
         const result = await runDurableEndpointEffect(db, {
           learner: studioLearner, ownerId: stableId('studio-endpoint-effects'),
           label: FACULTY_CRUISE_EFFECT_LABEL,
@@ -694,6 +700,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             });
             return {
               ...completed, servedModelAudit: audit(completed.usage.reportedModel),
+              sourceFactIds,
               witnesses: [...facts.values()].map(fact => ({ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch })),
               mandates: input.mandates.map(({ id, rev }) => ({ id, rev })),
               dueWatches: phase1.dueWatches.map(({ id, rev }) => ({ id, rev })),
@@ -701,7 +708,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
           }, failure, studioLearner, purpose, authorize, signal).catch(error => {
             const cause = error instanceof AgentError ? error.cause : error;
             if (!(cause instanceof ProviderTransportFailure) || signal.aborted) throw error;
-            return { transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null } };
+            return { transportFailure: { code: cause.code, message: cause.message, status: cause.httpStatus ?? null }, sourceFactIds };
           });
           if (!result) {
             const detail = failure.current;

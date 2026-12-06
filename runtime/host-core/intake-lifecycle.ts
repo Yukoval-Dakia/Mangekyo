@@ -14,6 +14,7 @@ import { planIntakeBankErasure } from '../../modules/content/intake-answer-refer
 import { memorizeErasurePlan } from '../../modules/learner/memorize-erasure.ts';
 import { intakeIdFor, stableId, studioHost, studioLearner } from './identity.ts';
 import { teachingErasure } from './teaching-erasure.ts';
+import { purgeTtsCache } from '../knowledge/tts-route.ts';
 
 export const intakeCaptureId = (requestId: string) => commandId(stableId('intake-capture', requestId));
 export { intakeIdFor };
@@ -162,11 +163,6 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
           'activity.workbookAttempt',
           'activity.organizerNote',
         ]);
-        // Older annotation effects used a shared owner instead of the material ID.
-        await tx.query(`DELETE FROM effects WHERE learner_id=$1 AND owner_kind='session'
-          AND owner_id=$2 AND label='bus-passage-annotation'
-          AND COALESCE(result->>'sourceId', input->>'sourceId')=$3`,
-        [tx.learner, stableId('bus-passage-annotations-v1', tx.learner), root]);
         if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
           if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
           return { ids: [root], commandTypes: [] };
@@ -177,7 +173,10 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
         const bankPlan = await planIntakeBankErasure(tx, root, sourcePlan);
         const memorizePlan = await memorizeErasurePlan(tx, root);
         return { ids: [...bankPlan.ids, ...memorizePlan.ids], commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes] };
-      }, () => removeObject(root), teachingErasure);
+      }, async () => {
+        await removeObject(root);
+        await purgeTtsCache();
+      }, teachingErasure);
     },
   };
 }
