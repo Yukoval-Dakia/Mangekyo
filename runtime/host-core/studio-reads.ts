@@ -134,11 +134,17 @@ export function readPaperReturnAssignment(tx: ReadTransaction, sourceId: string,
 }
 
 export function listRecentStudyConversations(tx: ReadTransaction, slotType: string) {
-  return tx.query<{ id: string; isCrisis: boolean }>(
-    `SELECT r.data->>'sessionId' AS id, COALESCE(d.value ? 'carePause', FALSE) AS "isCrisis" FROM facts f
+  return tx.query<{ id: string; isCrisis: boolean; generatedTitle: string | null; firstReply: string | null }>(
+    `SELECT r.data->>'sessionId' AS id,
+            COALESCE(d.value ? 'carePause', FALSE) AS "isCrisis",
+            MAX(et.result->>'title') AS "generatedTitle",
+            MAX(d.value->>'reply') AS "firstReply"
+       FROM facts f
        JOIN fact_revs r ON r.learner_id=f.learner_id AND r.fact_id=f.id AND r.rev=f.current_rev
        LEFT JOIN slot_state s ON s.learner_id=f.learner_id AND s.slot_type=$2 AND s.slot_key=r.data->>'sessionId'
        LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=COALESCE(s.current_id, s.last_id)
+       LEFT JOIN effects et ON et.learner_id=f.learner_id AND et.owner_kind='session' AND et.owner_id=r.data->>'sessionId'
+         AND et.step_key='session-title:v1' AND et.label='companion:session-title' AND et.state='done'
        WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND f.retracted_rev IS NULL
          AND r.data->>'caseId' IN ('companion','riding') AND NOT (r.data ? 'classroom')
        GROUP BY r.data->>'sessionId', COALESCE(d.value ? 'carePause', FALSE) ORDER BY MAX(f.created_tick) DESC LIMIT 100`,

@@ -66,6 +66,7 @@ import { openLearningTools } from './learning-tools.ts';
 import { teachingMemoryBasis } from './memory-claims.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
 import { caseId, readOwnStudyTurn, readTeachingTurn } from './sessions.ts';
+import { scheduleSessionTitle } from './session-titles.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { isMemoryConflict, openTurnMemory } from './turn-memory.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
@@ -930,6 +931,25 @@ export async function teach(
     if (isCrisis) await carePause?.pause(job.slotKey);
     if (cancelled()) return;
     await settle(feedback, submission.allowBackgroundUnderstanding === true && !isCrisis);
+    if (
+      !submission.parentId &&
+      !submission.classroom &&
+      !submission.turnOnly &&
+      !isCrisis &&
+      (submission.caseId === 'companion' || submission.caseId === 'riding') &&
+      submission.answer
+    ) {
+      const firstReply = typeof feedback.reply === 'string'
+        ? feedback.reply
+        : typeof feedback.guidance === 'string'
+          ? feedback.guidance
+          : undefined;
+      scheduleSessionTitle(db, {
+        sessionId: submission.sessionId,
+        question: submission.answer,
+        ...(firstReply ? { reply: firstReply } : {}),
+      });
+    }
   } catch (error) {
     if (cancelled()) return;
     const failure = classifyTeachingFailure(error);

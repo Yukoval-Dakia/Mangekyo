@@ -303,6 +303,11 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
             chats.reload();
         }
     }, [sessionId, mode]);
+    useEffect(() => {
+        if (!sessionId || session?.status !== 'ready' || (session.turns.length ?? 0) !== 1) return;
+        const timer = window.setTimeout(() => chats.reload(), 2600);
+        return () => window.clearTimeout(timer);
+    }, [sessionId, session?.status, session?.turns.length]);
     useEffect(() => { setExcerptIndex(0); }, [source?.id]);
     const pending = busy || session?.status === 'pending';
     const unavailable = session?.status === 'failed' || session?.status === 'unknown' || chat.invalidated;

@@ -49,6 +49,7 @@ import { currentObjectAlias, readCurrentLearningObject } from './current-learnin
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { areMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-claims.ts';
 import type { RecallHttp } from './recall.ts';
+import { fallbackConversationTitle, scheduleSessionTitle } from './session-titles.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';
 
 export { introductoryStudyCases as cases } from '../../executors/teaching/examples.ts';
@@ -153,6 +154,7 @@ async function readSessionHistory(tx: ReadTransaction, session: string, check?: 
 async function readRecentConversations(tx: ReadTransaction) {
   const { rows } = await listRecentStudyConversations(tx, slotType);
   const result = [];
+  const missingTitles: Array<{ sessionId: string; question: string; reply?: string | undefined }> = [];
   for (const row of rows) {
     const fact = await readAvailable(() => readOwnStudyTurn(tx, row.id));
     if (!fact) continue;
@@ -162,10 +164,14 @@ async function readRecentConversations(tx: ReadTransaction) {
     } else if (root.turnOnly) {
       result.push({ id: row.id, title: '仅本轮使用的对话', caseId: root.caseId });
     } else if (root.answer) {
-      result.push({ id: row.id, title: root.answer.slice(0, 100), caseId: root.caseId });
+      const generated = row.generatedTitle?.trim();
+      if (!generated && missingTitles.length < 3) {
+        missingTitles.push({ sessionId: row.id, question: root.answer, ...(row.firstReply ? { reply: row.firstReply } : {}) });
+      }
+      result.push({ id: row.id, title: generated || fallbackConversationTitle(root.answer), caseId: root.caseId });
     }
   }
-  return result;
+  return { result, missingTitles };
 }
 
 async function projectWrites(tx: ReadTransaction, writes: readonly WorkspaceWriteReceipt[]): Promise<WorkspaceWriteView[]> {
@@ -300,8 +306,11 @@ async function readSessionView(
 export const loadHistory = (db: Db, session: string) =>
   studioHost(db).snapshot(tx => readSessionHistory(tx, session));
 
-export const recentConversations = (db: Db) =>
-  studioHost(db).snapshot(tx => readRecentConversations(tx));
+export const recentConversations = async (db: Db) => {
+  const { result, missingTitles } = await studioHost(db).snapshot(tx => readRecentConversations(tx));
+  for (const item of missingTitles) scheduleSessionTitle(db, item);
+  return result;
+};
 
 export const sessionMountPermissions = (db: Db, session: string) =>
   externalSourceReadScope(db, studioLearner).read(async (tx, check) => {
