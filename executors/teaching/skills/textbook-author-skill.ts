@@ -51,24 +51,33 @@ const sysPrompt = (mode: TextbookAuthorMode) => [
   '仅输出 JSON：{"title":string,"summary":string,"tags":[string],"sections":[{"heading":string,"kind":"overview"|"explanation"|"formula"|"pitfall"|"example"|"checklist"|"summary","body":string,"latex":string,"bullets":[string],"table":[[string]],"sourceIds":[string]}],"sourceIds":[string]}。至少两个实质 sections。',
 ].join('\n');
 
+export function sanitizeTextbookSections(
+  rawSections: unknown, allowedSources: ReadonlySet<string>,
+  opts: { readonly minBody: number; readonly cellMax: number; readonly sourceMax: number; readonly includeLatex?: boolean },
+): AuthoredTextbookSection[] | null {
+  if (!Array.isArray(rawSections)) return null;
+  const sections: AuthoredTextbookSection[] = [];
+  for (const item of rawSections) {
+    if (!isRecord(item) || sections.length >= 64) continue;
+    const heading = cleanText(item.heading, 160), body = cleanText(item.body, 8_000);
+    const kind = typeof item.kind === 'string' && sectionKinds.has(item.kind) ? item.kind as AuthoredTextbookSection['kind'] : null;
+    if (!heading || body.length < opts.minBody || !kind) continue;
+    const latex = opts.includeLatex ? cleanText(item.latex, 4_000) : '';
+    const bullets = Array.isArray(item.bullets) ? item.bullets.map(v => cleanText(v, opts.cellMax)).filter(Boolean).slice(0, 12) : [];
+    const table = Array.isArray(item.table)
+      ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, opts.cellMax)).slice(0, 6)).filter(r => r.some(Boolean)).slice(0, 12) : [];
+    const sourceIds = whitelistedIds(item.sourceIds, allowedSources, opts.sourceMax);
+    sections.push({ heading, kind, body, ...(latex ? { latex } : {}), ...(bullets.length ? { bullets } : {}), ...(table.length ? { table } : {}), ...(sourceIds.length ? { sourceIds } : {}) });
+  }
+  return sections;
+}
+
 function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringContext, mode: TextbookAuthorMode): AuthoredTextbookDraft {
   const allowedSources = new Set([
     ...(context.sourceSnippets?.map(s => s.id) ?? []), ...(context.concept ? [context.concept.id] : []), ...(context.witnessFactIds ?? []),
   ]);
-  if (!Array.isArray(raw.sections)) throw new AuthoringError('model_failed', '模型教材缺少 sections。');
-  const sections: AuthoredTextbookSection[] = [];
-  for (const item of raw.sections) {
-    if (!isRecord(item) || sections.length >= 64) continue;
-    const heading = cleanText(item.heading, 160), body = cleanText(item.body, 8_000);
-    const kind = typeof item.kind === 'string' && sectionKinds.has(item.kind) ? item.kind as AuthoredTextbookSection['kind'] : null;
-    if (!heading || body.length < 8 || !kind) continue;
-    const latex = cleanText(item.latex, 4_000);
-    const bullets = Array.isArray(item.bullets) ? item.bullets.map(v => cleanText(v, 500)).filter(Boolean).slice(0, 12) : [];
-    const table = Array.isArray(item.table)
-      ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, 500)).slice(0, 6)).filter(r => r.some(Boolean)).slice(0, 12) : [];
-    const sourceIds = whitelistedIds(item.sourceIds, allowedSources, 16);
-    sections.push({ heading, kind, body, ...(latex ? { latex } : {}), ...(bullets.length ? { bullets } : {}), ...(table.length ? { table } : {}), ...(sourceIds.length ? { sourceIds } : {}) });
-  }
+  const sections = sanitizeTextbookSections(raw.sections, allowedSources, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true });
+  if (!sections) throw new AuthoringError('model_failed', '模型教材缺少 sections。');
   const title = cleanText(raw.title, 240), summary = cleanText(raw.summary, 600);
   if (!title || !summary || sections.length < 2) throw new AuthoringError('model_failed', '模型教材结构不完整或实质小节不足。');
   const tags = Array.isArray(raw.tags) ? [...new Set(raw.tags.map(v => cleanText(v, 40)).filter(Boolean))].slice(0, 12) : [];

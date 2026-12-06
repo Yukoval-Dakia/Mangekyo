@@ -10,7 +10,7 @@ import { purpose, slotType, stableId, studioHost, studioLearner } from '../../co
 import { openLibrary } from '../../classroom-workbook/library.ts';
 import { mountArtifact, turnArtifacts } from '../../classroom-workbook/presentation-store.ts';
 import { openShadowAudio } from '../../classroom-workbook/presentation-store.ts';
-import { teachingErasure } from '../../core/teaching-erasure.ts';
+import { teachingErasure } from '../../core/intake-lifecycle.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { jsonBody, startStudioHttp } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';

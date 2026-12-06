@@ -1,5 +1,5 @@
 import { factId, type FactId, type StudyMethodStepKindWire, type StudyMethodStepWire, type StudyMethodTemplateWire } from '@mangekyo/kernel';
-import { choice, compact, fields, jsonDeepEqual, key, list, positiveInt, record, requireIso, text } from './parse.ts';
+import { choice, compact, fields, jsonDeepEqual, key, list, opt, positiveInt, record, requireIso, text } from './parse.ts';
 
 export const studyMethodStepKinds = [
   'predict', 'try_first', 'worked_example', 'faded_example', 'counterexample',
@@ -8,10 +8,7 @@ export const studyMethodStepKinds = [
 export const studyMethodAuthors = ['learner', 'companion', 'co_created'] as const;
 
 export class StudyMethodInvariantError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'StudyMethodInvariantError';
-  }
+  override name = 'StudyMethodInvariantError';
 }
 
 export type StudyMethodStepKind = StudyMethodStepKindWire;
@@ -31,6 +28,7 @@ export type StudyMethodPlanInstance = {
 
 const REVISION_FIELDS = ['name', 'goal', 'disciplineTags', 'steps', 'observationRequirements', 'author'] as const;
 const textList = (value: unknown, label: string): readonly string[] => Object.freeze(list(value).map(entry => text(entry, label)));
+const conceptIdList = (value: unknown): readonly FactId[] => list(value).map(id => factId(text(id, '目标概念标识')));
 
 function parseInstanceId(value: unknown): string {
   const id = text(value, '执行实例标识');
@@ -44,14 +42,15 @@ function parseStep(value: unknown, seenIds: Set<string>, extraKeys: readonly str
   const stepId = key(row.stepId);
   if (seenIds.has(stepId)) throw new Error(`学法步骤标识重复：${stepId}。`);
   seenIds.add(stepId);
-  const kind = choice(row.kind, studyMethodStepKinds, '学法步骤类型');
-  const title = text(row.title, '学法步骤标题');
-  const promptHint = text(row.promptHint, '学法步骤提示');
   if (typeof row.observationRequired !== 'boolean' || typeof row.blocksSpoiler !== 'boolean') throw new Error('学法步骤观测与防剧透开关须为布尔值。');
-  if (row.maxMinutes !== undefined && (typeof row.maxMinutes !== 'number' || !Number.isInteger(row.maxMinutes) || row.maxMinutes < 1 || row.maxMinutes > 120)) {
-    throw new Error('学法步骤时长上限必须是 1..120 内的整数分钟。');
-  }
-  return Object.freeze(compact({ stepId, kind, title, promptHint, observationRequired: row.observationRequired, blocksSpoiler: row.blocksSpoiler, maxMinutes: row.maxMinutes as number | undefined }));
+  const maxMinutes = opt(row.maxMinutes, v => {
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 120) throw new Error('学法步骤时长上限必须是 1..120 内的整数分钟。');
+    return v;
+  });
+  return Object.freeze(compact({
+    stepId, kind: choice(row.kind, studyMethodStepKinds, '学法步骤类型'), title: text(row.title, '学法步骤标题'),
+    promptHint: text(row.promptHint, '学法步骤提示'), observationRequired: row.observationRequired, blocksSpoiler: row.blocksSpoiler, maxMinutes,
+  }));
 }
 
 function parseValidatedSteps<T extends StudyMethodStep>(raw: unknown, label: string, build: (entry: unknown, index: number, seen: Set<string>) => T): readonly T[] {
@@ -59,11 +58,10 @@ function parseValidatedSteps<T extends StudyMethodStep>(raw: unknown, label: str
   if (rawSteps.length < 2 || rawSteps.length > 8) throw new Error(`${label}步骤数量须在 2..8 之间。`);
   const seen = new Set<string>();
   const steps = Object.freeze(rawSteps.map((entry, idx) => build(entry, idx, seen)));
-  for (let i = 0; i < steps.length; i += 1) {
-    if (steps[i]!.kind !== 'teach_companion') continue;
-    if (!steps.slice(i + 1).some(s => (s.kind === 'independent_transfer' || s.kind === 'independent_check') && s.blocksSpoiler)) {
-      throw new StudyMethodInvariantError(`学法步骤 ${steps[i]!.stepId}（teach_companion）之后必须安排至少一个 blocksSpoiler=true 的 independent_transfer 或 independent_check 步骤。`);
-    }
+  const violation = steps.find((step, i) => step.kind === 'teach_companion' &&
+    !steps.slice(i + 1).some(s => (s.kind === 'independent_transfer' || s.kind === 'independent_check') && s.blocksSpoiler));
+  if (violation) {
+    throw new StudyMethodInvariantError(`学法步骤 ${violation.stepId}（teach_companion）之后必须安排至少一个 blocksSpoiler=true 的 independent_transfer 或 independent_check 步骤。`);
   }
   return steps;
 }
@@ -73,21 +71,20 @@ export function parseStudyMethodTemplate(input: unknown): StudyMethodTemplate {
   fields(row, 'templateId', 'version', ...REVISION_FIELDS, 'replacesVersion', 'undoToken');
   const templateId = key(row.templateId);
   const version = positiveInt(row.version, '学法模板版本');
-  const replacesVersion = row.replacesVersion === undefined ? undefined : positiveInt(row.replacesVersion, '替代版本');
+  const replacesVersion = opt(row.replacesVersion, v => positiveInt(v, '替代版本'));
   if (replacesVersion !== undefined && replacesVersion >= version) throw new Error('替代版本必须严格小于当前版本号。');
-  let undoToken: StudyMethodTemplateWire['undoToken'] | undefined;
-  if (row.undoToken !== undefined) {
-    const candidate = text(row.undoToken, '撤销令牌');
+  const undoToken = opt(row.undoToken, v => {
+    const candidate = text(v, '撤销令牌');
     if (!/^undo:method-template:/.test(candidate)) throw new Error('学法模板撤销令牌必须以 undo:method-template: 开头。');
-    undoToken = candidate as StudyMethodTemplateWire['undoToken'];
-  }
+    return candidate as StudyMethodTemplateWire['undoToken'];
+  });
   if (undoToken !== undefined && replacesVersion !== undefined && undoToken !== `undo:method-template:${templateId}:v${version}:from-v${replacesVersion}`) {
     throw new Error('学法模板撤销令牌与版本链不匹配。');
   }
-  const steps = parseValidatedSteps(row.steps, '学法模板', (entry, _, seen) => parseStep(entry, seen));
   return Object.freeze(compact({
     templateId, version, name: text(row.name, '学法模板名称'), goal: text(row.goal, '学法模板目标'),
-    disciplineTags: textList(row.disciplineTags, '学科标签'), steps,
+    disciplineTags: textList(row.disciplineTags, '学科标签'),
+    steps: parseValidatedSteps(row.steps, '学法模板', (entry, _, seen) => parseStep(entry, seen)),
     observationRequirements: textList(row.observationRequirements, '观测要求'),
     author: choice(row.author, studyMethodAuthors, '学法模板作者'), replacesVersion, undoToken,
   }));
@@ -118,7 +115,7 @@ export function instantiateStudyMethodPlan(
   return Object.freeze({
     instanceId: parseInstanceId(ctx.instanceId), templateId: parsed.templateId, templateVersion: parsed.version, templateName: parsed.name,
     goal: parsed.goal, instantiatedAtIso: requireIso(ctx.instantiatedAtIso, '实例化时间'), observationRequirements: parsed.observationRequirements,
-    targetConceptIds: Object.freeze(ctx.targetConceptIds === undefined ? [] : Array.from(new Set(list(ctx.targetConceptIds).map(id => factId(text(id, '目标概念标识')))))),
+    targetConceptIds: Object.freeze(ctx.targetConceptIds === undefined ? [] : [...new Set(conceptIdList(ctx.targetConceptIds))]),
     steps: Object.freeze(parsed.steps.map((step, stepIndex) => Object.freeze({ ...step, stepIndex, status: 'pending' as const }))),
     frozen: true as const,
   });
@@ -139,7 +136,7 @@ export function parseStudyMethodPlanInstance(input: unknown): StudyMethodPlanIns
   return Object.freeze({
     instanceId: parseInstanceId(row.instanceId), templateId: key(row.templateId), templateVersion: positiveInt(row.templateVersion, '模板版本'),
     templateName: text(row.templateName, '模板名称'), goal: text(row.goal, '学法模板目标'),
-    targetConceptIds: Object.freeze(list(row.targetConceptIds).map(id => factId(text(id, '目标概念标识')))),
+    targetConceptIds: Object.freeze(conceptIdList(row.targetConceptIds)),
     instantiatedAtIso: requireIso(row.instantiatedAtIso, '实例化时间'), observationRequirements: textList(row.observationRequirements, '观测要求'),
     steps, frozen: true as const,
   });

@@ -2,7 +2,7 @@ import type { CommandContext, FactWrite } from '@mangekyo/kernel';
 import { assetType, parseAsset } from './views/asset-contract.ts';
 import { edgePurposes, readKnowledgeUse, sourceUse } from './views/knowledge-edge.ts';
 import { knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity } from './views/knowledge-entity.ts';
-import { choice, fields, hasPurpose, list, pageId, record, revision, text } from './views/parse.ts';
+import { choice, compact, fields, hasPurpose, list, pageId, record, revision, text } from './views/parse.ts';
 
 export function parseCreateKnowledgeEntity(input: unknown) {
   const value = record(input);
@@ -16,13 +16,9 @@ export function parseCreateKnowledgeEntity(input: unknown) {
   const candidates = list(resolution.candidates).map(sourceUse);
   const sources = list(resolution.sourceUses).map(sourceUse);
   if (candidates.length > 32 || !sources.length || sources.length > 32) throw new Error('规范实体需要已打开的来源和有界的候选集合。');
-  let summary: string | undefined;
-  if (value.summary !== undefined && value.summary !== null) {
-    const trimmed = text(value.summary, '概念摘要', true).trim();
-    if (trimmed.length > 600) throw new Error('概念摘要超过 600 字。');
-    if (trimmed) summary = trimmed;
-  }
-  return { id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'), ...(summary ? { summary } : {}) };
+  const summary = value.summary == null ? undefined : text(value.summary, '概念摘要', true).trim();
+  if (summary && summary.length > 600) throw new Error('概念摘要超过 600 字。');
+  return { id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'), ...compact({ summary: summary || undefined }) };
 }
 
 export async function createKnowledgeEntity(

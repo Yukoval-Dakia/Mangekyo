@@ -8,13 +8,12 @@ import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import { slotType, studioLearner } from '../core/identity.ts';
 import { teachingTurnAllowed } from '../core/reading.ts';
-import { completeTurnStreamState as completeTurnStream, formatSseEvent, listenForTurnStreamEvents as listenForSessionEvents, notifyTurnStreamSession, prepareTurnStreamTable as prepareSessionEvents, publishTurnStreamActivity, publishTurnStreamDelta, publishTurnStreamProgress, serveTurnSseStream } from '../core/stream-kit.ts';
+import { completeTurnStreamState as completeTurnStream, formatSseEvent, listenForTurnStreamEvents as listenForSessionEvents, prepareTurnStreamTable as prepareSessionEvents, publishTurnStreamActivity, publishTurnStreamDelta, publishTurnStreamProgress, serveTurnSseStream } from '../core/stream-kit.ts';
 import { RecallRequestError, type RecallHttp } from './recall.ts';
 import { RequestError, requireSessionTurn, resolveTurnAuthority, sessionMountPermissions, unavailableReplyMessage, unconfirmedReplyMessage } from './sessions.ts';
 
 export { completeTurnStream, listenForSessionEvents, prepareSessionEvents };
 
-export const notifySession = (tx: Parameters<typeof notifyTurnStreamSession>[0], sessionId: string) => notifyTurnStreamSession(tx, sessionId, studioLearner);
 export const publishSessionDelta = (db: Db, session: string, turnId: string, seq: number, delta: string) => publishTurnStreamDelta(db, session, turnId, seq, delta, studioLearner);
 export const publishSessionActivity = <A extends { kind: string; delta?: string }>(db: Db, session: string, turnId: string, activity: A) => publishTurnStreamActivity(db, session, turnId, activity, studioLearner);
 export const publishTurnProgress = (db: Db, ref: WorkRef, turnId: string, sessionId: string, progress: TeachingProgress, validate: (tx: ReadTransaction) => Promise<Manifest>) =>

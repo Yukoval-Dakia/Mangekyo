@@ -1,5 +1,5 @@
 import { factId, type FactId } from '@mangekyo/kernel';
-import { choice, compact, dedupeStrings, fields, finiteNumber, list, normalizeTextKey, positiveInt, record, requireIso, text } from './views/parse.ts';
+import { choice, compact, dedupeStrings, fields, finiteNumber, list, normalizeTextKey, opt, positiveInt, record, requireIso, text } from './views/parse.ts';
 
 export const AUTHORITY_TIERS = ['official_syllabus', 'provincial_exam', 'local_textbook', 'coaching_handout', 'community'] as const;
 export type AuthorityTier = (typeof AUTHORITY_TIERS)[number];
@@ -31,11 +31,8 @@ const DEFAULT_STALE_DAYS = 180;
 
 function parseDateOrIso(value: unknown, label: string): string {
   const raw = text(value, label).trim();
-  if (DATE_ONLY_PATTERN.test(raw)) {
-    requireIso(`${raw}T00:00:00Z`, label);
-    return raw;
-  }
-  return requireIso(raw, label);
+  requireIso(DATE_ONLY_PATTERN.test(raw) ? `${raw}T00:00:00Z` : raw, label);
+  return raw;
 }
 
 const parseStringList = (value: unknown, label: string) => list(value).map(entry => text(entry, label).trim());
@@ -48,7 +45,7 @@ function parseExamSpecSource(input: unknown): ExamSpecSource {
   return compact({
     url, title: text(v.title, '来源标题').trim(), verifiedAt: parseDateOrIso(v.verifiedAt, '来源核验日期'),
     authorityTier: choice(v.authorityTier, AUTHORITY_TIERS, '来源权威层级'),
-    excerpt: v.excerpt === undefined ? undefined : text(v.excerpt, '来源摘录').trim(),
+    excerpt: opt(v.excerpt, x => text(x, '来源摘录').trim()),
   });
 }
 
@@ -57,11 +54,11 @@ function parseQuestionSlot(input: unknown): ExamQuestionSlot {
   fields(v, 'kind', 'label', 'count', 'points', 'weightRatio');
   const points = finiteNumber(v.points, '分值');
   if (points <= 0) throw new Error('分值必须为正数。');
-  let weightRatio: number | undefined;
-  if (v.weightRatio !== undefined) {
-    weightRatio = finiteNumber(v.weightRatio, '题型分值占比');
-    if (weightRatio <= 0 || weightRatio > 1) throw new Error('题型分值占比必须在 (0, 1] 区间内。');
-  }
+  const weightRatio = opt(v.weightRatio, x => {
+    const ratio = finiteNumber(x, '题型分值占比');
+    if (ratio <= 0 || ratio > 1) throw new Error('题型分值占比必须在 (0, 1] 区间内。');
+    return ratio;
+  });
   return compact({ kind: text(v.kind, '题型标识').trim(), label: text(v.label, '题型名称').trim(), count: positiveInt(v.count, '题量'), points, weightRatio });
 }
 
@@ -76,25 +73,22 @@ export function parseExamSpecProfile(input: unknown): ExamSpecProfile {
     throw new Error('已核验考纲档案必须包含至少 1 条权威来源 URL 与核验日期，禁止无据编造。');
   }
   return compact({
-    disciplineId: v.disciplineId === undefined ? undefined : factId(text(v.disciplineId, '学科标识')),
+    disciplineId: opt(v.disciplineId, x => factId(text(x, '学科标识'))),
     region: text(v.region, '考试地区').trim(), examType: text(v.examType, '考试类型').trim(), subject: text(v.subject, '学科名称').trim(),
     status, syllabusInScope: parseStringList(v.syllabusInScope, '考纲范围内条目'),
     syllabusExcluded: parseStringList(v.syllabusExcluded, '考纲排除条目'),
     questionStructure: list(v.questionStructure).map(parseQuestionSlot),
     promptConventions: parseStringList(v.promptConventions, '典型设问口径'),
     localRubricRules: parseStringList(v.localRubricRules, '本地阅卷采分规则'),
-    sources, verifiedAt,
-    staleAfterDays: v.staleAfterDays === undefined ? undefined : positiveInt(v.staleAfterDays, '保鲜周期天数'),
+    sources, verifiedAt, staleAfterDays: opt(v.staleAfterDays, x => positiveInt(x, '保鲜周期天数')),
   });
 }
 
-export function createUnknownExamSpec(input: { readonly region: string; readonly examType: string; readonly subject: string; readonly disciplineId?: FactId | undefined }): ExamSpecProfile {
-  return parseExamSpecProfile({
-    ...(input.disciplineId !== undefined ? { disciplineId: input.disciplineId } : {}),
-    region: input.region, examType: input.examType, subject: input.subject, status: 'unknown',
+export const createUnknownExamSpec = (input: { readonly region: string; readonly examType: string; readonly subject: string; readonly disciplineId?: FactId | undefined }): ExamSpecProfile =>
+  parseExamSpecProfile({
+    ...compact({ disciplineId: input.disciplineId }), region: input.region, examType: input.examType, subject: input.subject, status: 'unknown',
     syllabusInScope: [], syllabusExcluded: [], questionStructure: [], promptConventions: [], localRubricRules: [], sources: [], verifiedAt: null,
   });
-}
 
 const highestAuthorityRank = (spec: ExamSpecProfile) => spec.sources.reduce((best, s) => Math.max(best, AUTHORITY_TIER_RANK[s.authorityTier]), 0);
 
@@ -107,18 +101,16 @@ export function reconcileExamSpecSources(candidates: readonly ExamSpecProfile[])
   const primary = ordered[0]!;
   const excludedSet = new Set(primary.syllabusExcluded.map(item => item.toLowerCase()));
   const sourceByUrl = new Map<string, ExamSpecSource>();
-  for (const item of ordered) {
-    for (const src of item.sources) {
-      const prev = sourceByUrl.get(src.url);
-      if (!prev || AUTHORITY_TIER_RANK[src.authorityTier] > AUTHORITY_TIER_RANK[prev.authorityTier]) sourceByUrl.set(src.url, src);
-    }
+  for (const src of ordered.flatMap(item => item.sources)) {
+    const prev = sourceByUrl.get(src.url);
+    if (!prev || AUTHORITY_TIER_RANK[src.authorityTier] > AUTHORITY_TIER_RANK[prev.authorityTier]) sourceByUrl.set(src.url, src);
   }
+  const mergeList = (pick: (s: ExamSpecProfile) => readonly string[], exclude?: Set<string>) =>
+    dedupeStrings(ordered.flatMap(pick).filter(t => !exclude?.has(t.toLowerCase())), true);
   return {
     ...primary,
-    syllabusInScope: dedupeStrings(ordered.flatMap(i => i.syllabusInScope).filter(t => !excludedSet.has(t.toLowerCase())), true),
-    syllabusExcluded: dedupeStrings(ordered.flatMap(i => i.syllabusExcluded), true),
-    promptConventions: dedupeStrings(ordered.flatMap(i => i.promptConventions), true),
-    localRubricRules: dedupeStrings(ordered.flatMap(i => i.localRubricRules), true),
+    syllabusInScope: mergeList(i => i.syllabusInScope, excludedSet), syllabusExcluded: mergeList(i => i.syllabusExcluded),
+    promptConventions: mergeList(i => i.promptConventions), localRubricRules: mergeList(i => i.localRubricRules),
     sources: [...sourceByUrl.values()].sort((a, b) => AUTHORITY_TIER_RANK[b.authorityTier] - AUTHORITY_TIER_RANK[a.authorityTier]),
   };
 }
@@ -141,14 +133,13 @@ export function isTopicOutOfSyllabus(spec: ExamSpecProfile | null | undefined, t
   if (!spec || spec.status !== 'verified' || !spec.syllabusExcluded.length) return { outOfSyllabus: false, matchedRule: null, reason: null };
   const normalizedTags = topicTags.map(normalizeTextKey).filter(Boolean);
   const normalizedStem = normalizeTextKey(stemText);
-  for (const rule of spec.syllabusExcluded) {
-    const normRule = normalizeTextKey(rule);
-    if (!normRule) continue;
-    if (normalizedTags.some(tag => tag.includes(normRule) || normRule.includes(tag)) || (normalizedStem && normalizedStem.includes(normRule))) {
-      return { outOfSyllabus: true, matchedRule: rule, reason: `命中「${spec.region}${spec.examType}${spec.subject}」已删/排除考纲项：${rule}` };
-    }
-  }
-  return { outOfSyllabus: false, matchedRule: null, reason: null };
+  const matchedRule = spec.syllabusExcluded.find(rule => {
+    const n = normalizeTextKey(rule);
+    return Boolean(n) && (normalizedTags.some(t => t.includes(n) || n.includes(t)) || normalizedStem.includes(n));
+  });
+  return matchedRule
+    ? { outOfSyllabus: true, matchedRule, reason: `命中「${spec.region}${spec.examType}${spec.subject}」已删/排除考纲项：${matchedRule}` }
+    : { outOfSyllabus: false, matchedRule: null, reason: null };
 }
 
 export const BUILTIN_EXAM_SPEC_PROFILES: readonly ExamSpecProfile[] = [

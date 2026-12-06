@@ -1,10 +1,4 @@
-import {
-  derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable,
-  listEffectReceipts, listFactsStatus, readEffectReceipt, readEffectiveDerivation,
-  readLearnerClock, reclassifyRetrievalTiers, stableId,
-  type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
-  type Json, type ReadTransaction, type Revision, type SlotRef, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts, listFactsStatus, readEffectReceipt, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId, type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type ReadTransaction, type Revision, type SlotRef, type Tick } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { readRetrievalTierCounts } from '../../../kernel/src/retrieval-tiers.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';

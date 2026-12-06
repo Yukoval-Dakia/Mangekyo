@@ -1,10 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import {
-  commandId, createAuthorizedFactReader, createCommandReadContext, createLearnerHost,
-  factId, learnerId, type Db, type FactId, type FactSnapshot, type LearnerHost, type LearnerId,
-  type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { commandId, createAuthorizedFactReader, createCommandReadContext, createLearnerHost, factId, learnerId, type Db, type FactId, type FactSnapshot, type LearnerHost, type LearnerId, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
 import { loadModuleDirectory, type LoadedModule } from '../../../kernel/src/loader.ts';
 import { RequestError } from '../../../modules/capture/views/request.ts';
 

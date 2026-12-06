@@ -67,26 +67,19 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
     const trimmed = blockPlainText(block).trim();
     if (!trimmed) continue;
     let section: 'answer' | 'rubric' | null = null;
-    const blockAnswers: string[] = [];
-    const blockRubrics: string[] = [];
+    const buckets = { answer: [] as string[], rubric: [] as string[] };
     for (const rawLine of trimmed.split(/\r?\n/)) {
       const line = rawLine.trim();
-      const answerMatch = answerLabelPattern.exec(line);
-      const rubricMatch = !answerMatch ? rubricLabelPattern.exec(line) : null;
-      if (answerMatch) {
-        section = 'answer';
-        if (answerMatch[1]?.trim()) blockAnswers.push(answerMatch[1].trim());
-      } else if (rubricMatch) {
-        section = 'rubric';
-        if (rubricMatch[1]?.trim()) blockRubrics.push(rubricMatch[1].trim());
-      } else if (section === 'answer' && line) blockAnswers.push(line);
-      else if (section === 'rubric' && line) blockRubrics.push(line);
+      const match = answerLabelPattern.exec(line) ?? rubricLabelPattern.exec(line);
+      if (match) {
+        section = answerLabelPattern.test(line) ? 'answer' : 'rubric';
+        if (match[1]?.trim()) buckets[section].push(match[1].trim());
+      } else if (section && line) buckets[section].push(line);
     }
-    if (blockAnswers.length || blockRubrics.length) {
-      if (blockAnswers.length) answerParts.push(blockAnswers.join('\n'));
-      if (blockRubrics.length) rubricParts.push(blockRubrics.join('\n'));
-    } else if (block.id === 'answer' || block.id === 'solution') answerParts.push(trimmed);
-    else rubricParts.push(trimmed);
+    if (buckets.answer.length || buckets.rubric.length) {
+      if (buckets.answer.length) answerParts.push(buckets.answer.join('\n'));
+      if (buckets.rubric.length) rubricParts.push(buckets.rubric.join('\n'));
+    } else (block.id === 'answer' || block.id === 'solution' ? answerParts : rubricParts).push(trimmed);
   }
   return compact({
     answer: answerParts.join('\n').trim().slice(0, 4000) || undefined,
@@ -97,14 +90,12 @@ export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFi
 export function formatQuestionPromptWithSharedMaterials(
   question: { readonly prompt: string; readonly sharedMaterials?: readonly JsonObject[] | undefined },
 ): string {
-  const sections: string[] = [];
-  for (const entry of question.sharedMaterials ?? []) {
-    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
+  const sections = (question.sharedMaterials ?? []).flatMap(entry => {
+    const title = typeof entry.title === 'string' ? entry.title.trim() : '';
     const pieces = Array.isArray(entry.pieces)
-      ? entry.pieces.map(p => (isPlainObject(p) && typeof p.text === 'string' ? p.text.trim() : '')).filter(Boolean)
-      : [];
-    if (pieces.length) sections.push(title ? `【共用材料：${title}】\n${pieces.join('\n')}` : `【共用材料】\n${pieces.join('\n')}`);
-  }
+      ? entry.pieces.map(p => (isPlainObject(p) && typeof p.text === 'string' ? p.text.trim() : '')).filter(Boolean) : [];
+    return pieces.length ? [`${title ? `【共用材料：${title}】` : '【共用材料】'}\n${pieces.join('\n')}`] : [];
+  });
   return sections.length ? `${sections.join('\n\n')}\n\n【本题设问】\n${question.prompt}` : question.prompt;
 }
 
@@ -118,10 +109,10 @@ export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(
       const ref = question.sourceQuestionRef;
       const solution = ref ? solutions.get(ref.id) : undefined;
       if (!ref || !solution || (!solution.answer && !solution.rubric)) return question;
-      const shared = question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {};
+      const shared = compact({ sharedMaterials: question.sharedMaterials?.length ? question.sharedMaterials : undefined });
       if (solution.rubric) {
-        const rubric = solution.answer ? `参考答案：${solution.answer}\n评分要点：${solution.rubric}` : solution.rubric;
-        return { kind: 'rubric', prompt: question.prompt, rubric: rubric.slice(0, 8000), ...(solution.answer ? { explanation: solution.answer } : {}), ...shared, sourceQuestionRef: ref };
+        const rubric = (solution.answer ? `参考答案：${solution.answer}\n评分要点：${solution.rubric}` : solution.rubric).slice(0, 8000);
+        return { kind: 'rubric', prompt: question.prompt, rubric, ...compact({ explanation: solution.answer }), ...shared, sourceQuestionRef: ref };
       }
       return { kind: 'exact', prompt: question.prompt, answers: [solution.answer!], ...shared, sourceQuestionRef: ref };
     }),
@@ -133,24 +124,24 @@ export function assetWorkspaceDisplay(value: unknown): AssetWorkspaceDisplay {
   if (asset.kind === 'question') {
     const prompt = questionPrompt(asset);
     const { answer, rubric } = questionSolutionFields(asset);
-    const text = cleanDisplayText([prompt, answer ? `参考答案\n${answer}` : '', rubric ? `评分要点\n${rubric}` : ''].filter(Boolean).join('\n\n'));
-    return { title: asset.title, kind: 'question', text, excerpt: compactExcerpt(prompt || asset.title), question: { prompt, ...(answer ? { answer } : {}), ...(rubric ? { rubric } : {}) } };
+    const text = cleanDisplayText([prompt, answer && `参考答案\n${answer}`, rubric && `评分要点\n${rubric}`].filter(Boolean).join('\n\n'));
+    return { title: asset.title, kind: 'question', text, excerpt: compactExcerpt(prompt || asset.title), question: { prompt, ...compact({ answer, rubric }) } };
   }
-  const tags = 'tags' in asset && asset.tags ? { tags: asset.tags } : {};
+  const tags = compact({ tags: 'tags' in asset ? asset.tags : undefined });
   if (asset.kind === 'discipline') {
     const ctx = asset.discipline_context;
     const text = cleanDisplayText([
-      ctx?.learningScope ? `学习范围：${ctx.learningScope}` : '', ctx?.mastery ? `掌握标准：${ctx.mastery}` : '',
-      ctx?.assessment?.length ? `评估方式：${ctx.assessment.join('；')}` : '', ctx?.boundaries?.length ? `教学边界：${ctx.boundaries.join('；')}` : '',
+      ctx?.learningScope && `学习范围：${ctx.learningScope}`, ctx?.mastery && `掌握标准：${ctx.mastery}`,
+      ctx?.assessment?.length && `评估方式：${ctx.assessment.join('；')}`, ctx?.boundaries?.length && `教学边界：${ctx.boundaries.join('；')}`,
       renderAssetBlocks(asset.blocks),
     ].filter(Boolean).join('\n\n') || asset.title);
     return { title: asset.title, kind: 'discipline', text, excerpt: compactExcerpt(text), ...tags };
   }
   if (asset.kind === 'concept' || asset.kind === 'method' || asset.kind === 'archetype') {
     const body = renderAssetBlocks(asset.blocks);
-    const text = cleanDisplayText([body, asset.aliases.length ? `别名：${asset.aliases.join('、')}` : ''].filter(Boolean).join('\n\n') || asset.title);
+    const text = cleanDisplayText([body, asset.aliases.length && `别名：${asset.aliases.join('、')}`].filter(Boolean).join('\n\n') || asset.title);
     return { title: asset.title, kind: asset.kind, text, excerpt: compactExcerpt(body || text), ...tags };
   }
   const body = cleanDisplayText(renderAssetBlocks(asset.blocks) || asset.title);
-  return { title: asset.title, ...(asset.kind === 'textbook' ? { kind: 'page' } : {}), text: body, excerpt: compactExcerpt(body), ...tags };
+  return { title: asset.title, ...compact({ kind: asset.kind === 'textbook' ? 'page' : undefined }), text: body, excerpt: compactExcerpt(body), ...tags };
 }

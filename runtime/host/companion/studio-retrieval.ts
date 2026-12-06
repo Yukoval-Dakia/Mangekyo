@@ -1,14 +1,19 @@
-import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
-import type { KeypointCandidate } from '../../../modules/companion/memory-keypoints.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
-import { isExtractedUnderstanding, extractedUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
+import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { memoryAssertion, memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
+import type { KeypointCandidate } from '../../../modules/companion/memory-keypoints.ts';
 import { matchesMemoryAssertionScope } from '../../../modules/companion/memory-slice.ts';
 import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import { retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput } from '../../../modules/companion/study-context.ts';
+import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
 import { compressKeypointText, dedupeWitnesses, isUlidToken } from '../../../modules/companion/views/recall-budget.ts';
+import { checkStudioExternalFact } from '../core/external-source-host.ts';
+import { purpose, purposeReader, toWitness } from '../core/identity.ts';
+import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { listMemoryHolds } from '../research/research-reads.ts';
+import { openUnderstandingCitations } from '../research/research-understanding.ts';
+import { openHypothesisObject } from './current-learning-object.ts';
 
-export type StudioRetrievalPorts = {
+type RetrievalAccessOverride = {
   readonly reader: { fact(id: ReturnType<typeof factId>, mode: { mode: 'following' }): Promise<FactSnapshot> };
   readonly checkRecipient: (fact: FactSnapshot) => Promise<unknown>;
   readonly openEdge: (id: string) => Promise<readonly GatewayWitness[] | undefined>;
@@ -23,7 +28,7 @@ type SoftPoint = KeypointCandidate & { lane: 'soft'; topic: 'misconception' | 'm
 type Driver = (tx: ReadTransaction, input: RetrievalInput, ports: {
   readonly now: Date; readonly held: ReadonlySet<string>;
   readonly openNode: (id: string) => Promise<GraphNode | undefined>;
-  readonly openEdge: StudioRetrievalPorts['openEdge'];
+  readonly openEdge: RetrievalAccessOverride['openEdge'];
   readonly openCandidate: (row: IndexCandidate) => Promise<{ point: SoftPoint; witnesses: readonly GatewayWitness[]; pedagogy: number; cluster?: string } | undefined>;
 }) => Promise<{ items: readonly RankedPoint[]; graph: { nodeCount: number; edgeCount: number; capped: boolean } }>;
 
@@ -36,10 +41,25 @@ const short = (value: unknown, cap: number) => (typeof value === 'string' ? comp
 const isConcept = (fact: FactSnapshot, data = record(fact)) =>
   (fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && typeof data.kind === 'string' && CONCEPTS.has(data.kind);
 
+function resolveAccess(tx: ReadTransaction, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride): RetrievalAccessOverride {
+  if (recipient !== 'learner' && typeof recipient !== 'function') return recipient;
+  const fn: WorkspaceSourceRecipient = recipient === 'learner' ? () => true : recipient;
+  const access = recipient === 'learner' ? { recipient: 'learner' as const } : { recipient: 'workspace' as const, maySend: recipient };
+  return {
+    reader: purposeReader(tx, fn),
+    checkRecipient: fact => checkStudioExternalFact(tx, fact, purpose, recipient),
+    openEdge: async id => (await openKnowledgeEdge(tx, id, access))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
+    openCitations: refs => openUnderstandingCitations(tx, refs, purpose, fn),
+    openObject: data => openHypothesisObject(tx, data, fn),
+    openSource: (id, track) => resolveSource(tx, id, { ...access, track }, 'following'),
+  };
+}
+
 export async function retrieveStudioContext(
-  tx: ReadTransaction, input: RetrievalInput, ports: StudioRetrievalPorts, driver: Driver,
+  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
   hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>,
 ) {
+  const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
   const reads = new Map<string, Promise<FactSnapshot | undefined>>();
   const open = (id: string) => {
@@ -47,8 +67,8 @@ export async function retrieveStudioContext(
     let read = reads.get(id);
     if (!read) {
       read = readAvailable(async () => {
-        const fact = await ports.reader.fact(factId(id), { mode: 'following' });
-        await ports.checkRecipient(fact);
+        const fact = await access.reader.fact(factId(id), { mode: 'following' });
+        await access.checkRecipient(fact);
         return fact;
       });
       reads.set(id, read);
@@ -67,7 +87,7 @@ export async function retrieveStudioContext(
         if (concept && typeof data.merged_into === 'string') return undefined;
         const label = concept ? short(data.title, 24) : undefined;
         const witnesses = [witness(fact)];
-        if (concept && !await ports.openSource(id, basis => witnesses.push(witness(basis)))) return undefined;
+        if (concept && !await access.openSource(id, basis => witnesses.push(witness(basis)))) return undefined;
         return { id, concept, witnesses, ...(label ? { label } : {}) };
       })();
       nodes.set(id, pending);
@@ -75,7 +95,7 @@ export async function retrieveStudioContext(
     return pending;
   };
   async function openEdge(id: string) {
-    const basis = await ports.openEdge(id);
+    const basis = await access.openEdge(id);
     if (!basis?.length || !basis.some(ref => ref.id === id)) return;
     for (const ref of basis) {
       const fact = await open(ref.id);
@@ -118,7 +138,7 @@ export async function retrieveStudioContext(
       const source = data.materialId ?? data.paperId;
       const head = short(data.head, 35);
       if (data.withdrawn === true || typeof source !== 'string' || !head ||
-          !await ports.openSource(source, value => basis.push(witness(value)))) return;
+          !await access.openSource(source, value => basis.push(witness(value)))) return;
       text = `最近标过「${head}」`;
       why = '学习者在原题或阅读中主动标注。';
       pedagogy = 0.65;
@@ -126,8 +146,8 @@ export async function retrieveStudioContext(
       if (isExtractedUnderstanding(fact.value)) {
         const assertion = extractedUnderstanding(fact.value);
         if (assertion.belief?.forgotten || !AUTHORS.has(assertion.kind) || (assertion.ttl && Date.parse(assertion.ttl) <= now.getTime())) return;
-        const citations = await ports.openCitations(assertion.evidence_refs);
-        const scope = citations.length === assertion.evidence_refs.length && citations.length ? await ports.openObject(assertion) : undefined;
+        const citations = await access.openCitations(assertion.evidence_refs);
+        const scope = citations.length === assertion.evidence_refs.length && citations.length ? await access.openObject(assertion) : undefined;
         if (!scope) return;
         basis.push(...scope, ...citations.flatMap(item => item.basis));
         text = short(assertion.text, 60);
@@ -162,7 +182,7 @@ export async function retrieveStudioContext(
       state = 'observed';
       cluster = crystal.conceptId;
     } else if (fact.type === 'activity.workbookAttempt') {
-      if (typeof data.paperId !== 'string' || !await ports.openSource(data.paperId, value => basis.push(witness(value)))) return;
+      if (typeof data.paperId !== 'string' || !await access.openSource(data.paperId, value => basis.push(witness(value)))) return;
       if (!Array.isArray(data.feedback) || !data.feedback.some(row => row && typeof row === 'object' && ['incorrect', 'partial'].includes(row.result))) return;
       text = '这次提交判出了失分题，可安排针对性检查';
       why = '依据有权限的正式判分。';

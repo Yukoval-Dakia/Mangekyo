@@ -4,24 +4,21 @@ export const compareText = (left: string, right: string): number => (left < righ
 export function purposeAllowed(purpose: readonly string[] | undefined, requiredPurpose: string | undefined): boolean {
   const needed = requiredPurpose?.trim();
   if (!needed) return true;
-  if (!purpose?.length) return false;
-  return purpose.some(entry => { const v = entry.trim(); return v === needed || v === 'all'; });
+  return Boolean(purpose?.some(entry => entry.trim() === needed || entry.trim() === 'all'));
 }
-export function addSetValue<K, V>(map: Map<K, Set<V>>, key: K, value: V): void {
+export function getOrInit<K, V>(map: Map<K, V>, key: K, create: () => V): V {
   let bucket = map.get(key);
-  if (!bucket) map.set(key, bucket = new Set());
-  bucket.add(value);
+  if (bucket === undefined) map.set(key, bucket = create());
+  return bucket;
 }
-export function pushMapValue<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  let bucket = map.get(key);
-  if (!bucket) map.set(key, bucket = []);
-  bucket.push(value);
-}
-export function indexLatestById<T extends { readonly id: FactId }>(items: readonly T[] | undefined): Map<FactId, T> {
-  const map = new Map<FactId, T>();
-  for (const item of items ?? []) map.set(item.id, item);
-  return map;
-}
+export const addSetValue = <K, V>(map: Map<K, Set<V>>, key: K, value: V): void => {
+  getOrInit(map, key, () => new Set()).add(value);
+};
+export const pushMapValue = <K, V>(map: Map<K, V[]>, key: K, value: V): void => {
+  getOrInit(map, key, () => []).push(value);
+};
+export const indexLatestById = <T extends { readonly id: FactId }>(items: readonly T[] | undefined): Map<FactId, T> =>
+  new Map((items ?? []).map(item => [item.id, item]));
 export function parseIsoMs(iso: string, label: string): number {
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) throw new Error(`${label} 不是合法的 ISO 时间戳。`);

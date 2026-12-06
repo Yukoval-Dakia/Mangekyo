@@ -1,6 +1,8 @@
-import type { Point, RetrievalTransaction, Witness } from './types.ts';
+import { isRecord, listLiveFactRows } from '@mangekyo/kernel';
+import { asReadTx, type Point, type RetrievalTransaction, type Witness } from './types.ts';
 
 const kinds = ['prereq_of', 'addresses_pitfall', 'contrasts_with', 'targets_concept', 'variant_of', 'supports', 'supersedes'] as const;
+const kindSet: ReadonlySet<string> = new Set(kinds);
 const MAX_NODES = 12;
 const MAX_EDGES = 24;
 export const PPR_DEFAULT_DAMPING = 0.85;
@@ -217,18 +219,19 @@ async function readEdgeWatermark(tx: RetrievalTransaction): Promise<EdgeWatermar
 }
 
 async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<string, GraphEdge[]>> {
-  const { rows } = await tx.query<GraphEdge>(
-    `SELECT f.id, r.data #>> '{from,sourceUse,id}' AS "from", r.data #>> '{to,sourceUse,id}' AS "to", r.data->>'kind' AS kind
-     FROM facts f
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     LEFT JOIN tombstones t ON t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id
-     WHERE f.learner_id=$1 AND f.type='content.knowledgeEdge' AND f.retracted_rev IS NULL
-       AND t.id IS NULL
-       AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all'] AND r.kind='value'
-       AND r.data->>'kind'=ANY($2::text[])`,
-    [tx.learner, kinds],
-  );
-  return buildAdjacencyMap(rows);
+  const rows = await listLiveFactRows(asReadTx(tx), { types: ['content.knowledgeEdge'], purpose: 'teaching' });
+  const edges: GraphEdge[] = [];
+  for (const row of rows) {
+    if (!isRecord(row.data)) continue;
+    const kind = typeof row.data.kind === 'string' ? row.data.kind : '';
+    if (!kindSet.has(kind)) continue;
+    const fromUse = isRecord(row.data.from) && isRecord(row.data.from.sourceUse) ? row.data.from.sourceUse : undefined;
+    const toUse = isRecord(row.data.to) && isRecord(row.data.to.sourceUse) ? row.data.to.sourceUse : undefined;
+    const from = typeof fromUse?.id === 'string' ? fromUse.id : '';
+    const to = typeof toUse?.id === 'string' ? toUse.id : '';
+    if (from && to) edges.push({ id: row.id, from, to, kind });
+  }
+  return buildAdjacencyMap(edges);
 }
 
 async function resolveAdjacencyIndex(tx: RetrievalTransaction): Promise<ReadonlyMap<string, readonly GraphEdge[]> | null> {
@@ -256,19 +259,7 @@ async function fetchEdges(
   adjIndex: ReadonlyMap<string, readonly GraphEdge[]> | null,
 ) {
   if (!roots.length || limit <= 0) return [];
-  if (adjIndex) return lookupFromAdjacency(adjIndex, roots, limit);
-  const { rows } = await tx.query<GraphEdge>(
-    `SELECT f.id, r.data #>> '{from,sourceUse,id}' AS "from", r.data #>> '{to,sourceUse,id}' AS "to", r.data->>'kind' AS kind
-      FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-      WHERE f.learner_id=$1 AND f.type='content.knowledgeEdge' AND f.retracted_rev IS NULL
-        AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all'] AND r.kind='value'
-        AND r.data->>'kind'=ANY($2::text[])
-        AND (r.data#>>'{from,sourceUse,id}'=ANY($3::text[]) OR r.data#>>'{to,sourceUse,id}'=ANY($3::text[]))
-        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-      LIMIT $4`,
-    [tx.learner, kinds, roots, limit],
-  );
-  return [...rows].sort((a, b) => (EDGE_ORDER[a.kind] ?? 3) - (EDGE_ORDER[b.kind] ?? 3) || a.id.localeCompare(b.id));
+  return lookupFromAdjacency(adjIndex ?? await loadLearnerEdgeAdjacency(tx), roots, limit);
 }
 
 const summaries: Readonly<Record<string, (from: string, to: string, moved: string) => string>> = {

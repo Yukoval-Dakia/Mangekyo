@@ -1,14 +1,13 @@
 import {
   canonicalJsonString, factId, isFactUnavailable,
-  type BusWitness, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
+  type BusWitness, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 
 type ErrorFactory = () => Error;
 type TextErrorFactory = (reason: 'type' | 'invalid' | 'storage' | 'length') => Error;
 type TextOptions = {
-  readonly limit?: number; readonly requireNonempty?: boolean;
-  readonly preserveWhitespace?: boolean; readonly trimBeforeStorage?: boolean;
-  readonly storable?: boolean; readonly storageBeforeLength?: boolean;
+  readonly limit?: number; readonly requireNonempty?: boolean; readonly preserveWhitespace?: boolean;
+  readonly trimBeforeStorage?: boolean; readonly storable?: boolean; readonly storageBeforeLength?: boolean;
 };
 
 export const INT32_MAX = 2_147_483_647;
@@ -22,8 +21,7 @@ export const isPlainObject = (value: unknown): value is Record<string, unknown> 
 export const isStorable = (value: string): boolean => value.isWellFormed() && !value.includes('\u0000');
 export const isPositiveRevision = (value: unknown): value is Revision =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
-export const isInt32Revision = (value: unknown): value is Revision =>
-  isPositiveRevision(value) && value <= INT32_MAX;
+export const isInt32Revision = (value: unknown): value is Revision => isPositiveRevision(value) && value <= INT32_MAX;
 export const isUlid = (value: unknown): value is string => typeof value === 'string' && ULID_PATTERN.test(value);
 export const isTick = (value: unknown): value is Tick => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value);
 export const isDurationMs = (value: unknown, min = 0): value is number =>
@@ -43,28 +41,26 @@ export const sameRevisionRef = (
   actual: { readonly id: string; readonly rev: number } | undefined,
   expected: { readonly id: string; readonly rev: number },
 ): boolean => actual?.id === expected.id && actual.rev === expected.rev;
-
-export const recordParser = (invalid: ErrorFactory) => (input: unknown): Record<string, unknown> => {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw invalid();
-  return input as Record<string, unknown>;
-};
-
 export const optionalRecord = (input: unknown): Record<string, unknown> | undefined =>
   input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : undefined;
-
-export const exactRecordParser = (invalid: ErrorFactory) =>
-  (input: unknown, names: readonly string[]): Record<string, unknown> => {
-    const row = optionalRecord(input);
-    if (!row || Object.keys(row).length !== names.length || names.some(name => !Object.hasOwn(row, name))) {
-      throw invalid();
-    }
-    return row;
-  };
-
-export const unknownFieldsParser = (invalid: ErrorFactory) =>
-  (value: Record<string, unknown>, allowed: readonly string[]): void => {
-    if (Object.keys(value).some(key => !allowed.includes(key))) throw invalid();
-  };
+export const recordAt = (input: unknown, ...keys: readonly string[]): Record<string, unknown> | undefined =>
+  keys.reduce<Record<string, unknown> | undefined>((cur, key) => optionalRecord(cur?.[key]), optionalRecord(input));
+export const asRecords = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.map(optionalRecord).filter((row): row is Record<string, unknown> => row !== undefined) : [];
+export const asReadTx = (tx: unknown): ReadTransaction => tx as ReadTransaction;
+export const recordParser = (invalid: ErrorFactory) => (input: unknown): Record<string, unknown> => {
+  const row = optionalRecord(input);
+  if (!row) throw invalid();
+  return row;
+};
+export const exactRecordParser = (invalid: ErrorFactory) => (input: unknown, names: readonly string[]): Record<string, unknown> => {
+  const row = optionalRecord(input);
+  if (!row || Object.keys(row).length !== names.length || names.some(name => !Object.hasOwn(row, name))) throw invalid();
+  return row;
+};
+export const unknownFieldsParser = (invalid: ErrorFactory) => (value: Record<string, unknown>, allowed: readonly string[]): void => {
+  if (Object.keys(value).some(key => !allowed.includes(key))) throw invalid();
+};
 
 export function textValue(value: unknown, invalid: TextErrorFactory, options: TextOptions): string {
   if (typeof value !== 'string') throw invalid('type');
@@ -72,13 +68,8 @@ export function textValue(value: unknown, invalid: TextErrorFactory, options: Te
   if ((options.requireNonempty ?? true) && !result.trim()) throw invalid('invalid');
   const tooLong = options.limit !== undefined && result.length > options.limit;
   const unstorable = (options.storable ?? true) && !isStorable(options.trimBeforeStorage ? result : value);
-  if (options.storageBeforeLength === true) {
-    if (unstorable) throw invalid('storage');
-    if (tooLong) throw invalid('length');
-  } else {
-    if (tooLong) throw invalid('length');
-    if (unstorable) throw invalid('storage');
-  }
+  if (options.storageBeforeLength === true ? unstorable : tooLong) throw invalid(options.storageBeforeLength === true ? 'storage' : 'length');
+  if (options.storageBeforeLength === true ? tooLong : unstorable) throw invalid(options.storageBeforeLength === true ? 'length' : 'storage');
   return result;
 }
 
@@ -86,47 +77,44 @@ export const positiveRevision = (value: unknown, invalid: ErrorFactory): Revisio
   if (!isPositiveRevision(value)) throw invalid();
   return value;
 };
-
 export const int32Revision = (value: unknown, invalid: ErrorFactory): Revision => {
   if (!isInt32Revision(value)) throw invalid();
   return value;
 };
-
 export const patternParser = (pattern: RegExp, invalid: ErrorFactory) => (value: unknown): string => {
   if (typeof value !== 'string' || !pattern.test(value)) throw invalid();
   return value;
 };
-
 export const factIdParser = (invalid: ErrorFactory) => (value: unknown): FactId => {
   if (typeof value !== 'string') throw invalid();
   return factId(value);
 };
-
+export const tryFactId = (value: unknown): FactId | undefined =>
+  typeof value === 'string' && value ? tryOr(() => factId(value)) : undefined;
 export function parseEnum<T extends string>(value: unknown, choices: readonly T[], invalid: ErrorFactory): T {
   const match = choices.find(option => option === value);
   if (match === undefined) throw invalid();
   return match;
 }
-
 export function parseFinite(value: unknown, invalid: ErrorFactory): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid();
   return value === 0 ? 0 : value;
 }
-
 export function utcTimestamp(value: unknown, invalid: ErrorFactory, catchInvalidDate = false): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw invalid();
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime()) && catchInvalidDate) throw invalid();
-  if (parsed.toISOString() !== value) throw invalid();
+  if ((catchInvalidDate && Number.isNaN(parsed.getTime())) || parsed.toISOString() !== value) throw invalid();
   return value;
 }
 
+export const compareAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export const compareCreatedId = (a: { readonly createdTick: string; readonly id: string }, b: { readonly createdTick: string; readonly id: string }) =>
+  a.createdTick === b.createdTick ? compareAscii(a.id, b.id) : BigInt(a.createdTick) < BigInt(b.createdTick) ? -1 : 1;
 export function pushToMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
   else map.set(key, [value]);
 }
-
 export function memoAsync<Args extends unknown[], Value>(fn: (...args: Args) => Promise<Value>) {
   const cache = new Map<string, Promise<Value>>();
   return (...args: Args) => {
@@ -136,36 +124,27 @@ export function memoAsync<Args extends unknown[], Value>(fn: (...args: Args) => 
     return pending;
   };
 }
-
 export function tryOr<T>(fn: () => T): T | undefined {
   try { return fn(); }
   catch { return undefined; }
 }
-
 export async function openFactOrNull(
   read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> },
-  id: FactId,
-  options: Parameters<ReadContext['fact']>[1] = { mode: 'following' },
+  id: FactId, options: Parameters<ReadContext['fact']>[1] = { mode: 'following' },
   unavailable: (error: unknown) => boolean = isFactUnavailable,
 ): Promise<FactSnapshot | undefined> {
-  try {
-    return await read.fact(id, options);
-  } catch (error) {
+  try { return await read.fact(id, options); }
+  catch (error) {
     if (unavailable(error)) return undefined;
     throw error;
   }
 }
-
-export function busWitnessOf(
-  fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>,
-  mode: 'pinned' | 'following' = 'following',
-): BusWitness {
-  return { learner: fact.ref.learner, id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, type: fact.type, mode };
-}
-
-export function scoreToVerdict(earned: number, maximum: number): 'correct' | 'partial' | 'incorrect' {
-  return earned === maximum ? 'correct' : earned > 0 ? 'partial' : 'incorrect';
-}
+export const busWitnessOf = (
+  fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>, mode: 'pinned' | 'following' = 'following',
+): BusWitness => ({ learner: fact.ref.learner, id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, type: fact.type, mode });
+export const factRefMeta = (fact: Pick<FactSnapshot<unknown>, 'ref' | 'type'>) => ({ id: fact.ref.id, rev: fact.ref.rev, type: fact.type });
+export const scoreToVerdict = (earned: number, maximum: number): 'correct' | 'partial' | 'incorrect' =>
+  earned === maximum ? 'correct' : earned > 0 ? 'partial' : 'incorrect';
 
 type ScoreCriterion = { readonly criterionId: string; readonly maximum: number | null };
 type ScoreOutcome = { readonly itemId: string; readonly criterionId: string; readonly state: string; readonly earned?: number };
@@ -175,22 +154,19 @@ export function scoreReleaseItem(
   mode: 'scored-only' | 'strict' | 'all-scored' = 'strict',
 ): { readonly earned: number; readonly maximum: number } | undefined {
   const itemOutcomes = outcomes.filter(o => o.itemId === itemId);
-  if (mode === 'scored-only' || mode === 'all-scored') {
+  if (mode !== 'strict') {
     const scored = mode === 'scored-only' ? itemOutcomes.filter(o => o.state === 'scored') : itemOutcomes;
     const expected = mode === 'scored-only' ? criteria.filter(c => c.maximum !== null) : criteria;
     if ((mode === 'scored-only' && !expected.length) || scored.length !== expected.length ||
         (mode === 'all-scored' && scored.some(o => o.state !== 'scored'))) return undefined;
-    return {
-      earned: scored.reduce((sum, o) => sum + (o.earned ?? 0), 0),
-      maximum: expected.reduce((sum, c) => sum + (c.maximum ?? 0), 0),
-    };
+    return { earned: scored.reduce((s, o) => s + (o.earned ?? 0), 0), maximum: expected.reduce((s, c) => s + (c.maximum ?? 0), 0) };
   }
   let earned = 0;
   let maximum = 0;
   for (const c of criteria) {
     const matched = itemOutcomes.filter(o => o.criterionId === c.criterionId);
-    if (matched.length !== 1) return undefined;
-    const o = matched[0]!;
+    const o = matched.length === 1 ? matched[0] : undefined;
+    if (!o) return undefined;
     if (c.maximum === null) {
       if (o.state !== 'qualitative') return undefined;
       continue;

@@ -10,7 +10,7 @@ import { openTransparency } from '../../research/transparency.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedDerivationSlot, studioPgTest } from './fixtures/studio-pg.ts';
-import { openRelationReview } from '../../knowledge/workspace-relation.ts';
+import { openRelationReview } from '../../knowledge/organizer.ts';
 
 studioPgTest('serves /api/ai/activity, /api/knowledge/graph, and /api/memory/overview with real-time revocation and honest unknown', async db => {
     const mods = await loadStudioTestModules('activity', 'capture', 'companion', 'content', 'learner'), [, capture, , content] = mods, externalHost = openStudioExternalSourceHost(db, capture), connectorId = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!.descriptor.id;

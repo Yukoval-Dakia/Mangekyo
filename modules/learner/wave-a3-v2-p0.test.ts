@@ -165,14 +165,38 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
     const paperObj = opts?.noSourceRef ? { ...relPaper, questions: [{ id: 'i1', kind: 'rubric', prompt: 'q', rubric: 'r', rubricVersion: 'rubric-v1', explanation: null }] } : opts?.subsetSplit ? ungradedPaper : relPaper;
     const attObj = opts?.noSourceRef ? { ...attVal, paper: paperObj, feedback: [{ questionId: 'i1', result: 'pending', answer: '0', expected: { kind: 'rubric', rubric: 'r', rubricVersion: 'rubric-v1' }, explanation: null }] } : opts?.subsetSplit ? { ...attVal, paper: paperObj, answers: { i1: '1' }, feedback: [{ questionId: 'i1', result: 'correct', answer: '1', expected: { kind: 'exact', values: ['1'] }, explanation: null }] } : attVal;
     let sawSql = false, splitWeight: number | undefined;
-    function query<Row>(sql: string): Promise<{ rows: readonly Row[] }>;
-    async function query(sql: string) {
+    function query<Row>(sql: string, params?: readonly unknown[]): Promise<{ rows: readonly Row[] }>;
+    async function query(sql: string, params: readonly unknown[] = []) {
+      const types = Array.isArray(params[1]) ? (params[1] as string[]) : [];
+      const permitId = u(8);
+      const presData = { kind: 'question', phase: 'displayed', paper: { id: paperId, rev: 1 }, items: ['i1'], permit: permitId };
       return { rows:
         sql.includes('FROM derivations d') ? (sawSql = sql.includes("scope_keys->'submissionRef'->>'id'") && sql.includes("d.value->>'kind'='value'"), formalRows)
-        : sql.includes('question_displayed') ? [{ question_displayed: true, printed: false, solution_presented: false, prior_attempt_feedback: false }]
-        : sql.includes('cross_help') ? [{ seen: false, cross_help: false }]
-        : sql.includes('submitted_at') ? [{ tick: '3', recorded_tick: '3', unchanged: true, submitted_at: attVal.submittedAt, condition: null }]
-        : sql.includes('FROM fact_revs WHERE') ? [{ tick: '2' }] : sql.includes('FROM facts f') ? [{ id: subId, type: 'activity.workbookAttempt' }] : [] };
+        : sql.includes('AS revision_purpose') ? (params[1] === permitId ? [{ type: 'activity.workbookPermit', current_rev: 1, access_epoch: '9', purpose: ['storage'], retracted_rev: null, rev: 1, kind: 'value', revision_purpose: ['storage'], data: {}, equivalent_rev: 1 }] : [])
+        : sql.includes('JOIN commands c') ? (
+          params[1] === subId
+            ? [{ rev: 1, priorRev: null, author: 'learner', data: attObj, commandId: 'cmd-sub', commandType: 'activity.submitWorkbookAttempt', commandInput: { input: { data: { submittedAt: attVal.submittedAt } } } }]
+            : params[1] === 'pres-1'
+              ? [{ rev: 1, priorRev: null, author: 'learner', data: presData, commandId: 'cmd-pres', commandType: 'activity.recordWorkbookPresentation', commandInput: {} }]
+              : []
+        )
+        : sql.includes('AS "currentRev"') && sql.includes('FROM facts WHERE') ? (
+          types.flatMap(id => id === 'pres-1'
+            ? [{ id: 'pres-1', type: 'activity.workbookPresentation', currentRev: 1, retractedRev: null, accessEpoch: '9' }]
+            : id === subId ? [{ id: subId, type: 'activity.workbookAttempt', currentRev: 1, retractedRev: null, accessEpoch: '9' }] : [])
+        )
+        : sql.includes('FROM fact_revs source') ? types.map(id => ({ fact_id: id, author: 'learner', tick: id === 'pres-1' ? '2' : id === paperId ? '1' : '3' }))
+        : sql.includes('r.data AS value') ? types.flatMap((id): { id: string; value: unknown }[] => id === 'pres-1' ? [{ id: 'pres-1', value: presData }] : id === subId ? [{ id: subId, value: attObj }] : [])
+        : sql.includes('FROM facts f JOIN fact_revs r') ? (
+          types.includes('activity.workbookPresentation')
+            ? [{ id: 'pres-1', type: 'activity.workbookPresentation', currentRev: 1, accessEpoch: '9', purpose: ['teaching'], createdTick: '2', changedTick: '2', data: presData }]
+            : []
+        )
+        : sql.includes('FROM fact_revs WHERE') ? [{ tick: params[1] === paperId ? '1' : params[1] === 'pres-1' ? '2' : '3', author: 'learner' }]
+        : sql.includes('FROM facts f') ? [
+          ...(types.includes('activity.workbookAttempt') ? [{ id: subId, type: 'activity.workbookAttempt' }] : []),
+          ...(types.includes('activity.workbookPresentation') ? [{ id: 'pres-1', type: 'activity.workbookPresentation' }] : []),
+        ] : [] };
     }
     const tx = { learner: lr, query };
     const read = { fact: async (id: FactId) => { if (opts?.denyId && id === opts.denyId) throw Object.assign(new Error('denied'), { name: 'FactReadDeniedError' });

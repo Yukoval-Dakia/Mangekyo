@@ -7,17 +7,17 @@ import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { closeServer, freePort, jsonBody, listenLoopback, startMockServer, uploadForm } from '../../companion/test/fixtures/studio-http.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
-import { createHostCoreHttp } from '../../core/http.ts';
+import { createHostCoreHttp } from '../../companion/http.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { handleIntakeRequest, openIntake } from '../../core/intake.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
-import { openVisionIntakeWork } from '../../knowledge/intake-vision.ts';
+import { openVisionIntakeWork } from '../../core/intake-vision.ts';
 import { startStudioHttp } from '../../companion/test/fixtures/studio-http.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openWorkbook } from '../workbook.ts';
 import { openCapturePapers } from '../capture-papers.ts';
-import { paperProcessReviewRoutePack } from '../paper-process-review.ts';
+import { paperProcessReviewRoutePack } from '../capture-papers.ts';
 import { registerBlindDropRoutes } from '../index.ts';
 
 const requireImage = createRequire(new URL('../../../../executors/document-extraction/package.json', import.meta.url));

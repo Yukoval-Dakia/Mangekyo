@@ -9,6 +9,7 @@ type ExternalObservation = { lastEditedTime: string; contentDigest: string };
 type ExternalRefreshTarget = { id: string; expectedRev: number; accessEpoch: string; selectionId: string };
 type ClockOnly = { selectionEpoch: string; observation: ExternalObservation };
 type ExternalRefreshInput = ExternalRefreshTarget & (ClockOnly | { envelope: SourceEnvelope });
+type FactSnapshotRev = Awaited<ReturnType<ExternalFactReader['fact']>>['ref']['rev'];
 
 export class UnchangedExternalSourceError extends Error {
   readonly code = 'external_source_unchanged';
@@ -31,10 +32,8 @@ export function externalResourceObservation(input: unknown) {
   const row = externalRecord(input);
   if (typeof row.sourceId !== 'string') throw new Error('外部页观测缺少原件标识。');
   return {
-    sourceId: factId(row.sourceId),
-    selectionEpoch: externalEpoch(row.selectionEpoch),
-    lastEditedTime: externalTimestamp(row.lastEditedTime),
-    contentDigest: sha256(row.contentDigest),
+    sourceId: factId(row.sourceId), selectionEpoch: externalEpoch(row.selectionEpoch),
+    lastEditedTime: externalTimestamp(row.lastEditedTime), contentDigest: sha256(row.contentDigest),
   };
 }
 
@@ -60,8 +59,7 @@ export async function prepareExternalRefreshInput(
 }
 
 export async function compareExternalObservation(
-  read: ExternalFactReader, sourceId: FactId, source: SourceEnvelope,
-  incoming: ClockOnly | { envelope: SourceEnvelope },
+  read: ExternalFactReader, sourceId: FactId, source: SourceEnvelope, incoming: ClockOnly | { envelope: SourceEnvelope },
 ) {
   const prior = await resourceVersion(source);
   const selectionEpoch = source.sourceSelectionEpoch;
@@ -81,8 +79,7 @@ export async function compareExternalObservation(
   const raw = 'envelope' in incoming;
   if (!raw && incoming.selectionEpoch !== selectionEpoch) throw new Error('外部观测代次已变更。');
   const next = raw ? await resourceVersion(incoming.envelope) : incoming.observation;
-  if (next.lastEditedTime < floor.lastEditedTime ||
-      (next.lastEditedTime === floor.lastEditedTime && next.contentDigest !== floor.contentDigest)) {
+  if (next.lastEditedTime < floor.lastEditedTime || (next.lastEditedTime === floor.lastEditedTime && next.contentDigest !== floor.contentDigest)) {
     throw new Error('外部页面观测已过时或同一版本不一致。');
   }
   if (raw) {
@@ -99,5 +96,3 @@ export async function compareExternalObservation(
     ? [{ kind: 'revise' as const, id, expectedRev: marker.rev, data }]
     : [{ kind: 'create' as const, id, factType: externalResourceObservationType, data, purpose: ['storage'] }];
 }
-
-type FactSnapshotRev = Awaited<ReturnType<ExternalFactReader['fact']>>['ref']['rev'];

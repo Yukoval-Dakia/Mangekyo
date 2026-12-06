@@ -5,7 +5,7 @@ import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeUseKey, openKnowledgeEdgeRevision,
   parseKnowledgeEdge, readKnowledgeUse, sourceUse, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
-import { choice, fields, hasPurpose, list, pageId, record, revision, text } from './parse.ts';
+import { choice, dedupeBy, fields, hasPurpose, list, pageId, record, revision, sourceUseOf, text } from './parse.ts';
 
 export const evolveGraphCommand = 'content.evolveGraph';
 export const splitConceptHierarchyEdgeId = (child: string, parent: string) =>
@@ -50,8 +50,7 @@ export function parseGraphEvolution(input: unknown) {
 
 export type GraphEvolution = ReturnType<typeof parseGraphEvolution>;
 
-const witness = (fact: FactSnapshot): KnowledgeSourceUse => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
-const uniqueUses = (uses: readonly KnowledgeSourceUse[]) => [...new Map(uses.map(use => [knowledgeUseKey(use), use])).values()];
+const uniqueUses = (uses: readonly KnowledgeSourceUse[]) => dedupeBy(uses, knowledgeUseKey);
 
 function readForPurposes(read: ReadContext, purposes: readonly string[]): ReadContext {
   const verify = (fact: FactSnapshot<unknown>) => {
@@ -75,8 +74,7 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
   if (redirects.length || snapshot.ref.rev !== expectedRev) throw new Error(`Fact revision conflict: ${id}`);
   if (children.some(child => child.entity.kind !== entity.kind)) throw new Error('子实体须与原实体同类。');
-
-  const parent = witness(snapshot);
+  const parent = sourceUseOf(snapshot);
   const writes: FactWrite[] = [];
   for (const child of children) {
     const sources = uniqueUses([parent, ...child.sources]);
@@ -92,7 +90,7 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   }
   for (const item of reattachments) {
     const current = await ctx.read.fact(item.edge.id, { mode: 'following' });
-    if (knowledgeUseKey(witness(current)) !== knowledgeUseKey(item.edge)) throw new Error(`Fact revision conflict: ${item.edge.id}`);
+    if (knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(item.edge)) throw new Error(`Fact revision conflict: ${item.edge.id}`);
     if (current.ref.rev !== 1) throw new Error('关系已有修订，请保留其标注并单独审查。');
     if (current.purpose.some(p => !purposes.includes(p))) throw new KnowledgeEdgeBasisError('子概念没有覆盖原关系的用途。');
     const edgeAccess = { ...ctx, read: readForPurposes(ctx.read, current.purpose) };
@@ -117,6 +115,5 @@ async function splitKnowledgeEntity(ctx: CommandContext, input: Extract<GraphEvo
   return writes;
 }
 
-export async function evolveGraph(ctx: CommandContext, input: GraphEvolution): Promise<readonly FactWrite[]> {
-  return input.action === 'merge' ? mergeKnowledgeEntity(ctx, input) : splitKnowledgeEntity(ctx, input);
-}
+export const evolveGraph = (ctx: CommandContext, input: GraphEvolution): Promise<readonly FactWrite[]> =>
+  input.action === 'merge' ? mergeKnowledgeEntity(ctx, input) : splitKnowledgeEntity(ctx, input);

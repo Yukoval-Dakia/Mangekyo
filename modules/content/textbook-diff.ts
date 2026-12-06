@@ -52,35 +52,29 @@ export function checkTargets(
   edits: TextbookRevision['edits'],
 ) {
   if (current.archived) throw new Error('教材已归档。');
+  const baseById = new Map(base.blocks.map(b => [b.id, b]));
+  const currentById = new Map(current.blocks.map(b => [b.id, b]));
   const inserted = new Set<string>();
   for (const edit of edits) {
-    const before = base.blocks.find(block => block.id === edit.blockId);
-    const after = current.blocks.find(block => block.id === edit.blockId);
-    if (JSON.stringify(before) !== JSON.stringify(after) ||
-        (edit.kind === 'move' && !sameTextbookBlockPosition(base, current, edit.blockId))) {
-      throw new Error(`教材差异的目标已变更：${edit.blockId}`);
-    }
-    if ((edit.kind === 'insert' || edit.kind === 'insert_after') &&
-        (current.retiredBlockIds?.includes(edit.blockId) || current.movedBlocks?.some(move => move.blockId === edit.blockId))) {
+    const isInsert = edit.kind === 'insert' || edit.kind === 'insert_after';
+    if (JSON.stringify(baseById.get(edit.blockId)) !== JSON.stringify(currentById.get(edit.blockId)) ||
+        (edit.kind === 'move' && !sameTextbookBlockPosition(base, current, edit.blockId)) ||
+        (isInsert && (current.retiredBlockIds?.includes(edit.blockId) || current.movedBlocks?.some(move => move.blockId === edit.blockId)))) {
       throw new Error(`教材差异的目标已变更：${edit.blockId}`);
     }
     for (const id of textbookPositionAnchors(edit)) {
       if (inserted.has(id)) continue;
-      const original = base.blocks.find(block => block.id === id);
-      const latest = current.blocks.find(block => block.id === id);
-      if (!original || !latest || original.parentId !== latest.parentId) {
-        throw new Error(`教材差异的位置已变更：${id}`);
-      }
+      const original = baseById.get(id);
+      const latest = currentById.get(id);
+      if (!original || !latest || original.parentId !== latest.parentId) throw new Error(`教材差异的位置已变更：${id}`);
     }
-    if (edit.kind === 'insert' || edit.kind === 'insert_after') inserted.add(edit.blockId);
+    if (isInsert) inserted.add(edit.blockId);
   }
 }
 
 export function rebaseTextbookProposal(
-  base: ReturnType<typeof textbookPageFrom>,
-  current: ReturnType<typeof textbookPageFrom>,
-  currentRev: TextbookRevision['expectedRev'],
-  revision: TextbookRevision,
+  base: ReturnType<typeof textbookPageFrom>, current: ReturnType<typeof textbookPageFrom>,
+  currentRev: TextbookRevision['expectedRev'], revision: TextbookRevision,
 ): TextbookRevision {
   if (currentRev === revision.expectedRev) return revision;
   checkTargets(base, current, revision.edits);
@@ -88,8 +82,7 @@ export function rebaseTextbookProposal(
 }
 
 export function filterRebasedPreviewItems(
-  base: ReturnType<typeof textbookPageFrom>,
-  current: ReturnType<typeof textbookPageFrom>,
+  base: ReturnType<typeof textbookPageFrom>, current: ReturnType<typeof textbookPageFrom>,
   items: Awaited<ReturnType<typeof previewTextbookRevision>>['items'],
 ) {
   const byId = new Map(items.map(item => [item.edit.blockId, item]));
@@ -103,10 +96,7 @@ export function filterRebasedPreviewItems(
         checkTargets(base, current, [...checked, edit]);
         checked.push(edit);
       } catch (error) {
-        updated.set(edit.blockId, {
-          edit, before: item.before, state: 'invalid',
-          reason: error instanceof Error ? error.message : '教材已更新。',
-        });
+        updated.set(edit.blockId, { edit, before: item.before, state: 'invalid', reason: error instanceof Error ? error.message : '教材已更新。' });
       }
     }
   }

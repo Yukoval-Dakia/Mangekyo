@@ -1,3 +1,5 @@
+import { compact, dedupeBy } from './views/parse.ts';
+
 export const READING_PREFLIGHT_VERSION = 'reading_preflight@1' as const;
 
 export type VerbatimGroundingCheck = {
@@ -34,6 +36,7 @@ export type ReadingPreflightSheet = {
 const MAX_PREREQ_MICRO_PATCHES = 2;
 const normalizeVerbatim = (raw: string) => raw.replace(/\r\n?/g, '\n').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, '').trim();
 const splitSentences = (raw: string) => raw.split(/[。！？!?\n]+/u).map(p => p.trim()).filter(p => p.length >= 2);
+const statusOrder = (a: 'weak' | 'shaky', b: 'weak' | 'shaky') => (a === b ? 0 : a === 'weak' ? -1 : 1);
 
 /** Verifies that an authored excerpt and cited quotes appear verbatim in the canonical passage. */
 export function verifyVerbatimGrounding(authoredExcerpt: string, canonicalPassage: string, citedQuotes: readonly string[] = []): VerbatimGroundingCheck {
@@ -51,10 +54,7 @@ export function verifyVerbatimGrounding(authoredExcerpt: string, canonicalPassag
       reason: ok ? '选段与权威原文逐字一致。' : '选段为空或未命中权威原文。',
     };
   }
-  const ungrounded = units.filter(s => {
-    const norm = normalizeVerbatim(s);
-    return !norm || !normSource.includes(norm);
-  });
+  const ungrounded = units.filter(s => !normalizeVerbatim(s) || !normSource.includes(normalizeVerbatim(s)));
   const matched = units.length - ungrounded.length;
   const grounded = ungrounded.length === 0;
   return {
@@ -72,37 +72,29 @@ export function buildReadingPreflight(input: ReadingPreflightInput): ReadingPref
     : sec.density === 'high'
       ? { sectionId: sec.id, heading: sec.heading, action: 'read_carefully', reason: `核心高密段：${sec.coreClaim}` }
       : { sectionId: sec.id, heading: sec.heading, action: 'skim', reason: `主干过渡段：抓结论「${sec.coreClaim}」即可快速推进。` });
-  const seenTerms = new Set<string>();
-  const termDecoder: TermDecoderItem[] = [];
   const masteryMap = input.learnerMastery ?? {};
-  const seenPrereqs = new Set<string>();
-  const prereqCandidates: PrereqMicroPatch[] = [];
-  for (const sec of input.sections) {
-    for (const item of sec.terms ?? []) {
+  const termDecoder = dedupeBy(
+    input.sections.flatMap(sec => (sec.terms ?? []).flatMap(item => {
       const term = item.term.trim();
-      const k = `${term.toLowerCase()}|${(item.symbol ?? '').trim()}`;
-      if (!term || seenTerms.has(k)) continue;
-      seenTerms.add(k);
-      termDecoder.push({ term, ...(item.symbol ? { symbol: item.symbol.trim() } : {}), plainMeaning: item.plainMeaning.trim() });
-    }
-    for (const prereqId of sec.prereqIds ?? []) {
-      if (seenPrereqs.has(prereqId)) continue;
+      return term ? [{ term, ...compact({ symbol: item.symbol ? item.symbol.trim() : undefined }), plainMeaning: item.plainMeaning.trim() }] : [];
+    })),
+    item => `${item.term.toLowerCase()}|${item.symbol ?? ''}`, true,
+  );
+  const prereqMicroPatches = dedupeBy(
+    input.sections.flatMap(sec => (sec.prereqIds ?? []).flatMap(prereqId => {
       const m = masteryMap[prereqId];
-      if (!m || m.state !== 'observed' || m.status === 'steady') continue;
-      seenPrereqs.add(prereqId);
-      prereqCandidates.push({
+      return m && m.state === 'observed' && m.status !== 'steady' ? [{
         prereqId, label: m.label?.trim() || prereqId, status: m.status,
         patch: m.patchHint?.trim() || `阅读「${sec.heading}」前用 30 秒回看「${m.label ?? prereqId}」的定义与边界条件。`,
-      });
-    }
-  }
-  prereqCandidates.sort((a, b) => (a.status === b.status ? 0 : a.status === 'weak' ? -1 : 1));
+      }] : [];
+    })),
+    item => item.prereqId, true,
+  ).sort((a, b) => statusOrder(a.status, b.status)).slice(0, MAX_PREREQ_MICRO_PATCHES);
   const stepBridgeTape: StepBridgeTapeItem[] = input.sections.flatMap(sec =>
     sec.jumpStep ? [{ sectionId: sec.id, heading: sec.heading, ...sec.jumpStep }] : []);
   return {
     methodVersion: READING_PREFLIGHT_VERSION, materialId: input.materialId, title: input.title,
-    collapsible: true, hasPreReadingQuiz: false, skimRoute, termDecoder,
-    prereqMicroPatches: prereqCandidates.slice(0, MAX_PREREQ_MICRO_PATCHES), stepBridgeTape,
+    collapsible: true, hasPreReadingQuiz: false, skimRoute, termDecoder, prereqMicroPatches, stepBridgeTape,
   };
 }
 
@@ -117,8 +109,6 @@ export function selectReadingPrerequisites<T>(candidates: readonly (Pick<PrereqM
   const eligible = candidates.flatMap(({ prereqId, label, relation, state, status, evidence, explanations }) =>
     state === 'observed' && (status === 'weak' || status === 'shaky') && evidence && explanations.length === 1
       ? [{ prereqId, label, status, evidence, explanation: explanations[0]!, relation }] : []);
-  eligible.sort((a, b) => (a.status === b.status ? 0 : a.status === 'weak' ? -1 : 1) || b.relation - a.relation || a.prereqId.localeCompare(b.prereqId));
-  const seen = new Set<string>();
-  return eligible.filter(({ prereqId }) => !seen.has(prereqId) && seen.add(prereqId))
-    .slice(0, MAX_PREREQ_MICRO_PATCHES).map(({ relation: _relation, ...row }) => row);
+  eligible.sort((a, b) => statusOrder(a.status, b.status) || b.relation - a.relation || a.prereqId.localeCompare(b.prereqId));
+  return dedupeBy(eligible, r => r.prereqId, true).slice(0, MAX_PREREQ_MICRO_PATCHES).map(({ relation: _relation, ...row }) => row);
 }

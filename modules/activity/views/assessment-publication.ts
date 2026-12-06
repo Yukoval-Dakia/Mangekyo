@@ -22,25 +22,21 @@ export type TrustedAssessmentPublicationSample = { readonly sampleRef: Assessmen
 export type AssessmentPublicationRun =
   | { readonly state: 'pending' | 'failed'; readonly reason: string }
   | {
-    readonly state: 'completed'; readonly witnessRef: AssessmentRevisionRef;
-    readonly sampleRef: AssessmentRevisionRef; readonly receiptRef: AssessmentRevisionRef;
-    readonly evaluators: readonly { readonly criterionId: string; readonly evaluator: AssessmentEvaluatorRef }[];
-    readonly actual: unknown;
+    readonly state: 'completed'; readonly witnessRef: AssessmentRevisionRef; readonly sampleRef: AssessmentRevisionRef; readonly receiptRef: AssessmentRevisionRef;
+    readonly evaluators: readonly { readonly criterionId: string; readonly evaluator: AssessmentEvaluatorRef }[]; readonly actual: unknown;
   };
 export type VerifiedAssessmentPublicationEvidence = {
   readonly witness: AssessmentPublicationWitness;
   readonly samples: readonly { readonly sample: TrustedAssessmentPublicationSample; readonly run?: AssessmentPublicationRun }[];
 };
 export type ReadVerifiedAssessmentPublicationEvidence = (target: AssessmentPublicationTarget) => VerifiedAssessmentPublicationEvidence | null | undefined;
-
 type AssessmentPublicationIssue = {
   readonly stage: 'release' | 'witness' | 'contract' | 'coverage' | 'plan' | 'submission' | 'expected' | 'run' | 'evaluator' | 'actual' | 'outcome';
   readonly reason: string; readonly itemId?: string; readonly sampleRef?: AssessmentRevisionRef; readonly criterionId?: string;
 };
 type SampleEvidence = { readonly sampleRef: AssessmentRevisionRef; readonly submissionRef: AssessmentRevisionRef; readonly receiptRef: AssessmentRevisionRef };
 type AssessmentPublicationQualification = AssessmentPublicationTarget & Pick<AssessmentItem, 'promptRef' | 'workRef'> & {
-  readonly witnessRef: AssessmentRevisionRef;
-  readonly criteria: readonly Pick<AssessmentCriterion, 'criterionId' | 'evaluator' | 'source' | 'maximum'>[];
+  readonly witnessRef: AssessmentRevisionRef; readonly criteria: readonly Pick<AssessmentCriterion, 'criterionId' | 'evaluator' | 'source' | 'maximum'>[];
   readonly samples: readonly SampleEvidence[];
 };
 type AssessmentPublicationDecision =
@@ -68,8 +64,7 @@ function coverageKinds(item: AssessmentItem, submission: AssessmentSubmission, e
   for (const criterion of item.criteria) {
     const outcome = expected.outcomes.find(e => e.criterionId === criterion.criterionId);
     if (!outcome) continue;
-    const values = criterion.inputs.map(input => submission.answers.find(a =>
-      a.itemId === item.itemId && a.slotId === input.slotId && a.path === input.path)?.value ?? null);
+    const values = criterion.inputs.map(input => submission.answers.find(a => a.itemId === item.itemId && a.slotId === input.slotId && a.path === input.path)?.value ?? null);
     const kinds = new Set<RequiredCoverageKind>();
     results.set(criterion.criterionId, { kinds, values });
     if (outcome.state === 'scored') {
@@ -90,16 +85,13 @@ function outcomeDifference(expected: AssessmentCriterionOutcome, actual: Assessm
   if ('feedback' in expected && (!('feedback' in actual) || expected.feedback !== actual.feedback)) return '实际评语与可信样例约定的结论不符。';
   if ('reason' in expected && 'reason' in actual && expected.reason !== actual.reason) return '实际结果原因与可信样例不符。';
   if ('errorStage' in expected && (!('errorStage' in actual) || expected.errorStage !== actual.errorStage)) return '实际错步分类与可信样例约定的结论不符。';
-  if ('evidence' in expected && 'evidence' in actual && (
-    expected.evidence.length !== actual.evidence.length ||
-    !expected.evidence.every(w => actual.evidence.some(g => g.slotId === w.slotId && g.path === w.path))
-  )) return '实际作答证据位置与可信样例不符。';
+  if ('evidence' in expected && 'evidence' in actual && (expected.evidence.length !== actual.evidence.length ||
+      !expected.evidence.every(w => actual.evidence.some(g => g.slotId === w.slotId && g.path === w.path)))) return '实际作答证据位置与可信样例不符。';
   return undefined;
 }
 
 function checkSample(
-  release: AssessmentRelease, item: AssessmentItem, witnessRef: AssessmentRevisionRef,
-  { sample, run }: VerifiedAssessmentPublicationEvidence['samples'][number],
+  release: AssessmentRelease, item: AssessmentItem, witnessRef: AssessmentRevisionRef, { sample, run }: VerifiedAssessmentPublicationEvidence['samples'][number],
 ): (SampleEvidence & { readonly kinds: ReadonlyMap<string, Demonstration> }) | AssessmentPublicationIssue {
   const { sampleRef } = sample;
   let stage: AssessmentPublicationIssue['stage'] = 'submission';
@@ -115,9 +107,7 @@ function checkSample(
     stage = 'run';
     if (!run) return issue('缺少判定器运行及实际结果。');
     if (run.state !== 'completed') return issue(`判定器运行状态为 ${run.state}。${run.reason}`);
-    if (revisionKey(run.witnessRef) !== revisionKey(witnessRef) || revisionKey(run.sampleRef) !== revisionKey(sampleRef)) {
-      return issue('运行回执的冻结见证或样例修订不匹配。');
-    }
+    if (revisionKey(run.witnessRef) !== revisionKey(witnessRef) || revisionKey(run.sampleRef) !== revisionKey(sampleRef)) return issue('运行回执的冻结见证或样例修订不匹配。');
     revisionKey(run.receiptRef);
     stage = 'evaluator';
     const observed = new Map(run.evaluators.map(({ criterionId, evaluator }) => [criterionId, evaluator]));
@@ -162,9 +152,7 @@ function checkItem(
     if (witness.origin !== 'independent-solution' && witness.origin !== 'trusted-gold') return { issues: [issue('见证来源须为独立求解或可信金标。')] };
     stage = 'contract';
     const release = { releaseRef, items: [item] };
-    if (!sameJsonValue(release, assessmentRelease({ releaseRef: witness.releaseRef, items: [witness.frozenItem] }))) {
-      return { issues: [issue('题版与独立见证绑定的冻结契约不符。')] };
-    }
+    if (!sameJsonValue(release, assessmentRelease({ releaseRef: witness.releaseRef, items: [witness.frozenItem] }))) return { issues: [issue('题版与独立见证绑定的冻结契约不符。')] };
     stage = 'coverage';
     const listed = new Map(witness.requiredSampleRefs.map(ref => [revisionKey(ref), ref]));
     if (!listed.size || listed.size !== witness.requiredSampleRefs.length) return { issues: [issue('冻结覆盖清单须列出互不重复的样例修订。')] };
@@ -187,9 +175,7 @@ function checkItem(
         if (kind === 'alternative' && !alternativeRequired(criterion)) continue;
         const req = coverage.get(`${kind}:${criterion.criterionId}`);
         if (!req) return { issues: [issue(`冻结覆盖清单缺少标准 ${criterion.criterionId} 的 ${kind} 覆盖项。`)] };
-        if (req.applies === false && (kind === 'normal' || kind === 'alternative')) {
-          return { issues: [issue(`标准 ${criterion.criterionId} 的 ${kind} 覆盖项需要实际样例。`)] };
-        }
+        if (req.applies === false && (kind === 'normal' || kind === 'alternative')) return { issues: [issue(`标准 ${criterion.criterionId} 的 ${kind} 覆盖项需要实际样例。`)] };
       }
     }
     const issues: AssessmentPublicationIssue[] = [];
@@ -217,13 +203,10 @@ function checkItem(
       const actual = demonstrated.get(revisionKey(sampleRef))?.get(criterionId);
       const normal = kind === 'alternative' ? coverage.get(`normal:${criterionId}`) : undefined;
       const primary = normal && demonstrated.get(revisionKey(normal.sampleRef))?.get(criterionId);
-      if (!actual?.kinds.has(kind) || (primary && sameJsonValue(primary.values, actual.values))) {
-        return { issues: [issue(`样例未在标准 ${criterionId} 上演示已登记的 ${kind} 覆盖。`, sampleRef)] };
-      }
+      if (!actual?.kinds.has(kind) || (primary && sameJsonValue(primary.values, actual.values))) return { issues: [issue(`样例未在标准 ${criterionId} 上演示已登记的 ${kind} 覆盖。`, sampleRef)] };
     }
     return {
-      ...target, ...(promptRef === undefined ? {} : { promptRef }), ...(workRef === undefined ? {} : { workRef }),
-      witnessRef: witness.ref, samples,
+      ...target, ...(promptRef === undefined ? {} : { promptRef }), ...(workRef === undefined ? {} : { workRef }), witnessRef: witness.ref, samples,
       criteria: item.criteria.map(({ criterionId, evaluator, source, maximum }) => ({ criterionId, evaluator, source, maximum })),
     };
   } catch (error) {
@@ -237,13 +220,12 @@ export function checkAssessmentPublication(
   let release: AssessmentRelease;
   try { release = assessmentPublicationInput(candidate, registered); }
   catch (error) { return { state: 'needs-review', issues: [{ stage: 'release', reason: reasonOf(error) }] }; }
-  const { releaseRef } = release;
   const issues: AssessmentPublicationIssue[] = [];
   const items: AssessmentPublicationQualification[] = [];
   for (const item of release.items) {
-    const checked = checkItem(releaseRef, item, readVerifiedEvidence);
+    const checked = checkItem(release.releaseRef, item, readVerifiedEvidence);
     if ('issues' in checked) issues.push(...checked.issues);
     else items.push(checked);
   }
-  return issues.length ? { state: 'needs-review', releaseRef, issues } : { state: 'eligible', releaseRef, items };
+  return issues.length ? { state: 'needs-review', releaseRef: release.releaseRef, issues } : { state: 'eligible', releaseRef: release.releaseRef, items };
 }

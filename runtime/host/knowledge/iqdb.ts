@@ -1,23 +1,33 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import { openLocalQuestionVerifiers } from '../../../executors/teaching/iqdb-local-effect.ts';
 import { authorQuestionsWithModel, type PythonCheckVerifier } from '../../../executors/teaching/skills/question-author-skill.ts';
-import { commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, listCompletedEffects, stableId, type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
+import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
+import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
+import { commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied, listCompletedEffects, readSlotStatus, revalidateManifest, stableId, type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadContext, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
+import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds, recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef } from '../../../modules/activity/iqdb-selection.ts';
 import { setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
-import { foldArchetypeClusters } from '../../../modules/content/views/archetype-folding.ts';
-import { assetType, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '../../../modules/content/views/asset-contract.ts';
-import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../../modules/content/views/entity-resolver.ts';
+import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
 import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/exam-spec.ts';
-import { intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand } from '../../../modules/content/views/intake-question-bank.ts';
 import { intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand } from '../../../modules/content/intake-question-graph.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
-import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseSetQuestionTeachingInput, questionMetaDraftId } from '../../../modules/content/views/question-state.ts';
+import { bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps } from '../../../modules/content/question-effects.ts';
+import { readQuestionPartMaterial } from '../../../modules/content/question-part-material.ts';
+import { backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope, type QuestionStructure, type StructureBankRow } from '../../../modules/content/question-structure.ts';
+import { gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult, questionVerificationKey, questionVerificationType, settle as settleQuestionVerification, type QuestionVerificationEffectReceipt } from '../../../modules/content/question-verification.ts';
 import { verifyVerbatimGrounding } from '../../../modules/content/reading-preflight.ts';
+import { foldArchetypeClusters } from '../../../modules/content/views/archetype-folding.ts';
+import { assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials, type QuestionAsset } from '../../../modules/content/views/asset-contract.ts';
+import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../../modules/content/views/entity-resolver.ts';
+import { intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand } from '../../../modules/content/views/intake-question-bank.ts';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
+import { classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey, parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState } from '../../../modules/content/views/question-state.ts';
 import { findUnexposedVariantInPool } from '../../../modules/content/views/variant-pool.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { assignSelectionEventNovelty, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan, type QuestionSelectionPlan, type SelectionQuestionMeta } from '../../../modules/learner/views/question-selection.ts';
@@ -28,8 +38,6 @@ import { parseRequest, purpose, storageRead, studioHost, ulidExact } from '../co
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '../core/studio-reads.ts';
-import { enqueueQuestionVerification, readCurrentQuestionVerification } from './iqdb-verification.ts';
-import { projectQuestionBankStructure } from './question-projection.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set(['activity.workbookAttempt', 'activity.workbookPaper', 'activity.retentionPosttestSubmission', 'activity.recallSubmission']);
@@ -471,5 +479,213 @@ export function openIqdb(
         ...paper,
       };
     },
+  };
+}
+
+const verificationPolicy: CandidatePolicy = { slot: { type: questionVerificationType }, deriver: verificationDeriver.name, purpose };
+const verificationPropagation = createPropagationHooks([]);
+type QuestionVersion = NonNullable<ReturnType<typeof parseQuestionVerificationKey>>;
+
+export async function openLocalQuestionEffects(setting?: string) {
+  if (!setting) return undefined;
+  try {
+    const targets = await openLocalQuestionVerifiers(setting, verificationSteps.map(s => s.stepKey));
+    if (!independentQuestionExecutions([...targets.values()].map(t => t.execution))) throw new Error('多个核验步骤使用了同一可执行模块。');
+    return targets;
+  } catch {
+    console.error('题库独立核验不可用。请为三次求解和契约验收分别配置本机核验模块。');
+    return undefined;
+  }
+}
+
+export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContext['slot'] {
+  return async <Value>(slot: Parameters<ReadContext['slot']>[0], { mode }: Parameters<ReadContext['slot']>[1]) => {
+    if (mode !== 'following' || slot.type !== questionVerificationType || slot.learner !== tx.learner) throw new FactNotFoundError('核验槽不可用。');
+    const outcome = await readCurrentSlotOutcome<Value>(tx, slot, verificationPolicy.deriver, purpose);
+    if (!outcome) throw new FactNotFoundError('需要当前有效的独立核验。');
+    return outcome;
+  };
+}
+
+export async function enqueueQuestionVerification(tx: DbTransaction, version: QuestionVersion) {
+  const slotKey = questionVerificationKey(version);
+  if (await readSlotStatus(tx, questionVerificationType, slotKey)) return;
+  await tx.withLearnerWrite(tick => requestCatalogedWork(tx, tick, { slotType: questionVerificationType, slotKey, deriver: verificationPolicy.deriver }, JSON.stringify(version)));
+}
+
+export async function executeQuestionVerification(db: Db, ref: WorkRef, host: Awaited<ReturnType<typeof openLocalQuestionEffects>>, terminal = false): Promise<void> {
+  if (!host || terminal) return void (await failWork(db, ref));
+  const learnerHost = studioHost(db);
+  const scope = { learner: learnerHost.learner, purpose };
+  const work = await learnerHost.snapshot(tx => readReadyWork(tx, ref));
+  if (!work || work.deriver !== verificationPolicy.deriver || work.slotType !== verificationPolicy.slot.type) return;
+  const version = parseQuestionVerificationKey(work.slotKey);
+  if (!version) return void (await failWork(db, ref));
+  const snapshot = await gatherSnapshot(db, scope, async ctx => {
+    if ((await readQuestionState(ctx.read, version.id)).state.recheck !== version.recheck) throw new FactNotFoundError('题目复验代次已变。');
+    const plan = await gatherQuestionVerification(ctx, version);
+    return { ...plan, effects: plan.effects.map(req => bindQuestionExecution(req, host.get(req.stepKey)!.execution)) };
+  });
+  const sealed = await sealCandidate(db, ref, verificationPolicy, snapshot);
+  if (sealed.kind !== 'sealed') return;
+  const failCandidate = (reason: string) => submitCandidate(db, ref, verificationPolicy, sealed.id, { kind: 'failed', reason }, verificationPropagation);
+  const targets = sealed.plan.effects.map(request => ({ request, target: host.get(request.stepKey) }));
+  if (targets.some(({ request, target }) => !target || !matchesQuestionExecution(request, target.execution))) {
+    await failCandidate('已封存的核验模块已变更，请重新核验。');
+    return;
+  }
+  const receipts: QuestionVerificationEffectReceipt[] = [];
+  for (const { request, target } of targets) {
+    if (!target) throw new Error('缺少已封存的核验模块。');
+    const authorize = async (tx: ReadTransaction) => {
+      if (!(await readReadyWork(tx, ref)) || (await revalidateManifest(tx, sealed.manifest)).kind !== 'valid') throw new FactNotFoundError('核验依据已变化。');
+      for (const input of sealed.manifest.inputs) {
+        if (input.kind !== 'fact') throw new Error('核验依据必须是已打开的事实。');
+        await guardAccess(tx, input, { purpose, maySend: () => true });
+      }
+    };
+    const receipt = await runEffect(db, { ...scope, ownerKind: 'derivation', ownerId: sealed.id, ...request }, async invocationId => {
+      const { result } = await learnerHost.lockedTx(async tx => {
+        await authorize(tx);
+        return { result: target.invoke(request, invocationId).then(value => ({ value }), () => null) };
+      });
+      const reply = await result;
+      if (!reply) throw new Error('核验接收方未给出确定回执。');
+      return questionVerificationEffectResult(invocationId, reply.value, target.execution);
+    }, authorize, { manifest: sealed.manifest, work: ref });
+    if (receipt.kind === 'unknown') {
+      await failCandidate('独立核验回执待核对。');
+      return;
+    }
+    receipts.push({ ownerId: sealed.id, request, state: 'done', result: receipt.result });
+  }
+  await submitCandidate(db, ref, verificationPolicy, sealed.id, settleQuestionVerification(sealed, receipts), verificationPropagation);
+}
+
+type BankListEntry = { readonly id: string; readonly rev: Revision; readonly title: string; readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean };
+type BankStructureWire = {
+  readonly summary: string; readonly prompt: string; readonly material: QuestionStructure['sharedMaterial'];
+  readonly blocks: readonly QuestionStructure['blocks'][number][];
+  readonly parts: readonly { readonly id: string; readonly rev: number; readonly label: string; readonly order: number; readonly title: string; readonly prompt: string; readonly blocks: readonly QuestionStructure['blocks'][number][]; readonly status?: string }[];
+};
+type ProjectedBankEntry = BankListEntry & {
+  readonly compound: { readonly key: string; readonly partCount: number; readonly practiceRefs: readonly { readonly id: string; readonly rev: Revision }[]; readonly readyCount: number } | null;
+  readonly structure: BankStructureWire | null;
+  readonly partOf: { readonly id: string; readonly rev: Revision; readonly order: number } | null;
+};
+type AuthorizedAssetReader = (id: string, rev: Revision) => Promise<QuestionAsset | null>;
+
+async function loadPartOfLinks(tx: ReadTransaction, ids: readonly string[]) {
+  const { rows } = ids.length ? await tx.query<{ id: FactId; data: unknown }>(
+    `SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
+     WHERE f.learner_id = $1 AND f.type = 'content.knowledgeEdge' AND f.retracted_rev IS NULL AND r.kind = 'value'
+       AND ('teaching' = ANY(f.purpose) OR 'all' = ANY(f.purpose)) AND ('teaching' = ANY(r.purpose) OR 'all' = ANY(r.purpose))
+       AND r.data->>'kind' = 'part_of' AND r.data->'from'->'sourceUse'->>'id' = ANY($2::text[])
+       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id = f.learner_id AND t.kind = 'fact' AND t.id = f.id)
+     ORDER BY f.id`,
+    [tx.learner, ids],
+  ) : { rows: [] };
+  const links = new Map<string, { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }>();
+  for (const row of rows) {
+    try {
+      const edge = parseKnowledgeEdge(row.data);
+      const { from, to } = edge;
+      if (edge.kind === 'part_of' && from.kind === 'question' && to.kind === 'question' && from.sourceUse.id !== to.sourceUse.id) {
+        links.set(`${from.sourceUse.id}:${from.sourceUse.rev}`, { id: row.id, edge });
+      }
+    } catch { /* skip unparseable edge */ }
+  }
+  return links;
+}
+
+export async function workbookPartEdges(tx: ReadTransaction, ids: readonly string[]) {
+  return Object.fromEntries([...(await loadPartOfLinks(tx, ids))].map(([k, link]) => [k, link.id]));
+}
+
+function sharedMaterialParent(asset: QuestionAsset, learner: string): { readonly id: FactId; readonly rev: Revision } | null {
+  for (const block of publicQuestionBlocks(asset)) {
+    if (block.body.kind !== 'sharedMaterial' || block.body.source.type !== 'content.asset') continue;
+    const { fact } = block.body.source;
+    if (fact.learner === learner && fact.id && fact.rev) return { id: factId(fact.id), rev: fact.rev };
+  }
+  return null;
+}
+
+function teachingAssetReader(tx: ReadTransaction): AuthorizedAssetReader {
+  const read = createCommandReadContext(tx, 'teaching');
+  return async (id, rev) => {
+    try {
+      const fact = await read.fact(factId(id), { mode: 'pinned', rev });
+      const asset = fact.type === 'content.asset' ? parseAsset(fact.value) : null;
+      return asset?.kind === 'question' ? asset : null;
+    } catch { return null; }
+  };
+}
+
+const toStructureWire = (s: QuestionStructure): BankStructureWire => ({
+  summary: backgroundSummary(s), prompt: s.prompt, material: s.sharedMaterial, blocks: s.blocks,
+  parts: s.parts.map(({ status, ...part }) => ({ ...part, ...(status ? { status } : {}) })),
+});
+
+export async function projectQuestionBankStructure(
+  tx: ReadTransaction, entries: readonly BankListEntry[], options: { readonly readAsset?: AuthorizedAssetReader } = {},
+): Promise<{ readonly rows: readonly ProjectedBankEntry[]; readonly groupedIds: ReadonlySet<string> }> {
+  if (!entries.length) return { rows: [], groupedIds: new Set() };
+  const read = options.readAsset ?? teachingAssetReader(tx);
+  const sources = createCommandReadContext(tx, 'teaching');
+  const [assets, structures, allowed] = [new Map<string, QuestionAsset>(), new Map<string, QuestionStructure>(), new Map<string, Revision>()];
+  const authorized = entries.filter(e => e.teachingAuthorized);
+  const partLinks = await loadPartOfLinks(tx, authorized.map(e => e.id));
+  for (const entry of authorized) {
+    const asset = await read(factId(entry.id), entry.rev).catch(() => null);
+    if (!asset) continue;
+    try {
+      const ref = { id: factId(entry.id), rev: entry.rev };
+      const slots = asset.response_schema && asset.assessment_contract && asset.blocks.some(b => b.body.kind === 'interaction')
+        ? freezeQuestionAssessment(asset, ref).items[0]?.slots : undefined;
+      const projected = await projectQuestionBlocks(sources, asset, slots, ref, true);
+      if (projected.kind === 'blocked') continue;
+      structures.set(entry.id, buildQuestionStructure({ asset, blocks: projected.blocks }));
+    } catch { continue; }
+    assets.set(entry.id, asset);
+    allowed.set(entry.id, entry.rev);
+  }
+  const edgeByPart = new Map<string, { readonly id: FactId; readonly rev: Revision; readonly order: number }>();
+  const restricted = new Set<string>();
+  for (const { edge, id } of partLinks.values()) {
+    const [child, parent] = [edge.from.sourceUse, edge.to.sourceUse];
+    if (allowed.get(child.id) !== child.rev) continue;
+    if (!sharedMaterialParent(assets.get(child.id)!, tx.learner)) restricted.add(child.id);
+    if (allowed.get(parent.id) !== parent.rev) continue;
+    try { await readQuestionPartMaterial(sources, child, (await sources.fact(id, { mode: 'following' })).ref); }
+    catch (error) {
+      if (!(error instanceof Error)) throw error;
+      continue;
+    }
+    restricted.delete(child.id);
+    edgeByPart.set(child.id, { id: parent.id, rev: parent.rev, order: partOrderFromScope(edge.scope) ?? Number.MAX_SAFE_INTEGER });
+  }
+  const grouped = groupQuestionBank(entries.map((entry): StructureBankRow => {
+    const [edge, asset, structure] = [edgeByPart.get(entry.id), assets.get(entry.id), structures.get(entry.id) ?? null];
+    const parent = asset ? sharedMaterialParent(asset, tx.learner) : null;
+    const shared = parent && parent.id !== entry.id && allowed.get(parent.id) === parent.rev ? parent : null;
+    return {
+      id: entry.id, rev: entry.rev, status: restricted.has(entry.id) ? 'restricted' : entry.status,
+      title: structure?.title || entry.title, prompt: structure?.prompt || entry.prompt, structure,
+      partOf: edge && (!parent || shared?.id === edge.id) ? edge : null, sharedMaterialParent: shared,
+    };
+  }));
+  const originals = new Map(entries.map(e => [e.id, e]));
+  const compoundByParent = new Map(grouped.groups.map(group => {
+    const practiceRefs = group.parts.filter(p => p.status === 'release_ready').map(p => ({ id: p.id, rev: p.rev }));
+    return [group.parent.id, { key: `${group.parent.id}:${group.parent.rev}`, partCount: group.parts.length, practiceRefs, readyCount: practiceRefs.length }] as const;
+  }));
+  return {
+    rows: grouped.rows.map((row): ProjectedBankEntry => ({
+      ...originals.get(row.id)!, ...(restricted.has(row.id) ? { status: 'restricted' } : {}),
+      title: row.title, prompt: row.prompt, partOf: row.partOf,
+      compound: compoundByParent.get(row.id) ?? null, structure: row.structure ? toStructureWire(row.structure) : null,
+    })),
+    groupedIds: grouped.groupedIds,
   };
 }

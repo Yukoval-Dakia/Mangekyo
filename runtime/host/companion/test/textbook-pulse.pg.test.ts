@@ -14,7 +14,7 @@ import { verificationSteps } from '../../../../modules/content/question-effects.
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
 import { seedVerification } from './fixtures/question-verification.ts';
 import { stableId } from '../../core/identity.ts';
-import { readCurrentQuestionVerification } from '../../knowledge/iqdb-verification.ts';
+import { readCurrentQuestionVerification } from '../../knowledge/iqdb.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { loadStudioTestModules } from './modules.ts';
 

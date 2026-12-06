@@ -1,13 +1,8 @@
-import { captureInt, captureRecord, sha256 } from './parse.ts';
+import { captureInt, captureRecord, compact, opt, sha256 } from './parse.ts';
 
 export type PaperPoint = readonly [number, number];
 export type PaperBox = readonly [number, number, number, number];
-export type DiagramCropRef = {
-  readonly sha256: string;
-  readonly rasterSha256?: string;
-  readonly page: number;
-  readonly bbox: PaperBox;
-};
+export type DiagramCropRef = { readonly sha256: string; readonly rasterSha256?: string; readonly page: number; readonly bbox: PaperBox };
 
 export function paperPoint(value: unknown): PaperPoint | undefined {
   if (!Array.isArray(value) || value.length !== 2) return undefined;
@@ -27,10 +22,11 @@ export function parseDiagramCropRef(value: unknown): DiagramCropRef {
   const row = captureRecord(value, '图式裁切引用无效。');
   const bbox = paperBox(row.bbox);
   if (!bbox) throw new Error('图式裁切引用无效。');
-  const hash = sha256(row.sha256, '图式裁切引用无效。');
-  const page = captureInt(row.page, 1, 1000, '', '图式裁切引用无效。');
-  const rasterSha256 = row.rasterSha256 === undefined ? undefined : sha256(row.rasterSha256, '图式裁切图像指纹无效。');
-  return { sha256: hash, page, bbox, ...(rasterSha256 === undefined ? {} : { rasterSha256 }) };
+  return compact({
+    sha256: sha256(row.sha256, '图式裁切引用无效。'),
+    page: captureInt(row.page, 1, 1000, '', '图式裁切引用无效。'),
+    bbox, rasterSha256: opt(row.rasterSha256, raw => sha256(raw, '图式裁切图像指纹无效。')),
+  });
 }
 
 export function diagramBoxInEncodedPage([left, top, right, bottom]: PaperBox, orientation: number | null): PaperBox {

@@ -5,7 +5,7 @@ import type {
 import type { AnswerSlot, AssessmentCriterion } from './assessment.ts';
 import {
   absRational, choice, compact, compareRationals, dedupeStrings, fields, intInRange, isPlainObject,
-  jsonDeepEqual, list, nonNegativeFinite, rationalOf, record, requireIso, subtractRationals, text,
+  jsonDeepEqual, list, nonNegativeFinite, opt, rationalOf, record, requireIso, subtractRationals, text,
 } from './parse.ts';
 import { declaredSlotKinds } from '../question-evaluators.ts';
 
@@ -21,10 +21,7 @@ export const pythonTemplateSlotIds = (template: string): readonly string[] =>
   [...new Set(Array.from(template.matchAll(pythonTemplateSlot), ([, circled, named]) => circled ?? named ?? ''))];
 
 export class CodeSandboxExecutorError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CodeSandboxExecutorError';
-  }
+  override name = 'CodeSandboxExecutorError';
 }
 
 export type CodeLanguage = CodeLanguageWire;
@@ -58,11 +55,7 @@ function outputMatches(testCase: CodeTestCase, actualOutput: string): boolean {
   if (mode === 'exact') return actualOutput === testCase.expectedOutput;
   if (mode === 'trimmed') return actualOutput.trim() === testCase.expectedOutput.trim();
   if (mode === 'json_deep') {
-    try {
-      return jsonDeepEqual(JSON.parse(actualOutput), JSON.parse(testCase.expectedOutput));
-    } catch {
-      return false;
-    }
+    try { return jsonDeepEqual(JSON.parse(actualOutput), JSON.parse(testCase.expectedOutput)); } catch { return false; }
   }
   const actual = rationalOf(actualOutput.trim());
   const expected = rationalOf(testCase.expectedOutput.trim());
@@ -78,8 +71,8 @@ export function parseCodeTestSuiteRule(criterion: AssessmentCriterion): CodeTest
   const params = record(criterion.parameters);
   fields(params, 'language', 'entrypoint', 'limits', 'cases', 'qualitativeDimensions', 'templateCode');
   const language = choice(params.language, codeLanguages, '代码语言');
-  const entrypoint = params.entrypoint === undefined ? undefined : text(params.entrypoint, '代码入口点');
-  const templateCode = params.templateCode === undefined ? undefined : text(params.templateCode, '冻结代码模板');
+  const entrypoint = opt(params.entrypoint, v => text(v, '代码入口点'));
+  const templateCode = opt(params.templateCode, v => text(v, '冻结代码模板'));
   if (templateCode !== undefined && (language !== 'python' || templateCode.length > 16_000 || !pythonTemplateSlotIds(templateCode).length)) {
     throw new Error('代码模板须为带表达式插槽的 Python 源码。');
   }
@@ -103,22 +96,18 @@ export function parseCodeTestSuiteRule(criterion: AssessmentCriterion): CodeTest
     const expectedOutput = text(row.expectedOutput, '期望输出', true);
     if (typeof row.weight !== 'number' || !Number.isFinite(row.weight) || row.weight <= 0) throw new Error('用例权重必须是正有限数值。');
     if (row.hidden !== undefined && typeof row.hidden !== 'boolean') throw new Error('用例隐藏开关须为布尔值。');
-    const compareMode = row.compareMode === undefined ? undefined : choice(row.compareMode, codeCompareModes, '输出比较模式');
+    const compareMode = opt(row.compareMode, v => choice(v, codeCompareModes, '输出比较模式'));
     let tolerance: number | undefined;
     if (compareMode === 'numeric_tolerance') tolerance = nonNegativeFinite(row.tolerance, '数值比较容差');
     else if (row.tolerance !== undefined) throw new Error('tolerance 仅适用于 numeric_tolerance 比较模式。');
     if (compareMode === 'json_deep') {
-      try {
-        JSON.parse(expectedOutput);
-      } catch {
-        throw new Error('json_deep 比较模式的期望输出必须是合法 JSON。');
-      }
+      try { JSON.parse(expectedOutput); } catch { throw new Error('json_deep 比较模式的期望输出必须是合法 JSON。'); }
     }
     if (compareMode === 'numeric_tolerance' && rationalOf(expectedOutput.trim()) === null) throw new Error('numeric_tolerance 比较模式的期望输出必须是有限数值。');
     return Object.freeze(compact({ caseId, input, expectedOutput, weight: row.weight, hidden: row.hidden, compareMode, tolerance }));
   });
   if (!Number.isFinite(cases.reduce((sum, item) => sum + item.weight, 0))) throw new Error('测试用例总权重无效。');
-  const qualitativeDimensions = Object.freeze(dedupeDimensions(params.qualitativeDimensions === undefined ? undefined : list(params.qualitativeDimensions)));
+  const qualitativeDimensions = Object.freeze(dedupeDimensions(opt(params.qualitativeDimensions, list)));
   return Object.freeze(compact({ language, entrypoint, limits, cases: Object.freeze(cases), qualitativeDimensions, templateCode }));
 }
 
@@ -152,9 +141,9 @@ export function projectCodeSandboxOutcome(criterion: AssessmentCriterion, report
     if (row.exitCode !== undefined && (typeof row.exitCode !== 'number' || !Number.isInteger(row.exitCode))) throw new Error('退出码必须是整数。');
     resultById.set(caseId, compact({
       caseId, status: choice(row.status, runStatuses, '用例执行状态'),
-      actualOutput: row.actualOutput === undefined ? undefined : text(row.actualOutput, '实际输出', true),
-      durationMs: row.durationMs === undefined ? undefined : nonNegativeFinite(row.durationMs, '用例耗时'),
-      stderr: row.stderr === undefined ? undefined : text(row.stderr, '标准错误输出', true), exitCode: row.exitCode,
+      actualOutput: opt(row.actualOutput, v => text(v, '实际输出', true)),
+      durationMs: opt(row.durationMs, v => nonNegativeFinite(v, '用例耗时')),
+      stderr: opt(row.stderr, v => text(v, '标准错误输出', true)), exitCode: row.exitCode,
     }));
   }
   const timedOut = report.timedOut === true;
@@ -168,31 +157,21 @@ export function projectCodeSandboxOutcome(criterion: AssessmentCriterion, report
       const diagnostic = hasCompileError ? '因编译/语法错误未执行该用例。' : timedOut ? '因沙箱整体超时未执行该用例。' : '执行报告缺失该用例结果。';
       return Object.freeze({ caseId: testCase.caseId, hidden, weight: testCase.weight, passed: false, status: 'missing' as const, diagnostic });
     }
-    let passed = res.status === 'passed';
-    let status: CodeCaseRunStatus = res.status;
-    let diagnostic: string | undefined;
-    if (passed && res.actualOutput === undefined) {
-      passed = false;
-      status = 'failed';
-      diagnostic = '缺少实际输出，无法核验通过状态。';
-    } else if (passed && !outputMatches(testCase, res.actualOutput!)) {
-      passed = false;
-      status = 'failed';
-      diagnostic = `输出核验未通过（模式：${testCase.compareMode ?? 'trimmed'}）。`;
-    } else if (!passed) diagnostic = statusDiagnostics[res.status];
-    if (passed && hasCompileError) {
-      passed = false;
-      status = 'syntax_error';
-      diagnostic = '代码存在语法错误。';
-    }
-    if (hidden && !passed) diagnostic = status === 'timeout' ? '隐藏用例执行超时。' : '隐藏用例未通过。';
+    const [status, rawDiag]: [CodeCaseRunStatus, string | undefined] = res.status !== 'passed'
+      ? [res.status, statusDiagnostics[res.status]]
+      : res.actualOutput === undefined ? ['failed', '缺少实际输出，无法核验通过状态。']
+      : !outputMatches(testCase, res.actualOutput) ? ['failed', `输出核验未通过（模式：${testCase.compareMode ?? 'trimmed'}）。`]
+      : hasCompileError ? ['syntax_error', '代码存在语法错误。']
+      : ['passed', undefined];
+    const passed = status === 'passed';
+    const diagnostic = hidden && !passed ? (status === 'timeout' ? '隐藏用例执行超时。' : '隐藏用例未通过。') : rawDiag;
     return Object.freeze(compact({ caseId: testCase.caseId, hidden, weight: testCase.weight, passed, status, durationMs: res.durationMs, stderr: hidden ? undefined : res.stderr, diagnostic }));
   });
   const totalWeight = rule.cases.reduce((sum, item) => sum + item.weight, 0);
   const proportion = caseOutcomes.reduce((sum, item) => sum + (item.passed ? item.weight : 0), 0) / totalWeight;
   const state: 'scored' | 'partial' | 'ungradable' = resultById.size === 0 && !hasCompileError ? 'ungradable' : !hasCompileError && !timedOut && missingCaseIds.length > 0 ? 'partial' : 'scored';
   const qualitativeDimensions: readonly CodeQualitativeDimensionAssessment[] = Object.freeze(
-    dedupeDimensions([...rule.qualitativeDimensions, ...(report.qualitativeDimensions === undefined ? [] : list(report.qualitativeDimensions))]).map(dimension =>
+    dedupeDimensions([...rule.qualitativeDimensions, ...(opt(report.qualitativeDimensions, list) ?? [])]).map(dimension =>
       Object.freeze({ dimension, state: 'unknown' as const, countsTowardMastery: false as const, reason: '代码沙箱仅产出客观测试结果，定性维度保持 unknown 且不计入掌握度。' })),
   );
   return Object.freeze(compact({

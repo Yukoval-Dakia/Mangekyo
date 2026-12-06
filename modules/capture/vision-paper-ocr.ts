@@ -1,4 +1,4 @@
-import { captureInt, captureObject as object, captureText as text } from './parse.ts';
+import { assertUnique, captureChoice, captureInt, captureObject as object, captureText as text, compact, opt } from './parse.ts';
 import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 
 export const visionIntakeSlot = 'activity.intakeVisionExtraction';
@@ -9,9 +9,7 @@ export const visionPaperOcrVersion = 'vision-paper-ocr-v1';
 export const visionPaperDraftsVersion = 'vision-paper-drafts-v1';
 const visionOcrMediaTypes = ['image/png', 'image/jpeg', 'image/heic', 'image/heif', 'image/avif', 'image/tiff', 'image/webp'] as const;
 
-export function visionOcrSupports(mediaType: string): boolean {
-  return (visionOcrMediaTypes as readonly string[]).includes(mediaType);
-}
+export const visionOcrSupports = (mediaType: string): boolean => (visionOcrMediaTypes as readonly string[]).includes(mediaType);
 
 const questionTypes = ['single_choice', 'multiple_choice', 'fill_blank', 'short_answer', 'calculation', 'proof', 'code', 'other'] as const;
 const redInkVerdicts = ['correct', 'wrong', 'partial', 'none', 'unclear'] as const;
@@ -26,8 +24,7 @@ export type StructuredPaperRedInk = {
   readonly correction: string | null; readonly score: string | null;
 };
 export type StructuredPaperComplexity = {
-  readonly diagramCropRef?: DiagramCropRef;
-  readonly diagramDescription?: string;
+  readonly diagramCropRef?: DiagramCropRef; readonly diagramDescription?: string;
   readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
   readonly parts?: readonly {
     readonly partId: string; readonly label: string; readonly prompt: string;
@@ -73,10 +70,7 @@ function clean(value: unknown, limit: number): string | null {
 function cleanList(value: unknown, label: string, limit: number, max = 8): string[] {
   if (value == null) return [];
   if (!Array.isArray(value) || value.length > max) throw new Error(`${label}数量超过上限。`);
-  return value.flatMap(item => {
-    const cleaned = clean(item, limit);
-    return cleaned === null ? [] : [cleaned];
-  });
+  return value.map(item => clean(item, limit)).filter((item): item is string => item !== null);
 }
 
 function normalizeConceptTags(value: unknown, strict: boolean, max: number): string[] {
@@ -90,15 +84,10 @@ function normalizeConceptTags(value: unknown, strict: boolean, max: number): str
   const tags: string[] = [];
   for (const raw of value) {
     const tag = strict
-      ? (typeof raw === 'string' && raw.isWellFormed() && !raw.includes('\u0000') && raw.trim().length > 0 && raw.trim().length <= 80
-        ? raw.trim() : null)
+      ? (typeof raw === 'string' && raw.isWellFormed() && !raw.includes('\u0000') && raw.trim().length > 0 && raw.trim().length <= 80 ? raw.trim() : null)
       : clean(raw, 80);
-    if (tag === null) {
-      if (strict) throw new Error('切题草案知识点标签无效。');
-      continue;
-    }
-    const key = tag.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
-    if (!key) {
+    const key = tag?.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ') ?? '';
+    if (!tag || !key) {
       if (strict) throw new Error('切题草案知识点标签无效。');
       continue;
     }
@@ -114,14 +103,13 @@ const unclearMarkers = /^[\[\(（【\s]*(?:看不清|无法辨认|无法识别|�
 
 function unclearAnswer(note: string | undefined, extra: string | null): StructuredPaperStudentAnswer {
   const parts = [note, extra].filter((part): part is string => Boolean(part));
-  return { status: 'unclear', text: null, ...(parts.length ? { note: parts.join('；').slice(0, noteLimit) } : {}) };
+  return compact({ status: 'unclear' as const, text: null, note: parts.length ? parts.join('；').slice(0, noteLimit) : undefined });
 }
 
 function normalizeStudentAnswer(value: unknown, stored = false): StructuredPaperStudentAnswer {
   if (value == null) return { status: 'absent', text: null };
   const row = object(value);
-  const status = row.status;
-  if (status !== 'present' && status !== 'unclear' && status !== 'absent') throw new Error('学生作答状态无效。');
+  const status = captureChoice(row.status, ['present', 'unclear', 'absent'] as const, '学生作答状态无效。');
   const rawText = clean(row.text, answerLimit);
   if (stored && row.learnerCorrected === true) {
     if (status === 'present' && rawText !== null) return { status, text: rawText, learnerCorrected: true };
@@ -133,24 +121,22 @@ function normalizeStudentAnswer(value: unknown, stored = false): StructuredPaper
     if (rawText === null || unclearMarkers.test(rawText)) {
       return unclearAnswer(note, rawText !== null ? `模型曾标记作答但内容为「${rawText.slice(0, 60)}」` : null);
     }
-    return { status: 'present', text: rawText, ...(note !== undefined ? { note } : {}) };
+    return compact({ status: 'present' as const, text: rawText, note });
   }
   if (status === 'unclear') {
     return unclearAnswer(note, rawText !== null && !unclearMarkers.test(rawText) ? `部分可辨内容：${rawText.slice(0, 60)}` : null);
   }
-  return { status: 'absent', text: null, ...(note !== undefined ? { note } : {}) };
+  return compact({ status: 'absent' as const, text: null, note });
 }
 
 function normalizeRedInk(value: unknown): StructuredPaperRedInk {
   if (value == null) return { verdict: 'none', marks: [], correction: null, score: null };
   const row = object(value);
-  if (!(redInkVerdicts as readonly unknown[]).includes(row.verdict)) throw new Error('红笔批改结论无效。');
+  const rawVerdict = captureChoice(row.verdict, redInkVerdicts, '红笔批改结论无效。');
   const marks = cleanList(row.marks, '红笔标记', noteLimit, 12);
   const correction = clean(row.correction, answerLimit);
   const score = clean(row.score, labelLimit);
-  const verdict = row.verdict === 'none' && (marks.length > 0 || correction !== null || score !== null)
-    ? 'unclear' : row.verdict as StructuredPaperRedInk['verdict'];
-  return { verdict, marks, correction, score };
+  return { verdict: rawVerdict === 'none' && (marks.length > 0 || correction !== null || score !== null) ? 'unclear' : rawVerdict, marks, correction, score };
 }
 
 function normalizeOption(value: unknown): StructuredPaperOption {
@@ -166,62 +152,60 @@ const questionTypeAliases: Readonly<Record<string, StructuredPaperQuestionType>>
 };
 
 function complexFields(row: Record<string, unknown>, stored = false): StructuredPaperComplexity {
-  const fields: { sharedMaterial?: NonNullable<StructuredPaperComplexity['sharedMaterial']>; parts?: NonNullable<StructuredPaperComplexity['parts']> } = {};
+  let sharedMaterial: StructuredPaperComplexity['sharedMaterial'];
   if (row.sharedMaterial != null) {
     const material = object(row.sharedMaterial);
-    const id = clean(material.id, 80);
-    const title = clean(material.title, titleLimit);
-    fields.sharedMaterial = {
+    sharedMaterial = compact({
       text: text(material.text, '共用材料', stemLimit).trim(),
-      ...(id === null ? {} : { id }), ...(title === null ? {} : { title }),
-    };
+      id: clean(material.id, 80) ?? undefined, title: clean(material.title, titleLimit) ?? undefined,
+    });
   }
+  let parts: StructuredPaperComplexity['parts'];
   if (row.parts != null) {
     if (!Array.isArray(row.parts) || row.parts.length > 20) throw new Error('小题数量无效。');
-    const parts = row.parts.map((value, index) => {
+    const parsed = row.parts.map((value, index) => {
       const part = object(value);
-      return {
+      return compact({
         partId: clean(part.partId, 80) ?? String(index + 1),
-        label: text(part.label, '小题题号', labelLimit).trim(),
-        prompt: text(part.prompt, '小题题干', stemLimit).trim(),
-        ...(part.studentAnswer == null ? {} : { studentAnswer: normalizeStudentAnswer(part.studentAnswer, stored) }),
-        ...(part.redInk == null ? {} : { redInk: normalizeRedInk(part.redInk) }),
-      };
+        label: text(part.label, '小题题号', labelLimit).trim(), prompt: text(part.prompt, '小题题干', stemLimit).trim(),
+        studentAnswer: part.studentAnswer == null ? undefined : normalizeStudentAnswer(part.studentAnswer, stored),
+        redInk: part.redInk == null ? undefined : normalizeRedInk(part.redInk),
+      });
     });
-    if (new Set(parts.map(part => part.partId)).size !== parts.length) throw new Error('小题标识不能重复。');
-    if (parts.length) fields.parts = parts;
+    assertUnique(parsed, part => part.partId, '小题标识不能重复。');
+    if (parsed.length) parts = parsed;
   }
-  return fields;
+  return compact({ sharedMaterial, parts });
 }
 
-function needsQuestionClarification(q: Pick<StructuredPaperQuestionCore, 'studentAnswer' | 'redInk' | 'unclearSegments' | 'parts'>): boolean {
-  return q.studentAnswer.status === 'unclear' || q.redInk.verdict === 'unclear' || q.unclearSegments.length > 0 ||
-    (q.parts?.some(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear') ?? false);
-}
+const needsQuestionClarification = (q: Pick<StructuredPaperQuestionCore, 'studentAnswer' | 'redInk' | 'unclearSegments' | 'parts'>): boolean =>
+  q.studentAnswer.status === 'unclear' || q.redInk.verdict === 'unclear' || q.unclearSegments.length > 0 ||
+  (q.parts?.some(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear') ?? false);
 
 function parseQuestionCore(
   row: Record<string, unknown>,
   opts: { readonly stored: boolean; readonly index: number; readonly typeError: string; readonly stemError: string; readonly optionsError: string; readonly maxTags: number },
 ): StructuredPaperQuestionCore {
   const rawType = !opts.stored && typeof row.questionType === 'string' ? row.questionType.trim() : row.questionType;
-  const questionType = !opts.stored && typeof rawType === 'string' && rawType in questionTypeAliases ? questionTypeAliases[rawType] : rawType;
-  if (!(questionTypes as readonly unknown[]).includes(questionType)) throw new Error(opts.typeError);
+  const questionType = captureChoice(
+    !opts.stored && typeof rawType === 'string' && rawType in questionTypeAliases ? questionTypeAliases[rawType] : rawType,
+    questionTypes, opts.typeError,
+  );
   const stem = clean(row.stem, stemLimit);
   if (stem === null) throw new Error(opts.stemError);
   if (row.options != null && !Array.isArray(row.options)) throw new Error(opts.optionsError);
   const conceptTags = normalizeConceptTags(row.conceptTags, opts.stored, opts.maxTags);
-  const diagramDescription = clean(row.diagramDescription, noteLimit);
-  return {
+  return compact({
     ...complexFields(row, opts.stored),
-    ...(opts.stored && row.diagramCropRef !== undefined ? { diagramCropRef: parseDiagramCropRef(row.diagramCropRef) } : {}),
-    ...(diagramDescription ? { diagramDescription } : {}),
-    index: opts.index, questionType: questionType as StructuredPaperQuestionType, stem,
+    diagramCropRef: opts.stored ? opt(row.diagramCropRef, parseDiagramCropRef) : undefined,
+    diagramDescription: clean(row.diagramDescription, noteLimit) ?? undefined,
+    index: opts.index, questionType, stem,
     options: ((row.options as readonly unknown[] | null | undefined) ?? []).map(normalizeOption),
     studentAnswer: normalizeStudentAnswer(row.studentAnswer, opts.stored),
     redInk: normalizeRedInk(row.redInk),
     unclearSegments: cleanList(row.unclearSegments, '模糊提示', noteLimit, 12),
-    ...(conceptTags.length > 0 ? { conceptTags } : {}),
-  };
+    conceptTags: conceptTags.length > 0 ? conceptTags : undefined,
+  });
 }
 
 export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
@@ -306,15 +290,12 @@ export function structuredPaperToDrafts(ocr: StructuredPaperOcr, options?: { rea
     const conceptTags = normalizeConceptTags(question.conceptTags, false, 3);
     const resolvedPage = options?.pageNumber ?? question.pageNumber;
     const { number: questionNumber, conceptTags: _rawTags, ...rest } = question;
-    return {
+    return compact({
       ...rest,
       draftId: resolvedPage !== undefined ? `draft-p${resolvedPage}-q-${question.index}` : `draft-q-${question.index}`,
-      questionNumber,
-      ...(conceptTags.length > 0 ? { conceptTags } : {}),
-      ...(resolvedPage !== undefined ? { pageNumber: resolvedPage } : {}),
-      confirmationStatus: 'pending_confirmation',
-      needsClarification: needsQuestionClarification(question),
-    };
+      questionNumber, conceptTags: conceptTags.length > 0 ? conceptTags : undefined, pageNumber: resolvedPage,
+      confirmationStatus: 'pending_confirmation' as const, needsClarification: needsQuestionClarification(question),
+    });
   });
   return {
     version: visionPaperDraftsVersion, confirmationRequired: true, paperTitle: ocr.paperTitle, subject: ocr.subject,
@@ -327,27 +308,23 @@ export function validateStructuredPaperDrafts(input: unknown): StructuredPaperDr
   if (row.version !== visionPaperDraftsVersion) throw new Error('切题草案版本不受支持。');
   if (row.confirmationRequired !== true) throw new Error('切题草案必须等待学习者确认。');
   if (!Array.isArray(row.questions) || row.questions.length > maxQuestions) throw new Error('切题草案题目数量无效。');
-  const seen = new Set<string>();
   const questions: StructuredPaperDraftQuestion[] = row.questions.map(value => {
     const item = object(value);
     const draftId = clean(item.draftId, 80);
     if (draftId === null) throw new Error('切题草案缺少草案标识。');
-    if (seen.has(draftId)) throw new Error('切题草案标识重复。');
-    seen.add(draftId);
     const index = captureInt(item.index, 1, maxQuestions, '切题草案序号');
-    const pageNumber = item.pageNumber === undefined ? undefined : captureInt(item.pageNumber, 1, 1_000, '切题草案页码');
+    const pageNumber = opt(item.pageNumber, raw => captureInt(raw, 1, 1_000, '切题草案页码'));
     if (item.confirmationStatus !== 'pending_confirmation') throw new Error('切题草案确认状态无效。');
     const core = parseQuestionCore(item, {
       stored: true, index, typeError: '切题草案题型无效。', stemError: '切题草案缺少题干。',
       optionsError: '切题草案选项格式无效。', maxTags: 6,
     });
-    return {
-      ...core, draftId, questionNumber: clean(item.questionNumber, labelLimit) ?? String(index),
-      ...(pageNumber !== undefined ? { pageNumber } : {}),
-      confirmationStatus: 'pending_confirmation',
-      needsClarification: item.needsClarification === true || needsQuestionClarification(core),
-    };
+    return compact({
+      ...core, draftId, questionNumber: clean(item.questionNumber, labelLimit) ?? String(index), pageNumber,
+      confirmationStatus: 'pending_confirmation' as const, needsClarification: item.needsClarification === true || needsQuestionClarification(core),
+    });
   });
+  assertUnique(questions, q => q.draftId, '切题草案标识重复。');
   const minimumPending = questions.length > 0 ? questions.length : 1;
   return {
     version: visionPaperDraftsVersion, confirmationRequired: true,

@@ -5,7 +5,7 @@ import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts
 import { assetType, type Block, type QuestionAsset } from '../../../../modules/content/views/asset-contract.ts';
 import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
 import { stableId } from '../../core/identity.ts';
-import { projectQuestionBankStructure } from '../question-projection.ts';
+import { projectQuestionBankStructure } from '../iqdb.ts';
 
 const P = '01KFS4AAA00000000000000009', A = '01KFS4AAA00000000000000001', B = '01KFS4AAA00000000000000002', X = '01KFS4AAA00000000000000003';
 const learner = learnerId('01KFS4AAA00000000000000000');

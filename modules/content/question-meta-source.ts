@@ -1,24 +1,17 @@
 import {
   AssetBasisError, assetType, parseAsset, parseTextbookReference, questionPrompt,
-  type AssetBasis, type AssetReadContext, type AssetReference,
+  type AssetBasis, type AssetReadContext,
 } from './views/asset-contract.ts';
-import { fields, hasPurpose, record } from './views/parse.ts';
+import { hasPurpose, parseWireRef } from './views/parse.ts';
 import { projectPublicCaptureMaterial } from './question-public-capture.ts';
 
 function sourceReference(learner: AssetReadContext['learner'], ref: string, basis: readonly AssetBasis[]) {
   const bare = basis.filter(source => source.id === ref && source.type === assetType);
   if (bare.length === 1) return { witness: bare[0]! };
-  let reference: AssetReference;
-  try {
-    const wire = record(JSON.parse(ref));
-    fields(wire, 'v', 'fact', 'anchor');
-    if (wire.v !== 1) return undefined;
-    const fact = record(wire.fact);
-    fields(fact, 'id', 'rev', 'type');
-    reference = parseTextbookReference({ fact: { learner, id: fact.id, rev: fact.rev }, type: fact.type, anchor: wire.anchor });
-  } catch {
-    return undefined;
-  }
+  const wire = parseWireRef(ref);
+  if (!wire) return undefined;
+  let reference;
+  try { reference = parseTextbookReference({ fact: { learner, id: wire.fact.id, rev: wire.fact.rev }, type: wire.fact.type, anchor: wire.anchor }); } catch { return undefined; }
   const { fact, type, anchor } = reference;
   if (anchor.kind !== 'block') return undefined;
   const witness = basis.find(source => source.id === fact.id && source.rev === fact.rev && source.type === type);
@@ -37,12 +30,8 @@ export async function pinQuestionHintSource({ learner, read }: AssetReadContext,
   let blockId: string | undefined;
   if (fact.type === assetType) {
     const asset = parseAsset(fact.value);
-    if (asset.kind === 'question' && (!anchor || anchor.blockId === asset.promptBlockId) && questionPrompt(asset).trim()) {
-      blockId = asset.promptBlockId;
-    }
-  } else if (fact.type === 'capture.source' && anchor && projectPublicCaptureMaterial(fact.value, anchor)) {
-    blockId = anchor.blockId;
-  }
+    if (asset.kind === 'question' && (!anchor || anchor.blockId === asset.promptBlockId) && questionPrompt(asset).trim()) blockId = asset.promptBlockId;
+  } else if (fact.type === 'capture.source' && anchor && projectPublicCaptureMaterial(fact.value, anchor)) blockId = anchor.blockId;
   if (!blockId) throw unavailable();
   return JSON.stringify({ v: 1, fact: { id, rev, type }, anchor: { kind: 'block', blockId } });
 }

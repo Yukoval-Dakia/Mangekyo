@@ -16,32 +16,35 @@ export type TextbookSummary = {
   readonly title: string; readonly purpose: readonly string[]; readonly readOnly: boolean;
 };
 export type TextbookWriteReceipt = CommandReceipt & {
-  readonly requestId: string; readonly clientEditSeq: number;
-  readonly id: string; readonly expectedRev: number | null; readonly rev: number;
+  readonly requestId: string; readonly clientEditSeq: number; readonly id: string; readonly expectedRev: number | null; readonly rev: number;
 };
 
 export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Partial<TextbookSummary> => ({
-  ...(page.updatedAt ? { updatedAt: page.updatedAt } : {}),
-  ...(page.updateSource ? { updateSource: page.updateSource } : {}),
   form: page.tags?.includes('cheatsheet') ? 'cheatsheet' : page.tags?.includes('live-textbook') ? 'full' : 'note',
+  ...compact({ updatedAt: page.updatedAt || undefined, updateSource: page.updateSource }),
 });
 
 export class TextbookConflictError extends Error {
+  readonly code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT';
+  readonly current: TextbookPageView;
+  readonly originalEdit: import('./textbook-edits.ts').TextbookRevision;
+  readonly requestId: string;
+  readonly previousReceipt?: CommandReceipt;
   constructor(
-    readonly code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT',
-    readonly current: TextbookPageView,
-    readonly originalEdit: import('./textbook-edits.ts').TextbookRevision,
-    readonly requestId: string,
-    readonly previousReceipt?: CommandReceipt,
+    code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT',
+    current: TextbookPageView, originalEdit: import('./textbook-edits.ts').TextbookRevision,
+    requestId: string, previousReceipt?: CommandReceipt,
   ) {
     super('教材已在别处更新，原编辑已保留，请核对当前版本。');
     this.name = 'TextbookConflictError';
+    this.code = code;
+    this.current = current;
+    this.originalEdit = originalEdit;
+    this.requestId = requestId;
+    if (previousReceipt !== undefined) this.previousReceipt = previousReceipt;
   }
   toJSON() {
-    return compact({
-      error: this.message, code: this.code, current: this.current,
-      originalEdit: this.originalEdit, requestId: this.requestId, previousReceipt: this.previousReceipt,
-    });
+    return { error: this.message, code: this.code, current: this.current, originalEdit: this.originalEdit, requestId: this.requestId, ...compact({ previousReceipt: this.previousReceipt }) };
   }
 }
 
@@ -52,11 +55,7 @@ export function accessPurpose(value: unknown): string {
 }
 
 export function creationPurposes(value: unknown): { readonly access: string; readonly fact: readonly string[] } {
-  if (value === undefined || typeof value === 'string') {
-    const access = accessPurpose(value);
-    return { access, fact: [access] };
-  }
-  const fact = purposeList(value, '教材用途');
+  const fact = value === undefined || typeof value === 'string' ? [accessPurpose(value)] : purposeList(value, '教材用途');
   return { access: fact[0]!, fact };
 }
 
@@ -106,9 +105,7 @@ export function classifyTextbookWriteError(error: unknown): TextbookWriteHttpErr
       if (cause.message === '教材依据已变更。') return { status: 403, message: '教材来源已变更。' };
       if (cause.message === '找不到可撤回的教材变更。') return { status: 404, message: cause.message };
       if (cause.message === 'Only an unedited companion draft can be revised') return staleConflict();
-      if (CONFLICT_MSG_RE.test(cause.message) || cause.message === '教材差异的依据已合入后续版本。') {
-        return { status: 409, message: cause.message };
-      }
+      if (CONFLICT_MSG_RE.test(cause.message) || cause.message === '教材差异的依据已合入后续版本。') return { status: 409, message: cause.message };
       return /^(教材|请一并选择|引用|插入位置|来源)/.test(cause.message) ? { status: 400, message: cause.message } : null;
     },
   });
@@ -119,15 +116,13 @@ type FactReadFn = (id: FactId, options: Parameters<ReadContext['fact']>[1]) => P
 export async function resolveWidenedBasisEpochs(
   read: { fact: FactReadFn }, root: FactSnapshot, readOwnTurn?: FactReadFn,
 ): Promise<Map<string, string>> {
-  const epochs = new Map<string, string>();
-  const visited = new Set<string>();
-  const stack: FactSnapshot[] = [root];
+  const [epochs, visited, stack] = [new Map<string, string>(), new Set<string>(), [root]];
+  const pushIfDoc = (f: FactSnapshot) => { if (f.type === textbookPageType || f.type === assetType) stack.push(f); };
   while (stack.length && visited.size < 64) {
     const fact = stack.pop()!;
     const visitKey = `${fact.ref.id}:${fact.ref.rev}`;
-    if (visited.has(visitKey)) continue;
+    if (visited.has(visitKey) || (fact.type !== textbookPageType && fact.type !== assetType)) continue;
     visited.add(visitKey);
-    if (fact.type !== textbookPageType && fact.type !== assetType) continue;
     const parsed = fact.type === textbookPageType ? textbookPageFrom(fact) : parseAsset(fact.value);
     for (const source of parsed.basis ?? []) {
       try {
@@ -136,56 +131,39 @@ export async function resolveWidenedBasisEpochs(
         if (pinned.type !== source.type) continue;
         if (pinned.accessEpoch !== source.epoch) {
           const widened = await isPurposeWidenedContinuation(factRead, pinned, source.epoch);
-          if (widened && widened.type === source.type) epochs.set(`${source.id}:${source.rev}:${source.epoch}`, widened.accessEpoch);
+          if (widened?.type === source.type) epochs.set(`${source.id}:${source.rev}:${source.epoch}`, widened.accessEpoch);
         }
-        if (pinned.type === textbookPageType || pinned.type === assetType) stack.push(pinned);
-      } catch {
-        // Leave denied or missing basis entries un-widened so the caller fails closed.
-      }
+        pushIfDoc(pinned);
+      } catch { /* fail closed */ }
     }
     for (const block of parsed.blocks) {
       const ref = assetBodyReference(block.body);
       if (!ref || ref.fact.learner !== root.ref.learner) continue;
-      try {
-        const target = await read.fact(ref.fact.id, { mode: 'pinned', rev: ref.fact.rev });
-        if (target.type === textbookPageType || target.type === assetType) stack.push(target);
-      } catch {
-        // Leave unreadable targets to fail closed in resolveSource.
-      }
+      try { pushIfDoc(await read.fact(ref.fact.id, { mode: 'pinned', rev: ref.fact.rev })); } catch { /* fail closed */ }
     }
   }
   return epochs;
 }
 
-export function applyWidenedBasisEpochs<T extends { readonly basis?: readonly TextbookBasis[] }>(
-  value: T, epochs: ReadonlyMap<string, string>,
-): T {
+export function applyWidenedBasisEpochs<T extends { readonly basis?: readonly TextbookBasis[] }>(value: T, epochs: ReadonlyMap<string, string>): T {
   if (!value.basis?.length || !epochs.size) return value;
-  let changed = false;
-  const basis = value.basis.map(entry => {
-    const widened = epochs.get(`${entry.id}:${entry.rev}:${entry.epoch}`);
-    if (!widened || widened === entry.epoch) return entry;
-    changed = true;
-    return { ...entry, epoch: widened };
+  const basis = value.basis.map(e => {
+    const widened = epochs.get(`${e.id}:${e.rev}:${e.epoch}`);
+    return widened && widened !== e.epoch ? { ...e, epoch: widened } : e;
   });
-  return changed ? { ...value, basis } : value;
+  return basis.some((entry, i) => entry !== value.basis![i]) ? { ...value, basis } : value;
 }
 
 export async function resolveWithWidenedBasis<T>(
-  run: () => Promise<T | undefined>,
-  runWithEpochs: (epochs: ReadonlyMap<string, string>) => Promise<T | undefined>,
+  run: () => Promise<T | undefined>, runWithEpochs: (epochs: ReadonlyMap<string, string>) => Promise<T | undefined>,
   options: { readonly id: string | undefined; readonly rev: number | undefined; readonly read: { fact: FactReadFn }; readonly readOwnTurn?: FactReadFn },
 ): Promise<T | undefined> {
   const direct = await run();
   if (direct !== undefined || !options.id) return direct;
-  let root: FactSnapshot;
-  try {
-    root = await options.read.fact(
-      factId(options.id), options.rev === undefined ? { mode: 'following' } : { mode: 'pinned', rev: options.rev as Revision },
-    );
-  } catch {
-    return undefined;
-  }
+  const root = await options.read.fact(
+    factId(options.id), options.rev === undefined ? { mode: 'following' } : { mode: 'pinned', rev: options.rev as Revision },
+  ).catch(() => undefined);
+  if (!root) return undefined;
   const epochs = await resolveWidenedBasisEpochs(options.read, root, options.readOwnTurn);
   return epochs.size ? runWithEpochs(epochs) : undefined;
 }
@@ -201,13 +179,9 @@ export function projectTextbookProposalView<Base extends { readonly rev: number 
   proposal: { readonly id: string; readonly state: string }, base: Base, items: Item,
   currentRev: number, receipt: CommandReceipt | undefined, undoToken: string, rebaseable = false,
 ) {
-  const output = receipt?.output;
-  const blockIds = isPlainObject(output) && Array.isArray(output.selection) ? output.selection as readonly string[] : [];
   const written = receipt?.wrote[0];
+  const blockIds = isPlainObject(receipt?.output) && Array.isArray(receipt.output.selection) ? receipt.output.selection as readonly string[] : [];
   const status = proposal.state === 'confirmed' ? 'applied' : proposal.state === 'rejected' ? 'rejected'
     : proposal.state === 'conflict' || (currentRev !== base.rev && !rebaseable) ? 'conflict' : 'proposed';
-  return {
-    proposalId: proposal.id, status, base, items, blockIds,
-    result: written ? { id: written.id, rev: written.rev, undo_token: undoToken } : null,
-  };
+  return { proposalId: proposal.id, status, base, items, blockIds, result: written ? { id: written.id, rev: written.rev, undo_token: undoToken } : null };
 }

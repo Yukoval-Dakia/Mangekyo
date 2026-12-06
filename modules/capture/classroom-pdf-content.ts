@@ -3,10 +3,7 @@ import type { PdfContent, PdfDiagram, PdfPrintPiece } from './anchored-pdf.ts';
 
 type PrintSnapshot = {
   readonly classroom: {
-    readonly sessionId: string;
-    readonly topic: string;
-    readonly rev: number;
-    readonly carePause?: true;
+    readonly sessionId: string; readonly topic: string; readonly rev: number; readonly carePause?: true;
     readonly handout?: { readonly blocks: readonly unknown[] };
     readonly steps: readonly { readonly status: string; readonly turnId?: string; readonly id: string; readonly title: string }[];
   };
@@ -51,9 +48,7 @@ function mounts(rows: unknown, sessionId: string, turnId: string) {
     const saved = new Map<string, Record<string, unknown>>();
     for (const entry of list(value.saved)) {
       if (!isRecord(entry) || !isRecord(entry.answers)) continue;
-      for (const [id, answer] of Object.entries(entry.answers)) {
-        if (isRecord(answer)) saved.set(id, answer);
-      }
+      for (const [id, answer] of Object.entries(entry.answers)) if (isRecord(answer)) saved.set(id, answer);
     }
     views.set(value.mountId, { view: view.view, saved, seq: value.viewSeq, rev: value.stateRev });
   }
@@ -79,10 +74,7 @@ function sceneDiagram(scene: Scene, read: (id: string) => { readonly index: numb
     if (item.kind === 'line' && item.stroke !== 'none') trace(item.points);
     else if (item.kind === 'polygon' && item.points[0] && (item.stroke !== 'none' || item.fill !== 'none')) trace([...item.points, item.points[0]]);
     else if (item.kind === 'rect' && (item.stroke !== 'none' || item.fill !== 'none')) {
-      const x = position(item.x);
-      const y = position(item.y);
-      const right = x + item.width;
-      const bottom = y + position(item.height);
+      const x = position(item.x), y = position(item.y), right = x + item.width, bottom = y + position(item.height);
       trace([{ x, y }, { x: right, y }, { x: right, y: bottom }, { x, y: bottom }, { x, y }]);
     } else if (item.kind === 'label') label(item.x, item.y, item.text);
     else if (item.kind === 'reading') label(item.x, item.y, read(item.source).text);
@@ -129,9 +121,7 @@ function printMount({ view, saved }: Mount): PdfContent[] {
 export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
   if (!isRecord(session) || session.id !== classroom.sessionId) return undefined;
   const turns = list(session.turns).filter(isRecord);
-  if (classroom.carePause || turns.some(turn => isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active))) {
-    return undefined;
-  }
+  if (classroom.carePause || turns.some(turn => isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active))) return undefined;
   const turnMounts = (turnId: string | undefined) => {
     const turn = turnId ? turns.find(item => item.turnId === turnId) : undefined;
     const artifacts = turnId
@@ -172,8 +162,10 @@ export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
   for (const step of classroom.steps) {
     if (step.status !== 'active' && step.status !== 'presented') continue;
     const { turn, artifacts } = turnMounts(step.turnId);
-    const content = [...(typeof turn?.message === 'string' && turn.message ? [prose(turn.message)] : []), ...artifacts];
-    pieces.push({ itemId: step.id, blockId: step.id, text: step.title, pdfContent: content });
+    pieces.push({
+      itemId: step.id, blockId: step.id, text: step.title,
+      pdfContent: [...(typeof turn?.message === 'string' && turn.message ? [prose(turn.message)] : []), ...artifacts],
+    });
   }
   return { rev: classroom.rev, title: classroom.topic, pieces };
 }

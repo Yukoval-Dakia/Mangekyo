@@ -2,7 +2,7 @@ import { expect } from 'vitest';
 import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDerivation, storeSettledValue, type Revision, type Tick } from '../../../../kernel/src/index.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
-import { gatherWeaknessOverview } from '../../research/weakness-overview.ts';
+import { gatherWeaknessOverview } from '../../research/transparency.ts';
 import { readWorkbookAppealGrade } from '../../../../modules/learner/views/workbook-appeal-grade.ts';
 import { projectBatchConceptMastery } from '../../../../modules/learner/knowledge-mastery.ts';
 import { workbookPaperType, workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
@@ -76,7 +76,7 @@ studioPgTest('persists three separate review actions through real Studio HTTP an
       const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, host.read(tx, 'teaching'), links, isFactUnavailable);
       const mastery = projectBatchConceptMastery({ asOf: now, conceptIds: [conceptId], attempts, forecasts: [], incompleteConceptIds });
       const background = { ...attempts[0]!, submission: { ...attempts[0]!.submission, id: noteId }, conceptId: noteId, outcome: 'incorrect' as const };
-      const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background], nodes: [{ id: conceptId, rev: 1 as Revision, factType: 'content.asset', entityKind: 'concept', title: '证明技巧', aliases: [], summary: null, counts: { questions: 1, textbooks: 0, notes: 0, externalBlocks: 0 } }], links, mastery, isUnavailable: isFactUnavailable, formalFor: async () => undefined });
+      const weakness = await gatherWeaknessOverview(tx, { asOf: now, read: host.read(tx, 'storage'), attemptEvidence: [...attempts, background], nodes: [{ id: conceptId, rev: 1 as Revision, factType: 'content.asset', entityKind: 'concept', title: '证明技巧', aliases: [], summary: null, counts: { questions: 1, textbooks: 0, notes: 0, externalBlocks: 0 } }], links, mastery });
       return { attempts, mastery: mastery.get(conceptId)!, weakness };
     });
     const originalJudgment = await judge();

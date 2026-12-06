@@ -113,13 +113,11 @@ it('vocab cue: 版本生效、未知字段拒绝、跨材料缓存失效、永�
       // 并发撤权闸门：发布时材料已收窄，旧证据不返回。
       await host.boundHandler([learner], createStudioCommandHooks())({ purpose, type: 'learner.declareVocabCue', id: commandId(stableId('vocab-gate', 'waits')), input: { word: 'waits', state: 'known', materialId: a, materialRev: 4, offset: offsetIn(text, 'waits') } });
       let narrowedOnce = false;
-      const gated = openVocabCueHost({ purpose, snapshot: run => host.snapshot(run), fail: (status, message) => new RequestError(status, message),
-        lockedTx: run => host.lockedTx(async tx => {
+      const gated = openVocabCueHost(db, learner, createStudioCommandHooks(), {
+        beforePublish: async () => {
           if (!narrowedOnce) { narrowedOnce = true; await db.query('UPDATE facts SET purpose=$3 WHERE learner_id=$1 AND id=$2', [studioLearner, a, ['storage']]); }
-          return run(tx);
-        }),
-        gatherIn: (tx, run) => gatherSnapshot({ ...db, snapshot: (_, read) => read(tx) }, { learner: studioLearner, purpose }, run),
-        command: input => host.boundHandler([learner], createStudioCommandHooks())({ purpose, ...input }) });
+        },
+      });
       const revoked = await gated.read(a);
       expect(revoked.kind).toBe('insufficient');
       expect(JSON.stringify(revoked)).not.toContain('Heron waits.');

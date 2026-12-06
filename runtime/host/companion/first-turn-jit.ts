@@ -12,9 +12,9 @@ import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diag
 import type { WorkspaceWitness } from '../core/context.ts';
 import { purpose, purposeReader, studioHost, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
-import { pickPlaybookRecall, readPlaybookRecall } from '../knowledge/playbook-recall.ts';
+import { pickPlaybookRecall, readPlaybookRecall } from '../knowledge/learner-context.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { studioWorkbookEvidence } from '../research/retention-workbook.ts';
+import { studioWorkbookEvidence } from '../research/retention-posttest.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 
 export type StudioJitCounter = FirstTurnJitRoute & { readonly id: string; readonly providerId: string; readonly tokenizer: FirstTurnJitTokenizer };

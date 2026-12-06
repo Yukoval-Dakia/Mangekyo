@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, mergeTextbookBasis, type AssetBasis } from '../views/asset-contract.ts';
-import { hasPurpose } from '../views/parse.ts';
+import { compact, hasPurpose } from '../views/parse.ts';
 import { sameEffectInput } from '../question-effects.ts';
 import { pinQuestionHintSource } from '../question-meta-source.ts';
 import { questionSolutionKey, questionTagKey, readQuestionMetaForUpdate, validateQuestionMetaReferences } from '../views/question-state.ts';
@@ -35,8 +35,7 @@ export default defineCommand({
     const pin = async (ladder: NonNullable<typeof proposedLadder>, witnesses: readonly AssetBasis[]) => ({
       ...ladder, source_ref: await pinQuestionHintSource(ctx, ladder.source_ref, witnesses),
     });
-    const retained = previousLadder && (!proposedLadder || expectedMetaRev === undefined)
-      ? await pin(previousLadder, previous.basis) : undefined;
+    const retained = previousLadder && (!proposedLadder || expectedMetaRev === undefined) ? await pin(previousLadder, previous.basis) : undefined;
     let ladder = retained;
     if (proposedLadder) {
       if (!hasPurpose(target.purpose, 'teaching')) throw new Error('题目未授权教学用途。');
@@ -46,10 +45,7 @@ export default defineCommand({
     }
     return [{
       kind: 'correct', id: snapshot.ref.id, expectedRev: snapshot.ref.rev,
-      data: {
-        id, expectedRev, basis: mergeTextbookBasis(previous.basis, basis), sticky: true,
-        append_metadata: { tags, solutions, ...(ladder ? { hint_ladder: ladder } : {}) },
-      },
+      data: { id, expectedRev, basis: mergeTextbookBasis(previous.basis, basis), sticky: true, append_metadata: { tags, solutions, ...compact({ hint_ladder: ladder }) } },
     }];
   },
 });

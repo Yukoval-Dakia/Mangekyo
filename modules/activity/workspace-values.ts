@@ -1,7 +1,4 @@
-import {
-  factId, parseFactRevisionBasis,
-  type CommandContext, type FactId, type FactRevisionBasis, type Revision, type Tick,
-} from '@mangekyo/kernel';
+import { factId, parseFactRevisionBasis, type CommandContext, type FactId, type FactRevisionBasis, type Revision, type Tick } from '@mangekyo/kernel';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import goal from '@mangekyo/module-plan/facts/goal';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
@@ -10,12 +7,11 @@ import { materialType } from './library-values.ts';
 import { organizerNoteType } from './organizer-values.ts';
 import { ridingPracticeType } from './practice-values.ts';
 import { ownWordsClaimType } from './takeaway-values.ts';
-import { isPositiveRevision, optionalRecord, positiveRevision, recordParser, textValue, tryOr } from './validation.ts';
+import { isPositiveRevision, optionalRecord, positiveRevision, recordParser, textValue, tryFactId } from './validation.ts';
 import { turnResearchPurpose } from './values.ts';
 import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
 
 export class WorkspaceInputError extends Error {}
-
 export const workspaceEntryType = 'activity.workspaceEntry';
 export const saveWorkspaceEntryCommand = 'activity.saveWorkspaceEntry';
 export const setWorkspaceTeachingCommand = 'activity.setWorkspaceTeaching';
@@ -47,10 +43,8 @@ export type LearningOverview = {
 
 export const workspaceAttemptTypes = ['activity.studyRecord', ridingPracticeType, workbookAttemptType];
 export const workspaceShareableTypes = [
-  ...workspaceAttemptTypes, workbookPaperType, materialType, organizerNoteType,
-  goal.type, organizerTask.type, workspaceEntryType, ownWordsClaimType, helpExposureType,
+  ...workspaceAttemptTypes, workbookPaperType, materialType, organizerNoteType, goal.type, organizerTask.type, workspaceEntryType, ownWordsClaimType, helpExposureType,
 ];
-
 export const workspaceInput = (witness: WorkspaceWitness): WorkspaceFactInput => ({
   kind: 'fact', id: factId(witness.id), rev: witness.rev as Revision, accessEpoch: witness.epoch as Tick,
   mode: witness.mode ?? (witness.type === workspaceEntryType || witness.type === textbookPageType ? 'pinned' : 'following'),
@@ -79,25 +73,19 @@ export function validateWorkspaceTeachingRequest(input: {
   if (link && !link.matches) return { ok: false as const, reason: 'intake-mismatch' as const };
   if (purposes.includes('all')) return { ok: false as const, reason: 'all-purposes' as const };
   const flags = use === 'teaching' ? { teaching: enabled } : { teaching: purposes.includes('teaching'), research: enabled };
-  if (purposes.includes(use) === enabled && (!link || link.purpose.includes(use) === enabled)) {
-    return { ok: true as const, changed: false as const, id: row.id, rev: row.current_rev, ...flags };
-  }
+  if (purposes.includes(use) === enabled && (!link || link.purpose.includes(use) === enabled)) return { ok: true as const, changed: false as const, id: row.id, rev: row.current_rev, ...flags };
   return purposes[0] ? { ok: true as const, changed: true as const, purpose: purposes[0], flags, row } : { ok: false as const, reason: 'no-purpose' as const };
 }
 
 const record = recordParser(() => new WorkspaceInputError('工作区条目格式无效。'));
 const text = (value: unknown, label: string, limit: number): string =>
-  textValue(
-    value,
-    reason => new WorkspaceInputError(reason === 'type' ? `${label}必须是文字。` : reason === 'storage' ? `${label}包含无效字符。` : `${label}超过 ${limit} 字。`),
-    { limit, requireNonempty: false, preserveWhitespace: true, storageBeforeLength: true },
-  );
-const optionalText = (value: unknown, label: string, limit: number): string | undefined =>
-  value === undefined || value === null ? undefined : text(value, label, limit).trim() || undefined;
+  textValue(value, reason => new WorkspaceInputError(reason === 'type' ? `${label}必须是文字。` : reason === 'storage' ? `${label}包含无效字符。` : `${label}超过 ${limit} 字。`),
+    { limit, requireNonempty: false, preserveWhitespace: true, storageBeforeLength: true });
+const optionalText = (value: unknown, label: string, limit: number): string | undefined => value == null ? undefined : text(value, label, limit).trim() || undefined;
 const revision = (value: unknown, label: string): Revision => positiveRevision(value, () => new WorkspaceInputError(`${label}无效。`));
 
 function parseUniqueArray<T>(value: unknown, limit: number, arrayError: string, dupError: string, parseItem: (item: unknown, index: number) => T): T[] {
-  if (value === undefined || value === null) return [];
+  if (value == null) return [];
   if (!Array.isArray(value) || value.length > limit) throw new WorkspaceInputError(arrayError);
   const parsed = value.map(parseItem);
   if (new Set(parsed).size !== parsed.length) throw new WorkspaceInputError(dupError);
@@ -115,28 +103,24 @@ export function workspaceEntryFields(input: unknown): WorkspaceEntryFields {
   const kind = entryKind as WorkspaceEntryKind;
   const title = text(value.title, 'title', 240).trim();
   if (!title) throw new WorkspaceInputError('请在 title 填写条目标题。');
-  const rawBody = value.body === undefined || value.body === null ? '' : text(value.body, 'body', 8000);
+  const rawBody = value.body == null ? '' : text(value.body, 'body', 8000);
   if (!rawBody.trim() && kind !== 'relation') throw new WorkspaceInputError('请在 body 填写正文；出题时填写学生将看到的题面。');
-  const body = rawBody.trim() ? rawBody : '';
   const tags = parseUniqueArray(value.tags, 32, 'tags 须为字符串数组，最多 32 个。', '标签不能重复。', (item, i) => {
     const tag = text(item, `第 ${i + 1} 个标签`, workspaceTagLimit).trim();
     if (!tag) throw new WorkspaceInputError('标签不能为空。');
     return tag;
   });
   const links = parseUniqueArray(value.links, 32, 'links 须为记录 id 数组，最多 32 个。', '链接不能重复。', (item, i) => {
-    const id = typeof item === 'string' ? tryOr(() => factId(item)) : undefined;
+    const id = tryFactId(item);
     if (!id) throw new WorkspaceInputError(`links[${i}] 需要记录 id。请复制 search_workspace 结果或保存回执中的 id。`);
     return id;
   });
   if (kind === 'relation' && links.length !== 2) throw new WorkspaceInputError('kind=relation 时 links 需要两个不同的 concept id，按起点、终点排列。');
-  const answer = optionalText(value.answer, 'answer', 4000);
-  const rubric = optionalText(value.rubric, 'rubric', 8000);
+  const [answer, rubric] = [optionalText(value.answer, 'answer', 4000), optionalText(value.rubric, 'rubric', 8000)];
   if (kind === 'question') {
     if (answer === undefined && rubric === undefined) throw new WorkspaceInputError('kind=question 时请在 answer 填写参考解，或在 rubric 填写评分标准；body 只放题面。');
-  } else if (answer !== undefined || rubric !== undefined) {
-    throw new WorkspaceInputError('answer 和 rubric 仅用于 question。保存其他类型时请省略这两个字段。');
-  }
-  return { kind, title, body, tags, links, ...(answer === undefined ? {} : { answer }), ...(rubric === undefined ? {} : { rubric }) };
+  } else if (answer !== undefined || rubric !== undefined) throw new WorkspaceInputError('answer 和 rubric 仅用于 question。保存其他类型时请省略这两个字段。');
+  return { kind, title, body: rawBody.trim() ? rawBody : '', tags, links, ...(answer === undefined ? {} : { answer }), ...(rubric === undefined ? {} : { rubric }) };
 }
 
 function workspaceEntryBasis(input: unknown): WorkspaceEntryBasis[] {
@@ -164,10 +148,7 @@ export function saveWorkspaceEntryInput(input: unknown) {
   const basis = workspaceEntryBasis(value.basis);
   if (basis.some(item => item.id === id)) throw new WorkspaceInputError('依据不能指向条目自身。');
   if (value.purpose !== undefined && value.purpose !== 'storage' && value.purpose !== 'teaching') throw new WorkspaceInputError('工作区条目用途无效。');
-  return {
-    id, entry, basis, ...(expectedRev === undefined ? {} : { expectedRev }),
-    ...(value.purpose === 'storage' || value.purpose === 'teaching' ? { purpose: value.purpose } : {}),
-  };
+  return { id, entry, basis, ...(expectedRev === undefined ? {} : { expectedRev }), ...(value.purpose === 'storage' || value.purpose === 'teaching' ? { purpose: value.purpose } : {}) };
 }
 
 export function setWorkspaceTeachingInput(input: unknown) {
@@ -175,15 +156,10 @@ export function setWorkspaceTeachingInput(input: unknown) {
   if (typeof value.id !== 'string') throw new WorkspaceInputError('工作区条目标识无效。');
   if (typeof value.enabled !== 'boolean') throw new WorkspaceInputError('教学用途开关无效。');
   if (value.purpose !== undefined && value.purpose !== 'teaching' && value.purpose !== turnResearchPurpose) throw new WorkspaceInputError('记录用途无效。');
-  return {
-    id: factId(value.id), expectedRev: revision(value.expectedRev, '条目版本'), enabled: value.enabled,
-    ...(value.purpose === turnResearchPurpose ? { purpose: value.purpose } : {}),
-  };
+  return { id: factId(value.id), expectedRev: revision(value.expectedRev, '条目版本'), enabled: value.enabled, ...(value.purpose === turnResearchPurpose ? { purpose: value.purpose } : {}) };
 }
 
-export async function verifyWorkspaceEntryBasis(
-  read: Pick<CommandContext['read'], 'fact'>, id: FactId, basis: readonly WorkspaceEntryBasis[],
-): Promise<void> {
+export async function verifyWorkspaceEntryBasis(read: Pick<CommandContext['read'], 'fact'>, id: FactId, basis: readonly WorkspaceEntryBasis[]): Promise<void> {
   const visited = new Set<string>();
   const visiting = new Set<string>([id]);
   async function visit(w: WorkspaceEntryBasis) {
@@ -203,9 +179,7 @@ export async function verifyWorkspaceEntryBasis(
   for (const witness of basis) await visit(witness);
 }
 
-export async function verifyWorkspaceEntry(
-  ctx: CommandContext, id: FactId, entry: WorkspaceEntryFields, basis: readonly WorkspaceEntryBasis[],
-): Promise<void> {
+export async function verifyWorkspaceEntry(ctx: CommandContext, id: FactId, entry: WorkspaceEntryFields, basis: readonly WorkspaceEntryBasis[]): Promise<void> {
   await verifyWorkspaceEntryBasis(ctx.read, id, basis);
   const sources = new Set(basis.map(w => w.id));
   let hasAttempt = false;
@@ -213,12 +187,8 @@ export async function verifyWorkspaceEntry(
     if (!sources.has(link)) throw new WorkspaceInputError('links 中的记录尚未读取。请用 read_workspace 打开要关联的 id，或从本轮新建条目的回执复制 id。');
     const fact = await ctx.read.fact(link, { mode: 'following' });
     if (!workspaceShareableTypes.includes(fact.type)) throw new WorkspaceInputError('这条记录不能作为关联。');
-    if (entry.kind === 'relation' && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'concept')) {
-      throw new WorkspaceInputError('关系两端必须是两个概念。');
-    }
+    if (entry.kind === 'relation' && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'concept')) throw new WorkspaceInputError('关系两端必须是两个概念。');
     hasAttempt ||= workspaceAttemptTypes.includes(fact.type);
   }
-  if ((entry.kind === 'observation' || entry.kind === 'annotation') && !hasAttempt) {
-    throw new WorkspaceInputError('请在 links 中关联实际读取的原始作答。');
-  }
+  if ((entry.kind === 'observation' || entry.kind === 'annotation') && !hasAttempt) throw new WorkspaceInputError('请在 links 中关联实际读取的原始作答。');
 }

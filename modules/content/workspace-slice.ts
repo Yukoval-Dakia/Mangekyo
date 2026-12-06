@@ -1,7 +1,7 @@
 import type { FactId, JsonObject, LearnerId, ManifestInput, Revision } from '@mangekyo/kernel';
 import { assetType, questionAsset } from './views/asset-contract.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType, sourceUse } from './views/knowledge-edge.ts';
-import { compact, isPlainObject, ulidPattern } from './views/parse.ts';
+import { compact, dedupeBy, isPlainObject, opt, parseWireRef, ulidPattern } from './views/parse.ts';
 import { QuestionAuthoringError, type parseSaveQuestion } from './question-authoring.ts';
 import { validateQuestionMetaReferences } from './views/question-state.ts';
 import { parseQuestionMetaProposal, parseQuestionWrite } from './views/question-writes.ts';
@@ -43,10 +43,10 @@ export function buildUpdatedRouteEntry<TProtocol extends string>(
 ) {
   const unchanged = previous?.enabled === enabled && previous.baseUrl === provider.baseUrl &&
     previous.protocol === provider.protocol && previous.credentialRevision === provider.credentialRevision;
-  return compact({
+  return {
     enabled, baseUrl: provider.baseUrl, protocol: provider.protocol,
-    revision: unchanged ? previous.revision : freshRevision, credentialRevision: provider.credentialRevision || undefined,
-  });
+    revision: unchanged ? previous.revision : freshRevision, ...compact({ credentialRevision: provider.credentialRevision || undefined }),
+  };
 }
 
 export function parseAdvancedWorkspaceListParams(params: URLSearchParams): Record<string, unknown> | null {
@@ -70,7 +70,7 @@ export const buildWorkspaceTeachingCommand = (
   currentType: string, use: string, itemId: FactId, expectedRev: number, enabled: boolean, defaultCommand: string, intakeId?: string,
 ) => ({
   type: currentType === textbookPageType ? (use === 'teaching' ? 'content.setTextbookTeaching' : 'content.setTextbookResearch') : defaultCommand,
-  input: compact({ id: itemId, expectedRev, enabled, use: use === 'background-research' && currentType !== textbookPageType ? use : undefined, intakeId: intakeId || undefined }),
+  input: { id: itemId, expectedRev, enabled, ...compact({ use: use === 'background-research' && currentType !== textbookPageType ? use : undefined, intakeId: intakeId || undefined }) },
 });
 
 type RelationRefLike = { readonly fact: { readonly id: string; readonly rev: number; readonly type: string }; readonly anchor: { readonly kind: string }; readonly textFact?: unknown };
@@ -83,9 +83,7 @@ export function resolveOpenedRelationInputs<TWitness extends { readonly id: stri
 ) {
   const picked: RelationPickedItem<TWitness>[] = [];
   for (const { field, ref } of parsedInputs) {
-    if (!ref || (typeof ref !== 'string' && ref.anchor.kind !== 'whole')) {
-      return { ok: false as const, code: 'invalid_args' as const, field, message: '请传整份记录的 id 或固定 sourceRef。', retryKind: 'retry' as const };
-    }
+    if (!ref || (typeof ref !== 'string' && ref.anchor.kind !== 'whole')) return { ok: false as const, code: 'invalid_args' as const, field, message: '请传整份记录的 id 或固定 sourceRef。', retryKind: 'retry' as const };
     const id = typeof ref === 'string' ? ref : ref.fact.id;
     const versions = [...opened.values()].filter(item => item.ref.fact.id === id);
     const source = typeof ref === 'string' ? versions.at(-1) : opened.get(`${ref.fact.id}:${ref.fact.rev}`);
@@ -94,18 +92,14 @@ export function resolveOpenedRelationInputs<TWitness extends { readonly id: stri
         ? { ok: false as const, code: 'version_conflict' as const, field, message: '引用版本与本轮打开的版本不符。', retryKind: 'reopen' as const, reopenRefs: id }
         : { ok: false as const, code: 'evidence_not_opened' as const, field, message: '请先打开本轮要引用的记录。', retryKind: 'reopen' as const, reopenRefs: typeof ref === 'string' ? ref : JSON.stringify(ref) };
     }
-    if (source.ref.textFact) {
-      return { ok: false as const, code: 'invalid_args' as const, field, message: '配对材料请把固定原件用作来源。', retryKind: 'reopen' as const, reopenRefs: JSON.stringify({ v: 1, fact: source.ref.textFact, anchor: wholeAnchor }) };
-    }
-    if ((field === 'verification') !== (source.ref.fact.type === knowledgeEdgeEvidenceType)) {
-      return { ok: false as const, code: 'invalid_args' as const, field, message: '核验证明只接受已打开的专用证明事实。', retryKind: 'retry' as const };
-    }
+    if (source.ref.textFact) return { ok: false as const, code: 'invalid_args' as const, field, message: '配对材料请把固定原件用作来源。', retryKind: 'reopen' as const, reopenRefs: JSON.stringify({ v: 1, fact: source.ref.textFact, anchor: wholeAnchor }) };
+    if ((field === 'verification') !== (source.ref.fact.type === knowledgeEdgeEvidenceType)) return { ok: false as const, code: 'invalid_args' as const, field, message: '核验证明只接受已打开的专用证明事实。', retryKind: 'retry' as const };
     picked.push(source);
   }
   const refs = [...new Set(picked.map(({ ref }) => ref.fact.id))].slice(0, limit);
   const uses = picked.map(({ witness: w }) => sourceUse({ id: w.id, rev: w.rev, accessEpoch: w.epoch }));
   const proof = hasVerification ? uses.pop()! : undefined;
-  for (const { id, rev, epoch } of modelBasis) uses.push(sourceUse({ id, rev, accessEpoch: epoch }));
+  uses.push(...modelBasis.map(({ id, rev, epoch }) => sourceUse({ id, rev, accessEpoch: epoch })));
   return { ok: true as const, picked, refs, uses, proof };
 }
 
@@ -114,14 +108,9 @@ export const projectConfirmedRelationState = (fact: { readonly current_rev: numb
     : fact?.current_rev === 1 ? { status: 'saved' as const, rev: 1, ref: buildSavedEdgeRef(edgeId, 1), undo_token: undoToken }
     : { status: 'changed' as const };
 
-export function extractAssessmentManifestFacts(inputs: readonly ManifestInput[], attemptId: string, syntheticIds: ReadonlySet<string>): Extract<ManifestInput, { kind: 'fact' }>[] | null {
-  const facts: Extract<ManifestInput, { kind: 'fact' }>[] = [];
-  for (const input of inputs) {
-    if (input.kind !== 'fact' || syntheticIds.has(input.id)) return null;
-    facts.push(input.id === attemptId ? { ...input, mode: 'following' } : input);
-  }
-  return facts;
-}
+export const extractAssessmentManifestFacts = (inputs: readonly ManifestInput[], attemptId: string, syntheticIds: ReadonlySet<string>): Extract<ManifestInput, { kind: 'fact' }>[] | null =>
+  inputs.every((i): i is Extract<ManifestInput, { kind: 'fact' }> => i.kind === 'fact' && !syntheticIds.has(i.id))
+    ? inputs.map(i => (i.id === attemptId ? { ...i, mode: 'following' as const } : i)) : null;
 
 export const findUnsupportedWorkspaceQueryFields = (args: Record<string, unknown>) =>
   Object.keys(args).filter(k => !(workspaceQueryAllowedFields as readonly string[]).includes(k))
@@ -138,18 +127,15 @@ export function findUnopenedTextbookLink(
   opened: ReadonlyMap<string, { readonly id: string; readonly rev: number; readonly type: string }>,
 ): string | null {
   const values = [...opened.values()];
-  for (const ref of references) {
-    const id = typeof ref === 'string' ? ref : ref.fact.id;
-    if (!values.some(w => w.id === id && (typeof ref === 'string' || (w.rev === ref.fact.rev && w.type === ref.fact.type)))) return id;
-  }
-  return null;
+  const missing = references.find(ref => !values.some(w =>
+    w.id === (typeof ref === 'string' ? ref : ref.fact.id) && (typeof ref === 'string' || (w.rev === ref.fact.rev && w.type === ref.fact.type))));
+  return missing === undefined ? null : typeof missing === 'string' ? missing : missing.fact.id;
 }
 
 export function violatesTextbookBlockAnchor(base: unknown, parsed: ReturnType<typeof parseSavePage>): boolean {
-  if (parsed.kind !== 'patch' || !isPlainObject(base)) return false;
-  const anchor = base.anchor;
-  return isPlainObject(anchor) && anchor.kind === 'block' &&
-    parsed.edits.some(edit => (edit.kind === 'insert_after' ? edit.afterId : edit.blockId) !== anchor.blockId);
+  if (parsed.kind !== 'patch' || !isPlainObject(base) || !isPlainObject(base.anchor) || base.anchor.kind !== 'block') return false;
+  const blockId = base.anchor.blockId;
+  return parsed.edits.some(edit => (edit.kind === 'insert_after' ? edit.afterId : edit.blockId) !== blockId);
 }
 
 export const findTextbookPreviewFailure = (draft: boolean, items: readonly { readonly state: string; readonly reason?: string }[]): string | null =>
@@ -167,32 +153,13 @@ export function classifyTextbookWriteError(message: string): { readonly code: 'v
 type QuestionWitness = { readonly id: FactId; readonly rev: number; readonly epoch: string; readonly type: string };
 
 function openedQuestionWitness(witnesses: readonly QuestionWitness[], ref: string, field: 'sources' | 'shared_materials', notOpened: string) {
-  function fail(): never { throw new QuestionAuthoringError('invalid_args', field, notOpened); }
-  let rawId: string;
-  let rev: number | undefined;
-  let type: string | undefined;
-  let anchor: unknown;
-  if (ulidFactPattern.test(ref)) {
-    rawId = ref;
-  } else {
-    let wire: unknown;
-    try {
-      wire = JSON.parse(ref);
-    } catch {
-      fail();
-    }
-    if (!isPlainObject(wire) || wire.v !== 1 || !isPlainObject(wire.fact)) fail();
-    const { id, rev: factRev, type: factType } = wire.fact;
-    if (typeof id !== 'string' || !ulidFactPattern.test(id) || typeof factRev !== 'number' || !Number.isInteger(factRev) || factRev < 1 || typeof factType !== 'string' || !factType) fail();
-    rawId = id;
-    rev = factRev;
-    type = factType;
-    anchor = wire.anchor;
-  }
-  const matches = witnesses.filter(w => w.id === rawId && (rev === undefined || w.rev === rev) && (type === undefined || w.type === type));
-  const witness = rev === undefined ? matches.reduce<QuestionWitness | undefined>((best, e) => (!best || e.rev > best.rev ? e : best), undefined) : matches[0];
-  if (!witness) fail();
-  return { witness, anchor };
+  const wire = ulidFactPattern.test(ref) ? undefined : parseWireRef(ref);
+  if (!ulidFactPattern.test(ref) && !wire) throw new QuestionAuthoringError('invalid_args', field, notOpened);
+  const rawId = wire ? wire.fact.id : ref;
+  const matches = witnesses.filter(w => w.id === rawId && (!wire || (w.rev === wire.fact.rev && w.type === wire.fact.type)));
+  const witness = wire ? matches[0] : matches.reduce<QuestionWitness | undefined>((best, e) => (!best || e.rev > best.rev ? e : best), undefined);
+  if (!witness) throw new QuestionAuthoringError('invalid_args', field, notOpened);
+  return { witness, anchor: wire?.anchor };
 }
 
 function refBlocks(refs: readonly string[] | undefined, field: 'sources' | 'shared_materials', basis: readonly QuestionWitness[], learner: LearnerId | undefined) {
@@ -231,10 +198,12 @@ export type WorkspaceQuestionCommandOptions = {
 
 function factIdLike(ref: string): string {
   if (ulidFactPattern.test(ref)) return ref;
+  const wire = parseWireRef(ref);
+  if (wire) return wire.fact.id;
   try {
-    const wire = JSON.parse(ref) as { fact?: { id?: unknown } };
-    if (typeof wire?.fact?.id === 'string') return wire.fact.id;
-  } catch { /* bare ID or versioned wire ref */ }
+    const parsed = JSON.parse(ref) as { fact?: { id?: unknown } };
+    if (typeof parsed?.fact?.id === 'string') return parsed.fact.id;
+  } catch { /* bare ID or wire ref */ }
   throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
 }
 
@@ -244,17 +213,15 @@ export function buildWorkspaceQuestionCommands(parsed: ReturnType<typeof parseSa
   const commands: { readonly key: string; readonly type: 'content.saveQuestion' | 'content.proposeQuestionMeta'; readonly input: JsonObject }[] = [];
   let metaRev: number;
   if (parsed.kind === 'create') {
-    const checked = parseQuestionWrite(compact({
-      id, asset: buildDraftQuestionAsset(parsed, options.basis, learner === undefined ? undefined : { learner }), purpose: options.purpose,
-    }));
-    commands.push({ key: 'question', type: 'content.saveQuestion', input: compact({ id: checked.id, asset: checked.asset, purpose: options.purpose }) as unknown as JsonObject });
+    const checked = parseQuestionWrite({ id, asset: buildDraftQuestionAsset(parsed, options.basis, learner === undefined ? undefined : { learner }), ...compact({ purpose: options.purpose }) });
+    commands.push({ key: 'question', type: 'content.saveQuestion', input: { id: checked.id, asset: checked.asset, ...compact({ purpose: options.purpose }) } as unknown as JsonObject });
     metaRev = 1;
   } else {
     if (factIdLike(parsed.ref) !== id) throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识与本轮修订目标不一致。');
     metaRev = parsed.expected_rev;
     if (Object.keys(parsed.patch).length > 0) {
       const converted = compact({
-        interaction: parsed.patch.interaction === undefined ? undefined : [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: parsed.patch.interaction } }],
+        interaction: opt(parsed.patch.interaction, view => [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view } }]),
         sources: refBlocks(parsed.patch.sources, 'sources', options.basis, learner),
         shared_materials: refBlocks(parsed.patch.shared_materials, 'shared_materials', options.basis, learner),
       });
@@ -265,13 +232,10 @@ export function buildWorkspaceQuestionCommands(parsed: ReturnType<typeof parseSa
     }
   }
   if (parsed.append_metadata) {
-    const basis = [...new Map([{ id, rev: metaRev, epoch: options.questionEpoch ?? '0', type: assetType }, ...options.basis].map(w => [`${w.id}:${w.rev}`, w])).values()];
-    const meta = parseQuestionMetaProposal(compact({ id, expectedRev: metaRev, expectedMetaRev: options.expectedMetaRev, append_metadata: parsed.append_metadata, basis }));
+    const basis = dedupeBy([{ id, rev: metaRev, epoch: options.questionEpoch ?? '0', type: assetType }, ...options.basis], w => `${w.id}:${w.rev}`);
+    const meta = parseQuestionMetaProposal({ id, expectedRev: metaRev, append_metadata: parsed.append_metadata, basis, ...compact({ expectedMetaRev: options.expectedMetaRev }) });
     validateQuestionMetaReferences({ ...meta, sticky: true });
-    commands.push({
-      key: 'meta', type: 'content.proposeQuestionMeta',
-      input: compact({ id, expectedRev: meta.expectedRev, expectedMetaRev: meta.expectedMetaRev, append_metadata: meta.append_metadata, basis: meta.basis }) as unknown as JsonObject,
-    });
+    commands.push({ key: 'meta', type: 'content.proposeQuestionMeta', input: { id, expectedRev: meta.expectedRev, append_metadata: meta.append_metadata, basis: meta.basis, ...compact({ expectedMetaRev: meta.expectedMetaRev }) } as unknown as JsonObject });
   }
   return { commands };
 }

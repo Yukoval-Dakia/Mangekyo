@@ -1,21 +1,31 @@
-import { pythonAttemptsLimit } from '../../../executors/teaching/agent-tools.ts';
+import { pythonAttemptsLimit, type PythonAttemptRow, type PythonAttemptsRead } from '../../../executors/teaching/agent-tools.ts';
 import { toolFailure, type LearningError } from '../../../executors/teaching/learning-tools.ts';
+import { parsePythonAttemptSelection } from '../../../executors/teaching/python-attempt-selection.ts';
 import { pythonPrerequisiteKinds, pythonPrerequisites, type PythonRead, type PythonReadValue } from '../../../executors/teaching/python-sdk.ts';
-import { createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readCurrentFactValues, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/index.ts';
-import { activityEvidenceSlice } from '../../../modules/activity/evidence-slice.ts';
+import { questionScope } from '../../../executors/teaching/question-read-receipts.ts';
+import { createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows, listRevisionProvenance, readAvailable, readCurrentFactValues, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
+import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '../../../modules/activity/evidence-read.ts';
+import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '../../../modules/activity/evidence-slice.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
+import { arithmeticPracticePaperId, practiceCustodyId, practiceCustodyType, readPracticeCustody } from '../../../modules/activity/sealed-practice.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
+import { currentWorkbookScore, workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
+import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
+import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../../modules/learner/retention-slice.ts';
+import { openWorkbookQuestionSources, readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose } from '../core/identity.ts';
-import { readKnowledgeGraph } from '../knowledge/knowledge-graph.ts';
-import type { SourceTrack, WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { checkStudioExternalFact, createExternalSourceReader } from '../core/external-source-host.ts';
+import { purpose, purposeReader } from '../core/identity.ts';
+import { openKnowledgeEdge, questionNegativeCurrent, readKnowledgeGraph, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readForgettingRisks, type RetentionBasis } from '../research/learner-radar.ts';
-import { readPythonAttempts } from '../research/python-attempts.ts';
-import { readPythonQuestions } from '../research/python-questions.ts';
-import { studioWorkbookEvidence } from '../research/retention-workbook.ts';
+import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
+import { openControlledSubmission, studioWorkbookEvidence } from '../research/retention-posttest.ts';
+import { readWorkspaceAppealGrades } from '../research/workspace-read.ts';
 
 type ActivityEvidenceObservation = Parameters<typeof activityEvidenceSlice>[3][number];
 type RawItemObservation = Omit<ActivityEvidenceObservation, 'novelty' | 'itemId'> & { readonly itemId: string; readonly paperId: string; readonly sourceQuestionId?: string };
@@ -219,4 +229,215 @@ export function classifyEvidenceNovelty(rawItems: readonly RawItemObservation[])
     const { paperId: _p, sourceQuestionId: _sq, ...rest } = entry;
     return { ...rest, novelty };
   });
+}
+
+type ReleasedAssessmentOutcome = Parameters<typeof workbookExamPacingEvent>[3];
+type AttemptIssueCode = Extract<PythonAttemptsRead, { ok: true }>['issues'][number]['code'];
+
+export async function readPythonAttempts(tx: ReadTransaction, args: Record<string, unknown>, access: {
+  maySend: WorkspaceSourceRecipient; known: (id: string) => boolean; track: SourceTrack;
+  recordExam?: (event: EvidenceEventV1) => void; includeExamItems?: boolean; cutoff?: Tick;
+}): Promise<PythonAttemptsRead> {
+  const scope = parsePythonAttemptSelection(args);
+  if (!scope) return { ok: false, code: 'invalid_args', field: 'attempts', message: `请传 1–${pythonAttemptsLimit} 个不重复的作答 refs（{id, rev?}）。只统计一份卷时可传 paper_id。` };
+  const { paperId: scopePaperId, attempts } = scope;
+  const read = purposeReader(tx, access.maySend);
+  const deniedCode = (id: string) => (access.known(id) ? ('access_revoked' as const) : ('not_found' as const));
+  const open = async (id: string, types: readonly string[]) => {
+    const fact = await readAvailable(() => read.fact(factId(id), { mode: 'following' }));
+    return !fact ? { code: deniedCode(id) } : types.includes(fact.type) ? { fact } : { code: 'not_found' as const };
+  };
+  if (scopePaperId) {
+    const paper = await open(scopePaperId, [workbookPaperType, retentionPaperType]);
+    if ('code' in paper) return { ok: false, code: paper.code, field: 'paper_id', message: '请使用当前可读的试卷。' };
+  }
+  async function resolveAttempt(ref: (typeof attempts)[number]): Promise<{ row: PythonAttemptRow } | { code: AttemptIssueCode }> {
+    const opened = await open(ref.id, [workbookAttemptType, posttestSubmissionType]);
+    if ('code' in opened) return { code: opened.code };
+    const attempt = trySync(() => workbookAttempt(opened.fact.value));
+    if (!attempt) return { code: 'unknown' };
+    const controlled = opened.fact.type === posttestSubmissionType;
+    const metaError = checkPythonAttemptMeta(controlled, scopePaperId, attempt.paperId, ref.rev, opened.fact.ref.rev);
+    if (metaError) return { code: metaError };
+    const collected: Parameters<SourceTrack>[] = [];
+    const sources = { maySend: access.maySend, track: (...fact: Parameters<SourceTrack>) => collected.push(fact) };
+    let paperId = attempt.paperId;
+    let formal: ReleasedAssessmentOutcome;
+    let appeals: Awaited<ReturnType<typeof readWorkspaceAppealGrades>> | undefined;
+    if (controlled) {
+      const birth = await readActivitySubmissionBirth(tx, opened.fact.ref, posttestSubmissionType);
+      if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return { code: 'unknown' };
+      try {
+        const { source } = await openControlledSubmission(tx, {
+          async fact(id, opts) {
+            const f = await read.fact(id, opts);
+            sources.track(f, opts.mode);
+            return f;
+          },
+        }, attempt, birth.tick);
+        paperId = source.ref.id;
+        if (scopePaperId && paperId !== scopePaperId) return { code: 'not_found' };
+      } catch (error) {
+        if (!isResearchUnavailable(error)) throw error;
+        return { code: deniedCode(ref.id) };
+      }
+    } else {
+      const frozen = await openWorkbookQuestionSources(tx, opened.fact, sources) as { paper: Parameters<typeof workbookExamPacingEvent>[2] } | undefined;
+      if (!frozen) return { code: deniedCode(ref.id) };
+      if (attempt.paper.assessmentRelease) formal = await readReleasedAssessment(tx, attempt, opened.fact, sources, access.cutoff) as ReleasedAssessmentOutcome;
+      appeals = await readWorkspaceAppealGrades(tx, opened.fact, sources.maySend, sources.track, access.cutoff);
+      access.recordExam?.(workbookExamPacingEvent(opened.fact.ref, attempt, frozen.paper, formal, appeals));
+      if (access.includeExamItems && access.recordExam) {
+        for (const item of workbookExamPacingItems(opened.fact.ref, attempt, frozen.paper, formal, appeals)) access.recordExam(item);
+      }
+    }
+    for (const fact of collected) access.track(...fact);
+    access.track(opened.fact, 'following');
+    return {
+      row: projectPythonAttemptRow({
+        id: ref.id, paperId, submittedAt: attempt.submittedAt, controlled,
+        feedback: workbookAttemptView(ref.id, attempt, [], formal?.result, appeals).feedback,
+        effectiveDurationMs: attempt.effectiveDurationMs,
+        formalScore: formal?.state === 'complete' ? currentWorkbookScore(attempt.paper, formal.result, formal.score, appeals) : null,
+      }),
+    };
+  }
+  const rows: PythonAttemptRow[] = [];
+  const issues: Extract<PythonAttemptsRead, { ok: true }>['issues'] = [];
+  for (const [index, ref] of scope.attempts.entries()) {
+    const resolved = await resolveAttempt(ref);
+    if ('row' in resolved) rows.push(resolved.row);
+    else issues.push({ index, code: resolved.code });
+  }
+  return buildPythonAttemptsResult(rows, issues);
+}
+
+const pythonQuestionsScanLimit = 96;
+const questionOutputBytes = 12 * 1024;
+type QuestionWitness = Parameters<SourceTrack>;
+type PythonQuestionItem = { id: string; rev: number; title: string; prompt: string; kc_ids: string[]; answer_exposed: boolean | null; practice_id?: string };
+
+async function practiceExposure(tx: ReadTransaction, ref: Parameters<typeof arithmeticPracticePaperId>[0], version: number, maySend: WorkspaceSourceRecipient, track: SourceTrack) {
+  const id = await arithmeticPracticePaperId(ref);
+  const read = createAuthorizedFactReader(tx, purpose, maySend);
+  const record = await readPracticeCustody(read, await practiceCustodyId(id));
+  if (!record || record.value.question.id !== ref || record.value.paper.id !== id) return;
+  if (record.value.kind === 'sealed' && record.value.question.rev !== version) {
+    const licensed = await licensedQuestionCopy(tx, record.value.question, purpose);
+    const fact = await read.fact(ref, { mode: 'pinned', rev: licensed.rev });
+    if (!await openArithmeticPractice(read, ref, fact)) return;
+    track(fact, 'pinned');
+  }
+  track(record.fact, 'following');
+  return { kind: record.value.kind, paperId: id };
+}
+
+async function confirmedAnswerDisplay(tx: ReadTransaction, source: WorkbookSourceQuestionRef, through: Tick, maySend: WorkspaceSourceRecipient, track: SourceTrack): Promise<true | null> {
+  const read = createAuthorizedFactReader(tx, purpose, maySend);
+  for (const row of await workbookAnswerDisplayCandidates(tx, source, through, purpose, 8)) {
+    try {
+      const evidence = await Promise.all([row.display_id, row.paper_id, row.attempt_id].map(id => read.fact(id, { mode: 'following' })));
+      const material = workbookPaper(evidence[1]!.value).materialId;
+      const sources: QuestionWitness[] = [];
+      if (material && !await resolveSource(tx, material, { recipient: 'workspace', maySend, exactReadModes: true, track: (...w) => sources.push(w) })) continue;
+      for (const fact of evidence) {
+        await checkStudioExternalFact(tx, fact, purpose, maySend);
+        sources.push([fact, 'following']);
+      }
+      for (const witness of sources) track(...witness);
+      return true;
+    } catch (error) {
+      if (!isFactUnavailable(error)) throw error;
+    }
+  }
+  return null;
+}
+
+async function readPythonQuestions(
+  tx: ReadTransaction, args: PythonRead['args'], through: Tick,
+  access: { maySend: WorkspaceSourceRecipient; track: SourceTrack; known(id: string): boolean; turn: string; trackNegative(id: string): void },
+): Promise<{ value: { scope: string; coverage: 'complete' | 'partial' | 'unknown'; truncated: boolean; items: PythonQuestionItem[] } } | ReturnType<typeof toolFailure>> {
+  const sourceAccess = { recipient: 'workspace', maySend: access.maySend, exactReadModes: true } as const;
+  const concepts: { id: string; rev: number; type?: string }[] = [];
+  const conceptWitnesses: QuestionWitness[] = [];
+  const rawArgs = args as { kc_ids?: unknown; limit?: unknown; answer_exposed?: unknown };
+  for (const id of Array.isArray(rawArgs.kc_ids) ? rawArgs.kc_ids : []) {
+    const source = isSourceFactId(id) ? await resolveSource(tx, id, { ...sourceAccess, track: (...w) => conceptWitnesses.push(w) }) : undefined;
+    if (source?.kind !== 'concept' || source.sourceRef.fact.type !== workspaceEntryType) {
+      return typeof id === 'string' && access.known(id)
+        ? toolFailure('access_revoked', '先前打开的知识点已不可用。', tutoringFallback)
+        : toolFailure('not_found', '请提供当前可读取的知识点 ID。', tutoringFallback, 'kc_ids');
+    }
+    concepts.push(source.sourceRef.fact);
+  }
+  const throughTick = BigInt(through);
+  const conceptKeys = new Set(concepts.map(c => `${c.id}:${c.rev}`));
+  const [candidatePool, custodyRows, edgePool] = await Promise.all([
+    listLiveFactRows(tx, { types: [workspaceEntryType, assetType], purpose, order: 'created_desc' }),
+    listLiveFactRows(tx, { types: [practiceCustodyType], purpose }),
+    concepts.length ? listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, order: 'id' }) : Promise.resolve([]),
+  ]);
+  const custodiedQuestions = new Set(custodyRows.flatMap(r => {
+    const qid = (r.data as { question?: { id?: unknown } } | null)?.question?.id;
+    return typeof qid === 'string' ? [qid] : [];
+  }));
+  const edgesByQuestionRev = new Map<string, string[]>();
+  for (const e of edgePool) {
+    if (BigInt(e.changedTick) > throughTick) continue;
+    const d = e.data as { kind?: unknown; from?: { sourceUse?: { id?: unknown; rev?: unknown } }; to?: { kind?: unknown; sourceUse?: { id?: unknown; rev?: unknown } } } | null;
+    if (d?.kind !== 'targets_concept' || d.to?.kind !== 'concept' || !conceptKeys.has(`${d.to.sourceUse?.id}:${d.to.sourceUse?.rev}`)) continue;
+    const fromKey = `${d.from?.sourceUse?.id}:${d.from?.sourceUse?.rev}`;
+    (edgesByQuestionRev.get(fromKey) ?? edgesByQuestionRev.set(fromKey, []).get(fromKey)!).push(e.id);
+  }
+  const rows = candidatePool.filter(r =>
+    BigInt(r.changedTick) <= throughTick && (r.data as { kind?: unknown } | null)?.kind === 'question' &&
+    (r.type !== assetType || custodiedQuestions.has(r.id)) && (!concepts.length || edgesByQuestionRev.has(`${r.id}:${r.currentRev}`)),
+  ).slice(0, pythonQuestionsScanLimit + 1);
+
+  const items: PythonQuestionItem[] = [];
+  let truncated = rows.length > pythonQuestionsScanLimit;
+  let known = 0;
+  let unknown = 0;
+  let remainingBytes = questionOutputBytes;
+  const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 30;
+  for (const { id } of rows.slice(0, pythonQuestionsScanLimit)) {
+    const witnesses: QuestionWitness[] = [];
+    const track: SourceTrack = (...w) => witnesses.push(w);
+    const source = await resolveSource(tx, id, { ...sourceAccess, track });
+    const root = witnesses.find(([fact]) => fact.ref.id === id)?.[0];
+    if (!isSourceFactId(id) || source?.kind !== 'question' || !root) continue;
+    const kcIds = new Set<string>();
+    if (concepts.length) {
+      const edges = edgesByQuestionRev.get(`${id}:${source.rev}`) ?? [];
+      truncated ||= edges.length > pythonQuestionsScanLimit;
+      for (const edgeId of edges.slice(0, pythonQuestionsScanLimit)) {
+        const edge = await openKnowledgeEdge(tx, edgeId, sourceAccess);
+        if (!edge || edge.value.kind !== 'targets_concept' || edge.from.kind !== 'question' || edge.from.id !== id || edge.from.rev !== source.rev ||
+            edge.to.kind !== 'concept' || !concepts.some(kc => kc.id === edge.to.id && kc.rev === edge.to.rev) || kcIds.has(edge.to.id)) continue;
+        kcIds.add(edge.to.id);
+        witnesses.push(...edge.opened);
+      }
+      if (!kcIds.size) continue;
+    }
+    const custody = root.type === assetType ? await readAvailable(() => practiceExposure(tx, root.ref.id, root.ref.rev, access.maySend, track)) : undefined;
+    if ((root.type === assetType && !custody) || (root.type !== assetType && root.type !== workspaceEntryType)) continue;
+    const confirmed = await confirmedAnswerDisplay(tx, root.ref, through, access.maySend, track);
+    const answerExposed = confirmed ?? (custody?.kind === 'sealed' && await questionNegativeCurrent(tx, root.ref.id, access.turn, true) ? false : null);
+    if (answerExposed === null) unknown += 1;
+    else known += 1;
+    if (answerExposed === false) access.trackNegative(id);
+    for (const witness of witnesses) access.track(...witness);
+    if (rawArgs.answer_exposed !== undefined && rawArgs.answer_exposed !== answerExposed) continue;
+    const prompt = root.type === workspaceEntryType ? workspaceEntry(root.value).body : source.content;
+    if (typeof prompt !== 'string') continue;
+    const item: PythonQuestionItem = { id, rev: source.rev, title: source.title, prompt, kc_ids: [...kcIds].sort(), answer_exposed: answerExposed, ...(custody && { practice_id: custody.paperId }) };
+    remainingBytes -= Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (items.length === limit || remainingBytes < 0) {
+      truncated = true;
+      break;
+    }
+    items.push(item);
+  }
+  for (const witness of conceptWitnesses) access.track(...witness);
+  return { value: { scope: questionScope, coverage: unknown || truncated ? (known ? 'partial' : 'unknown') : 'complete', truncated, items } };
 }

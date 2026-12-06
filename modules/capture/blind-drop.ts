@@ -1,3 +1,4 @@
+import { isRecord } from '@mangekyo/kernel';
 import { alignBlindDropRegion } from './blind-drop-alignment.ts';
 import { diagramBoxInEncodedPage, paperBox, type DiagramCropRef, type PaperBox } from './diagram-crop.ts';
 import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, type StructuredPaperOcr } from './vision-paper-ocr.ts';
@@ -13,17 +14,15 @@ export function blindDropOcrPrompt(options: Parameters<typeof buildVisionPaperOc
   };
 }
 
-const asRecord = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
-
 export function parseBlindDropOcr(raw: unknown): { readonly ocr: StructuredPaperOcr; readonly regions: readonly (PaperBox | undefined)[] } {
   const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
   const ocr = parseStructuredPaperOcr(value);
-  const root = asRecord(value);
+  const root = isRecord(value) ? value : undefined;
   const questions: readonly unknown[] = Array.isArray(root?.questions) ? root.questions : [];
   return {
     ocr,
     regions: questions.map(question => {
-      const row = asRecord(question);
+      const row = isRecord(question) ? question : undefined;
       return alignBlindDropRegion(root?.alignmentCorners, row?.scratchBox) ?? paperBox(row?.diagramBox);
     }),
   };

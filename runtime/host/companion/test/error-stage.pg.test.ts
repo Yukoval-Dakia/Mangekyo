@@ -12,7 +12,7 @@ import {recurringErrorCluster} from '../../../../modules/learner/recurring-error
 import {testDatabaseUrl,withLearnerDatabase} from '../../../../kernel/test/learner-database.ts';
 import {studioLearner,stableId} from '../../core/identity.ts';
 import {openLearningTools} from '../learning-tools.ts';
-import {studioWorkbookEvidence} from '../../research/retention-workbook.ts';
+import { studioWorkbookEvidence } from '../../research/retention-posttest.ts';
 import {openWorkbook} from '../../classroom-workbook/workbook.ts';
 import {openWorkbookAssessment} from '../../classroom-workbook/workbook-assessment.ts';
 import {openWorkspaceAccess} from '../workspace-access.ts';

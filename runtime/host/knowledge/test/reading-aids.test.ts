@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts'; import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
 import { compareReadingPassages } from '../../../../modules/content/source-reconciler.ts'; import { selectReadingPrerequisites } from '../../../../modules/content/reading-preflight.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../../modules/activity/concept-evidence.ts';
-import { createBusSurfaceRoutePack } from '../bus-surface.ts'; import { decodePassageRef } from '../passage-citation.ts';
+import { createBusSurfaceRoutePack, decodePassageRef } from '../bus-surface.ts';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts'; import { stableId, studioLearner } from '../../core/identity.ts';
 vi.mock('../../../../modules/activity/concept-evidence.ts', { spy: true });
 const claim = (value: string, scope = '考纲=A', symbol = 'v') => `范围：${scope}；条件：忽略阻力；速度(${symbol})=${value}`;

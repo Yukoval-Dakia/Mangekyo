@@ -1,10 +1,7 @@
 import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared.ts';
 import { facultyBlindRehearsalSkill, type BlindRehearsalVerdict } from '../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
 import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
-import {
-  commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable,
-  type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable, type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
 import { parseTextbookPage } from '../../../modules/content/views/asset-contract.ts';
@@ -13,12 +10,11 @@ import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 import { authoringWitnesses } from '../core/record-flow.ts';
-import { readPlaybookRecall } from '../knowledge/playbook-recall.ts';
-import { facultyModelBudget } from './faculty-model-budget.ts';
-import type { FacultyChildExecutor, FacultyChildStepInput, FacultyPublishPort } from './faculty-orchestrator.ts';
+import { readPlaybookRecall } from '../knowledge/learner-context.ts';
+import { facultyModelBudget } from './research-shared.ts';
+import { readActiveMandate, type FacultyChildExecutor, type FacultyChildStepInput, type FacultyPublishPort } from './faculty-orchestrator.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import { isRecord, listLiveFacts, openTrackedSource, runBudgetedFacultyEffect } from './research-shared.ts';
-import { readActiveMandate } from './standing-mandate.ts';
 
 const purpose = 'background-research';
 const rawSourceTypes = ['activity.organizerNote', 'activity.textMaterial', 'capture.source'];

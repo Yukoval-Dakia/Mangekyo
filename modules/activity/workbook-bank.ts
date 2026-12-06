@@ -1,9 +1,6 @@
 import { factId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
-import {
-  checkQuestionTeachingSources, checkSharedMaterialProvenance, formatQuestionPromptWithSharedMaterials,
-  frozenBankQuestionBasis, questionAsset, type TextbookBasis,
-} from '@mangekyo/module-content/views/asset-contract';
+import { checkQuestionTeachingSources, checkSharedMaterialProvenance, formatQuestionPromptWithSharedMaterials, frozenBankQuestionBasis, questionAsset, type TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/views/question-release';
 import { assessmentRelease, type AssessmentRelease } from './views/assessment-values.ts';
 import { validateBankItem } from './question-assessment.ts';
@@ -11,15 +8,13 @@ import { allowsPurpose, memoAsync } from './validation.ts';
 import { bankTextRubric, workbookGradingConstraints } from './workbook-grading-rules.ts';
 import {
   sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
-  workbookPaper, workbookPaperType, WorkbookSourceMismatch,
-  type WorkbookBankQuestion, type WorkbookPaper, type WorkbookSourceQuestionRef,
+  workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookBankQuestion, type WorkbookPaper, type WorkbookSourceQuestionRef,
 } from './views/workbook-values.ts';
 
-export function includesBankReferences(value: unknown) {
+export const includesBankReferences = (value: unknown) => {
   const questions = (value as { questions?: unknown } | null)?.questions;
-  return Array.isArray(questions) && questions.some(q =>
-    q && typeof q === 'object' && Object.keys(q).length === 1 && Object.hasOwn(q, 'sourceQuestionRef'));
-}
+  return Array.isArray(questions) && questions.some(q => q && typeof q === 'object' && Object.keys(q).length === 1 && Object.hasOwn(q, 'sourceQuestionRef'));
+};
 
 async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef, itemId: string, partEdge?: string) {
   const source = await read.fact(factId(ref.id), { mode: 'following' });
@@ -35,17 +30,12 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
   if (released.ref.rev !== ref.rev || source.ref.rev !== ref.rev || !verificationId) throw new Error('题库题版已变化。');
   const item = { ...released.contract.items[0]!, itemId };
   validateBankItem(item, released.contract.releaseRef);
-
   const basis = new Map<string, TextbookBasis>();
   const tracked: ReadContext = {
     ...read,
     async fact<Value = Json>(...args: Parameters<ReadContext['fact']>) {
       const fact = await read.fact<Value>(...args);
-      if (args[1].mode === 'pinned') {
-        basis.set(JSON.stringify([fact.ref.id, fact.ref.rev]), {
-          id: fact.ref.id, rev: fact.ref.rev, type: fact.type, epoch: fact.accessEpoch,
-        });
-      }
+      if (args[1].mode === 'pinned') basis.set(JSON.stringify([fact.ref.id, fact.ref.rev]), { id: fact.ref.id, rev: fact.ref.rev, type: fact.type, epoch: fact.accessEpoch });
       return fact;
     },
   };
@@ -60,8 +50,7 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
   }
   const question: WorkbookBankQuestion = {
     id: itemId, kind: 'bank', prompt, sourceQuestionRef: ref, sourceAccessEpoch: source.accessEpoch, explanation: null,
-    sourceBasis: [...basis.values()], verification: { derivationId: verificationId },
-    ...(blocks ? { blocks } : {}), ...(controls[0] ? { interaction: controls[0] } : {}),
+    sourceBasis: [...basis.values()], verification: { derivationId: verificationId }, ...(blocks ? { blocks } : {}), ...(controls[0] ? { interaction: controls[0] } : {}),
     sharedMaterials: sharedMaterials.map(({ source: { id, rev, type }, ...material }) => ({ ...material, source: { id, rev, type } })),
   };
   if (bankTextRubric(item)) workbookGradingConstraints(item.criteria, formatQuestionPromptWithSharedMaterials(question));
@@ -70,8 +59,7 @@ async function freezeQuestion(read: ReadContext, ref: WorkbookSourceQuestionRef,
 
 export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: Json, savedAt: string): Promise<WorkbookPaper> {
   const raw = input as { questions?: unknown; partEdges?: Record<string, string>; assessmentRelease?: unknown } | null;
-  if (!raw || raw.assessmentRelease !== undefined || !Array.isArray(raw.questions) ||
-      raw.questions.length < 1 || raw.questions.length > 100) throw new Error('题库组卷格式无效。');
+  if (!raw || raw.assessmentRelease !== undefined || !Array.isArray(raw.questions) || !raw.questions.length || raw.questions.length > 100) throw new Error('题库组卷格式无效。');
   const questions = new Map<number, WorkbookBankQuestion>();
   const items: AssessmentRelease['items'][number][] = [];
   for (const [index, entry] of raw.questions.entries()) {
@@ -92,21 +80,16 @@ export async function freezeWorkbookBank(read: ReadContext, id: FactId, input: J
 
 type FrozenBankRead = { fact(id: FactId, options: Parameters<ReadContext['fact']>[1]): Promise<FactSnapshot> };
 
-export async function readFrozenWorkbookBank(
-  read: FrozenBankRead, paper: WorkbookPaper, track?: (fact: FactSnapshot, mode: 'pinned' | 'following') => void,
-) {
+export async function readFrozenWorkbookBank(read: FrozenBankRead, paper: WorkbookPaper, track?: (fact: FactSnapshot, mode: 'pinned' | 'following') => void) {
   const tracked: FrozenBankRead = {
-    fact: memoAsync((id: FactId, options: Parameters<ReadContext['fact']>[1]) =>
-      read.fact(id, options).then(fact => {
-        track?.(fact, options.mode);
-        return fact;
-      })),
+    fact: memoAsync((id: FactId, options: Parameters<ReadContext['fact']>[1]) => read.fact(id, options).then(fact => {
+      track?.(fact, options.mode);
+      return fact;
+    })),
   };
   const open = async (witness: TextbookBasis) => {
     const fact = await tracked.fact(factId(witness.id), { mode: 'pinned', rev: witness.rev, requirePurpose: 'teaching' });
-    if (fact.type !== witness.type || fact.accessEpoch !== witness.epoch || !allowsPurpose(fact.purpose, 'teaching')) {
-      throw new WorkbookSourceMismatch('题目或来源当前不可读取。');
-    }
+    if (fact.type !== witness.type || fact.accessEpoch !== witness.epoch || !allowsPurpose(fact.purpose, 'teaching')) throw new WorkbookSourceMismatch('题目或来源当前不可读取。');
     return fact;
   };
   const mapSourceError = (message: string) => (error: unknown): never => {
@@ -132,9 +115,7 @@ export async function readFrozenWorkbookBank(
   }
 }
 
-export async function readFrozenWorkbookRecord(
-  read: FrozenBankRead, fact: FactSnapshot, track?: Parameters<typeof readFrozenWorkbookBank>[2],
-) {
+export async function readFrozenWorkbookRecord(read: FrozenBankRead, fact: FactSnapshot, track?: Parameters<typeof readFrozenWorkbookBank>[2]) {
   if (fact.type === workbookPaperType) await readFrozenWorkbookBank(read, workbookPaper(fact.value), track);
   if (fact.type === workbookAttemptType) await readFrozenWorkbookBank(read, workbookAttempt(fact.value).paper, track);
 }

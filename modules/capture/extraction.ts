@@ -1,7 +1,7 @@
 import type { EffectReceipt, EffectRequest, FactId, FactSnapshot, GatherContext, GatherInput, Outcome, ReadContext } from '@mangekyo/kernel';
 import { questionPrompt, sameJsonValue, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease } from '@mangekyo/module-content/views/question-release';
-import { captureObject, captureRef, captureText } from './parse.ts';
+import { captureObject, captureRef, captureText, compact } from './parse.ts';
 import { captureSourceType, requireSourceCropPage, sourceEnvelope, sourceBlocks, validSourceCropPage,
   type Block, type SourceEnvelope } from './source.ts';
 
@@ -11,43 +11,26 @@ export const visualExtractionVersion = 'capture-visual-v1';
 const voiceTranscriptionVersion = 'capture-voice-v1';
 const visualExtractionEffect = 'capture.extractLayers';
 const voiceTranscriptionEffect = 'capture.transcribeVoice';
+const isVisualKind = (kind: SourceEnvelope['kind']) => kind === 'photo' || kind === 'pdf' || kind === 'paper-return';
 
 type VisualSource = Pick<SourceEnvelope, 'kind' | 'originals'>;
-
 export type LayeredExtractionKey = {
-  readonly target: ReturnType<typeof captureRef>;
-  readonly accessEpoch: string;
-  readonly modelMethod: string;
-  readonly redInkMeaning?: string;
+  readonly target: ReturnType<typeof captureRef>; readonly accessEpoch: string;
+  readonly modelMethod: string; readonly redInkMeaning?: string;
 };
-
 type LayeredPlan = {
-  readonly basis: {
-    readonly target: ReturnType<typeof captureRef>;
-    readonly learner: FactSnapshot['ref']['learner'];
-    readonly accessEpoch: string;
-    readonly modelMethod: string;
-  };
-  readonly source: VisualSource;
-  readonly effect: EffectRequest;
+  readonly basis: { readonly target: ReturnType<typeof captureRef>; readonly learner: FactSnapshot['ref']['learner']; readonly accessEpoch: string; readonly modelMethod: string };
+  readonly source: VisualSource; readonly effect: EffectRequest;
 };
-
-export type LayeredExtractionValue = {
-  readonly basis: LayeredPlan['basis'];
-  readonly originals: SourceEnvelope['originals'];
-  readonly blocks: readonly Block[];
-};
+export type LayeredExtractionValue = { readonly basis: LayeredPlan['basis']; readonly originals: SourceEnvelope['originals']; readonly blocks: readonly Block[] };
 
 function visualExtractionRequest(source: VisualSource, redInkMeaning?: string, modelMethod = visualExtractionVersion): EffectRequest {
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return') throw new Error('分层识别需要图像或 PDF。');
+  if (!isVisualKind(source.kind)) throw new Error('分层识别需要图像或 PDF。');
   return {
-    label: visualExtractionEffect,
-    stepKey: visualExtractionVersion,
+    label: visualExtractionEffect, stepKey: visualExtractionVersion,
     input: {
-      version: visualExtractionVersion,
-      modelMethod: captureText(modelMethod, '识别方法版本', 200),
-      originals: source.originals,
-      redInkMeaning: redInkMeaning === undefined ? null : captureText(redInkMeaning, '红笔说明', 400),
+      version: visualExtractionVersion, modelMethod: captureText(modelMethod, '识别方法版本', 200),
+      originals: source.originals, redInkMeaning: redInkMeaning === undefined ? null : captureText(redInkMeaning, '红笔说明', 400),
     },
   };
 }
@@ -55,9 +38,7 @@ function visualExtractionRequest(source: VisualSource, redInkMeaning?: string, m
 export async function gatherLayeredExtraction(ctx: GatherContext, key: LayeredExtractionKey): Promise<GatherInput<LayeredPlan>> {
   const target = captureRef(key.target);
   const fact = await ctx.read.fact(target.id, { mode: 'pinned', rev: target.rev });
-  if (fact.type !== captureSourceType || fact.accessEpoch !== key.accessEpoch || !mayExtract(fact)) {
-    throw new Error('原件版本或识别用途已变更。');
-  }
+  if (fact.type !== captureSourceType || fact.accessEpoch !== key.accessEpoch || !mayExtract(fact)) throw new Error('原件版本或识别用途已变更。');
   const { kind, originals } = sourceEnvelope(fact.value);
   const source = { kind, originals };
   const modelMethod = captureText(key.modelMethod, '识别方法版本', 200);
@@ -71,9 +52,7 @@ export function settleLayeredExtraction(plan: LayeredPlan, receipts: readonly Ef
   const [receipt] = receipts;
   if (receipt && !sameJsonValue(receipt.request, plan.effect)) return { kind: 'unknown', reason: '识别回执与冻结请求不匹配。' };
   const result = visualExtractionResult(plan.source, receipts);
-  return result.kind === 'unknown' ? result : {
-    kind: 'value', value: { basis: plan.basis, originals: plan.source.originals, blocks: result.value },
-  };
+  return result.kind === 'unknown' ? result : { kind: 'value', value: { basis: plan.basis, originals: plan.source.originals, blocks: result.value } };
 }
 
 function parsedExtractionForSource(fact: FactSnapshot, source: SourceEnvelope, outcome: Outcome<LayeredExtractionValue> | null) {
@@ -103,15 +82,10 @@ export function frozenPaperBlocks(fact: FactSnapshot, source: SourceEnvelope, ou
   const all = parsedExtractionForSource(fact, source, outcome);
   if (!all) throw new Error('分层抽取未获准用于此卷。');
   const valid = validCropBranches(source, all);
-  return {
-    current: () => mergeExtraction(source, valid),
-    historical: valid.length === all.length ? null : () => mergeExtraction(source, all),
-  };
+  return { current: () => mergeExtraction(source, valid), historical: valid.length === all.length ? null : () => mergeExtraction(source, all) };
 }
 
-export function mayExtract(fact: FactSnapshot) {
-  return fact.purpose.includes('teaching') || fact.purpose.includes('learning');
-}
+export const mayExtract = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('learning');
 
 export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
   if (fact.type !== captureSourceType) throw new Error('不是捕获原件。');
@@ -134,9 +108,7 @@ export function mergeLayeredSource(fact: FactSnapshot, outcome: Outcome<LayeredE
 function parseExtractionBlocks(source: VisualSource, input: unknown): readonly Block[] {
   const blocks = sourceBlocks(input, source.kind, source.originals);
   for (const { body } of blocks) {
-    if (body.status === 'known' ? body.sticky : body.clarification !== 'pending') {
-      throw new Error('自动抽取不得声明本人更正或已澄清。');
-    }
+    if (body.status === 'known' ? body.sticky : body.clarification !== 'pending') throw new Error('自动抽取不得声明本人更正或已澄清。');
     if ((body.layer === 'prompt' || body.layer === 'handwriting') && !body.itemId) throw new Error('题干或手写内容缺少题目锚点。');
     if (body.layer === 'handwriting' && !body.slotId) throw new Error('手写内容缺少作答位。');
   }
@@ -167,13 +139,10 @@ function visualExtractionResult(source: VisualSource, receipts: readonly EffectR
   }
 }
 
-export function voiceTranscriptionRequest(audioRef: string): EffectRequest {
-  return {
-    label: voiceTranscriptionEffect,
-    stepKey: voiceTranscriptionVersion,
-    input: { version: voiceTranscriptionVersion, audioRef: captureText(audioRef, '录音句柄', 500) },
-  };
-}
+export const voiceTranscriptionRequest = (audioRef: string): EffectRequest => ({
+  label: voiceTranscriptionEffect, stepKey: voiceTranscriptionVersion,
+  input: { version: voiceTranscriptionVersion, audioRef: captureText(audioRef, '录音句柄', 500) },
+});
 
 export function voiceTranscriptionResult(request: EffectRequest, receipts: readonly EffectReceipt[]): Outcome<string> {
   try {
@@ -187,12 +156,7 @@ export function voiceTranscriptionResult(request: EffectRequest, receipts: reado
 
 export function extractionBlockTarget(input: unknown) {
   const row = captureObject(input);
-  return {
-    target: captureRef(row.target),
-    blockId: captureText(row.blockId, '块标识', 200),
-    ...(row.anchor === undefined ? {} : { anchor: row.anchor }),
-    row,
-  };
+  return compact({ target: captureRef(row.target), blockId: captureText(row.blockId, '块标识', 200), anchor: row.anchor, row });
 }
 
 export function extractionAnchor(source: SourceEnvelope, blockId: string, input: unknown): Block | undefined {
@@ -223,7 +187,7 @@ export async function extractionRevision(read: ReadContext, input: ReturnType<ty
   if (fact.type !== captureSourceType || fact.ref.rev !== rev) throw new Error('原件版本已变更。');
   if (!mayExtract(fact)) throw new Error('原件未获准学习使用。');
   const source = sourceEnvelope(fact.value);
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return') throw new Error('分层抽取需要卷面原件。');
+  if (!isVisualKind(source.kind)) throw new Error('分层抽取需要卷面原件。');
   const blocks = mergeExtraction(source, extractedBlocks(source, input.blocks));
   if (JSON.stringify(blocks) === JSON.stringify(source.unit.blocks)) return null;
   return { id, expectedRev: rev, data: sourceEnvelope({ ...source, unit: { ...source.unit, blocks } }) };
@@ -234,9 +198,7 @@ export function cropKey(block: Block): string | undefined {
   return crop && JSON.stringify([block.body.layer, crop.original, crop.page, ...crop.bbox]);
 }
 
-function keepLearnerState({ body }: Block): boolean {
-  return body.status === 'unknown' ? body.clarification === 'asked' : body.sticky === true;
-}
+const keepLearnerState = ({ body }: Block): boolean => (body.status === 'unknown' ? body.clarification === 'asked' : body.sticky === true);
 
 function mergeExtraction(original: SourceEnvelope, candidate: readonly Block[]) {
   const prior = new Map(original.unit.blocks.map(block => [block.id, block]));
@@ -280,10 +242,9 @@ function mergeExtraction(original: SourceEnvelope, candidate: readonly Block[]) 
   return [...ordered.values()];
 }
 
-function waitingAnswerSlots(blocks: readonly Block[]) {
-  return blocks.flatMap(({ id, body }) => (body.status === 'unknown' && body.itemId && (body.layer === 'handwriting' || body.layer === 'prompt')
+const waitingAnswerSlots = (blocks: readonly Block[]) => blocks.flatMap(({ id, body }) =>
+  (body.status === 'unknown' && body.itemId && (body.layer === 'handwriting' || body.layer === 'prompt')
     ? [{ blockId: id, itemId: body.itemId, slotId: body.slotId ?? null, status: 'waiting' as const }] : []));
-}
 
 /** Call with the recipient-authorized original and slot. Region coordinates are normalized to one source page. */
 export function clarificationRegions(fact: FactSnapshot, outcome: Outcome<LayeredExtractionValue> | null) {
@@ -291,8 +252,7 @@ export function clarificationRegions(fact: FactSnapshot, outcome: Outcome<Layere
   const source = sourceEnvelope(fact.value);
   const candidate = extractionForSource(fact, source, outcome);
   const seen = new Set<string>();
-  const blocks = candidate ? mergeExtraction(source, candidate) : source.unit.blocks;
-  return blocks.flatMap(block => {
+  return (candidate ? mergeExtraction(source, candidate) : source.unit.blocks).flatMap(block => {
     const { body } = block;
     if (body.status !== 'unknown' || !validSourceCropPage(body.crop_ref, source.originals)) return [];
     const key = cropKey(block)!;
@@ -340,8 +300,7 @@ export function firstAnswerBlocks(blocks: readonly Block[], itemId?: string) {
   const allowed = new Map<string, string | undefined>();
   return blocks.filter(({ id, body, parentId }) => {
     const handwriting = body.layer === 'handwriting' && (itemId === undefined || body.itemId === itemId);
-    if ((body.layer !== 'material' && body.layer !== 'prompt' && !handwriting) ||
-        (parentId !== null && !allowed.has(parentId))) return false;
+    if ((body.layer !== 'material' && body.layer !== 'prompt' && !handwriting) || (parentId !== null && !allowed.has(parentId))) return false;
     const owner = parentId === null ? undefined : allowed.get(parentId);
     if (itemId === undefined && handwriting && owner && owner !== body.itemId) return false;
     allowed.set(id, body.itemId ?? owner);
@@ -379,7 +338,7 @@ export async function openCapturedAssessment(
   const fact = await read.fact(sourceId, { mode: 'following' });
   if (fact.type !== captureSourceType || !mayExtract(fact)) throw new Error('卷面原件未获准学习使用。');
   const source = sourceEnvelope(fact.value);
-  if (source.kind !== 'photo' && source.kind !== 'pdf' && source.kind !== 'paper-return') throw new Error('需要照片或 PDF 卷面。');
+  if (!isVisualKind(source.kind)) throw new Error('需要照片或 PDF 卷面。');
   const waiting = (reason: string) => ({ kind: 'waiting' as const, reason });
   const outcome = request.extraction === 'layered'
     ? (await read.slot<LayeredExtractionValue>({ learner: fact.ref.learner, type: layeredExtractionSlot, key: sourceId }, { mode: 'following' })).outcome

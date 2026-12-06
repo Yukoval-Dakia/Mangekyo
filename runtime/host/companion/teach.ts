@@ -13,13 +13,7 @@ import { createTurnWitnessLedger } from '../../../executors/teaching/turn-witnes
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
 import { storeSettledValue } from '../../../kernel/src/derivations/settled-value.ts';
-import {
-  derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
-  listEffectLabels, listFactIds, listFactsStatus, parseManifest, readCurrentFactValues, readDerivationSlot,
-  readFactOrigin, recipientId as makeRecipientId, stableId, turnOnlyPurpose,
-  type Db, type DbTransaction, type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json,
-  type Manifest, type ReadTransaction, type StudyMethodTemplateWire, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds, listFactsStatus, parseManifest, readCurrentFactValues, readDerivationSlot, readFactOrigin, recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction, type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction, type StudyMethodTemplateWire, type Tick } from '../../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { bindSessionPayloadSources } from '../../../kernel/src/work/payload.ts';
@@ -29,7 +23,7 @@ import { averageSpeed, ridingLesson } from '../../../modules/activity/starter.ts
 import { studyRecord, studyTurn, studyTurnForRouting } from '../../../modules/activity/values.ts';
 import { readCarePause } from '../../../modules/companion/care-pause.ts';
 import { turnClaimWitness } from '../../../modules/companion/claim.ts';
-import type { ReadArtifactAssessmentWitness } from '../classroom-workbook/artifact-assessment.ts';
+import type { ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence } from '../classroom-workbook/presentation-store.ts';
 import { confirmExternalSourceDispatch, confirmExternalSourceRead, externalSourceSendBasis, savedExternalSourceWitnesses, type ExternalSourceHost } from '../core/external-source-host.ts';
@@ -39,21 +33,20 @@ import { attachmentCurrent } from '../core/reading.ts';
 import { failTeachingWorkHost } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '../core/studio-reads.ts';
-import { isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/turn-cancel.ts';
+import { isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
-import { companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent } from '../knowledge/question-exposure.ts';
-import { teachingResultAuthority } from '../knowledge/source-read.ts';
+import { companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent, teachingResultAuthority } from '../knowledge/source-read.ts';
 import { isRadarRetentionSlot, readRetentionBasis, verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
 import { isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis } from '../research/workspace-read.ts';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { openLearningTools } from './learning-tools.ts';
-import { teachingMemoryBasis } from './memory-claims.ts';
+import { teachingMemoryBasis } from './memory-overview.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
-import { scheduleSessionTitle } from './session-titles.ts';
+import { scheduleSessionTitle } from './sessions.ts';
 import { caseId, readOwnStudyTurn, readTeachingTurn } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
-import { isMemoryConflict, openTurnMemory } from './turn-memory.ts';
+import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
 
 type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;

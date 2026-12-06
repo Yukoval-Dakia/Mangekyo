@@ -1,6 +1,7 @@
 import type { FactId } from '@mangekyo/kernel';
 import { compareText, entityRedirectTarget, indexLatestById, purposeAllowed, pushMapValue } from './content-guard.ts';
 import { normalizeKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
+import { compact } from './parse.ts';
 
 export type EntityEmbedding = { readonly model: string; readonly vector: readonly number[] };
 export type ResolvableEntityInput = {
@@ -66,12 +67,9 @@ const fuseScores = (lexical: number, embedding: number | null, weights: { readon
 
 export function cosineSimilarity(left: EntityEmbedding | null | undefined, right: EntityEmbedding | null | undefined): number | null {
   if (!isValidEmbedding(left) || !isValidEmbedding(right) || left.model.trim() !== right.model.trim() || left.vector.length !== right.vector.length) return null;
-  let dot = 0;
-  let leftNorm = 0;
-  let rightNorm = 0;
+  let [dot, leftNorm, rightNorm] = [0, 0, 0];
   for (let i = 0; i < left.vector.length; i++) {
-    const a = left.vector[i]!;
-    const b = right.vector[i]!;
+    const [a, b] = [left.vector[i]!, right.vector[i]!];
     dot += a * b;
     leftNorm += a * a;
     rightNorm += b * b;
@@ -81,32 +79,21 @@ export function cosineSimilarity(left: EntityEmbedding | null | undefined, right
 }
 
 function buildNgramBag(chars: readonly string[], unigramOnly: boolean) {
+  const grams = unigramOnly || chars.length === 1 ? chars : chars.length === 2 ? [chars[0]! + chars[1]!]
+    : [...chars.slice(0, -2).map((c, i) => c + chars[i + 1]! + chars[i + 2]!), ...chars.slice(0, -1).map((c, i) => c + chars[i + 1]!)];
   const counts = new Map<string, number>();
-  let total = 0;
-  const add = (gram: string) => {
-    counts.set(gram, (counts.get(gram) ?? 0) + 1);
-    total += 1;
-  };
-  if (unigramOnly || chars.length === 1) for (const ch of chars) add(ch);
-  else if (chars.length === 2) add(chars[0]! + chars[1]!);
-  else {
-    for (let i = 0; i <= chars.length - 3; i++) add(chars[i]! + chars[i + 1]! + chars[i + 2]!);
-    for (let i = 0; i <= chars.length - 2; i++) add(chars[i]! + chars[i + 1]!);
-  }
-  return { counts, total };
+  for (const g of grams) counts.set(g, (counts.get(g) ?? 0) + 1);
+  return { counts, total: grams.length };
 }
 
 export function lexicalNgramDice(leftName: string, rightName: string): number {
-  const leftNorm = normalizeKnowledgeName(leftName);
-  const rightNorm = normalizeKnowledgeName(rightName);
+  const [leftNorm, rightNorm] = [normalizeKnowledgeName(leftName), normalizeKnowledgeName(rightName)];
   if (!leftNorm || !rightNorm) return 0;
   if (leftNorm === rightNorm) return 1;
-  const leftChars = Array.from(leftNorm.replace(/[^\p{L}\p{N}]+/gu, ''));
-  const rightChars = Array.from(rightNorm.replace(/[^\p{L}\p{N}]+/gu, ''));
+  const [leftChars, rightChars] = [Array.from(leftNorm.replace(/[^\p{L}\p{N}]+/gu, '')), Array.from(rightNorm.replace(/[^\p{L}\p{N}]+/gu, ''))];
   if (!leftChars.length || !rightChars.length) return 0;
   const unigramOnly = leftChars.length === 1 || rightChars.length === 1;
-  const leftBag = buildNgramBag(leftChars, unigramOnly);
-  const rightBag = buildNgramBag(rightChars, unigramOnly);
+  const [leftBag, rightBag] = [buildNgramBag(leftChars, unigramOnly), buildNgramBag(rightChars, unigramOnly)];
   let overlap = 0;
   for (const [gram, count] of leftBag.counts) overlap += Math.min(count, rightBag.counts.get(gram) ?? 0);
   return roundScore((2 * overlap) / (leftBag.total + rightBag.total));
@@ -121,10 +108,8 @@ function resolveWeights(lexicalWeight?: number, embeddingWeight?: number) {
 
 /** Safely follow `merged_into ?? mergedInto` redirects with cycle detection and kind consistency checks. */
 export function followEntityRedirect(id: FactId, entityById: ReadonlyMap<FactId, ResolvableEntityInput>): EntityRedirectResult {
-  const redirectChain: FactId[] = [];
-  const visited = new Set<FactId>();
-  let currentId: FactId = id;
-  let expectedKind: KnowledgeEntityKind | undefined;
+  const [redirectChain, visited] = [[] as FactId[], new Set<FactId>()];
+  let [currentId, expectedKind]: [FactId, KnowledgeEntityKind | undefined] = [id, undefined];
   const fail = (extra: Partial<EntityRedirectResult>): EntityRedirectResult =>
     ({ startId: id, finalId: null, finalEntity: null, redirectChain, cycleDetected: false, ...extra });
   for (;;) {
@@ -142,28 +127,21 @@ export function followEntityRedirect(id: FactId, entityById: ReadonlyMap<FactId,
 }
 
 const entityNameEntries = (entity: ResolvableEntityInput): EntityNameEntry[] => [
-  [entity.canonicalName, 'canonical'] as const,
-  ...(entity.aliases ?? []).map(alias => [alias, 'alias'] as const),
+  [entity.canonicalName, 'canonical'] as const, ...(entity.aliases ?? []).map(alias => [alias, 'alias'] as const),
 ].flatMap(([name, matchedBy]) => {
   const normalized = normalizeKnowledgeName(name);
   return normalized ? [{ name, normalized, matchedBy }] : [];
 });
 
 function bestLexicalMatch(leftNames: readonly string[], rightEntries: readonly EntityNameEntry[], fallbackName: string) {
-  let score = 0;
-  let matchedName = fallbackName;
-  let matchedBy: 'canonical' | 'alias' = 'canonical';
+  let best = { score: 0, matchedName: fallbackName, matchedBy: 'canonical' as 'canonical' | 'alias' };
   for (const entry of rightEntries) {
     for (const q of leftNames) {
       const sim = lexicalNgramDice(q, entry.name);
-      if (sim > score || (sim === score && entry.matchedBy === 'canonical' && matchedBy === 'alias')) {
-        score = sim;
-        matchedName = entry.name;
-        matchedBy = entry.matchedBy;
-      }
+      if (sim > best.score || (sim === best.score && entry.matchedBy === 'canonical' && best.matchedBy === 'alias')) best = { score: sim, matchedName: entry.name, matchedBy: entry.matchedBy };
     }
   }
-  return { score, matchedName, matchedBy };
+  return best;
 }
 
 function recordCandidate(
@@ -174,8 +152,7 @@ function recordCandidate(
 ) {
   const cand: EntityResolutionCandidate = {
     entityId: target.id, canonicalName: target.canonicalName, kind: target.kind, score, lexicalScore, embeddingScore,
-    ...(embeddingScore !== null && embedding ? { embeddingModel: embedding.model.trim() } : {}),
-    matchedName, matchedBy, redirectChain, reasons,
+    ...compact({ embeddingModel: embeddingScore !== null && embedding ? embedding.model.trim() : undefined }), matchedName, matchedBy, redirectChain, reasons,
   };
   const prev = map.get(cand.entityId);
   const better = !prev || cand.score !== prev.score ? cand.score > (prev?.score ?? -1)
@@ -189,16 +166,10 @@ function recordCandidate(
 export function resolveKnowledgeEntity(query: ResolveKnowledgeEntityQuery, entities: readonly ResolvableEntityInput[]): EntityResolutionResult {
   const normalizedQuery = normalizeKnowledgeName(query.name);
   const queryNames = [query.name, ...(query.aliases ?? [])].map(raw => ({ raw, normalized: normalizeKnowledgeName(raw) })).filter(i => i.normalized.length > 0);
-  const queryNormalizedSet = new Set(queryNames.map(i => i.normalized));
-  const queryRaw = queryNames.map(i => i.raw);
+  const [queryNormalizedSet, queryRaw] = [new Set(queryNames.map(i => i.normalized)), queryNames.map(i => i.raw)];
   const requiredPurpose = query.requiredPurpose?.trim() || undefined;
-  const semanticLinkThreshold = query.thresholds?.semanticLink ?? DEFAULTS.semanticLink;
-  const disambiguationThreshold = query.thresholds?.disambiguation ?? DEFAULTS.disambiguation;
-  const ambiguityMargin = query.thresholds?.ambiguityMargin ?? DEFAULTS.ambiguityMargin;
-  const maxCandidates = Math.max(1, Math.floor(query.thresholds?.maxCandidates ?? DEFAULTS.maxCandidates));
-  const weights = resolveWeights(query.thresholds?.lexicalWeight, query.thresholds?.embeddingWeight);
-  const entityById = indexLatestById(entities);
-
+  const { semanticLink = DEFAULTS.semanticLink, disambiguation = DEFAULTS.disambiguation, ambiguityMargin = DEFAULTS.ambiguityMargin, maxCandidates: rawMax = DEFAULTS.maxCandidates, lexicalWeight, embeddingWeight } = query.thresholds ?? {};
+  const [maxCandidates, weights, entityById] = [Math.max(1, Math.floor(rawMax)), resolveWeights(lexicalWeight, embeddingWeight), indexLatestById(entities)];
   let excludedCount = 0;
   const eligibleEntries: EligibleEntry[] = [];
   for (const entry of entityById.values()) {
@@ -206,21 +177,18 @@ export function resolveKnowledgeEntity(query: ResolveKnowledgeEntityQuery, entit
     const redirected = followEntityRedirect(entry.id, entityById);
     if (redirected.cycleDetected || redirected.kindMismatch || !redirected.finalEntity) continue;
     const target = redirected.finalEntity;
-    const chainNodes = [...redirected.redirectChain.map(hopId => entityById.get(hopId)!), target];
-    if (chainNodes.some(node => isEntityRevoked(node, query.revokedIds) || !purposeAllowed(node.purpose, requiredPurpose))) {
+    if ([...redirected.redirectChain.map(hopId => entityById.get(hopId)!), target].some(n => isEntityRevoked(n, query.revokedIds) || !purposeAllowed(n.purpose, requiredPurpose))) {
       excludedCount += 1;
       continue;
     }
     eligibleEntries.push({ entry, target, redirectChain: redirected.redirectChain });
   }
-
   const makeResult = (
     decision: EntityResolutionDecision, targetId: FactId | null, score: number,
     redirectChain: readonly FactId[], candidates: readonly EntityResolutionCandidate[], reasons: readonly string[],
   ): EntityResolutionResult => ({ decision, queryName: query.name, normalizedQuery, targetId, score, redirectChain, candidates, reasons, excludedCount });
-
   if (!queryNormalizedSet.size) return makeResult('create_new', null, 0, [], [], ['查询名称为空，无法匹配现有实体']);
-
+  const redirectReason = (chain: readonly FactId[], target: ResolvableEntityInput) => chain.length ? [`已沿 merged_into 链归位至「${target.canonicalName}」`] : [];
   const exactByTarget = new Map<FactId, EntityResolutionCandidate>();
   for (const { entry, target, redirectChain } of eligibleEntries) {
     const matched = entityNameEntries(entry).find(item => queryNormalizedSet.has(item.normalized));
@@ -228,8 +196,7 @@ export function resolveKnowledgeEntity(query: ResolveKnowledgeEntityQuery, entit
     const emb = target.embedding ?? entry.embedding;
     const embScore = cosineSimilarity(query.embedding, emb);
     recordCandidate(exactByTarget, target, 1, 1, embScore, emb, matched.name, matched.matchedBy, redirectChain, [
-      `${nameKindLabel(matched.matchedBy)}精确命中「${matched.name}」`,
-      ...(redirectChain.length ? [`已沿 merged_into 链归位至「${target.canonicalName}」`] : []),
+      `${nameKindLabel(matched.matchedBy)}精确命中「${matched.name}」`, ...redirectReason(redirectChain, target),
       ...(embScore !== null && emb ? [`语义向量(${emb.model})余弦相似度 ${embScore.toFixed(3)}`] : []),
     ]);
   }
@@ -238,10 +205,8 @@ export function resolveKnowledgeEntity(query: ResolveKnowledgeEntityQuery, entit
     return makeResult('exact_link', winner!.entityId, 1, winner!.redirectChain, [winner!], winner!.reasons);
   }
   if (exactByTarget.size > 1) {
-    return makeResult('needs_agent_disambiguation', null, 1, [], sortCandidates(exactByTarget.values()).slice(0, maxCandidates),
-      [`发现 ${exactByTarget.size} 个不同规范实体精确撞名，需交由上下文裁决`]);
+    return makeResult('needs_agent_disambiguation', null, 1, [], sortCandidates(exactByTarget.values()).slice(0, maxCandidates), [`发现 ${exactByTarget.size} 个不同规范实体精确撞名，需交由上下文裁决`]);
   }
-
   const candidateByTarget = new Map<FactId, EntityResolutionCandidate>();
   for (const { entry, target, redirectChain } of eligibleEntries) {
     const lex = bestLexicalMatch(queryRaw, entityNameEntries(entry), entry.canonicalName);
@@ -251,34 +216,30 @@ export function resolveKnowledgeEntity(query: ResolveKnowledgeEntityQuery, entit
     recordCandidate(candidateByTarget, target, score, lex.score, embScore, emb, lex.matchedName, lex.matchedBy, redirectChain, [
       `${nameKindLabel(lex.matchedBy)}「${lex.matchedName}」字符 n-gram 相似度 ${lex.score.toFixed(3)}`,
       ...(embScore !== null && emb ? [`语义向量(${emb.model})余弦相似度 ${embScore.toFixed(3)}，融合分 ${score.toFixed(3)}`] : []),
-      ...(redirectChain.length ? [`已沿 merged_into 链归位至「${target.canonicalName}」`] : []),
+      ...redirectReason(redirectChain, target),
     ]);
   }
   const ranked = sortCandidates(candidateByTarget.values());
-  const [top1, top2] = ranked;
-  const bounded = ranked.slice(0, maxCandidates);
-  if (top1 && top1.score >= semanticLinkThreshold) {
-    const clear = !top2 || top2.score < disambiguationThreshold || Math.round((top1.score - top2.score) * SCORE_SCALE) >= Math.round(ambiguityMargin * SCORE_SCALE);
+  const [[top1, top2], bounded] = [ranked, ranked.slice(0, maxCandidates)];
+  if (top1 && top1.score >= semanticLink) {
+    const clear = !top2 || top2.score < disambiguation || Math.round((top1.score - top2.score) * SCORE_SCALE) >= Math.round(ambiguityMargin * SCORE_SCALE);
     return clear
-      ? makeResult('semantic_link', top1.entityId, top1.score, top1.redirectChain, bounded, [...top1.reasons, `最高分 ${top1.score.toFixed(3)} >= 语义直连阈值 ${semanticLinkThreshold.toFixed(2)}`])
+      ? makeResult('semantic_link', top1.entityId, top1.score, top1.redirectChain, bounded, [...top1.reasons, `最高分 ${top1.score.toFixed(3)} >= 语义直连阈值 ${semanticLink.toFixed(2)}`])
       : makeResult('needs_agent_disambiguation', null, top1.score, [], bounded, [`前两名候选得分接近（${top1.score.toFixed(3)} vs ${top2!.score.toFixed(3)}，差值 < ${ambiguityMargin.toFixed(2)}），需交由上下文裁决`]);
   }
-  if (top1 && top1.score >= disambiguationThreshold) {
-    return makeResult('needs_agent_disambiguation', null, top1.score, [], bounded, [`最高分 ${top1.score.toFixed(3)} 落在消歧区间 [${disambiguationThreshold.toFixed(2)}, ${semanticLinkThreshold.toFixed(2)})，需交由上下文裁决`]);
+  if (top1 && top1.score >= disambiguation) {
+    return makeResult('needs_agent_disambiguation', null, top1.score, [], bounded, [`最高分 ${top1.score.toFixed(3)} 落在消歧区间 [${disambiguation.toFixed(2)}, ${semanticLink.toFixed(2)})，需交由上下文裁决`]);
   }
-  return makeResult('create_new', null, top1?.score ?? 0, [], bounded.filter(c => c.score > 0), [`最高分 ${(top1?.score ?? 0).toFixed(3)} 低于消歧阈值 ${disambiguationThreshold.toFixed(2)}，建议新建规范实体`]);
+  return makeResult('create_new', null, top1?.score ?? 0, [], bounded.filter(c => c.score > 0), [`最高分 ${(top1?.score ?? 0).toFixed(3)} 低于消歧阈值 ${disambiguation.toFixed(2)}，建议新建规范实体`]);
 }
 
 /** Batch duplicate scan across sources. Skips redirected/revoked/out-of-purpose nodes. */
 export function findDuplicateEntityCandidates(entities: readonly ResolvableEntityInput[], options: DuplicateEntityScanOptions = {}): DuplicateEntityCandidate[] {
-  const minScore = options.minScore ?? DEFAULTS.duplicateMinScore;
-  const requiredPurpose = options.requiredPurpose?.trim() || undefined;
-  const weights = resolveWeights(options.lexicalWeight, options.embeddingWeight);
-  const allowedKinds = options.kinds ? new Set(options.kinds) : null;
-  const activeByKind = new Map<KnowledgeEntityKind, ResolvableEntityInput[]>();
+  const [minScore, requiredPurpose, weights] = [options.minScore ?? DEFAULTS.duplicateMinScore, options.requiredPurpose?.trim() || undefined, resolveWeights(options.lexicalWeight, options.embeddingWeight)];
+  const [allowedKinds, activeByKind] = [options.kinds ? new Set(options.kinds) : null, new Map<KnowledgeEntityKind, ResolvableEntityInput[]>()];
   for (const entity of indexLatestById(entities).values()) {
-    if (entityRedirectTarget(entity) !== null || isEntityRevoked(entity, options.revokedIds)) continue;
-    if (!purposeAllowed(entity.purpose, requiredPurpose) || (allowedKinds && !allowedKinds.has(entity.kind))) continue;
+    if (entityRedirectTarget(entity) !== null || isEntityRevoked(entity, options.revokedIds) ||
+        !purposeAllowed(entity.purpose, requiredPurpose) || (allowedKinds && !allowedKinds.has(entity.kind))) continue;
     pushMapValue(activeByKind, entity.kind, entity);
   }
   const duplicates: DuplicateEntityCandidate[] = [];
@@ -287,18 +248,15 @@ export function findDuplicateEntityCandidates(entities: readonly ResolvableEntit
     for (let i = 0; i < sorted.length; i++) {
       const left = sorted[i]!;
       const leftEntries = entityNameEntries(left);
-      const leftRaw = leftEntries.map(e => e.name);
-      const leftNorm = new Set(leftEntries.map(e => e.normalized));
+      const [leftRaw, leftNorm] = [leftEntries.map(e => e.name), new Set(leftEntries.map(e => e.normalized))];
       for (let j = i + 1; j < sorted.length; j++) {
         const right = sorted[j]!;
         const rightEntries = entityNameEntries(right);
         const exactHit = rightEntries.find(item => leftNorm.has(item.normalized));
-        const lexicalScore = exactHit ? 1 : bestLexicalMatch(leftRaw, rightEntries, right.canonicalName).score;
-        const embeddingScore = cosineSimilarity(left.embedding, right.embedding);
+        const [lexicalScore, embeddingScore] = [exactHit ? 1 : bestLexicalMatch(leftRaw, rightEntries, right.canonicalName).score, cosineSimilarity(left.embedding, right.embedding)];
         const score = exactHit ? 1 : fuseScores(lexicalScore, embeddingScore, weights);
         if (score < minScore) continue;
-        const ls = left.sourceKind?.trim() || undefined;
-        const rs = right.sourceKind?.trim() || undefined;
+        const [ls, rs] = [left.sourceKind?.trim() || undefined, right.sourceKind?.trim() || undefined];
         const sources = [...new Set([ls, rs].filter((v): v is string => Boolean(v)))].sort(compareText);
         const crossSource = Boolean(ls && rs && ls !== rs);
         const diff = (right.referenceCount ?? 0) - (left.referenceCount ?? 0) || (right.aliases?.length ?? 0) - (left.aliases?.length ?? 0) || compareText(left.id, right.id);

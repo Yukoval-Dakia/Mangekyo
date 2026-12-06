@@ -1,6 +1,6 @@
-import { factId, isJson, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
+import { factId, isJson, isRecord, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
 import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/views/asset-contract';
-import { captureInt, captureObject as object, captureText as text, onlyKeys, paperAssignment, sha256 } from './parse.ts';
+import { captureId, captureInt, captureObject as object, captureText as text, compact, onlyKeys, opt, paperAssignment, sha256 } from './parse.ts';
 import { externalEpoch, externalRoot } from './external-selection.ts';
 import type { ExternalRoot } from './external-values.ts';
 import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
@@ -16,14 +16,10 @@ const localSourceKinds = new Set<string>(['photo', 'pdf', 'text', 'document', 'u
 const workbookAttachmentMediaTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const workbookItemPattern = /^[A-Za-z0-9_-]{1,40}$/;
 
-function isExternalSourceKind(kind: unknown): boolean {
-  return kind === 'external' || (typeof kind === 'string' && kind.length > 0 && !localSourceKinds.has(kind));
-}
+const isExternalSourceKind = (kind: unknown) => kind === 'external' || (typeof kind === 'string' && kind.length > 0 && !localSourceKinds.has(kind));
 
 export function isExternalSourceData(value: unknown): boolean {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  return isExternalSourceKind(rec.kind) || typeof rec.sourceSelectionId === 'string' || typeof rec.connectorId === 'string';
+  return isRecord(value) && (isExternalSourceKind(value.kind) || typeof value.sourceSelectionId === 'string' || typeof value.connectorId === 'string');
 }
 
 type SourceKind = (typeof sourceKinds)[number];
@@ -31,12 +27,8 @@ type Layer = (typeof blockLayers)[number];
 type Original = { readonly blobRef: string; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string };
 type Crop = { readonly original: number; readonly page: number; readonly bbox: readonly [number, number, number, number] };
 type Location = {
-  readonly kind: 'capture';
-  readonly layer: Layer;
-  readonly itemId?: string;
-  readonly slotId?: string;
-  readonly contentHash?: string;
-  readonly crop_ref?: Crop;
+  readonly kind: 'capture'; readonly layer: Layer; readonly itemId?: string;
+  readonly slotId?: string; readonly contentHash?: string; readonly crop_ref?: Crop;
 };
 type CaptureBlockBody = Location & (
   | { readonly status: 'known'; readonly text: string; readonly author?: 'learner'; readonly sticky?: true; readonly externalBody?: JsonObject }
@@ -47,24 +39,13 @@ type Asset = KernelAsset<ContentUnit & { readonly kind: 'capture' }, Block>;
 type WorkbookAttachmentSource = { readonly paperId: FactId; readonly itemId?: string; readonly scope: 'inherit' | 'once' };
 
 export type SourceEnvelope = {
-  readonly kind: SourceKind;
-  readonly connectorId?: string;
-  readonly externalId?: string;
-  readonly sourceSelectionId?: string;
-  readonly sourceSelectionEpoch?: string;
-  readonly sourceRoot?: ExternalRoot;
+  readonly kind: SourceKind; readonly connectorId?: string; readonly externalId?: string;
+  readonly sourceSelectionId?: string; readonly sourceSelectionEpoch?: string; readonly sourceRoot?: ExternalRoot;
   readonly externalBlockRevisions?: Readonly<Record<string, number>>;
-  readonly occurredAt: string | null;
-  readonly recordedAt: string | null;
-  readonly retentionPolicy: 'retained';
-  readonly originals: readonly Original[];
-  readonly unit: Asset;
-  readonly url?: string;
-  readonly transcriptConfirmed?: true;
-  readonly retainAudio?: true;
-  readonly urlReadConfirmed?: true;
-  readonly paperReturn?: ReturnType<typeof paperAssignment>;
-  readonly paperProcess?: readonly PaperProcessPage[];
+  readonly occurredAt: string | null; readonly recordedAt: string | null;
+  readonly retentionPolicy: 'retained'; readonly originals: readonly Original[]; readonly unit: Asset;
+  readonly url?: string; readonly transcriptConfirmed?: true; readonly retainAudio?: true; readonly urlReadConfirmed?: true;
+  readonly paperReturn?: ReturnType<typeof paperAssignment>; readonly paperProcess?: readonly PaperProcessPage[];
   readonly pdfReturn?: { readonly warped: boolean; readonly strokeTrace?: StrokeTrace; readonly diagnostic?: ReturnType<typeof pdfProcessDiagnostic> };
   readonly paperAnswerEdits?: readonly { readonly runId: FactId; readonly block: Block }[];
   readonly workbookAttachment?: WorkbookAttachmentSource;
@@ -78,9 +59,9 @@ function parseWorkbookAttachment(input: unknown, kind: SourceKind, originals: re
   if (kind !== 'photo' || originals.length !== 1 || !workbookAttachmentMediaTypes.has(originals[0]!.mediaType)) {
     throw new Error('单题照片附件必须是单张 PNG、JPEG 或 WebP 图片。');
   }
-  const parsedItemId = itemId === undefined ? undefined : text(itemId, '题目标识', 40);
+  const parsedItemId = opt(itemId, value => text(value, '题目标识', 40));
   if (parsedItemId !== undefined && !workbookItemPattern.test(parsedItemId)) throw new Error('单题照片题目标识无效。');
-  return { paperId: factId(text(paperId, '试卷标识', 26)), ...(parsedItemId === undefined ? {} : { itemId: parsedItemId }), scope };
+  return { paperId: captureId(paperId, '试卷标识'), scope, ...compact({ itemId: parsedItemId }) };
 }
 
 function timestamp(value: unknown): string {
@@ -92,11 +73,9 @@ function timestamp(value: unknown): string {
 function intakeBlob(input: unknown): Original {
   const row = object(input);
   return {
-    blobRef: text(row.blobRef, '原件句柄', 500),
-    name: text(row.name, '原件名称', 180),
+    blobRef: text(row.blobRef, '原件句柄', 500), name: text(row.name, '原件名称', 180),
     mediaType: text(row.mediaType, '原件类型', 180),
-    size: captureInt(row.size, 1, Number.MAX_SAFE_INTEGER, '原件大小'),
-    sha256: sha256(row.sha256),
+    size: captureInt(row.size, 1, Number.MAX_SAFE_INTEGER, '原件大小'), sha256: sha256(row.sha256),
   };
 }
 
@@ -115,23 +94,20 @@ function cropRef(input: unknown): Crop {
 
 function legacyField(row: Record<string, unknown>, primary: string, suffix: string, exclude?: string): unknown {
   if (row[primary] !== undefined) return row[primary];
-  for (const [key, value] of Object.entries(row)) {
-    if (key !== exclude && key.endsWith(suffix) && value !== undefined) return value;
-  }
-  return undefined;
+  return Object.entries(row).find(([key, value]) => key !== exclude && key.endsWith(suffix) && value !== undefined)?.[1];
 }
 
 function captureBlockBody(input: unknown): CaptureBlockBody {
   const row = object(input);
   const layer = row.layer as Layer;
   if (row.kind !== 'capture' || !blockLayers.includes(layer)) throw new Error('内容块层无效。');
-  const location: Location = {
-    kind: 'capture', layer,
-    ...(row.itemId === undefined ? {} : { itemId: text(row.itemId, '题目标识', 200) }),
-    ...(row.slotId === undefined ? {} : { slotId: text(row.slotId, '作答位标识', 200) }),
-    ...(row.contentHash === undefined ? {} : { contentHash: sha256(row.contentHash) }),
-    ...(row.crop_ref === undefined ? {} : { crop_ref: cropRef(row.crop_ref) }),
-  };
+  const location: Location = compact({
+    kind: 'capture' as const, layer,
+    itemId: opt(row.itemId, value => text(value, '题目标识', 200)),
+    slotId: opt(row.slotId, value => text(value, '作答位标识', 200)),
+    contentHash: opt(row.contentHash, value => sha256(value)),
+    crop_ref: opt(row.crop_ref, cropRef),
+  });
   if (location.slotId && !location.itemId) throw new Error('作答位必须关联题目。');
   const rawExternalBody = legacyField(row, 'externalBody', 'Body', 'body');
   if (row.status === 'unknown') {
@@ -140,9 +116,7 @@ function captureBlockBody(input: unknown): CaptureBlockBody {
     }
     const candidates = row.candidates ?? [];
     if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('澄清候选无效。');
-    if (row.clarification !== undefined && row.clarification !== 'pending' && row.clarification !== 'asked') {
-      throw new Error('澄清状态无效。');
-    }
+    if (row.clarification !== undefined && row.clarification !== 'pending' && row.clarification !== 'asked') throw new Error('澄清状态无效。');
     return {
       ...location, status: 'unknown', crop_ref: location.crop_ref,
       candidates: candidates.map(item => text(item, '澄清候选', 500)),
@@ -153,13 +127,14 @@ function captureBlockBody(input: unknown): CaptureBlockBody {
       (row.author !== undefined && (row.author !== 'learner' || row.sticky !== true))) {
     throw new Error('内容块状态或作者无效。');
   }
-  const externalBody = rawExternalBody === undefined ? undefined : object(rawExternalBody);
+  const externalBody = opt(rawExternalBody, object);
   if (externalBody !== undefined && !isJson(externalBody)) throw new Error('外部原块语义无效。');
-  return {
-    ...location, status: 'known', text: text(row.text, '块正文', 2_000_000, true),
-    ...(row.sticky === true ? { sticky: true, author: 'learner' } : {}),
-    ...(externalBody === undefined ? {} : { externalBody }),
-  };
+  return compact({
+    ...location, status: 'known' as const, text: text(row.text, '块正文', 2_000_000, true),
+    sticky: row.sticky === true ? true as const : undefined,
+    author: row.sticky === true ? 'learner' as const : undefined,
+    externalBody,
+  });
 }
 
 export function sourceBlocks(input: unknown, kind: SourceKind, originals: readonly Original[]): readonly Block[] {
@@ -180,9 +155,8 @@ export function sourceBlocks(input: unknown, kind: SourceKind, originals: readon
   return blocks;
 }
 
-export function validSourceCropPage(crop: Crop | undefined, originals: readonly Original[]): boolean {
-  return !crop || originals[crop.original]?.mediaType === 'application/pdf' || crop.page === 1;
-}
+export const validSourceCropPage = (crop: Crop | undefined, originals: readonly Original[]): boolean =>
+  !crop || originals[crop.original]?.mediaType === 'application/pdf' || crop.page === 1;
 
 export function requireSourceCropPage(crop: Crop | undefined, originals: readonly Original[]): void {
   if (!validSourceCropPage(crop, originals)) throw new Error('单幅图片只支持原图第 1 页。');
@@ -198,7 +172,7 @@ function parsePaperAnswerEdits(input: unknown, kind: SourceKind, originals: read
         (body.status === 'known' ? !body.sticky : body.clarification !== 'asked')) {
       throw new Error('纸卷作答更正缺少本人修订或题位。');
     }
-    return { runId: factId(text(runId, '作答标识', 26)), block };
+    return { runId: captureId(runId, '作答标识'), block };
   });
 }
 
@@ -218,34 +192,31 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
   const asset = object(row.unit);
   if (asset.kind !== 'capture') throw new Error('原件内容单元无效。');
   const unit = { kind: 'capture' as const, title: text(asset.title, '内容标题', 240), blocks: sourceBlocks(asset.blocks, kind, originals) };
-  const paperReturn = row.paperReturn === undefined ? undefined : paperAssignment(row.paperReturn);
+  const paperReturn = opt(row.paperReturn, paperAssignment);
   if (paperReturn && (kind !== 'paper-return' || !originals[paperReturn.original])) throw new Error('回收归属缺少原图。');
-  const paperProcess = row.paperProcess === undefined ? undefined : paperProcessPages(row.paperProcess);
-  const pdfReturn = row.pdfReturn === undefined ? undefined : object(row.pdfReturn);
-  const strokeTrace = pdfReturn?.strokeTrace === undefined ? undefined : readStrokeTrace(pdfReturn.strokeTrace);
-  if (pdfReturn && (!paperReturn || typeof pdfReturn.warped !== 'boolean' ||
-      strokeTrace?.pages.some(page => page.page !== paperReturn.page))) {
+  const paperProcess = opt(row.paperProcess, paperProcessPages);
+  const pdfReturn = opt(row.pdfReturn, object);
+  const strokeTrace = opt(pdfReturn?.strokeTrace, readStrokeTrace);
+  if (pdfReturn && (!paperReturn || typeof pdfReturn.warped !== 'boolean' || strokeTrace?.pages.some(page => page.page !== paperReturn.page))) {
     throw new Error('PDF 回收与原件页码不匹配。');
   }
-  if (paperProcess?.some(page => !paperReturn || page.page !== paperReturn.page ||
-      page.sha256 !== originals[paperReturn.original]?.sha256)) {
+  if (paperProcess?.some(page => !paperReturn || page.page !== paperReturn.page || page.sha256 !== originals[paperReturn.original]?.sha256)) {
     throw new Error('纸面过程与回收原图不匹配。');
   }
   const process = paperProcess?.[0];
   if (pdfReturn?.diagnostic !== undefined && !process) throw new Error('PDF 诊断缺少回收页。');
   const diagnostic = pdfReturn?.diagnostic !== undefined && process ? pdfProcessDiagnostic(pdfReturn.diagnostic, process) : undefined;
-  const paperAnswerEdits = row.paperAnswerEdits === undefined ? undefined : parsePaperAnswerEdits(row.paperAnswerEdits, kind, originals);
-  const workbookAttachment = row.workbookAttachment === undefined ? undefined : parseWorkbookAttachment(row.workbookAttachment, kind, originals);
-  const externalId = row.externalId === undefined ? undefined : text(row.externalId, '外部来源标识', 200);
-  const sourceSelectionId = row.sourceSelectionId === undefined ? undefined : text(row.sourceSelectionId, '选源标识', 200);
-  const sourceSelectionEpoch = row.sourceSelectionEpoch === undefined ? undefined : externalEpoch(row.sourceSelectionEpoch);
-  const sourceRoot = row.sourceRoot === undefined ? undefined : externalRoot(row.sourceRoot);
+  const paperAnswerEdits = opt(row.paperAnswerEdits, value => parsePaperAnswerEdits(value, kind, originals));
+  const workbookAttachment = opt(row.workbookAttachment, value => parseWorkbookAttachment(value, kind, originals));
+  const externalId = opt(row.externalId, value => text(value, '外部来源标识', 200));
+  const sourceSelectionId = opt(row.sourceSelectionId, value => text(value, '选源标识', 200));
+  const sourceSelectionEpoch = opt(row.sourceSelectionEpoch, externalEpoch);
+  const sourceRoot = opt(row.sourceRoot, externalRoot);
   if ((sourceSelectionEpoch === undefined) !== (sourceRoot === undefined) || (sourceRoot && kind !== 'external')) {
     throw new Error('原件选源见证无效。');
   }
   if (kind === 'external' && (!externalId || !sourceSelectionId)) throw new Error('外部快照缺少获准来源标识。');
-  const rawBlockRevs = legacyField(row, 'externalBlockRevisions', 'BlockRevisions');
-  const externalBlockRevisions = rawBlockRevs === undefined ? undefined : object(rawBlockRevs);
+  const externalBlockRevisions = opt(legacyField(row, 'externalBlockRevisions', 'BlockRevisions'), object);
   if (externalBlockRevisions && (kind !== 'external' || Object.keys(externalBlockRevisions).length !== unit.blocks.length ||
       unit.blocks.some(({ id }) => {
         const rev = externalBlockRevisions[id];
@@ -267,25 +238,20 @@ export function sourceEnvelope(input: unknown): SourceEnvelope {
     if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('链接格式无效。');
     if ((originals.length || unit.blocks.length) && row.urlReadConfirmed !== true) throw new Error('读取链接须单独同意。');
   }
-  return {
-    kind, retentionPolicy: 'retained', originals, unit,
+  return compact({
+    kind, retentionPolicy: 'retained' as const, originals, unit,
     occurredAt: row.occurredAt === null && kind !== 'external' ? null : timestamp(row.occurredAt),
     recordedAt: row.recordedAt === null && kind !== 'external' ? null : timestamp(row.recordedAt),
-    ...(connectorId === undefined ? {} : { connectorId }),
-    ...(externalId === undefined ? {} : { externalId }),
-    ...(sourceRoot && sourceSelectionEpoch ? { sourceRoot, sourceSelectionEpoch } : {}),
-    ...(sourceSelectionId === undefined ? {} : { sourceSelectionId }),
-    ...(externalBlockRevisions === undefined ? {} : { externalBlockRevisions: externalBlockRevisions as Record<string, number> }),
-    ...(url === undefined ? {} : { url }),
-    ...(paperReturn === undefined ? {} : { paperReturn }),
-    ...(paperProcess === undefined ? {} : { paperProcess }),
-    ...(pdfReturn ? { pdfReturn: { warped: pdfReturn.warped === true, ...(strokeTrace ? { strokeTrace } : {}), ...(diagnostic ? { diagnostic } : {}) } } : {}),
-    ...(paperAnswerEdits === undefined ? {} : { paperAnswerEdits }),
-    ...(workbookAttachment === undefined ? {} : { workbookAttachment }),
-    ...(kind === 'voice' ? { transcriptConfirmed: true } : {}),
-    ...(kind === 'voice' && row.retainAudio === true ? { retainAudio: true } : {}),
-    ...(kind === 'url' && row.urlReadConfirmed === true ? { urlReadConfirmed: true } : {}),
-  };
+    connectorId, externalId, sourceSelectionId,
+    sourceRoot: sourceRoot && sourceSelectionEpoch ? sourceRoot : undefined,
+    sourceSelectionEpoch: sourceRoot && sourceSelectionEpoch ? sourceSelectionEpoch : undefined,
+    externalBlockRevisions: externalBlockRevisions as Record<string, number> | undefined,
+    url, paperReturn, paperProcess, paperAnswerEdits, workbookAttachment,
+    pdfReturn: pdfReturn ? compact({ warped: pdfReturn.warped === true, strokeTrace, diagnostic }) : undefined,
+    transcriptConfirmed: kind === 'voice' ? true as const : undefined,
+    retainAudio: kind === 'voice' && row.retainAudio === true ? true as const : undefined,
+    urlReadConfirmed: kind === 'url' && row.urlReadConfirmed === true ? true as const : undefined,
+  });
 }
 
 function createSourceWrite(id: string, envelope: unknown, purpose: readonly string[] = ['storage']) {
@@ -297,8 +263,7 @@ function createSourceWrite(id: string, envelope: unknown, purpose: readonly stri
   if (data.kind === 'url' && data.urlReadConfirmed && !purpose.includes('learning') && !purpose.includes('teaching')) {
     throw new Error('仅保存的链接不能抓取正文。');
   }
-  if (data.workbookAttachment?.scope === 'once' &&
-      purpose.some(use => use === 'background-research' || use === 'teaching' || use === 'learning')) {
+  if (data.workbookAttachment?.scope === 'once' && purpose.some(use => use === 'background-research' || use === 'teaching' || use === 'learning')) {
     throw new Error('仅本次使用的单题照片不能授予后台教研或教学用途。');
   }
   if (data.unit.blocks.some(({ body: block }) => (block.status === 'unknown' ? block.clarification === 'asked' : block.sticky))) {

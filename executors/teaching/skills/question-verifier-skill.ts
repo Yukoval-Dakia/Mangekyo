@@ -8,11 +8,8 @@ export { answersEquivalent, numericAnswerValue, runIsolatedPythonCheck, type Pyt
 export type AuthoredQuestionVerification = {
   readonly status: 'verified' | 'conflict' | 'unverified';
   readonly method: 'dual_solve_and_python' | 'dual_solve' | 'python_only' | 'none';
-  readonly solverAnswers: readonly string[];
-  readonly pythonChecked: boolean;
-  readonly pythonPassed?: boolean;
-  readonly notes?: string;
-  readonly summary?: string;
+  readonly solverAnswers: readonly string[]; readonly pythonChecked: boolean;
+  readonly pythonPassed?: boolean; readonly notes?: string; readonly summary?: string;
 };
 export type QuestionVerificationDraft = {
   readonly title: string; readonly prompt: string; readonly answer: string;
@@ -22,30 +19,23 @@ export type QuestionVerificationOptions = Omit<BackgroundSkillOptions, 'maxToken
   readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
 };
 
-const SOLVER_MAX_TOKENS = 700;
-const SOLVER_TIMEOUT_MS = 25_000;
+const SOLVER_MAX_TOKENS = 700, SOLVER_TIMEOUT_MS = 25_000;
+const forms = '若最终答案有多个离散解，用 {a,b} 表示完整解集；若是数值区间，保留开闭端点并用 ∪ 连接；若要求定性误差原因，用 A→B→C 从原因到结果写出因果步骤。';
 
 function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationDraft, string> {
   const base = slot === 1
     ? '你是独立解题验证器。仅根据题干独立正向求解，不要编造或参考外部答案。仅输出严格 JSON 对象：{"answer": string}。'
     : '你是独立复核解题器。请换用另一独立解法或逆向校验重新求解此题。仅输出严格 JSON 对象：{"answer": string}。';
-  const forms = '若最终答案有多个离散解，用 {a,b} 表示完整解集；若是数值区间，保留开闭端点并用 ∪ 连接；若要求定性误差原因，用 A→B→C 从原因到结果写出因果步骤。';
   return {
-    id: `question-solve-${slot}`,
-    mode: 'background_deep',
-    maxTokens: SOLVER_MAX_TOKENS,
-    autoRepairRounds: 0,
+    id: `question-solve-${slot}`, mode: 'background_deep', maxTokens: SOLVER_MAX_TOKENS, autoRepairRounds: 0,
     buildPrompt: draft => [
-      { role: 'system', content: draft.partAnswers
-        ? `${base.replace('{"answer": string}', '{"answer": string[]}')}组合题必须在 answer 中输出各小题最终答案的字符串数组，顺序与题面一致。${forms}`
-        : base + forms },
+      { role: 'system', content: draft.partAnswers ? `${base.replace('{"answer": string}', '{"answer": string[]}')}组合题必须在 answer 中输出各小题最终答案的字符串数组，顺序与题面一致。${forms}` : base + forms },
       { role: 'user', content: `请独立求解下列题目并仅输出 JSON 最终答案：\n${JSON.stringify({ title: draft.title, prompt: draft.prompt })}` },
     ],
     parse(parsed, _raw, draft) {
       if (draft.partAnswers) {
-        const answers = parsed.answer;
-        if (Array.isArray(answers) && answers.length === draft.partAnswers.length && answers.every(a => typeof a === 'string' && a.trim())) {
-          return JSON.stringify(answers);
+        if (Array.isArray(parsed.answer) && parsed.answer.length === draft.partAnswers.length && parsed.answer.every(a => typeof a === 'string' && a.trim())) {
+          return JSON.stringify(parsed.answer);
         }
         throw new Error('blind solver missing part answers');
       }
@@ -70,34 +60,26 @@ async function verifyPythonChecks(expressions: readonly string[], options: Quest
       const result = await verify(expr, options.signal);
       if (result.ran && result.passed === false) return result;
       if (!result.ran || result.passed !== true) incomplete ??= { ran: false, detail: result.detail ?? '验算未返回布尔结果。' };
-    } catch {
-      incomplete ??= { ran: false, detail: 'Python 验算执行失败。' };
-    }
+    } catch { incomplete ??= { ran: false, detail: 'Python 验算执行失败。' }; }
   }
   return incomplete ?? { ran: true, passed: true };
 }
 
-/** Run answer-stripped blind dual-solving and optional isolated Python verification on a draft question. */
 export async function verifyAuthoredQuestionDraft(
-  draft: QuestionVerificationDraft,
-  options: QuestionVerificationOptions = {},
+  draft: QuestionVerificationDraft, options: QuestionVerificationOptions = {},
 ): Promise<AuthoredQuestionVerification> {
   if (options.verify === false) return { status: 'unverified', method: 'none', solverAnswers: [], pythonChecked: false };
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
-
   const equivalent = draft.partAnswers
     ? (left: string, right: string) => (JSON.parse(left) as string[]).every((a, i) => answersEquivalent(a, JSON.parse(right)[i]))
     : answersEquivalent;
   const expressions = [draft.pythonCheck ?? '', ...(draft.partPythonChecks ?? [])].map(e => e.trim()).filter(Boolean);
   const timeoutMs = options.timeoutMs !== undefined ? Math.min(SOLVER_TIMEOUT_MS, options.timeoutMs) : SOLVER_TIMEOUT_MS;
   const { provider } = resolveBackgroundProvider(options.provider);
-
   const [dualSettled, pythonSettled] = await Promise.allSettled([
     runDualBlindSolve({ draft, solvers: QuestionVerifierSolvers, equivalent }, {
-      provider, timeoutMs,
-      ...(options.requestId !== undefined ? { requestId: options.requestId } : {}),
-      ...(options.transport ? { transport: options.transport } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
+      provider, timeoutMs, ...(options.requestId !== undefined ? { requestId: options.requestId } : {}),
+      ...(options.transport ? { transport: options.transport } : {}), ...(options.signal ? { signal: options.signal } : {}),
     }),
     verifyPythonChecks(expressions, options),
   ]);
@@ -105,32 +87,29 @@ export async function verifyAuthoredQuestionDraft(
   if (dualSettled.status === 'rejected') throw mapAgentErrorToTeachingError(dualSettled.reason);
 
   const { solverAnswers } = dualSettled.value;
-  const ans1 = solverAnswers[0] ?? null, ans2 = solverAnswers[1] ?? null;
+  const ans1 = solverAnswers[0] ?? null, ans2 = solverAnswers[1] ?? null, hasDual = ans1 !== null && ans2 !== null;
   const pythonResult = pythonSettled.status === 'fulfilled' ? pythonSettled.value : { ran: false, detail: 'Python 验算执行失败。' };
   const pythonRan = Boolean(pythonResult?.ran && typeof pythonResult.passed === 'boolean');
-  const pythonPassed = pythonRan ? pythonResult?.passed : undefined;
-  const pythonFailed = pythonRan && pythonPassed === false;
-
+  const pythonPassed = pythonRan ? pythonResult?.passed : undefined, pythonFailed = pythonRan && pythonPassed === false;
   const expected = draft.partAnswers ? JSON.stringify(draft.partAnswers) : draft.answer;
   const mismatch = solverAnswers.some(ans => !equivalent(ans, expected));
-  const solversDisagree = ans1 !== null && ans2 !== null && !equivalent(ans1, ans2);
-  const hasDual = ans1 !== null && ans2 !== null;
+  const solversDisagree = hasDual && !equivalent(ans1, ans2);
+  const pyNote = pythonResult && !pythonResult.ran && pythonResult.detail ? { notes: `Python 验算未运行：${pythonResult.detail}` } : {};
 
   if (mismatch || solversDisagree || pythonFailed) {
-    const reasons: string[] = [];
-    if (pythonFailed) reasons.push('Python 验算结果为假');
-    if (mismatch) reasons.push('独立盲解结果与参考答案不一致');
-    if (solversDisagree) reasons.push('两路独立盲解结果不一致');
+    const reasons = [pythonFailed && 'Python 验算结果为假', mismatch && '独立盲解结果与参考答案不一致', solversDisagree && '两路独立盲解结果不一致'].filter(Boolean);
     const method: AuthoredQuestionVerification['method'] = hasDual && pythonRan ? 'dual_solve_and_python' : hasDual ? 'dual_solve' : pythonRan ? 'python_only' : 'none';
     return { status: 'conflict', method, solverAnswers, pythonChecked: pythonRan, ...(pythonPassed !== undefined ? { pythonPassed } : {}), notes: reasons.join('；'), summary: '独立验算发现冲突' };
   }
   if (hasDual) {
-    if (pythonRan && pythonPassed === true) return { status: 'verified', method: 'dual_solve_and_python', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过独立双解与 Python 验算' };
-    return { status: 'verified', method: 'dual_solve', solverAnswers, pythonChecked: false, ...(pythonResult && !pythonResult.ran && pythonResult.detail ? { notes: `Python 验算未运行：${pythonResult.detail}` } : {}), summary: '已通过独立双解验算' };
+    return pythonRan && pythonPassed === true
+      ? { status: 'verified', method: 'dual_solve_and_python', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过独立双解与 Python 验算' }
+      : { status: 'verified', method: 'dual_solve', solverAnswers, pythonChecked: false, ...pyNote, summary: '已通过独立双解验算' };
   }
   if (pythonRan && pythonPassed === true) {
-    if (solverAnswers.length === 0) return { status: 'unverified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, notes: '两路独立盲解均未返回答案，仅凭自产验算不予采信。' };
-    return { status: 'verified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过隔离 Python 验算' };
+    return solverAnswers.length === 0
+      ? { status: 'unverified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, notes: '两路独立盲解均未返回答案，仅凭自产验算不予采信。' }
+      : { status: 'verified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过隔离 Python 验算' };
   }
-  return { status: 'unverified', method: 'none', solverAnswers, pythonChecked: false, ...(pythonResult && !pythonResult.ran && pythonResult.detail ? { notes: `Python 验算未运行：${pythonResult.detail}` } : {}) };
+  return { status: 'unverified', method: 'none', solverAnswers, pythonChecked: false, ...pyNote };
 }

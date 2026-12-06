@@ -1,4 +1,4 @@
-import { createAuthorizedFactReader, factId, readable, type FactSnapshot, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { createAuthorizedFactReader, factId, readable, type ExternalSourceCheck, type FactSnapshot, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';
 import { sourceReference } from '../../../modules/activity/source-values.ts';
@@ -8,11 +8,36 @@ import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-va
 import { workbookAnswerText } from '../../../modules/activity/workspace-projection.ts';
 import { textSlice } from '../../../modules/activity/workspace-source-projection.ts';
 import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { originalHypothesisObject } from '../../../modules/companion/belief.ts';
+import { claimRef } from '../../../modules/companion/claim.ts';
+import type { ExtractedUnderstanding } from '../../../modules/companion/understanding.ts';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { hasAttemptAnswerContent, sortStudyObjectBasis } from '../../../modules/content/workspace-slice.ts';
 import { openWorkbookDiagnosisSource } from '../classroom-workbook/workbook-diagnosis.ts';
-import { purpose } from '../core/identity.ts';
-import { resolveSource } from '../knowledge/source-read.ts';
+import { verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { purpose, purposeReader, teachingRead } from '../core/identity.ts';
+import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+
+export async function openHypothesisObject(
+  tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient, checkSelf?: ExternalSourceCheck,
+) {
+  if (data.scope.kind !== 'object') return [];
+  const reader = purposeReader(tx, maySend);
+  return readable(async () => {
+    let basis = data.belief?.objectBasis;
+    if (!basis) {
+      const original = await originalHypothesisObject(teachingRead(tx), data);
+      const opened = original ? await readCurrentLearningObject(tx, original, maySend, checkSelf && true) : undefined;
+      if (!opened || opened.basisDigest !== original!.basisDigest) return;
+      basis = opened.basis;
+    }
+    for (const w of basis) {
+      const fact = await reader.reopen({ ...claimRef({ id: w.id, rev: w.rev, accessEpoch: w.epoch }), mode: w.mode, type: w.type });
+      await verifyExternalSourceFact(tx, fact, checkSelf ? 'storage' : 'teaching', checkSelf, false, checkSelf ? 'learner' : maySend);
+    }
+    return basis;
+  });
+}
 
 export function currentObjectAlias(kind: StudyCurrentObjectSelection['kind']) {
   return kind === 'attempt' ? 'current_attempt' : 'current_page';

@@ -27,8 +27,7 @@ const forLearning = (fact: { purpose: readonly string[] }) => allowsPurpose(fact
 function choice(question: Question, text: string) {
   const normalized = text.normalize('NFKC').trim();
   if (question.questionType !== 'single_choice') return normalized || null;
-  const matches = question.options.filter(o =>
-    o.label.normalize('NFKC').trim().toUpperCase() === normalized.toUpperCase() || o.text.normalize('NFKC').trim() === normalized);
+  const matches = question.options.filter(o => o.label.normalize('NFKC').trim().toUpperCase() === normalized.toUpperCase() || o.text.normalize('NFKC').trim() === normalized);
   return matches.length === 1 && matches[0]!.label ? matches[0]!.label.normalize('NFKC').trim().toUpperCase() : null;
 }
 
@@ -51,19 +50,16 @@ function assessmentAnswer(item: Item, raw: string): AssessmentAnswerValue | unde
   return undefined;
 }
 
-async function gradeInput(
-  read: ReadContext, intake: CapturedPaperGrades['intake'], materialId: FactId, row: Question, questionIds?: ReadonlySet<FactId>,
-): Promise<Evidence | undefined> {
+async function gradeInput(read: ReadContext, intake: CapturedPaperGrades['intake'], materialId: FactId, row: Question, questionIds?: ReadonlySet<FactId>): Promise<Evidence | undefined> {
   if (row.parts?.length || row.sharedMaterial) return;
-  const answer = row.studentAnswer.status === 'present' && row.studentAnswer.text !== null &&
-    !row.unclearSegments.length && (!row.needsClarification || row.redInk.verdict === 'unclear') ? choice(row, row.studentAnswer.text) : null;
+  const answer = row.studentAnswer.status === 'present' && row.studentAnswer.text !== null && !row.unclearSegments.length &&
+    (!row.needsClarification || row.redInk.verdict === 'unclear') ? choice(row, row.studentAnswer.text) : null;
   const questionId = await intakeQuestionId(materialId, row.draftId);
   if (questionIds && !questionIds.has(questionId)) return;
   const question = await readable(() => read.fact(questionId, { mode: 'following' }));
   if (question?.type !== assetType || !forLearning(question)) return;
   const asset: QuestionAsset = questionAsset(question.value);
-  if (!asset.basis?.some(s => s.id === materialId && s.type === materialType) ||
-      asset.blocks.some(({ body }) => body.kind === 'sharedMaterial') ||
+  if (!asset.basis?.some(s => s.id === materialId && s.type === materialType) || asset.blocks.some(({ body }) => body.kind === 'sharedMaterial') ||
       questionPrompt(asset) !== intakeQuestionFullPrompt({ draftId: row.draftId, title: '', stem: row.stem, options: row.options })) return;
   const target = { draftId: row.draftId, number: row.questionNumber, question: { id: questionId, rev: question.ref.rev } };
   if (!asset.response_schema || !asset.assessment_contract) {
@@ -114,10 +110,7 @@ export async function gatherCapturedPaperGrades(read: ReadContext, documentId: F
   });
   for (const row of source.extraction.drafts.questions) {
     const page = source.extraction.paperProcess?.find(p => p.page === (row.pageNumber ?? 1));
-    if (!row.studentAnswer.learnerCorrected && page) {
-      const q = page.questions.find(item => item.number === row.questionNumber);
-      if (page.state === 'blurred' || q?.steps.some(s => s.ink !== 'student' || s.trace !== 'clear')) continue;
-    }
+    if (!row.studentAnswer.learnerCorrected && page && (page.state === 'blurred' || page.questions.find(i => i.number === row.questionNumber)?.steps.some(s => s.ink !== 'student' || s.trace !== 'clear'))) continue;
     const input = await gradeInput(read, intake, material.ref.id, row, questionIds);
     if (input) evidence.push(input);
   }
@@ -135,8 +128,7 @@ export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
       if (ev.answer === null) continue;
       if (ev.choice || ev.answer === ev.reference) correct = ev.answer === ev.reference;
       else {
-        const answer = decimalValue(ev.answer);
-        const reference = decimalValue(ev.reference);
+        const [answer, reference] = [decimalValue(ev.answer), decimalValue(ev.reference)];
         if (answer === undefined || reference === undefined) continue;
         correct = answer === reference;
       }
@@ -148,10 +140,7 @@ export function deriveCapturedPaperGrade(input: CapturedPaperGradeInput) {
     }
     items.push({ draftId, number, question, basis, verdict: correct ? 'correct' : 'incorrect' });
   }
-  return {
-    kind: 'value' as const,
-    value: { intake: input.intake, references, items, ...(input.process === undefined ? {} : { process: input.process }) } satisfies CapturedPaperGrades,
-  };
+  return { kind: 'value' as const, value: { intake: input.intake, references, items, ...(input.process === undefined ? {} : { process: input.process }) } satisfies CapturedPaperGrades };
 }
 
 export const readCapturedPaperGrades = async (read: ReadContext, documentId: FactId, questionIds?: ReadonlySet<FactId>): Promise<CapturedPaperGrades> =>

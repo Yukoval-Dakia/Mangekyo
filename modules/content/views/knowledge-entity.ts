@@ -1,6 +1,6 @@
-import { FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
+import { factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, type AssetReadContext } from './asset-contract.ts';
-import { choice, fields, list, pageId, record, text } from './parse.ts';
+import { choice, compact, fields, findFact, list, opt, pageId, record, text } from './parse.ts';
 
 export const knowledgeNameType = 'content.knowledgeName';
 export const knowledgeEntityKinds = ['concept', 'method', 'archetype'] as const;
@@ -30,21 +30,19 @@ export function parseKnowledgeEntity(input: unknown) {
   if (aliases.length > 32 || new Set([canonicalName, ...aliases].map(normalizeKnowledgeName)).size !== aliases.length + 1) {
     throw new Error('别名重复或过多。');
   }
-  const kliProfile = value.kliProfile === undefined ? undefined : parseKliProfile(value.kliProfile);
-  let embedding;
-  if (value.embedding !== undefined) {
-    const data = record(value.embedding);
+  const embedding = opt(value.embedding, raw => {
+    const data = record(raw);
     fields(data, 'model', 'vector');
     const vector = list(data.vector).map(c => {
       if (typeof c !== 'number' || !Number.isFinite(c)) throw new Error('语义向量无效。');
       return c;
     });
     if (!vector.length || vector.length > 4096 || vector.every(c => c === 0)) throw new Error('语义向量维度或数值无效。');
-    embedding = { model: text(data.model, '语义模型版本'), vector };
-  }
+    return { model: text(data.model, '语义模型版本'), vector };
+  });
   return {
     kind: knowledgeEntityKind(value.kind), canonicalName, aliases,
-    ...(embedding ? { embedding } : {}), ...(kliProfile ? { kliProfile } : {}),
+    ...compact({ embedding, kliProfile: opt(value.kliProfile, parseKliProfile) }),
     merged_into: redirect == null ? null : pageId(redirect),
   };
 }
@@ -52,10 +50,7 @@ export function parseKnowledgeEntity(input: unknown) {
 export function parseKnowledgeName(input: unknown) {
   const value = record(input);
   fields(value, 'kind', 'normalized', 'entityId');
-  return {
-    kind: knowledgeEntityKind(value.kind), normalized: normalizeKnowledgeName(knowledgeName(value.normalized)),
-    entityId: pageId(value.entityId),
-  };
+  return { kind: knowledgeEntityKind(value.kind), normalized: normalizeKnowledgeName(knowledgeName(value.normalized)), entityId: pageId(value.entityId) };
 }
 
 // Stable fact keys let the kernel's atomic creation constraint serialize alias claims.
@@ -86,10 +81,7 @@ export async function openKnowledgeEntity(read: AssetReadContext['read'], id: Fa
     if (asset.kind !== 'concept' && asset.kind !== 'method' && asset.kind !== 'archetype') throw new AssetBasisError('规范实体类型不符。');
     await checkTextbookBasis(read, asset.basis ?? []);
     const { kind: entityKind, title, aliases, embedding, merged_into, kliProfile } = asset;
-    const entity = {
-      kind: entityKind, canonicalName: title, aliases,
-      ...(embedding ? { embedding } : {}), ...(kliProfile ? { kliProfile } : {}), merged_into,
-    };
+    const entity = { kind: entityKind, canonicalName: title, aliases, ...compact({ embedding, kliProfile }), merged_into };
     if (kind !== undefined && entity.kind !== kind) throw new AssetBasisError('规范实体重定向类型不符。');
     if (pinned !== undefined || entity.merged_into === null) return { snapshot, entity, redirects };
     if (visited.has(snapshot.ref.id)) throw new AssetBasisError('规范实体重定向成环。');
@@ -101,13 +93,8 @@ export async function openKnowledgeEntity(read: AssetReadContext['read'], id: Fa
 }
 
 export async function openKnowledgeName(read: AssetReadContext['read'], kind: KnowledgeEntityKind, name: string) {
-  let fact;
-  try {
-    fact = await read.fact(await knowledgeNameId(kind, name), { mode: 'following' });
-  } catch (error) {
-    if (error instanceof FactNotFoundError) return undefined;
-    throw error;
-  }
+  const fact = await findFact(read, await knowledgeNameId(kind, name));
+  if (!fact) return undefined;
   if (fact.type !== knowledgeNameType) throw new Error('规范名称索引类型不符。');
   const binding = parseKnowledgeName(fact.value);
   if (binding.kind !== kind || binding.normalized !== normalizeKnowledgeName(name)) throw new Error('规范名称索引与请求不符。');

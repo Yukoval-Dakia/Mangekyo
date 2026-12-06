@@ -5,36 +5,60 @@ import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared
 import { facultyCruiseSkill, type FacultyCruiseInput, type FacultyCruiseOutput, type FacultyDecisionOutput } from '../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
 import { startOrWakeFacultyOrchestrator, type FacultyOrchestratorRequest, type FacultyWakeEventKind } from '../../../executors/temporal/src/index.ts';
 import type { FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope } from '../../../kernel/src/faculty-flywheel-contracts.ts';
-import {
-  createAuthorizedFactReader, createCommandReadContext, factId, listFactIds, readAvailable, stableId as kernelStableId,
-  type CommandHooks, type Db, type DbTransaction, type DurableJobHandler, type DurableJobManager,
-  type FactId, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable, stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction, type DurableJobHandler, type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { entropyWeight as weightFor, rankEntropyDebts, type DataEntropyDimension, type EntropyDebtItem } from '../../../modules/companion/data-entropy.ts';
+import { DREAMING_ZERO_EFFECT_BREAKER_STRIKES, entropyWeight as weightFor, netEntropyReduction, rankEntropyDebts, zeroEffectCircuitState, type DataEntropyDimension, type DreamingNetEntropyStats, type EntropyDebtItem, type ZeroEffectOutcome } from '../../../modules/companion/data-entropy.ts';
 import { dreamingOutcomeState, dreamingOutcomeType, recordDreamingOutcomeCommand } from '../../../modules/companion/dreaming-outcome.ts';
 import { beatBudgetSplit, type CadenceBeat } from '../../../modules/companion/faculty-overview.ts';
 import { inquiryBacklogEntry, inquiryBacklogEntryType, proposeInquiryCommand } from '../../../modules/companion/inquiry-backlog.ts';
-import {
-  orchestratorWatch, orchestratorWatchType, resolveOrchestratorWatchCommand, upsertOrchestratorWatchCommand,
-  watchMatchesEvent, watchWakeAtMs,
-} from '../../../modules/companion/orchestrator-watch.ts';
+import { orchestratorWatch, orchestratorWatchType, resolveOrchestratorWatchCommand, upsertOrchestratorWatchCommand, watchMatchesEvent, watchWakeAtMs } from '../../../modules/companion/orchestrator-watch.ts';
 import { blackboardEntryType, dismissalIsActive, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
-import { manageStandingDirectiveCommand } from '../../../modules/companion/standing-directive.ts';
-import { openReflection, playbook, playbookType } from '../../../modules/learner/playbook.ts';
+import { directiveMatchesEvent, manageStandingDirectiveCommand, parseStandingDirectiveInput, standingDirective, standingDirectiveType, type StandingDirective } from '../../../modules/companion/standing-directive.ts';
+import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
+import { governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift } from '../../../modules/learner/playbook.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { confirmedEndpointCall, isRequestError, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
+import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
+import { clientRequest, confirmedEndpointCall, isRequestError, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { runDurableEndpointEffect } from '../core/http-kit.ts';
 import { stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
-import { readPlaybookEvidence } from '../knowledge/playbook-recall.ts';
-import { dreamingAdmission, wikiLintFindingToInquiryKind } from './dreaming.ts';
+import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
-import { facultyModelBudget } from './faculty-model-budget.ts';
-import { listPlaybookIds } from './playbook-effectiveness.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
-import { listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync } from './research-shared.ts';
+import { facultyModelBudget, listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync } from './research-shared.ts';
 import { currentResearchSettings } from './research-sources.ts';
-import { listStandingDirectives, matchStandingDirectives, readActiveMandate } from './standing-mandate.ts';
+
+export { standingDirectiveType };
+
+export { zeroEffectCircuitState, DREAMING_ZERO_EFFECT_BREAKER_STRIKES, netEntropyReduction };
+export type { DreamingNetEntropyStats, ZeroEffectOutcome };
+export type DreamingFailureRecord = { readonly failed: boolean; readonly atMs: number };
+
+const WIKI_LINT_INQUIRY_KINDS = {
+  contradiction: 'resolve_textbook_contradiction', orphan_page: 'revive_orphaned_knowledge',
+  coverage_gap: 'free_exploration', dead_citation: 'free_exploration',
+} as const;
+export const wikiLintFindingToInquiryKind = (finding: keyof typeof WIKI_LINT_INQUIRY_KINDS) => WIKI_LINT_INQUIRY_KINDS[finding];
+
+export function dreamingFailureCircuitState(failures: readonly DreamingFailureRecord[], nowMs: number) {
+  const ordered = [...failures].sort((a, b) => b.atMs - a.atMs);
+  let strikes = 0;
+  for (const record of ordered) {
+    if (!record.failed || strikes >= 3) break;
+    strikes += 1;
+  }
+  if (strikes < 3) return { open: false, strikes, cooldownUntilMs: null as number | null };
+  const cooldownUntilMs = (ordered[0]?.atMs ?? nowMs) + Math.min(24 * 60 * 60_000, 60 * 60_000 * 2 ** (strikes - 3));
+  return { open: cooldownUntilMs > nowMs, strikes, cooldownUntilMs };
+}
+
+export function dreamingAdmission(input: { readonly zeroEffectOutcomes: readonly ZeroEffectOutcome[]; readonly failures: readonly DreamingFailureRecord[]; readonly nowMs: number }) {
+  const zero = zeroEffectCircuitState(input.zeroEffectOutcomes, input.nowMs);
+  if (zero.open) return { status: 'skip' as const, reason: 'zero_effect_circuit' as const, cooldownUntilMs: zero.cooldownUntilMs ?? input.nowMs };
+  const failure = dreamingFailureCircuitState(input.failures, input.nowMs);
+  return failure.open
+    ? { status: 'skip' as const, reason: 'failure_circuit' as const, cooldownUntilMs: failure.cooldownUntilMs ?? input.nowMs }
+    : { status: 'run' as const };
+}
 
 type TemporalClient = Parameters<typeof startOrWakeFacultyOrchestrator>[0];
 type WatchRow = { readonly id: FactId; readonly rev: number; readonly watch: ReturnType<typeof orchestratorWatch> };
@@ -45,8 +69,6 @@ type CruiseEffectResult =
 
 export const FACULTY_CHILD_JOB_KIND = 'faculty_child';
 export const FACULTY_CRUISE_EFFECT_LABEL = 'faculty-cruise-v1';
-export const FACULTY_CHILD_EFFECT_LABEL = 'faculty-child-v1';
-export const FACULTY_BLIND_EFFECT_LABEL = 'faculty-blind-review-v1';
 const PURPOSE = 'background-research';
 const MAX_NOW = 4;
 const BEAT_RECHECK_MS: Record<CadenceBeat, number> = { fast: 5 * 60_000, medium: 30 * 60_000, slow: MS_PER_DAY };
@@ -514,3 +536,90 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 }
 
 export type FacultyOrchestrator = ReturnType<typeof openFacultyOrchestrator>;
+
+type StandingDirectiveRow = { readonly id: FactId; readonly rev: number; readonly directive: StandingDirective };
+type MandateWakeEvent = { readonly kind: string; readonly summary: string; readonly factChanges?: readonly { readonly factType: string; readonly factId: string }[] };
+type MatchedMandate = { readonly directiveId: FactId; readonly rev: number; readonly text: string; readonly matchKind: StandingDirective['match']['kind'] };
+
+export const listStandingDirectives = async (tx: ReadTransaction): Promise<StandingDirectiveRow[]> =>
+  (await parseLiveFacts(tx, { types: [standingDirectiveType], order: 'created_desc' }, standingDirective, { reverse: true }))
+    .filter(r => r.parsed.status !== 'cancelled').map(({ id, rev, parsed: directive }) => ({ id, rev, directive }));
+
+export const matchStandingDirectives = (directives: readonly StandingDirectiveRow[], event: MandateWakeEvent): MatchedMandate[] =>
+  directives.filter(row => directiveMatchesEvent(row.directive, event))
+    .map(row => ({ directiveId: row.id, rev: row.rev, text: row.directive.text, matchKind: row.directive.match.kind }));
+
+export async function readActiveMandate(tx: ReadTransaction, callerPurpose: string, id: string, rev: number | undefined, maySend: ExternalSourceRecipient = () => true) {
+  const fact = await readAvailable(() => createAuthorizedFactReader(tx, callerPurpose, maySend).fact(factId(id), { mode: 'following' }));
+  return fact?.type === standingDirectiveType && fact.ref.rev === rev && standingDirective(fact.value).status === 'active' ? fact : undefined;
+}
+
+export function openStandingMandates(db: Db, companion: LoadedModule) {
+  const host = studioHost(db);
+  const command = host.boundHandler([companion], createStudioCommandHooks());
+  return {
+    read: () => host.snapshot(listStandingDirectives),
+    write(input: Record<string, unknown>, deletionWatermark: string) {
+      if (input.action === 'mark_fired') throw requestError(400, '不能直接写入触发回执。');
+      const requestId = clientRequest(input.requestId);
+      const id = input.action === 'create' ? kernelStableId('standing-directive', host.learner, requestId) : input.id;
+      let parsed: Json;
+      try { parsed = parseStandingDirectiveInput({ ...input, id }) as Json; }
+      catch (error) { throw requestError(400, error instanceof Error ? error.message : '长期嘱托格式无效。'); }
+      return command({ actor: 'learner', purpose: 'storage', type: manageStandingDirectiveCommand, requestId, deletionWatermark, input: parsed });
+    },
+  };
+}
+
+export const listPlaybookIds = (tx: ReadTransaction, limit = 100) => listFactIds(tx, { types: [playbookType], order: 'changed_desc', limit });
+
+export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
+  const host = studioHost(db);
+  const command = host.boundHandler([learner], createStudioCommandHooks());
+  return {
+    read: () => {
+      const guard = createExternalSourceGuard(db);
+      return guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
+        const first = host.read(tx, 'storage');
+        const authorized: ReadContext = {
+          ...first,
+          fact: async <Value = Json>(id: FactId, options: FactReadOptions) =>
+            await guard.verifyFact(tx, await first.fact(id, options), 'background-research', check, false, 'learner') as FactSnapshot<Value>,
+        };
+        const entries = [];
+        const now = Date.now();
+        for (const id of await listPlaybookIds(tx)) {
+          const current = await readAvailable(() => first.fact(id, { mode: 'following' }));
+          if (!current) continue;
+          const entry = playbook(current.value, { allowStatus: true });
+          const expiry = playbookValidUntil(entry);
+          if (expiry && Date.parse(expiry) <= now) continue;
+          let evidence;
+          try {
+            await openReflection(authorized, entry);
+            evidence = await readPlaybookEvidence(tx, current);
+            if (evidence) await Promise.all(evidence.verificationRefs.map(ref => openWitness(authorized, ref, 'background-research')));
+          } catch (error) {
+            if (!isFactUnavailable(error) && guard.isUncheckedError(error)) throw error;
+            continue;
+          }
+          entries.push({
+            id, rev: current.ref.rev, version: entry.version, strategyId: entry.strategyId, category: entry.category,
+            polarity: entry.polarity, status: entry.status === 'disputed' ? 'disputed' : statusFromLift(entry.polarity, evidence?.summary.verdict),
+            triggerWhen: entry.trigger_when, actionHow: entry.action_how, counterexamples: entry.counterexamples,
+            governance: entry.governance, origin: entry.dedup_meta.origin, evidence: evidence ?? null,
+          });
+        }
+        return { entries };
+      });
+    },
+    write(input: Record<string, unknown>, deletionWatermark: string) {
+      if (typeof input.id !== 'string') throw requestError(400, '经验标识无效。');
+      return command({
+        actor: 'learner', purpose: 'storage', deletionWatermark, requestId: clientRequest(input.requestId),
+        type: input.action === 'delete' ? retirePlaybookCommand : governPlaybookCommand,
+        input: { id: input.id, expectedRev: input.expectedRev ?? null, ...(input.action !== 'delete' ? { action: input } : {}) } as Json,
+      });
+    },
+  };
+}

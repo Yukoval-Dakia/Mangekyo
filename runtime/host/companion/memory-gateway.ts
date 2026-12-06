@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
 import { withOptionalQueryEmbedding } from '../../../executors/memory-engine/embedding-client.ts';
 import { recallStudyCandidates } from '../../../executors/memory-engine/retrieve.ts';
-import {
-  factId, isFactReadDenied, listRevisionProvenance,
-  readAvailable, readFactOrigin, readSlotStatus, type Db, type FactId, type FactSnapshot, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus, type Db, type FactId, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { listMemoryHolds, listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import type { StudioMemoryScope } from '../../../modules/activity/views/current-object.ts';
@@ -14,8 +11,8 @@ import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/
 import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '../../../modules/companion/belief.ts';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '../../../modules/companion/memory-assertion.ts';
 import { compressKeypointText, type OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
-import { hardKeypointCandidates, type HardMemoryInput } from './memory-network-view.ts';
-import { readMemoryClaimOrigin } from './memory-overview.ts';
+import { hardKeypointCandidates, type HardMemoryInput } from './memory-network.ts';
+import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from './memory-overview.ts';
 import { buildHypothesisRecallValue, buildUnderstandingRecallSpec, matchesMemoryAssertionScope, resolveClaimRecallRegion } from '../../../modules/companion/memory-slice.ts';
 import { recallPacket, recallRegions, type MemoryIntent, type MemoryRegion, type RecallItem, type RecallRegions, type RegionPage, type SentWitness } from '../../../modules/companion/recall-packet.ts';
 import { retrieveStudioContext } from './studio-retrieval.ts';
@@ -23,33 +20,18 @@ import type { GatewayWitness } from '../../../modules/companion/study-context.ts
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '../../../modules/companion/understanding.ts';
 import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
 import { projectLearnerModelFlowSignals } from '../../../modules/learner/views/record-flow.ts';
-import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';
-import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openUnderstandingCitations } from '../research/research-understanding.ts';
-import { openHypothesisObject } from './hypothesis-object.ts';
-import { currentMemoryClaims, openClaimEvidence, readClaimValue } from './memory-claims.ts';
+import { openHypothesisObject } from './current-learning-object.ts';
 
 export type { GatewayWitness, MemoryIntent, RegionPage };
 export { recallPacket, recallRegions };
 export type MemoryScope = StudioMemoryScope;
 export { memoryScopeForObject } from '../../../modules/activity/views/current-object.ts';
-
-export function studioRetrieval(tx: ReadTransaction, maySend: WorkspaceSourceRecipient | 'learner') {
-  const fn: WorkspaceSourceRecipient = maySend === 'learner' ? () => true : maySend;
-  const access = maySend === 'learner' ? { recipient: 'learner' as const } : { recipient: 'workspace' as const, maySend };
-  return {
-    reader: purposeReader(tx, fn),
-    checkRecipient: (fact: FactSnapshot) => checkStudioExternalFact(tx, fact, purpose, maySend),
-    openEdge: async (id: string) => (await openKnowledgeEdge(tx, id, access))?.opened.map(([fact, mode]) => toWitness(fact, mode)),
-    openCitations: (refs: Parameters<typeof openUnderstandingCitations>[1]) => openUnderstandingCitations(tx, refs, purpose, fn),
-    openObject: (data: Parameters<typeof openHypothesisObject>[1]) => openHypothesisObject(tx, data, fn),
-    openSource: (id: string, track: (fact: FactSnapshot) => void) => resolveSource(tx, id, { ...access, track }, 'following'),
-  };
-}
 
 type CollectOptions = {
   ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
@@ -140,7 +122,7 @@ async function collectRecall(
     ])];
     const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt, skipped } = await retrieveStudioContext(
       tx, { scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '', anchors, maxBytes: 2130 },
-      studioRetrieval(tx, maySend), withOptionalQueryEmbedding(recallStudyCandidates), hard, new Date(at), held,
+      maySend, withOptionalQueryEmbedding(recallStudyCandidates), hard, new Date(at), held,
     );
     if (skipped) drop('budget', skipped);
     briefOmissions = [...dropped].map(([cause, count]) => ({ cause, count }));
@@ -161,9 +143,9 @@ async function collectRecall(
   }
 
   if (wants('claims') || wantsPreferences) {
-    for (const row of await currentMemoryClaims(tx, options)) {
+    for (const row of await queryCurrentMemoryClaims(tx, options)) {
       const fact = await open(row.id);
-      const claim = fact && readClaimValue(fact.value);
+      const claim = fact && parseStoredClaim(fact.value);
       const provenance = claim ? await readMemoryClaimOrigin(claim, open) : undefined;
       if (!fact || !claim || !provenance) {
         dropKeypoint(!fact || !claim ? 'revoked' : 'basis_stale');
@@ -217,7 +199,7 @@ async function collectRecall(
   }
 
   if (options.management && options.beliefTools) {
-    for (const { id } of await currentMemoryClaims(tx, { ...options, type: memoryAssertionType })) {
+    for (const { id } of await queryCurrentMemoryClaims(tx, { ...options, type: memoryAssertionType })) {
       const fact = await open(id);
       if (!fact) continue;
       const data = extractedUnderstanding(fact.value);

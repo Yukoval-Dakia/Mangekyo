@@ -4,7 +4,7 @@ import {
   type ExternalBlockPurpose, type ExternalBlockWitness,
 } from './external-blocks.ts';
 import type { SelectedExternalAccess } from './external-source.ts';
-import { captureRef, onlyKeys } from './parse.ts';
+import { assertUnique, captureRef, compact, onlyKeys } from './parse.ts';
 import { externalEpoch, type ExternalFactReader } from './external-selection.ts';
 import { externalRecord } from './external-values.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from './source.ts';
@@ -13,21 +13,12 @@ export const externalBlockSlot = 'capture.externalBlock';
 export const externalBlockDeriver = 'capture/external-block';
 const externalBlockLinkEffect = 'resolve-external-block-links';
 
-export function externalBlockLinkRequest(basis: ExternalBlockWitness) {
-  return { stepKey: 'links', label: externalBlockLinkEffect, input: basis };
-}
-
-export function externalBlockWorkKey(ref: ExternalBlockWitness) {
-  return JSON.stringify(externalBlockWitness(ref));
-}
-
-export function parseExternalBlockWorkKey(key: string) {
-  return externalBlockWitness(JSON.parse(key));
-}
+export const externalBlockLinkRequest = (basis: ExternalBlockWitness) => ({ stepKey: 'links', label: externalBlockLinkEffect, input: basis });
+export const externalBlockWorkKey = (ref: ExternalBlockWitness) => JSON.stringify(externalBlockWitness(ref));
+export const parseExternalBlockWorkKey = (key: string) => externalBlockWitness(JSON.parse(key));
 
 export async function* changedExternalBlockWork(
-  read: ExternalFactReader, purpose: ExternalBlockPurpose,
-  changes: readonly { ref: FactRef; factType: string; kind: string }[],
+  read: ExternalFactReader, purpose: ExternalBlockPurpose, changes: readonly { ref: FactRef; factType: string; kind: string }[],
 ) {
   for (const { ref, factType, kind } of changes) {
     if (factType !== captureSourceType || (kind !== 'create' && kind !== 'revise')) continue;
@@ -68,34 +59,26 @@ export async function gatherExternalBlock(ctx: GatherContext, rawKey: string): P
       fact.accessEpoch !== basis.accessEpoch || !block?.body.contentHash || !fact.purpose.some(isExternalBlockPurpose)) {
     throw new Error('外部块版本或抽取用途已变更。');
   }
-  return {
-    kind: 'input',
-    data: { basis, contentHash: block.body.contentHash, parentId: block.parentId },
-    effects: [externalBlockLinkRequest(basis)],
-  };
+  return { kind: 'input', data: { basis, contentHash: block.body.contentHash, parentId: block.parentId }, effects: [externalBlockLinkRequest(basis)] };
 }
 
 function parseLinks(input: unknown): Link[] {
   if (!Array.isArray(input) || input.length > 32) throw new Error('外部块的概念连边结果无效。');
-  const seen = new Set<string>();
-  return input.map(value => {
+  const links = input.map(value => {
     const row = externalRecord(value);
     onlyKeys(row, ['target', 'confidence'], '外部连边结果只能携带概念见证。');
-    const target = targetWitness(row.target);
-    if (seen.has(target.id)) throw new Error('外部块的概念连边重复。');
-    seen.add(target.id);
     const confidence = row.confidence;
-    if (confidence !== undefined && (typeof confidence !== 'number' || !Number.isFinite(confidence) ||
-        confidence < 0 || confidence > 1)) {
+    if (confidence !== undefined && (typeof confidence !== 'number' || !Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
       throw new Error('外部块的连边置信度无效。');
     }
-    return { target, ...(confidence === undefined ? {} : { confidence }) };
+    return compact({ target: targetWitness(row.target), confidence });
   });
+  assertUnique(links, link => link.target.id, '外部块的概念连边重复。');
+  return links;
 }
 
 export async function consumeExternalBlockLink(
-  request: Pick<EffectRequest, 'label' | 'stepKey' | 'input'>,
-  access: SelectedExternalAccess,
+  request: Pick<EffectRequest, 'label' | 'stepKey' | 'input'>, access: SelectedExternalAccess,
   resolveConcepts?: (input: { readonly basis: ExternalBlockWitness; readonly text: string }) => Promise<readonly Link[]>,
 ) {
   if (request.label !== externalBlockLinkEffect || request.stepKey !== 'links' || !isExternalBlockPurpose(access.purpose)) {

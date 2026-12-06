@@ -6,8 +6,8 @@ import { throughTick, workbookItemHistory } from '../../../../modules/activity/e
 import { mapGraphConceptMastery } from '../../../../modules/activity/graph-mastery-evidence.ts';
 import { createKnowledgeEdgeCommand, type KnowledgeEdgeKind } from '../../../../modules/content/views/knowledge-edge.ts';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
-import { openKnowledgeEdge, readKnowledgeGraph } from '../../knowledge/knowledge-graph.ts';
-import { readItemConceptLinks } from '../../research/retention-workbook.ts';
+import { openKnowledgeEdge, readKnowledgeGraph } from '../../knowledge/source-read.ts';
+import { readItemConceptLinks } from '../../research/retention-posttest.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

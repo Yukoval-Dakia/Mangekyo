@@ -45,9 +45,6 @@ const LEGACY_SHARED_IMPORTS = new Set([
 ]);
 const LEGACY_PACKED_COUNTS = new Map([
   ['modules/activity/workbook-capsules.ts', 1],
-  ['modules/content/views/code-sandbox-contract.ts', 1],
-  ['modules/content/dual-backtrace.ts', 1],
-  ['executors/document-extraction/vision-ocr.ts', 2],
 ]);
 
 function normalizeRel(relPath) {

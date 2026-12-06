@@ -114,57 +114,33 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
   const expandAllActive = Boolean(input.expandAllOverride);
   const preExamCalmShield = Boolean(input.preExamCalmShield || input.campaignPhase === 'shield');
   const rethickenCap = Math.min(MAX_RETHICKEN_PER_PASS, Math.max(0, input.maxRethicken ?? MAX_RETHICKEN_PER_PASS));
-  const rethickenCandidates: { blockId: string; index: number; crossingMs: number; retrievability: number }[] = [];
-
   const analyzed = input.page.blocks.map((block, index) => {
     const metaInput = input.blockMeta?.[block.id];
     const concepts = input.masteryByBlock?.[block.id] ?? [];
     const layer = classifyBlockLayer(block, metaInput?.layer);
     const inlineMeta = parseBlockInlineMetadata(block, metaInput);
     const origin = resolveDerivationOrigin(block, concepts, metaInput?.derivationOrigin);
-    let crossing: string | undefined;
-    let crossingMs = Infinity;
-    let retrievability = Infinity;
-    for (const c of concepts) {
-      const ms = c.crossingAt ? Date.parse(c.crossingAt) : NaN;
-      if (Number.isFinite(ms) && ms < crossingMs) {
-        crossingMs = ms;
-        crossing = c.crossingAt;
-      }
-      if (c.retrievability !== undefined && Number.isFinite(c.retrievability)) retrievability = Math.min(retrievability, c.retrievability);
-    }
+    const earliest = concepts.map(c => ({ at: c.crossingAt, ms: c.crossingAt ? Date.parse(c.crossingAt) : NaN }))
+      .filter(c => Number.isFinite(c.ms)).sort((a, b) => a.ms - b.ms)[0];
+    const retrievability = concepts.reduce((best, c) =>
+      c.retrievability !== undefined && Number.isFinite(c.retrievability) ? Math.min(best, c.retrievability) : best, Infinity);
     const hasStruggle = concepts.some(c => c.state === 'fragile' || c.envPolicy?.local_scale === 'expanded');
     const wantsRethicken = layer === 'skill_scaffold' && !hasStruggle &&
       concepts.some(c => c.envPolicy?.local_scale === 'rethickening' || c.state === 'decaying' || isApproachingOrPastCrossing(c.crossingAt, asOfMs));
     const isSteadyCollapsible = layer === 'skill_scaffold' && !hasStruggle && !wantsRethicken &&
       concepts.length > 0 && concepts.every(c => c.state === 'steady' || c.envPolicy?.local_scale === 'collapsed');
-    if (wantsRethicken) rethickenCandidates.push({ blockId: block.id, index, crossingMs, retrievability });
-    return { block, index, layer, inlineMeta, origin, crossing, wantsRethicken, isSteadyCollapsible };
+    return { block, index, layer, inlineMeta, origin, crossing: earliest?.at, crossingMs: earliest?.ms ?? Infinity, retrievability, wantsRethicken, isSteadyCollapsible };
   });
-
   const selectedRethicken = new Set(
-    expandAllActive || rethickenCap <= 0 ? [] : [...rethickenCandidates]
+    expandAllActive || rethickenCap <= 0 ? [] : analyzed.filter(item => item.wantsRethicken)
       .sort((a, b) => (a.crossingMs - b.crossingMs) || (a.retrievability - b.retrievability) || (a.index - b.index))
-      .slice(0, rethickenCap).map(item => item.blockId),
+      .slice(0, rethickenCap).map(item => item.block.id),
   );
-
-  let collapsedCount = 0;
-  let expandedCount = 0;
-  const rethickenedBlockIds: string[] = [];
   const blocks: ElasticBlockProjection[] = analyzed.map(item => {
-    let depth: ElasticDepthState = 'expanded';
-    let rethickenedByClock = false;
-    if (item.layer !== 'thought_note' && !expandAllActive) {
-      if (selectedRethicken.has(item.block.id)) {
-        depth = 'rethickening';
-        rethickenedByClock = true;
-        rethickenedBlockIds.push(item.block.id);
-      } else if (item.isSteadyCollapsible || item.wantsRethicken) {
-        depth = 'collapsed';
-      }
-    }
-    if (depth === 'collapsed') collapsedCount += 1;
-    else expandedCount += 1;
+    const rethickenedByClock = item.layer !== 'thought_note' && !expandAllActive && selectedRethicken.has(item.block.id);
+    const depth: ElasticDepthState = rethickenedByClock ? 'rethickening'
+      : item.layer !== 'thought_note' && !expandAllActive && (item.isSteadyCollapsible || item.wantsRethicken) ? 'collapsed'
+      : 'expanded';
     return compact({
       blockId: item.block.id, parentId: item.block.parentId, outlineIndex: item.index, layer: item.layer, depth,
       collapsedInvariantLine: depth === 'collapsed' ? buildCollapsedInvariantLine(item.block, item.inlineMeta) : undefined,
@@ -172,8 +148,10 @@ export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTe
       rethickenedByClock, crossingAt: item.crossing, inlineMeta: item.inlineMeta, tripwireMaskCount: 0 as const,
     });
   });
+  const collapsedCount = blocks.filter(b => b.depth === 'collapsed').length;
   return {
     asOf: input.asOf, expandAllActive, preExamCalmShield, suppressDiffs: preExamCalmShield,
-    rethickenedBlockIds, collapsedCount, expandedCount, blocks, policy: ELASTIC_INTERACTION_POLICY,
+    rethickenedBlockIds: blocks.filter(b => b.rethickenedByClock).map(b => b.blockId),
+    collapsedCount, expandedCount: blocks.length - collapsedCount, blocks, policy: ELASTIC_INTERACTION_POLICY,
   };
 }

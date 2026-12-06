@@ -1,6 +1,7 @@
 import type { QuestionMetaStickyFieldKeyWire } from '@mangekyo/kernel';
 import { cleanText, isRecord, stringList, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import { sanitizeContrast } from './question-author-skill.ts';
 
 export type QuestionMetaStickyFieldKey = QuestionMetaStickyFieldKeyWire;
 export type QuestionMetaGardenGap = 'missing_target_skill' | 'missing_discriminator' | 'missing_hint_ladder' | 'missing_time_calibration';
@@ -44,39 +45,28 @@ function makeSourceGuard(input: QuestionMetaGardenInput) {
 }
 
 function sanitizeTags(raw: unknown, guard: (r: string) => string, defaultScope: string, locked: ReadonlySet<string>): QuestionMetaGardenTag[] {
-  if (!Array.isArray(raw)) return [];
+  if (!Array.isArray(raw) || locked.has('tags')) return [];
   const tags: QuestionMetaGardenTag[] = [], seen = new Set<string>();
   for (const e of raw) {
     if (!isRecord(e) || tags.length >= 16) continue;
     const kind = typeof e.kind === 'string' && (tagKinds as readonly string[]).includes(e.kind) ? e.kind as (typeof tagKinds)[number] : null;
-    if (!kind || locked.has(kind) || locked.has('tags')) continue;
+    if (!kind || locked.has(kind)) continue;
     const term = cleanText(e.term, 64) || cleanText(e.label, 64);
-    if (!term || seen.has(JSON.stringify([kind, term.toLocaleLowerCase()]))) continue;
-    const ref = guard(cleanText(e.source_ref, 4096));
+    const dedup = term ? JSON.stringify([kind, term.toLocaleLowerCase()]) : '';
+    if (!term || seen.has(dedup)) continue;
+    const scope = kind === 'discriminator' ? cleanText(e.scope, 240) : cleanText(e.scope, 240) || cleanText(e.detail, 240) || defaultScope;
+    const contrast = kind === 'discriminator' ? sanitizeContrast(isRecord(e.contrast) ? e.contrast : e) : undefined;
+    if (!scope || (kind === 'discriminator' && !contrast) || locked.has(`tag:${tagKey({ kind, term, scope })}`)) continue;
     const version = typeof e.version === 'string' && tagVersionPattern.test(e.version.trim()) ? e.version.trim() : undefined;
-    if (kind === 'discriminator') {
-      const scope = cleanText(e.scope, 240), src = isRecord(e.contrast) ? e.contrast : e;
-      const change = cleanText(src.change, 500), before = cleanText(src.before, 500);
-      if (!scope || !change || !before || !Array.isArray(src.after) || src.after.length !== 2) continue;
-      const after0 = cleanText(src.after[0], 500), after1 = cleanText(src.after[1], 500);
-      if (!after0 || !after1 || after0 === after1 || locked.has(`tag:${tagKey({ kind, term, scope })}`)) continue;
-      seen.add(JSON.stringify([kind, term.toLocaleLowerCase()]));
-      tags.push({ kind, term, scope, source_ref: ref, ...(version ? { version } : {}), contrast: { change, before, after: [after0, after1] } });
-      continue;
-    }
-    const scope = cleanText(e.scope, 240) || cleanText(e.detail, 240) || defaultScope;
-    if (!scope || locked.has(`tag:${tagKey({ kind, term, scope })}`)) continue;
-    seen.add(JSON.stringify([kind, term.toLocaleLowerCase()]));
-    tags.push({ kind, term, scope, source_ref: ref, ...(version ? { version } : {}) });
+    seen.add(dedup);
+    tags.push({ kind, term, scope, source_ref: guard(cleanText(e.source_ref, 4096)), ...(version ? { version } : {}), ...(contrast ? { contrast } : {}) });
   }
   return tags;
 }
 
 function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGardenInput): QuestionMetaGardenDraft | null {
-  const locked = new Set((input.lockedStickyFields ?? []).map(f => f.trim()).filter(Boolean));
-  const guard = makeSourceGuard(input);
-  const defaultScope = cleanText(input.conceptTitles?.[0], 240) || cleanText(input.title, 240) || '本题适用范围';
-  const tags = sanitizeTags(raw.tags, guard, defaultScope, locked);
+  const locked = new Set((input.lockedStickyFields ?? []).map(f => f.trim()).filter(Boolean)), guard = makeSourceGuard(input);
+  const tags = sanitizeTags(raw.tags, guard, cleanText(input.conceptTitles?.[0], 240) || cleanText(input.title, 240) || '本题适用范围', locked);
   let hint_ladder: QuestionMetaGardenHintLadder | undefined;
   if (!locked.has('hint_ladder') && isRecord(raw.hint_ladder)) {
     const l1 = cleanText(raw.hint_ladder.l1, 25), l2 = cleanText(raw.hint_ladder.l2, 1600), l3 = cleanText(raw.hint_ladder.l3, 4000);
@@ -92,9 +82,7 @@ function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGa
       const method = cleanText(e.method, 160), explanation = cleanText(e.explanation, 4000);
       if (!method || !explanation || seenSols.has(method.toLocaleLowerCase()) || locked.has(`solution:${solKey({ method })}`)) continue;
       seenSols.add(method.toLocaleLowerCase());
-      const steps = stringList(e.steps, 1600, 16);
-      const hints = stringList(e.hints, 1600, 3);
-      const discriminator = cleanText(e.discriminator, 4000);
+      const steps = stringList(e.steps, 1600, 16), hints = stringList(e.hints, 1600, 3), discriminator = cleanText(e.discriminator, 4000);
       solutions.push({ method, explanation, ...(steps.length ? { steps } : {}), ...(hints.length ? { hints } : {}), ...(discriminator ? { discriminator } : {}), source_ref: guard(cleanText(e.source_ref, 4096)) });
     }
   }
@@ -109,9 +97,7 @@ function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGa
 }
 
 export const QuestionMetaGardenSkill: StructuredSkillSpec<QuestionMetaGardenInput, QuestionMetaGardenDraft> = {
-  id: 'question-meta-garden',
-  mode: 'background',
-  autoRepairRounds: 0,
+  id: 'question-meta-garden', mode: 'background', autoRepairRounds: 0,
   buildPrompt: input => [{ role: 'system', content: sysPrompt }, { role: 'user', content: `请为下列既有题目补齐活外衣元信息。输入：\n${JSON.stringify(input)}` }],
   parse(extracted, _raw, input) {
     const draft = sanitizeGardenDraft(extracted, input);

@@ -1,5 +1,6 @@
 import { AUTHORITY_TIER_RANK, type AuthorityTier } from './exam-spec.ts';
-import { charBigramJaccard, normalizeTextKey } from './views/parse.ts';
+import { getOrInit } from './views/content-guard.ts';
+import { charBigramJaccard, compact, normalizeTextKey } from './views/parse.ts';
 
 export const SOURCE_RECONCILER_VERSION = 'source_reconciler@1' as const;
 export type SourceMaterialKind = 'official_syllabus' | 'textbook' | 'teacher_ppt' | 'coaching_handout' | 'learner_note';
@@ -64,9 +65,9 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
   for (const material of ordered) {
     const priority = priorityOf(material);
     for (const sec of material.sections) {
-      let target = groups.find(g => normalizeTextKey(g.canonicalHeading) === normalizeTextKey(sec.heading) || charBigramJaccard(g.canonicalHeading, sec.heading) >= 0.55);
+      const target = groups.find(g => normalizeTextKey(g.canonicalHeading) === normalizeTextKey(sec.heading) || charBigramJaccard(g.canonicalHeading, sec.heading) >= 0.55);
       const scope = sec.scopeStatus ?? 'required';
-      const scopeEntry = { sourceId: material.id, scope, ...(sec.scopeNote ? { note: sec.scopeNote } : {}) };
+      const scopeEntry = { sourceId: material.id, scope, ...compact({ note: sec.scopeNote || undefined }) };
       if (!target) {
         groups.push({
           canonicalHeading: sec.heading, authoritativeSourceId: material.id, authoritativeScope: scope,
@@ -80,34 +81,29 @@ export function reconcileChapterSources(chapterTitle: string, materials: readonl
       for (const entry of sec.terms ?? []) {
         const k = normalizeTextKey(entry.term);
         if (!k) continue;
-        const bucket = termBuckets.get(k) ?? { canonicalTerm: entry.term.trim(), bySource: new Map() };
+        const bucket = getOrInit(termBuckets, k, () => ({ canonicalTerm: entry.term.trim(), bySource: new Map() }));
         if (!bucket.bySource.has(material.id)) {
           bucket.bySource.set(material.id, {
             sourceId: material.id, sourceTitle: material.title, priority,
             symbol: entry.symbol?.trim() || null, definition: entry.definition.trim(),
           });
         }
-        termBuckets.set(k, bucket);
       }
     }
   }
-
   const spine: ReconciledSpineSection[] = groups.map((g, idx) => ({
     sectionKey: `sec-${idx + 1}`, canonicalHeading: g.canonicalHeading, authoritativeSourceId: g.authoritativeSourceId,
     contributingSourceIds: [...g.contributing], unifiedSummary: g.unifiedSummary, variantHeadings: [...g.variantHeadings],
   }));
-  const notationDiffs: NotationConflict[] = [];
-  for (const bucket of termBuckets.values()) {
+  const notationDiffs: NotationConflict[] = [...termBuckets.values()].flatMap(bucket => {
     const unique = [...bucket.bySource.values()].sort((a, b) => b.priority - a.priority);
-    if (unique.length < 2) continue;
-    if (new Set(unique.map(u => u.symbol ?? '')).size > 1 || new Set(unique.map(u => normalizeTextKey(u.definition))).size > 1) {
-      const top = unique[0]!;
-      notationDiffs.push({
-        term: bucket.canonicalTerm, authoritativeSourceId: top.sourceId, recommendedSymbol: top.symbol, recommendedDefinition: top.definition,
-        variants: unique.map(({ sourceId, sourceTitle, symbol, definition }) => ({ sourceId, sourceTitle, symbol, definition })),
-      });
-    }
-  }
+    if (unique.length < 2 || (new Set(unique.map(u => u.symbol ?? '')).size <= 1 && new Set(unique.map(u => normalizeTextKey(u.definition))).size <= 1)) return [];
+    const top = unique[0]!;
+    return [{
+      term: bucket.canonicalTerm, authoritativeSourceId: top.sourceId, recommendedSymbol: top.symbol, recommendedDefinition: top.definition,
+      variants: unique.map(({ sourceId, sourceTitle, symbol, definition }) => ({ sourceId, sourceTitle, symbol, definition })),
+    }];
+  });
   const scopeDiffs: ScopeConflict[] = groups.flatMap(g =>
     g.scopes.filter(sc => sc.sourceId !== g.authoritativeSourceId && sc.scope !== g.authoritativeScope).map(sc => ({
       heading: g.canonicalHeading, authoritativeSourceId: g.authoritativeSourceId, authoritativeScope: g.authoritativeScope,
@@ -146,15 +142,16 @@ function readingClaim(quote: string) {
 
 function incompatibleValues(left: string, right: string) {
   const quantity = (raw: string) => {
-    const match = scalar.exec(raw);
-    const unit = match ? (match[2] ? units.get(match[2]) : ['scalar', 1] as const) : undefined;
-    const amount = match && unit ? Number(match[1]) * unit[1] : NaN;
+    const m = scalar.exec(raw);
+    const unit = m ? (m[2] ? units.get(m[2]) : ['scalar', 1] as const) : undefined;
+    const amount = m && unit ? Number(m[1]) * unit[1] : NaN;
     return unit && Number.isFinite(amount) ? { dimension: unit[0], amount } : undefined;
   };
   const a = quantity(left);
   const b = quantity(right);
-  if (a && b && a.dimension === b.dimension) return Math.abs(a.amount - b.amount) > 1e-9 * Math.max(Math.abs(a.amount), Math.abs(b.amount), 1);
-  return opposites.get(left) === right || opposites.get(right) === left;
+  return a && b && a.dimension === b.dimension
+    ? Math.abs(a.amount - b.amount) > 1e-9 * Math.max(Math.abs(a.amount), Math.abs(b.amount), 1)
+    : opposites.get(left) === right || opposites.get(right) === left;
 }
 
 function differentQualifiers(left: string, right: string, dimensions: readonly string[]) {
@@ -170,9 +167,7 @@ export function compareReadingPassages(left: { readonly conceptId: string; reado
   const b = readingClaim(right.quote);
   if (!a || !b || a.object !== b.object || !incompatibleValues(a.value, b.value)) return null;
   const conditions = [`${a.scope} · ${a.condition}`, `${b.scope} · ${b.condition}`] as const;
-  if (a.condition === b.condition && a.scope === b.scope) {
-    return { kind: 'material_conflict', conditions, action: '按当前题设核对两处原文和适用条件。' };
-  }
+  if (a.condition === b.condition && a.scope === b.scope) return { kind: 'material_conflict', conditions, action: '按当前题设核对两处原文和适用条件。' };
   if ((a.condition === b.condition || differentQualifiers(a.condition, b.condition, ['介质', '模式', '模型', '情形'])) &&
       (a.scope === b.scope || differentQualifiers(a.scope, b.scope, ['地区', '考试地区', '日期', '考试日期', '考纲', '版本', '纳入范围']))) {
     return { kind: 'scope_difference', conditions, action: '按当前学习目标选用对应范围的资料。' };

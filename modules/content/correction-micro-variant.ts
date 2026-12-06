@@ -4,6 +4,7 @@ import {
   canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, walkKnowledgeEdges,
   type KnowledgeEdge, type KnowledgeEndpoint,
 } from './views/knowledge-edge.ts';
+import { getOrInit } from './views/content-guard.ts';
 import { isKnowledgeUnavailable } from './views/knowledge-reads.ts';
 import { openQuestionForRelease } from './views/question-release.ts';
 
@@ -37,11 +38,7 @@ class ReleaseReadFailure extends Error {}
 
 async function releaseCurrent(access: CorrectionMicroVariantAccess, question: QuestionRef & Pick<FactSnapshot, 'accessEpoch'>) {
   const read = async <T>(run: () => Promise<T>) => {
-    try {
-      return await run();
-    } catch (cause) {
-      throw new ReleaseReadFailure('题目发放读取失败。', { cause });
-    }
+    try { return await run(); } catch (cause) { throw new ReleaseReadFailure('题目发放读取失败。', { cause }); }
   };
   try {
     let currentEpoch: FactSnapshot['accessEpoch'] | undefined;
@@ -54,11 +51,8 @@ async function releaseCurrent(access: CorrectionMicroVariantAccess, question: Qu
       },
       slot: (ref, options) => read(() => access.read.slot(ref, options)),
     }, question.id, ['teaching', access.purpose, ...access.releaseUses]);
-    if (released.ref.learner === access.learner && released.ref.id === question.id &&
-        released.ref.rev === question.rev && currentEpoch === question.accessEpoch) {
-      return { id: question.id, rev: question.rev };
-    }
-    return undefined;
+    return released.ref.learner === access.learner && released.ref.id === question.id &&
+      released.ref.rev === question.rev && currentEpoch === question.accessEpoch ? { id: question.id, rev: question.rev } : undefined;
   } catch (error) {
     if (error instanceof ReleaseReadFailure) throw error.cause;
     if (!(error instanceof Error)) throw error;
@@ -66,12 +60,10 @@ async function releaseCurrent(access: CorrectionMicroVariantAccess, question: Qu
   }
 }
 
-export async function readCorrectionMicroVariant(access: CorrectionMicroVariantAccess, input: {
+export const readCorrectionMicroVariant = (access: CorrectionMicroVariantAccess, input: {
   readonly source: QuestionWitness; readonly variantEdgeIds: readonly FactId[]; readonly archetypeEdgeIds: readonly FactId[];
-}): Promise<QuestionRef | undefined> {
-  return readUnexposedArchetypeVariant(access, input,
-    edge => canUseDistinguishingVariant(edge, input.source.id, 'solution_seen', 'numbers_only'));
-}
+}): Promise<QuestionRef | undefined> =>
+  readUnexposedArchetypeVariant(access, input, edge => canUseDistinguishingVariant(edge, input.source.id, 'solution_seen', 'numbers_only'));
 
 export async function readUnexposedArchetypeVariant(
   access: CorrectionMicroVariantAccess,
@@ -86,17 +78,7 @@ export async function readUnexposedArchetypeVariant(
   const opened = new Map<string, Promise<FactSnapshot>>();
   const graph: AssetReadContext = {
     learner: access.learner,
-    read: {
-      fact(id, options) {
-        const key = `${id}:${options.mode === 'pinned' ? options.rev : 'following'}`;
-        let pending = opened.get(key);
-        if (!pending) {
-          pending = access.read.fact(id, options);
-          opened.set(key, pending);
-        }
-        return pending;
-      },
-    },
+    read: { fact: (id, options) => getOrInit(opened, `${id}:${options.mode === 'pinned' ? options.rev : 'following'}`, () => access.read.fact(id, options)) },
   };
   try {
     const fact = await graph.read.fact(source.id, { mode: 'pinned', rev: source.rev });
@@ -109,8 +91,7 @@ export async function readUnexposedArchetypeVariant(
       acceptEdge: edge => edge.kind === 'variant_of' && edge.from.blockId === undefined && edge.to.blockId === undefined &&
         (matchesQuestion(edge.from, root) || matchesQuestion(edge.to, root)),
     });
-    if (!paths.length) return;
-    const archetype = await readArchetype(graph, root, archetypeEdgeIds, unavailable);
+    const archetype = paths.length ? await readArchetype(graph, root, archetypeEdgeIds, unavailable) : undefined;
     if (!archetype) return;
     const candidates = paths.sort((a, b) =>
       a.endpoint.sourceUse.id.localeCompare(b.endpoint.sourceUse.id) || a.endpoint.sourceUse.rev - b.endpoint.sourceUse.rev);

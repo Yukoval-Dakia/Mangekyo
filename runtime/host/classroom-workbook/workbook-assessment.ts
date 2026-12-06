@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
-import { bindAssessmentExecution } from './assessment-execution.ts';
+import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
+import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
+import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
+import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '../../../kernel/src/host-api.ts';
-import type { WorkRef } from '../../../kernel/src/work/index.ts';
+import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import type { ReadVerifiedAssessmentPublicationEvidence } from '../../../modules/activity/views/assessment-publication.ts';
 import { settledAssessmentState, type AssessmentRelease, type AssessmentRevisionRef, type FormalAssessmentValue } from '../../../modules/activity/views/assessment-values.ts';
 import { evaluateCodeSandboxCriterion, isSandboxBankCriterion, type CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
@@ -13,9 +16,76 @@ import * as wb from '../../../modules/activity/workbook-assessment-values.ts';
 import { verifyWorkbookAttachmentManifestInputs, type WorkbookAttachmentEvidence } from '../../../modules/activity/views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { mayAssessItem, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookDraft } from '../../../modules/activity/views/workbook-values.ts';
-import { dispatchLockedEffect, RequestError, storageRead } from '../core/index.ts';
-import { assessmentExecutionFailed, assessmentInputsBlocked, readFormalAssessment, registerFormalAssessment, type AssessmentScope } from './formal-assessment.ts';
-import { factReader, grantsPurpose, manifestValid } from './shared.ts';
+import { manifestEpochsMatch, projectFormalAssessmentFallback } from '../../../modules/learner/diagnosis-slice.ts';
+import { dispatchLockedEffect, loadSettings, RequestError, runAuthorizedModelRoute, stableId, storageRead } from '../core/index.ts';
+import { factReader, grantsPurpose, manifestValid, manifestValidFor } from './shared.ts';
+
+export const assessmentExecutionFailed = '自动评估执行失败。';
+export const assessmentInputsBlocked = '冻结依据已变化或不可读取。';
+export type AssessmentScope = { releaseRef: AssessmentRevisionRef; submissionRef: AssessmentRevisionRef; releaseEpoch: string; submissionEpoch: string };
+
+export const formalAssessmentSlotKey = (type: string, release: AssessmentRevisionRef, submission: AssessmentRevisionRef) =>
+  stableId(type, release.id, String(release.rev), submission.id, String(submission.rev));
+
+export async function registerFormalAssessment(tx: k.DbTransaction, tick: k.Tick, policy: CandidatePolicy, release: k.FactSnapshot, submission: k.FactSnapshot) {
+  const scope: AssessmentScope = {
+    releaseRef: { id: release.ref.id, rev: release.ref.rev }, submissionRef: { id: submission.ref.id, rev: submission.ref.rev },
+    releaseEpoch: release.accessEpoch, submissionEpoch: submission.accessEpoch,
+  };
+  await requestCatalogedWork(tx, tick, { slotType: policy.slot.type, slotKey: formalAssessmentSlotKey(policy.slot.type, scope.releaseRef, scope.submissionRef), deriver: policy.deriver }, JSON.stringify(scope));
+}
+
+export async function readFormalAssessment(
+  tx: k.ReadTransaction, type: string, releaseRef: AssessmentRevisionRef, submissionRef: AssessmentRevisionRef, purpose: string,
+  expectedEpochs?: { readonly releaseEpoch?: string; readonly submissionEpoch?: string },
+) {
+  const slotKey = formalAssessmentSlotKey(type, releaseRef, submissionRef);
+  const [status, current] = await Promise.all([k.readSlotStatus(tx, type, slotKey), k.readEffectiveDerivation(tx, { slotType: type, slotKey, requireCurrent: true })]);
+  const refs = { releaseRef, submissionRef };
+  const envelope = current?.value as { kind?: string; value?: FormalAssessmentValue } | null | undefined;
+  if (current && envelope?.kind === 'value' && envelope.value) {
+    const manifest = k.parseManifest(current.manifest);
+    if (!(await manifestValidFor(tx, manifest, purpose)) || !manifestEpochsMatch(manifest, releaseRef.id, submissionRef.id, expectedEpochs)) {
+      return { ...refs, state: 'blocked' as const, reason: assessmentInputsBlocked, score: null };
+    }
+    return { ...refs, ...envelope.value, state: settledAssessmentState(envelope.value), derivationId: current.id };
+  }
+  return projectFormalAssessmentFallback(status ? { last_error: status.lastError as { readonly status: string; readonly reason: string } | null } : undefined, refs, assessmentExecutionFailed);
+}
+
+export function createDefaultWorkbookAssessmentHost(): WorkbookAssessmentHost {
+  return {
+    async resolveAssessmentRoute(routeId: string): Promise<WorkbookAssessmentRoute | null> {
+      if (!/^[a-zA-Z0-9_./:@-]{1,128}$/.test(routeId)) return null;
+      const settings = await loadSettings('assessment').catch(() => undefined);
+      if (!settings?.baseUrl || !(settings.apiKey.trim() || isLocalZeroCostProvider(settings))) return null;
+      return {
+        id: routeId,
+        reserve: async (_tx, charge) => charge.maxOutputTokens > 0 && charge.inputBytes <= 256 * 1024,
+        async score({ providerEffectId, prompt, rubric, maximum, answer, moduleScope, requiredActor, criterionRef, paragraphs }, dispatch): Promise<k.Json> {
+          const { result, servedModelAudit } = await runAuthorizedModelRoute('assessment', async (route, audit) => {
+            const hop = audit(undefined).fallbackHop;
+            const assessed = await assessWithAgent(
+              { question: prompt, rubric: maximum !== null ? `总分 ${maximum} 分\n${rubric}` : rubric, answer, ...(moduleScope ? { moduleScope } : {}), ...(requiredActor ? { requiredActor } : {}), ...(criterionRef && paragraphs ? { criterionRef, paragraphs } : {}) },
+              { provider: route.provider, requireDispatch: true, onProgress: async () => {}, runEffect: async (step, invoke) => invoke(`${providerEffectId}-${hop}-${step.index}`, send => dispatch(send, route.authorize)) },
+            );
+            return { result: { result: assessed, servedModelAudit: audit(assessed.reportedModel) }, ...(assessed.reportedModel ? { servedModel: assessed.reportedModel } : {}) };
+          });
+          const modelReceipt = { reportedModel: result.reportedModel || servedModelAudit.requestedModel || 'default-assessment', servedModelAudit, ...(result.usage ? { usage: result.usage } : {}) };
+          if (result.verdict === 'pending') return { state: 'insufficient-evidence', ...modelReceipt };
+          const earned = result.score?.earned ?? (maximum !== null ? (result.verdict === 'correct' ? maximum : result.verdict === 'partial' ? Math.round((maximum / 2) * 100) / 100 : 0) : null);
+          const quote = result.evidence[0]?.trim() || answer.trim().slice(0, 160);
+          return {
+            state: maximum === null ? 'qualitative' : 'scored', ...modelReceipt,
+            feedback: result.feedback || '已按评分标准完成评阅。', ...(quote ? { quote } : {}),
+            ...(result.materialEvidence ? { materialEvidence: result.materialEvidence.map(link => ({ ...link, charSpan: [...link.charSpan] })) } : {}),
+            ...(earned !== null ? { earned } : {}), ...(result.errorStage ? { error_stage: result.errorStage } : {}),
+          };
+        },
+      };
+    },
+  };
+}
 
 export const workbookAssessmentSlot = 'activity.workbookFormalAssessment';
 export const workbookTextEvaluator = wb.workbookTextEvaluator;
@@ -76,31 +146,44 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
     }
   };
   const execute = async (ref: WorkRef, terminalFailure = false) => {
-    const execution = bindAssessmentExecution<AssessmentScope>(db, ref, propagation, workbookAssessmentSlot);
-    const { learner } = execution;
-    const work = await execution.readWork();
+    const learner = k.learnerId(ref.learner);
+    const learnerScope = { learner };
+    const work = await readWork(db, ref);
     if (work?.slotType !== workbookAssessmentSlot) return;
     const activePolicy = work.deriver === wb.workbookBankAssessmentPolicy.deriver ? wb.workbookBankAssessmentPolicy : wb.workbookAssessmentPolicy;
     if (work.deriver !== activePolicy.deriver) return;
-    const scope = await execution.readScope(work.slotKey);
+    const scope = await db.snapshot(learnerScope, async tx => (await k.readSlotStatus<AssessmentScope>(tx, workbookAssessmentSlot, work.slotKey))?.scopeKeys);
     if (!scope) throw new Error('Assessment work is missing its frozen scope');
     const isBank = activePolicy === wb.workbookBankAssessmentPolicy;
-    const candidate = execution.candidate(isBank ? tx => authorizeBankBasis(tx, scope.releaseRef) : undefined);
+    const checkedDb: k.Db = isBank ? {
+      ...db,
+      snapshot: (s, read, options) => db.snapshot(s, async tx => {
+        await authorizeBankBasis(tx, scope.releaseRef);
+        return read(tx);
+      }, options),
+      tx: (s, run) => db.tx(s, async tx => {
+        await k.lockLearner(tx, tx.learner);
+        await authorizeBankBasis(tx, scope.releaseRef);
+        return run(tx);
+      }),
+    } : db;
+    const submit = (policy: CandidatePolicy, id: k.DerivationId, value: unknown) => submitCandidate(checkedDb, ref, policy, id, value, propagation);
     try {
-      const sealed = await candidate.gatherAndSeal(activePolicy, ({ read }) => wb.gatherWorkbookAssessment(read, scope, isAssessmentReadFailure));
+      const gathered = await gatherSnapshot(checkedDb, { learner, purpose: activePolicy.purpose }, ({ read }) => wb.gatherWorkbookAssessment(read, scope, isAssessmentReadFailure));
+      const sealed = await sealCandidate(checkedDb, ref, activePolicy, gathered);
       if (sealed.kind !== 'sealed') return;
-      if (terminalFailure) return void await candidate.submit(activePolicy, sealed.id, { kind: 'failed', reason: assessmentExecutionFailed });
+      if (terminalFailure) return void await submit(activePolicy, sealed.id, { kind: 'failed', reason: assessmentExecutionFailed });
       const { release, submission, questions, questionAttachments, consent: granted, independent } = sealed.plan.data as wb.FrozenWorkbookAssessmentInputs;
       const authorize = async (tx: k.ReadTransaction) => {
         if (isBank) await authorizeBankBasis(tx, scope.releaseRef);
-        if (!(await execution.ready(tx)) || !(await manifestValid(tx, sealed.manifest))) throw new wb.AssessmentInputUnavailable();
+        if (!(await readReadyWork(tx, ref)) || !(await manifestValid(tx, sealed.manifest))) throw new wb.AssessmentInputUnavailable();
       };
       const evaluated: wb.WorkbookEvaluation[] = [];
       for (const item of release.items) {
         const { itemId } = item;
         for (const criterion of item.criteria) {
           if (isBank && isLocalQuestionCriterion(criterion)) {
-            if (isSandboxBankCriterion(criterion)) await candidate.snapshot(authorize);
+            if (isSandboxBankCriterion(criterion)) await checkedDb.snapshot(learnerScope, authorize);
             evaluated.push({ outcome: isSandboxBankCriterion(criterion) ? await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox) : evaluateBankCriterion(item, criterion, submission) });
             continue;
           }
@@ -125,10 +208,12 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
             await authorize(tx);
             await wb.assertWorkbookAssessmentConsent(k.createCommandReadContext(tx, activePolicy.purpose), scope, itemId);
           };
-          const effect = await execution.runEffect(
-            { ownerKind: 'derivation', ownerId: sealed.id, stepKey: JSON.stringify([itemId, criterion.criterionId]), label: 'workbook-assessment', input: { ...input, evaluator: criterion.evaluator, routeId } },
+          const effect = await runEffect(
+            db,
+            { learner, ownerKind: 'derivation', ownerId: sealed.id, stepKey: JSON.stringify([itemId, criterion.criterionId]), label: 'workbook-assessment', input: { ...input, evaluator: criterion.evaluator, routeId } },
             async (providerEffectId, checkDispatch) => {
-              const allow = await execution.lockedTx(async tx => {
+              const allow = await db.tx(learnerScope, async tx => {
+                await k.lockLearner(tx, learner);
                 await authorizeSend(tx);
                 return route.reserve(tx, { learner, providerEffectId, maxOutputTokens, inputBytes: new TextEncoder().encode(JSON.stringify(input)).byteLength });
               });
@@ -146,15 +231,15 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
               const usage = completionUsage(metadata?.usage);
               const servedModelAudit = auditFromLedgerMeta(metadata?.servedModelAudit);
               return { providerEffectId, result: wb.boundedWorkbookReply(scored), denied: false, ...(usage ? { usage } : {}), ...(servedModelAudit ? { servedModelAudit } : {}) };
-            }, authorizeSend, independent ? sealed.manifest : undefined,
+            }, authorizeSend, independent ? { manifest: sealed.manifest, work: ref } : undefined,
           );
           evaluated.push({ ...wb.workbookEvaluation(key, criterion, input.answer, routeId, effect as Parameters<typeof wb.workbookEvaluation>[4], Boolean(attachments?.length), constraints), constraints });
         }
       }
-      await candidate.submit(activePolicy, sealed.id, { kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
+      await submit(activePolicy, sealed.id, { kind: 'value', value: wb.workbookAssessmentValue(release, submission, evaluated) });
     } catch (error) {
       if (!isAssessmentReadFailure(error)) throw error;
-      await execution.fail(work.slotKey, assessmentInputsBlocked);
+      await failWork(db, ref, tx => k.markSlotFailed(tx, workbookAssessmentSlot, work.slotKey, { status: 'blocked', reason: assessmentInputsBlocked }));
     }
   };
   return { afterFactsChanged, execute };

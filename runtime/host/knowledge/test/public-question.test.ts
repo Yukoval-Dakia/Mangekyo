@@ -5,8 +5,8 @@ import type { Db } from '../../../../kernel/src/host-api.ts';
 import { freezeWorkbookBank, readFrozenWorkbookBank } from '../../../../modules/activity/workbook-bank.ts';
 import { workbookPaper, workbookQuestionView } from '../../../../modules/activity/views/workbook-values.ts';
 import { questionStateId, questionStateType, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
-import { readQuestionImage } from '../question-image.ts';
-import { projectQuestionBankStructure } from '../question-projection.ts';
+import { readQuestionImage } from '../routes.ts';
+import { projectQuestionBankStructure } from '../iqdb.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const child = factId('01KFS4AAA00000000000000001'), parent = factId('01KFS4AAA00000000000000002');
@@ -39,8 +39,11 @@ const readPage = vi.fn();
 vi.mock('../../../../kernel/src/host-api.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../kernel/src/host-api.ts')>(), createCommandReadContext: () => read,
 }));
-vi.mock('../../core/identity.ts', () => ({ studioHost: () => ({ snapshot: (open: (tx: object) => unknown) => open(tx) }) }));
-vi.mock('../../core/intake-objects.ts', () => ({ openIntakeObjects: () => ({ readPage }) }));
+vi.mock('../../core/identity.ts', async importOriginal => ({
+  ...await importOriginal<typeof import('../../core/identity.ts')>(),
+  studioHost: () => ({ snapshot: (open: (tx: object) => unknown) => open(tx) }),
+}));
+vi.mock('../../core/intake-lifecycle.ts', () => ({ openIntakeObjects: () => ({ readPage }) }));
 
 it('previews and freezes only public parent and child blocks, and rechecks the crop when serving it', async () => {
   // Two pixels on one page. Only the left pixel belongs to the question.

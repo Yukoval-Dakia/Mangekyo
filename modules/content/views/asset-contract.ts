@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
-import { choice, compact, fields, hasPurpose, jsonDeepEqual, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { choice, compact, dedupeBy, fields, hasPurpose, jsonDeepEqual, key, list, opt, optionalKey, pageId, record, revision, text } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
 
 export { jsonDeepEqual as sameJsonValue } from './parse.ts';
@@ -82,30 +82,24 @@ export function parseDisciplineContext(input: unknown): DisciplineContext {
 }
 
 function parseTextbookPageState(value: Record<string, unknown>, blocks: readonly { readonly id: string }[]): TextbookPageState {
-  const retiredBlockIds = value.retiredBlockIds === undefined ? [] : list(value.retiredBlockIds).map(key);
-  const movedBlocks = value.movedBlocks === undefined ? [] : list(value.movedBlocks).map(item => {
+  const retiredBlockIds = opt(value.retiredBlockIds, raw => list(raw).map(key)) ?? [];
+  const movedBlocks = opt(value.movedBlocks, raw => list(raw).map(item => {
     const move = record(item);
     fields(move, 'blockId', 'pageId', 'targetBlockId');
-    return {
-      blockId: key(move.blockId), pageId: pageId(move.pageId),
-      ...(move.targetBlockId === undefined ? {} : { targetBlockId: key(move.targetBlockId) }),
-    };
-  });
+    return { blockId: key(move.blockId), pageId: pageId(move.pageId), ...compact({ targetBlockId: opt(move.targetBlockId, key) }) };
+  })) ?? [];
   const ids = [...blocks.map(b => b.id), ...retiredBlockIds, ...movedBlocks.map(m => m.blockId)];
   if (new Set(ids).size !== ids.length) throw new Error('教材块标识已经使用。');
   const { archived } = value;
   if (archived !== undefined && archived !== true) throw new Error('教材归档状态无效。');
   if (value.mergedInto !== undefined && (!archived || blocks.length)) throw new Error('合并页必须归档并移出所有块。');
-  const mergedFrom = value.mergedFrom === undefined ? [] : list(value.mergedFrom).map(pageId);
+  const mergedFrom = opt(value.mergedFrom, raw => list(raw).map(pageId)) ?? [];
   if (new Set(mergedFrom).size !== mergedFrom.length) throw new Error('教材合并来源重复。');
-  return {
-    ...(value.parentPageId === undefined ? {} : { parentPageId: pageId(value.parentPageId) }),
-    ...(archived ? { archived } : {}),
-    ...(value.mergedInto === undefined ? {} : { mergedInto: pageId(value.mergedInto) }),
-    ...(mergedFrom.length ? { mergedFrom } : {}),
-    ...(retiredBlockIds.length ? { retiredBlockIds } : {}),
-    ...(movedBlocks.length ? { movedBlocks } : {}),
-  };
+  return compact({
+    parentPageId: opt(value.parentPageId, pageId), archived: archived ? (true as const) : undefined,
+    mergedInto: opt(value.mergedInto, pageId), mergedFrom: mergedFrom.length ? mergedFrom : undefined,
+    retiredBlockIds: retiredBlockIds.length ? retiredBlockIds : undefined, movedBlocks: movedBlocks.length ? movedBlocks : undefined,
+  });
 }
 
 export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
@@ -116,9 +110,7 @@ export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
     if (!/^(0|[1-9][0-9]*)$/.test(epoch)) throw new Error('依据授权版本无效。');
     return { id: pageId(value.id), rev: revision(value.rev), epoch, type: key(value.type) };
   });
-  if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length) {
-    throw new Error('教材依据重复或超过上限。');
-  }
+  if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length) throw new Error('教材依据重复或超过上限。');
   return basis;
 }
 
@@ -156,32 +148,30 @@ export async function isPurposeWidenedContinuation(
 }
 
 export const mergeTextbookBasis = (previous: readonly TextbookBasis[] | undefined, added: readonly TextbookBasis[]) =>
-  parseTextbookBasis([...new Map([...(previous ?? []), ...added].map(s => [`${s.id}:${s.rev}`, s])).values()]);
+  parseTextbookBasis(dedupeBy([...(previous ?? []), ...added], s => `${s.id}:${s.rev}`));
 
 export function requireTextbookBodyBasis(body: BlockBody, basis: readonly AssetBasis[]) {
   const source = assetBodyReference(body);
-  if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type)) {
-    throw new Error('请先打开教材块引用的来源版本。');
-  }
+  if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type)) throw new Error('请先打开教材块引用的来源版本。');
+}
+
+function withFields<T>(value: Record<string, unknown>, keys: readonly string[], build: () => T): T {
+  fields(value, 'kind', ...keys);
+  return build();
 }
 
 function parseAnchor(input: unknown): TextbookAnchor {
   const value = record(input);
   switch (value.kind) {
-    case 'whole':
-      fields(value, 'kind');
-      return { kind: 'whole' };
-    case 'block':
-      fields(value, 'kind', 'blockId');
-      return { kind: 'block', blockId: key(value.blockId) };
+    case 'whole': return withFields(value, [], () => ({ kind: 'whole' }));
+    case 'block': return withFields(value, ['blockId'], () => ({ kind: 'block', blockId: key(value.blockId) }));
     case 'path': {
       fields(value, 'kind', 'path');
       const path = list(value.path).map(part => text(part, '来源路径'));
       if (!path.length) throw new Error('来源路径不能为空。');
       return { kind: 'path', path };
     }
-    default:
-      throw new Error('引用锚点无效。');
+    default: throw new Error('引用锚点无效。');
   }
 }
 
@@ -201,8 +191,7 @@ export function parseTextbookReference(input: unknown): TextbookReference {
 function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boolean {
   if (depth > 24 || !value || typeof value !== 'object') return false;
   if (Array.isArray(value)) return value.some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
-  const rec = value as Record<string, unknown>;
-  return Object.hasOwn(rec, forbidden) || Object.values(rec).some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
+  return Object.hasOwn(value, forbidden) || Object.values(value).some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
 }
 
 function objectData(input: unknown): JsonObject {
@@ -214,33 +203,22 @@ function objectData(input: unknown): JsonObject {
 export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
   const value = record(input);
   switch (value.kind) {
-    case 'text':
-      fields(value, 'kind', 'text');
-      return { kind: 'text', text: text(value.text, '正文') };
-    case 'list':
-      fields(value, 'kind', 'order');
-      return { kind: 'list', order: choice(value.order, ['bullet', 'number'] as const, '列表类型') };
+    case 'text': return withFields(value, ['text'], () => ({ kind: 'text', text: text(value.text, '正文') }));
+    case 'list': return withFields(value, ['order'], () => ({ kind: 'list', order: choice(value.order, ['bullet', 'number'] as const, '列表类型') }));
+    case 'formula': return withFields(value, ['latex'], () => ({ kind: 'formula', latex: text(value.latex, '公式') }));
+    case 'image': return withFields(value, ['source', 'alt'], () => ({ kind: 'image', source: parseTextbookReference(value.source), alt: text(value.alt, '图片说明') }));
     case 'table': {
       fields(value, 'kind', 'rows');
       const rows = list(value.rows).map(row => list(row).map(cell => text(cell, '表格单元格', true)));
-      const width = rows[0]?.length;
-      if (!width || rows.some(row => row.length !== width)) throw new Error('表格必须有等宽的行。');
+      if (!rows[0]?.length || rows.some(row => row.length !== rows[0]!.length)) throw new Error('表格必须有等宽的行。');
       return { kind: 'table', rows };
     }
-    case 'formula':
-      fields(value, 'kind', 'latex');
-      return { kind: 'formula', latex: text(value.latex, '公式') };
-    case 'image':
-      fields(value, 'kind', 'source', 'alt');
-      return { kind: 'image', source: parseTextbookReference(value.source), alt: text(value.alt, '图片说明') };
-    case 'reference': {
+    case 'reference':
       fields(value, 'kind', 'role', 'target', 'presentation');
-      return compact({
-        kind: 'reference' as const, role: choice(value.role, ['question', 'work', 'citation'] as const, '引用关系'),
-        target: parseTextbookReference(value.target),
-        presentation: value.presentation === undefined ? undefined : choice(value.presentation, ['embed'] as const, '引用展示方式'),
-      });
-    }
+      return {
+        kind: 'reference', role: choice(value.role, ['question', 'work', 'citation'] as const, '引用关系'),
+        target: parseTextbookReference(value.target), ...compact({ presentation: opt(value.presentation, p => choice(p, ['embed'] as const, '引用展示方式')) }),
+      };
     case 'related': {
       fields(value, 'kind', 'target', 'allOf');
       const allOf = list(value.allOf).map(entry => {
@@ -257,8 +235,7 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       if (containsForbiddenKey(view, 'assessment_contract')) throw new Error('交互块不得包含服务端评分契约。');
       return { kind: 'interaction', view };
     }
-    default:
-      throw new Error('教材块类型无效。');
+    default: throw new Error('教材块类型无效。');
   }
 }
 
@@ -281,11 +258,9 @@ export function checkTextbookTree(blocks: readonly Pick<Block, 'id' | 'parentId'
 
 export function parseBlockBody(input: unknown): BlockBody {
   const value = record(input);
-  if (value.kind === 'sharedMaterial') {
-    fields(value, 'kind', 'source');
-    return { kind: 'sharedMaterial', source: parseTextbookReference(value.source) };
-  }
-  return parseTextbookBlockBody(value);
+  if (value.kind !== 'sharedMaterial') return parseTextbookBlockBody(value);
+  fields(value, 'kind', 'source');
+  return { kind: 'sharedMaterial', source: parseTextbookReference(value.source) };
 }
 
 export function parseAssetBlocks(input: unknown): readonly Block[];
@@ -303,15 +278,13 @@ export function parseAssetBlocks(input: unknown, parseBody: (value: unknown) => 
 function parseUnit(value: Record<string, unknown>) {
   const title = text(value.title, '标题').trim();
   if (title.length > 240) throw new Error('标题超过 240 字。');
-  return compact({ title, basis: value.basis === undefined ? undefined : parseTextbookBasis(value.basis) });
+  return { title, ...compact({ basis: opt(value.basis, parseTextbookBasis) }) };
 }
 
 function parseTags(value: Record<string, unknown>) {
-  const tags = value.tags === undefined ? undefined : list(value.tags).map(tag => text(tag, '标签').trim());
-  if (tags && (tags.length > 24 || tags.some(tag => tag.length > 120) || new Set(tags).size !== tags.length)) {
-    throw new Error('教材标签重复或超过上限。');
-  }
-  return tags ? { tags } : {};
+  const tags = opt(value.tags, raw => list(raw).map(tag => text(tag, '标签').trim()));
+  if (tags && (tags.length > 24 || tags.some(tag => tag.length > 120) || new Set(tags).size !== tags.length)) throw new Error('教材标签重复或超过上限。');
+  return compact({ tags });
 }
 
 export function parseTextbookPage(input: unknown): TextbookPage {
@@ -319,13 +292,10 @@ export function parseTextbookPage(input: unknown): TextbookPage {
   fields(value, 'title', 'blocks', 'tags', 'basis', 'updatedAt', 'updateSource', ...textbookPageStateFields);
   const blocks = parseAssetBlocks(value.blocks, parseTextbookBlockBody);
   const { updatedAt } = value;
-  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) {
-    throw new Error('教材更新时间无效。');
-  }
+  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) throw new Error('教材更新时间无效。');
   return {
     ...parseUnit(value), blocks, ...parseTags(value), ...parseTextbookPageState(value, blocks),
-    ...(updatedAt ? { updatedAt } : {}),
-    ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }),
+    ...compact({ updatedAt: updatedAt || undefined, updateSource: opt(value.updateSource, textbookUpdateSource) }),
   };
 }
 
@@ -333,41 +303,37 @@ export function parseAsset(input: unknown): Asset {
   const value = record(input);
   const kind = choice(value.kind, assetKinds, '内容资产类别');
   const common = ['kind', 'title', 'blocks', 'basis'];
+  if (kind === 'question') {
+    fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
+    const blocks = parseAssetBlocks(value.blocks);
+    const promptBlockId = key(value.promptBlockId);
+    if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text')) throw new Error('题目需要一个固定题干块。');
+    const contract = (raw: unknown) => {
+      const rows = list(raw);
+      if (!rows.length || rows.length > 32) throw new Error('题目评估声明需要 1–32 项。');
+      return rows.map(objectData);
+    };
+    return {
+      kind, ...parseUnit(value), blocks, promptBlockId,
+      ...compact({ response_schema: opt(value.response_schema, contract), assessment_contract: opt(value.assessment_contract, contract) }),
+    };
+  }
+  const base = () => ({ ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value) });
   if (kind === 'discipline') {
     fields(value, ...common, 'tags', 'discipline_context');
-    return {
-      kind, ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value),
-      ...(value.discipline_context === undefined ? {} : { discipline_context: parseDisciplineContext(value.discipline_context) }),
-    };
+    return { kind, ...base(), ...compact({ discipline_context: opt(value.discipline_context, parseDisciplineContext) }) };
   }
   if (kind === 'concept' || kind === 'method' || kind === 'archetype') {
     fields(value, ...common, 'tags', 'aliases', 'embedding', 'merged_into', 'mergedInto', 'kliProfile');
     const unit = parseUnit(value);
     const { canonicalName: _, ...entity } = parseKnowledgeEntity({
       kind, canonicalName: unit.title, aliases: value.aliases ?? [], merged_into: value.merged_into, mergedInto: value.mergedInto,
-      ...(value.embedding === undefined ? {} : { embedding: value.embedding }),
-      ...(value.kliProfile === undefined ? {} : { kliProfile: value.kliProfile }),
+      ...compact({ embedding: value.embedding, kliProfile: value.kliProfile }),
     });
     return { ...unit, ...entity, blocks: parseAssetBlocks(value.blocks), ...parseTags(value) };
   }
-  if (kind !== 'question') {
-    fields(value, ...common, 'tags');
-    return { kind, ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value) };
-  }
-  fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
-  const blocks = parseAssetBlocks(value.blocks);
-  const promptBlockId = key(value.promptBlockId);
-  if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text')) throw new Error('题目需要一个固定题干块。');
-  const contract = (raw: unknown) => {
-    const rows = list(raw);
-    if (!rows.length || rows.length > 32) throw new Error('题目评估声明需要 1–32 项。');
-    return rows.map(objectData);
-  };
-  return {
-    kind, ...parseUnit(value), blocks, promptBlockId,
-    ...(value.response_schema === undefined ? {} : { response_schema: contract(value.response_schema) }),
-    ...(value.assessment_contract === undefined ? {} : { assessment_contract: contract(value.assessment_contract) }),
-  };
+  fields(value, ...common, 'tags');
+  return { kind, ...base() };
 }
 
 export function textbookPageFrom(fact: FactSnapshot): TextbookPage {
@@ -485,7 +451,7 @@ function questionSources(fact: FactSnapshot): QuestionSource[] {
 }
 
 export async function checkSharedMaterialProvenance(read: AssetReader, witnesses: readonly AssetBasis[]) {
-  const pending: AssetBasis[] = [...witnesses];
+  const pending = [...witnesses];
   const checked = new Set<string>();
   while (pending.length) {
     const witness = pending.pop()!;
@@ -497,11 +463,7 @@ export async function checkSharedMaterialProvenance(read: AssetReader, witnesses
     await checkTextbookBasis(read, [witness]);
     const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
     let parents: QuestionSource[];
-    try {
-      parents = questionSources(pinned);
-    } catch {
-      throw new AssetBasisError('共享材料上游依据无效。');
-    }
+    try { parents = questionSources(pinned); } catch { throw new AssetBasisError('共享材料上游依据无效。'); }
     for (const parent of parents) {
       if (parent.mode === 'pinned') pending.push(parent);
       else {
@@ -538,18 +500,12 @@ export async function checkQuestionTeachingSources(
         (source.mode === 'pinned' && fact.type !== source.type) || !hasPurpose(fact.purpose, 'teaching')) throw unavailable();
     if (previous) continue;
     checked.set(k, fact);
-    try {
-      pending.push(...questionSources(fact));
-    } catch {
-      throw unavailable();
-    }
+    try { pending.push(...questionSources(fact)); } catch { throw unavailable(); }
   }
 }
 
-export async function refreshPurposeOnlyTeachingSources(
-  read: AssetReader, sources: NonNullable<QuestionAsset['basis']>,
-): Promise<NonNullable<QuestionAsset['basis']>> {
-  return Promise.all(sources.map(async source => {
+export const refreshPurposeOnlyTeachingSources = (read: AssetReader, sources: NonNullable<QuestionAsset['basis']>): Promise<NonNullable<QuestionAsset['basis']>> =>
+  Promise.all(sources.map(async source => {
     const current = await read.fact(source.id, { mode: 'following' });
     if (current.ref.rev === source.rev && current.accessEpoch === source.epoch) return source;
     const prior = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
@@ -559,7 +515,6 @@ export async function refreshPurposeOnlyTeachingSources(
     }
     return { ...source, rev: current.ref.rev, epoch: current.accessEpoch };
   }));
-}
 
 export function questionPrompt(asset: QuestionAsset) {
   const body = locateTextbookBlock(asset.blocks, asset.promptBlockId)?.block.body;
@@ -572,17 +527,12 @@ export function buildSubQuestionAsset(input: {
   readonly parent: { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly accessEpoch: string };
   readonly title: string; readonly prompt: string; readonly answer?: string; readonly rubric?: string;
 }): QuestionAsset {
-  const answerText = [
-    input.answer?.trim() ? `参考答案：${input.answer.trim()}` : '',
-    input.rubric?.trim() ? `评分要点：${input.rubric.trim()}` : '',
-  ].filter(Boolean).join('\n');
+  const answerText = [input.answer?.trim() && `参考答案：${input.answer.trim()}`, input.rubric?.trim() && `评分要点：${input.rubric.trim()}`].filter(Boolean).join('\n');
   return {
     kind: 'question', title: input.title, promptBlockId: 'prompt',
     basis: [{ id: input.parent.id, rev: input.parent.rev, epoch: input.parent.accessEpoch, type: assetType }],
     blocks: [
-      { id: 'shared-stem', parentId: null, body: { kind: 'sharedMaterial', source: {
-        fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev }, type: assetType, anchor: { kind: 'block', blockId: 'prompt' },
-      } } },
+      { id: 'shared-stem', parentId: null, body: { kind: 'sharedMaterial', source: { fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev }, type: assetType, anchor: { kind: 'block', blockId: 'prompt' } } } },
       { id: 'prompt', parentId: null, body: { kind: 'text', text: input.prompt } },
       ...(answerText ? [{ id: 'answer', parentId: null, body: { kind: 'text' as const, text: answerText } }] : []),
     ],
@@ -595,24 +545,18 @@ export async function resolveQuestionSharedMaterials(read: AssetReader, asset: Q
     if (block.body.kind !== 'sharedMaterial') continue;
     const { fact: ref, type, anchor } = block.body.source;
     const basis = asset.basis?.find(entry => entry.id === ref.id && entry.rev === ref.rev && entry.type === type);
-    if (!basis) continue;
+    if (!basis || type !== assetType) continue;
     try {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
-      if (fact.type !== type) continue;
-      if (fact.accessEpoch !== basis.epoch && !(await isPurposeWidenedContinuation(read, fact, basis.epoch))) continue;
-      if (fact.type !== assetType) continue;
+      if (fact.type !== assetType || (fact.accessEpoch !== basis.epoch && !(await isPurposeWidenedContinuation(read, fact, basis.epoch)))) continue;
       const material = parseAsset(fact.value);
       if (material.kind !== 'question' || anchor.kind === 'path' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId)) continue;
       const textValue = questionPrompt(material).trim();
-      if (textValue) {
-        out.push({
-          blockId: block.id, title: material.title, source: { id: ref.id, rev: ref.rev, type, epoch: basis.epoch },
-          pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue }],
-        });
-      }
-    } catch {
-      // Unreadable or revoked shared material is skipped gracefully.
-    }
+      if (textValue) out.push({
+        blockId: block.id, title: material.title, source: { id: ref.id, rev: ref.rev, type, epoch: basis.epoch },
+        pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue }],
+      });
+    } catch { /* unreadable shared material skipped */ }
   }
   return out;
 }

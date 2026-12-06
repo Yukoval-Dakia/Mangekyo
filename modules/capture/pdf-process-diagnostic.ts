@@ -1,4 +1,4 @@
-import { captureObject, captureText } from './parse.ts';
+import { captureObject, captureText, compact } from './parse.ts';
 import { paperRedLoss, paperProcessQuestion, type PaperProcessPage, type PaperProcessQuestion } from './paper-process.ts';
 
 export const recordPdfProcessDiagnostic = 'capture.recordPdfProcessDiagnostic';
@@ -7,13 +7,12 @@ export function pdfProcessDiagnostic(value: unknown, page: PaperProcessPage) {
   if (!Array.isArray(value)) throw new Error('PDF 题位诊断无效。');
   return value.map(entry => {
     const row = captureObject(entry);
-    const observedLoss = paperRedLoss(row.observedLoss, page.width, page.height);
-    return {
-      ...(observedLoss ? { observedLoss } : {}),
+    return compact({
+      observedLoss: paperRedLoss(row.observedLoss, page.width, page.height),
       itemId: captureText(row.itemId, '题目标识', 200),
       slotId: captureText(row.slotId, '作答位', 200),
       question: paperProcessQuestion(row.question, page),
-    };
+    });
   });
 }
 
@@ -32,8 +31,7 @@ export function projectPdfProcess(page: PaperProcessPage, diagnostic: ReturnType
     const losses = diagnostic.flatMap(slot => slot.question.index === item.index && slot.observedLoss ? [slot.observedLoss] : []);
     const loss = losses[0];
     if (!loss || losses.some(other => other.points !== loss.points || other.kind !== loss.kind)) return item;
-    return { ...item, result: 'incorrect' as const,
-      observedLoss: { points: loss.points, kind: loss.kind } };
+    return { ...item, result: 'incorrect' as const, observedLoss: { points: loss.points, kind: loss.kind } };
   });
-  return { ...page, ...(items ? { items } : {}), questions: [...questions.values()] };
+  return compact({ ...page, items, questions: [...questions.values()] });
 }

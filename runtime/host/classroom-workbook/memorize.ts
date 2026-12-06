@@ -1,29 +1,87 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
-import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
-import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import { commandId, factId, type CommandHooks, type Db, type DbTransaction, type Json, type ReadContext, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { commandId, factId, type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type ReadContext, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
+import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
 import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '../../../modules/content/views/vocab-deck.ts';
 import { eraseVocabDeckPlan } from '../../../modules/learner/memorize-erasure.ts';
-import * as memPrep from './memorize-host-prepare.ts';
 import * as memRead from '../../../modules/learner/memorize-read.ts';
+import type { AnswerReader } from '../../../modules/learner/study-mark-read.ts';
+import { markStudyText, openStudyMarkForWrite, StudyMarkUnavailable, withdrawStudyMark, type StudyReaders } from '../../../modules/learner/study-mark.ts';
+import { arr, rec, str, ULID_RE } from '../../../modules/learner/views/mastery.ts';
+import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
 import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
-import { markStudyText, withdrawStudyMark, type StudyReaders } from '../../../modules/learner/study-mark.ts';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/views/vocab-encounter.ts';
 import { projectFaultMicrocardDrips } from '../../../modules/plan/asymmetric-recipe.ts';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
 import * as hc from '../core/index.ts';
 import { isPositiveInt, optionalFact, readRevokedDripIds } from './shared.ts';
 
 const fail = (status: number, message: string) => new hc.RequestError(status, message);
+const memorizeUlid = (value: unknown, message = '标词记录无效。'): string => {
+  if (typeof value !== 'string' || !ULID_RE.test(value)) throw fail(400, message);
+  return value;
+};
+const reqId = (value: unknown): string => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 64 || /[\u0000-\u001f\u007f]/.test(value)) throw fail(400, '请求编号无效。');
+  return value;
+};
 const asImportError = (error: unknown): never => {
   const failure = anki.vocabImportFailure(error);
   throw failure ? fail(failure.status, failure.message) : error;
 };
+const dayOf = (params: URLSearchParams): string => {
+  const now = new Date().toISOString();
+  try { return todaySettings(params, now).dayOf(now); }
+  catch (error) { if (error instanceof RangeError) throw fail(400, '时区无效。'); throw error; }
+};
+const limitOf = (value: string | null, fallback: number) => {
+  if (value === null) return fallback;
+  const limit = Number(value);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw fail(400, '队列数量无效。');
+  return limit;
+};
+
+function extractMemorizeFlowContext(snap: FlowGraphSnapshot) {
+  const conceptTitles = new Map<string, string>();
+  const attemptPaperIds = new Map<string, string>();
+  const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
+  for (const [id, fact] of snap.factsById) {
+    const data = rec(fact.data);
+    const title = str(data.title) || str(data.name);
+    if (title) conceptTitles.set(id, title);
+    if (fact.type !== 'activity.workbookAttempt') continue;
+    const paperId = str(data.paperId);
+    if (paperId) attemptPaperIds.set(id, paperId);
+    const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : '';
+    for (const raw of arr(data.feedback)) {
+      const fb = rec(raw);
+      const itemId = typeof fb.questionId === 'string' ? fb.questionId : '';
+      const result = typeof fb.result === 'string' ? fb.result : '';
+      if (!itemId || !result) continue;
+      const slotKey = `${paperId || id}:${itemId}`;
+      const prev = latestByPaperItem.get(slotKey);
+      if (!prev || submittedAt >= prev.submittedAt) {
+        latestByPaperItem.set(slotKey, { attemptId: id, itemId, submittedAt, pending: result === 'incorrect' || result === 'partial' });
+      }
+    }
+  }
+  const pendingByAttempt = new Map<string, Set<string>>();
+  for (const entry of latestByPaperItem.values()) {
+    if (!entry.pending) continue;
+    const set = pendingByAttempt.get(entry.attemptId) ?? new Set<string>();
+    set.add(entry.itemId);
+    pendingByAttempt.set(entry.attemptId, set);
+  }
+  const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  return { faultWitnesses, conceptTitles, attemptPaperIds };
+}
+
 let sharedMemorizePythonHost: PythonDeriverHost | undefined;
 
 export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioCommandHooks(), pythonHost?: PythonDeriverHost) {
@@ -39,32 +97,59 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
   const vocabObjects = hc.openIntakeObjects(db, { maximumPages: 512, decode: anki.vocabMediaMetadata });
   const storage = (tx: ReadTransaction) => host.read(tx, 'storage');
   const teaching = (tx: ReadTransaction) => host.read(tx, hc.purpose);
-  const answerOf = (tx: ReadTransaction) => (attemptId: string, questionId: string) => readSubmittedFeedback(storage(tx), attemptId, questionId);
+  const answerOf = (tx: ReadTransaction): AnswerReader => (attemptId, questionId) => readSubmittedFeedback(storage(tx), attemptId, questionId);
   const questionSource = (tx: ReadTransaction) => readFrozenQuestionText.bind(undefined, tx, storage(tx), teaching(tx));
   const readers = (tx: ReadTransaction): StudyReaders => ({ material: teaching(tx), question: { fact: storage(tx).fact, questionSource: questionSource(tx) } });
   const storageFact = (tx: ReadTransaction, id: string) => optionalFact(storage(tx), factId(id));
-  const dayOf = (params: URLSearchParams) => memPrep.memorizeDay(todaySettings, params, fail);
   const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) => {
     const handler = host.boundHandler(await modules(), hooks, tx, { bindCommandRead: (inner: DbTransaction, _req: unknown, base: ReadContext) => ({ ...base, questionSource: questionSource(inner) }) });
     const use = plan.type === markStudyText || plan.type === withdrawStudyMark || plan.type.startsWith('content.') ? 'storage' : hc.purpose;
-    return handler({ purpose: use, type: plan.type, id: commandId(hc.stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) }).catch(error => memPrep.memorizeWriteError(error, fail));
+    return handler({ purpose: use, type: plan.type, id: commandId(hc.stableId(plan.type, plan.id, requestId)), input: plan.input as Json, ...(watermark === undefined ? {} : { deletionWatermark: watermark }) })
+      .catch(error => { if (error instanceof StudyMarkUnavailable) throw fail(error.status, error.message); throw error; });
   };
   const mark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
-    const plan = memPrep.prepareMarkPlan(input, fail);
-    return memPrep.memorizeMarkReceipt(await run(tx, plan, plan.requestId, watermark), storage(tx), plan.id);
+    const key = reqId(input.requestId);
+    if ('withdrawn' in input) throw fail(400, '标词记录无效。');
+    let plan: ReturnType<typeof memRead.prepareStudyMark>;
+    try { plan = memRead.prepareStudyMark(input); }
+    catch (error) { throw fail(400, error instanceof Error ? error.message : '标词记录无效。'); }
+    const receipt = await run(tx, plan, key, watermark);
+    const written = receipt.wrote[0];
+    if (written) return { id: written.id, rev: written.rev };
+    const { current } = await openStudyMarkForWrite(storage(tx), plan.id as FactId);
+    if (!current) throw new Error('找不到标词回执。');
+    return { id: current.ref.id, rev: current.ref.rev };
   });
-  const unmark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(tx => {
-    const plan = memPrep.prepareWithdrawPlan(input, fail);
-    return run(tx, plan, plan.requestId, watermark);
+  const unmark = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
+    const plan = memRead.prepareStudyWithdraw(memorizeUlid(input.id));
+    return run(tx, plan, reqId(input.requestId), watermark);
   });
   const complete = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
-    const plan = await memPrep.prepareCompletePlan(tx, readers(tx), teaching(tx), answerOf(tx), input, fail);
-    if (plan) await run(tx, plan, plan.requestId, watermark);
+    const key = reqId(input.requestId);
+    const { kind, day } = input;
+    if ((kind !== 'personal' && kind !== 'catalog') || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw fail(400, '回看记录无效。');
+    let completion: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string };
+    if (kind === 'catalog') {
+      try {
+        const entry = memRead.catalogRead({ catalogId: input.id, entryId: input.entryId, day });
+        completion = { kind, id: entry.catalogId, entryId: entry.entryId, day };
+      } catch { throw fail(404, '这个词条不在内置词书里。'); }
+    } else {
+      completion = { kind, id: memorizeUlid(input.id), day };
+    }
+    const plan = await memRead.prepareMemorizeCompletion(tx, readers(tx), teaching(tx), answerOf(tx), completion);
+    if (plan === null) throw fail(404, '这条原句当前无法回看。');
+    if (plan) await run(tx, plan, key, watermark);
     return { completed: true };
   });
-  const card = (id: string) => host.snapshot(tx => memPrep.memorizeCard(tx, readers(tx), answerOf(tx), id, fail));
-  const overview = (params: URLSearchParams) => host.snapshot(tx => memRead.readMemorizeOverview(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), memPrep.memorizeLimit(params.get('limit'), 8, fail), storage(tx), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() }));
-  const queue = (params: URLSearchParams) => host.snapshot(tx => memRead.readMemorizeQueue(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), params.get('deck'), memPrep.memorizeLimit(params.get('size'), 20, fail), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() }));
+  const card = (id: string) => host.snapshot(async tx => {
+    const found = await memRead.readMemorizeOccurrence(tx, readers(tx), answerOf(tx), id);
+    if (!found) throw fail(404, '这处原句当前无法回看。');
+    return found;
+  });
+  const overview = (params: URLSearchParams) => host.snapshot(tx => memRead.readMemorizeOverview(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), limitOf(params.get('limit'), 8), storage(tx), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() }));
+  const queue = (params: URLSearchParams) => host.snapshot(tx => memRead.readMemorizeQueue(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), params.get('deck'), limitOf(params.get('size'), 20), { derive: deriveMemorizeCognition, asOf: new Date().toISOString() }));
   const session = (params: URLSearchParams) => host.snapshot(async tx => {
     const day = dayOf(params);
     const deckId = params.get('deck');
@@ -74,20 +159,24 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     let rows = found.rows;
     if (!deckId || deckId === 'personal') {
       const [revokedIds, { snap }, { crystals }] = await Promise.all([readRevokedDripIds(tx), hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }), readMistakeCrystals(tx, () => true)]);
-      const { faultWitnesses, conceptTitles, attemptPaperIds } = memPrep.extractMemorizeFlowContext(snap);
+      const { faultWitnesses, conceptTitles, attemptPaperIds } = extractMemorizeFlowContext(snap);
       rows = memRead.mergeMistakeMicrocardRows(rows, {
         drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }), revokedIds, confusableMap, conceptTitles, attemptPaperIds,
         crystals: crystals.map(({ fact, value }) => ({ id: fact.ref.id, conceptId: value.conceptId, patternKey: value.patternKey, rule: value.rule, sourceIds: value.sourceRefs.map(r => r.id) })),
       });
     }
-    return { cards: composeMemorizeSession(rows, found.schedules, day, memPrep.memorizeLimit(params.get('size'), 8, fail), { confusableMap }), day, source: found.source, ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}) };
+    return { cards: composeMemorizeSession(rows, found.schedules, day, limitOf(params.get('size'), 8), { confusableMap }), day, source: found.source, ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}) };
   });
   const encounter = (input: Record<string, unknown>, watermark?: string) => host.lockedTx(async tx => {
-    const plan = memPrep.prepareVocabEncounterPlan(input, fail);
-    if (!(await optionalFact(teaching(tx), plan.id))) await run(tx, plan, plan.requestId, watermark);
-    const value = (await memRead.readVocabEncounterSchedules(tx, { derive: deriveMemorizeCognition, asOf: plan.input.createdAt })).get(plan.input.key);
+    const requestKey = reqId(input.requestId);
+    let encounterData: ReturnType<typeof vocabEncounterInput>;
+    try { encounterData = vocabEncounterInput({ ...input, requestKey, createdAt: new Date().toISOString() }); }
+    catch (error) { throw fail(400, error instanceof Error ? error.message : '记忆记录无效。'); }
+    const id = vocabEncounterId(encounterData.requestKey);
+    if (!(await optionalFact(teaching(tx), id))) await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
+    const value = (await memRead.readVocabEncounterSchedules(tx, { derive: deriveMemorizeCognition, asOf: encounterData.createdAt })).get(encounterData.key);
     return {
-      key: plan.input.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? plan.input.day,
+      key: encounterData.key, level: value?.level ?? 0, dueDay: value?.dueDay ?? encounterData.day,
       ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}),
       ...(typeof value?.rLong === 'number' ? { rLong: value.rLong } : {}),
       ...(typeof value?.rMrr === 'number' ? { rMrr: value.rMrr } : {}),
@@ -155,7 +244,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     routes(kit: hc.StudioRouteKit) {
       kit.get('/api/memorize/overview', (_p, url) => overview(url.searchParams));
       kit.get('/api/memorize/queue', (_p, url) => queue(url.searchParams));
-      kit.get('/api/memorize/card', (_p, url) => card(memPrep.memorizeUlid(url.searchParams.get('id'), fail, '标词记录无效。')));
+      kit.get('/api/memorize/card', (_p, url) => card(memorizeUlid(url.searchParams.get('id'))));
       kit.get('/api/memorize/session', (_p, url) => session(url.searchParams));
       kit.offline('/api/memorize/marks', (input, wm) => mark(input, wm), 201);
       kit.offline('/api/memorize/marks/withdraw', (input, wm) => unmark(input, wm));

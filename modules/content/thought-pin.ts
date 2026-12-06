@@ -8,7 +8,7 @@ import { openKnowledgeEntity } from './views/knowledge-entity.ts';
 import {
   isKnowledgeUnavailable, proofReader, validPurposes, type KnowledgeReadAccess, type ProofDependencyAccess,
 } from './views/knowledge-reads.ts';
-import { hasPurpose, isPlainObject } from './views/parse.ts';
+import { compact, hasPurpose, isPlainObject } from './views/parse.ts';
 
 export const thoughtPinPurpose = 'storage' as const;
 export const thoughtPinTextLimit = 60;
@@ -47,14 +47,7 @@ export function parseThoughtPinText(input: unknown): string {
   return value;
 }
 
-function tryParse<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
-}
-
+const tryParse = <T>(fn: () => T): T | undefined => { try { return fn(); } catch { return undefined; } };
 const validFactId = (input: unknown): input is FactId => typeof input === 'string' && tryParse(() => factId(input)) !== undefined;
 const isWholeConcept = (endpoint: KnowledgeEndpoint) => endpoint.kind === 'concept' && endpoint.blockId === undefined;
 const validCreatedAt = (value: unknown): value is string =>
@@ -81,7 +74,7 @@ function parseAuthorizedNote(
   const hasSource = note.source !== undefined && note.source !== null;
   const source = hasSource ? tryParse(() => sourceUse(note.source)) : undefined;
   if (hasSource && !source) return undefined;
-  return { text, retention: { createdAt: note.createdAt, ...(source ? { source } : {}) } };
+  return { text, retention: { createdAt: note.createdAt, ...compact({ source }) } };
 }
 
 /** Read the learner's own thought pins for one concept after a real disclosure gate. Blind
@@ -89,8 +82,8 @@ function parseAuthorizedNote(
  * or post-submit receipt, and independently authorize every note read for purpose, recipient,
  * access epoch, sticky status, and revocation. */
 export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, input: ThoughtPinConceptQuery): Promise<readonly ThoughtPinNote[]> {
-  if (!isPlainObject(access) || !isPlainObject(input) || !isPlainObject(input.gate) || input.gate.kind === 'blind') return [];
-  if (!validGate(input.gate) || !validFactId(input.conceptId) || tryParse(() => sourceUse(input.concept)) === undefined ||
+  if (!isPlainObject(access) || !isPlainObject(input) || !isPlainObject(input.gate) || input.gate.kind === 'blind' ||
+      !validGate(input.gate) || !validFactId(input.conceptId) || tryParse(() => sourceUse(input.concept)) === undefined ||
       input.concept.id !== input.conceptId || !Array.isArray(input.edgeIds) ||
       input.edgeIds.length > 128 || !input.edgeIds.every(validFactId) ||
       typeof access.purpose !== 'string' || !access.purpose.isWellFormed() || !access.purpose.trim() ||
@@ -98,7 +91,6 @@ export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, inp
   const authorizeConcept = (conceptId: FactId) =>
     access.authorize({ conceptId, gate: input.gate as Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>, purpose: access.purpose, recipient: access.recipient });
   if (!await authorizeConcept(input.conceptId)) return [];
-
   const notes: ThoughtPinNote[] = [];
   const seen = new Set<string>();
   const scopedRead = proofReader(access, true);
@@ -135,9 +127,8 @@ export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, inp
           if (knowledgeEndpointKind(noteFact) !== 'note' || (sticky !== undefined && sticky !== true)) continue;
           const updatedProof = [...edgeProof.values()];
           const noteWitness = witnessFor(updatedProof, { id: noteFact.ref.id, rev: noteFact.ref.rev, mode: 'pinned', type: noteFact.type });
-          if (!noteWitness) continue;
-          const parsed = parseAuthorizedNote(await access.readNote({ source: use, purpose: access.purpose, recipient: access.recipient }), access, use, noteFact);
-          if (!parsed) continue;
+          const parsed = noteWitness ? parseAuthorizedNote(await access.readNote({ source: use, purpose: access.purpose, recipient: access.recipient }), access, use, noteFact) : undefined;
+          if (!noteWitness || !parsed) continue;
           seen.add(key);
           notes.push({ ref: noteFact.ref, text: parsed.text, retention: parsed.retention, proof: { note: noteWitness, edge, basis: updatedProof } });
         }

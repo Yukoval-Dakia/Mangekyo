@@ -21,12 +21,9 @@ export function studyMcpGrants(input: unknown) {
   const ids = new Set<string>();
   return input.map(item => {
     const server = object(item);
-    const id = field(server, 'id', 100);
-    const url = field(server, 'url', 2000);
-    const names = server.allowedTools;
+    const [id, url, names] = [field(server, 'id', 100), field(server, 'url', 2000), server.allowedTools];
     if (ids.has(id) || !Array.isArray(names) || !names.length || names.length > 128 ||
-        !names.every((n): n is string => typeof n === 'string' && n.length > 0 && n.length <= 256) ||
-        new Set(names).size !== names.length) throw new Error('MCP 工具选择无效。');
+        !names.every((n): n is string => typeof n === 'string' && n.length > 0 && n.length <= 256) || new Set(names).size !== names.length) throw new Error('MCP 工具选择无效。');
     ids.add(id);
     return { id, url, allowedTools: [...names].sort() };
   }).sort((a, b) => a.id.localeCompare(b.id));
@@ -55,11 +52,8 @@ function studyCurrentObject(input: unknown) {
 
 export function studyTurn(input: unknown) {
   const value = object(input);
-  const answer = value.answer === null ? null : field(value, 'answer');
-  const caseId = field(value, 'caseId', 120);
-  const optedIn = value.allowBackgroundUnderstanding;
+  const [answer, caseId, optedIn, { accountRevision }] = [value.answer === null ? null : field(value, 'answer'), field(value, 'caseId', 120), value.allowBackgroundUnderstanding, value];
   if (optedIn !== undefined && (optedIn !== true || caseId !== 'companion' || answer === null)) throw new Error('本轮后台理解授权无效。');
-  const { accountRevision } = value;
   if (accountRevision !== undefined && (typeof accountRevision !== 'string' || !/^[0-9a-f-]{36}$/.test(accountRevision))) throw new Error('模型账户代次无效。');
   const attachment = value.attachment === undefined ? undefined : studyAttachment(value.attachment);
   if (attachment?.selection?.once && value.turnOnly !== true) throw new Error('选段只可用于本轮。');
@@ -72,26 +66,21 @@ export function studyTurn(input: unknown) {
   }
   if (value.jitContextVersion !== undefined && value.jitContextVersion !== 1) throw new Error('首轮教学资料版本无效。');
   return {
-    sessionId: factId(field(value, 'sessionId')), caseId,
-    parentId: value.parentId === null ? null : factId(field(value, 'parentId')), answer,
-    ...(optedIn === true ? { allowBackgroundUnderstanding: true as const } : {}),
-    ...(value.classroom === undefined ? {} : { classroom: classroomTurn(value.classroom) }),
-    ...(value.learningToolsVersion === 1 ? { learningToolsVersion: 1 as const } : {}),
-    ...(value.memoryVersion === 1 ? { memoryVersion: 1 as const } : {}),
+    sessionId: factId(field(value, 'sessionId')), caseId, parentId: value.parentId === null ? null : factId(field(value, 'parentId')), answer,
+    ...(optedIn === true ? { allowBackgroundUnderstanding: true as const } : {}), ...(value.classroom === undefined ? {} : { classroom: classroomTurn(value.classroom) }),
+    ...(value.learningToolsVersion === 1 ? { learningToolsVersion: 1 as const } : {}), ...(value.memoryVersion === 1 ? { memoryVersion: 1 as const } : {}),
     ...(value.jitContextVersion === 1 ? { jitContextVersion: 1 as const, jitCounterId: field(value, 'jitCounterId', 100) } : {}),
     ...(value.agentVersion === 1 || value.agentVersion === 2 ? { agentVersion: value.agentVersion, allowSearch: value.allowSearch === true } : {}),
     ...(value.workspaceRevision === undefined ? {} : { workspaceRevision: field(value, 'workspaceRevision', 80) }),
     ...(attachment ? { attachment } : {}), ...(value.turnOnly === true ? { turnOnly: true as const } : {}),
     ...(value.attachmentBasis === undefined ? {} : { attachmentBasis: field(value, 'attachmentBasis', 64) }),
     ...(value.currentObject === undefined ? {} : { currentObject: studyCurrentObject(value.currentObject) }),
-    ...(accountRevision ? { accountRevision } : {}),
-    ...(value.accountConfirmation === 1 && accountRevision ? { accountConfirmation: 1 as const } : {}),
+    ...(accountRevision ? { accountRevision } : {}), ...(value.accountConfirmation === 1 && accountRevision ? { accountConfirmation: 1 as const } : {}),
     ...(value.providerId === undefined ? {} : { providerId: field(value, 'providerId', 100) }),
     ...(value.protocol === undefined ? {} : { protocol: field(value, 'protocol', 32) }),
     ...(value.mcpRevision === undefined ? {} : { mcpRevision: field(value, 'mcpRevision', 64) }),
     ...(value.mcpGrants === undefined ? {} : { mcpGrants: studyMcpGrants(value.mcpGrants) }),
-    model: field(value, 'model', 200),
-    ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: field(value, 'reasoningEffort', 40) }),
+    model: field(value, 'model', 200), ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: field(value, 'reasoningEffort', 40) }),
     baseUrl: field(value, 'baseUrl', 2000),
   };
 }
@@ -103,19 +92,15 @@ export function studyTurnForRouting(turn: ReturnType<typeof studyTurn>) {
 }
 
 export type StudyTurnReplay = {
-  selected?: string; session: string; parent: string | null; answer: string | null;
-  attachment?: ReturnType<typeof studyAttachmentRequest> | undefined;
+  selected?: string; session: string; parent: string | null; answer: string | null; attachment?: ReturnType<typeof studyAttachmentRequest> | undefined;
   grants: ReturnType<typeof studyMcpGrants>; currentObject: StudyCurrentObjectSelection | undefined; allowBackgroundUnderstanding: boolean;
 };
 
 export const matchesStudyTurnReplay = (existing: ReturnType<typeof studyTurn>, r: StudyTurnReplay) =>
   existing.sessionId === r.session && existing.parentId === r.parent && existing.answer === r.answer &&
   (!r.selected || existing.caseId === r.selected) && JSON.stringify(existing.mcpGrants ?? []) === JSON.stringify(r.grants) &&
-  existing.currentObject?.kind === r.currentObject?.kind && existing.currentObject?.id === r.currentObject?.id &&
-  existing.currentObject?.rev === r.currentObject?.rev &&
-  (existing.turnOnly && r.attachment && !('text' in r.attachment)
-    ? existing.attachment?.id === r.attachment.id && existing.attachment.mode === r.attachment.mode
-    : JSON.stringify(existing.attachment) === JSON.stringify(r.attachment)) &&
+  existing.currentObject?.kind === r.currentObject?.kind && existing.currentObject?.id === r.currentObject?.id && existing.currentObject?.rev === r.currentObject?.rev &&
+  (existing.turnOnly && r.attachment && !('text' in r.attachment) ? existing.attachment?.id === r.attachment.id && existing.attachment.mode === r.attachment.mode : JSON.stringify(existing.attachment) === JSON.stringify(r.attachment)) &&
   (existing.allowBackgroundUnderstanding ?? false) === r.allowBackgroundUnderstanding;
 
 export const turnAllowsBackgroundUnderstanding = (fact: FactSnapshot) =>
@@ -126,8 +111,7 @@ export function studyAttachment(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
   const selection = value.selection === undefined ? undefined : object(value.selection);
-  if (selection && (!isPositiveRevision(selection.materialRev) || !isPositiveRevision(selection.intakeRev) ||
-      (selection.once !== undefined && selection.once !== true))) throw new Error('选段版本无效');
+  if (selection && (!isPositiveRevision(selection.materialRev) || !isPositiveRevision(selection.intakeRev) || (selection.once !== undefined && selection.once !== true))) throw new Error('选段版本无效');
   return {
     id: factId(field(value, 'id')), title: field(value, 'title', 240), text: field(value, 'text', 16_000), mode: value.mode as 'ask' | 'prepare',
     ...(selection ? { selection: { materialRev: selection.materialRev as number, intakeRev: selection.intakeRev as number, ...(selection.once === true ? { once: true as const } : {}) } } : {}),
@@ -144,9 +128,9 @@ export function offlinePackRecord(input: unknown) {
   const value = object(input);
   const id = field(value, 'id', 120);
   const { rev, choice, result } = value;
-  if (!/^pack\/[a-z-]+$/.test(id) || !isPositiveRevision(rev) ||
-      typeof choice !== 'number' || !Number.isSafeInteger(choice) || choice < 0 ||
-      (result !== 'correct' && result !== 'incorrect')) throw new Error('内置活动提交无效。');
+  if (!/^pack\/[a-z-]+$/.test(id) || !isPositiveRevision(rev) || typeof choice !== 'number' || !Number.isSafeInteger(choice) || choice < 0 || (result !== 'correct' && result !== 'incorrect')) {
+    throw new Error('内置活动提交无效。');
+  }
   return { id, rev, choice, result };
 }
 
@@ -154,15 +138,10 @@ export const studyRecord = (input: unknown) => {
   const value = object(input);
   return { title: field(value, 'title', 240), text: field(value, 'text') };
 };
-
 export const studyRecordFact = (input: unknown) => {
   const value = object(input);
-  return {
-    ...studyRecord(value),
-    ...(value.offlinePack === undefined ? {} : { offlinePack: offlinePackRecord(value.offlinePack), submittedAt: new Date(field(value, 'submittedAt', 40)).toISOString() }),
-  };
+  return { ...studyRecord(value), ...(value.offlinePack === undefined ? {} : { offlinePack: offlinePackRecord(value.offlinePack), submittedAt: new Date(field(value, 'submittedAt', 40)).toISOString() }) };
 };
-
 export const creation = <T>(value: (data: unknown) => T) => ({
   parse(input: unknown) {
     const rec = object(input);

@@ -1,16 +1,15 @@
-import { FactNotFoundError, defineCommand, factId, stableId, type FactId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, stableId, type FactId, type FactWrite } from '@mangekyo/kernel';
 import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../views/asset-contract.ts';
 import materialFact from '../facts/material.ts';
 import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
 import {
-  assetType, confirmIntakeQuestionsCommand, intakeConceptId, intakeConceptScope, IntakeQuestionConfirmConflict,
+  assetType, confirmIntakeQuestionsCommand, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
+  resolveIntakeConceptEntity,
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
-import {
-  contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
-} from '../views/knowledge-entity.ts';
-import { hasPurpose, isPlainObject } from '../views/parse.ts';
+import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
+import { findFact, hasPurpose, isPlainObject, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../question-public-capture.ts';
 import { createQuestionWrites, writeQuestion } from '../views/question-writes.ts';
 
@@ -28,33 +27,19 @@ export default defineCommand({
     };
     requirePurpose(material.purpose, '这份材料');
     const basis = [{ id: material.ref.id, rev: material.ref.rev, epoch: material.accessEpoch, type: materialType }];
-    const find = (id: FactId) => ctx.read.fact(id, { mode: 'following' }).catch(error => {
-      if (!(error instanceof FactNotFoundError)) throw error;
-    });
+    const find = (id: FactId) => findFact(ctx.read, id);
     const intake = await find(factId(stableId('intake-document', input.materialId)));
-    if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) {
-      throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
-    }
+    if (input.expectedIntakeRev !== undefined && intake?.ref.rev !== input.expectedIntakeRev) throw new IntakeQuestionConfirmConflict('题卡已更新，请重新核对。');
     const diagramPaths = new Map(intake?.type === intakeDiagramSourceType && isPlainObject(intake.value) &&
       intake.value.materialId === input.materialId ? intakeDiagramAnchors(intake.value).map(({ draftId, path }) => [draftId, path]) : []);
     const withDiagram = (asset: QuestionAsset, draftId: string): QuestionAsset => {
       const path = diagramPaths.get(draftId);
       if (!intake || !path) return asset;
       requirePurpose(intake.purpose, '原件');
-      const image: Block = {
-        id: 'diagram', parentId: asset.promptBlockId,
-        body: { kind: 'image', alt: '原卷图式', source: { fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path } } },
-      };
-      return {
-        ...asset, blocks: [...asset.blocks, image],
-        basis: [...(asset.basis ?? []), { id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intakeDiagramSourceType }],
-      };
+      const image: Block = { id: 'diagram', parentId: asset.promptBlockId, body: { kind: 'image', alt: '原卷图式', source: { fact: intake.ref, type: intakeDiagramSourceType, anchor: { kind: 'path', path } } } };
+      return { ...asset, blocks: [...asset.blocks, image], basis: [...(asset.basis ?? []), { id: intake.ref.id, rev: intake.ref.rev, epoch: intake.accessEpoch, type: intakeDiagramSourceType }] };
     };
-
-    const writes: FactWrite[] = [];
-    const knownConcepts = new Map<string, KnowledgeSourceUse>();
-    const seenEdges = new Set<FactId>();
-    const newQuestions = new Map<FactId, QuestionAsset>();
+    const [writes, knownConcepts, seenEdges, newQuestions] = [[] as FactWrite[], new Map<string, KnowledgeSourceUse>(), new Set<FactId>(), new Map<FactId, QuestionAsset>()];
     const freshUse = (id: FactId) => sourceUse({ id, rev: 1, accessEpoch: '0' });
 
     const conceptUse = async (tag: string) => {
@@ -62,20 +47,14 @@ export default defineCommand({
       const normalized = normalizeKnowledgeName(name);
       const cached = knownConcepts.get(normalized);
       if (cached) return cached;
-      const named = await openKnowledgeName(ctx.read, 'concept', name);
-      const id = named?.snapshot.ref.id ?? await intakeConceptId(name);
-      const opened = named ?? (await find(id) ? await openKnowledgeEntity(ctx.read, id) : undefined);
-      let use = freshUse(id);
-      if (opened) {
-        if (opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
-        requirePurpose(opened.snapshot.purpose, '已有概念节点');
-        use = sourceUse({ id, rev: opened.snapshot.ref.rev, accessEpoch: opened.snapshot.accessEpoch });
-      } else {
-        writes.push(
-          { kind: 'create', id, factType: assetType, data: parseAsset({ kind: 'concept', title: name, aliases: [], merged_into: null, blocks: [], basis }), purpose },
-          { kind: 'create', id: await knowledgeNameId('concept', name), factType: knowledgeNameType, data: { kind: 'concept', normalized, entityId: id }, purpose },
-        );
-      }
+      const { id, opened } = await resolveIntakeConceptEntity(ctx.read, name);
+      if (opened && opened.entity.kind !== 'concept') throw new IntakeQuestionConfirmConflict('概念标识已被其他记录占用。');
+      if (opened) requirePurpose(opened.snapshot.purpose, '已有概念节点');
+      else writes.push(
+        { kind: 'create', id, factType: assetType, data: parseAsset({ kind: 'concept', title: name, aliases: [], merged_into: null, blocks: [], basis }), purpose },
+        { kind: 'create', id: await knowledgeNameId('concept', name), factType: knowledgeNameType, data: { kind: 'concept', normalized, entityId: id }, purpose },
+      );
+      const use = opened ? sourceUseOf(opened.snapshot) : freshUse(id);
       knownConcepts.set(normalized, use);
       return use;
     };
@@ -96,12 +75,11 @@ export default defineCommand({
           requirePurpose(existing.purpose, '已有题目');
           await checkTextbookBasis(ctx.read, saved.basis ?? []);
         }
-        return sourceUse({ id, rev: existing.ref.rev, accessEpoch: existing.accessEpoch });
+        return sourceUseOf(existing);
       }
       const prepared = questionAsset(asset);
       writes.push(...(stagedParent && newQuestions.has(stagedParent)
-        ? await createQuestionWrites(ctx, id, prepared, purpose)
-        : await writeQuestion(ctx, { id, asset: prepared, teaching }, 'revise')));
+        ? await createQuestionWrites(ctx, id, prepared, purpose) : await writeQuestion(ctx, { id, asset: prepared, teaching }, 'revise')));
       newQuestions.set(id, prepared);
       return freshUse(id);
     };
@@ -115,22 +93,19 @@ export default defineCommand({
     });
 
     const edge = async (kind: 'targets_concept' | 'part_of', from: KnowledgeSourceUse, to: KnowledgeSourceUse, order?: number) => {
-      const id = kind === 'targets_concept' ? await intakeQuestionConceptEdgeId(from.id, to.id)
-        : await contentStableId(knowledgeEdgeType, kind, from.id, to.id);
+      const id = kind === 'targets_concept' ? await intakeQuestionConceptEdgeId(from.id, to.id) : await contentStableId(knowledgeEdgeType, kind, from.id, to.id);
       if (seenEdges.has(id)) return;
       const existing = await find(id);
       if (existing) {
         if (existing.type !== knowledgeEdgeType) throw new IntakeQuestionConfirmConflict('知识边标识已被其他记录占用。');
         parseKnowledgeEdge(existing.value);
-      } else {
-        writes.push({
-          kind: 'create', id, factType: knowledgeEdgeType, purpose,
-          data: parseKnowledgeEdge({
-            kind, from: { kind: 'question', sourceUse: from }, to: { kind: kind === 'part_of' ? 'question' : 'concept', sourceUse: to },
-            sourceUses: [from, to], scope: order === undefined ? intakeConceptScope : `question-part:${order}`,
-          }),
-        });
-      }
+      } else writes.push({
+        kind: 'create', id, factType: knowledgeEdgeType, purpose,
+        data: parseKnowledgeEdge({
+          kind, from: { kind: 'question', sourceUse: from }, to: { kind: kind === 'part_of' ? 'question' : 'concept', sourceUse: to },
+          sourceUses: [from, to], scope: order === undefined ? intakeConceptScope : `question-part:${order}`,
+        }),
+      });
       seenEdges.add(id);
     };
 
@@ -145,9 +120,7 @@ export default defineCommand({
         if (item.confirmedAnswer !== undefined) {
           const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
           if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
-          if (questionPrompt(saved) !== fullPrompt || !saved.basis?.some(s => s.id === material.ref.id)) {
-            throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
-          }
+          if (questionPrompt(saved) !== fullPrompt || !saved.basis?.some(s => s.id === material.ref.id)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
           const referenceId = await intakeAnswerReferenceId(id);
           const existing = await find(referenceId);
           const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev: use.rev, answer: item.confirmedAnswer });
@@ -158,26 +131,19 @@ export default defineCommand({
               if (item.expectedReferenceRev !== existing.ref.rev) throw new IntakeQuestionConfirmConflict('参考答案已变化，请刷新后再更正。');
               writes.push({ kind: 'correct', id: referenceId, expectedRev: existing.ref.rev, data });
             }
-          } else if (!existing && item.expectedReferenceRev === undefined) {
-            writes.push({ kind: 'create', id: referenceId, factType: intakeAnswerReferenceType, data, purpose: ['storage'] });
-          } else {
-            throw new IntakeQuestionConfirmConflict('参考答案标识已占用。');
-          }
+          } else if (!existing && item.expectedReferenceRev === undefined) writes.push({ kind: 'create', id: referenceId, factType: intakeAnswerReferenceType, data, purpose: ['storage'] });
+          else throw new IntakeQuestionConfirmConflict('参考答案标识已占用。');
         }
         await link(use);
         continue;
       }
       const shared = item.sharedMaterial;
       const parentId = item.parts?.length ? id : await contentStableId('content.intakeSharedMaterial', input.materialId, String(material.ref.rev), shared!.text);
-      const parentPrompt = item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text;
-      const stem = stemAsset(shared?.title ?? item.title, parentPrompt);
+      const stem = stemAsset(shared?.title ?? item.title, item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text);
       const parent = await save(parentId, item.parts?.length ? withDiagram(stem, item.draftId) : stem, false, undefined, true);
       for (const [index, part] of (item.parts ?? [undefined]).entries()) {
         const partId = part ? await intakeQuestionId(input.materialId, item.draftId, part.partId) : id;
-        const asset = buildSubQuestionAsset({
-          learner: ctx.learner, parent, title: part ? `${item.title} ${part.label}` : item.title,
-          prompt: part ? `${part.label} ${part.prompt}` : fullPrompt,
-        });
+        const asset = buildSubQuestionAsset({ learner: ctx.learner, parent, title: part ? `${item.title} ${part.label}` : item.title, prompt: part ? `${part.label} ${part.prompt}` : fullPrompt });
         const tied = { ...asset, basis: [...(asset.basis ?? []), ...basis] };
         const use = await save(partId, part ? tied : withDiagram(tied, item.draftId), true, parentId);
         await edge('part_of', use, parent, part ? index + 1 : undefined);

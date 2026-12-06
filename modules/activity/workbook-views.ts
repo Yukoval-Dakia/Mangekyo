@@ -1,33 +1,23 @@
 import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { factId, listFactIds, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
+import { factId, listFactIds, type FactId, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
 import type { AssessmentResult } from './views/assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { openFactOrNull } from './validation.ts';
-import {
-  currentWorkbookScore, workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary, type ReviewEntry,
-} from './views/workbook.ts';
+import { asReadTx, openFactOrNull } from './validation.ts';
+import { currentWorkbookScore, workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary, type ReviewEntry } from './views/workbook.ts';
 import { projectWorkbookAttemptAttachments } from './views/workbook-attachments.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
-import {
-  openWorkbookCorrectionSource, sameWorkbookCorrectionAttempt, workbookCorrectionItems, type readWorkbookCorrections,
-} from './workbook-correction.ts';
+import { openWorkbookCorrectionSource, sameWorkbookCorrectionAttempt, workbookCorrectionItems, type readWorkbookCorrections } from './workbook-correction.ts';
 import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch,
-  type WorkbookAttempt, type WorkbookDetail, type WorkbookPaper, type WorkbookQuestionView,
-  type WorkbookRubricAssessmentView, type WorkbookSourceView, type WorkbookSummary,
+  type WorkbookAttempt, type WorkbookDetail, type WorkbookPaper, type WorkbookQuestionView, type WorkbookRubricAssessmentView, type WorkbookSourceView, type WorkbookSummary,
 } from './views/workbook-values.ts';
 
-export {
-  formalDiagnosisSummary, ridingReview, workbookDiagnosisView,
-  type DiagnosisValue, type ReviewEntry, type WorkbookDiagnosisContext,
-} from './views/workbook.ts';
+export { formalDiagnosisSummary, ridingReview, workbookDiagnosisView, type DiagnosisValue, type ReviewEntry, type WorkbookDiagnosisContext } from './views/workbook.ts';
 
 export async function readWorkbookAttempts(
   tx: ActivityEvidenceReadScope, read: ReadContext, unavailable: (error: unknown) => boolean, paperId?: FactId,
 ): Promise<{ id: FactId; rev: Revision; attempt: WorkbookAttempt; fact: FactSnapshot; appeals?: WorkbookAppealGrades }[]> {
-  const ids = await listFactIds(tx as unknown as ReadTransaction, {
-    types: [workbookAttemptType], ...(paperId !== undefined ? { jsonField: ['paperId', paperId] as const } : {}), order: 'created_desc',
-  });
+  const ids = await listFactIds(asReadTx(tx), { types: [workbookAttemptType], ...(paperId !== undefined ? { jsonField: ['paperId', paperId] as const } : {}), order: 'created_desc' });
   const attempts: Awaited<ReturnType<typeof readWorkbookAttempts>> = [];
   for (const id of ids) {
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
@@ -41,8 +31,7 @@ export async function readWorkbookAttempts(
 
 export async function readWorkbookSummaries(
   paperIds: readonly FactId[], attempts: readonly { attempt: WorkbookAttempt }[],
-  openPaper: (id: FactId) => Promise<WorkbookPaper>, openSource: (id: string) => Promise<WorkbookSourceView>,
-  unavailable: (error: unknown) => boolean,
+  openPaper: (id: FactId) => Promise<WorkbookPaper>, openSource: (id: string) => Promise<WorkbookSourceView>, unavailable: (error: unknown) => boolean,
 ): Promise<WorkbookSummary[]> {
   const grouped = workbookAttemptUsage(attempts);
   const summaries: WorkbookSummary[] = [];
@@ -55,27 +44,26 @@ export async function readWorkbookSummaries(
   return summaries;
 }
 
-export async function projectWorkbookDetail<
-  Question extends WorkbookQuestionView, Formal extends { score?: { earned: number; maximum: number } | null },
->(
+export async function projectWorkbookDetail<Question extends WorkbookQuestionView, Formal extends { score?: { earned: number; maximum: number } | null }>(
   id: FactId, revision: Revision, paper: WorkbookPaper, source: WorkbookSourceView | null, sealedPractice: boolean,
-  reads: {
-    attempts: Awaited<ReturnType<typeof readWorkbookAttempts>>;
-    assessments: ReadonlyMap<string, WorkbookRubricAssessmentView[]>; read: ReadContext;
-    unavailable(error: unknown): boolean; corrections: Awaited<ReturnType<typeof readWorkbookCorrections>>;
+  data: {
+    questions: Question[]; attempts: Awaited<ReturnType<typeof readWorkbookAttempts>>;
+    assessments: ReadonlyMap<string, WorkbookRubricAssessmentView[]>; corrections: Awaited<ReturnType<typeof readWorkbookCorrections>>; read: ReadContext;
+  },
+  resolve: {
     frozenAttempt(fact: FactSnapshot, attempt: WorkbookAttempt): Promise<{ questions: Question[]; paperRev?: Revision } | undefined>;
     formalAssessment(paper: WorkbookPaper, ref: { id: FactId; rev: Revision }): Promise<{ view: Formal; result: AssessmentResult | undefined } | undefined>;
-    questions(): Promise<Question[]>;
   },
+  unavailable: (error: unknown) => boolean,
 ) {
-  const sources = withWorkbookWorkspaceBasis(reads.read);
+  const sources = withWorkbookWorkspaceBasis(data.read);
   const attempts: (WorkbookDetail['attempts'][number] & { rev: Revision; questions: Question[]; paperRev?: Revision; formalAssessment?: Formal })[] = [];
-  for (const { id: attemptId, rev, attempt, fact, appeals } of reads.attempts) {
-    const frozen = await reads.frozenAttempt(fact, attempt);
+  for (const { id: attemptId, rev, attempt, fact, appeals } of data.attempts) {
+    const frozen = await resolve.frozenAttempt(fact, attempt);
     if (!frozen) continue;
-    const formal = await reads.formalAssessment(attempt.paper, { id: attemptId, rev });
-    const view = workbookAttemptView(attemptId, attempt, reads.assessments.get(attemptId) ?? [], formal?.result, appeals);
-    const questionAttachments = await projectWorkbookAttemptAttachments(reads.read, attempt, reads.unavailable);
+    const formal = await resolve.formalAssessment(attempt.paper, { id: attemptId, rev });
+    const view = workbookAttemptView(attemptId, attempt, data.assessments.get(attemptId) ?? [], formal?.result, appeals);
+    const questionAttachments = await projectWorkbookAttemptAttachments(data.read, attempt, unavailable);
     const eligible = frozen.paperRev === undefined ? [] : workbookCorrectionItems(attempt, view.assessments, formal?.result, appeals);
     const correctionItemIds: string[] = [];
     for (const question of attempt.paper.questions) {
@@ -83,20 +71,17 @@ export async function projectWorkbookDetail<
       try {
         await openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
         correctionItemIds.push(question.id);
-      } catch (error) { if (!(reads.unavailable(error) || error instanceof WorkbookSourceMismatch)) throw error; }
+      } catch (error) { if (!(unavailable(error) || error instanceof WorkbookSourceMismatch)) throw error; }
     }
-    const correctedItemIds = correctionItemIds.filter(itemId =>
-      reads.corrections.get(attemptId)?.some(saved => saved.itemId === itemId && sameWorkbookCorrectionAttempt(saved, fact)));
+    const correctedItemIds = correctionItemIds.filter(itemId => data.corrections.get(attemptId)?.some(saved => saved.itemId === itemId && sameWorkbookCorrectionAttempt(saved, fact)));
     attempts.push({
       ...view, ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
       ...(correctionItemIds.length ? { correctionItemIds } : {}), ...(correctedItemIds.length ? { correctedItemIds } : {}),
-      ...(formal ? {
-        formalAssessment: appeals?.size ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null } : formal.view,
-      } : {}),
+      ...(formal ? { formalAssessment: appeals?.size ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null } : formal.view } : {}),
     });
   }
   return {
-    id, revision, title: paper.title, savedAt: paper.savedAt, source, questions: await reads.questions(), attempts,
+    id, revision, title: paper.title, savedAt: paper.savedAt, source, questions: data.questions, attempts,
     ...(sealedPractice ? { sealedPractice: true as const } : { pacingVersion: 1 as const }),
     ...(paper.assessmentRelease ? { assessmentReleaseRef: paper.assessmentRelease.releaseRef } : {}),
   };
@@ -113,8 +98,7 @@ export async function projectWorkbookReview(
   for (const { id, rev, attempt, appeals } of attempts) {
     if (!available.has(attempt.paperId)) available.set(attempt.paperId, await paperAvailable(attempt.paperId));
     if (!available.get(attempt.paperId)) continue;
-    const formal = rev !== undefined && attempt.paper.assessmentRelease && formalAssessment
-      ? await formalAssessment(attempt.paper, { id, rev }) : undefined;
+    const formal = rev !== undefined && attempt.paper.assessmentRelease && formalAssessment ? await formalAssessment(attempt.paper, { id, rev }) : undefined;
     result.push(...workbookMistakes(attempt, assessments.get(id) ?? [], seen, formal, appeals));
   }
   return result;

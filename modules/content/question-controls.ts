@@ -4,27 +4,19 @@ import { isPlainObject } from './views/parse.ts';
 
 function publicV2AnswerControls(view: JsonObject, slots: readonly AnswerSlot[]): JsonObject | undefined {
   const normalized = normalizeArtifact(view);
-  if (!normalized.ok || normalized.view.version !== 2) return undefined;
-  if (!verifyArtifactSecurityAndBindings(normalized.view).ok) return undefined;
+  if (!normalized.ok || normalized.view.version !== 2 || !verifyArtifactSecurityAndBindings(normalized.view).ok) return undefined;
   const expected = new Map(slots.map(slot => [slot.slotId, slot]));
   const controls: JsonObject[] = [];
   for (const cap of normalized.view.capture?.slots ?? []) {
     if (!expected.has(cap.id)) return undefined;
     controls.push({ kind: 'capture', id: cap.id, label: cap.label, inputKind: cap.kind });
   }
-  for (const section of normalized.view.sections) {
-    for (const node of section.nodes) {
-      if (!expected.has(node.id)) continue;
-      if (node.kind === 'selection') {
-        if (node.selected.length > 0) return undefined;
-        controls.push({
-          kind: 'selection', id: node.id, label: node.label, layout: node.layout,
-          items: node.items.map(item => ({ id: item.id, label: item.label })), tail: node.tail,
-        });
-      } else if (node.kind === 'note') {
-        controls.push({ kind: 'note', id: node.id, label: node.label });
-      }
-    }
+  for (const node of normalized.view.sections.flatMap(s => s.nodes)) {
+    if (!expected.has(node.id)) continue;
+    if (node.kind === 'selection') {
+      if (node.selected.length > 0) return undefined;
+      controls.push({ kind: 'selection', id: node.id, label: node.label, layout: node.layout, items: node.items.map(i => ({ id: i.id, label: i.label })), tail: node.tail });
+    } else if (node.kind === 'note') controls.push({ kind: 'note', id: node.id, label: node.label });
   }
   const covered = new Set(controls.map(c => String(c.id)));
   return expected.size > 0 && ![...expected.keys()].every(id => covered.has(id)) ? undefined : { version: 2, controls };

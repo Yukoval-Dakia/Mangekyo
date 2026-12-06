@@ -1,6 +1,6 @@
 import { factId } from '@mangekyo/kernel';
 import type { PaperBox } from './paper-process.ts';
-import { captureInt, captureObject, paperMarker, sha256, sha256Hex } from './parse.ts';
+import { captureInt, captureObject, compact, paperMarker, sha256, sha256Hex } from './parse.ts';
 
 export const anchoredPdfVersion = 'anchored-pdf-v1';
 export const anchoredPdfMaxPages = 16;
@@ -25,50 +25,33 @@ export type PdfContent =
   | { readonly kind: 'image'; readonly alt: string; readonly crop: PdfCropRef }
   | { readonly kind: 'drawing'; readonly drawing: PdfDiagram };
 export type PdfPrintPiece = {
-  readonly blockId: string;
-  readonly itemId: string | null;
-  readonly text: string;
-  readonly pdfSlots?: readonly PdfSlotSpec[];
-  readonly pdfContent?: readonly PdfContent[];
-  readonly pdfMaterials?: readonly (PdfPrintPiece & { readonly itemId: null })[];
-  readonly continuation?: string;
+  readonly blockId: string; readonly itemId: string | null; readonly text: string;
+  readonly pdfSlots?: readonly PdfSlotSpec[]; readonly pdfContent?: readonly PdfContent[];
+  readonly pdfMaterials?: readonly (PdfPrintPiece & { readonly itemId: null })[]; readonly continuation?: string;
 };
 type PrintPage = { readonly number: number; readonly pieces: readonly PdfPrintPiece[] };
 type PrintText = { readonly x: number; readonly y: number; readonly text: string; readonly size: number; readonly width?: number };
 export type PdfSlot = {
-  readonly itemId: string;
-  readonly slotId: string;
-  readonly number: string;
-  readonly index: number;
-  readonly page: number;
-  readonly bbox: PaperBox;
+  readonly itemId: string; readonly slotId: string; readonly number: string;
+  readonly index: number; readonly page: number; readonly bbox: PaperBox;
 } & ({ readonly slotKind: 'answer' } | { readonly slotKind: 'diagram_overlay'; readonly diagram: PdfDiagram });
 type PdfPageLayout = {
-  readonly page: number;
-  readonly width: number;
-  readonly height: number;
-  readonly text: readonly PrintText[];
-  readonly slots: readonly PdfSlot[];
+  readonly page: number; readonly width: number; readonly height: number;
+  readonly text: readonly PrintText[]; readonly slots: readonly PdfSlot[];
   readonly rules?: readonly PaperBox[];
   readonly images?: readonly { readonly bbox: PaperBox; readonly crop: PdfCropRef }[];
   readonly drawings?: readonly { readonly bbox: PaperBox; readonly drawing: PdfDiagram }[];
 };
 type PageLayoutManifest = {
-  readonly version: typeof anchoredPdfVersion;
-  readonly issuanceId: string;
-  readonly paperRev: number;
-  readonly pages: readonly PdfPageLayout[];
-  readonly layoutHash: string;
+  readonly version: typeof anchoredPdfVersion; readonly issuanceId: string;
+  readonly paperRev: number; readonly pages: readonly PdfPageLayout[]; readonly layoutHash: string;
 };
 export type PdfAnchor = ReturnType<typeof paperMarker> & {
-  readonly attemptId: ReturnType<typeof factId>;
-  readonly paperRev: number;
-  readonly layoutHash: string;
+  readonly attemptId: ReturnType<typeof factId>; readonly paperRev: number; readonly layoutHash: string;
 };
 
-function encodePdfMarker(anchor: PdfAnchor, corner: number) {
-  return ['MK1', anchor.issuanceId, anchor.attemptId, anchor.paperRev, anchor.page, anchor.layoutHash, corner].join('.');
-}
+const encodePdfMarker = (anchor: PdfAnchor, corner: number) =>
+  ['MK1', anchor.issuanceId, anchor.attemptId, anchor.paperRev, anchor.page, anchor.layoutHash, corner].join('.');
 
 export function decodePdfMarker(value: string) {
   const [version, issuanceId, attemptId, rev, page, layoutHash, corner, ...rest] = value.split('.');
@@ -78,8 +61,7 @@ export function decodePdfMarker(value: string) {
   }
   return {
     anchor: {
-      ...paperMarker({ issuanceId, page: Number(page) }),
-      attemptId: factId(attemptId),
+      ...paperMarker({ issuanceId, page: Number(page) }), attemptId: factId(attemptId),
       paperRev: captureInt(Number(rev), 1, Number.MAX_SAFE_INTEGER, '卷面版本'),
       layoutHash: sha256(layoutHash?.toLowerCase()),
     },
@@ -89,8 +71,7 @@ export function decodePdfMarker(value: string) {
 
 export function pdfPageMarks(
   manifest: Pick<PageLayoutManifest, 'issuanceId' | 'paperRev' | 'layoutHash'>,
-  attemptId: string,
-  sheet: Pick<PdfPageLayout, 'page' | 'width' | 'height'>,
+  attemptId: string, sheet: Pick<PdfPageLayout, 'page' | 'width' | 'height'>,
 ) {
   const anchor = { ...paperMarker({ issuanceId: manifest.issuanceId, page: sheet.page }), attemptId: factId(attemptId), paperRev: manifest.paperRev, layoutHash: manifest.layoutHash };
   const right = sheet.width - markerInset - markerSize;
@@ -165,9 +146,7 @@ function placePage(sheet: PrintPage, title: string, indices: Map<string, number>
     let y = top;
     for (const block of blocks) {
       if (block.kind === 'text' || block.kind === 'formula') {
-        y = block.kind === 'text'
-          ? addText(block.text, left, y, span)
-          : addText(block.text, left + 8, y + 2, span - 8) + 4;
+        y = block.kind === 'text' ? addText(block.text, left, y, span) : addText(block.text, left + 8, y + 2, span - 8) + 4;
       } else if (block.kind === 'table') y = addTable(block.rows, left, y, span);
       else {
         const height = Math.min(144, span * 0.6);
@@ -207,12 +186,12 @@ function placePage(sheet: PrintPage, title: string, indices: Map<string, number>
   if (height > 2400) throw new AnchoredPdfError('这一页内容过多，请减小纸卷每页行数后重新发行。');
   addText('草稿区', margin, scratch, width, 10);
   addText(String(page), pageWidth / 2 - 6, height - 37, 40, 10);
-  return {
+  return compact({
     page, width: pageWidth, height, text, slots,
-    ...(rules.length ? { rules } : {}),
-    ...(images.length ? { images } : {}),
-    ...(drawings.length ? { drawings } : {}),
-  };
+    rules: rules.length ? rules : undefined,
+    images: images.length ? images : undefined,
+    drawings: drawings.length ? drawings : undefined,
+  });
 }
 
 export function anchoredPdfPages(pieces: readonly PdfPrintPiece[]) {
@@ -266,10 +245,7 @@ export function anchoredClassroomPieces(value: unknown) {
 }
 
 export async function pageLayoutManifest(input: {
-  readonly issuanceId: string;
-  readonly paperRev: number;
-  readonly title: string;
-  readonly pages: readonly PrintPage[];
+  readonly issuanceId: string; readonly paperRev: number; readonly title: string; readonly pages: readonly PrintPage[];
 }): Promise<PageLayoutManifest> {
   if (input.pages.length === 0 || input.pages.length > anchoredPdfMaxPages) throw new AnchoredPdfError('PDF 卷面页数超出支持范围。');
   const indices = new Map<string, number>();
@@ -289,11 +265,10 @@ export function anchoredWorkbookSlots(item: Record<string, unknown> | undefined,
   const responseSlots = rows.length || !authored ? rows : [{ slotId: 'answer' }];
   const slots = responseSlots.flatMap((row, index): PdfSlotSpec[] => {
     if (typeof row.slotId !== 'string') return [];
-    return [{
-      slotId: row.slotId,
-      ...(rows.length > 1 ? { label: `(${index + 1})` } : {}),
-      ...(diagram && (target === row.slotId || (target === undefined && index === 0)) ? { diagram } : {}),
-    }];
+    return [compact({
+      slotId: row.slotId, label: rows.length > 1 ? `(${index + 1})` : undefined,
+      diagram: diagram && (target === row.slotId || (target === undefined && index === 0)) ? diagram : undefined,
+    })];
   });
   if (authored && diagram && typeof target === 'string' && !slots.some(slot => slot.slotId === target)) {
     return [...slots, { slotId: target, diagram }].map((slot, index) => ({ ...slot, label: `(${index + 1})` }));

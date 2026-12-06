@@ -27,7 +27,7 @@ import { readMemoryGateway } from '../memory-gateway.ts';
 import { purpose as teachingPurpose, stableId, studioLearner as learner } from '../../core/identity.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openWorkbookAssessment, workbookTextEvaluator } from '../../classroom-workbook/workbook-assessment.ts';
-import { buildPreSubmitPitfallRule, type PreSubmitPitfallRuleCandidate } from '../../classroom-workbook/workbook-pre-submit.ts';
+import { buildPreSubmitPitfallRule, type PreSubmitPitfallRuleCandidate } from '../../classroom-workbook/workbook.ts';
 import { loadStudioTestModule } from './modules.ts';
 import { displayPaperItems, studioPgTest } from './fixtures/studio-pg.ts';
 

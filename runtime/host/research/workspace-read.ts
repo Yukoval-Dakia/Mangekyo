@@ -1,30 +1,39 @@
+import { createHash } from 'node:crypto';
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
-import {
-  createBusScope, isFactUnavailable, parseManifest,
-  type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/index.ts';
+import { createBusScope, isFactUnavailable, parseManifest, type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/index.ts';
 import { workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
 import { readTeachingAttemptAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId, parseLearningReference, sourceRefV1 } from '../../../modules/activity/source-values.ts';
-import {
-  workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType,
-} from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType } from '../../../modules/activity/views/workbook-values.ts';
+import { parseWorkspaceSearch, projectWorkspaceSearchResult, queryStrings, runWorkspaceSearch, unappliedWorkspaceFilters, WorkspaceSearchError, type SearchFilters, type SearchQuery, type WorkspaceCandidateChannel } from '../../../modules/activity/workspace-search.ts';
 import { workspaceReadRecord } from '../../../modules/activity/workspace-source-projection.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
-import {
-  buildLearnerModelPayload, extractAssessmentManifestFacts, findUnsupportedWorkspaceQueryFields, validateWorkspaceGraphParams,
-} from '../../../modules/content/workspace-slice.ts';
+import { buildLearnerModelPayload, extractAssessmentManifestFacts, findUnsupportedWorkspaceQueryFields, validateWorkspaceGraphParams } from '../../../modules/content/workspace-slice.ts';
 import { readWorkbookAppealGrades } from '../../../modules/learner/views/workbook-appeal-grade.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, syntheticStudyRecords } from '../core/identity.ts';
-import { openKnowledgeEdge, openKnowledgeEdgeEvidence, readKnowledgeGraph } from '../knowledge/knowledge-graph.ts';
-import { resolveSource, type SourceAccess, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { openKnowledgeEdge, openKnowledgeEdgeEvidence, readKnowledgeGraph, resolveSource, sourcePurpose, sourceSearchExcerpt, type SourceAccess, type SourceTrack, type WorkspaceSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { trySync } from './research-shared.ts';
-import {
-  parseWorkspaceSearch, queryStrings, searchWorkspaceRecords, unappliedWorkspaceFilters,
-  WorkspaceSearchError, workspaceResult, type WorkspaceCandidateChannel,
-} from './workspace-search.ts';
+
+export { lexicalWorkspaceSql, parseWorkspaceSearch, queryStrings, trigramFunction, unappliedWorkspaceFilters, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds, WorkspaceSearchError, type WorkspaceCandidate, type WorkspaceCandidateChannel } from '../../../modules/activity/workspace-search.ts';
+
+const shortHash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
+export const workspaceResult = (source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) =>
+  projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);
+
+export const searchWorkspaceRecords = (tx: ReadTransaction, criteria: SearchQuery, access: SourceAccess, semantic?: WorkspaceCandidateChannel) =>
+  runWorkspaceSearch(tx, criteria, {
+    purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords],
+    async resolve(id) {
+      const opened: Parameters<SourceTrack>[] = [];
+      const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) });
+      if (!source) return undefined;
+      const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
+      return { source, ...(fact ? { fact } : {}), opened };
+    },
+    track: witness => access.track?.(...witness), excerpt: sourceSearchExcerpt, shortHash,
+  }, semantic);
 
 type Arguments = Record<string, unknown>;
 export type AssessmentSlot = Extract<ManifestInput, { kind: 'slot' }>;

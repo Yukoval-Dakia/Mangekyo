@@ -12,7 +12,7 @@ import { stableId, studioLearner as learner } from '../../core/identity.ts';
 import { loadStudioTestModule } from './modules.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openTakeaway } from '../../classroom-workbook/takeaway.ts';
-import { studioWorkbookEvidence } from '../../research/retention-workbook.ts';
+import { studioWorkbookEvidence } from '../../research/retention-posttest.ts';
 import { seedDerivationSlot, studioPgTest } from './fixtures/studio-pg.ts';
 
 const baseQuestions = [

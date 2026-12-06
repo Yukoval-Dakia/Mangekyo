@@ -1,12 +1,7 @@
 import { factId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
-import type {
-  AssessmentAnswerValue, AssessmentCriterion, AssessmentInputAddress, AssessmentRelease, AssessmentRevisionRef,
-} from '@mangekyo/module-content/views/assessment';
+import type { AssessmentAnswerValue, AssessmentCriterion, AssessmentInputAddress, AssessmentRelease, AssessmentRevisionRef } from '@mangekyo/module-content/views/assessment';
 import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
-import {
-  isPlainObject as plainObject, isPositiveRevision, isStorable as storable,
-  parseEnum, sameRevisionRef, scoreReleaseItem, textValue,
-} from '../validation.ts';
+import { isPlainObject as plainObject, isPositiveRevision, isStorable as storable, parseEnum, sameRevisionRef, scoreReleaseItem, textValue } from '../validation.ts';
 
 export {
   assessmentPublicationInput, assessmentRelease,
@@ -23,8 +18,7 @@ export const isAssessmentErrorStage = (value: unknown): value is AssessmentError
   typeof value === 'string' && (assessmentErrorStages as readonly string[]).includes(value);
 
 export function formalItemErrorStage(
-  outcomes: readonly { readonly itemId: string; readonly errorStage?: AssessmentErrorStage | undefined }[] | undefined,
-  itemId: string,
+  outcomes: readonly { readonly itemId: string; readonly errorStage?: AssessmentErrorStage | undefined }[] | undefined, itemId: string,
 ): AssessmentErrorStage | undefined {
   if (!outcomes) return undefined;
   const stages = [...new Set(outcomes.flatMap(e => e.itemId === itemId && e.errorStage !== undefined ? [e.errorStage] : []))];
@@ -51,12 +45,9 @@ export type AssessmentCriterionOutcome = { readonly itemId: string; readonly cri
   | { readonly state: 'partial'; readonly reason: string; readonly evidence: readonly AssessmentInputAddress[]; readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json }
   | { readonly state: (typeof unresolvedStates)[number]; readonly reason: string }
 );
-export type AssessmentResult = {
-  readonly releaseRef: AssessmentRevisionRef; readonly submissionRef: AssessmentRevisionRef; readonly outcomes: readonly AssessmentCriterionOutcome[];
-};
+export type AssessmentResult = { readonly releaseRef: AssessmentRevisionRef; readonly submissionRef: AssessmentRevisionRef; readonly outcomes: readonly AssessmentCriterionOutcome[] };
 export type FormalAssessmentCriterionValue = Pick<AssessmentCriterion, 'criterionId' | 'evaluator' | 'source' | 'maximum' | 'inputs'> & {
-  itemId: string; outcome: AssessmentCriterionOutcome['state'] | 'unknown'; earned?: number;
-  evidence?: readonly AssessmentInputAddress[]; grader_audit?: GraderAudit;
+  itemId: string; outcome: AssessmentCriterionOutcome['state'] | 'unknown'; earned?: number; evidence?: readonly AssessmentInputAddress[]; grader_audit?: GraderAudit;
   materialAnchors?: { criterionRef: string; paragraphId: string; charSpan: [number, number]; excerpt: string; quote?: string; materialQuote?: string }[];
 };
 export type FormalAssessmentValue = {
@@ -69,17 +60,15 @@ const record = (value: unknown, label: string, fields: readonly string[]): Recor
   return value;
 };
 const list = (value: unknown, label: string, allowEmpty = false): unknown[] => {
-  if (!Array.isArray(value) || (!allowEmpty && value.length === 0)) throw new Error(`${label}必须是列表。`);
+  if (!Array.isArray(value) || (!allowEmpty && !value.length)) throw new Error(`${label}必须是列表。`);
   return Array.from(value);
 };
-const text = (value: unknown, label: string): string =>
-  textValue(value, () => new Error(`${label}必须是非空文字。`), { preserveWhitespace: true, storageBeforeLength: true });
+const text = (value: unknown, label: string): string => textValue(value, () => new Error(`${label}必须是非空文字。`), { preserveWhitespace: true, storageBeforeLength: true });
 const token = (value: unknown, label: string): string => {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(value)) throw new Error(`${label}无效。`);
   return value;
 };
-const choice = <T extends string>(value: unknown, choices: readonly T[], label: string): T =>
-  parseEnum(value, choices, () => new Error(`${label}无效。`));
+const choice = <T extends string>(value: unknown, choices: readonly T[], label: string): T => parseEnum(value, choices, () => new Error(`${label}无效。`));
 const finite = (value: unknown, label: string): number => {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${label}必须是有限数值。`);
   return value;
@@ -105,14 +94,11 @@ function json(value: readonly unknown[], ancestors?: Set<object>): readonly Json
 function json(value: Record<string, unknown>, ancestors?: Set<object>): JsonObject;
 function json(value: unknown, ancestors?: Set<object>): Json;
 function json(value: unknown, ancestors = new Set<object>()): Json {
-  if (value === null || typeof value === 'boolean') return value;
-  if (typeof value === 'string' && storable(value)) return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value === null || typeof value === 'boolean' || (typeof value === 'string' && storable(value)) || (typeof value === 'number' && Number.isFinite(value))) return value;
   if (!plainObject(value) && !Array.isArray(value)) throw new Error('须提供可保存的 JSON 值。');
   if (ancestors.has(value)) throw new Error('JSON 值不能循环引用。');
   ancestors.add(value);
-  const parsed = Array.isArray(value)
-    ? Array.from(value, entry => json(entry, ancestors))
+  const parsed = Array.isArray(value) ? Array.from(value, entry => json(entry, ancestors))
     : Object.fromEntries(Object.entries(value).map(([k, entry]) => {
       if (!storable(k)) throw new Error('JSON 字段名无效。');
       return [k, json(entry, ancestors)];
@@ -129,9 +115,7 @@ const addresses = (value: unknown, label: string): AssessmentInputAddress[] =>
 function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
   if (kind === 'numeric') {
     const row = record(value, '数值作答', ['kind', 'value', 'unit']);
-    if ((typeof row.value !== 'number' && typeof row.value !== 'string') || numericAnswerRational(row.value) === null) {
-      throw new Error('作答数值必须是合法的数字。');
-    }
+    if ((typeof row.value !== 'number' && typeof row.value !== 'string') || numericAnswerRational(row.value) === null) throw new Error('作答数值必须是合法的数字。');
     return { kind, value: row.value, unit: row.unit === null ? null : text(row.unit, '作答单位') };
   }
   if (kind === 'text') return { kind, value: text(record(value, '文字作答', ['kind', 'value']).value, '文字作答') };
@@ -158,8 +142,7 @@ export function assessmentSubmission(value: unknown, release: {
   matchRef(releaseRef, release.releaseRef, '提交的发放');
   const answers = unique(list(row.answers, '提交作答', true).map(entry => {
     const answer = record(entry, '作答', ['itemId', 'slotId', 'path', 'schemaVersion', 'value']);
-    const itemId = token(answer.itemId, '题目标识');
-    const address = inputAddress(answer);
+    const [itemId, address] = [token(answer.itemId, '题目标识'), inputAddress(answer)];
     const slot = release.items.find(item => item.itemId === itemId)?.slots.find(s => s.slotId === address.slotId);
     const field = slot?.fields.find(f => f.path === address.path);
     if (!slot || !field) throw new Error(`题目 ${itemId} 的作答位或路径未声明。`);
@@ -174,42 +157,28 @@ function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarn
   const row = record(value, '阅卷核验', ['matched', 'proportion', 'earned', 'precisionMismatches']);
   const params = criterion.parameters;
   if (criterion.evaluator.id !== 'numeric-equivalence' || criterion.evaluator.version !== '1' || !plainObject(params) ||
-      !precisionFields.some(f => Object.hasOwn(params, f)) || typeof row.matched !== 'boolean') {
-    throw new Error('阅卷核验须对应冻结的数值精度标准。');
-  }
+      !precisionFields.some(f => Object.hasOwn(params, f)) || typeof row.matched !== 'boolean') throw new Error('阅卷核验须对应冻结的数值精度标准。');
   const mismatches = unique(list(row.precisionMismatches, '精度差异', true).map(entry => {
     const m = record(entry, '精度差异', ['field', 'expected', 'actual']);
     const field = choice(m.field, precisionFields, '精度项');
     const { expected, actual } = m;
     if (typeof expected !== 'number' || !Number.isSafeInteger(expected) || expected !== params[field] ||
-        (actual !== null && (typeof actual !== 'number' || !Number.isSafeInteger(actual) || actual < 0 || actual === expected))) {
-      throw new Error('精度差异须与冻结要求一致。');
-    }
+        (actual !== null && (typeof actual !== 'number' || !Number.isSafeInteger(actual) || actual < 0 || actual === expected))) throw new Error('精度差异须与冻结要求一致。');
     return { field, expected, actual };
   }), entry => entry.field, '精度差异项目');
-  const matched = conceptEarned === maximum && mismatches.length === 0;
+  const matched = conceptEarned === maximum && !mismatches.length;
   const earned = matched ? maximum : 0;
-  if (row.matched !== matched || row.proportion !== Number(matched) || row.earned !== earned || (mismatches.length && conceptEarned !== maximum)) {
-    throw new Error('阅卷核验得分无效。');
-  }
+  if (row.matched !== matched || row.proportion !== Number(matched) || row.earned !== earned || (mismatches.length && conceptEarned !== maximum)) throw new Error('阅卷核验得分无效。');
   return { matched, proportion: Number(matched), earned, precisionMismatches: mismatches };
-}
-
-function errorStage(row: Record<string, unknown>, witness: readonly AssessmentInputAddress[], fullCredit: boolean): AssessmentErrorStage | undefined {
-  if (row.errorStage === undefined) return undefined;
-  if (fullCredit || !witness.length) throw new Error('错步分类须有错答的作答见证。');
-  return choice(row.errorStage, assessmentErrorStages, '错步分类');
 }
 
 function outcome(value: unknown, release: AssessmentRelease, submission: AssessmentSubmission): AssessmentCriterionOutcome {
   const row = record(value, '评估结果', [...outcomeKeys, 'earned', 'feedback', 'evidence', 'reason', 'errorStage', 'sandboxResult', 'grader_audit']);
-  const itemId = token(row.itemId, '题目标识');
-  const criterionId = token(row.criterionId, '标准标识');
-  const key = { itemId, criterionId };
-  const criterion = release.items.find(i => i.itemId === itemId)?.criteria.find(c => c.criterionId === criterionId);
-  if (!criterion) throw new Error(`题目 ${itemId} 的标准 ${criterionId} 未声明。`);
+  const key = { itemId: token(row.itemId, '题目标识'), criterionId: token(row.criterionId, '标准标识') };
+  const criterion = release.items.find(i => i.itemId === key.itemId)?.criteria.find(c => c.criterionId === key.criterionId);
+  if (!criterion) throw new Error(`题目 ${key.itemId} 的标准 ${key.criterionId} 未声明。`);
   const state = choice(row.state, outcomeStates, '结果状态');
-  const submitted = new Set(submission.answers.filter(a => a.itemId === itemId).map(inputKey));
+  const submitted = new Set(submission.answers.filter(a => a.itemId === key.itemId).map(inputKey));
   const available = new Set(criterion.inputs.map(inputKey).filter(k => submitted.has(k)));
   if (state !== 'scored' && state !== 'qualitative' && state !== 'partial') {
     record(row, '未完成的评估结果', [...outcomeKeys, 'reason']);
@@ -221,8 +190,9 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
   const inputsComplete = available.size === criterion.inputs.length;
   const sandbox = row.sandboxResult === undefined ? {} : { sandboxResult: json(row.sandboxResult) };
   const stageOf = (fullCredit: boolean) => {
-    const s = errorStage(row, evidence, fullCredit);
-    return s === undefined ? {} : { errorStage: s };
+    if (row.errorStage === undefined) return {};
+    if (fullCredit || !evidence.length) throw new Error('错步分类须有错答的作答见证。');
+    return { errorStage: choice(row.errorStage, assessmentErrorStages, '错步分类') };
   };
   if (state === 'scored') {
     record(row, '评分结果', [...outcomeKeys, 'earned', 'evidence', 'feedback', 'errorStage', 'sandboxResult', 'grader_audit']);
@@ -251,8 +221,7 @@ export function assessmentResult(value: unknown, release: AssessmentRelease, sub
   matchRef(releaseRef, release.releaseRef, '评估的发放');
   matchRef(releaseRef, submission.releaseRef, '提交的发放');
   matchRef(submissionRef, submission.submissionRef, '评估的提交');
-  const outcomes = unique(list(result.outcomes, '评估结果').map(e => outcome(e, release, submission)),
-    e => JSON.stringify([e.itemId, e.criterionId]), '题目与标准的结果');
+  const outcomes = unique(list(result.outcomes, '评估结果').map(e => outcome(e, release, submission)), e => JSON.stringify([e.itemId, e.criterionId]), '题目与标准的结果');
   if (outcomes.length !== release.items.reduce((count, item) => count + item.criteria.length, 0)) throw new Error('每项冻结标准都需要明确的结果状态。');
   return { releaseRef, submissionRef, outcomes };
 }
@@ -261,8 +230,7 @@ export function readAssessmentScore(
   value: unknown, release: AssessmentRelease, submission: AssessmentSubmission,
 ): { readonly earned: number; readonly maximum: number } | null {
   const { outcomes } = assessmentResult(value, release, submission);
-  let earned = 0;
-  let maximum = 0;
+  let [earned, maximum] = [0, 0];
   for (const item of release.items) {
     const scored = scoreReleaseItem(item.criteria, outcomes, item.itemId, 'strict');
     if (!scored) return null;
@@ -284,8 +252,8 @@ export function formalAssessmentValue(
   const criteria = release.items.flatMap(({ itemId, criteria }) => criteria.map(c => {
     const o = outcomes.get(JSON.stringify([itemId, c.criterionId]));
     return {
-      itemId, criterionId: c.criterionId, evaluator: c.evaluator, source: c.source,
-      maximum: c.maximum, inputs: c.inputs, outcome: (o?.state ?? 'unknown') as FormalAssessmentCriterionValue['outcome'],
+      itemId, criterionId: c.criterionId, evaluator: c.evaluator, source: c.source, maximum: c.maximum, inputs: c.inputs,
+      outcome: (o?.state ?? 'unknown') as FormalAssessmentCriterionValue['outcome'],
       ...(o && 'evidence' in o ? { evidence: o.evidence } : {}),
       ...(o?.state === 'scored' && o.grader_audit ? { grader_audit: o.grader_audit } : {}),
       ...(o?.state === 'scored' ? { earned: o.earned } : {}),

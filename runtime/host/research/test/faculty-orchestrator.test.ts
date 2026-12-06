@@ -7,7 +7,7 @@ import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skill
 import {
   dreamingAdmission, dreamingFailureCircuitState,
   type DreamingFailureRecord,
-} from '../dreaming.ts';
+} from '../faculty-orchestrator.ts';
 import {
   classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
 } from '../faculty-orchestrator.ts';

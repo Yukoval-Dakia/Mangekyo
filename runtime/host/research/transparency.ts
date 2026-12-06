@@ -1,26 +1,20 @@
-import { projectArtifactMountTrace } from '../../../executors/teaching/artifact-trace.ts';
-import {
-  createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds,
-  manifestFactInputs, parseManifest, readable, readEffectiveDerivation, readLearnerClock, revalidateManifest,
-  snapshotFactReaders, stableId, storeSettledValue,
-  type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck,
-  type FactId, type FactSnapshot, type LearnerId, type ManifestInput, type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
-import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
-import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
+import { createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest, readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue, type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
+import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery, withCapturedPaperReview } from '../../../modules/activity/graph-mastery-evidence.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
-import { readActiveExternalSelectionSummary } from '../../../modules/capture/external-source.ts';
-import { projectRetentionHandoff, readAiActivity } from './ai-activity.ts';
-import type { MemoryNetworkView } from '../companion/memory-network-view.ts';
-import { authorizeResearchTodoSpec, readActiveMisconceptionConceptIds, readMemoryOverview } from '../companion/memory-overview.ts';
-import { researchPurpose } from '../../../modules/companion/research.ts';
-import { gatherWeaknessOverview } from './weakness-overview.ts';
+import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
+import { posttestIssuanceType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
+import { workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookMistakes } from '../../../modules/activity/workbook-assessment-values.ts';
+import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '../../../modules/activity/workbook-correction.ts';
+import { listWorkbookCorrectionIds } from '../../../modules/activity/workbook-operations.ts';
+import { readWorkbookAttempts } from '../../../modules/activity/workbook-views.ts';
 import { projectPastWorkContrastPairs } from '../../../modules/content/views/archetype-folding.ts';
-import { composeKnowledgeGraphResponse, openPendingTextbookProposal, readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { extractProbabilisticForecastInputs } from '../../../modules/learner/diagnosis-slice.ts';
+import { extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord, type ConceptMasteryView } from '../../../modules/learner/knowledge-mastery.ts';
 import { eventAttributedKcIds, eventKcPartialScore } from '../../../modules/learner/views/evidence-slice-v2.ts';
-import { extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord } from '../../../modules/learner/knowledge-mastery.ts';
+import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
+import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '../../../modules/learner/weakness-error-summary.ts';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../../modules/plan/exam-score-forecast.ts';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
@@ -29,23 +23,113 @@ import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitiv
 import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
 import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
 import { readWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
-import { openHypothesisObject } from '../companion/hypothesis-object.ts';
-import { openMemoryNetwork } from '../companion/memory-network.ts';
+import { openMemoryNetwork, type MemoryNetworkView } from '../companion/memory-network.ts';
+import { readActiveMisconceptionConceptIds, readMemoryOverview } from '../companion/memory-overview.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import {
-  createExternalSourceReader, externalSourceReadScope, hasRemoteExternalSource, savedExternalSourceWitnesses, verifyExternalSourceFact,
-} from '../core/external-source-host.ts';
-import { claimUndoToken, purpose as teachingPurpose, slotType, studioLearner } from '../core/identity.ts';
+import { createExternalSourceReader, externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { openObjectiveCitations } from '../core/studio-reads.ts';
-import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
+import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
+import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
-import type { TextbookPulseHost } from '../knowledge/textbook-pulse.ts';
+import type { TextbookPulseHost } from '../knowledge/textbook.ts';
+import { readAiActivity } from './ai-activity.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
-import { readWorksheetById, researchReader } from './research-sources.ts';
-import { openUnderstandingCitations } from './research-understanding.ts';
+
+const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
+
+export async function gatherWeaknessOverview(
+  tx: ReadTransaction,
+  input: {
+    readonly asOf: string; readonly read: ReadContext; readonly attemptEvidence: readonly ConceptEvidenceRow[];
+    readonly nodes: readonly KnowledgeGraphNodeDraft[]; readonly links: readonly QuestionConceptLink[];
+    readonly mastery: ReadonlyMap<FactId, ConceptMasteryView>;
+  },
+) {
+  const [attemptFacts, grades] = await Promise.all([readWorkbookAttempts(tx, input.read, isFactUnavailable), allAssessments(tx)]);
+  const stageByKey = new Map<string, { readonly errorStage: ErrorStage; readonly itemId: string }>();
+  const uncorrectedByConcept = new Map<FactId, number>();
+  const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
+  const paperBySubmission = new Map<string, FactId>();
+  const seen = new Set<string>();
+  const conceptByQuestion = new Map<FactId, Map<Revision, FactId[]>>();
+  for (const { questionId, questionRev, conceptId } of input.links) {
+    const byRev = conceptByQuestion.get(questionId) ?? conceptByQuestion.set(questionId, new Map()).get(questionId)!;
+    (byRev.get(questionRev) ?? byRev.set(questionRev, []).get(questionRev)!).push(conceptId);
+  }
+  for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
+    paperBySubmission.set(id, factId(attempt.paperId));
+    const formal = attempt.paper.assessmentRelease
+      ? await readWorkbookAssessment(tx, attempt.paper.assessmentRelease, { id, rev }, { purpose: 'storage' })
+        .then(view => ('result' in view ? view.result : undefined))
+        .catch(error => (isFactUnavailable(error) ? undefined : Promise.reject(error)))
+      : undefined;
+    const byItem = new Map(attempt.paper.questions.map(q => [q.id, q.sourceQuestionRef] as const));
+    for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal, appeals)) {
+      const source = byItem.get(entry.questionId);
+      if (source && entry.errorStage) stageByKey.set(`${id}:${source.id}`, { errorStage: entry.errorStage, itemId: entry.questionId });
+    }
+    const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => byItem.get(itemId));
+    if (!eligible.length) continue;
+    const correctionIds = await listWorkbookCorrectionIds(tx, factId(attempt.paperId), id);
+    const corrected = new Set(
+      (correctionIds.length ? (await readWorkbookCorrections(correctionIds, input.read, isFactUnavailable)).get(id) ?? [] : [])
+        .filter(saved => sameWorkbookCorrectionAttempt(saved, fact as FactSnapshot)).map(saved => saved.itemId),
+    );
+    const counted = new Set<FactId>();
+    for (const itemId of eligible) {
+      if (corrected.has(itemId)) continue;
+      const source = byItem.get(itemId)!;
+      const byRev = conceptByQuestion.get(factId(source.id));
+      let conceptIds = byRev?.get(source.rev) ?? [];
+      for (const r of byRev?.keys() ?? []) {
+        if (!conceptIds.length && r > source.rev && await widenedRevOr(input.read, factId(source.id), source.rev, r, isFactUnavailable)) {
+          conceptIds = byRev!.get(r)!;
+        }
+      }
+      for (const conceptId of conceptIds) {
+        if (!counted.has(conceptId)) {
+          counted.add(conceptId);
+          uncorrectedByConcept.set(conceptId, (uncorrectedByConcept.get(conceptId) ?? 0) + 1);
+        }
+        uncorrectedRefsByConcept.set(conceptId, [...uncorrectedRefsByConcept.get(conceptId) ?? [], { id, rev, itemId, href: `/papers/${attempt.paperId}` }]);
+      }
+    }
+  }
+  for (const row of input.attemptEvidence) {
+    const paper = row.basisRefs.find(ref => paperTypes.has(ref.type));
+    if (paper) paperBySubmission.set(row.submission.id, paper.id);
+  }
+  return projectWeaknessAndErrorSummary({
+    asOf: input.asOf,
+    errorSamples: input.attemptEvidence.map(row => {
+      const staged = stageByKey.get(`${row.submission.id}:${row.questionId}`);
+      const paperId = row.basisRefs.find(ref => paperTypes.has(ref.type))?.id ?? paperBySubmission.get(row.submission.id);
+      return {
+        evidenceRef: { id: row.submission.id, rev: row.submission.rev, ...(staged?.itemId === undefined ? {} : { itemId: staged.itemId }), href: `/papers/${paperId ?? row.submission.id}` },
+        occurredAt: row.occurredAt, outcome: row.outcome, conceptId: row.conceptId,
+        helpLevel: row.exposure === 'independent' ? 'independent' : row.exposure === 'exposed' ? 'hinted' : 'unknown',
+        ...(staged?.errorStage === undefined ? {} : { errorStage: staged.errorStage }),
+      };
+    }),
+    concepts: input.nodes.map(node => {
+      const mastery = input.mastery.get(node.id);
+      return {
+        conceptId: node.id, title: node.title, status: mastery?.status ?? 'unknown',
+        retrievability: mastery?.retrievability ?? null, hasPracticeQuestions: node.counts.questions > 0,
+        independentAttempts: mastery?.independentCount ?? 0, uncorrectedErrorCount: uncorrectedByConcept.get(node.id) ?? 0,
+        evidenceRefs: [
+          ...uncorrectedRefsByConcept.get(node.id) ?? [],
+          ...(mastery?.basisRefs ?? []).map(ref => {
+            const paperId = paperTypes.has(ref.type) ? ref.id : paperBySubmission.get(ref.id);
+            return { id: ref.id, rev: ref.rev, ...(paperId ? { href: `/papers/${paperId}` } : {}) };
+          }),
+        ],
+      };
+    }),
+  });
+}
 
 const examForecastSlot = 'predict.forecast';
 const examReconciliationSlot = 'predict.reconciliation';
@@ -171,21 +255,11 @@ export function openTransparency(
   db: Db, pulseHost?: TextbookPulseHost, learner: LearnerId = studioLearner,
   extras?: { readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown> },
 ) {
-  const settingsId = factId(stableId('research-settings', learner));
   const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) => externalSourceReadScope(db, learner, { readOnly: true }).read(run);
   const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck) =>
     createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
   const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
-  const hypothesisReaders = (tx: ReadTransaction, check: ExternalSourceCheck) => ({
-    openHypothesisObject: (data: Parameters<typeof openHypothesisObject>[1]) =>
-      openHypothesisObject(tx, data, () => true, async (fact: FactSnapshot) => {
-        if (hasRemoteExternalSource()) await check(fact);
-      }),
-    openObjectiveCitations: (refs: Parameters<typeof openObjectiveCitations>[1]) => openObjectiveCitations(tx, refs, teachingPurpose, () => true),
-  });
-  const graphAccess = (tx: ReadTransaction, read: ReturnType<typeof gatedReader>, use: string, check: ExternalSourceCheck) =>
-    createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing);
   const readRetention = (tx: ReadTransaction, check: ExternalSourceCheck, callerPurpose = teachingPurpose) =>
     readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, externalCheck(tx, callerPurpose, check));
 
@@ -193,8 +267,8 @@ export function openTransparency(
     const readers = snapshotFactReaders(tx);
     const read = gatedReader(tx, readers, use, check);
     const readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
-    const graph = await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, read, use, check));
-    const misconceptions = await readActiveMisconceptionConceptIds(tx, { readStorage: read, isUnavailable: isFactUnavailable, ...hypothesisReaders(tx, check) });
+    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
+    const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
     const retention = await readRetention(tx, check, retentionUse);
     const conceptIds = graph.nodes.map(n => n.id);
@@ -285,19 +359,11 @@ export function openTransparency(
       const asOf = new Date().toISOString();
       const { readers, read: readStorage, readCtx: storageCtx, graph, attempts, retention, mastery } = await readMasterySnapshot(tx, 'storage', check, asOf);
       const weaknessSummary = await gatherWeaknessOverview(tx, {
-        asOf, read: storageCtx, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery, isUnavailable: isFactUnavailable,
-        formalFor: async (paper, ref) => {
-          const view = await readWorkbookAssessment(tx, paper.assessmentRelease!, ref, { purpose: 'storage' });
-          return 'result' in view ? view.result : undefined;
-        },
+        asOf, read: storageCtx, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
       });
+      const calibration = projectCalibrationSummary(retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : [])));
       const overview = await readMemoryOverview(tx, asOf, {
-        readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), isUnavailable: isFactUnavailable, undoTokenFor: claimUndoToken,
-        ...hypothesisReaders(tx, check),
-        openUnderstandingCitations: refs => openUnderstandingCitations(tx, refs, 'storage'),
-        checkObjectScopeFact: externalCheck(tx, 'storage', check),
-        isRevocableCompanionTurn: fact => fact.type === 'activity.studyTurn' && !fact.purpose.includes('all') && studyTurn(fact.value).caseId === 'companion',
-        readCalibration: async () => projectCalibrationSummary(retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : []))),
+        readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration,
       });
       const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact) });
       const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
@@ -310,42 +376,6 @@ export function openTransparency(
       };
     }),
 
-    aiActivity: () => readScope(async (tx, check) => {
-      const readers = snapshotFactReaders(tx);
-      const readStorage = gatedReader(tx, readers, 'storage', check);
-      const readTeaching = gatedReader(tx, readers, teachingPurpose, check);
-      return readAiActivity(tx, new Date().toISOString(), {
-        feedbackSlotType: slotType, readStorage, readTeaching, isUnavailable: isFactUnavailable,
-        readBankQuestion: { ...createCommandReadContext(tx, teachingPurpose), fact: readTeaching.fact, slot: readCurrentQuestionVerification(tx) },
-        authorizeTodo: rawSpec => authorizeResearchTodoSpec(rawSpec, { settingsId, readResearch: researchReader(tx), isUnavailable: isFactUnavailable, verifyFact: externalCheck(tx, researchPurpose, check) }),
-        projectTrace: projectArtifactMountTrace,
-        async validateTurnManifest(rawManifest: unknown) {
-          const manifest = await readable(async () => parseManifest(rawManifest)).catch(() => undefined);
-          if (!manifest || (await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') return undefined;
-          for (const w of await savedExternalSourceWitnesses(tx, manifest.inputs)) {
-            const f = await readable(() => readTeaching.fact(factId(w.id), { mode: 'pinned', rev: w.rev as Revision }));
-            if (!f || f.accessEpoch !== w.epoch) return undefined;
-          }
-          return (await manifestFactInputs(tx, manifest.inputs)).map(input => input.id);
-        },
-        openResearchWorksheet: async (id: string) => {
-          const opened = await readWorksheetById(tx, factId(id));
-          return opened ? {
-            title: opened.worksheet.title, summary: opened.worksheet.steps[0] ?? '后台教研复习单已就绪', basisCount: 1,
-            href: opened.source ? `/api/papers/${opened.source.paperId}/attempts/${opened.worksheet.source.attemptId}/research` : null,
-          } : undefined;
-        },
-        readRetentionHandoffs: async () => {
-          const { forecasts, reconciliations } = await readRetention(tx, check);
-          return [...forecasts, ...reconciliations].map(({ view }) => projectRetentionHandoff(view));
-        },
-        openExternalSelection: (selectionId: string) => readActiveExternalSelectionSummary(
-          tx, createCommandReadContext(tx, 'storage'), id => readable(() => readStorage.fact(id, { mode: 'following' })), selectionId,
-        ),
-        readBudgetUsage: () => effectBudgetUsage(tx),
-        readGraphProposals: async () => (await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, readStorage, 'storage', check))).pendingProposals,
-        openTextbookProposal: (_proposalId: string, input: unknown) => openPendingTextbookProposal(readStorage, input, isFactUnavailable),
-      });
-    }),
+    aiActivity: () => readScope((tx, check) => readAiActivity(tx, new Date().toISOString(), check)),
   };
 }

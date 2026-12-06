@@ -1,13 +1,7 @@
 import { createHash } from 'node:crypto';
-import {
-  canonicalizeJson, canonicalJsonString, createToolError, readEffectReceipt, recordCompletedEffect, stableId,
-  type Db, type DbTransaction, type FactSnapshot, type Json, type LearnerHost, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { canonicalizeJson, canonicalJsonString, createToolError, listEffectReceipts, readEffectReceipt, recordCompletedEffect, stableId, type Db, type DbTransaction, type FactSnapshot, type Json, type LearnerHost, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
-import {
-  builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate,
-  StudyMethodInvariantError, type StudyMethodTemplate,
-} from '../../../modules/content/views/study-method-template.ts';
+import { builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate, StudyMethodInvariantError, type StudyMethodTemplate } from '../../../modules/content/views/study-method-template.ts';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
 import { openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 
@@ -78,10 +72,9 @@ function undoTokenMatchesEntry(entry: RevisionEntry, token: string): boolean {
 }
 
 async function replayHistories(tx: ReadTransaction, ownerId: string) {
-  const { rows } = await tx.query<{ step_key: string; label: string; input: unknown }>(
-    `SELECT step_key, label, input FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label = ANY($3::text[]) AND state='done' ORDER BY ended_tick ASC, step_key ASC`,
-    [tx.learner, ownerId, [APPEND_LABEL, UNDO_LABEL]],
-  );
+  const rows = (await listEffectReceipts(tx, { ownerKind: 'session', ownerId, labels: [APPEND_LABEL, UNDO_LABEL] }))
+    .filter(r => r.state === 'done')
+    .reverse();
   const histories = new Map<string, HistoryState>();
   const ensure = (id: string) => {
     let state = histories.get(id);
@@ -92,7 +85,7 @@ async function replayHistories(tx: ReadTransaction, ownerId: string) {
     return state;
   };
   for (const row of rows) {
-    const payload = record(row.input);
+    const payload = record(row.result);
     if (row.label === APPEND_LABEL) {
       const template = parseStudyMethodTemplate(payload.template);
       const state = ensure(template.templateId);
@@ -202,7 +195,8 @@ async function undoTemplate(tx: DbTransaction, ownerId: string, raw: unknown) {
   }
   const previous = history!.activeStack.at(-2)?.template ?? builtInOf(parsed.templateId) ?? null;
   const receipt = Object.freeze({ status: 'undone' as const, templateId: parsed.templateId, restoredVersion: previous ? previous.version : null, template: previous ? parseStudyMethodTemplate(previous) : null });
-  await recordEffect(tx, ownerId, requestId !== undefined ? `req:${requestId}` : `undo:${top.stepKey}`, UNDO_LABEL, requestId !== undefined ? { undoToken } : { undoToken, targetStepKey: top.stepKey }, receipt);
+  const storedResult = { ...receipt, undoToken, ...(requestId === undefined ? { targetStepKey: top.stepKey } : {}) };
+  await recordEffect(tx, ownerId, requestId !== undefined ? `req:${requestId}` : `undo:${top.stepKey}`, UNDO_LABEL, requestId !== undefined ? { undoToken } : { undoToken, targetStepKey: top.stepKey }, storedResult);
   return receipt;
 }
 

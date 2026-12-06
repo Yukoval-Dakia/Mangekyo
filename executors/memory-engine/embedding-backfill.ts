@@ -47,27 +47,24 @@ export async function readEmbeddingCoverage(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<EmbeddingCoverage> {
   const cfg = resolveLocalEmbeddingConfig(env);
-  const [totalRes, modelsRes, activeRes] = await Promise.all([
-    db.query<{ total: number }>(
-      `SELECT count(*)::int AS total FROM retrieval_index WHERE learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(embed_text), ''), alias_text)))>0`,
-      [learner],
+  const [countsRes, modelsRes] = await Promise.all([
+    db.query<{ total: number; active: number }>(
+      `SELECT count(*)::int AS total, count(e.fact_id)::int AS active
+       FROM retrieval_index i
+       LEFT JOIN retrieval_embeddings e
+         ON (e.learner_id,e.fact_id,e.rev)=(i.learner_id,i.fact_id,i.rev)
+        AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)
+       WHERE i.learner_id=$1
+         AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0`,
+      [learner, cfg?.model ?? null, cfg?.dimensions ?? null],
     ),
     db.query<{ model: string; dim: number; count: number }>(
       `SELECT model, dim, count(*)::int AS count FROM retrieval_embeddings WHERE learner_id=$1 GROUP BY model, dim ORDER BY count DESC, model`,
       [learner],
     ),
-    cfg
-      ? db.query<{ count: number }>(
-        `SELECT count(*)::int AS count
-         FROM retrieval_index i
-         JOIN retrieval_embeddings e ON (e.learner_id,e.fact_id,e.rev)=(i.learner_id,i.fact_id,i.rev)
-         WHERE i.learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0 AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)`,
-        [learner, cfg.model, cfg.dimensions ?? null],
-      )
-      : Promise.resolve({ rows: [{ count: 0 }] }),
   ]);
-  const totalIndexed = totalRes.rows[0]?.total ?? 0;
-  const activeEmbedded = activeRes.rows[0]?.count ?? 0;
+  const totalIndexed = countsRes.rows[0]?.total ?? 0;
+  const activeEmbedded = cfg ? (countsRes.rows[0]?.active ?? 0) : 0;
   return {
     configured: Boolean(cfg),
     endpoint: cfg?.endpoint ?? null,

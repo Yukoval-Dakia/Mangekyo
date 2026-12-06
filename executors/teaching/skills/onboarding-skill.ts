@@ -1,11 +1,10 @@
 import {
   cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList, ToolRegistry,
-  type AgentSpec, type AgentUsage, type ToolSpec,
+  type AgentSpec, type AgentUsage,
 } from '@mangekyo/executor-agent-platform';
 import { type CompletionTransport, type TeachingProvider } from '@mangekyo/executor-llm-transport';
-import { createStudyTools } from '../agent-tools.ts';
+import { buildStudyToolSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
-import { toolDisplayLabel } from '../learning-tools.ts';
 
 export type OnboardingMode = 'llm' | 'offline_manual';
 export type OnboardingQuickPrefs = { stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string };
@@ -84,16 +83,13 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
 
 export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolean; exaApiKey?: string }, OnboardingPlan> = {
   id: 'onboarding', maxRounds: 4, toolCallBudget: 3, verifyModelFamily: true, parallelToolCalls: false,
-  tools: input => {
-    const study = createStudyTools({ allowSearch: input.allowSearch === true, ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}) });
-    const specs: ToolSpec[] = study.names.filter(n => n === 'python' || n === 'exa_search').map(name => ({
-      name, access: 'serial', label: toolDisplayLabel(name),
-      description: name === 'python' ? '运行 Python 验证时间/权重计算。' : '通过 Exa 核对公开考试时间或考纲（不得包含个人身份）。',
-      parameters: { type: 'object', properties: { [name === 'python' ? 'code' : 'query']: { type: 'string' } }, required: [name === 'python' ? 'code' : 'query'], additionalProperties: false },
-      async execute(args) { const out = await study.execute(name, args); return typeof out === 'string' ? out : JSON.stringify(out); },
-    }));
-    return new ToolRegistry({ specs, includeFindTools: false, includeOpenResult: false });
-  },
+  tools: input => new ToolRegistry({
+    specs: buildStudyToolSpecs({
+      allowSearch: input.allowSearch === true, ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
+      pythonDesc: '运行 Python 验证时间/权重计算。', searchDesc: '通过 Exa 核对公开考试时间或考纲（不得包含个人身份）。',
+    }),
+    includeFindTools: false, includeOpenResult: false,
+  }),
   buildInitialMessages: input => [
     { role: 'system', content: `${formatCurrentDatePrompt()}\n你是学习者私人教研团的冷启动建档专家。根据学习背景一次性规划目标、节奏、1-4个学科、3-10个核心概念、概念关系与1-4道可独立批改的原创新手摸底题。\n严禁编造已完成的考试或虚假材料；考试日期不确定时在 honestyNote 说明。\n仅输出一个严格 JSON 对象：{"goalText":string,"campaign":"steady"|"sprint"|"recovery","dailyMinutes":number,"companionMemo":string,"disciplines":[{"key":string,"title":string,"learningScope":string,"mastery":string,"assessment":[string],"boundaries":[string]}],"concepts":[{"key":string,"subject":string,"title":string,"summary":string,"semesterTag":string}],"edges":[{"fromKey":string,"toKey":string,"kind":"prereq_of"|"related_to","rationale":string}],"starterQuestions":[{"key":string,"subject":string,"title":string,"prompt":string,"answer":string,"rubric":string,"conceptKeys":[string],"difficulty":"foundation"|"core"|"stretch"}],"honestyNote":string}` },
     { role: 'user', content: JSON.stringify({ profileText: input.profileText, currentDate: input.currentDate, timeZone: input.timeZone, quickPrefs: input.quickPrefs ?? {} }) },

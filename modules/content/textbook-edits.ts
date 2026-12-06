@@ -1,6 +1,6 @@
 import type { CommandContext, FactId, FactWrite, Revision } from '@mangekyo/kernel';
 import { pushMapValue } from './views/content-guard.ts';
-import { editSequence, fields, key, list, optionalKey, pageId, record, revision, text } from './views/parse.ts';
+import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './views/parse.ts';
 import { textbookUpdateSource, type TextbookUpdateSource } from './views/asset-contract.ts';
 import {
   checkTextbookBasis, checkTextbookTree, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
@@ -41,8 +41,7 @@ export function groupTextbookEdits(edits: readonly TextbookEdit[]) {
   for (const edit of edits) {
     for (const anchor of textbookPositionAnchors(edit)) {
       if (!positionTargets.has(anchor)) continue;
-      const group = groups.get(edit.blockId)!;
-      const dependency = groups.get(anchor)!;
+      const [group, dependency] = [groups.get(edit.blockId)!, groups.get(anchor)!];
       if (group === dependency) continue;
       for (const id of dependency) {
         group.add(id);
@@ -55,30 +54,22 @@ export function groupTextbookEdits(edits: readonly TextbookEdit[]) {
   return [...ordered.values()];
 }
 
+function withKeys<T>(value: Record<string, unknown>, keys: readonly string[], build: () => T): T {
+  fields(value, ...keys);
+  return build();
+}
+
 function parseEdit(input: unknown): TextbookEdit {
   const value = record(input);
   const blockId = key(value.blockId);
   switch (value.kind) {
-    case 'rewrite':
-      fields(value, 'kind', 'blockId', 'body');
-      return { kind: 'rewrite', blockId, body: parseTextbookBlockBody(value.body) };
-    case 'insert':
-      fields(value, 'kind', 'blockId', 'parentId', 'beforeId', 'body');
-      return { kind: 'insert', blockId, parentId: optionalKey(value.parentId), beforeId: optionalKey(value.beforeId), body: parseTextbookBlockBody(value.body) };
-    case 'move':
-      fields(value, 'kind', 'blockId', 'parentId', 'beforeId');
-      return { kind: 'move', blockId, parentId: optionalKey(value.parentId), beforeId: optionalKey(value.beforeId) };
-    case 'insert_after':
-      fields(value, 'kind', 'blockId', 'afterId', 'body');
-      return { kind: 'insert_after', blockId, afterId: key(value.afterId), body: parseTextbookBlockBody(value.body) };
-    case 'replace_anchor':
-      fields(value, 'kind', 'blockId', 'anchor', 'replacement');
-      return { kind: 'replace_anchor', blockId, anchor: text(value.anchor, '教材锚点'), replacement: text(value.replacement, '教材替换正文', true) };
-    case 'delete_block':
-      fields(value, 'kind', 'blockId');
-      return { kind: 'delete_block', blockId };
-    default:
-      throw new Error('教材编辑类型无效。');
+    case 'rewrite': return withKeys(value, ['kind', 'blockId', 'body'], () => ({ kind: 'rewrite', blockId, body: parseTextbookBlockBody(value.body) }));
+    case 'insert': return withKeys(value, ['kind', 'blockId', 'parentId', 'beforeId', 'body'], () => ({ kind: 'insert', blockId, parentId: optionalKey(value.parentId), beforeId: optionalKey(value.beforeId), body: parseTextbookBlockBody(value.body) }));
+    case 'move': return withKeys(value, ['kind', 'blockId', 'parentId', 'beforeId'], () => ({ kind: 'move', blockId, parentId: optionalKey(value.parentId), beforeId: optionalKey(value.beforeId) }));
+    case 'insert_after': return withKeys(value, ['kind', 'blockId', 'afterId', 'body'], () => ({ kind: 'insert_after', blockId, afterId: key(value.afterId), body: parseTextbookBlockBody(value.body) }));
+    case 'replace_anchor': return withKeys(value, ['kind', 'blockId', 'anchor', 'replacement'], () => ({ kind: 'replace_anchor', blockId, anchor: text(value.anchor, '教材锚点'), replacement: text(value.replacement, '教材替换正文', true) }));
+    case 'delete_block': return withKeys(value, ['kind', 'blockId'], () => ({ kind: 'delete_block', blockId }));
+    default: throw new Error('教材编辑类型无效。');
   }
 }
 
@@ -90,8 +81,7 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
   if (new Set(edits.map(edit => edit.blockId)).size !== edits.length) throw new Error('同一教材修订内每个块只能编辑一次。');
   return {
     id: pageId(value.id), expectedRev: revision(value.expectedRev), clientEditSeq: editSequence(value.clientEditSeq), edits,
-    ...(value.basis === undefined ? {} : { basis: parseTextbookBasis(value.basis) }),
-    ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }),
+    ...compact({ basis: opt(value.basis, parseTextbookBasis), updateSource: opt(value.updateSource, textbookUpdateSource) }),
   };
 }
 
@@ -101,10 +91,7 @@ export function parseSavePage(input: Record<string, unknown>) {
     if ((input.content === undefined) === (input.blocks === undefined)) throw new Error('新建时请选正文或结构块。');
     const blocks = input.blocks ?? [{ id: 'intro', parentId: null, body: { kind: 'text', text: input.content } }];
     if (!Array.isArray(blocks) || !blocks.length || blocks.length > 64) throw new Error('请提供 1–64 个教材块。');
-    return {
-      kind: 'create' as const,
-      page: parseTextbookPage({ title: input.title, blocks, ...(input.tags === undefined ? {} : { tags: input.tags }) }),
-    };
+    return { kind: 'create' as const, page: parseTextbookPage({ title: input.title, blocks, ...compact({ tags: input.tags }) }) };
   }
   fields(input, 'ref', 'expected_rev', 'patch', 'links');
   const patch = list(input.patch);
@@ -114,32 +101,16 @@ export function parseSavePage(input: Record<string, unknown>) {
     const value = record(item);
     const target = key(value.target);
     switch (value.op) {
-      case 'replace_block':
-        fields(value, 'op', 'target', 'content');
-        return parseEdit({ kind: 'rewrite', blockId: target, body: body(value.content) });
-      case 'insert_after':
-        fields(value, 'op', 'target', 'block_id', 'content');
-        return parseEdit({ kind: 'insert_after', blockId: value.block_id, afterId: target, body: body(value.content) });
-      case 'replace_anchor':
-        fields(value, 'op', 'target', 'anchor', 'content');
-        return parseEdit({ kind: 'replace_anchor', blockId: target, anchor: value.anchor, replacement: value.content });
-      case 'delete_block':
-        fields(value, 'op', 'target');
-        return parseEdit({ kind: 'delete_block', blockId: target });
-      case 'move_block':
-        fields(value, 'op', 'target', 'parent_id', 'before_id');
-        return parseEdit({ kind: 'move', blockId: target, parentId: value.parent_id, beforeId: value.before_id });
-      case 'insert_block':
-        fields(value, 'op', 'target', 'parent_id', 'before_id', 'content');
-        return parseEdit({ kind: 'insert', blockId: target, parentId: value.parent_id, beforeId: value.before_id, body: body(value.content) });
-      default:
-        throw new Error('教材 patch 操作无效。');
+      case 'replace_block': return withKeys(value, ['op', 'target', 'content'], () => parseEdit({ kind: 'rewrite', blockId: target, body: body(value.content) }));
+      case 'insert_after': return withKeys(value, ['op', 'target', 'block_id', 'content'], () => parseEdit({ kind: 'insert_after', blockId: value.block_id, afterId: target, body: body(value.content) }));
+      case 'replace_anchor': return withKeys(value, ['op', 'target', 'anchor', 'content'], () => parseEdit({ kind: 'replace_anchor', blockId: target, anchor: value.anchor, replacement: value.content }));
+      case 'delete_block': return withKeys(value, ['op', 'target'], () => parseEdit({ kind: 'delete_block', blockId: target }));
+      case 'move_block': return withKeys(value, ['op', 'target', 'parent_id', 'before_id'], () => parseEdit({ kind: 'move', blockId: target, parentId: value.parent_id, beforeId: value.before_id }));
+      case 'insert_block': return withKeys(value, ['op', 'target', 'parent_id', 'before_id', 'content'], () => parseEdit({ kind: 'insert', blockId: target, parentId: value.parent_id, beforeId: value.before_id, body: body(value.content) }));
+      default: throw new Error('教材 patch 操作无效。');
     }
   });
-  return {
-    kind: 'patch' as const, ref: text(input.ref, '页引用'),
-    expectedRev: input.expected_rev === undefined ? undefined : revision(input.expected_rev), edits,
-  };
+  return { kind: 'patch' as const, ref: text(input.ref, '页引用'), expectedRev: opt(input.expected_rev, revision), edits };
 }
 
 function applyEdit(blocks: readonly TextbookBlock[], edit: TextbookEdit): readonly TextbookBlock[] {
@@ -186,10 +157,7 @@ export function applyTextbookEdit(page: TextbookPage, edit: TextbookEdit): Textb
     throw new Error('教材块标识已经使用。');
   }
   const blocks = applyEdit(page.blocks, edit);
-  return {
-    ...page, blocks,
-    ...(edit.kind === 'delete_block' ? { retiredBlockIds: [...(page.retiredBlockIds ?? []), edit.blockId] } : {}),
-  };
+  return { ...page, blocks, ...compact({ retiredBlockIds: edit.kind === 'delete_block' ? [...(page.retiredBlockIds ?? []), edit.blockId] : undefined }) };
 }
 
 export async function applyTextbookRevision(
@@ -205,7 +173,7 @@ export async function applyTextbookRevision(
       await verifyTextbookBodyReference(ctx, edit.body);
     }
   }
-  return { ...next, ...(basis ? { basis } : {}) };
+  return { ...next, ...compact({ basis }) };
 }
 
 export async function writeTextbookRevision(
@@ -216,7 +184,7 @@ export async function writeTextbookRevision(
   const { updateSource: _, ...body } = await applyTextbookRevision(ctx, textbookPageFrom(current), input, kind === 'revise');
   return [{
     kind, id: input.id, expectedRev: input.expectedRev,
-    data: { ...body, updatedAt: new Date().toISOString(), ...(input.updateSource ? { updateSource: input.updateSource } : {}) },
+    data: { ...body, updatedAt: new Date().toISOString(), ...compact({ updateSource: input.updateSource }) },
   }];
 }
 
@@ -249,8 +217,7 @@ export async function previewTextbookRevision(ctx: TextbookReadContext, input: u
   }
   return {
     base: snapshot.ref, accessEpoch: snapshot.accessEpoch, clientEditSeq: revInput.clientEditSeq,
-    items: revInput.edits.map(edit => results.get(edit.blockId)!),
-    ...(revInput.basis ? { basis: revInput.basis } : {}),
+    items: revInput.edits.map(edit => results.get(edit.blockId)!), ...compact({ basis: revInput.basis }),
   };
 }
 
@@ -270,6 +237,6 @@ export function selectTextbookEdits(
   }
   return {
     id: preview.base.id, expectedRev: preview.base.rev, clientEditSeq: preview.clientEditSeq,
-    edits: items.map(item => item.edit), ...(preview.basis ? { basis: preview.basis } : {}),
+    edits: items.map(item => item.edit), ...compact({ basis: preview.basis }),
   };
 }

@@ -1,6 +1,6 @@
 # Mangekyō 私有单机部署 Compose 模板
 #
-# 仅绑定 loopback，守住隐私边界（docs/product-spec.md D06/D07）。
+# 仅绑定 loopback，守住隐私边界（docs/PRD.md / docs/deploy/self-hosted.md D06/D07）。
 # 使用前先复制 deploy/.env.example 为 deploy/.env 并填写真实值。
 # 启动：cd deploy && docker compose --env-file .env up -d --build
 # 说明：docs/deploy/self-hosted.md

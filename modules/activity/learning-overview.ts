@@ -1,11 +1,11 @@
 import {
-  createCommandReadContext, factId, listFactIds, readable,
+  createCommandReadContext, factId, listFactIds, listLiveFactRows, readable,
   type FactSnapshot, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel';
 import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { tryOr } from './validation.ts';
+import { optionalRecord, tryOr } from './validation.ts';
 import type { LearningOverview, LearningOverviewFact, LearningOverviewTask, LearningOverviewWitness } from './workspace-values.ts';
 
 export const learningOverviewPurpose = 'teaching';
@@ -45,13 +45,24 @@ export async function readTasks(
   tx: ReadTransaction & ActivityEvidenceReadScope, access: LearningOverviewAccess,
   limit: number | null = taskLimit, read: FactReader = createCommandReadContext(tx, access.callerPurpose),
 ): Promise<LearningOverview['tasks']> {
-  const { rows } = await tx.query<{ id: string }>(
-    `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
-       AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
-     ORDER BY r.data->>'date', (r.data->>'done')::boolean, CASE WHEN $4::integer IS NULL THEN 0 ELSE f.created_tick END, f.id LIMIT $4`,
-    [tx.learner, task.type, access.callerPurpose, limit === null ? null : limit + 1],
-  );
+  const live = await listLiveFactRows(tx, { types: [task.type], purpose: access.callerPurpose });
+  const dateOf = (data: unknown) => {
+    const raw = optionalRecord(data)?.date;
+    return raw == null ? null : String(raw);
+  };
+  const doneRank = (data: unknown) => {
+    const raw = optionalRecord(data)?.done;
+    return raw === false || raw === 'false' ? 0 : raw === true || raw === 'true' ? 1 : 2;
+  };
+  const rows = [...live].sort((a, b) => {
+    const da = dateOf(a.data);
+    const db = dateOf(b.data);
+    if (da !== db) return da === null ? 1 : db === null ? -1 : da < db ? -1 : 1;
+    const doneDiff = doneRank(a.data) - doneRank(b.data);
+    if (doneDiff !== 0) return doneDiff;
+    if (limit !== null && a.createdTick !== b.createdTick) return BigInt(a.createdTick) < BigInt(b.createdTick) ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
   const items: LearningOverviewTask[] = [];
   const witnesses: LearningOverviewWitness[] = [];
   let partial = false;

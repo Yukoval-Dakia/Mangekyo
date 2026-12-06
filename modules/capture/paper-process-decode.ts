@@ -26,18 +26,14 @@ export const paperProcessDecoders = {
     }), size);
   },
   question(value: unknown, page: Pick<PaperProcessPage, 'width' | 'height' | 'page' | 'sha256'>, crop: {
-    readonly index: number;
-    readonly number: string;
-    readonly toPixels: Transform;
-    readonly redOnlyAt: (box: PaperBox) => boolean;
+    readonly index: number; readonly number: string; readonly toPixels: Transform; readonly redOnlyAt: (box: PaperBox) => boolean;
   }) {
     const row = captureObject(value);
     if (!Array.isArray(row.steps) || row.steps.length > 24) throw new Error('视觉步骤结果无效。');
     const steps = row.steps.map(item => {
       const step = captureObject(item);
       const bbox = crop.toPixels(relativeBox(step.bbox));
-      return { ...step, ink: crop.redOnlyAt(bbox) ? 'red' : step.ink,
-        evidenceCropRef: { page: page.page, sha256: page.sha256, bbox } };
+      return { ...step, ink: crop.redOnlyAt(bbox) ? 'red' : step.ink, evidenceCropRef: { page: page.page, sha256: page.sha256, bbox } };
     });
     return paperProcessQuestion({ ...row, index: crop.index, number: crop.number, steps }, { ...page, state: 'ready' });
   },

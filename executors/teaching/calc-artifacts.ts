@@ -17,19 +17,12 @@ export function classifyArtifact(artifact: CalculationArtifact): Readonly<{
   mediaKind: PersistedCalcArtifact['mediaKind']; mediaType: string; content: string;
   table?: readonly (readonly string[])[]; previewSummary: string;
 }> {
-  if (artifact.mediaType === 'image/png') {
-    return { mediaKind: 'png_plot', mediaType: 'image/png', content: artifact.value, previewSummary: `PNG 图表 ${artifact.name}` };
-  }
+  if (artifact.mediaType === 'image/png') return { mediaKind: 'png_plot', mediaType: 'image/png', content: artifact.value, previewSummary: `PNG 图表 ${artifact.name}` };
   const raw = artifact.value, lowerName = artifact.name.toLowerCase();
-  if (lowerName.endsWith('.svg') || raw.trimStart().startsWith('<svg')) {
-    return { mediaKind: 'svg_plot', mediaType: 'image/svg+xml', content: raw, previewSummary: `SVG 图表 ${artifact.name}` };
-  }
+  if (lowerName.endsWith('.svg') || raw.trimStart().startsWith('<svg')) return { mediaKind: 'svg_plot', mediaType: 'image/svg+xml', content: raw, previewSummary: `SVG 图表 ${artifact.name}` };
   if (lowerName.endsWith('.csv')) {
     const table = parseCsvTable(raw);
-    return {
-      mediaKind: 'table_json', mediaType: 'application/json', content: raw, ...(table ? { table } : {}),
-      previewSummary: table ? `数据表 ${artifact.name}（${table.length} 行）` : `文本产物 ${artifact.name}`,
-    };
+    return { mediaKind: 'table_json', mediaType: 'application/json', content: raw, ...(table ? { table } : {}), previewSummary: table ? `数据表 ${artifact.name}（${table.length} 行）` : `文本产物 ${artifact.name}` };
   }
   try {
     const parsed = JSON.parse(raw);
@@ -46,23 +39,16 @@ export function resolveSavePageWithCalcArtifacts(
 ): Record<string, unknown> {
   const { insert_artifacts: rawInsert, ...rest } = args;
   const matched = (Array.isArray(rawInsert) ? rawInsert.filter((h): h is string => typeof h === 'string') : [])
-    .map(h => persistedByHandle.get(h))
-    .filter((item): item is PersistedCalcArtifact => Boolean(item));
+    .map(h => persistedByHandle.get(h)).filter((item): item is PersistedCalcArtifact => Boolean(item));
   if (!matched.length) return rest;
   const snippets = matched.map(art =>
     art.mediaKind === 'png_plot'
       ? `![${art.previewSummary ?? art.handle}](${art.url})\n<!-- calcBinding:${art.handle}:${art.artifactId}@v${art.artifactRev}:${art.outputSha256} -->`
-      : `> 验算产物 ${art.handle}（${art.previewSummary ?? art.mediaKind}，SHA-256: \`${art.outputSha256.slice(0, 12)}\`，链接：${art.url}）`,
-  );
+      : `> 验算产物 ${art.handle}（${art.previewSummary ?? art.mediaKind}，SHA-256: \`${art.outputSha256.slice(0, 12)}\`，链接：${art.url}）`);
   const appendix = snippets.map(s => `\n\n${s}`).join('');
   if (typeof rest.content === 'string') return { ...rest, content: rest.content + appendix };
   if (Array.isArray(rest.blocks)) {
-    return {
-      ...rest,
-      blocks: [...rest.blocks, ...matched.map((art, i) => ({
-        id: `calc-${art.artifactId.slice(-8).toLowerCase()}-${i}`, parentId: null, body: { kind: 'text', text: snippets[i]! },
-      }))],
-    };
+    return { ...rest, blocks: [...rest.blocks, ...matched.map((art, i) => ({ id: `calc-${art.artifactId.slice(-8).toLowerCase()}-${i}`, parentId: null, body: { kind: 'text', text: snippets[i]! } }))] };
   }
   if (Array.isArray(rest.patch) && rest.patch.length > 0) {
     const last = rest.patch.at(-1) as { target?: unknown; block_id?: unknown } | null;
@@ -77,8 +63,6 @@ export function resolveSavePageWithCalcArtifacts(
       return { ...rest, patch: [...rest.patch, ...extraOps] };
     }
   }
-  for (const field of ['markdown', 'body'] as const) {
-    if (typeof rest[field] === 'string') return { ...rest, [field]: rest[field] + appendix };
-  }
+  for (const field of ['markdown', 'body'] as const) if (typeof rest[field] === 'string') return { ...rest, [field]: rest[field] + appendix };
   return rest;
 }

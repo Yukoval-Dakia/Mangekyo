@@ -7,22 +7,13 @@ import { capText } from './shared.ts';
 import type { SpawnedOutcome, OutcomeKind } from './shared.ts';
 
 export type SpawnSpec = {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly env: NodeJS.ProcessEnv;
-  readonly cwd: string;
-  readonly timeoutMs: number;
-  readonly maxOutputBytes: number;
-  readonly input?: string;
-  readonly signal?: AbortSignal;
+  readonly command: string; readonly args: readonly string[]; readonly env: NodeJS.ProcessEnv;
+  readonly cwd: string; readonly timeoutMs: number; readonly maxOutputBytes: number;
+  readonly input?: string; readonly signal?: AbortSignal;
 };
-// The fd 3 metadata pipe is tiny by design: a runaway writer beyond this many
-// bytes is a flood attack and is force-killed as an output-limit breach.
 const MAX_META_BYTES = 1024;
-
-function basePathParts(): readonly string[] {
-  return [...new Set(['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin', path.dirname(process.execPath)])];
-}
+const basePathParts = (): readonly string[] =>
+  [...new Set(['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin', path.dirname(process.execPath)])];
 
 let cachedPython: string | undefined;
 export function pythonCommand(): string {
@@ -30,15 +21,10 @@ export function pythonCommand(): string {
   const probe = spawnSync('python3', ['-I', '-c', 'import sys; print(sys.executable)'],
     { encoding: 'utf8', timeout: 3000, env: { PATH: basePathParts().join(':') } });
   const resolved = typeof probe.stdout === 'string' ? probe.stdout.trim() : '';
-  if (probe.status === 0 && resolved.length > 0) {
-    cachedPython = resolved;
-    return resolved;
-  }
+  if (probe.status === 0 && resolved.length > 0) return (cachedPython = resolved);
   throw new CodeSandboxExecutorError('python3 解释器不可用，无法执行 python 沙盒。');
 }
 
-// Built from scratch: nothing is inherited from the host environment, so API keys,
-// tokens and database URLs can never leak into the student process.
 export function cleanEnv(scratchDir: string, pythonBinDir?: string): NodeJS.ProcessEnv {
   const parts = pythonBinDir === undefined ? basePathParts() : [pythonBinDir, ...basePathParts()];
   return {
@@ -49,29 +35,17 @@ export function cleanEnv(scratchDir: string, pythonBinDir?: string): NodeJS.Proc
 }
 export function dockerEnv(): NodeJS.ProcessEnv {
   return {
-    PATH: basePathParts().join(':'), HOME: process.env.HOME ?? tmpdir(),
-    LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
+    PATH: basePathParts().join(':'), HOME: process.env.HOME ?? tmpdir(), LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8',
     ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
   };
 }
 
 function killProcessGroup(pid: number): void {
-  // Group kill first, then the lone pid as a fallback for platforms or races where
-  // the negative-pid form cannot reach the child; ESRCH simply means it already exited.
   for (const target of [-pid, pid]) {
-    try {
-      process.kill(target, 'SIGKILL');
-    } catch {
-      // ESRCH means the process already exited; nothing more to reap here.
-    }
+    try { process.kill(target, 'SIGKILL'); } catch { /* already exited */ }
   }
 }
 
-// One child per case in a detached process group: timeouts, output floods and aborts
-// escalate to a group-wide SIGKILL so orphaned grandchildren cannot survive the runner.
-// stdout/stderr stay inside the student's maxOutputBytes budget while memory metrics
-// travel on the out-of-band fd 3 pipe, and the promise only settles after the kernel
-// reaps the child so scratch directories are never removed underneath a live process.
 export function runIsolatedProcess(spec: SpawnSpec): Promise<SpawnedOutcome> {
   return new Promise((resolve, reject) => {
     const started = Date.now();
@@ -80,13 +54,8 @@ export function runIsolatedProcess(spec: SpawnSpec): Promise<SpawnedOutcome> {
       detached: true, cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
       env: { ...spec.env, MGKYO_META_NONCE: metaNonce },
     });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    const metaChunks: Buffer[] = [];
-    let combinedBytes = 0;
-    let settled = false;
-    let pendingKind: OutcomeKind | undefined;
-    let closeFallback: NodeJS.Timeout | undefined;
+    const stdoutChunks: Buffer[] = [], stderrChunks: Buffer[] = [], metaChunks: Buffer[] = [];
+    let combinedBytes = 0, settled = false, pendingKind: OutcomeKind | undefined, closeFallback: NodeJS.Timeout | undefined;
     const stopWatchers = (): void => {
       clearTimeout(timer);
       spec.signal?.removeEventListener('abort', onAbort);
@@ -97,14 +66,13 @@ export function runIsolatedProcess(spec: SpawnSpec): Promise<SpawnedOutcome> {
       stopWatchers();
       clearTimeout(closeFallback);
       let rssKb = 0;
-      const metaPattern = new RegExp(`^MGKYO_RSS_${metaNonce}=(\\d+)$`, 'gm');
       const metaText = Buffer.concat(metaChunks).toString('utf8');
-      for (const match of metaText.matchAll(metaPattern)) rssKb = Number.parseInt(match[1] ?? '0', 10);
-      const out = capText(Buffer.concat(stdoutChunks).toString('utf8'), spec.maxOutputBytes);
-      const err = capText(Buffer.concat(stderrChunks).toString('utf8'), spec.maxOutputBytes);
+      for (const match of metaText.matchAll(new RegExp(`^MGKYO_RSS_${metaNonce}=(\\d+)$`, 'gm'))) rssKb = Number.parseInt(match[1] ?? '0', 10);
       resolve({
         kind: pendingKind ?? 'exit', exitCode: pendingKind === undefined ? exitCode : null,
-        stdout: out, stderr: err, durationMs: Date.now() - started, rssKb,
+        stdout: capText(Buffer.concat(stdoutChunks).toString('utf8'), spec.maxOutputBytes),
+        stderr: capText(Buffer.concat(stderrChunks).toString('utf8'), spec.maxOutputBytes),
+        durationMs: Date.now() - started, rssKb,
       });
     };
     const force = (kind: OutcomeKind): void => {
@@ -142,9 +110,7 @@ export function runIsolatedProcess(spec: SpawnSpec): Promise<SpawnedOutcome> {
     if (spec.signal?.aborted) onAbort();
     else spec.signal?.addEventListener('abort', onAbort, { once: true });
     if (child.stdin) {
-      child.stdin.on('error', () => {
-        // EPIPE when the student exits without reading stdin; close decides the outcome.
-      });
+      child.stdin.on('error', () => undefined);
       child.stdin.end(spec.input ?? '');
     }
   });

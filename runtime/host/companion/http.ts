@@ -1,10 +1,14 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import type { Db, DeclarationSurface, DurableJobManager } from '../../../kernel/src/host-api.ts';
-import { createClassroomWorkbookRoutePack, registerBlindDropRoutes, type openCapturePapers, type openLibrary, type openPractice, type openPracticeAdmission, type openTakeaway, type openWorkbook } from '../classroom-workbook/index.ts';
+import { createClassroomWorkbookRoutePack, faultPatternRoutePack, registerBlindDropRoutes, type openCapturePapers, type openLibrary, type openPractice, type openPracticeAdmission, type openTakeaway, type openWorkbook } from '../classroom-workbook/index.ts';
 import type { CarePause } from '../core/care-pause.ts';
-import type { RoutePack } from '../core/endpoint-kit.ts';
+import { connectorOAuthCallbackPaths, createDefaultConnectorRegistry } from '../core/connectors.ts';
+import { compilePattern, createStudioRouteKit, isRequestError, readJsonBody, requestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import type { ExternalSourceHost } from '../core/external-source-host.ts';
-import { compilePattern, createHostCoreHttp, readJsonBody, sendJson, ulidPattern } from '../core/http.ts';
+import { createLocalSpaHttpServer } from '../core/http-kit.ts';
+import { ulidPattern } from '../core/identity.ts';
 import { handleIntakeRequest, type openIntake } from '../core/intake.ts';
 import type { openOnboarding } from '../core/onboarding.ts';
 import { createHostCoreRoutePack } from '../core/routes.ts';
@@ -17,6 +21,42 @@ import type { openStudio } from './sessions.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 
 export { compilePattern, readJsonBody, sendJson, ulidPattern };
+
+const studioWebDistRoot = process.env.MANGEKYO_RELEASE_DIR
+  ? fileURLToPath(new URL('surfaces/web/dist/', `file://${process.env.MANGEKYO_RELEASE_DIR.replace(/\/+$/, '')}/`))
+  : fileURLToPath(new URL('../../../surfaces/web/dist/', import.meta.url));
+const studioSpaPages = new Set([
+  '/', '/today', '/onboarding', '/papers', '/papers/new', '/papers/issued', '/workbook', '/plan',
+  '/notes', '/review', '/intake', '/materials', '/materials/workspace', '/textbooks', '/textbooks/page',
+  '/materials/riding', '/practice/riding', '/companion', '/me', '/classroom', '/inbox', '/me/memory',
+  '/classroom/first45', '/classroom/session', '/memorize', '/memorize/session',
+]);
+const studioSpaPageRegex = new RegExp(`^/(?:(?:classroom|papers)/${ulidPattern}(?:/print)?|materials/(?:saved|records)/${ulidPattern})$`);
+
+export function createHostCoreHttp(options: {
+  readonly port: number; readonly routePacks: readonly RoutePack[];
+  readonly allowedHostsEnv?: string | undefined; readonly webDistRoot?: string; readonly spaPages?: ReadonlySet<string>;
+  readonly spaPageRegex?: RegExp; readonly oauthCallbackPath?: string; readonly oauthCallbackPaths?: readonly string[];
+  readonly customErrorResponse?: (error: unknown) => { readonly status: number; readonly body: unknown } | undefined;
+  readonly isExpectedRequestError?: (error: unknown) => { readonly status: number; readonly message: string; readonly responseCode?: string } | undefined;
+  readonly beforeRoutes?: (req: IncomingMessage, res: ServerResponse, path: string, method: string | undefined) => Promise<boolean>;
+}) {
+  const kit = createStudioRouteKit([]);
+  for (const pack of options.routePacks) pack(kit);
+  return createLocalSpaHttpServer({
+    port: options.port, routes: kit.routes, makeError: requestError,
+    allowedHostsEnv: options.allowedHostsEnv ?? process.env.MANGEKYO_ALLOWED_HOSTS,
+    webDistRoot: options.webDistRoot ?? studioWebDistRoot, spaPages: options.spaPages ?? studioSpaPages, spaPageRegex: options.spaPageRegex ?? studioSpaPageRegex,
+    oauthCallbackPaths: options.oauthCallbackPaths ?? connectorOAuthCallbackPaths(createDefaultConnectorRegistry()),
+    oauthCallbackPattern: /^\/api\/connectors\/[a-z0-9_-]+\/oauth\/callback$/,
+    ...(options.oauthCallbackPath ? { oauthCallbackPath: options.oauthCallbackPath } : {}),
+    ...(options.customErrorResponse ? { customErrorResponse: options.customErrorResponse } : {}),
+    ...(options.beforeRoutes ? { beforeRoutes: options.beforeRoutes } : {}),
+    isExpectedRequestError: error =>
+      (isRequestError(error) ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) } : undefined)
+      ?? options.isExpectedRequestError?.(error),
+  });
+}
 
 export type StudioDeps = {
   externalSources?: ExternalSourceHost; textbook: ReturnType<typeof openTextbook>; relationReview: ReturnType<typeof openRelationReview>;
@@ -55,6 +95,7 @@ export function serve(
       ...opt('maintenance', maintenance), ...opt('playbooks', playbooks), ...opt('mandates', mandates), ...opt('jobs', jobs),
     }),
     kit => registerBlindDropRoutes(kit, student.intake, db),
+    faultPatternRoutePack(db),
     createClassroomWorkbookRoutePack({
       db, classrooms: studio.classrooms, library, practice, workbook, takeaways, capturePapers, textbook,
       ...opt('jobs', jobs), ...opt('practiceAdmission', practiceAdmission), ...opt('pythonHost', pythonHost),
@@ -69,5 +110,3 @@ export function serve(
     beforeRoutes: (req, res, path, method) => handleIntakeRequest(student.intake, req, res, path, method, capturePapers, workbook),
   });
 }
-
-export const createStudioHttp = serve;

@@ -1,32 +1,24 @@
-import {
-  extractJsonObject, runAgent, ToolRegistry, type AgentSpec, type EffectLedgerPort, type ToolSpec,
-} from '@mangekyo/executor-agent-platform';
+import { extractJsonObject, runAgent, ToolRegistry, type AgentSpec } from '@mangekyo/executor-agent-platform';
 import { isRecord } from '@mangekyo/kernel';
 import type { CompletionUsage } from '@mangekyo/executor-llm-transport';
-import { createStudyTools } from '../agent-tools.ts';
+import { buildStudyToolSpecs } from '../agent-tools.ts';
+import { createSimpleEffectLedger, forwardProgress } from '../authoring-shared.ts';
 import type { TeachingDependencies } from '../index.ts';
 
 type MaterialRef = { readonly paragraphId: string; readonly charSpan: readonly [start: number, end: number] };
 type MaterialEvidence = MaterialRef & { readonly criterionRef: string; readonly materialQuote: string; readonly quote: string };
 type GradingInput = {
   question: string; answer: string; rubric: string; appeal?: { reason: string; prior: unknown };
-  readonly moduleScope?: string;
-  readonly requiredActor?: string;
-  readonly criterionRef?: Readonly<Record<string, MaterialRef>>;
-  readonly paragraphs?: Readonly<Record<string, string>>;
+  readonly moduleScope?: string; readonly requiredActor?: string;
+  readonly criterionRef?: Readonly<Record<string, MaterialRef>>; readonly paragraphs?: Readonly<Record<string, string>>;
 };
 const errorStages = ['reading', 'modeling', 'strategy', 'execution', 'expression'] as const;
 type ErrorStage = (typeof errorStages)[number];
 export type Assessment = {
-  verdict: 'correct' | 'partial' | 'incorrect' | 'pending';
-  feedback: string;
-  score?: { earned: number; maximum: number };
-  errorStage?: ErrorStage;
-  evidence: string[];
-  trace: string[];
-  materialEvidence?: readonly MaterialEvidence[];
-  reportedModel?: string;
-  usage?: CompletionUsage;
+  verdict: 'correct' | 'partial' | 'incorrect' | 'pending'; feedback: string;
+  score?: { earned: number; maximum: number }; errorStage?: ErrorStage;
+  evidence: string[]; trace: string[]; materialEvidence?: readonly MaterialEvidence[];
+  reportedModel?: string; usage?: CompletionUsage;
 };
 
 const instructions = `你是学习评阅 Agent。按题内保存的评分约定评阅正式提交，接受符合约定的等价解。
@@ -163,59 +155,38 @@ function parseAssessmentOutput(
 export async function assessWithAgent(
   input: GradingInput,
   options: Omit<TeachingDependencies, 'readEvidence'> & {
-    readonly requireDispatch?: boolean;
-    readonly exaApiKey?: string;
-    readonly allowSearch?: boolean;
-    readonly publicSearchQuery?: string;
+    readonly requireDispatch?: boolean; readonly exaApiKey?: string; readonly allowSearch?: boolean; readonly publicSearchQuery?: string;
   },
 ): Promise<Assessment> {
-  for (const field of [input.question, input.answer, input.rubric]) {
-    if (typeof field !== 'string' || !field.trim() || field.length > 16_000) throw new Error('评阅需要本题的题面、有效作答与评分约定。');
+  if ([input.question, input.answer, input.rubric].some(f => typeof f !== 'string' || !f.trim() || f.length > 16_000)) {
+    throw new Error('评阅需要本题的题面、有效作答与评分约定。');
   }
-  for (const field of gateFields) {
-    if (input[field] !== undefined && !shortText(input[field], 100)) throw new Error('评阅门控值无效。');
-  }
+  if (gateFields.some(f => input[f] !== undefined && !shortText(input[f], 100))) throw new Error('评阅门控值无效。');
   const spans = materialSpans(input);
   const gated = spans.size > 0 || gateFields.some(field => input[field] !== undefined);
-  const maximum = parseRubricMaximum(input.rubric);
-  const pinnedQuery = options.publicSearchQuery?.trim();
-  const studyTools = createStudyTools({ pythonOnly: true, allowSearch: Boolean(pinnedQuery) && options.allowSearch === true, ...(options.exaApiKey ? { exaApiKey: options.exaApiKey } : {}) });
-  const specs: ToolSpec[] = studyTools.names.map(name => ({
-    name, access: 'serial', label: name === 'python' ? '运行 Python 验算' : '搜索公开参考资料',
-    description: name === 'python' ? '在隔离的 Python 中运算，以 print 输出结果。' : `通过 Exa 搜索公开参考资料。${pinnedQuery ? `本轮只会检索学生指定的公开主题：${pinnedQuery}` : ''}`,
-    parameters: { type: 'object', properties: { [name === 'python' ? 'code' : 'query']: { type: 'string' } }, required: [name === 'python' ? 'code' : 'query'], additionalProperties: false },
-    summarizeResult: (a, o) => name === 'python' ? `Python 验算 · ${o.slice(0, 360)}\n程序 · ${String(a.code ?? '').slice(0, 600)}` : `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
-    async execute(args, ctx) {
-      const targetArgs = name === 'exa_search' && pinnedQuery ? { ...args, query: pinnedQuery } : args;
-      const out = await studyTools.execute(name, targetArgs);
-      const raw = typeof out === 'string' ? out : JSON.stringify(out);
-      return ctx.archive.publish(name, ctx.step, raw);
-    },
-  }));
+  const maximum = parseRubricMaximum(input.rubric), pinnedQuery = options.publicSearchQuery?.trim();
+  const specs = buildStudyToolSpecs({
+    allowSearch: Boolean(pinnedQuery) && options.allowSearch === true, publishArchive: true,
+    ...(options.exaApiKey ? { exaApiKey: options.exaApiKey } : {}), ...(pinnedQuery ? { pinnedQuery } : {}),
+    pythonDesc: '在隔离的 Python 中运算，以 print 输出结果。',
+    searchDesc: `通过 Exa 搜索公开参考资料。${pinnedQuery ? `本轮只会检索学生指定的公开主题：${pinnedQuery}` : ''}`,
+    summarizeResult: (name, a, o) => name === 'python'
+      ? `Python 验算 · ${o.slice(0, 360)}\n程序 · ${String(a.code ?? '').slice(0, 600)}`
+      : `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
+  });
   const registry = new ToolRegistry({ specs, includeFindTools: false, includeOpenResult: true });
   let lastUsage: CompletionUsage | undefined;
-  const effectLedger: EffectLedgerPort = {
-    async runEffect(req, invoke) {
-      const raw = await options.runEffect({ index: req.index, provider: req.provider, model: req.model, requestDigest: req.requestDigest }, invoke);
-      try { const p = JSON.parse(raw) as { usage?: CompletionUsage }; if (p.usage) lastUsage = p.usage; } catch { /* ignore */ }
-      return raw;
-    },
-  };
   const spec: AgentSpec<GradingInput, Assessment> = {
     id: 'assessment', maxRounds: 2, toolCallBudget: 1, verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
-    buildInitialMessages: i => [{ role: 'system', content: gated ? instructions + gateInstructions : instructions },
-      { role: 'user', content: JSON.stringify({ ...i, maximum }) }],
-    finalize(state) {
-      const audit: Pick<Assessment, 'trace' | 'reportedModel' | 'usage'> = {
-        trace: state.trace, ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}),
-      };
-      return parseAssessmentOutput(state.lastText, input, maximum, audit, spans);
-    },
+    buildInitialMessages: i => [{ role: 'system', content: gated ? instructions + gateInstructions : instructions }, { role: 'user', content: JSON.stringify({ ...i, maximum }) }],
+    finalize: state => parseAssessmentOutput(state.lastText, input, maximum, {
+      trace: state.trace, ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}),
+    }, spans),
   };
+  const sink = forwardProgress(options.onProgress);
   return (await runAgent(spec, input, {
-    provider: options.provider, effectLedger, legacyReadOrder: true,
-    ...(options.requireDispatch ? { requireDispatch: 'each-request' } : {}),
-    ...(options.onProgress ? { sink: { onProgress: p => options.onProgress!(p.phase === 'replying' ? { phase: 'replying', message: p.message ?? '' } : { phase: p.phase }) } } : {}),
+    provider: options.provider, effectLedger: createSimpleEffectLedger(options.runEffect, u => { lastUsage = u; }), legacyReadOrder: true,
+    ...(options.requireDispatch ? { requireDispatch: 'each-request' } : {}), ...(sink ? { sink } : {}),
   })).output;
 }

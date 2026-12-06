@@ -1,4 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
+import { compact } from '../parse.ts';
 import {
   canRetryVisionExtraction, intakeDocumentPages, intakeUpdateWrites, IntakeVisionRetryConflict,
   pendingPageExtraction, pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
@@ -41,17 +42,14 @@ export default defineCommand({
         return !targetSet.has(page.page) && current && current.status !== 'pending' ? current : pendingPageExtraction(page.page);
       });
       const readyPages = new Set(nextPageExtractions.filter(item => item.status === 'ready').map(item => item.page));
-      const preservedDrafts = preserveReadyDrafts(archived.extraction.drafts, readyPages);
-      nextExtraction = pendingVisionExtraction('queued', {
+      nextExtraction = pendingVisionExtraction('queued', compact({
         pageExtractions: nextPageExtractions,
-        ...(preservedDrafts ? { preservedDrafts } : {}),
+        preservedDrafts: preserveReadyDrafts(archived.extraction.drafts, readyPages),
         preservedProcess: archived.extraction.paperProcess?.filter(page => readyPages.has(page.page)) ?? [],
-      });
+      }));
     } else if (input.pages?.some(page => page !== 1)) {
       throw new IntakeVisionRetryConflict('单页试卷仅支持重试第 1 页。');
     }
-    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, {
-      ...archived, requestedExtraction: 'vision_llm', extraction: nextExtraction,
-    });
+    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, requestedExtraction: 'vision_llm', extraction: nextExtraction });
   },
 });

@@ -1,4 +1,5 @@
-import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
+import { createHash } from 'node:crypto';
+import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
 import { evaluateCrisisSupport } from '../../../executors/teaching/crisis-support.ts';
@@ -8,7 +9,7 @@ import { projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNe
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import { factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { requestWork } from '../../../kernel/src/work/index.ts';
+import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
 import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
 import { isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyAttachmentRequest, studyCurrentObjectRequest, studyMcpGrants, studyTurn, studyTurnForRouting, turnResearchAccess, type StudyTurnReplay } from '../../../modules/activity/values.ts';
 import { intakeFactType, materialType } from '../../../modules/capture/views/intake-document.ts';
@@ -21,18 +22,82 @@ import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { mcpRevision, requiresAccountConfirmation, resolveMcpGrants, routeMatchesInput, sameRoute, workspaceGrantChecker, workspaceRouteRevision } from '../core/harness.ts';
 import { confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose, requestCommand, slotType, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact } from '../core/identity.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../core/reading.ts';
-import { blockUnconfirmedTeachingWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
+import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
 import { listPinnedTeachingMetadata, listPriorTeachingWrites, listRecentStudyConversations } from '../core/studio-reads.ts';
-import { cancelPendingTurnWork } from '../core/turn-cancel.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import { currentObjectAlias, readCurrentLearningObject } from './current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
-import { areMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-claims.ts';
+import { checkMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-overview.ts';
 import type { RecallHttp } from './recall.ts';
-import { fallbackConversationTitle, scheduleSessionTitle } from './session-titles.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';
+
+export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
+export const SESSION_TITLE_LABEL = 'companion:session-title';
+const titleInFlight = new Set<string>();
+const titleFailedAt = new Map<string, number>();
+const TITLE_SYSTEM_PROMPT = `你是学习助手的对话命名器。
+请根据学习者的提问与同伴回复，生成一个简短、自然、具体的中文对话标题。
+要求：
+1. 6 到 16 个汉字为宜（最多 24 字），准确点出核心知识点、题目主题或困惑点；
+2. 彻底忽略「引用学习项」「换个视角看」「活动：我来教同伴」等系统前缀；
+3. 不要加引号、书名号、序号或末尾句号；
+4. 仅输出 JSON 对象：{"title":"你的标题"}。`;
+
+function sanitizeConversationTitle(raw: string): string {
+  const firstLine = raw.replace(/```[\s\S]*?```/g, ' ').replace(/^\s*(?:标题|对话标题|title)\s*[:：]\s*/i, '').split(/\r?\n/).map(l => l.trim()).find(Boolean) ?? '';
+  const cleaned = firstLine.replace(/^[「『"“'‘《【\[\(（\-\s•·\d.、]+/, '').replace(/[」』"”'’》】\]\)）\s。！？.!?,，；;：:]+$/, '').replace(/\s+/g, ' ').trim();
+  return cleaned.length < 2 ? '' : cleaned.slice(0, 28);
+}
+
+export function fallbackConversationTitle(rawAnswer: string): string {
+  const stripped = rawAnswer.replace(/^(\s*(?:【[^】\n]{1,60}】|\[[^\]]{1,40}\])\s*)+/g, '').replace(/\s+/g, ' ').trim();
+  const base = stripped || rawAnswer.replace(/\s+/g, ' ').trim();
+  return base.length > 36 ? `${base.slice(0, 36)}…` : base;
+}
+
+const conversationTitleSkill: StructuredSkillSpec<{ readonly question: string; readonly reply?: string | undefined }, string> = {
+  id: 'companion/session-title', mode: 'background_light', temperature: 0.2, autoRepairRounds: 0,
+  buildPrompt({ question, reply }) {
+    const user = [`学习者首条提问：\n${question.slice(0, 800)}`, ...(reply?.trim() ? [`同伴回复摘录：\n${reply.slice(0, 500)}`] : [])].join('\n\n');
+    return [{ role: 'system', content: TITLE_SYSTEM_PROMPT }, { role: 'user', content: user }];
+  },
+  parse(extracted, rawText) {
+    const cleaned = sanitizeConversationTitle(typeof extracted.title === 'string' ? extracted.title : rawText);
+    if (!cleaned) throw new Error('Generated conversation title is empty');
+    return cleaned;
+  },
+};
+
+export function scheduleSessionTitle(db: Db, input: { readonly sessionId: string; readonly question: string; readonly reply?: string | undefined }): void {
+  if (process.env.VITEST || process.env.NODE_ENV === 'test') return;
+  if (!input.question.trim() || titleInFlight.has(input.sessionId) || titleInFlight.size >= 3) return;
+  const lastFail = titleFailedAt.get(input.sessionId);
+  if (lastFail !== undefined && Date.now() - lastFail < 5 * 60 * 1000) return;
+  titleInFlight.add(input.sessionId);
+  void (async () => {
+    const settings = await loadSettings('background').catch(() => null);
+    if (!settings?.baseUrl) return null;
+    const result = await runStructuredSkill(
+      conversationTitleSkill, { question: input.question, ...(input.reply ? { reply: input.reply } : {}) },
+      { provider: { baseUrl: settings.baseUrl, ...(settings.apiKey ? { apiKey: settings.apiKey } : {}), protocol: settings.protocol, model: settings.model, reasoningEffort: settings.reasoningEffort, ...(settings.capabilities ? { capabilities: settings.capabilities } : {}) }, timeoutMs: 25_000 },
+    );
+    const title = sanitizeConversationTitle(result.output);
+    if (!title) return null;
+    const digest = createHash('sha256').update(`${input.sessionId}:${input.question.slice(0, 400)}`).digest('hex').slice(0, 32);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: input.sessionId, stepKey: SESSION_TITLE_STEP_KEY, label: SESSION_TITLE_LABEL, input: { digest }, result: { title },
+    })));
+    return title;
+  })()
+    .then(saved => {
+      if (saved) titleFailedAt.delete(input.sessionId);
+      else titleFailedAt.set(input.sessionId, Date.now());
+    })
+    .catch(() => { titleFailedAt.set(input.sessionId, Date.now()); })
+    .finally(() => { titleInFlight.delete(input.sessionId); });
+}
 
 export { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../../executors/teaching/session-feedback.ts';
@@ -141,7 +206,7 @@ async function projectWrites(tx: ReadTransaction, writes: readonly WorkspaceWrit
     const fact = facts.get(factId(write.id));
     const savedPage = write.page?.status === 'saved' ? write.page : undefined;
     const checkMemory = write.memory && !savedPage && write.relation?.status !== 'saved';
-    if (fact && fact.retractedRev === null && fact.currentRev === write.rev && (!checkMemory || (await areMemoryClaimsCurrent(tx, [write.id], undefined, undefined, false, fact.type)))) {
+    if (fact && fact.retractedRev === null && fact.currentRev === write.rev && (!checkMemory || (await checkMemoryClaimsCurrent(tx, [write.id], undefined, undefined, false, fact.type)))) {
       return write as unknown as WorkspaceWriteView;
     }
     const undone = Boolean(savedPage && (await readRecordedCommand(tx, textbookUndoId(savedPage.undo_token)))?.state === 'done');

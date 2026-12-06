@@ -15,32 +15,20 @@ function parseRequest(input: unknown) {
     throw new Error('读取链接须由学习者明确请求并获准学习使用。');
   }
   return {
-    intent: row.intent,
-    learner: learnerId(captureText(row.learner, '学习者标识', 26)),
-    requestId: commandId(captureText(row.requestId, '读取请求标识', 26)),
-    target: captureRef(row.target),
-    accessEpoch: captureEpoch(row.accessEpoch),
-    purpose: row.purpose,
-    recipient: captureText(row.recipient, '链接接收方标识', 200),
+    intent: row.intent, learner: learnerId(captureText(row.learner, '学习者标识', 26)),
+    requestId: commandId(captureText(row.requestId, '读取请求标识', 26)), target: captureRef(row.target),
+    accessEpoch: captureEpoch(row.accessEpoch), purpose: row.purpose, recipient: captureText(row.recipient, '链接接收方标识', 200),
   } as const;
 }
 
 export type PublicLinkReadRequest = ReturnType<typeof parseRequest>;
 type PublicLinkSourceResolver = (basis: PublicLinkReadRequest) => Promise<FactSnapshot | null>;
-type PublicLinkResponse =
-  | { readonly status: 'readable'; readonly text: string }
-  | { readonly status: 'restricted' | 'unreadable' | 'failed' };
+type PublicLinkResponse = { readonly status: 'readable'; readonly text: string } | { readonly status: 'restricted' | 'unreadable' | 'failed' };
 type PublicLinkResult = PublicLinkResponse | { readonly status: 'unauthorized' | 'unavailable' };
-
-export type PublicLinkTransport = {
-  readonly recipient: string;
-  readPublicText(url: string): Promise<PublicLinkResponse>;
-};
+export type PublicLinkTransport = { readonly recipient: string; readPublicText(url: string): Promise<PublicLinkResponse> };
 export type PublicLinkValue = { readonly basis: PublicLinkReadRequest; readonly result: PublicLinkResult };
 
-export function publicLinkWorkKey(input: PublicLinkReadRequest) {
-  return parseRequest(input).requestId;
-}
+export const publicLinkWorkKey = (input: PublicLinkReadRequest) => parseRequest(input).requestId;
 
 function sourceUrl(fact: FactSnapshot | null, request: PublicLinkReadRequest) {
   if (fact?.type !== captureSourceType || fact.ref.learner !== request.learner ||
@@ -58,6 +46,8 @@ export async function gatherPublicLink(ctx: GatherContext, input: PublicLinkRead
   return { kind: 'input', data: basis, effects: [{ label: publicLinkEffect, stepKey: publicLinkVersion, input: basis }] };
 }
 
+const nonReadableStatuses = ['restricted', 'unreadable', 'failed', 'unauthorized', 'unavailable'] as const;
+
 function parseResult(value: unknown): PublicLinkResult {
   try {
     const row = captureObject(value);
@@ -66,11 +56,8 @@ function parseResult(value: unknown): PublicLinkResult {
         ? { status: 'unreadable' }
         : { status: 'readable', text: captureText(row.text, '链接正文', publicLinkTextLimit) };
     }
-    if (row.status === 'restricted' || row.status === 'unreadable' || row.status === 'failed' ||
-        row.status === 'unauthorized' || row.status === 'unavailable') {
-      return { status: row.status };
-    }
-    return { status: 'failed' };
+    const status = nonReadableStatuses.find(candidate => candidate === row.status);
+    return status ? { status } : { status: 'failed' };
   } catch {
     return { status: 'failed' };
   }
@@ -87,9 +74,7 @@ async function authorizedUrl(basis: PublicLinkReadRequest, resolveAuthorizedSour
 }
 
 export async function consumePublicLink(
-  request: EffectRequest,
-  resolveAuthorizedSource: PublicLinkSourceResolver,
-  transport?: PublicLinkTransport,
+  request: EffectRequest, resolveAuthorizedSource: PublicLinkSourceResolver, transport?: PublicLinkTransport,
 ): Promise<PublicLinkResult> {
   const basis = effectBasis(request);
   if (transport && transport.recipient !== basis.recipient) return { status: 'unauthorized' };

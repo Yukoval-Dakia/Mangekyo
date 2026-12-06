@@ -16,11 +16,12 @@ import type { WorkbookAnswer } from './views/workbook-values.ts';
 type Item = AssessmentRelease['items'][number];
 const frozenValueEvaluator = { id: 'frozen-value-match', version: '1' };
 const emptySelection = { kind: 'structured', value: { kind: 'selection', ids: [] } } as const;
-
 const selection = (c: AssessmentCriterion) => sameJsonValue(c.evaluator, selectionConstraintEvaluator);
 export const isCodeTestSuiteCriterion = (c: AssessmentCriterion) => sameJsonValue(c.evaluator, codeTestSuiteEvaluator);
 export const isLocalQuestionCriterion = (c: AssessmentCriterion) =>
   selection(c) || sameJsonValue(c.evaluator, frozenValueEvaluator) || isExtendedQuestionEvaluator(c.evaluator) || isCodeTestSuiteCriterion(c);
+const answerAddress = (item: Item, slot: NonNullable<Item['slots'][number]>, value: AssessmentAnswerValue) =>
+  ({ itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '', value });
 
 function alternatives(item: Item, criterion: AssessmentCriterion, releaseRef: AssessmentRevisionRef) {
   const parameters = criterion.parameters as { alternatives?: unknown; value?: unknown } | null;
@@ -30,17 +31,14 @@ function alternatives(item: Item, criterion: AssessmentCriterion, releaseRef: As
     const kind = item.slots.find(s => s.slotId === addr.slotId)?.fields.find(f => f.path === addr.path)?.kind;
     sets = [[{ kind, value: parameters.value, ...(kind === 'numeric' ? { unit: null } : {}) }]];
   }
-  if (!isLocalQuestionCriterion(criterion) || criterion.maximum === null || !parameters ||
-      Object.keys(parameters).length !== 1 || !Array.isArray(sets) || sets.length < 1 || sets.length > 16) {
+  if (!isLocalQuestionCriterion(criterion) || criterion.maximum === null || !parameters || Object.keys(parameters).length !== 1 || !Array.isArray(sets) || !sets.length || sets.length > 16) {
     throw new Error('固定值规则需要满分和 1–16 套作答方案。');
   }
   const parsedSets = sets.map(set => {
     if (!Array.isArray(set) || set.length !== criterion.inputs.length) throw new Error('每套方案须覆盖所有标准输入。');
     const parsed = assessmentSubmission({
       releaseRef, submissionRef: releaseRef,
-      answers: criterion.inputs.map((input, i) => ({
-        ...input, itemId: item.itemId, schemaVersion: item.slots.find(s => s.slotId === input.slotId)?.schemaVersion, value: set[i],
-      })),
+      answers: criterion.inputs.map((input, i) => ({ ...input, itemId: item.itemId, schemaVersion: item.slots.find(s => s.slotId === input.slotId)?.schemaVersion, value: set[i] })),
     }, { releaseRef, items: [item] });
     if (parsed.answers.some(({ value }) => value.kind === 'attachment')) throw new Error('固定值规则不评估附件引用。');
     return parsed.answers.map(({ value }) => value);
@@ -49,13 +47,9 @@ function alternatives(item: Item, criterion: AssessmentCriterion, releaseRef: As
   return parsedSets;
 }
 
-const answerAddress = (item: Item, slot: NonNullable<Item['slots'][number]>, value: AssessmentAnswerValue) =>
-  ({ itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '', value });
-
 function matchesFrozenValue(expected: AssessmentAnswerValue, actual: AssessmentAnswerValue) {
   if (expected.kind !== 'numeric' || actual.kind !== 'numeric') return sameJsonValue(expected, actual);
-  const left = numericAnswerRational(expected.value);
-  const right = numericAnswerRational(actual.value);
+  const [left, right] = [numericAnswerRational(expected.value), numericAnswerRational(actual.value)];
   return expected.unit === actual.unit && left !== null && right !== null && compareRationals(left, right) === 0;
 }
 
@@ -64,8 +58,7 @@ export function validateBankItem(item: Item, releaseRef: AssessmentRevisionRef) 
   for (const criterion of item.criteria) {
     if (!isLocalQuestionCriterion(criterion)) throw new Error('题库评估方法当前不可用。');
     if (selection(criterion)) {
-      if (criterion.inputs.some(input => !item.slots.find(s => s.slotId === input.slotId)?.fields.some(
-        f => f.path === input.path && f.kind === 'structured'))) throw new Error('选择约束须绑定结构化字段。');
+      if (criterion.inputs.some(i => !item.slots.find(s => s.slotId === i.slotId)?.fields.some(f => f.path === i.path && f.kind === 'structured'))) throw new Error('选择约束须绑定结构化字段。');
       validateSelectionConstraint(criterion);
     } else if (isExtendedQuestionEvaluator(criterion.evaluator)) validateExtendedQuestionCriterion(criterion, item.slots);
     else if (isCodeTestSuiteCriterion(criterion)) validateCodeTestSuiteCriterion(criterion, item.slots);
@@ -74,8 +67,7 @@ export function validateBankItem(item: Item, releaseRef: AssessmentRevisionRef) 
 }
 
 export const criterionAnswers = (item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission) =>
-  criterion.inputs.map(({ slotId, path }) =>
-    submission.answers.find(a => a.itemId === item.itemId && a.slotId === slotId && a.path === path)?.value);
+  criterion.inputs.map(({ slotId, path }) => submission.answers.find(a => a.itemId === item.itemId && a.slotId === slotId && a.path === path)?.value);
 
 export function resolveCriterionEvidence(item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission):
   | { readonly ready: false; readonly outcome: AssessmentCriterionOutcome }
@@ -100,12 +92,9 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
   try {
     proportion = selection(criterion) ? Number(matchesSelectionConstraint(criterion, complete))
       : isExtendedQuestionEvaluator(criterion.evaluator) ? evaluateExtendedQuestionCriterion(criterion, complete)
-      : Math.max(...alternatives(item, criterion, submission.releaseRef).map(plan =>
-        plan.filter((v, i) => complete[i] !== undefined && matchesFrozenValue(v, complete[i]!)).length)) / evidence.length;
+      : Math.max(...alternatives(item, criterion, submission.releaseRef).map(plan => plan.filter((v, i) => complete[i] !== undefined && matchesFrozenValue(v, complete[i]!)).length)) / evidence.length;
   } catch (error) {
-    if (criterion.evaluator.id === 'topology-equivalence' && error instanceof RangeError) {
-      return { ...key, state: 'ungradable', reason: '电路拓扑超出确定性验算预算。' };
-    }
+    if (criterion.evaluator.id === 'topology-equivalence' && error instanceof RangeError) return { ...key, state: 'ungradable', reason: '电路拓扑超出确定性验算预算。' };
     throw error;
   }
   return { ...key, state: 'scored', earned: criterion.maximum! * proportion, evidence };
@@ -133,9 +122,7 @@ function bankAnswers(item: Item, raw: string) {
   if (!Array.isArray(inputs) || !inputs.length) throw new Error('结构化作答须为非空 JSON 列表。');
   return inputs.map(input => {
     const row = optionalRecord(input);
-    if (!row || Object.keys(row).some(k => k !== 'slotId' && k !== 'path' && k !== 'value')) {
-      throw new Error('作答字段只接受 slotId、path 和 value。');
-    }
+    if (!row || Object.keys(row).some(k => k !== 'slotId' && k !== 'path' && k !== 'value')) throw new Error('作答字段只接受 slotId、path 和 value。');
     return { ...row, itemId: item.itemId, schemaVersion: item.slots.find(s => s.slotId === row.slotId)?.schemaVersion };
   });
 }
@@ -157,8 +144,7 @@ export function frozenWorkbookSubmission(
       if (typeof answer !== 'string') return [];
       if (answer.length > 16_000) throw new Error('自动评估作答过长。');
       if (item.criteria.every(isLocalQuestionCriterion)) return bankAnswers(item, answer);
-      return [answerAddress(item, slot, fieldKind === 'trace'
-        ? { kind: 'trace', steps: parseTraceSteps(answer) } : { kind: 'text', value: answer })];
+      return [answerAddress(item, slot, fieldKind === 'trace' ? { kind: 'trace', steps: parseTraceSteps(answer) } : { kind: 'text', value: answer })];
     }),
   }, release);
   for (const item of release.items) {

@@ -20,7 +20,7 @@ import {workspaceQuery} from '../../research/workspace-read.ts';
 import {openTextbook} from '../../knowledge/textbook.ts';
 import {readCurrentLearningObject} from '../current-learning-object.ts';
 import {openResearch} from '../../research/research.ts';
-import {openRelationReview} from '../../knowledge/workspace-relation.ts';
+import { openRelationReview } from '../../knowledge/organizer.ts';
 import {factWriter} from '../../../../kernel/test/fact-writer.ts';
 import {retentionPaperType,retentionTeachingPurpose} from '../../../../modules/activity/views/retention-posttest.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioFactEpoch } from './modules.ts';
@@ -323,7 +323,7 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     // save_question revisions reopen the target through the turn's own witnesses, never self-reference the basis.
     const qTurnId = factId(stableId('question basis teaching turn'));
     await submitTurn({learner:studioLearner,actor:'learner',purpose:'teaching',type:'activity.submitTurn',id:commandId(qTurnId),input:{id:qTurnId,data:{caseId:'companion',sessionId:qTurnId,parentId:null,answer:'教学依据',model:'local-test',baseUrl:'http://127.0.0.1'}}});
-    const draftWitnesses: import('../../knowledge/workspace-question.ts').DraftWitness[] = [{id:qTurnId,rev:1,epoch:'0' as Tick}];
+    const draftWitnesses: import('../workspace-agent.ts').DraftWitness[] = [{id:qTurnId,rev:1,epoch:'0' as Tick}];
     const quHost = makeHost(stableId('question author'),{narrowSaves:true,draftBasis:()=>draftWitnesses}), qu = async (args:Record<string,unknown>,step:number) => JSON.parse(await quHost.execute('save_question',args,step));
     const created = await qu({title:'往返题',prompt:'往返平均速度是多少？'},1);
     expect(created).toMatchObject({ok:true,data:{status:'draft',rev:1}});

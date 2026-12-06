@@ -32,11 +32,7 @@ async function exclusiveGroupBasis(
   const prior = new Set(before.basis?.map(basisKey));
   const candidates = (applied.basis ?? []).filter(entry => !prior.has(basisKey(entry)));
   if (!candidates.length) return [];
-  const retained = new Set<string>();
-  for (const { body } of current.blocks) {
-    const ref = assetBodyReference(body);
-    if (ref) retained.add(basisKey(ref.fact));
-  }
+  const retained = new Set(current.blocks.map(({ body }) => assetBodyReference(body)).filter(ref => ref !== null).map(ref => basisKey(ref.fact)));
   const commands = await scope.revisionCommands?.(page, appliedRev, expectedRev);
   if (commands?.length !== expectedRev - appliedRev) throw new Error(unverifiedDependencies);
   for (const [offset, commandIdAtRev] of commands.entries()) {
@@ -60,9 +56,7 @@ async function exclusiveGroupBasis(
       for (const entry of basis ?? []) retained.add(basisKey(entry));
     } else if (write.type === 'content.saveTextbookDraft' || write.type === 'content.setTextbookTeaching' || write.type === 'content.setTextbookResearch') {
       if (input.id !== page) throw new Error(unverifiedDependencies);
-    } else {
-      throw new Error(unverifiedDependencies);
-    }
+    } else throw new Error(unverifiedDependencies);
   }
   return candidates.map(basisKey).filter(k => !retained.has(k));
 }
@@ -95,9 +89,7 @@ export async function pruneTextbookGroupBasis(
     if (!jsonDeepEqual(parseTextbookPage({ ...expected, basis: mergeTextbookBasis(previous.basis, revision.basis) }), applied)) {
       throw new Error(unverifiedDependencies);
     }
-  } else {
-    verifyStorageInsertion(previous, applied, blockIds);
-  }
+  } else verifyStorageInsertion(previous, applied, blockIds);
   const remove = new Set(await exclusiveGroupBasis(bound.journal, previous, applied, restored, snapshot, appliedRev));
   if (!remove.size) return restored;
   const { basis, ...rest } = restored;

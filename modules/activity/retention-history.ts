@@ -1,29 +1,19 @@
 import {
-  factId, readLearnerClock,
-  type CanonicalEvidenceSliceV1, type DerivationId, type FactId, type Json, type Outcome,
-  type ReadContext, type ReadTransaction, type Revision, type Tick,
+  factId, readLearnerClock, type CanonicalEvidenceSliceV1, type DerivationId, type FactId, type Json, type Outcome, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import {
-  readPosttestIssuanceBirth, validatesWorkbookHistory, workbookWitnessesBy,
-  type ActivityEvidenceReadScope, type WorkbookHistoryTarget,
-} from './evidence-read.ts';
+import { readPosttestIssuanceBirth, validatesWorkbookHistory, workbookWitnessesBy, type ActivityEvidenceReadScope, type WorkbookHistoryTarget } from './evidence-read.ts';
 import type { HelpRef } from './help-exposure-values.ts';
-import {
-  insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType,
-  type posttestIssuance, type RetentionWindow,
-} from './views/retention-posttest.ts';
+import { insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType, type posttestIssuance, type RetentionWindow } from './views/retention-posttest.ts';
+import { asReadTx } from './validation.ts';
 import type { ActivityEvidenceObservation, activityHelpProcess } from './views/evidence.ts';
 import { sameWorkbookJson } from './views/workbook-values.ts';
 
 type Observation = {
-  submission: { id: FactId; rev: Revision }; admittedAt: Tick; submittedAt: string;
-  result: ActivityEvidenceObservation['result'];
-  exposure: { kind: 'independent' | 'unknown' } | { kind: 'exposed'; refs: readonly HelpRef[] };
-  novelty?: 'same-item' | 'variant' | 'fresh-context';
+  submission: { id: FactId; rev: Revision }; admittedAt: Tick; submittedAt: string; result: ActivityEvidenceObservation['result'];
+  exposure: { kind: 'independent' | 'unknown' } | { kind: 'exposed'; refs: readonly HelpRef[] }; novelty?: 'same-item' | 'variant' | 'fresh-context';
 };
 type FrozenInput = {
-  target: WorkbookHistoryTarget & { condition: string; gradingVersion: string };
-  window: RetentionWindow; observedThrough: Tick;
+  target: WorkbookHistoryTarget & { condition: string; gradingVersion: string }; window: RetentionWindow; observedThrough: Tick;
   observations: readonly Observation[]; canonicalEvidence?: CanonicalEvidenceSliceV1;
 };
 type RecordedForecast = { method: { id: string; version: string }; input: FrozenInput };
@@ -47,8 +37,7 @@ export async function recordedWorkbookForecast(tx: ActivityEvidenceReadScope, sl
     value: Outcome<RecordedForecast>; manifest: unknown; slot_key: string; effective_tick: Tick;
     evidence_through: Tick | null; lifecycle: string; invalidated_tick: Tick | null; scope_keys: Record<string, unknown> | null;
   }>(
-    `SELECT value, manifest, slot_key, effective_tick::text, scope_keys->>'evidenceThrough' AS evidence_through,
-       lifecycle, invalidated_tick::text, scope_keys
+    `SELECT value, manifest, slot_key, effective_tick::text, scope_keys->>'evidenceThrough' AS evidence_through, lifecycle, invalidated_tick::text, scope_keys
      FROM derivations WHERE learner_id=$1 AND id=$2 AND slot_type=$3 AND NOT is_shadow AND effective_tick IS NOT NULL`,
     [tx.learner, id, slotType],
   );
@@ -60,19 +49,14 @@ export function validWorkbookMethod({ method, input }: RecordedForecast, lookup:
   return Boolean(selected && (input.target.condition === 'same-item' || (input.target.condition === 'variant' && 'deriver' in selected)));
 }
 
-function frozenWorkbookReader(
-  tx: ActivityEvidenceReadScope, base: ReadContext,
-  inputs: readonly (Witness | { kind: 'slot' | 'range' })[], cutoff: Tick,
-): ReadContext {
+function frozenWorkbookReader(tx: ActivityEvidenceReadScope, base: ReadContext, inputs: readonly (Witness | { kind: 'slot' | 'range' })[], cutoff: Tick): ReadContext {
   const witnesses = new Map(inputs.flatMap(w => w.kind === 'fact' ? [[`${w.id}/${w.rev}/${w.mode}`, w] as const] : []));
   return {
     ...base,
     async fact<Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
       const snapshot = await base.fact<Value>(id, options);
       const witness = witnesses.get(`${id}/${snapshot.ref.rev}/${options.mode}`);
-      if (!witness || witness.accessEpoch !== snapshot.accessEpoch || !await workbookWitnessesBy(tx, [snapshot.ref], cutoff)) {
-        throw new FrozenWorkbookWitnessUnavailable();
-      }
+      if (!witness || witness.accessEpoch !== snapshot.accessEpoch || !await workbookWitnessesBy(tx, [snapshot.ref], cutoff)) throw new FrozenWorkbookWitnessUnavailable();
       return snapshot;
     },
   };
@@ -80,27 +64,18 @@ function frozenWorkbookReader(
 
 export async function verifiesOriginalSitting(
   tx: ActivityEvidenceReadScope, slotType: string,
-  { observation, process, issuance: release }: ReopenedEvidence & {
-    issuance: { fact: { ref: { id: FactId } }; issuance: ReturnType<typeof posttestIssuance> } | undefined;
-  },
-  lookup: Parameters<typeof validWorkbookMethod>[1],
-  issuanceFor: (forecast: DerivationId) => FactId, attemptFor: (issuance: FactId) => FactId,
+  { observation, process, issuance: release }: ReopenedEvidence & { issuance: { fact: { ref: { id: FactId } }; issuance: ReturnType<typeof posttestIssuance> } | undefined },
+  lookup: Parameters<typeof validWorkbookMethod>[1], issuanceFor: (forecast: DerivationId) => FactId, attemptFor: (issuance: FactId) => FactId,
 ) {
   if (!release) return process.helpLevel !== 'independent';
   const { fact, issuance } = release;
   const own = await recordedWorkbookForecast(tx, slotType, issuance.forecastId);
-  if (!own || !validWorkbookMethod(own.forecast, lookup) || fact.ref.id !== issuanceFor(issuance.forecastId) ||
-      observation.submission.id !== attemptFor(fact.ref.id)) return false;
+  if (!own || !validWorkbookMethod(own.forecast, lookup) || fact.ref.id !== issuanceFor(issuance.forecastId) || observation.submission.id !== attemptFor(fact.ref.id)) return false;
   const { target, window } = own.forecast.input;
-  if (own.slot_key !== issuance.forecastKey || own.effective_tick !== issuance.effectiveTick ||
-      target.paper.id !== issuance.paper.id || target.paper.rev !== issuance.paper.rev ||
-      target.itemId !== issuance.itemId || target.gradingVersion !== issuance.gradingVersion ||
-      window.through !== issuance.through || issuance.startedAt < posttestOpensAt(window) ||
-      !insideFrozenPosttestWindow(observation, window, own.effective_tick)) return false;
-  return validatesWorkbookHistory(
-    tx, target, observation.admittedAt, fact.ref.id, process.helpLevel === 'independent',
-    (await readPosttestIssuanceBirth(tx, fact.ref.id))?.tick,
-  );
+  if (own.slot_key !== issuance.forecastKey || own.effective_tick !== issuance.effectiveTick || target.paper.id !== issuance.paper.id ||
+      target.paper.rev !== issuance.paper.rev || target.itemId !== issuance.itemId || target.gradingVersion !== issuance.gradingVersion ||
+      window.through !== issuance.through || issuance.startedAt < posttestOpensAt(window) || !insideFrozenPosttestWindow(observation, window, own.effective_tick)) return false;
+  return validatesWorkbookHistory(tx, target, observation.admittedAt, fact.ref.id, process.helpLevel === 'independent', (await readPosttestIssuanceBirth(tx, fact.ref.id))?.tick);
 }
 
 async function claimsMatch(input: FrozenInput, cutoff: Tick, open: () => Promise<ReopenWorkbook | undefined>) {
@@ -118,9 +93,8 @@ async function claimsMatch(input: FrozenInput, cutoff: Tick, open: () => Promise
   }
   return observations.every(claim => {
     const { evidence: { observation }, novelty } = comparable.get(claim.submission.id)!;
-    return claim.submission.rev === observation.submission.rev && claim.admittedAt === observation.admittedAt &&
-      claim.submittedAt === observation.submittedAt && claim.result === observation.result &&
-      claim.exposure.kind === observation.exposure.kind &&
+    return claim.submission.rev === observation.submission.rev && claim.admittedAt === observation.admittedAt && claim.submittedAt === observation.submittedAt &&
+      claim.result === observation.result && claim.exposure.kind === observation.exposure.kind &&
       (claim.exposure.kind !== 'exposed' || (observation.exposure.kind === 'exposed' && sameWorkbookJson(claim.exposure.refs, observation.exposure.refs))) &&
       (claim.novelty ?? 'same-item') === (novelty === 'same' ? 'same-item' : 'variant');
   }) && events.every(claim => {
@@ -133,8 +107,7 @@ async function claimsMatch(input: FrozenInput, cutoff: Tick, open: () => Promise
 export async function verifyFrozenWorkbookClaims(
   tx: ActivityEvidenceReadScope, row: NonNullable<Awaited<ReturnType<typeof recordedWorkbookForecast>>>,
   base: ReadContext, witnesses: Parameters<typeof frozenWorkbookReader>[2],
-  open: (read: ReadContext, cutoff: Tick) => Promise<ReopenWorkbook | undefined>,
-  unavailable: (error: unknown) => boolean,
+  open: (read: ReadContext, cutoff: Tick) => Promise<ReopenWorkbook | undefined>, unavailable: (error: unknown) => boolean,
 ) {
   const cutoff = row.evidence_through ?? row.forecast.input.observedThrough;
   try { return await claimsMatch(row.forecast.input, cutoff, () => open(frozenWorkbookReader(tx, base, witnesses, cutoff), cutoff)); }
@@ -147,21 +120,18 @@ export async function verifyFrozenWorkbookClaims(
 export async function findWorkbookRetentionSlot<T, S>(tx: ActivityEvidenceReadScope, type: string, key: string) {
   return (await tx.query<SlotRow<T, S>>(
     `SELECT s.scope_keys, s.pending, s.last_id, s.last_error, d.id AS current_id, d.value, d.manifest, d.effective_tick::text
-     FROM slot_state s LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id
-       AND d.slot_type=s.slot_type AND d.slot_key=s.slot_key
-       AND d.lifecycle='effective' AND d.invalidated_tick IS NULL AND NOT d.is_shadow
+     FROM slot_state s LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id AND d.slot_type=s.slot_type
+       AND d.slot_key=s.slot_key AND d.lifecycle='effective' AND d.invalidated_tick IS NULL AND NOT d.is_shadow
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
     [tx.learner, type, key],
   )).rows[0];
 }
 
 export const workbookEvidenceWatermark = (tx: ActivityEvidenceReadScope) =>
-  readLearnerClock(tx as unknown as ReadTransaction).catch(() => { throw new Error('学习者证据水位缺失。'); });
+  readLearnerClock(asReadTx(tx)).catch(() => { throw new Error('学习者证据水位缺失。'); });
 
-export function listWorkbookPosttestSlots<Scope>(
-  tx: ActivityEvidenceReadScope, slotType: string, forecastKey: string | null, parentReconciliation: string | null,
-) {
-  return tx.query<{ slot_key: string; scope_keys: Scope; current_id: string | null }>(
+export const listWorkbookPosttestSlots = <Scope>(tx: ActivityEvidenceReadScope, slotType: string, forecastKey: string | null, parentReconciliation: string | null) =>
+  tx.query<{ slot_key: string; scope_keys: Scope; current_id: string | null }>(
     `SELECT s.slot_key, s.scope_keys, s.current_id FROM slot_state s JOIN facts f
        ON f.learner_id=s.learner_id AND f.id=s.scope_keys->'target'->'paper'->>'id'
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND f.type=$3 AND f.retracted_rev IS NULL
@@ -170,4 +140,3 @@ export function listWorkbookPosttestSlots<Scope>(
      ORDER BY s.changed_tick DESC, s.slot_key LIMIT 24`,
     [tx.learner, slotType, retentionPaperType, forecastKey, parentReconciliation],
   );
-}

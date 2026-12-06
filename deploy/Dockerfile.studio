@@ -22,6 +22,7 @@ COPY executors/code-sandbox/package.json executors/code-sandbox/package.json
 COPY executors/connectors/package.json executors/connectors/package.json
 COPY executors/document-extraction/package.json executors/document-extraction/package.json
 COPY executors/llm-transport/package.json executors/llm-transport/package.json
+COPY executors/memory-engine/package.json executors/memory-engine/package.json
 COPY executors/python-deriver/package.json executors/python-deriver/package.json
 COPY ops/release-updater/package.json ops/release-updater/package.json
 COPY executors/teaching/package.json executors/teaching/package.json

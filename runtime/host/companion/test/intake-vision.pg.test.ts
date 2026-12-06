@@ -5,7 +5,7 @@ import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../../
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
-import { openVisionIntakeWork } from '../../knowledge/intake-vision.ts';
+import { openVisionIntakeWork } from '../../core/intake-vision.ts';
 import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { openTransparency } from '../../research/transparency.ts';

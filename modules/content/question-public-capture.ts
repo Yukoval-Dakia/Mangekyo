@@ -41,11 +41,8 @@ export function projectPublicCaptureMaterial(value: Json, anchor: AssetReference
 function box(value: Json | undefined) {
   if (!Array.isArray(value) || value.length !== 4) return;
   const [left, top, right, bottom] = value;
-  if (typeof left === 'number' && typeof top === 'number' && typeof right === 'number' && typeof bottom === 'number' &&
-      0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1) {
-    return { left, top, right, bottom };
-  }
-  return undefined;
+  return typeof left === 'number' && typeof top === 'number' && typeof right === 'number' && typeof bottom === 'number' &&
+    0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1 ? { left, top, right, bottom } : undefined;
 }
 
 export function intakeDiagramAnchors(value: Json) {
@@ -68,6 +65,13 @@ export async function readPublicSource(read: AssetReadContext['read'], asset: Qu
     fact.type === type && fact.accessEpoch === basis.epoch && hasPurpose(fact.purpose, 'teaching') ? fact : undefined;
 }
 
+const openPublicMaterial = (read: AssetReadContext['read'], asset: QuestionAsset, learner: AssetReference['fact']['learner'], match: (entry: NonNullable<QuestionAsset['basis']>[number]) => boolean) => {
+  const material = asset.basis?.find(entry => entry.type === 'activity.textMaterial' && match(entry));
+  return material ? readPublicSource(read, asset, {
+    fact: { learner, id: factId(material.id), rev: material.rev }, type: material.type, anchor: { kind: 'whole' },
+  }).then(fact => (fact ? material : undefined)) : Promise.resolve(undefined);
+};
+
 /** Resolve only a recorded question crop backed by the learner's authorized source. */
 export async function publicQuestionImage(read: AssetReadContext['read'], asset: QuestionAsset, source: AssetReference) {
   if (source.type === intakeDiagramSourceType && source.anchor.kind === 'path') {
@@ -76,10 +80,7 @@ export async function publicQuestionImage(read: AssetReadContext['read'], asset:
     const value = document?.value;
     if (!document || !jsonObject(value) || typeof value.materialId !== 'string') return;
     const diagram = intakeDiagramAnchors(value).find(entry => entry.path.length === path.length && entry.path.every((p, i) => p === path[i]));
-    const material = asset.basis?.find(entry => entry.type === 'activity.textMaterial' && entry.id === value.materialId);
-    if (!diagram || !material || !await readPublicSource(read, asset, {
-      fact: { learner: source.fact.learner, id: factId(material.id), rev: material.rev }, type: material.type, anchor: { kind: 'whole' },
-    })) return;
+    if (!diagram || !await openPublicMaterial(read, asset, source.fact.learner, entry => entry.id === value.materialId)) return;
     return { kind: 'intake' as const, document, draftId: diagram.draftId };
   }
   if (source.type !== 'capture.source' || source.anchor.kind !== 'block') return;
@@ -107,11 +108,9 @@ export async function publicQuestionImage(read: AssetReadContext['read'], asset:
   const page = crop.original + 1;
   let owner = source.fact.id;
   if (original.blobRef !== owner || page !== 1) {
-    const material = asset.basis?.find(entry => entry.type === 'activity.textMaterial' &&
-      original.blobRef === `intake:${entry.id}${page === 1 ? '' : `:page:${page}`}`);
-    if (!material || !await readPublicSource(read, asset, {
-      fact: { learner: source.fact.learner, id: material.id, rev: material.rev }, type: material.type, anchor: { kind: 'whole' },
-    })) return;
+    const material = await openPublicMaterial(read, asset, source.fact.learner,
+      entry => original.blobRef === `intake:${entry.id}${page === 1 ? '' : `:page:${page}`}`);
+    if (!material) return;
     owner = material.id;
   }
   const { mediaType, size, sha256 } = original;

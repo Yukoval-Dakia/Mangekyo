@@ -1,16 +1,14 @@
 import { isRecord } from '@mangekyo/kernel';
-import { cleanText } from '@mangekyo/executor-agent-platform';
+import { clipText } from '../authoring-shared.ts';
 
 export type LateralIntuitionChannel = 'extreme_case' | 'geometric_picture' | 'life_analogy';
 export type LateralIntuitionAnchorRef = { readonly domain: string; readonly metaphor: string };
 export type LateralIntuitionPromptInput = {
   readonly channel: LateralIntuitionChannel; readonly questionPrompt?: string;
-  readonly conceptTitle?: string; readonly intuitionAnchors?: readonly LateralIntuitionAnchorRef[];
-  readonly allowGenUi?: boolean;
+  readonly conceptTitle?: string; readonly intuitionAnchors?: readonly LateralIntuitionAnchorRef[]; readonly allowGenUi?: boolean;
 };
 export type MasterFirst30sCard = {
-  readonly problemEye: string;
-  readonly candidateOpenings: readonly string[];
+  readonly problemEye: string; readonly candidateOpenings: readonly string[];
   readonly temptingDeadEnd: { readonly trap: string; readonly retreatSignal: string };
 };
 
@@ -29,24 +27,17 @@ export const MASTER_TEACHER_CRAFT_SKILL_PROMPT =
   '严禁剧透本题算式、中间推导或最终答案；从自然对话里静默记住学习者熟悉的类比锚点（零问卷）。' +
   '2）高手前 30 秒审题雷达：复盘时按需展示「题眼 → 候选起手路 → 最诱人死胡同与撤退信号」，讲清第一步是怎么看出来的。';
 
-function clipClean(value: unknown, maxLen: number): string {
-  const text = cleanText(value, maxLen + 1);
-  return text.length <= maxLen ? text : `${text.slice(0, maxLen - 1).trimEnd()}…`;
-}
-
 export function composeLateralIntuitionPrompt(input: LateralIntuitionPromptInput): string {
   const anchors = (input.intuitionAnchors ?? []).slice(0, 3);
   return [
     `【横向换频道直觉翻译 · ${LATERAL_CHANNEL_LABELS[input.channel]}（严格零剧透）】`,
     `频道要求：${CHANNEL_DIRECTIVES[input.channel]}`,
-    ...(input.conceptTitle ? [`相关概念：${clipClean(input.conceptTitle, 60)}`] : []),
-    ...(input.questionPrompt ? [`当前卡点背景（只用于对齐结构，绝不直接求解）：${clipClean(input.questionPrompt, 240)}`] : []),
-    ...(input.channel === 'life_analogy' && anchors.length > 0
-      ? [`学习者自然流露过的熟悉直觉锚点（可直接借用，零问卷）：${anchors.map(a => `${clipClean(a.domain, 24)}（${clipClean(a.metaphor, 42)}）`).join('；')}`]
-      : []),
+    ...(input.conceptTitle ? [`相关概念：${clipText(input.conceptTitle, 60)}`] : []),
+    ...(input.questionPrompt ? [`当前卡点背景（只用于对齐结构，绝不直接求解）：${clipText(input.questionPrompt, 240)}`] : []),
+    ...(input.channel === 'life_analogy' && anchors.length
+      ? [`学习者自然流露过的熟悉直觉锚点（可直接借用，零问卷）：${anchors.map(a => `${clipText(a.domain, 24)}（${clipText(a.metaphor, 42)}）`).join('；')}`] : []),
     ...(input.allowGenUi !== false
-      ? ['视觉辅助：若一幅可调参数或直观结构图能一秒点透直觉，可调用统一 mount_artifact 生成纯直觉演示（严禁夹带答案或伪小测）。']
-      : []),
+      ? ['视觉辅助：若一幅可调参数或直观结构图能一秒点透直觉，可调用统一 mount_artifact 生成纯直觉演示（严禁夹带答案或伪小测）。'] : []),
     '零剧透铁律：',
     '- 严禁写出本题具体算式、关键代入式、逐步推导或最终答案。',
     '- 不要解锁或复述纵向 L1/L2/L3 提示或完整解析。',
@@ -57,8 +48,8 @@ export function composeLateralIntuitionPrompt(input: LateralIntuitionPromptInput
 export function composeMasterFirst30sPrompt(input: { readonly prompt: string; readonly cleanSolution?: string }): string {
   return [
     '【高手前 30 秒审题雷达（按需复盘，配洁净解法）】',
-    `题面：${clipClean(input.prompt, 400)}`,
-    ...(input.cleanSolution ? [`洁净解法参考：${clipClean(input.cleanSolution, 400)}`] : []),
+    `题面：${clipText(input.prompt, 400)}`,
+    ...(input.cleanSolution ? [`洁净解法参考：${clipText(input.cleanSolution, 400)}`] : []),
     '请严格输出 3 部分（解决「答案每步都懂，第一步怎么想到」）：',
     '1) 题眼（problemEye）：读题前 10 秒最先亮起的结构线索或隐含约束（1 句）。',
     '2) 候选起手路（candidateOpenings）：2 条自然想到的候选起手路，并说明优先试哪条。',
@@ -68,34 +59,29 @@ export function composeMasterFirst30sPrompt(input: { readonly prompt: string; re
 
 export function parseMasterFirst30s(raw: unknown): MasterFirst30sCard | undefined {
   if (!isRecord(raw)) return undefined;
-  const problemEye = clipClean(raw.problemEye ?? raw.problem_eye ?? raw.eye, 160);
+  const problemEye = clipText(raw.problemEye ?? raw.problem_eye ?? raw.eye, 160);
   const rawOpenings = raw.candidateOpenings ?? raw.candidate_openings ?? raw.openings;
   const candidateOpenings = Array.isArray(rawOpenings)
-    ? rawOpenings.map(item => clipClean(item, 140)).filter(Boolean).slice(0, 3)
-    : typeof rawOpenings === 'string' && clipClean(rawOpenings, 140) ? [clipClean(rawOpenings, 140)] : [];
+    ? rawOpenings.map(item => clipText(item, 140)).filter(Boolean).slice(0, 3)
+    : typeof rawOpenings === 'string' && clipText(rawOpenings, 140) ? [clipText(rawOpenings, 140)] : [];
   const rawDead = raw.temptingDeadEnd ?? raw.tempting_dead_end ?? raw.deadEnd;
-  const trap = typeof rawDead === 'string' ? clipClean(rawDead, 160)
-    : isRecord(rawDead) ? clipClean(rawDead.trap ?? rawDead.path ?? rawDead.summary, 160) : '';
+  const trap = typeof rawDead === 'string' ? clipText(rawDead, 160)
+    : isRecord(rawDead) ? clipText(rawDead.trap ?? rawDead.path ?? rawDead.summary, 160) : '';
   const retreatSignal = typeof rawDead === 'string'
-    ? clipClean(raw.retreatSignal ?? raw.retreat_signal ?? '列式两步后仍消不掉关键未知量时立刻停手换路', 140)
-    : isRecord(rawDead) ? clipClean(rawDead.retreatSignal ?? rawDead.retreat_signal ?? rawDead.signal, 160) : '';
-  if (!problemEye || candidateOpenings.length === 0 || !trap) return undefined;
-  return {
-    problemEye, candidateOpenings,
-    temptingDeadEnd: { trap, retreatSignal: retreatSignal || '推演两步发现表达式越来越臃肿且未用到关键条件时立刻撤退。' },
-  };
+    ? clipText(raw.retreatSignal ?? raw.retreat_signal ?? '列式两步后仍消不掉关键未知量时立刻停手换路', 140)
+    : isRecord(rawDead) ? clipText(rawDead.retreatSignal ?? rawDead.retreat_signal ?? rawDead.signal, 160) : '';
+  if (!problemEye || !candidateOpenings.length || !trap) return undefined;
+  return { problemEye, candidateOpenings, temptingDeadEnd: { trap, retreatSignal: retreatSignal || '推演两步发现表达式越来越臃肿且未用到关键条件时立刻撤退。' } };
 }
 
-export function buildFallbackMasterFirst30s(input: {
-  readonly prompt?: string; readonly rubric?: string; readonly explanation?: string | null;
-}): MasterFirst30sCard | undefined {
-  const source = clipClean(input.explanation ?? input.rubric ?? '', 360);
-  if (!source && !clipClean(input.prompt ?? '', 240)) return undefined;
+export function buildFallbackMasterFirst30s(input: { readonly prompt?: string; readonly rubric?: string; readonly explanation?: string | null }): MasterFirst30sCard | undefined {
+  const source = clipText(input.explanation ?? input.rubric ?? '', 360);
+  if (!source && !clipText(input.prompt ?? '', 240)) return undefined;
   const sentences = source.split(/[。！？；\n]+/).map(s => s.trim()).filter(s => s.length >= 4);
   return {
-    problemEye: sentences[0] ? `先盯住核心结构与隐含约束：${clipClean(sentences[0], 90)}` : '先盯住题干里给出的不变量、边界条件和目标量之间的直接联系。',
+    problemEye: sentences[0] ? `先盯住核心结构与隐含约束：${clipText(sentences[0], 90)}` : '先盯住题干里给出的不变量、边界条件和目标量之间的直接联系。',
     candidateOpenings: [
-      sentences[1] ? `顺着核心条件直连目标：${clipClean(sentences[1], 88)}` : '先翻译已知条件与目标量之间的守恒/等价关系，再决定是否设元。',
+      sentences[1] ? `顺着核心条件直连目标：${clipText(sentences[1], 88)}` : '先翻译已知条件与目标量之间的守恒/等价关系，再决定是否设元。',
       '先用极端情形或特值快速验证方向，再动笔展开正式推导。',
     ],
     temptingDeadEnd: {

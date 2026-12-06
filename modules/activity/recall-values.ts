@@ -13,8 +13,7 @@ export const recallResponseId = 'answer';
 const record = recordParser(() => new Error('回忆题记录格式无效。'));
 const exactRecord = exactRecordParser(() => new Error('回忆题请求字段无效。'));
 const id = factIdParser(() => new Error('回忆题缺少标识。'));
-const recallText = (value: unknown, limit: number): string =>
-  textValue(value, () => new Error('回忆题文本无效。'), { limit, preserveWhitespace: true });
+const recallText = (value: unknown, limit: number): string => textValue(value, () => new Error('回忆题文本无效。'), { limit, preserveWhitespace: true });
 const ref = (value: unknown): HelpRef => {
   const row = record(value);
   return { id: id(row.id), rev: positiveRevision(row.rev, () => new Error('回忆题引用版本无效。')) };
@@ -22,14 +21,10 @@ const ref = (value: unknown): HelpRef => {
 
 export function recallIssuance(value: unknown) {
   const { turn, version, materials, items } = record(value);
-  if (!Array.isArray(materials) || materials.length > 2 || !Array.isArray(items) ||
-      items.length < 2 || items.length > 4 || typeof version !== 'string') throw new Error('回忆题发放记录无效。');
+  if (!Array.isArray(materials) || materials.length > 2 || !Array.isArray(items) || items.length < 2 || items.length > 4 || typeof version !== 'string') throw new Error('回忆题发放记录无效。');
   const questions = items.map((item: unknown) => {
     const row = record(item);
-    return {
-      itemId: id(row.itemId), prompt: recallText(row.prompt, 500), answer: recallText(row.answer, 600),
-      ...(row.rubric === undefined ? {} : { rubric: recallText(row.rubric, 2000) }),
-    };
+    return { itemId: id(row.itemId), prompt: recallText(row.prompt, 500), answer: recallText(row.answer, 600), ...(row.rubric === undefined ? {} : { rubric: recallText(row.rubric, 2000) }) };
   });
   if (new Set(questions.map(q => q.itemId)).size !== questions.length) throw new Error('回忆题题项重复。');
   return {
@@ -45,14 +40,11 @@ export function recallIssuance(value: unknown) {
 
 export function recallSubmission(value: unknown) {
   const { issuance, itemId, responseId, answer, observation } = record(value);
-  if (responseId !== recallResponseId || (observation !== 'complete' && observation !== 'unknown')) {
-    throw new Error('回忆题作答位或观测状态无效。');
-  }
+  if (responseId !== recallResponseId || (observation !== 'complete' && observation !== 'unknown')) throw new Error('回忆题作答位或观测状态无效。');
   return { issuance: ref(issuance), itemId: id(itemId), responseId, answer: recallText(answer, 4000), observation };
 }
 
-export const recallTarget = (issuance: HelpRef, itemId: string): HelpTarget =>
-  ({ activityId: issuance.id, issuance, item: { itemId, responseId: recallResponseId } });
+export const recallTarget = (issuance: HelpRef, itemId: string): HelpTarget => ({ activityId: issuance.id, issuance, item: { itemId, responseId: recallResponseId } });
 
 export function parseRecallMount(value: unknown) {
   const { turnId, derivationId: version, itemId } = exactRecord(value, ['turnId', 'derivationId', 'itemId']);
@@ -67,38 +59,24 @@ export const recallRevealInput = (value: unknown) => {
   const { mount, requestId } = exactRecord(value, ['mount', 'requestId']);
   return { mount: parseRecallMount(mount), requestId: workbookRequestId(requestId) };
 };
-
 export const recallSubmitInput = (value: unknown) => {
   const { mount, requestId, answer } = exactRecord(value, ['mount', 'requestId', 'answer']);
   return { mount: parseRecallMount(mount), requestId: workbookRequestId(requestId), answer: recallText(answer, 4000) };
 };
-
 export const recallMountedItem = (issuance: { items: readonly RecallItem[]; turn: HelpRef; version: string }, mount: RecallMount) =>
-  issuance.turn.id === mount.turnId && issuance.version === mount.derivationId
-    ? issuance.items.find(item => item.itemId === mount.itemId) : undefined;
-
-export const recallItemView = (mount: RecallMount, issuance: HelpRef, item: RecallItem) =>
-  ({ ...mount, issuanceId: issuance.id, responseId: recallResponseId, prompt: item.prompt });
-
-export const recallRevealView = (revealId: FactRef['id'], item: RecallItem) =>
-  ({ revealId, itemId: item.itemId, reference: item.answer, ...(item.rubric ? { rubric: item.rubric } : {}) });
-
+  issuance.turn.id === mount.turnId && issuance.version === mount.derivationId ? issuance.items.find(item => item.itemId === mount.itemId) : undefined;
+export const recallItemView = (mount: RecallMount, issuance: HelpRef, item: RecallItem) => ({ ...mount, issuanceId: issuance.id, responseId: recallResponseId, prompt: item.prompt });
+export const recallRevealView = (revealId: FactRef['id'], item: RecallItem) => ({ revealId, itemId: item.itemId, reference: item.answer, ...(item.rubric ? { rubric: item.rubric } : {}) });
 export const recallDisplayEvent = (reveal: HelpExposureEvent | null, issuance: HelpRef, item: RecallItem) =>
-  reveal?.kind === 'opened' && sameHelpTarget(reveal.mount, recallTarget(issuance, item.itemId)) &&
-    sameHelpRef(reveal.content, issuance) && reveal.step.kind === 'solution' &&
-    reveal.step.order === 1 && reveal.alsoAppliesTo.length === 0 ? { ...reveal, kind: 'displayed' as const } : undefined;
+  reveal?.kind === 'opened' && sameHelpTarget(reveal.mount, recallTarget(issuance, item.itemId)) && sameHelpRef(reveal.content, issuance) &&
+    reveal.step.kind === 'solution' && reveal.step.order === 1 && reveal.alsoAppliesTo.length === 0 ? { ...reveal, kind: 'displayed' as const } : undefined;
 
 export function recallResultView(
-  submission: ReturnType<typeof recallSubmission>, submissionRef: FactRef, item: RecallItem,
-  cutoff: Tick, review: { events: readonly AdmittedHelpEvent[]; omitted: boolean },
+  submission: ReturnType<typeof recallSubmission>, submissionRef: FactRef, item: RecallItem, cutoff: Tick, review: { events: readonly AdmittedHelpEvent[]; omitted: boolean },
 ) {
   const base = { id: item.itemId, prompt: item.prompt, explanation: null };
-  const question: WorkbookQuestion = item.rubric
-    ? { ...base, kind: 'rubric', rubric: item.rubric, rubricVersion: 'rubric-v1' }
-    : { ...base, kind: 'exact', answers: [item.answer], selfCheck: false };
-  const { feedback: [feedback] } = gradeWorkbook(
-    { title: '回忆题', materialId: null, savedAt: '', questions: [question] }, { [item.itemId]: submission.answer },
-  );
+  const question: WorkbookQuestion = item.rubric ? { ...base, kind: 'rubric', rubric: item.rubric, rubricVersion: 'rubric-v1' } : { ...base, kind: 'exact', answers: [item.answer], selfCheck: false };
+  const { feedback: [feedback] } = gradeWorkbook({ title: '回忆题', materialId: null, savedAt: '', questions: [question] }, { [item.itemId]: submission.answer });
   if (!feedback) throw new Error('Missing Recall result');
   const target = recallTarget(submission.issuance, submission.itemId);
   const coverage = !review.omitted && submission.observation === 'complete' ? { submission: submissionRef, target, through: cutoff } : null;

@@ -1,11 +1,12 @@
-import { classifyKernelError, FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
+import { classifyKernelError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetBodyReference, isPurposeWidenedContinuation, parseAsset, questionAsset, sameJsonValue, strictlyWidens,
   type AssetBasis, type AssetReadContext, type QuestionAsset,
 } from './asset-contract.ts';
+import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName } from './knowledge-entity.ts';
-import { choice, compact, fields, record as object, revision, storable } from './parse.ts';
+import { choice, compact, dedupeBy, fields, findFact, opt, record as object, revision, storable } from './parse.ts';
 import { intakeDiagramSourceType } from '../question-public-capture.ts';
 
 export const confirmIntakeQuestionsCommand = 'content.confirmIntakeQuestions';
@@ -27,14 +28,15 @@ export const intakeConceptId = (name: string): Promise<FactId> =>
 export const intakeQuestionConceptEdgeId = (questionId: FactId, conceptId: FactId): Promise<FactId> =>
   contentStableId(knowledgeEdgeType, 'targets_concept', questionId, conceptId);
 
-export async function openIntakeMaterial(read: IntakeRead, source: AssetBasis) {
-  const pinned = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
-  const current = await read.fact(source.id, { mode: 'following' });
-  if (pinned.type !== materialType || current.type !== materialType) throw changedSource();
-  if ((current.ref.rev !== source.rev || current.accessEpoch !== source.epoch) &&
-      !(await isPurposeWidenedContinuation(read, pinned, source.epoch))) throw changedSource();
+async function openWidenedSource(read: IntakeRead, source: AssetBasis, expectedType: string, requireSameCurrentType = true) {
+  const [pinned, current] = await Promise.all([read.fact(source.id, { mode: 'pinned', rev: source.rev }), read.fact(source.id, { mode: 'following' })]);
+  if (pinned.type !== expectedType || (requireSameCurrentType && current.type !== expectedType)) throw changedSource();
+  const changed = requireSameCurrentType ? current.ref.rev !== source.rev || current.accessEpoch !== source.epoch : current.accessEpoch !== source.epoch;
+  if (changed && !(await isPurposeWidenedContinuation(read, pinned, source.epoch))) throw changedSource();
   return current;
 }
+
+export const openIntakeMaterial = (read: IntakeRead, source: AssetBasis) => openWidenedSource(read, source, materialType, true);
 
 function rebindIntakeSources(asset: QuestionAsset, sources: ReadonlyMap<FactId, FactSnapshot>): QuestionAsset {
   const basis = (asset.basis ?? []).map(w => {
@@ -47,9 +49,8 @@ function rebindIntakeSources(asset: QuestionAsset, sources: ReadonlyMap<FactId, 
     if (!next || reference.type !== next.type || reference.fact.learner !== next.ref.learner ||
         !asset.basis?.some(w => w.id === reference.fact.id && w.rev === reference.fact.rev && w.type === reference.type)) return block;
     const ref = { ...reference, fact: next.ref };
-    if (block.body.kind === 'reference') return { ...block, body: { ...block.body, target: ref } };
-    if (block.body.kind === 'sharedMaterial' || block.body.kind === 'image') return { ...block, body: { ...block.body, source: ref } };
-    return block;
+    return block.body.kind === 'reference' ? { ...block, body: { ...block.body, target: ref } }
+      : block.body.kind === 'sharedMaterial' || block.body.kind === 'image' ? { ...block, body: { ...block.body, source: ref } } : block;
   });
   return { ...asset, basis, blocks };
 }
@@ -109,9 +110,7 @@ export async function refreshIntakeQuestionSources(read: IntakeRead, question: F
   }
   for (const witness of asset.basis ?? []) {
     if (witness.type !== intakeDiagramSourceType) continue;
-    const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
-    const current = await read.fact(witness.id, { mode: 'following' });
-    if (pinned.type !== witness.type || (current.accessEpoch !== witness.epoch && !await isPurposeWidenedContinuation(read, pinned, witness.epoch))) throw changedSource();
+    const current = await openWidenedSource(read, witness, witness.type, false);
     if (current.accessEpoch !== witness.epoch) sources.set(witness.id, current);
   }
   const next = rebindIntakeSources(asset, sources);
@@ -153,50 +152,49 @@ function option(input: unknown) {
 function parseConceptTags(input: unknown): readonly string[] | undefined {
   if (input === undefined) return undefined;
   if (!Array.isArray(input) || input.length > 6) throw new Error('单题知识点标签数量超过上限。');
-  const seen = new Set<string>();
-  const tags: string[] = [];
-  for (const raw of input) {
+  return dedupeBy(input.map(raw => {
     const cleaned = knowledgeName(text(raw, '知识点标签', 120));
-    const key = normalizeKnowledgeName(cleaned);
-    if (key.length > 240) throw new Error('知识点标签无效。');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    tags.push(cleaned);
-  }
-  return tags;
+    if (normalizeKnowledgeName(cleaned).length > 240) throw new Error('知识点标签无效。');
+    return cleaned;
+  }), normalizeKnowledgeName, true);
 }
 
 function studentAnswer(input: unknown) {
   const { status, text: answer, note } = object(input);
   const validStatus = choice(status, answerStatuses, '小题作答状态无效。');
-  return compact({ status: validStatus, text: validStatus === 'present' ? text(answer, '小题作答', 8_000) : null, note: note === undefined ? undefined : text(note, '作答备注', 500) });
+  return { status: validStatus, text: validStatus === 'present' ? text(answer, '小题作答', 8_000) : null, ...compact({ note: opt(note, v => text(v, '作答备注', 500)) }) };
 }
 
 function redInk(input: unknown) {
   const { verdict, marks, correction, score } = object(input);
   const validVerdict = choice(verdict, redInkVerdicts, '小题批改状态无效。');
   if (!Array.isArray(marks) || marks.length > 12) throw new Error('小题批改标记无效。');
-  return { verdict: validVerdict, marks: marks.map(m => text(m, '小题批改标记', 500)), correction: correction === null ? null : text(correction, '小题订正', 8_000), score: score === null ? null : text(score, '小题分数', 40) };
+  return {
+    verdict: validVerdict, marks: marks.map(m => text(m, '小题批改标记', 500)),
+    correction: correction === null ? null : text(correction, '小题订正', 8_000),
+    score: score === null ? null : text(score, '小题分数', 40),
+  };
 }
 
 function complexFields(item: Record<string, unknown>) {
-  const shared = item.sharedMaterial === undefined ? undefined : object(item.sharedMaterial);
+  const shared = opt(item.sharedMaterial, object);
   if (shared) fields(shared, 'id', 'title', 'text');
-  const parts = item.parts;
-  if (parts !== undefined && (!Array.isArray(parts) || parts.length > 20)) throw new Error('小题数量无效。');
-  const parsed = parts?.map(value => {
+  if (item.parts !== undefined && (!Array.isArray(item.parts) || item.parts.length > 20)) throw new Error('小题数量无效。');
+  const parsed = item.parts?.map(value => {
     const part = object(value);
     fields(part, 'partId', 'label', 'prompt', 'studentAnswer', 'redInk');
-    return compact({
+    return {
       partId: text(part.partId, '小题标识', 80), label: text(part.label, '小题题号', 40), prompt: text(part.prompt, '小题题干', 20_000),
-      studentAnswer: part.studentAnswer === undefined ? undefined : studentAnswer(part.studentAnswer),
-      redInk: part.redInk === undefined ? undefined : redInk(part.redInk),
-    });
+      ...compact({ studentAnswer: opt(part.studentAnswer, studentAnswer), redInk: opt(part.redInk, redInk) }),
+    };
   });
   if (parsed && new Set(parsed.map(p => p.partId)).size !== parsed.length) throw new Error('小题标识不能重复。');
   return compact({
     parts: parsed?.length ? parsed : undefined,
-    sharedMaterial: shared ? compact({ text: text(shared.text, '共用材料', 20_000), id: shared.id === undefined ? undefined : text(shared.id, '材料标识', 80), title: shared.title === undefined ? undefined : text(shared.title, '材料标题', 240) }) : undefined,
+    sharedMaterial: shared ? {
+      text: text(shared.text, '共用材料', 20_000),
+      ...compact({ id: opt(shared.id, v => text(v, '材料标识', 80)), title: opt(shared.title, v => text(v, '材料标题', 240)) }),
+    } : undefined,
   });
 }
 
@@ -206,7 +204,7 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
   if (row.confirmedByLearner !== true) throw new Error('将拍卷题目加入正式题库需要学习者显式确认。');
   const expectedMaterialRev = row.expectedMaterialRev;
   if (typeof expectedMaterialRev !== 'number' || !Number.isSafeInteger(expectedMaterialRev) || expectedMaterialRev < 1) throw new Error('材料版本无效。');
-  const purpose = row.purpose === undefined ? undefined : choice(row.purpose, ['storage', 'teaching'] as const, '题目用途无效。');
+  const purpose = opt(row.purpose, p => choice(p, ['storage', 'teaching'] as const, '题目用途无效。'));
   if (row.linkConcepts !== undefined && typeof row.linkConcepts !== 'boolean') throw new Error('是否关联知识图谱参数无效。');
   if (!Array.isArray(row.items) || !row.items.length || row.items.length > 60) throw new Error('需要确认 1 到 60 道拍卷题目。');
   const parsed = row.items.map(value => {
@@ -215,31 +213,30 @@ export function parseConfirmIntakeQuestions(input: unknown): ConfirmIntakeQuesti
     const options = item.options === undefined ? undefined : Array.isArray(item.options) && item.options.length <= 60 ? item.options.map(option) : null;
     if (options === null) throw new Error('题目选项数量无效。');
     const conceptTags = parseConceptTags(item.conceptTags);
-    const confirmedAnswer = item.confirmedAnswer === undefined ? undefined : text(item.confirmedAnswer, '独立参考答案', 500);
-    const expectedReferenceRev = item.expectedReferenceRev === undefined ? undefined : revision(item.expectedReferenceRev);
+    const confirmedAnswer = opt(item.confirmedAnswer, v => text(v, '独立参考答案', 500));
+    const expectedReferenceRev = opt(item.expectedReferenceRev, revision);
     if (confirmedAnswer === undefined && expectedReferenceRev !== undefined) throw new Error('请填写新参考答案。');
-    if (confirmedAnswer !== undefined && options?.length && !options.some(opt => opt.label.toUpperCase() === confirmedAnswer.normalize('NFKC').trim().toUpperCase())) {
-      throw new Error('参考答案须是题面上的选项字母。');
-    }
+    if (confirmedAnswer !== undefined && options?.length && !options.some(o => o.label.toUpperCase() === confirmedAnswer.normalize('NFKC').trim().toUpperCase())) throw new Error('参考答案须是题面上的选项字母。');
     if (confirmedAnswer !== undefined && (item.parts !== undefined || item.sharedMaterial !== undefined)) throw new Error('共用材料或组合题暂不支持登记单一参考答案。');
-    return compact({
-      ...complexFields(item), draftId: text(item.draftId, '草案标识', 80), title: text(item.title, '题目标题', 240), stem: text(item.stem, '题干', 20_000),
-      options, conceptTags, confirmedAnswer, expectedReferenceRev, questionId: item.questionId === undefined ? undefined : factId(text(item.questionId, '题目标识', 26)),
-    });
+    return {
+      draftId: text(item.draftId, '草案标识', 80), title: text(item.title, '题目标题', 240), stem: text(item.stem, '题干', 20_000),
+      ...complexFields(item),
+      ...compact({ options, conceptTags, confirmedAnswer, expectedReferenceRev, questionId: opt(item.questionId, v => factId(text(v, '题目标识', 26))) }),
+    };
   });
   if (new Set(parsed.map(i => i.draftId)).size !== parsed.length) throw new Error('草案标识不能重复。');
-  return compact({
-    confirmedByLearner: true as const, materialId: factId(text(row.materialId, '材料标识', 26)), expectedMaterialRev,
-    expectedIntakeRev: row.expectedIntakeRev === undefined ? undefined : revision(row.expectedIntakeRev), purpose, linkConcepts: row.linkConcepts, items: parsed,
-  });
+  return {
+    confirmedByLearner: true as const, materialId: factId(text(row.materialId, '材料标识', 26)), expectedMaterialRev, items: parsed,
+    ...compact({ expectedIntakeRev: opt(row.expectedIntakeRev, revision), purpose, linkConcepts: row.linkConcepts }),
+  };
 }
 
 export function parseBankConfirmRequest(materialId: string, value: Record<string, unknown>): ConfirmIntakeQuestionsInput {
   if (value.confirmedByLearner !== true) throw new Error('加入题库需要学习者显式确认。');
-  return parseConfirmIntakeQuestions(compact({
+  return parseConfirmIntakeQuestions({
     confirmedByLearner: true, materialId, expectedMaterialRev: value.expectedMaterialRev, items: value.items,
-    expectedIntakeRev: value.expectedIntakeRev, purpose: value.purpose, linkConcepts: value.linkConcepts,
-  }));
+    ...compact({ expectedIntakeRev: value.expectedIntakeRev, purpose: value.purpose, linkConcepts: value.linkConcepts }),
+  });
 }
 
 export function classifyConfirmIntakeError(error: unknown, isUnavailable?: boolean): { readonly status: 404 | 409; readonly message: string } | null {
@@ -253,14 +250,21 @@ export function classifyConfirmIntakeError(error: unknown, isUnavailable?: boole
 }
 
 export function intakeQuestionFullPrompt(item: ConfirmIntakeQuestionsItem): string {
-  const optionText = (item.options ?? []).map(opt => (opt.label ? `${opt.label}. ${opt.text}` : `- ${opt.text}`)).join('\n');
+  const optionText = (item.options ?? []).map(o => (o.label ? `${o.label}. ${o.text}` : `- ${o.text}`)).join('\n');
   const prompt = optionText ? `${item.stem}\n${optionText}` : item.stem;
   if (!storable(prompt)) throw new Error('完整题干包含无效字符。');
   return prompt;
 }
 
+export async function resolveIntakeConceptEntity(read: IntakeRead, name: string) {
+  const named = await openKnowledgeName(read, 'concept', name);
+  const id = named?.snapshot.ref.id ?? await intakeConceptId(name);
+  const opened = named ?? (await findFact(read, id) ? await openKnowledgeEntity(read, id) : undefined);
+  return { id: opened?.snapshot.ref.id ?? id, opened };
+}
+
 export async function summarizeIntakeQuestionConfirmation(
-  read: AssetReadContext['read'], input: ConfirmIntakeQuestionsInput, wrote: readonly { readonly id: FactId }[],
+  read: IntakeRead, input: ConfirmIntakeQuestionsInput, wrote: readonly { readonly id: FactId }[],
 ): Promise<IntakeQuestionConfirmationSummary> {
   const wroteIds = new Set(wrote.map(ref => ref.id));
   const idsByItem = await Promise.all(input.items.map(item => Promise.all(item.parts?.length
@@ -269,38 +273,20 @@ export async function summarizeIntakeQuestionConfirmation(
   const savedCount = questionIds.filter(id => wroteIds.has(id)).length;
   const skippedCount = questionIds.length - savedCount;
   if (input.linkConcepts !== true) return { questionIds, savedCount, skippedCount, conceptIds: [], createdConceptCount: 0, linkedEdgeCount: 0 };
-  const conceptIdByNormalized = new Map<string, FactId>();
-  const conceptIds: FactId[] = [];
-  const seenConceptIds = new Set<FactId>();
+  const conceptIdByNormalized = new Map<string, Promise<FactId>>();
+  const conceptIds = new Set<FactId>();
   const edgeIds = new Set<FactId>();
-  for (let index = 0; index < input.items.length; index += 1) {
-    for (const tag of input.items[index]!.conceptTags ?? []) {
-      const normalized = normalizeKnowledgeName(tag);
-      let conceptId = conceptIdByNormalized.get(normalized);
-      if (!conceptId) {
-        const named = await openKnowledgeName(read, 'concept', tag);
-        if (named) conceptId = named.snapshot.ref.id;
-        else {
-          const fallbackId = await intakeConceptId(tag);
-          try {
-            conceptId = (await openKnowledgeEntity(read, fallbackId)).snapshot.ref.id;
-          } catch (error) {
-            if (!(error instanceof FactNotFoundError)) throw error;
-            conceptId = fallbackId;
-          }
-        }
-        conceptIdByNormalized.set(normalized, conceptId);
-      }
-      if (!seenConceptIds.has(conceptId)) {
-        seenConceptIds.add(conceptId);
-        conceptIds.push(conceptId);
-      }
+  for (const [index, item] of input.items.entries()) {
+    for (const tag of item.conceptTags ?? []) {
+      const conceptId = await getOrInit(conceptIdByNormalized, normalizeKnowledgeName(tag), () => resolveIntakeConceptEntity(read, tag).then(r => r.id));
+      conceptIds.add(conceptId);
       for (const id of idsByItem[index]!) edgeIds.add(await intakeQuestionConceptEdgeId(id, conceptId));
     }
   }
+  const conceptList = [...conceptIds];
   return {
-    questionIds, savedCount, skippedCount, conceptIds,
-    createdConceptCount: conceptIds.filter(id => wroteIds.has(id)).length,
+    questionIds, savedCount, skippedCount, conceptIds: conceptList,
+    createdConceptCount: conceptList.filter(id => wroteIds.has(id)).length,
     linkedEdgeCount: [...edgeIds].filter(id => wroteIds.has(id)).length,
   };
 }

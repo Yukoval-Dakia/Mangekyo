@@ -57,14 +57,10 @@ export async function findUnexposedVariantInPool(input: {
   for (const { id, edge } of wholeEdges) {
     const relation = eligibleRelation(edge);
     const variant = edge.variant!;
-    if (!relation || !familyIds.has(variant.familyId) || variant.spoilsNext !== 'none') continue;
-    if (spoiled.has(edge.from.sourceUse.id) || spoiled.has(edge.to.sourceUse.id)) continue;
-    for (const questionId of [edge.from.sourceUse.id, edge.to.sourceUse.id]) {
-      add({ questionId, edgeId: id, relation, familyId: variant.familyId, hop: 2 });
-    }
+    if (!relation || !familyIds.has(variant.familyId) || variant.spoilsNext !== 'none' ||
+        spoiled.has(edge.from.sourceUse.id) || spoiled.has(edge.to.sourceUse.id)) continue;
+    for (const questionId of [edge.from.sourceUse.id, edge.to.sourceUse.id]) add({ questionId, edgeId: id, relation, familyId: variant.familyId, hop: 2 });
   }
-  for (const candidate of [...candidates.values()].sort(priority)) {
-    if (!await input.isExposed(candidate.questionId)) return candidate;
-  }
+  for (const candidate of [...candidates.values()].sort(priority)) if (!await input.isExposed(candidate.questionId)) return candidate;
   return undefined;
 }

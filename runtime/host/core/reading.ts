@@ -1,8 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  createCommandReadContext, factId, FactNotFoundError, isFactReadDenied, isFactUnavailable, readable,
-  turnOnlyPurpose, type FactId, type FactReadOptions, type FactSnapshot, type ReadTransaction, type Revision,
-} from '../../../kernel/src/index.ts';
+import { createCommandReadContext, factId, FactNotFoundError, isFactReadDenied, isFactUnavailable, listFactsStatus, listLiveFactRows, readable, turnOnlyPurpose, type FactId, type FactReadOptions, type FactSnapshot, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
 import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';
 import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../../modules/activity/source-values.ts';
 import { studyTurn, studyTurnForRouting, type studyAttachment } from '../../../modules/activity/values.ts';
@@ -108,11 +105,15 @@ export async function teachingTurnAllowed(
 
 export async function materialIntakeLink(tx: ReadTransaction, materialId: FactId) {
   const id = intakeIdFor(materialId);
-  const { rows: [row] } = await tx.query<{ type: string; purpose: string[]; retracted: boolean; materialId: string | null }>(
-    `SELECT f.type, f.purpose, f.retracted_rev IS NOT NULL AS retracted, r.data->>'materialId' AS "materialId"
-     FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.id=$2`, [tx.learner, id]);
-  return row && { id, purpose: row.purpose, matches: row.type === intakeFactType && !row.retracted && row.materialId === materialId };
+  const [status] = await listFactsStatus(tx, [id]);
+  if (!status) return undefined;
+  if (status.retractedRev !== null) return { id, purpose: [] as string[], matches: false };
+  const live = (await listLiveFactRows(tx, { types: [status.type] })).find(row => row.id === id);
+  if (!live) return { id, purpose: [] as string[], matches: false };
+  return {
+    id, purpose: [...live.purpose],
+    matches: live.type === intakeFactType && (live.data as { materialId?: unknown } | null)?.materialId === materialId,
+  };
 }
 
 export const relatedMaterialId = (document: FactSnapshot) => intakeDocument(document.value).materialId;

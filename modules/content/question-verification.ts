@@ -7,7 +7,7 @@ import {
   type AssetReadContext, type Block, type QuestionAsset,
 } from './views/asset-contract.ts';
 import type { AnswerSlot } from './views/assessment.ts';
-import { hasPurpose, pageId, record, revision } from './views/parse.ts';
+import { compact, hasPurpose, pageId, record, revision } from './views/parse.ts';
 import { publicAnswerControls } from './question-controls.ts';
 import {
   jsonObject, readQuestionVerificationEffect, sameEffectInput, verificationSteps,
@@ -62,7 +62,7 @@ export async function projectQuestionBlocks(
     if (body.kind === 'reference' && body.role === 'question') return { kind: 'blocked', reason: '题目含未能安全投影的嵌套题。' } as const;
     if (body.kind === 'image') {
       if (!await publicQuestionImage(read, asset, body.source)) return { kind: 'blocked', reason: '图像缺少已授权的公开题面区域。' } as const;
-      checked.set(id, { kind: 'image', id, alt: body.alt, ...(question ? { question: { id: question.id, rev: question.rev } } : {}) });
+      checked.set(id, { kind: 'image', id, alt: body.alt, ...compact({ question: question ? { id: question.id, rev: question.rev } : undefined }) });
     }
     if (body.kind !== 'interaction') continue;
     const diagram = body.view.kind === 'diagram_overlay';
@@ -91,7 +91,7 @@ export async function projectQuestionPrompt(
     sharedMaterials.push(material);
   }
   const { blocks, controls } = projected;
-  return { kind: 'ready', content: { prompt: questionPrompt(asset), sharedMaterials, controls, ...(blocks.length ? { blocks } : {}) } } as const;
+  return { kind: 'ready', content: { prompt: questionPrompt(asset), sharedMaterials, controls, ...compact({ blocks: blocks.length ? blocks : undefined }) } } as const;
 }
 
 async function projectSharedMaterial(read: AssetReadContext['read'], question: QuestionAsset, block: Block) {
@@ -102,9 +102,8 @@ async function projectSharedMaterial(read: AssetReadContext['read'], question: Q
   if (!fact) return undefined;
   let blocks: readonly StructuredBlock[] = [];
   let pieces;
-  if (fact.type === 'capture.source') {
-    pieces = projectPublicCaptureMaterial(fact.value, anchor);
-  } else if (fact.type === assetType) {
+  if (fact.type === 'capture.source') pieces = projectPublicCaptureMaterial(fact.value, anchor);
+  else if (fact.type === assetType) {
     const material = parseAsset(fact.value);
     if (material.kind !== 'question' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId) ||
         publicQuestionBlocks(material).some(({ body }) => body.kind === 'sharedMaterial')) return undefined;
@@ -115,10 +114,7 @@ async function projectSharedMaterial(read: AssetReadContext['read'], question: Q
     pieces = [{ blockId: material.promptBlockId, text: questionPrompt(material) }];
   }
   if (!pieces) return undefined;
-  return {
-    blockId: block.id, source: { id: ref.id, rev: ref.rev, type, accessEpoch: fact.accessEpoch }, pieces,
-    ...(blocks.length ? { blocks } : {}),
-  };
+  return { blockId: block.id, source: { id: ref.id, rev: ref.rev, type, accessEpoch: fact.accessEpoch }, pieces, ...compact({ blocks: blocks.length ? blocks : undefined }) };
 }
 
 function readBasis(input: Json): QuestionVerificationBasis {

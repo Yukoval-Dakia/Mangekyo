@@ -34,18 +34,14 @@ function boundedEvidence(row: ClassroomModelEvidence, limit: number) {
   let actionPreview: ActionExcerpt | undefined = action && {
     intent: action.intent, nodeId: action.nodeId, traceOmitted: true, answers: {}, omittedAnswers: Object.keys(action.answers).length,
   };
-  if (size({ ...witness, action: actionPreview, prediction: preview }) > limit) {
-    return { ...witness, prediction: preview, actionOmitted: Boolean(action) };
-  }
+  if (size({ ...witness, action: actionPreview, prediction: preview }) > limit) return { ...witness, prediction: preview, actionOmitted: Boolean(action) };
   if (predictionRef && prediction) {
     const candidate = { ...predictionRef, answer: excerpt(prediction.answer) };
     if (size({ ...witness, action: actionPreview, prediction: candidate }) <= limit) preview = candidate;
   }
   if (action && actionPreview) {
     for (const [id, answer] of Object.entries(action.answers)) {
-      const next: ActionExcerpt = {
-        ...actionPreview, answers: { ...actionPreview.answers, [id]: excerpt(answer) }, omittedAnswers: actionPreview.omittedAnswers - 1,
-      };
+      const next: ActionExcerpt = { ...actionPreview, answers: { ...actionPreview.answers, [id]: excerpt(answer) }, omittedAnswers: actionPreview.omittedAnswers - 1 };
       if (size({ ...witness, action: next, prediction: preview }) <= limit) actionPreview = next;
     }
   }
@@ -53,12 +49,13 @@ function boundedEvidence(row: ClassroomModelEvidence, limit: number) {
 }
 
 export function classroomModelPrompt(question: string, records: readonly ClassroomModelEvidence[]) {
-  const inline = question + '\n' + evidenceLabel + JSON.stringify(records);
+  const inline = `${question}\n${evidenceLabel}${JSON.stringify(records)}`;
   if (inline.length <= 4000) return { question: inline };
   const limit = Math.floor((evidenceBytes - Buffer.byteLength(evidenceLabel) - records.length - 1) / Math.max(1, records.length));
   return { question, evidenceMessage: evidenceLabel + JSON.stringify(records.map(row => boundedEvidence(row, limit))) };
 }
 
+const idStr = { type: 'string', maxLength: 64 }, obj = { type: 'object' };
 export const editHandoutBlocksTool = {
   type: 'function' as const,
   function: {
@@ -74,16 +71,8 @@ export const editHandoutBlocksTool = {
             type: 'object', required: ['op'], additionalProperties: false,
             properties: {
               op: { type: 'string', enum: ['insert', 'replace', 'delete', 'skip'] },
-              targetBlockId: { type: 'string', maxLength: 64 }, afterBlockId: { type: 'string', maxLength: 64 },
-              block: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string', maxLength: 64 }, kind: { type: 'string', enum: ['explanation', 'question', 'artifact'] },
-                  title: { type: 'string', maxLength: 180 }, markdown: { type: 'string', maxLength: 8000 },
-                  conceptId: { type: 'string', maxLength: 64 }, snapshot: { type: 'object' },
-                  gradingKey: { type: 'object' }, view: { type: 'object' },
-                },
-              },
+              targetBlockId: idStr, afterBlockId: idStr,
+              block: { type: 'object', properties: { id: idStr, kind: { type: 'string', enum: ['explanation', 'question', 'artifact'] }, title: { type: 'string', maxLength: 180 }, markdown: { type: 'string', maxLength: 8000 }, conceptId: idStr, snapshot: obj, gradingKey: obj, view: obj } },
             },
           },
         },
@@ -92,9 +81,7 @@ export const editHandoutBlocksTool = {
   },
 };
 
-export type ParsedClassroomTurnReply<T extends { message: string; steps: readonly string[] }> = T & {
-  readonly handout?: { readonly blocks: readonly unknown[] };
-};
+export type ParsedClassroomTurnReply<T extends { message: string; steps: readonly string[] }> = T & { readonly handout?: { readonly blocks: readonly unknown[] } };
 
 export function parseClassroomTurnReply<T extends { message: string; steps: readonly string[] }>(
   classroomMode: string | undefined, message: string, parseReply: (raw: string) => T,
@@ -105,14 +92,9 @@ export function parseClassroomTurnReply<T extends { message: string; steps: read
     const rawHandout = isRecord(parsedObj?.handout) ? parsedObj.handout : undefined;
     const handoutBlocks = Array.isArray(rawHandout?.blocks) && rawHandout.blocks.length > 0 ? rawHandout.blocks : undefined;
     const effective = parsedObj && !Array.isArray(parsedObj.steps) && handoutBlocks
-      ? { ...parsedObj, steps: handoutBlocks.slice(0, 8).map((b, i) => isRecord(b) && typeof b.title === 'string' ? b.title : `讲义块 ${i + 1}`) }
-      : parsedObj;
+      ? { ...parsedObj, steps: handoutBlocks.slice(0, 8).map((b, i) => isRecord(b) && typeof b.title === 'string' ? b.title : `讲义块 ${i + 1}`) } : parsedObj;
     const generated = parseReply(effective ? JSON.stringify(effective) : message);
-    if (classroomMode === 'start' && generated.steps.length < 2 && (!handoutBlocks || handoutBlocks.length < 2)) {
-      throw new Error('missing future steps');
-    }
+    if (classroomMode === 'start' && generated.steps.length < 2 && (!handoutBlocks || handoutBlocks.length < 2)) throw new Error('missing future steps');
     return handoutBlocks ? { ...generated, handout: { blocks: handoutBlocks } } : generated;
-  } catch {
-    throw new TeachingError('provider_response', '模型返回的课堂编排不完整。');
-  }
+  } catch { throw new TeachingError('provider_response', '模型返回的课堂编排不完整。'); }
 }

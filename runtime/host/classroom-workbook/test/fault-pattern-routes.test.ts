@@ -7,7 +7,7 @@ import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixture
 import { createHttpRouteKit, type CompiledHttpRoute } from '../../core/http-kit.ts';
 import type { StudioRouteKit } from '../../core/context.ts';
 import { studioHost, studioLearner } from '../../core/identity.ts';
-import { faultPatternRoutePack } from '../fault-pattern-routes.ts';
+import { faultPatternRoutePack } from '../routes.ts';
 
 const id = (n: number) => factId(String(n).padStart(26, '0'));
 

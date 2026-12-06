@@ -7,7 +7,7 @@ import { createPythonDeriverHost } from '../../../../executors/python-deriver/ho
 import { prepareFirstTurnJit, studioJitCounter } from '../../companion/first-turn-jit.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { studioHost, studioLearner, stableId } from '../../core/identity.ts';
-import { readPlaybookRecall } from '../../knowledge/playbook-recall.ts';
+import { readPlaybookRecall } from '../../knowledge/learner-context.ts';
 import { openFacultyArtifacts, openFacultyDraftShelf } from '../faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator } from '../faculty-orchestrator.ts';
 import { bindLiftCommand, runLiftRecompute } from '../playbook-lift-runner.ts';

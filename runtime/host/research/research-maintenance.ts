@@ -6,10 +6,7 @@ import { gardenQuestionMetadataWithModel } from '../../../executors/teaching/ski
 import { verifyAuthoredQuestionDraft } from '../../../executors/teaching/skills/question-verifier-skill.ts';
 import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
 import { applyFactWrites, isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
-import {
-  commandId, createAuthorizedFactReader, factId, isFactNotFound, listFactIds, listLiveFactRows, readLatestCompletedEffect, stableId,
-  type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { commandId, createAuthorizedFactReader, factId, isFactNotFound, listFactIds, listLiveFactRows, readLatestCompletedEffect, stableId, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect } from '../../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
@@ -24,18 +21,13 @@ import { buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, 
 import { textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
-import {
-  buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
-  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen,
-  planMaintenanceActions, textbookMaintenanceTopics,
-  type MaintenanceConceptUse, type MaintenanceEventTrigger, type TextbookMaintenanceTarget,
-} from '../../../modules/plan/maintenance-policy.ts';
+import { buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS, DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions, textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type TextbookMaintenanceTarget } from '../../../modules/plan/maintenance-policy.ts';
 import { buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate } from '../../../modules/plan/question-meta-gardening.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
 import { storageRead, studioHost } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
+import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { factExists, isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';

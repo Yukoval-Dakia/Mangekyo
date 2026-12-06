@@ -1,29 +1,17 @@
-import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type LearnerId, type ReadContext } from '@mangekyo/kernel';
-import { captureEpoch, onlyKeys, sha256FactId } from './parse.ts';
+import { factId, FactNotFoundError, isRecord, type CommandContext, type FactId, type FactSnapshot, type LearnerId, type ReadContext } from '@mangekyo/kernel';
+import { assertUnique, captureChoice, captureEpoch, compact, onlyKeys, opt, sha256FactId } from './parse.ts';
 import { externalRecord, externalResourceId, externalSelectionId, type ExternalRoot, type ExternalSelectionWitness } from './external-values.ts';
 
 export const externalSelectionType = 'capture.externalSelection';
 export const grantExternalSelectionCommand = 'capture.grantExternalSelection';
 export const revokeExternalSelectionCommand = 'capture.revokeExternalSelection';
 
-type ExternalRetainedPreset = 'storage' | 'learning';
-type ExternalPreset = ExternalRetainedPreset | 'turn-only' | 'temporary';
+const externalPresets = ['storage', 'learning', 'turn-only', 'temporary'] as const;
+type ExternalPreset = (typeof externalPresets)[number];
 type ExternalRecipientUse = { readonly id: string; readonly purpose: string };
-type SelectionSettings = {
-  id: string;
-  connectorId?: string;
-  root: ExternalRoot;
-  preset: ExternalPreset;
-  recipients: ExternalRecipientUse[];
-  remote?: string;
-};
+type SelectionSettings = { id: string; connectorId?: string; root: ExternalRoot; preset: ExternalPreset; recipients: ExternalRecipientUse[]; remote?: string };
 type ContinuousUse = ExternalRecipientUse & { sinceEpoch: string };
-export type ExternalSelection = SelectionSettings & {
-  active: boolean;
-  selectionEpoch: string;
-  learner: LearnerId;
-  continuity: readonly ContinuousUse[];
-};
+export type ExternalSelection = SelectionSettings & { active: boolean; selectionEpoch: string; learner: LearnerId; continuity: readonly ContinuousUse[] };
 export type ExternalReadOptions = Parameters<ReadContext['fact']>[1];
 export type ExternalFactReader = { fact(id: FactId, options: ExternalReadOptions): Promise<FactSnapshot> };
 
@@ -36,15 +24,11 @@ export function externalRetainedPurposes(preset: ExternalPreset = 'storage'): re
 export function externalRoot(input: unknown): ExternalRoot {
   const root = externalRecord(input);
   onlyKeys(root, ['kind', 'id'], '外部选源包含未知字段。');
-  if (typeof root.kind !== 'string' || !root.kind.trim() || root.kind.length > 64) {
-    throw new Error('请选择有效的外部来源根类型。');
-  }
+  if (typeof root.kind !== 'string' || !root.kind.trim() || root.kind.length > 64) throw new Error('请选择有效的外部来源根类型。');
   return { kind: root.kind.trim(), id: externalResourceId(root.id) };
 }
 
-export function externalEpoch(value: unknown): string {
-  return captureEpoch(value, '选源代次无效。');
-}
+export const externalEpoch = (value: unknown): string => captureEpoch(value, '选源代次无效。');
 
 function recipientUse(input: unknown): ExternalRecipientUse {
   const pair = externalRecord(input);
@@ -63,30 +47,22 @@ function parseConnectorId(value: unknown): string | undefined {
 }
 
 function settings(row: Record<string, unknown>): SelectionSettings {
-  const { preset, recipients, remote } = row;
-  if (preset !== 'storage' && preset !== 'learning' && preset !== 'turn-only' && preset !== 'temporary') {
-    throw new Error('请选择外部来源用途。');
-  }
+  const preset = captureChoice(row.preset, externalPresets, '请选择外部来源用途。');
   const permitted = preset === 'turn-only' || preset === 'temporary'
     ? ['turn-answer', 'turn-tool']
     : externalRetainedPurposes(preset).filter(purpose => purpose !== 'storage');
-  if (!Array.isArray(recipients)) throw new Error('请显式指定接收方。');
-  const uses = recipients.map(recipientUse);
+  if (!Array.isArray(row.recipients)) throw new Error('请显式指定接收方。');
+  const uses = row.recipients.map(recipientUse);
   if (uses.some(use => !permitted.includes(use.purpose))) throw new Error('该用途不属于所选预设。');
-  if (new Set(uses.map(use => JSON.stringify([use.id, use.purpose]))).size !== uses.length) {
-    throw new Error('外部来源接收方与用途重复。');
-  }
+  assertUnique(uses, use => JSON.stringify([use.id, use.purpose]), '外部来源接收方与用途重复。');
   const root = externalRoot(row.root);
-  if (remote !== undefined && (remote !== 'mcp' || root.kind !== 'page' || preset !== 'storage' || uses.length)) {
+  if (row.remote !== undefined && (row.remote !== 'mcp' || root.kind !== 'page' || preset !== 'storage' || uses.length)) {
     throw new Error('MCP 模式只支持本人核实单页的访问。');
   }
-  const connectorId = parseConnectorId(row.connectorId);
-  return {
-    id: externalSelectionId(row.selectionId),
-    ...(connectorId ? { connectorId } : {}),
-    root, preset, recipients: uses,
-    ...(remote === 'mcp' ? { remote } : {}),
-  };
+  return compact({
+    id: externalSelectionId(row.selectionId), connectorId: parseConnectorId(row.connectorId),
+    root, preset, recipients: uses, remote: row.remote === 'mcp' ? row.remote : undefined,
+  });
 }
 
 export function selectionValue(input: unknown): SelectionSettings & { active: boolean; continuity?: ContinuousUse[] } {
@@ -111,9 +87,8 @@ function nextContinuity(value: SelectionSettings & { active: boolean }, learner:
   });
 }
 
-export function externalSelectionFactId(learner: LearnerId, selectionId: string, selectionType = externalSelectionType) {
-  return sha256FactId([selectionType, learner, externalSelectionId(selectionId)]);
-}
+export const externalSelectionFactId = (learner: LearnerId, selectionId: string, selectionType = externalSelectionType) =>
+  sha256FactId([selectionType, learner, externalSelectionId(selectionId)]);
 
 export function externalSelectionFromSnapshot(snapshot: FactSnapshot): ExternalSelection {
   if (snapshot.type !== externalSelectionType && !snapshot.type.endsWith('Selection')) throw new Error('选源记录不匹配。');
@@ -134,9 +109,8 @@ export async function readExternalSelectionRecord(
   if (connectorId) candidates.add(await externalSelectionFactId(learner, selectionId, `capture.${connectorId}Selection`));
   for (const id of candidates) {
     let snapshot: FactSnapshot;
-    try {
-      snapshot = await read.fact(id, { mode: 'following' });
-    } catch (error) {
+    try { snapshot = await read.fact(id, { mode: 'following' }); }
+    catch (error) {
       if (error instanceof FactNotFoundError) continue;
       throw error;
     }
@@ -155,24 +129,20 @@ export async function readExternalSelection(
 }
 
 function changeTarget(row: Record<string, unknown>) {
-  const connectorId = parseConnectorId(row.connectorId);
-  let selectionFactId: FactId | undefined;
-  if (row.selectionFactId !== undefined) {
-    if (typeof row.selectionFactId !== 'string' || !row.selectionFactId.trim()) throw new Error('选源记录标识无效。');
-    selectionFactId = factId(row.selectionFactId);
-  }
-  return {
-    selectionId: externalSelectionId(row.selectionId),
-    expectedEpoch: externalEpoch(row.expectedEpoch),
-    ...(connectorId ? { connectorId } : {}),
-    ...(selectionFactId ? { selectionFactId } : {}),
-  };
+  const selectionFactId = opt(row.selectionFactId, value => {
+    if (typeof value !== 'string' || !value.trim()) throw new Error('选源记录标识无效。');
+    return factId(value);
+  });
+  return compact({
+    selectionId: externalSelectionId(row.selectionId), expectedEpoch: externalEpoch(row.expectedEpoch),
+    connectorId: parseConnectorId(row.connectorId), selectionFactId,
+  });
 }
 
 export function selectionChange(input: unknown) {
   const row = externalRecord(input);
   onlyKeys(row, ['selectionId', 'expectedEpoch', 'recipient', 'connectorId', 'selectionFactId'], '外部选源包含未知字段。');
-  return { ...changeTarget(row), ...(row.recipient === undefined ? {} : { recipient: recipientUse(row.recipient) }) };
+  return compact({ ...changeTarget(row), recipient: opt(row.recipient, recipientUse) });
 }
 
 export function selectionGrant(input: unknown) {
@@ -196,76 +166,48 @@ export async function changeExternalSelection(ctx: CommandContext, target: Retur
     }];
   }
   if (!current.active && !grant) return [];
-  const base = {
-    id: current.id,
-    ...(current.connectorId ? { connectorId: current.connectorId } : {}),
-    root: current.root, preset: current.preset,
-    ...(current.remote ? { remote: current.remote } : {}),
-  };
+  const base = compact({ id: current.id, connectorId: current.connectorId, root: current.root, preset: current.preset, remote: current.remote });
   let data: SelectionSettings & { active: boolean };
-  if (grant) {
-    data = { ...grant, active: true };
-  } else if (target.recipient) {
+  if (grant) data = { ...grant, active: true };
+  else if (target.recipient) {
     const excluded = target.recipient;
     const recipients = current.recipients.filter(use => use.id !== excluded.id || use.purpose !== excluded.purpose);
     if (recipients.length === current.recipients.length) throw new Error('找不到选定的接收方与用途。');
     data = { ...base, recipients, active: true };
-  } else {
-    data = { ...base, recipients: [], active: false };
-  }
+  } else data = { ...base, recipients: [], active: false };
   const expectedRev = Number(current.selectionEpoch) as FactSnapshot['ref']['rev'];
   return [{ kind: 'correct' as const, id, expectedRev, data: { ...data, continuity: nextContinuity(data, ctx.learner, String(expectedRev + 1), current) } }];
 }
 
 export function selectionAllows(selection: ExternalSelection | null, purpose: string, recipientId: string): boolean {
   if (!selection?.active) return false;
-  if (purpose === 'storage') {
-    return recipientId === selection.learner && (selection.preset === 'learning' || selection.preset === 'storage');
-  }
+  if (purpose === 'storage') return recipientId === selection.learner && (selection.preset === 'learning' || selection.preset === 'storage');
   return selection.recipients.some(use => use.id === recipientId && use.purpose === purpose);
 }
 
-type ExternalSelectionUseRetraction = {
-  readonly recipientId: string;
-  readonly purpose: string;
-  readonly sinceEpoch: string;
-  readonly untilEpoch: string;
-};
-
+type ExternalSelectionUseRetraction = { readonly recipientId: string; readonly purpose: string; readonly sinceEpoch: string; readonly untilEpoch: string };
 type ExternalSelectionInvalidation = {
-  readonly learner: LearnerId;
-  readonly selectionId: string;
-  readonly previousEpoch: string;
-  readonly selectionEpoch: string;
-  readonly previousRoot: ExternalRoot;
-  readonly root: ExternalRoot;
-  readonly rootChanged: boolean;
-  readonly retractedResourceIds: readonly string[];
-  readonly retracted: readonly ExternalSelectionUseRetraction[];
-  readonly continued: readonly ExternalRecipientUse[];
+  readonly learner: LearnerId; readonly selectionId: string; readonly previousEpoch: string; readonly selectionEpoch: string;
+  readonly previousRoot: ExternalRoot; readonly root: ExternalRoot; readonly rootChanged: boolean;
+  readonly retractedResourceIds: readonly string[]; readonly retracted: readonly ExternalSelectionUseRetraction[]; readonly continued: readonly ExternalRecipientUse[];
 };
 
 export function planExternalSelectionInvalidation(previous: ExternalSelection, current: ExternalSelection): ExternalSelectionInvalidation {
   const prevEpoch = externalEpoch(previous.selectionEpoch);
   const currEpoch = externalEpoch(current.selectionEpoch);
-  if (prevEpoch === '0' || previous.id !== current.id || previous.learner !== current.learner ||
-      currEpoch !== String(BigInt(prevEpoch) + 1n)) {
+  if (prevEpoch === '0' || previous.id !== current.id || previous.learner !== current.learner || currEpoch !== String(BigInt(prevEpoch) + 1n)) {
     throw new Error('选源失效计划需要同一授权的连续修订。');
   }
   const sameRoot = previous.root.kind === current.root.kind && previous.root.id === current.root.id;
-  const before = new Map(previous.continuity.map(use => [JSON.stringify([use.id, use.purpose]), use]));
-  const after = current.active && sameRoot
-    ? new Map(current.continuity.map(use => [JSON.stringify([use.id, use.purpose]), use]))
-    : new Map<string, ContinuousUse>();
+  const toMap = (uses: readonly ContinuousUse[]) => new Map(uses.map(use => [JSON.stringify([use.id, use.purpose]), use]));
+  const before = toMap(previous.continuity);
+  const after = current.active && sameRoot ? toMap(current.continuity) : new Map<string, ContinuousUse>();
   const continued: ExternalRecipientUse[] = [];
   const retracted: ExternalSelectionUseRetraction[] = [];
-  for (const [key, prevUse] of before.entries()) {
+  for (const [key, prevUse] of before) {
     const nextUse = after.get(key);
-    if (nextUse && nextUse.sinceEpoch === prevUse.sinceEpoch) {
-      continued.push({ id: nextUse.id, purpose: nextUse.purpose });
-    } else {
-      retracted.push({ recipientId: prevUse.id, purpose: prevUse.purpose, sinceEpoch: prevUse.sinceEpoch, untilEpoch: currEpoch });
-    }
+    if (nextUse && nextUse.sinceEpoch === prevUse.sinceEpoch) continued.push({ id: nextUse.id, purpose: nextUse.purpose });
+    else retracted.push({ recipientId: prevUse.id, purpose: prevUse.purpose, sinceEpoch: prevUse.sinceEpoch, untilEpoch: currEpoch });
   }
   const retractedResourceIds = previous.root.kind === 'page' && (!sameRoot || retracted.length > 0) ? [previous.root.id] : [];
   return {
@@ -275,17 +217,12 @@ export function planExternalSelectionInvalidation(previous: ExternalSelection, c
 }
 
 export type ExternalInvalidationSourceRow = {
-  readonly id: string;
-  readonly sourceSelectionId?: string | null | undefined;
-  readonly sourceSelectionEpoch?: string | null | undefined;
-  readonly externalId?: string | null | undefined;
+  readonly id: string; readonly sourceSelectionId?: string | null | undefined;
+  readonly sourceSelectionEpoch?: string | null | undefined; readonly externalId?: string | null | undefined;
 };
-
 type ExternalInvalidationTarget = {
-  readonly sourceIds: readonly string[];
-  readonly purpose?: string | undefined;
-  readonly recipientId?: string | undefined;
-  readonly blockWork?: boolean | undefined;
+  readonly sourceIds: readonly string[]; readonly purpose?: string | undefined;
+  readonly recipientId?: string | undefined; readonly blockWork?: boolean | undefined;
 };
 
 function invalidatesSource(invalidation: ExternalSelectionInvalidation, source: ExternalInvalidationSourceRow): readonly ExternalSelectionUseRetraction[] {
@@ -296,14 +233,13 @@ function invalidatesSource(invalidation: ExternalSelectionInvalidation, source: 
 }
 
 function invalidatesRecipient(
-  invalidation: ExternalSelectionInvalidation,
-  retractions: readonly ExternalSelectionUseRetraction[],
+  invalidation: ExternalSelectionInvalidation, retractions: readonly ExternalSelectionUseRetraction[],
   { purpose, recipientId, blockWork }: Pick<ExternalInvalidationTarget, 'purpose' | 'recipientId' | 'blockWork'>,
 ): boolean {
   if (!retractions.length) return false;
-  if (purpose && recipientId) return retractions.some(use => use.purpose === purpose && use.recipientId === recipientId);
-  if (purpose) return retractions.some(use => use.purpose === purpose);
-  if (recipientId) return retractions.some(use => use.recipientId === recipientId);
+  if (purpose || recipientId) {
+    return retractions.some(use => (!purpose || use.purpose === purpose) && (!recipientId || use.recipientId === recipientId));
+  }
   if (blockWork) {
     return invalidation.rootChanged || !invalidation.continued.some(use =>
       use.purpose === 'learning' || use.purpose === 'teaching' || use.purpose === 'background-research');
@@ -312,9 +248,7 @@ function invalidatesRecipient(
 }
 
 export function filterInvalidatedExternalTargets<Target extends ExternalInvalidationTarget>(
-  invalidation: ExternalSelectionInvalidation,
-  sources: readonly ExternalInvalidationSourceRow[],
-  targets: readonly Target[],
+  invalidation: ExternalSelectionInvalidation, sources: readonly ExternalInvalidationSourceRow[], targets: readonly Target[],
 ): Target[] {
   const retractedBySource = new Map<string, readonly ExternalSelectionUseRetraction[]>();
   for (const source of sources) {
@@ -333,7 +267,7 @@ function jsonObject(value: unknown): Record<string, unknown> | undefined {
     try { return jsonObject(JSON.parse(value)); }
     catch { return undefined; }
   }
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  return isRecord(value) ? value : undefined;
 }
 
 export function externalRecordPurpose(manifest: unknown, ...scopes: unknown[]): string | undefined {
@@ -345,38 +279,25 @@ export function externalRecordPurpose(manifest: unknown, ...scopes: unknown[]): 
 }
 
 export function buildExternalInvalidationTarget<Row extends {
-  readonly id: string;
-  readonly slotType: string;
-  readonly slotKey: string;
-  readonly scopeKeys?: unknown;
-  readonly slotScopeKeys?: unknown;
-  readonly manifest?: unknown;
+  readonly id: string; readonly slotType: string; readonly slotKey: string;
+  readonly scopeKeys?: unknown; readonly slotScopeKeys?: unknown; readonly manifest?: unknown;
 }>(
-  row: Row,
-  options: { readonly blockSlotType: string; readonly blockSourceId?: string | undefined; readonly fallbackRecipientId?: string | undefined },
+  row: Row, options: { readonly blockSlotType: string; readonly blockSourceId?: string | undefined; readonly fallbackRecipientId?: string | undefined },
 ): Row & ExternalInvalidationTarget {
   const manifest = jsonObject(row.manifest);
   const scopeKeys = jsonObject(row.scopeKeys);
   const slotScope = jsonObject(row.slotScopeKeys);
-  const sourceIds = new Set<string>();
+  const sourceIds = new Set<string>(options.blockSourceId ? [options.blockSourceId] : []);
   if (Array.isArray(manifest?.inputs)) {
     for (const entry of manifest.inputs) {
-      if (entry && typeof entry === 'object' && (entry as { kind?: unknown }).kind === 'fact' &&
-          typeof (entry as { id?: unknown }).id === 'string') {
-        sourceIds.add((entry as { id: string }).id);
-      }
+      if (isRecord(entry) && entry.kind === 'fact' && typeof entry.id === 'string') sourceIds.add(entry.id);
     }
   }
-  if (options.blockSourceId) sourceIds.add(options.blockSourceId);
   const recipientId = (typeof scopeKeys?.recipientId === 'string' ? scopeKeys.recipientId : undefined)
-    ?? (typeof slotScope?.recipientId === 'string' ? slotScope.recipientId : undefined)
-    ?? options.fallbackRecipientId;
+    ?? (typeof slotScope?.recipientId === 'string' ? slotScope.recipientId : undefined) ?? options.fallbackRecipientId;
   return {
-    ...row,
-    sourceIds: [...sourceIds],
-    purpose: externalRecordPurpose(manifest, scopeKeys, slotScope),
-    recipientId,
-    blockWork: row.slotType === options.blockSlotType,
+    ...row, sourceIds: [...sourceIds], purpose: externalRecordPurpose(manifest, scopeKeys, slotScope),
+    recipientId, blockWork: row.slotType === options.blockSlotType,
   };
 }
 
@@ -397,8 +318,7 @@ export function buildExternalPresets(teachingRecipients: readonly { readonly id:
 }
 
 export function checkExternalPresetGrant(
-  presets: ReturnType<typeof buildExternalPresets>,
-  settings: { readonly preset: string; readonly recipients: readonly ExternalRecipientUse[] },
+  presets: ReturnType<typeof buildExternalPresets>, settings: { readonly preset: string; readonly recipients: readonly ExternalRecipientUse[] },
 ): { readonly status: 400 | 422; readonly message: string } | null {
   const preset = presets.find(p => p.id === settings.preset)!;
   if (!preset.available) return { status: 422, message: preset.reason };

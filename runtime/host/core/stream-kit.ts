@@ -2,11 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { Client } from 'pg';
 import { updateOrInsert } from '../../../kernel/src/db/insert.ts';
 import type { DbQuery } from '../../../kernel/src/db/types.ts';
-import {
-  attachPgNotificationListener, createLearnerHost, createSseWriter, formatSseFrame, getDbNotificationBus,
-  hasPgNotificationListener, listFactsStatus, readCurrentFactValues, TURN_STREAM_CHANNEL,
-  type Db, type LearnerId, type Manifest, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { attachPgNotificationListener, createLearnerHost, createSseWriter, formatSseFrame, getDbNotificationBus, hasPgNotificationListener, listFactsStatus, readCurrentFactValues, TURN_STREAM_CHANNEL, type Db, type LearnerId, type Manifest, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 
 const notifySql = `SELECT pg_notify('studio_teaching_' || lower(store_id), $1) FROM kernel_runtime_identity WHERE singleton`;

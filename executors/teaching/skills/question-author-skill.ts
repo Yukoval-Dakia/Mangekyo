@@ -79,12 +79,21 @@ function sanitizeVariant(raw: unknown): AuthoredQuestionVariant | undefined {
   return spoilsNext ? { relation, preserved, changed, spoilsNext } : undefined;
 }
 
-function sanitizeDiscriminator(raw: unknown): AuthoredQuestionDiscriminator | undefined {
+export function sanitizeContrast(raw: unknown): { readonly change: string; readonly before: string; readonly after: readonly [string, string] } | undefined {
   if (!isRecord(raw) || !Array.isArray(raw.after) || raw.after.length !== 2) return undefined;
-  const term = cleanText(raw.term, 120), scope = cleanText(raw.scope, 240), change = cleanText(raw.change, 500), before = cleanText(raw.before, 500);
+  const change = cleanText(raw.change, 500), before = cleanText(raw.before, 500);
   const after0 = cleanText(raw.after[0], 500), after1 = cleanText(raw.after[1], 500);
-  return term && scope && change && before && after0 && after1 && after0 !== after1 ? { term, scope, change, before, after: [after0, after1] } : undefined;
+  return change && before && after0 && after1 && after0 !== after1 ? { change, before, after: [after0, after1] } : undefined;
 }
+
+function sanitizeDiscriminator(raw: unknown): AuthoredQuestionDiscriminator | undefined {
+  const contrast = sanitizeContrast(raw);
+  if (!contrast || !isRecord(raw)) return undefined;
+  const term = cleanText(raw.term, 120), scope = cleanText(raw.scope, 240);
+  return term && scope ? { term, scope, ...contrast } : undefined;
+}
+
+const cleanPythonCheck = (v: unknown) => typeof v === 'string' && v.trim() && v.trim().length <= 500 ? v.trim() : undefined;
 
 function sanitizeHints(raw: unknown): AuthoredQuestionDraft['hints'] | undefined {
   if (!Array.isArray(raw) || raw.length !== 3) return undefined;
@@ -143,11 +152,10 @@ function sanitizeParts(raw: unknown, concepts: ReadonlySet<string>): readonly Au
     if (!label || !prompt || !answer || labels.has(label)) return null;
     const explanation = cleanBody(v.explanation, 4_000);
     const rubric = Array.isArray(v.rubric) ? v.rubric.map(i => cleanText(i, 500)) : v.rubric === undefined ? undefined : cleanBody(v.rubric, 8_000);
-    if ((Array.isArray(rubric) ? rubric.length > 12 || rubric.some(i => !i) : rubric === '') || (v.explanation !== undefined && !explanation)) return null;
-    const hints = sanitizeHints(v.hints), variant = sanitizeVariant(v.variant);
-    if ((v.hints !== undefined && !hints) || (v.variant !== undefined && !variant)) return null;
-    if (v.conceptIds !== undefined && (!Array.isArray(v.conceptIds) || v.conceptIds.some(id => typeof id !== 'string'))) return null;
-    const pythonCheck = typeof v.pythonCheck === 'string' && v.pythonCheck.trim() && v.pythonCheck.trim().length <= 500 ? v.pythonCheck.trim() : undefined;
+    const hints = sanitizeHints(v.hints), variant = sanitizeVariant(v.variant), pythonCheck = cleanPythonCheck(v.pythonCheck);
+    if ((Array.isArray(rubric) ? rubric.length > 12 || rubric.some(i => !i) : rubric === '') || (v.explanation !== undefined && !explanation)
+        || (v.hints !== undefined && !hints) || (v.variant !== undefined && !variant)
+        || (v.conceptIds !== undefined && (!Array.isArray(v.conceptIds) || v.conceptIds.some(id => typeof id !== 'string')))) return null;
     labels.add(label);
     parts.push({ label, prompt, answer, ...(explanation ? { explanation } : {}), ...(hints ? { hints } : {}), ...(pythonCheck ? { pythonCheck } : {}), ...(variant ? { variant } : {}), ...(rubric === undefined ? {} : { rubric }), ...(v.conceptIds === undefined ? {} : { conceptIds: whitelistedIds(v.conceptIds, concepts, 12) }) });
   }
@@ -170,8 +178,7 @@ function sanitizeQuestions(raw: Record<string, unknown>, { context, mode, format
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts);
     if (parts === null || (parts && (format === 'interactive' || item.interaction !== undefined || item.response_schema !== undefined || item.assessment_contract !== undefined))) continue;
     if (format === 'interactive' && !interactionPayload) continue;
-    const pythonCheck = typeof item.pythonCheck === 'string' && item.pythonCheck.trim() && item.pythonCheck.trim().length <= 500 ? item.pythonCheck.trim() : undefined;
-    const errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
+    const pythonCheck = cleanPythonCheck(item.pythonCheck), errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
     const mistakeReason = cleanText(item.mistakeReason, 500), variantRationale = cleanText(item.variantRationale, 800);
     const variant = sanitizeVariant(item.variant), discriminator = sanitizeDiscriminator(item.discriminator);
     existing.add(promptKey);
@@ -189,9 +196,7 @@ function sanitizeQuestions(raw: Record<string, unknown>, { context, mode, format
 }
 
 export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, SanitizedQuestionCandidate[]> = {
-  id: 'question-author',
-  mode: 'background_deep',
-  autoRepairRounds: 0,
+  id: 'question-author', mode: 'background_deep', autoRepairRounds: 0,
   buildPrompt: ({ context, mode, count, format }) => [
     { role: 'system', content: systemPrompt(mode, count, format) },
     { role: 'user', content: `请围绕「${context.topic.trim() || '当前错题'}」出题。上下文：\n${JSON.stringify(context)}` },
@@ -211,17 +216,14 @@ export async function authorQuestionsWithModel(context: ConceptAuthoringContext,
     const { output: candidates, usage } = await runBackgroundSkill(QuestionAuthorSkill, { context, mode: options.mode, count, format, validateInteraction: options.validateInteraction }, options);
     const verified = await Promise.all(candidates.map(async (c, index) => ({
       ...c,
-      verification: await verifyAuthoredQuestionDraft(c.parts ? { ...c, prompt: [c.prompt, ...c.parts.map(p => `${p.label} ${p.prompt}`)].join('\n\n'), partAnswers: c.parts.map(p => p.answer), partPythonChecks: c.parts.flatMap(p => p.pythonCheck ? [p.pythonCheck] : []) } : c, {
-        ...(options.verify !== undefined ? { verify: options.verify } : {}), ...(options.provider !== undefined ? { provider: options.provider } : {}),
-        ...(options.requestId !== undefined ? { requestId: `${options.requestId}:${index}` } : {}), ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-        ...(options.transport ? { transport: options.transport } : {}), ...(options.signal ? { signal: options.signal } : {}), ...(options.pythonVerifier ? { pythonVerifier: options.pythonVerifier } : {}),
-      }),
+      verification: await verifyAuthoredQuestionDraft(
+        c.parts ? { ...c, prompt: [c.prompt, ...c.parts.map(p => `${p.label} ${p.prompt}`)].join('\n\n'), partAnswers: c.parts.map(p => p.answer), partPythonChecks: c.parts.flatMap(p => p.pythonCheck ? [p.pythonCheck] : []) } : c,
+        { ...options, ...(options.requestId !== undefined ? { requestId: `${options.requestId}:${index}` } : {}) },
+      ),
     })));
     const requireVerified = options.verify !== false;
     const questions = verified.filter(q => requireVerified ? q.verification.status === 'verified' : q.verification.status !== 'conflict');
     if (!questions.length) throw new AuthoringError('model_failed', '模型生成的题目未能通过独立验算或存在答案冲突。');
     return { questions, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  } catch (error) { throw mapTeachingErrorToAuthoringError(error); }
 }

@@ -2,7 +2,7 @@ import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry, type AgentSpec, type AgentTurnMessage } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
+import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import { buildCompanionSpecs, buildCompanionTurnMessages, collectToolCitations, ledgerFromRunEffect, mergeTeachingCraft, type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle, type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions } from '../companion-tools.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { type FirstTurnJitContext } from '../first-turn-jit.ts';
@@ -32,27 +32,16 @@ export async function runCompanionAgent(
     const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
     const allowedCitationIds = new Set<string>();
     const hasCitationTools = Boolean((workspace && !workspace.presentationOnly) || options.learningTools || options.memoryTools);
-    if (hasCitationTools || options.jitContext || options.learningMemory || options.currentLearningObject || options.classroomEvidence) {
-      if (options.jitContext) collectAllowedCitationIds(JSON.stringify(options.jitContext), allowedCitationIds);
-      collectAllowedCitationIds(options.learningMemory, allowedCitationIds);
-      collectAllowedCitationIds(options.currentLearningObject, allowedCitationIds);
-      collectAllowedCitationIds(options.classroomEvidence, allowedCitationIds);
+    for (const src of [options.jitContext ? JSON.stringify(options.jitContext) : undefined, options.learningMemory, options.currentLearningObject, options.classroomEvidence]) {
+      collectAllowedCitationIds(src, allowedCitationIds);
     }
     const messages = [...initial];
     if (streamReply && hasCitationTools && !initial.some(m => m.role === 'system' && m.content.includes('[[cite:'))) {
-      let i = 0;
-      while (i < messages.length && messages[i]!.role === 'system') i++;
-      messages.splice(i, 0, { role: 'system', content: companionInlineCitationGuidance });
+      const insertAt = messages.findIndex(m => m.role !== 'system');
+      messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionInlineCitationGuidance });
     }
     const { specs, residentHints } = await buildCompanionSpecs({
-      provider: options.provider, runEffect: options.runEffect, connections,
-      ...(options.learningTools ? { learningTools: options.learningTools } : {}),
-      ...(options.memoryTools ? { memoryTools: options.memoryTools } : {}),
-      ...(options.openMemoryRegion ? { openMemoryRegion: options.openMemoryRegion } : {}),
-      ...(options.editHandoutBlocks ? { editHandoutBlocks: options.editHandoutBlocks } : {}),
-      ...(options.beliefTools !== undefined ? { beliefTools: options.beliefTools } : {}),
-      ...(options.discoverTools !== undefined ? { discoverTools: options.discoverTools } : {}),
-      ...(options.tools ? { tools: options.tools } : {}),
+      ...options, connections,
       getPrivateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
@@ -75,8 +64,7 @@ export async function runCompanionAgent(
       stride: workspace || options.learningTools ? 16 : 8,
       ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true, parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
-      buildInitialMessages: m => m,
-      ...(registry.definitions().length ? { tools: () => registry } : {}),
+      buildInitialMessages: m => m, ...(registry.definitions().length ? { tools: () => registry } : {}),
       transformContext: ctx => projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000),
       transformStreamText: v => sanitizeInlineCitations(stripIncompleteCiteSuffix(v), allowedCitationIds),
       onModelAccepted(ctx) {
@@ -92,25 +80,22 @@ export async function runCompanionAgent(
         const writes = options.learningTools?.writes() ?? workspace?.writes();
         for (const w of writes ?? []) collectAllowedCitationIds(w.id, allowedCitationIds);
         const msg = state.lastText ? sanitizeInlineCitations(state.lastText, allowedCitationIds).trim() : '';
-        if (!msg && writes?.length) {
-          return { message: '已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。', completion: 'receipts_only', trace: state.trace, ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}) };
-        }
+        const meta = { ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}) };
+        if (!msg && writes?.length) return { message: '已为你完成这次保存。之后可以在「我」页面随时查看、修改或撤回。', completion: 'receipts_only', trace: state.trace, ...meta };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-        return { message: msg, ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}), ...(state.trace.length ? { trace: state.trace } : {}) };
+        return { message: msg, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
     const emit = (a: TeachingActivity) => { if (streamReply && options.onActivity) return options.onActivity(a); };
     return (await runAgent(spec, messages, {
-      provider: options.provider,
-      ...(options.signal ? { signal: options.signal } : {}),
+      provider: options.provider, ...(options.signal ? { signal: options.signal } : {}),
       ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
       effectLedger: ledgerFromRunEffect(options.runEffect, { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) }, u => { lastUsage = u; }),
       requireDispatch: Boolean(options.jitContext), legacyReadOrder: !options.learningTools,
       ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
       useRecoveryGuard: Boolean(options.learningTools),
       sink: {
-        ...(options.onProgress ? { onProgress: p => options.onProgress!(p.phase === 'replying' ? { phase: 'replying', message: p.message ?? '' } : { phase: p.phase }) } : {}),
-        ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+        ...forwardProgress(options.onProgress), ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
         onThinking: delta => emit({ kind: 'thinking', delta }),
         onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
         onToolEnd: info => emit({ kind: 'tool', step: info }),

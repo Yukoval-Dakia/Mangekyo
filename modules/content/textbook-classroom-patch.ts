@@ -1,4 +1,4 @@
-import { compact, isPlainObject } from './views/parse.ts';
+import { compact, dedupeBy, isPlainObject } from './views/parse.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './views/textbook-page.ts';
 
 export const L1_UNDO_WINDOW_MS = 10_000;
@@ -30,48 +30,41 @@ export type L1RollbackResult =
   | { readonly ok: true; readonly page: TextbookPage; readonly restoredBlockIds: readonly string[] }
   | { readonly ok: false; readonly reason: 'invalid_token' | 'expired' };
 
-const insertBlockId = (targetBlockId: string, id: string, newBlockId?: string) =>
-  newBlockId?.trim() || `${targetBlockId}-distill-${id}`;
+const insertBlockId = (targetBlockId: string, id: string, newBlockId?: string) => newBlockId?.trim() || `${targetBlockId}-distill-${id}`;
 
 export function distillClassroomBlocks(input: {
   readonly classroomId: string;
   readonly items: readonly (Omit<ClassroomDistillCandidate, 'classroomId' | 'operation'> & { readonly operation?: 'replace' | 'insert_after' })[];
 }): readonly ClassroomDistillCandidate[] {
-  const seen = new Set<string>();
-  const out: ClassroomDistillCandidate[] = [];
-  for (const item of input.items) {
+  const valid = input.items.flatMap(item => {
     const targetBlockId = item.targetBlockId.trim();
     const id = item.id.trim();
-    const dedupeKey = `${targetBlockId}::${id}`;
-    if (!targetBlockId || !id || seen.has(dedupeKey) || (item.body.kind === 'interaction' && !isPlainObject(item.body.view))) continue;
-    seen.add(dedupeKey);
+    if (!targetBlockId || !id || (item.body.kind === 'interaction' && !isPlainObject(item.body.view))) return [];
     const operation = item.operation ?? 'replace';
-    out.push(compact({
+    return [compact({
       id, classroomId: input.classroomId, turnId: item.turnId || undefined, kind: item.kind, targetBlockId, operation,
       newBlockId: operation === 'insert_after' ? insertBlockId(targetBlockId, id, item.newBlockId) : undefined,
       body: item.body, summary: item.summary.trim(), sourceLabel: item.sourceLabel ? item.sourceLabel.trim() : undefined,
-    }));
-  }
-  return out;
+    })];
+  });
+  return dedupeBy(valid, item => `${item.targetBlockId}::${item.id}`, true);
 }
 
 export function pruneExpiredParkedPatches(patches: readonly L2ParkedPatch[], nowIso: string) {
   const nowMs = Date.parse(nowIso);
-  const activePool: L2ParkedPatch[] = [];
-  const archived: L2ParkedPatch[] = [];
-  for (const patch of patches) {
-    if (patch.status !== 'parked') {
-      if (patch.status === 'archived') archived.push(patch);
-      continue;
-    }
+  const expired = (patch: L2ParkedPatch) => {
     const expMs = Date.parse(patch.expiresAt);
-    if (Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs >= expMs) archived.push({ ...patch, status: 'archived' });
-    else activePool.push(patch);
-  }
-  const sorted = [...activePool].sort((a, b) => Date.parse(b.parkedAt) - Date.parse(a.parkedAt));
+    return Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs >= expMs;
+  };
+  const parked = patches.filter(p => p.status === 'parked');
+  const live = parked.filter(p => !expired(p)).sort((a, b) => Date.parse(b.parkedAt) - Date.parse(a.parkedAt));
   return {
-    active: sorted.slice(0, MAX_L2_PARKED_PER_PAGE) as readonly L2ParkedPatch[],
-    archived: [...archived, ...sorted.slice(MAX_L2_PARKED_PER_PAGE).map(p => ({ ...p, status: 'archived' as const }))] as readonly L2ParkedPatch[],
+    active: live.slice(0, MAX_L2_PARKED_PER_PAGE) as readonly L2ParkedPatch[],
+    archived: [
+      ...patches.filter(p => p.status === 'archived'),
+      ...parked.filter(expired).map(p => ({ ...p, status: 'archived' as const })),
+      ...live.slice(MAX_L2_PARKED_PER_PAGE).map(p => ({ ...p, status: 'archived' as const })),
+    ] as readonly L2ParkedPatch[],
   };
 }
 
@@ -79,13 +72,10 @@ function applySingleCandidateToBlocks(blocks: readonly TextbookBlock[], candidat
   const index = blocks.findIndex(b => b.id === candidate.targetBlockId);
   if (index < 0) return null;
   const target = blocks[index]!;
-  if (candidate.operation === 'replace') {
-    return blocks.map((b, i) => (i === index ? { id: target.id, parentId: target.parentId, body: candidate.body } : b));
-  }
+  const replaceById = (id: string) => blocks.map(b => (b.id === id ? { id: b.id, parentId: b.parentId, body: candidate.body } : b));
+  if (candidate.operation === 'replace') return replaceById(target.id);
   const newBlockId = insertBlockId(target.id, candidate.id, candidate.newBlockId);
-  if (blocks.some(b => b.id === newBlockId)) {
-    return blocks.map(b => (b.id === newBlockId ? { id: b.id, parentId: b.parentId, body: candidate.body } : b));
-  }
+  if (blocks.some(b => b.id === newBlockId)) return replaceById(newBlockId);
   return [...blocks.slice(0, index + 1), { id: newBlockId, parentId: target.parentId, body: candidate.body }, ...blocks.slice(index + 1)];
 }
 
@@ -106,7 +96,6 @@ export function applyClassroomDistillPatch(input: {
   const appliedBlockIds: string[] = [];
   const skippedBlockIds: string[] = [];
   const newlyParked: L2ParkedPatch[] = [];
-
   for (const candidate of input.candidates) {
     if (!workingBlocks.some(b => b.id === candidate.targetBlockId)) {
       skippedBlockIds.push(candidate.targetBlockId);
@@ -122,13 +111,11 @@ export function applyClassroomDistillPatch(input: {
       continue;
     }
     const updated = applySingleCandidateToBlocks(workingBlocks, candidate);
-    if (updated) {
-      workingBlocks = updated;
-      l1Applied.push(candidate);
-      appliedBlockIds.push(candidate.operation === 'insert_after' ? (candidate.newBlockId ?? candidate.targetBlockId) : candidate.targetBlockId);
-    }
+    if (!updated) continue;
+    workingBlocks = updated;
+    l1Applied.push(candidate);
+    appliedBlockIds.push(candidate.operation === 'insert_after' ? (candidate.newBlockId ?? candidate.targetBlockId) : candidate.targetBlockId);
   }
-
   const combinedParked = pruneExpiredParkedPatches([...prunedExisting.active, ...newlyParked], input.nowIso);
   const l1Undo: L1UndoRecord | undefined = l1Applied.length > 0 ? {
     undoToken: `undo:classroom-patch:${input.pageId}:${l1Applied.map(c => c.id).join('+')}`, pageId: input.pageId,
@@ -157,10 +144,9 @@ export function resolveParkedPatch(input: {
 }): { readonly page: TextbookPage; readonly parked: readonly L2ParkedPatch[]; readonly resolved?: L2ParkedPatch } {
   const target = input.parked.find(item => item.patchId === input.patchId && item.status === 'parked');
   if (!target) return { page: input.page, parked: input.parked };
-  const nextPage = input.decision === 'accept'
-    ? { ...input.page, blocks: applySingleCandidateToBlocks(input.page.blocks, target.candidate) ?? input.page.blocks } : input.page;
   return {
-    page: nextPage, parked: input.parked.filter(item => item.patchId !== target.patchId),
+    page: input.decision === 'accept' ? { ...input.page, blocks: applySingleCandidateToBlocks(input.page.blocks, target.candidate) ?? input.page.blocks } : input.page,
+    parked: input.parked.filter(item => item.patchId !== target.patchId),
     resolved: { ...target, status: input.decision === 'accept' ? 'accepted' : 'dismissed' },
   };
 }

@@ -1,10 +1,8 @@
 import { isExternalSourceData, type SourceEnvelope } from './source.ts';
 
 type ExternalBlockDiff = {
-  readonly added: readonly string[];
-  readonly removed: readonly string[];
-  readonly edited: readonly string[];
-  readonly moved: readonly string[];
+  readonly added: readonly string[]; readonly removed: readonly string[];
+  readonly edited: readonly string[]; readonly moved: readonly string[];
 };
 
 function retainedOrder(ids: readonly string[], previousIndex: ReadonlyMap<string, number>): Set<string> {
@@ -63,9 +61,7 @@ export function externalRevisionDiff(previousSource: SourceEnvelope, nextSource:
   }
   for (const ids of siblings.values()) {
     const retained = retainedOrder(ids, previousIndex);
-    for (const id of ids) {
-      if (!retained.has(id)) moved.add(id);
-    }
+    for (const id of ids) if (!retained.has(id)) moved.add(id);
   }
   return {
     added,
@@ -75,9 +71,7 @@ export function externalRevisionDiff(previousSource: SourceEnvelope, nextSource:
   };
 }
 
-export function changedExternalBlocks(diff: ExternalBlockDiff): Set<string> {
-  return new Set([...diff.added, ...diff.edited, ...diff.moved]);
-}
+export const changedExternalBlocks = (diff: ExternalBlockDiff): Set<string> => new Set([...diff.added, ...diff.edited, ...diff.moved]);
 
 export function stampExternalBlockRevisions(previous: SourceEnvelope, next: SourceEnvelope, previousRev: number) {
   const changed = changedExternalBlocks(externalRevisionDiff(previous, next));

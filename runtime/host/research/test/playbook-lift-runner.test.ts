@@ -4,7 +4,7 @@ import {
   resolveLiftAttemptPriors,
   type LiftPairAssembly,
 } from '../playbook-lift-runner.ts';
-import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-evidence.ts';
+import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
 import type { ExplicitPairInput } from '../../../../modules/learner/intervention-lift.ts';
 import type { RetentionForecast } from '../../../../modules/learner/views/retention.ts';
 import type { FactId, Revision, Tick } from '../../../../kernel/src/host-api.ts';

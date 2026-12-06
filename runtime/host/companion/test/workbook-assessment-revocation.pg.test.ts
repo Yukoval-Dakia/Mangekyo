@@ -3,7 +3,7 @@ import { factId, type Revision } from '../../../../kernel/src/declarations/ids.t
 import { relayPending } from '../../../../kernel/src/work/index.ts';
 import { workbookTextEvaluator } from '../../../../modules/activity/workbook-assessment-values.ts';
 import { workbookAssessmentPurpose, workbookDraft, workbookPaperType, workbookRubricAssessmentType } from '../../../../modules/activity/views/workbook-values.ts';
-import { createDefaultWorkbookAssessmentHost } from '../../classroom-workbook/default-workbook-assessment.ts';
+import { createDefaultWorkbookAssessmentHost } from '../../classroom-workbook/workbook-assessment.ts';
 import {
   openWorkbookAssessment, prepareWorkbookRelease, workbookAssessmentSlot,
 } from '../../classroom-workbook/workbook-assessment.ts';

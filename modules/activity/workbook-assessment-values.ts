@@ -3,37 +3,27 @@ import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-conten
 import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './views/assessment-publication.ts';
 import {
   assessmentRelease, assessmentResult, formalAssessmentValue, isAssessmentErrorStage,
-  type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentRelease,
-  type AssessmentRevisionRef, type AssessmentSubmission,
+  type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
 } from './views/assessment-values.ts';
 import { frozenWorkbookSubmission } from './question-assessment.ts';
 import formalAssessmentSlot from './slots/workbook-formal-assessment.ts';
 import { openFactOrNull, optionalRecord, sameJsonValue, sameRevisionRef } from './validation.ts';
 import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
+import { bankTextRubric, gradingText as text, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints } from './workbook-grading-rules.ts';
 import {
-  bankTextRubric, gradingText as text, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints,
-} from './workbook-grading-rules.ts';
-import {
-  independentlyAuthoredPaper, mayAssessItem, workbookAssessmentConsent, workbookAssessmentPurpose,
-  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentVersion,
-  type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookDraft, type WorkbookPaper,
-  type WorkbookRubricAssessment, type WorkbookRubricQuestion,
+  independentlyAuthoredPaper, mayAssessItem, workbookAssessmentConsent, workbookAssessmentPurpose, workbookAttempt,
+  workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentVersion,
+  type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookDraft, type WorkbookPaper, type WorkbookRubricAssessment, type WorkbookRubricQuestion,
 } from './views/workbook-values.ts';
 
 export { workbookGradingConstraints, workbookTextEvaluator };
 export { sameRevisionRef as sameAssessmentRef } from './validation.ts';
-export {
-  currentWorkbookScore, formalItemOutcome, publicBankAssessment, scoredFormalOutcome,
-  workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary,
-} from './views/workbook.ts';
+export { currentWorkbookScore, formalItemOutcome, publicBankAssessment, scoredFormalOutcome, workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary } from './views/workbook.ts';
 
-export const workbookAssessmentPolicy = {
-  slot: formalAssessmentSlot, deriver: 'activity/workbook-formal-assessment-v1', purpose: workbookAssessmentPurpose,
-};
+export const workbookAssessmentPolicy = { slot: formalAssessmentSlot, deriver: 'activity/workbook-formal-assessment-v1', purpose: workbookAssessmentPurpose };
 export const workbookBankAssessmentPolicy = { ...workbookAssessmentPolicy, deriver: 'activity/workbook-bank-assessment-v1' };
-export const workbookAssessmentPolicyFor = (paper: WorkbookPaper) =>
-  paper.questions.some(q => q.kind === 'bank') ? workbookBankAssessmentPolicy : workbookAssessmentPolicy;
+export const workbookAssessmentPolicyFor = (paper: WorkbookPaper) => paper.questions.some(q => q.kind === 'bank') ? workbookBankAssessmentPolicy : workbookAssessmentPolicy;
 
 export function checkWorkbookPublication(paper: WorkbookPaper, evidence?: ReadVerifiedAssessmentPublicationEvidence) {
   const release = paper.assessmentRelease;
@@ -51,26 +41,19 @@ export type FrozenWorkbookAssessmentInputs = {
   release: AssessmentRelease; submission: AssessmentSubmission; questions: Record<string, { prompt: string; rubric: string }>;
   questionAttachments?: Record<string, readonly WorkbookAttachmentEvidence[]>; consent: boolean | string[]; independent?: boolean;
 };
-type WorkbookAssessmentScope = {
-  releaseRef: AssessmentRevisionRef; submissionRef: AssessmentRevisionRef; releaseEpoch: string; submissionEpoch: string;
-};
+type WorkbookAssessmentScope = { releaseRef: AssessmentRevisionRef; submissionRef: AssessmentRevisionRef; releaseEpoch: string; submissionEpoch: string };
 export class AssessmentInputUnavailable extends Error {}
 
-export function workbookAssessmentValue(
-  release: AssessmentRelease, submission: AssessmentSubmission, evaluations: readonly WorkbookEvaluation[],
-) {
-  const result = assessmentResult({
-    releaseRef: release.releaseRef, submissionRef: submission.submissionRef, outcomes: evaluations.map(({ outcome }) => outcome),
-  }, release, submission);
+export function workbookAssessmentValue(release: AssessmentRelease, submission: AssessmentSubmission, evaluations: readonly WorkbookEvaluation[]) {
+  const result = assessmentResult({ releaseRef: release.releaseRef, submissionRef: submission.submissionRef, outcomes: evaluations.map(({ outcome }) => outcome) }, release, submission);
   const receipts = evaluations.flatMap(({ outcome, receipt }) => receipt ? [{ itemId: outcome.itemId, criterionId: outcome.criterionId, ...receipt }] : []);
   const formal = formalAssessmentValue(release, submission, result, receipts);
   for (const { outcome, constraints, materialEvidence } of evaluations) {
     if (!constraints?.criterionRef || !constraints.paragraphs || (outcome.state !== 'scored' && outcome.state !== 'qualitative')) continue;
     const criterion = formal.criteria.find(row => row.itemId === outcome.itemId && row.criterionId === outcome.criterionId);
     if (!criterion) throw new Error('原文引用找不到对应的评分标准。');
-    const { paragraphs } = constraints;
     criterion.materialAnchors = Object.entries(constraints.criterionRef).map(([criterionRef, ref]) => ({
-      criterionRef, ...ref, ...materialEvidence?.[criterionRef], excerpt: paragraphs[ref.paragraphId]!.slice(...ref.charSpan),
+      criterionRef, ...ref, ...materialEvidence?.[criterionRef], excerpt: constraints.paragraphs![ref.paragraphId]!.slice(...ref.charSpan),
     }));
   }
   return formal;
@@ -80,15 +63,12 @@ export function matchingRubricAssessment(
   attempt: WorkbookAttempt, question: WorkbookRubricQuestion, assessment: WorkbookRubricAssessment, attemptId: string,
 ): assessment is WorkbookRubricAssessment & { verdict: Exclude<WorkbookRubricAssessment['verdict'], 'pending'> } {
   const answer = attempt.answers[question.id];
-  return assessment.attemptId === attemptId && assessment.paperId === attempt.paperId &&
-    assessment.questionId === question.id && assessment.verdict !== 'pending' &&
-    question.rubricVersion === assessment.rubricVersion && question.rubric === assessment.rubric &&
+  return assessment.attemptId === attemptId && assessment.paperId === attempt.paperId && assessment.questionId === question.id &&
+    assessment.verdict !== 'pending' && question.rubricVersion === assessment.rubricVersion && question.rubric === assessment.rubric &&
     typeof answer === 'string' && assessment.evidence.length > 0 && assessment.evidence.every(quote => answer.includes(quote));
 }
 
-export function prepareWorkbookRelease(
-  value: unknown, paperId: FactId, draft: WorkbookDraft, digest: (text: string) => string,
-): AssessmentRelease {
+export function prepareWorkbookRelease(value: unknown, paperId: FactId, draft: WorkbookDraft, digest: (text: string) => string): AssessmentRelease {
   const row = optionalRecord(value);
   if (!row) throw new Error('冻结发放格式无效。');
   const releaseRef = { id: paperId, rev: 1 as Revision };
@@ -96,11 +76,9 @@ export function prepareWorkbookRelease(
   if (!sameRevisionRef(release.releaseRef, releaseRef)) throw new Error('冻结发放须引用本次保存的试卷修订。');
   const items = release.items.map(item => {
     const index = draft.questions.findIndex(({ id }) => id === item.itemId);
-    const question = draft.questions[index];
-    const slot = item.slots[0];
-    if (question?.kind !== 'rubric' || !sameRevisionRef(item.promptRef, releaseRef) || item.workRef ||
-        item.slots.length !== 1 || slot?.fields.length !== 1 ||
-        !['text', 'attachment', 'trace'].includes(slot.fields[0]?.kind ?? '') || slot.fields[0]?.path !== '') {
+    const [question, slot] = [draft.questions[index], item.slots[0]];
+    if (question?.kind !== 'rubric' || !sameRevisionRef(item.promptRef, releaseRef) || item.workRef || item.slots.length !== 1 ||
+        slot?.fields.length !== 1 || !['text', 'attachment', 'trace'].includes(slot.fields[0]?.kind ?? '') || slot.fields[0]?.path !== '') {
       throw new Error('该发放入口仅支持引用本卷题面的单文字、单轨迹或单附件作答位评分标准题。');
     }
     const prompt = formatQuestionPromptWithSharedMaterials(question);
@@ -108,9 +86,8 @@ export function prepareWorkbookRelease(
     const criteria = item.criteria.map(criterion => {
       const provided = criterion.parameters as JsonObject | null;
       const routeId = provided?.routeId;
-      if (criterion.inputs.length !== 1 || !sameRevisionRef(criterion.source.ref, releaseRef) ||
-          criterion.source.kind !== 'product-rubric' || criterion.source.path !== `/questions/${index}/rubric` ||
-          typeof routeId !== 'string' || !/^[a-zA-Z0-9_./:@-]{1,128}$/.test(routeId)) {
+      if (criterion.inputs.length !== 1 || !sameRevisionRef(criterion.source.ref, releaseRef) || criterion.source.kind !== 'product-rubric' ||
+          criterion.source.path !== `/questions/${index}/rubric` || typeof routeId !== 'string' || !/^[a-zA-Z0-9_./:@-]{1,128}$/.test(routeId)) {
         throw new Error('评估标准须绑定本题的产品评分标准、唯一作答位及版本化评估路由。');
       }
       const rules = { routeId, ...workbookGradingConstraints([criterion], prompt) };
@@ -127,14 +104,13 @@ export function boundedWorkbookReply(value: Json): Json {
   const reply = value as JsonObject | null;
   if (!reply || !text(reply.reportedModel, 256)) return null;
   const { state, reportedModel, feedback, quote, earned, error_stage, materialEvidence: links } = reply;
-  if (error_stage !== undefined && error_stage !== null && !isAssessmentErrorStage(error_stage)) return null;
-  if (links !== undefined && (!Array.isArray(links) || links.length > 100 || JSON.stringify(links).length > 150_000)) return null;
+  if ((error_stage != null && !isAssessmentErrorStage(error_stage)) ||
+      (links !== undefined && (!Array.isArray(links) || links.length > 100 || JSON.stringify(links).length > 150_000))) return null;
   const stage = { ...(isAssessmentErrorStage(error_stage) ? { error_stage } : {}), ...(links !== undefined ? { materialEvidence: links } : {}) };
   if (state === 'insufficient-evidence') return { state, reportedModel };
   if (!text(feedback, 1500) || !text(quote, 500)) return null;
   if (state === 'qualitative') return { state, reportedModel, feedback, quote, ...stage };
-  if (state === 'scored' && typeof earned === 'number' && Number.isFinite(earned)) return { state, reportedModel, feedback, quote, earned, ...stage };
-  return null;
+  return state === 'scored' && typeof earned === 'number' && Number.isFinite(earned) ? { state, reportedModel, feedback, quote, earned, ...stage } : null;
 }
 
 export function workbookEvaluation(
@@ -143,10 +119,7 @@ export function workbookEvaluation(
   hasAttachments = false, constraints?: GradingConstraints,
 ): WorkbookEvaluation {
   if (effect.kind === 'unknown') {
-    return {
-      outcome: { ...key, state: 'failed', reason: '评估请求结果及费用待核对，已停止重发。' },
-      ...(effect.providerEffectId ? { receipt: { effectId: effect.providerEffectId, routeId } } : {}),
-    };
+    return { outcome: { ...key, state: 'failed', reason: '评估请求结果及费用待核对，已停止重发。' }, ...(effect.providerEffectId ? { receipt: { effectId: effect.providerEffectId, routeId } } : {}) };
   }
   const receipt = effect.result as { providerEffectId: string; denied: boolean; result: unknown };
   const trace = { effectId: receipt.providerEffectId, routeId };
@@ -158,7 +131,7 @@ export function workbookEvaluation(
     const observed = { ...trace, reportedModel: reply.reportedModel };
     if (reply.state === 'insufficient-evidence') return fail('insufficient-evidence', '作答无法支持该标准的正式判断。', observed);
     if (text(reply.feedback, 1500) && text(reply.quote, 500) && (answer.includes(reply.quote) || hasAttachments) &&
-        (reply.error_stage === undefined || reply.error_stage === null || isAssessmentErrorStage(reply.error_stage))) {
+        (reply.error_stage == null || isAssessmentErrorStage(reply.error_stage))) {
       const pairs = new Map<string, { quote: string; materialQuote: string }>();
       if (reply.materialEvidence !== undefined) {
         if (!Array.isArray(reply.materialEvidence)) return fail('failed', '评阅引文无法与作答和原文核对。');
@@ -190,9 +163,7 @@ export function workbookEvaluation(
 
 async function readAssessmentAttempt(read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope) {
   const attempt = await read.fact(scope.submissionRef.id, { mode: 'following' });
-  if (attempt.type !== workbookAttemptType || !sameRevisionRef(attempt.ref, scope.submissionRef) || attempt.accessEpoch !== scope.submissionEpoch) {
-    throw new AssessmentInputUnavailable();
-  }
+  if (attempt.type !== workbookAttemptType || !sameRevisionRef(attempt.ref, scope.submissionRef) || attempt.accessEpoch !== scope.submissionEpoch) throw new AssessmentInputUnavailable();
   return workbookAttempt(attempt.value);
 }
 
@@ -200,17 +171,16 @@ export async function assertWorkbookAssessmentConsent(read: Pick<ReadContext, 'f
   if (!mayAssessItem((await readAssessmentAttempt(read, scope)).assessmentConsent, itemId)) throw new AssessmentInputUnavailable();
 }
 
-export async function gatherWorkbookAssessment(
-  read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope, unavailable: (error: unknown) => boolean = isFactUnavailable,
-) {
+export async function gatherWorkbookAssessment(read: Pick<ReadContext, 'fact'>, scope: WorkbookAssessmentScope, unavailable: (error: unknown) => boolean = isFactUnavailable) {
   const { releaseRef, submissionRef } = scope;
   const attempt = await readAssessmentAttempt(read, scope);
   const paperFact = await read.fact(releaseRef.id, { mode: 'pinned', rev: releaseRef.rev });
   if (paperFact.type !== workbookPaperType || paperFact.accessEpoch !== scope.releaseEpoch) throw new AssessmentInputUnavailable();
   const paper = workbookPaper(paperFact.value);
   const release = paper.assessmentRelease;
-  if (!release || !sameRevisionRef(release.releaseRef, releaseRef) ||
-      !sameJsonValue(release, attempt.paper.assessmentRelease) || attempt.paperId !== releaseRef.id) throw new AssessmentInputUnavailable();
+  if (!release || !sameRevisionRef(release.releaseRef, releaseRef) || !sameJsonValue(release, attempt.paper.assessmentRelease) || attempt.paperId !== releaseRef.id) {
+    throw new AssessmentInputUnavailable();
+  }
   if (paper.questions.some(q => q.kind !== 'bank' && q.sharedMaterials?.length)) {
     try { await readFrozenWorkbookBank(read, paper); }
     catch { throw new AssessmentInputUnavailable(); }
@@ -240,9 +210,7 @@ export async function gatherWorkbookAssessment(
 
 export function legacyRubricInput(attempt: WorkbookAttempt, questionId: string) {
   const missing = (status: number, reason: string) => ({ state: 'unavailable' as const, status, reason });
-  if (attempt.paper.assessmentRelease?.items.some(item => item.itemId === questionId)) {
-    return missing(409, '此题已经随交卷登记自动评估，请刷新作答查看状态。');
-  }
+  if (attempt.paper.assessmentRelease?.items.some(item => item.itemId === questionId)) return missing(409, '此题已经随交卷登记自动评估，请刷新作答查看状态。');
   const question = attempt.paper.questions.find(({ id }) => id === questionId);
   if (question?.kind !== 'rubric') return missing(400, '这道题没有可用的评分标准。');
   const answer = attempt.answers[question.id];
@@ -254,17 +222,13 @@ export const completedLegacyRubric = (input: {
   route: Pick<WorkbookRubricAssessment, 'providerBaseUrl' | 'requestedModel' | 'providerProtocol' | 'providerId'>;
   result: Pick<WorkbookRubricAssessment, 'verdict' | 'score' | 'errorStage' | 'feedback' | 'evidence' | 'trace' | 'reportedModel'>;
 }): WorkbookRubricAssessment => ({
-  attemptId: input.attemptId, paperId: input.paperId, questionId: input.question.id, requestId: input.request.requestId,
-  assessedAt: input.assessedAt, consent: input.request.consent,
-  ...(input.request.publicSearchQuery ? { publicSearchQuery: input.request.publicSearchQuery } : {}),
-  assessmentVersion: workbookRubricAssessmentVersion, rubricVersion: input.question.rubricVersion, rubric: input.question.rubric,
-  ...input.route, ...input.result,
+  attemptId: input.attemptId, paperId: input.paperId, questionId: input.question.id, requestId: input.request.requestId, assessedAt: input.assessedAt,
+  consent: input.request.consent, ...(input.request.publicSearchQuery ? { publicSearchQuery: input.request.publicSearchQuery } : {}),
+  assessmentVersion: workbookRubricAssessmentVersion, rubricVersion: input.question.rubricVersion, rubric: input.question.rubric, ...input.route, ...input.result,
 });
-
-export function sameWorkbookDraft(paper: WorkbookPaper, draft: Omit<WorkbookPaper, 'savedAt'>): boolean {
+export const sameWorkbookDraft = (paper: WorkbookPaper, draft: Omit<WorkbookPaper, 'savedAt'>): boolean => {
   const { savedAt: _, ...savedDraft } = paper;
   return sameJsonValue(savedDraft, draft);
-}
-
+};
 export const rubricAssessmentIdentity = (attemptId: FactId, question: WorkbookRubricQuestion) =>
   ['workbook-rubric-assessment', attemptId, question.id, question.rubricVersion, question.rubric] as const;

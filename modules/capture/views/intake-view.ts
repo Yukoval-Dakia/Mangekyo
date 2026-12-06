@@ -3,6 +3,7 @@ import {
   type IntakeDocument, type IntakeExtraction, type IntakeExtractionStage,
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
 } from './intake-document.ts';
+import { compact } from '../parse.ts';
 import { visionOcrSupports, type StructuredPaperDrafts } from '../vision-paper-ocr.ts';
 
 export type IntakeMetadata = {
@@ -27,22 +28,17 @@ export function projectIntakeMetadata(
     : extraction.status === 'failed' ? 'failed'
     : extraction.method === 'vision_fallback' || extraction.stage === 'fallback' ? 'fallback' : 'ready';
   const canShareResearch = document.purposePreset === 'learning' || (extraction.status === 'corrected' && extraction.method === 'learner');
-  return {
-    id: document.materialId,
-    ...(document.purposePreset ? { purposePreset: document.purposePreset } : {}),
-    title: material.title,
-    ...(document.learnerNote === undefined ? {} : { learnerNote: document.learnerNote }),
-    text: material.text, characterCount: extraction.characterCount,
+  return compact({
+    id: document.materialId, purposePreset: document.purposePreset, title: material.title,
+    learnerNote: document.learnerNote, text: material.text, characterCount: extraction.characterCount,
     truncated: extraction.truncated || (fullText !== null && fullText.length > materialTextLimit),
-    fullText, revision, extraction, intakeStatus, original,
-    ...(document.requestedExtraction ? { requestedExtraction: document.requestedExtraction } : {}),
-    ...(extraction.drafts ? { drafts: extraction.drafts } : {}),
-    ...(document.originals ? { originals: document.originals } : {}),
+    fullText, revision, extraction, intakeStatus, original, requestedExtraction: document.requestedExtraction,
+    drafts: extraction.drafts, originals: document.originals,
     pageCount: extraction.pages ?? document.originals?.length ?? (visionOcrSupports(original.mediaType) ? 1 : null),
-    ...(extraction.pageExtractions ? { pageExtractions: extraction.pageExtractions } : {}),
-    retryableVisionPages: retryableVisionPages(document),
-    corrected: extraction.status === 'corrected',
-    canRetryVision: canRetryVisionExtraction(document),
-    ...(canShareResearch ? { backgroundResearch: purpose.includes('all') ? 'all' : purpose.includes(intakeResearchPurpose) ? 'allowed' : 'private' } : {}),
-  };
+    pageExtractions: extraction.pageExtractions, retryableVisionPages: retryableVisionPages(document),
+    corrected: extraction.status === 'corrected', canRetryVision: canRetryVisionExtraction(document),
+    backgroundResearch: canShareResearch
+      ? (purpose.includes('all') ? 'all' : purpose.includes(intakeResearchPurpose) ? 'allowed' : 'private') as 'allowed' | 'private' | 'all'
+      : undefined,
+  });
 }

@@ -25,10 +25,7 @@ function printBlocks(blocks: readonly PublicBlock[] | undefined, question: Quest
       case 'formula': return [{ kind: 'formula', text: block.latex }];
       case 'table': return [{ kind: 'table', rows: block.rows }];
       case 'image': return [{ kind: 'image', alt: block.alt, crop: { question, blockId: block.id } }];
-      case 'list': return block.items.flatMap((item, index) => [
-        { kind: 'text', text: block.order === 'number' ? `${index + 1}.` : '•' },
-        ...printBlocks([item], question),
-      ]);
+      case 'list': return block.items.flatMap((item, index) => [{ kind: 'text', text: block.order === 'number' ? `${index + 1}.` : '•' }, ...printBlocks([item], question)]);
       case 'reference': return [{ kind: 'text', text: block.role === 'citation' ? '引用' : '参阅作品' }];
       case 'interaction': return [];
     }
@@ -49,9 +46,8 @@ function printControls(controls: Projection['controls']): PdfContent[] {
   }) : []));
 }
 
-function materialKey(ref: { readonly id: string; readonly rev: number }, pieces: readonly { readonly blockId: string }[]) {
-  return JSON.stringify([ref.id, ref.rev, pieces.map(piece => piece.blockId)]);
-}
+const materialKey = (ref: { readonly id: string; readonly rev: number }, pieces: readonly { readonly blockId: string }[]) =>
+  JSON.stringify([ref.id, ref.rev, pieces.map(piece => piece.blockId)]);
 
 async function printMaterial(
   read: ReadContext, question: { readonly ref: QuestionRef; readonly asset: QuestionAsset }, material: Projection['sharedMaterials'][number],
@@ -67,9 +63,7 @@ async function printMaterial(
         content.push({ kind: 'image', alt: '', crop: { question: question.ref, blockId: piece.blockId, materialId: material.blockId } });
       }
     }
-  } else {
-    content.push(...pieces.map(piece => ({ kind: 'text' as const, text: piece.text })), ...printBlocks(blocks, ref));
-  }
+  } else content.push(...pieces.map(piece => ({ kind: 'text' as const, text: piece.text })), ...printBlocks(blocks, ref));
   return { blockId: materialKey(ref, pieces), itemId: null, text: pieces.map(piece => piece.text).join('\n'), pdfContent: content };
 }
 
@@ -149,8 +143,7 @@ export async function projectPdfQuestion(
     ? { ...slot, diagram: { lines: [...topologyGrid, ...(slot.diagram?.lines ?? [])], labels: slot.diagram?.labels ?? [] } } : slot));
   return {
     prompt, content: [...printBlocks(blocks, ref), ...printControls(controls)],
-    materials: await Promise.all(sharedMaterials.map(material => printMaterial(read, { asset, ref }, material))),
-    pdfSlots,
+    materials: await Promise.all(sharedMaterials.map(material => printMaterial(read, { asset, ref }, material))), pdfSlots,
   };
 }
 

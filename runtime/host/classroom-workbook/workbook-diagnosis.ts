@@ -1,21 +1,26 @@
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
-import * as k from '../../../kernel/src/index.ts';
+import * as k from '../../../kernel/src/host-api.ts';
+import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../modules/activity/concept-evidence.ts';
 import type { StudioDiagnosisAccess } from '../../../modules/activity/diagnosis-contracts.ts';
 import { frozenWorkbookRevision, licensedQuestionCopy } from '../../../modules/activity/evidence-read.ts';
 import { helpAppliesTo } from '../../../modules/activity/help-exposure-values.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';
-import { sourceReference, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import * as wb from '../../../modules/activity/views/workbook-values.ts';
 import { workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
-import * as wb from '../../../modules/activity/views/workbook-values.ts';
-import { formalDiagnosisSummary, workbookDiagnosisView } from '../../../modules/activity/workbook-views.ts';
+import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
+import { intakeTextOf } from '../../../modules/activity/workspace-source-projection.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { createWorkbookDiagnosisContext } from './workbook-diagnosis-context.ts';
-import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { extractProbabilisticForecastInputs, filterValidDiagnosisSignals, indexLinksByQuestionRev, projectDiagnosisConceptHistory, projectDiagnosisMastery, projectDiagnosisRetention } from '../../../modules/learner/diagnosis-slice.ts';
+import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
 import { purpose, storageRead, teachingRead } from '../core/index.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
+import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { readAuthorizedRetention } from '../research/learner-radar.ts';
 import { readWorkspaceAttemptAssessments } from '../research/workspace-read.ts';
@@ -25,21 +30,110 @@ export type { StudioDiagnosisAccess as WorkbookDiagnosisAccess };
 
 const diagnosisSourceUnavailable = (error: unknown) => k.isFactUnavailable(error) || error instanceof wb.WorkbookSourceMismatch;
 const ifAvailable = <T>(run: () => Promise<T>) => run().catch(error => (diagnosisSourceUnavailable(error) ? undefined : Promise.reject(error)));
+const noImage = { state: 'unavailable', reason: 'no-source-image' } as const;
+const noLinks = { state: 'unknown', reason: 'no-linked-concepts' } as const;
 
-const diagnosisContext = createWorkbookDiagnosisContext({
-  purpose,
-  resolveSource: (tx, input, access) => resolveSource(tx, input, access as Parameters<typeof resolveSource>[2]),
-  readGraph: (tx, read, use) => readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use)),
-  async readForecasts(tx, use, { maySend, track }) {
-    const rows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend }, async fact => {
-      if (!maySend(fact)) return false;
-      track(fact, 'following');
+function trackingReader(tx: k.ReadTransaction, access: StudioDiagnosisAccess, use: string): k.ReadContext {
+  const reader = k.createAuthorizedFactReader(tx, use, access.maySend);
+  return {
+    ...k.createCommandReadContext(tx, use),
+    fact: async <Value>(...args: Parameters<k.ReadContext['fact']>) => {
+      const [id, options] = args;
+      const opened = await reader.fact(id, options);
+      access.track(opened, options.mode ?? 'following');
+      return opened as k.FactSnapshot<Value>;
+    },
+  };
+}
+
+async function verifyEvidence(reader: k.ReadContext, refs: ConceptEvidenceRow['basisRefs']) {
+  try {
+    for (const ref of refs) await reader.fact(k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
+    return true;
+  } catch (error) {
+    if (!k.isFactUnavailable(error)) throw error;
+    return false;
+  }
+}
+
+async function diagnosisImageCrop(tx: k.ReadTransaction, attempt: wb.WorkbookAttempt, access: StudioDiagnosisAccess): Promise<WorkbookDiagnosisContext['imageCrop']> {
+  if (attempt.paper.materialId === null) return noImage;
+  const source = await resolveSource(tx, attempt.paper.materialId, { ...access, recipient: 'workspace' });
+  const document = sourceRefV1(source?.sourceRef)?.textFact;
+  if (!source || !document || document.type !== intakeFactType) return noImage;
+  const read = trackingReader(tx, access, access.purpose ?? purpose);
+  const fact = await read.fact(k.factId(document.id), { mode: 'pinned', rev: document.rev as k.Revision });
+  const mediaType = intakeTextOf(fact).original.mediaType;
+  if (mediaType !== 'image/png' && mediaType !== 'image/jpeg') return noImage;
+  return {
+    state: 'available', sourceRef: source.sourceRef, mediaType,
+    next: { tool: 'open_learning', args: { refs: [JSON.stringify(source.sourceRef)], part: 'image_crop' } },
+  };
+}
+
+async function readDiagnosisContext(tx: k.ReadTransaction, attempt: wb.WorkbookAttempt, access: StudioDiagnosisAccess): Promise<WorkbookDiagnosisContext> {
+  let image: WorkbookDiagnosisContext['imageCrop'] = noImage;
+  try { image = await diagnosisImageCrop(tx, attempt, access); }
+  catch (error) { if (!k.isFactUnavailable(error)) throw error; }
+  const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks };
+  try {
+    const use = access.purpose ?? purpose;
+    const reader = trackingReader(tx, access, use);
+    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use));
+    const byQuestion = indexLinksByQuestionRev(graph.questionConceptLinks);
+    const links: QuestionConceptLink[] = [];
+    for (const { sourceQuestionRef } of attempt.paper.questions) {
+      const revisions = sourceQuestionRef && byQuestion.get(sourceQuestionRef.id);
+      if (!sourceQuestionRef || !revisions) continue;
+      const matched = revisions.get(sourceQuestionRef.rev) ?? [];
+      if (matched.length) links.push(...matched);
+      else {
+        for (const [rev, candidates] of revisions) {
+          if (rev > sourceQuestionRef.rev && await widenedRevOr(reader, k.factId(sourceQuestionRef.id), sourceQuestionRef.rev, rev, k.isFactUnavailable)) {
+            links.push(...candidates);
+          }
+        }
+      }
+    }
+    const concepts = new Map<k.FactId, string>();
+    for (const link of links) {
+      const node = graph.nodes.find(item => item.id === link.conceptId);
+      if (node) concepts.set(link.conceptId, node.title);
+    }
+    const conceptIds = [...concepts.keys()].sort();
+    if (!conceptIds.length) return unknown;
+    const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable);
+    const attempts: ConceptEvidenceRow[] = [];
+    for (const row of evidence.attempts) {
+      if (await verifyEvidence(reader, [row.submission, ...row.basisRefs])) attempts.push(row);
+    }
+    const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
+    const retentionRows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend: access.maySend }, async fact => {
+      if (!access.maySend(fact)) return false;
+      access.track(fact, 'following');
       return true;
     });
-    return rows.forecasts as unknown as Awaited<ReturnType<Parameters<typeof createWorkbookDiagnosisContext>[0]['readForecasts']>>;
-  },
-  now: () => new Date().toISOString(),
-});
+    const mapped = mapConceptForecastInputs(
+      extractProbabilisticForecastInputs(retentionRows.forecasts as Parameters<typeof extractProbabilisticForecastInputs>[0]) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
+      graph.questionConceptLinks,
+    );
+    const signals = filterValidDiagnosisSignals(extractConceptForecastSignals(mapped.rows, new Set(conceptIds), mapped.conceptsByQuestion), concepts);
+    const retention = projectDiagnosisRetention(conceptIds, concepts, signals);
+    const masteryValues = projectBatchConceptMastery({ asOf: new Date().toISOString(), conceptIds, attempts, forecasts: signals, incompleteConceptIds: evidence.incompleteConceptIds });
+    const masteryConcepts = [];
+    for (const id of conceptIds) {
+      const value = masteryValues.get(id)!;
+      const identity = { conceptId: id, title: concepts.get(id) };
+      masteryConcepts.push(await verifyEvidence(reader, value.basisRefs)
+        ? { ...identity, status: value.status, retrievability: value.retrievability, independentCount: value.independentCount }
+        : { ...identity, status: 'unknown' as const, retrievability: null, independentCount: 0 });
+    }
+    return { imageCrop: image, conceptHistory, mastery: projectDiagnosisMastery(conceptIds, masteryConcepts), retention };
+  } catch (error) {
+    if (!k.isFactUnavailable(error)) throw error;
+    return unknown;
+  }
+}
 
 async function openFrozenPaper(tx: k.ReadTransaction, attempt: wb.WorkbookAttempt, cutoff: k.Tick, access: StudioDiagnosisAccess) {
   const id = k.factId(attempt.paperId);
@@ -137,7 +231,7 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
       source, attempt, paper, { ref: submission.ref, cutoff: birth.tick, targets, events },
       reviewed?.assessments ?? [], formalDiagnosisSummary(formal, attempt.paper, reviewed?.appeals),
       workbookAttemptView(submission.ref.id, attempt, [], formal?.result, reviewed?.appeals).feedback,
-      await diagnosisContext(tx, { attempt, access: sourceAccess }),
+      await readDiagnosisContext(tx, attempt, sourceAccess),
     );
     return diagnosis && { ...diagnosis, mistake_crystals: diagnosisCrystals(diagnosis, (await readMistakeCrystals(tx, access.maySend)).crystals) };
   });

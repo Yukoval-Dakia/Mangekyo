@@ -1,9 +1,6 @@
 import type { ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
-import {
-  evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases,
-  type RetentionReplayCases, type RetentionReplaySummary, type ShadowCalibrationPkReport, type ShadowHardGates,
-} from '../../../modules/learner/shadow-calibration-pk.ts';
+import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases, type RetentionReplayCases, type RetentionReplaySummary, type ShadowCalibrationPkReport, type ShadowHardGates } from '../../../modules/learner/shadow-calibration-pk.ts';
 import { isRecord, trySync } from './research-shared.ts';
 
 export type ShadowComparisonGet = (key: string) => Promise<{ readonly state: string; readonly value?: unknown }>;

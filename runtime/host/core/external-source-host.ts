@@ -4,43 +4,16 @@ import type { WorkFailureCause } from '../../../executors/temporal/src/work-fail
 import { sealCandidate, submitCandidate } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
-import {
-  cancelPendingWork, classifyKernelError, commandId, createAuthorizedFactReader, createCommandReadContext,
-  createExternalSourceReadFence, createExternalSourceReadPlan, EXTERNAL_SOURCE_DENIAL_LABEL,
-  externalSourceDenialOwner, externalSourceResourceKey, ExternalSourceTemporaryError, ExternalSourceUncheckedError,
-  ExternalSourceUnconfirmedError, factId, FactNotFoundError, FactReadDeniedError, invalidateDerivationTree,
-  isExternalSourceUnconfirmed, isFactUnavailable, LifecycleError, listExternalSourceDenials, listFactIds,
-  listFactsStatus, listLiveFactRows, readCurrentFactValues, type CommandHooks, type CommandId, type Db, type DbTransaction,
-  type DerivationId, type ExternalSourceAuthority, type ExternalSourceBasis, type ExternalSourceCheck,
-  type ExternalSourceGuard, type ExternalSourcePlannedResource, type ExternalSourceRecipient,
-  type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange, type FactId,
-  type FactReadOptions, type FactSnapshot, type Json, type LearnerId, type Manifest, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { cancelPendingWork, classifyKernelError, commandId, createAuthorizedFactReader, createCommandReadContext, createExternalSourceReadFence, createExternalSourceReadPlan, EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, externalSourceResourceKey, ExternalSourceTemporaryError, ExternalSourceUncheckedError, ExternalSourceUnconfirmedError, factId, FactNotFoundError, FactReadDeniedError, invalidateDerivationTree, isExternalSourceUnconfirmed, isFactUnavailable, LifecycleError, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, readCurrentFactValues, type CommandHooks, type CommandId, type Db, type DbTransaction, type DerivationId, type ExternalSourceAuthority, type ExternalSourceBasis, type ExternalSourceCheck, type ExternalSourceGuard, type ExternalSourcePlannedResource, type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange, type FactId, type FactReadOptions, type FactSnapshot, type Json, type LearnerId, type Manifest, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { blockRoutedWork, cancelWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { reconcileRoutedWork } from '../../../kernel/src/work/route-recovery.ts';
-import {
-  changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot,
-  externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock,
-} from '../../../modules/capture/external-block-work.ts';
-import {
-  ExternalBlockUnavailable, externalBlockRetirementMatchesSlot, openCurrentExternalBlock, parseExternalBlockSlotKey,
-  planExternalBlockRetirements, reconstructExternalFactPair, type ExternalFactTransitionRow,
-} from '../../../modules/capture/external-blocks.ts';
-import {
-  buildExternalInvalidationTarget, buildExternalPresets, checkExternalPresetGrant, externalLearningReader,
-  externalRecordPurpose, externalSelectionFromSnapshot, externalSelectionType, filterInvalidatedExternalTargets,
-  grantExternalSelectionCommand, planExternalSelectionInvalidation, readExternalSelectionRecord,
-  revokeExternalSelectionCommand, selectionChange, selectionGrant, type ExternalReadOptions, type ExternalSelection,
-} from '../../../modules/capture/external-selection.ts';
-import {
-  ExternalSelectionUnavailable, ExternalSourceChanged, ExternalSourceUnavailable, externalRefreshHasChanges,
-  externalResourceObservationType, externalRevisionDiff, externalSourceTarget, openSelectedExternalSource,
-  prepareExternalIngest, prepareExternalRefreshInput, prepareExternalRevision, refreshExternalSourceCommand,
-  revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError,
-} from '../../../modules/capture/external-source.ts';
+import { changedExternalBlockWork, consumeExternalBlockLink, externalBlockDeriver, externalBlockLinkRequest, externalBlockSlot, externalBlockWorkKey, gatherExternalBlock, parseExternalBlockWorkKey, planExternalBlockRecovery, settleExternalBlock } from '../../../modules/capture/external-block-work.ts';
+import { ExternalBlockUnavailable, externalBlockRetirementMatchesSlot, openCurrentExternalBlock, parseExternalBlockSlotKey, planExternalBlockRetirements, reconstructExternalFactPair, type ExternalFactTransitionRow } from '../../../modules/capture/external-blocks.ts';
+import { buildExternalInvalidationTarget, buildExternalPresets, checkExternalPresetGrant, externalLearningReader, externalRecordPurpose, externalSelectionFromSnapshot, externalSelectionType, filterInvalidatedExternalTargets, grantExternalSelectionCommand, planExternalSelectionInvalidation, readExternalSelectionRecord, revokeExternalSelectionCommand, selectionChange, selectionGrant, type ExternalReadOptions, type ExternalSelection } from '../../../modules/capture/external-selection.ts';
+import { ExternalSelectionUnavailable, ExternalSourceChanged, ExternalSourceUnavailable, externalRefreshHasChanges, externalResourceObservationType, externalRevisionDiff, externalSourceTarget, openSelectedExternalSource, prepareExternalIngest, prepareExternalRefreshInput, prepareExternalRevision, refreshExternalSourceCommand, revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError } from '../../../modules/capture/external-source.ts';
 import { externalSelectionId } from '../../../modules/capture/external-values.ts';
 import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
@@ -508,13 +481,30 @@ export function openStudioExternalSourceHost(
     return result;
   }
 
-  const externalSourcesFor = async (tx: ReadTransaction, selection: ExternalSelection) => (await tx.query<{ id: string; rev: number; pageId: string; lastEditedTime: string }>(
-    `WITH current AS (SELECT f.id,f.type,r.rev,r.data FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev) WHERE f.learner_id=$1 AND f.type IN ($2,$5) AND f.retracted_rev IS NULL)
-     SELECT s.id,s.rev,s.data->>'externalId' AS "pageId",greatest(s.data->>'occurredAt',m.data->>'lastEditedTime') AS "lastEditedTime"
-     FROM current s LEFT JOIN current m ON m.type=$5 AND m.data->>'sourceId'=s.id AND m.data->>'selectionEpoch'=s.data->>'sourceSelectionEpoch'
-     WHERE s.type=$2 AND s.data->>'sourceSelectionId'=$3 AND s.data->>'sourceSelectionEpoch'=$4 AND (s.data ? 'sourceSelectionId' OR s.data ? 'connectorId') ORDER BY "lastEditedTime" DESC,"pageId" DESC`,
-    [tx.learner, captureSourceType, selection.id, selection.selectionEpoch, externalResourceObservationType],
-  )).rows;
+  const externalSourcesFor = async (tx: ReadTransaction, selection: ExternalSelection) => {
+    const live = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
+    const obsBySource = new Map<string, string>();
+    for (const row of live) {
+      if (row.type !== externalResourceObservationType) continue;
+      const d = row.data as { sourceId?: unknown; selectionEpoch?: unknown; lastEditedTime?: unknown } | null;
+      if (typeof d?.sourceId === 'string' && d.selectionEpoch === selection.selectionEpoch && typeof d.lastEditedTime === 'string') {
+        const prev = obsBySource.get(d.sourceId);
+        if (!prev || d.lastEditedTime > prev) obsBySource.set(d.sourceId, d.lastEditedTime);
+      }
+    }
+    const out: { id: string; rev: number; pageId: string; lastEditedTime: string }[] = [];
+    for (const row of live) {
+      if (row.type !== captureSourceType) continue;
+      const d = row.data as Record<string, unknown> | null;
+      if (!d || d.sourceSelectionId !== selection.id || d.sourceSelectionEpoch !== selection.selectionEpoch) continue;
+      if (!('sourceSelectionId' in d || 'connectorId' in d)) continue;
+      const occ = typeof d.occurredAt === 'string' ? d.occurredAt : '';
+      const obs = obsBySource.get(row.id) ?? '';
+      const lastEditedTime = obs > occ ? obs : occ;
+      out.push({ id: row.id, rev: row.currentRev, pageId: typeof d.externalId === 'string' ? d.externalId : '', lastEditedTime });
+    }
+    return out.sort((a, b) => (b.lastEditedTime < a.lastEditedTime ? -1 : b.lastEditedTime > a.lastEditedTime ? 1 : b.pageId < a.pageId ? -1 : b.pageId > a.pageId ? 1 : 0));
+  };
 
   const recordReceipt = (tx: DbTransaction, requestId: string, input: Json, run: () => Promise<string>, authorize: () => Promise<void>) =>
     recordLocalRead(host.boundDb(tx), { learner: studioLearner, ownerKind: 'session', ownerId: stableId('external-source-requests'), stepKey: requestId, label: 'external-source-request', input }, run, authorize);

@@ -2,37 +2,25 @@ import { createPythonDeriverHost, type PythonDeriverHost } from '../../../execut
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import {
-  createCommandReadContext, createPropagationHooks, derivationId, factId, FactReadDeniedError,
-  isFactNotFound, isFactReadDenied, learnerId, markSlotFailed, parseManifest, revalidateManifest,
-  type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext, type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { createCommandReadContext, createPropagationHooks, derivationId, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, learnerId, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotStatus, revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext, type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { failWork, readWork, requestCatalogedWork, type WorkRef } from '../../../kernel/src/work/index.ts';
+import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '../../../modules/activity/evidence-read.ts';
-import {
-  findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots, recordedWorkbookForecast,
-  validWorkbookMethod, verifiesOriginalSitting, verifyFrozenWorkbookClaims, workbookEvidenceWatermark as evidenceWatermark,
-  type PosttestListItem, type SlotRow,
-} from '../../../modules/activity/retention-history.ts';
-import { afterFreeze, posttestAttemptFor, posttestIdFor, posttestWriter, recordId, requestInput, requireIndependentPosttest } from './retention-host-support.ts';
-import {
-  matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest,
-  retentionFreezeRequest, retentionTeachingPurpose as retentionPurpose,
-} from '../../../modules/activity/views/retention-posttest.ts';
+import { findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots, recordedWorkbookForecast, validWorkbookMethod, verifiesOriginalSitting, verifyFrozenWorkbookClaims, workbookEvidenceWatermark as evidenceWatermark, type PosttestListItem, type SlotRow } from '../../../modules/activity/retention-history.ts';
+import { matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest, retentionFreezeRequest, retentionTeachingPurpose as retentionPurpose } from '../../../modules/activity/views/retention-posttest.ts';
 import { sameWorkbookJson, workbookGradingVersion } from '../../../modules/activity/views/workbook-values.ts';
 import forecast from '../../../modules/learner/derivers/retention-forecast.ts';
 import reconciliation from '../../../modules/learner/derivers/retention-reconciliation.ts';
-import { buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionFreezeScope, unwrapPythonRetentionOutcome } from '../../../modules/learner/retention-slice.ts';
-import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
-import { defaultRetentionMethod, evaluateFrozenRetention, readAnyRetentionMethod, type RetentionForecast, type RetentionObservation, type RetentionTarget } from '../../../modules/learner/views/retention.ts';
+import { buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionComparisonPlan, matchesRetentionFreezeScope, parseRetentionComparisonStart, projectRetentionComparisonState, unwrapPythonRetentionOutcome } from '../../../modules/learner/retention-slice.ts';
+import { againstFrozenTarget, retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation } from '../../../modules/learner/retention-view.ts';
+import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '../../../modules/learner/shadow-calibration-pk.ts';
+import { defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast, type RetentionObservation, type RetentionTarget } from '../../../modules/learner/views/retention.ts';
 import forecastSlot from '../../../modules/learner/slots/forecast.ts';
 import reconciliationSlot from '../../../modules/learner/slots/reconciliation.ts';
-import { RequestError } from '../core/endpoint-kit.ts';
+import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
 import { isResearchUnavailable } from './research-shared.ts';
-import { readPosttestIssuance } from './retention-posttest.ts';
-import { openRetentionTarget, readComparableWorkbookEvidence, readItemDimensions, readWorkbookObservation } from './retention-workbook.ts';
+import { afterFreeze, createPosttestWriter, openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions, readPosttestIssuance, readWorkbookObservation, recordId, requestInput, requireIndependentPosttest } from './retention-posttest.ts';
 
 export type ForecastScope = {
   target: RetentionTarget; method?: string; paperEpoch: Tick; evidenceThrough?: Tick;
@@ -146,7 +134,7 @@ async function readVerifiedObservation(
   window: RetentionForecast['input']['window'], attemptId: FactId,
 ) {
   const observation = againstFrozenTarget(await readWorkbookObservation(tx, read, opened, attemptId, frozen.derivationId), frozen.value.input.target);
-  afterFreeze(observation, window, frozen.effectiveTick, fail);
+  afterFreeze(observation, window, frozen.effectiveTick);
   if (!await retentionHistoryValid(tx, frozen.derivationId, observation)) fail(409, forecastUnavailable);
   return observation;
 }
@@ -243,7 +231,7 @@ export function openRetention(
   if (!configured) throw new Error('保持方法配置无效：' + method);
   const supportsVariant = 'deriver' in configured;
   const host = studioHost(db);
-  const posttest = posttestWriter({ createCommandReadContext, RequestError, writeCommand: (tx, req) => host.commandHandler([activity], propagation, tx)(req) });
+  const posttest = createPosttestWriter((tx, req) => host.commandHandler([activity], propagation, tx)(req));
   const write = <T>(run: (tx: DbTransaction) => Promise<T>) => authorizedRetention(() => host.lockedTx(run));
   const enqueueForecast = async (
     tx: DbTransaction, key: string, opened: OpenedTarget,
@@ -274,7 +262,7 @@ export function openRetention(
     const rows: Parameters<typeof buildRetentionForecastPayload>[0]['rows'][number][] = [];
     for (const id of priorAttemptIds) {
       const { evidence, novelty, opened: prior } = await readComparableWorkbookEvidence(tx, read, opened, id, cutoff);
-      if (window.scheduledAt) requireIndependentPosttest(evidence.observation, fail);
+      if (window.scheduledAt) requireIndependentPosttest(evidence.observation);
       rows.push({
         observation: evidence.observation, helpLevel: evidence.process.helpLevel, novelty, recordedAt: evidence.recordedAt,
         concepts: novelty === 'same' ? targetDimensions : await readItemDimensions(tx, read, prior.question.sourceQuestionRef, cutoff),
@@ -299,7 +287,7 @@ export function openRetention(
 
   return {
     freeze(paperId: string, input: Record<string, unknown>) {
-      const { requestId, itemId, priorAttemptIds, through, condition } = requestInput(() => retentionFreezeRequest(input), fail);
+      const { requestId, itemId, priorAttemptIds, through, condition } = requestInput(() => retentionFreezeRequest(input));
       const id = factId(paperId);
       const key = forecastSlot.key({ forecastId: stableId('retention-forecast', id, requestId) });
       return write(async tx => {
@@ -327,7 +315,7 @@ export function openRetention(
     },
 
     scheduleFollowup(reconciliationKey: string, input: Record<string, unknown>) {
-      const { requestId, scheduledAt, through } = requestInput(() => retentionFollowupRequest(input), fail);
+      const { requestId, scheduledAt, through } = requestInput(() => retentionFollowupRequest(input));
       const key = forecastSlot.key({ forecastId: stableId('retention-followup', reconciliationKey, requestId) });
       return write(async tx => {
         const existing = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, key);
@@ -341,8 +329,8 @@ export function openRetention(
         const { frozen, opened, read, window } = await currentRetentionForecast(tx, forecastKey);
         if (!opened.sealed || frozen.derivationId !== forecastId || attemptId !== posttestAttemptFor(posttestIdFor(forecastId))) fail(422, '只能从原受控后测的交卷安排下一次后测。');
         const observation = await readWorkbookObservation(tx, read, opened, attemptId, forecastId);
-        afterFreeze(observation, window, frozen.effectiveTick, fail);
-        requireIndependentPosttest(observation, fail);
+        afterFreeze(observation, window, frozen.effectiveTick);
+        requireIndependentPosttest(observation);
         return enqueueForecast(tx, key, opened, { priorAttemptIds: [attemptId], window: { requestedAt, scheduledAt, through }, sourceReconciliationKey: reconciliationKey });
       });
     },
@@ -381,7 +369,7 @@ export function openRetention(
     get: (key: string) => host.snapshot(tx => getRetentionSlot(tx, key)),
     listPosttests: (selected: string | null = null) => host.snapshot(tx => listRetentionPosttests(tx, selected)),
     reconcile: (forecastKey: string, input: Record<string, unknown>) =>
-      write(async tx => reconcileRetentionAttempt(tx, await currentRetentionForecast(tx, forecastKey), requestInput(() => recordId(input.attemptId), fail))),
+      write(async tx => reconcileRetentionAttempt(tx, await currentRetentionForecast(tx, forecastKey), requestInput(() => recordId(input.attemptId)))),
     savePosttestPaper: (input: Record<string, unknown>) => write(tx => posttest.save(tx, input)),
 
     startPosttest: (forecastKey: string, input: Record<string, unknown>) => {
@@ -409,5 +397,119 @@ export function openRetention(
         const { key, state } = await reconcileRetentionAttempt(tx, current, attemptId);
         return { attemptId, reconciliation: { key, state } };
       }),
+  };
+}
+
+export const retentionComparisonWork = 'studio.retentionComparisonWork';
+const retentionComparisonType = 'predict.retentionComparison';
+const comparisonDeriver = 'learner/retention-comparison@1';
+type RetentionPair = { forecastKey: string; forecastId: DerivationId; reconciliationKey: string; reconciliationId: DerivationId };
+type RetentionComparisonPlan = { method: string; pairs: RetentionPair[]; manifest: unknown };
+const frozenComparisonInputs = (pair: RetentionPair) => [
+  { kind: 'slot', slotType: forecastType, slotKey: pair.forecastKey, derivationId: pair.forecastId, mode: 'pinned' },
+  { kind: 'slot', slotType: reconciliationType, slotKey: pair.reconciliationKey, derivationId: pair.reconciliationId, mode: 'pinned' },
+];
+
+async function selectComparisonPair(tx: ReadTransaction, key: string): Promise<RetentionPair> {
+  const [slot, deriv] = await Promise.all([
+    readSlotStatus<{ forecastKey?: string; forecastId?: string }>(tx, reconciliationType, key),
+    readEffectiveDerivation(tx, { slotType: reconciliationType, slotKey: key, requireCurrent: true }),
+  ]);
+  const forecastKey = slot?.scopeKeys?.forecastKey;
+  const forecastId = slot?.scopeKeys?.forecastId;
+  const derivForecastId = (deriv?.value as { value?: { forecastId?: string } } | undefined)?.value?.forecastId;
+  if (!deriv || !forecastKey || !forecastId || derivForecastId !== forecastId) throw new RequestError(409, '找不到当前可用的保持对账。');
+  return { reconciliationKey: key, reconciliationId: derivationId(deriv.id), forecastKey, forecastId: derivationId(forecastId) };
+}
+
+const readComparisonPlan = async (tx: ReadTransaction, key: string) =>
+  (await tx.query<{ plan: RetentionComparisonPlan; state: string }>(
+    `SELECT s.scope_keys AS plan, w.state FROM slot_state s JOIN work w ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key) WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
+    [tx.learner, retentionComparisonWork, key],
+  )).rows[0];
+
+async function frozenComparisonValue<T>(tx: ReadTransaction, slotType: string, slotKey: string, id: DerivationId): Promise<T> {
+  const val = (await readEffectiveDerivation(tx, { slotType, slotKey, id }))?.value as { kind?: string; value?: T } | undefined;
+  if (val?.kind !== 'value') throw new Error('Frozen retention value unavailable');
+  return val.value as T;
+}
+
+async function validComparisonPlan(tx: ReadTransaction, plan: RetentionComparisonPlan, manifest = parseManifest(plan.manifest)) {
+  if ((await revalidateManifest(tx, manifest, retentionPurpose)).kind !== 'valid') return false;
+  for (const pair of plan.pairs) {
+    const { observation } = await frozenComparisonValue<{ observation: RetentionObservation }>(tx, reconciliationType, pair.reconciliationKey, pair.reconciliationId);
+    if (!await retentionHistoryValid(tx, pair.forecastId, observation)) return false;
+  }
+  return true;
+}
+
+export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) {
+  const host = studioHost(db);
+  const get = (key: string) => host.snapshot(async tx => {
+    const job = await readComparisonPlan(tx, key);
+    if (!job) throw new RequestError(404, '找不到保持方法对照。');
+    const valid = await validComparisonPlan(tx, job.plan);
+    const row = valid && job.state === 'satisfied'
+      ? (await tx.query<{ value: unknown }>('SELECT value FROM derivations WHERE learner_id=$1 AND id=$2 AND slot_type=$3 AND is_shadow', [tx.learner, key, retentionComparisonType])).rows[0]
+      : undefined;
+    return projectRetentionComparisonState(key, job.state, valid, row);
+  });
+  return {
+    get,
+    async start(input: Record<string, unknown>) {
+      const normalized = typeof input.method === 'string' && input.method.startsWith('cognition@') && !readAnyRetentionMethod(input.method) ? { ...input, method: 'cognition@6' } : input;
+      const parsed = parseRetentionComparisonStart(normalized, m => Boolean(readAnyRetentionMethod(m)));
+      if (!parsed) throw new RequestError(400, '请选择已注册的方法和 1–32 条不同的保持对账。');
+      const { method, keys } = parsed;
+      const key = factId(stableId('retention-comparison', clientRequest(input.requestId)));
+      await host.lockedTx(async tx => {
+        const job = await readComparisonPlan(tx, key);
+        if (job) {
+          if (!matchesRetentionComparisonPlan(job.plan, method, keys)) throw new RequestError(409, '保持方法对照标识已使用。');
+          return;
+        }
+        const pairs = await Promise.all(keys.map(item => selectComparisonPair(tx, item)));
+        await tx.withLearnerWrite(async tick => {
+          const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: retentionPurpose, gatherTick: tick, inputs: pairs.flatMap(frozenComparisonInputs) });
+          if (!await validComparisonPlan(tx, { method, pairs, manifest })) throw new RequestError(409, '保持对账的依据已变化。');
+          await tx.insert('slot_state', { learner_id: tx.learner, slot_type: retentionComparisonWork, slot_key: key, scope_keys: canonicalJsonString({ method, pairs, manifest }), changed_tick: tick });
+          await requestWork(tx, tick, { slotType: retentionComparisonWork, slotKey: key, deriver: comparisonDeriver });
+        });
+      });
+      return get(key);
+    },
+    async execute(ref: WorkRef, key: string, terminal: boolean) {
+      if (terminal) return failWork(db, ref);
+      const frozen = await host.snapshot(async tx => {
+        const job = await readComparisonPlan(tx, key);
+        if (!job) throw new Error('Retention comparison plan missing');
+        const manifest = parseManifest(job.plan.manifest);
+        if (!await validComparisonPlan(tx, job.plan, manifest)) return;
+        const method = readAnyRetentionMethod(job.plan.method);
+        if (!method) throw new Error('Retention comparison method missing');
+        const pairs = await Promise.all(job.plan.pairs.map(async pair => ({
+          pair,
+          recorded: await frozenComparisonValue<RetentionForecast>(tx, forecastType, pair.forecastKey, pair.forecastId),
+          outcome: await frozenComparisonValue<RetentionReconciliation>(tx, reconciliationType, pair.reconciliationKey, pair.reconciliationId),
+        })));
+        return { manifest, method, pairs, plan: job.plan };
+      });
+      if (!frozen) return finishWork(db, ref);
+      const auditor = frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1')
+        ? createCognitionHardGateAuditor(studioPythonRetentionDerive(pythonHost) as CognitionHardGateDerive) : undefined;
+      const cases = [];
+      for (const { pair, recorded, outcome } of frozen.pairs) {
+        cases.push(retentionComparisonCase(pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive), outcome));
+      }
+      const report = retentionComparisonReport(frozen.method, cases, auditor && auditor.auditedCalls() > 0 ? auditor.getHardGates() : undefined);
+      return finishWork(db, ref, async tx => {
+        if (!await validComparisonPlan(tx, frozen.plan, frozen.manifest)) return;
+        await tx.insert('derivations', {
+          learner_id: tx.learner, id: derivationId(key), slot_type: retentionComparisonType, slot_key: key, deriver: comparisonDeriver,
+          scope_keys: '{}', value: canonicalJsonString(report), manifest: canonicalJsonString(frozen.manifest),
+          lifecycle: 'candidate', freshness: 'current', gather_tick: frozen.manifest.gatherTick, is_shadow: true,
+        });
+      });
+    },
   };
 }

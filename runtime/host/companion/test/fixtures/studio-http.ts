@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { serve } from '../../http.ts';
 import { handleIntakeRequest } from '../../../core/intake.ts';
 import { openLibrary } from '../../../classroom-workbook/library.ts';
-import { openPractice } from '../../../classroom-workbook/practice.ts';
+import { openPractice } from '../../../classroom-workbook/routes.ts';
 import { loadStudioTestModule, loadStudioTestModules } from '../modules.ts';
 
 export async function startMockServer(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void | Promise<void>) {

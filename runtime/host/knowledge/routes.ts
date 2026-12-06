@@ -1,20 +1,106 @@
-import type { Db, DurableJobManager } from '../../../kernel/src/host-api.ts';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { assertPublicUrl as assertSafePublicUrl, cancelBody, HttpValidationError, isPrivateIp, readBoundedText } from '@mangekyo/executor-connectors';
+import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
+import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
+import { digest } from '@mangekyo/executor-document-extraction/original';
+import { sealCandidate, submitCandidate, type CandidateHooks } from '../../../kernel/src/derivations/candidate.ts';
+import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
+import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
+import { commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot, type LearnerId, type ReadTransaction, type SlotRef } from '../../../kernel/src/host-api.ts';
+import { runEffect } from '../../../kernel/src/work/index.ts';
+import { enqueueWork } from '../../../kernel/src/work/todos.ts';
+import { workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts';
+import { consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey, type PublicLinkReadRequest, type PublicLinkTransport } from '../../../modules/capture/public-link.ts';
+import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
+import { readIntakeWorkbookDiagram } from '../../../modules/capture/views/intake-question-cards.ts';
 import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';
+import { publicQuestionImage } from '../../../modules/content/question-public-capture.ts';
+import { assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset } from '../../../modules/content/views/asset-contract.ts';
+import { revision } from '../../../modules/content/views/parse.ts';
 import type { RoutePack } from '../core/context.ts';
-import { RequestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { studioLearner } from '../core/identity.ts';
-import { listErasureRequests } from '../core/intake-lifecycle.ts';
+import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
+import { stableId, studioHost, studioLearner } from '../core/identity.ts';
+import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
 import { previewLearnerContext } from './learner-context.ts';
-import type { openOrganizer } from './organizer.ts';
+import type { openOrganizer, openRelationReview } from './organizer.ts';
 import { openPacketTriageService } from './packet-triage.ts';
-import { readQuestionImage, readWorkbookQuestionImage } from './question-image.ts';
 import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
 import { createStudioCritiqueRoutePack } from './studio-critique-routes.ts';
 import type { openTextbook } from './textbook.ts';
 import { createTtsRoutePack } from './tts-route.ts';
-import type { openRelationReview } from './workspace-relation.ts';
+
+export { isPrivateIp };
+
+const defaultLinkTransport: PublicLinkTransport = {
+  recipient: 'studio:public-link',
+  async readPublicText(href) {
+    const res = await fetch(href, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10_000), headers: { accept: 'text/html,text/plain;q=0.9' } });
+    const ct = res.headers.get('content-type') ?? '';
+    const blocked = (res.status >= 300 && res.status < 400) || [401, 403, 407, 429, 451].includes(res.status);
+    if (blocked || !res.ok || (ct && !/^(?:text\/|application\/(?:xhtml|xml|json))/i.test(ct))) {
+      return cancelBody(res).then(() => ({ status: blocked ? 'restricted' : res.ok ? 'unreadable' : 'failed' }));
+    }
+    const text = (await readBoundedText(res, publicLinkTextLimit))
+      .replace(/html/i.test(ct) ? /<(?:head|script|style|noscript)\b[\s\S]*?<\/(?:head|script|style|noscript)>|<[^>]+>/gi : /(?!)/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    return text ? { status: 'readable', text } : { status: 'unreadable' };
+  },
+};
+
+export async function handlePublicLinkRead(
+  db: Db, input: Record<string, unknown>,
+  deps: { readonly learner?: LearnerId; readonly transport?: PublicLinkTransport; readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>; readonly hooks?: CandidateHooks } = {},
+) {
+  if (input.intent !== undefined && input.intent !== 'read-link') throw requestError(400, '读取链接须由学习者明确请求。');
+  if (input.purpose !== 'learning' && input.purpose !== 'teaching') throw requestError(input.purpose === 'storage' ? 403 : 400, '仅保存的链接不能抓取正文，请先授权学习用途。');
+  const learner = deps.learner ?? studioLearner;
+  const purpose = input.purpose;
+  const resolve = deps.lookup ?? (h => dnsLookup(h, { all: true }));
+  const assertPublicUrl = (rawUrl: string) => assertSafePublicUrl(rawUrl, resolve).catch(error => {
+    if (error instanceof HttpValidationError) throw requestError(error.status, error.message);
+    throw error;
+  });
+  const transport = deps.transport ?? defaultLinkTransport;
+  const sourceId = endpointFactId(typeof input.sourceId === 'string' ? input.sourceId : '', '链接原件标识');
+  const requestId = commandId(stableId('public-link', endpointRequestId(input)));
+  const fact = await db.snapshot({ learner }, tx => createCommandReadContext(tx, purpose).fact(sourceId, { mode: 'following' }))
+    .catch(e => { throw requestError(e instanceof FactNotFoundError ? 404 : e instanceof FactReadDeniedError ? 403 : 400, '链接原件不存在或未获准读取。'); });
+  const source = fact.type === captureSourceType ? sourceEnvelope(fact.value) : null;
+  if (source?.kind !== 'url' || !source.url) throw requestError(400, '目标原件不是公开链接。');
+  await assertPublicUrl(source.url);
+  const basis: PublicLinkReadRequest = { intent: 'read-link', learner, requestId, target: { id: fact.ref.id, rev: fact.ref.rev }, accessEpoch: fact.accessEpoch, purpose, recipient: transport.recipient };
+  const readSource = (tx: ReadTransaction, b: PublicLinkReadRequest) => createCommandReadContext(tx, b.purpose).fact(b.target.id, { mode: 'following' }).catch(() => null);
+  const open = () => db.snapshot({ learner }, tx => openPublicLink({
+    ...createCommandReadContext(tx, purpose),
+    slot: async <V>(ref: SlotRef) => (await readCurrentSlotOutcome<V>(tx, ref, publicLinkDeriver.name, purpose)) ?? Promise.reject(new Error('missing')),
+  }, basis, b => readSource(tx, b)));
+  const hit = await open().catch(() => null);
+  if (hit?.kind === 'value') return hit;
+  const policy = { deriver: publicLinkDeriver.name, purpose, slot: { type: publicLinkDeriver.slot } };
+  const work = await db.tx({ learner }, tx => tx.withLearnerWrite(tick => enqueueWork(tx, tick, { slotType: publicLinkDeriver.slot, slotKey: publicLinkWorkKey(basis), deriver: publicLinkDeriver.name })));
+  const sealed = await sealCandidate(db, work, policy, await gatherSnapshot(db, { learner, purpose }, ctx => publicLinkDeriver.gather(ctx, basis)));
+  if (sealed.kind !== 'sealed') throw requestError(409, '链接读取状态已变更，请重试。');
+  const authorize = async (tx: DbTransaction) => {
+    const live = await createCommandReadContext(tx, purpose).fact(basis.target.id, { mode: 'following' });
+    if (live.ref.rev !== basis.target.rev || live.accessEpoch !== basis.accessEpoch) throw requestError(409, '链接原件版本或授权已变更。');
+  };
+  const receipts: EffectReceipt[] = (await Promise.all(sealed.plan.effects.map(async effect => {
+    const r = await runEffect(db, { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect }, (_p, check) => consumePublicLink(effect, b => db.snapshot({ learner }, tx => readSource(tx, b)), {
+      recipient: transport.recipient,
+      readPublicText: href => db.tx({ learner }, tx => check(tx).then(() => authorize(tx)))
+        .then(() => assertPublicUrl(href).then(() => transport.readPublicText(href), () => ({ status: 'restricted' as const }))),
+    }), authorize, { manifest: sealed.manifest });
+    return r.kind === 'done' ? [{ ownerId: sealed.id, request: effect, state: 'done' as const, result: r.result }] : [];
+  }))).flat();
+  if ((await submitCandidate(db, work, policy, sealed.id, await publicLinkDeriver.derive({ ...(sealed.plan.data as PublicLinkReadRequest), receipts }), deps.hooks ?? createPropagationHooks([]))).kind !== 'effective') {
+    throw requestError(409, '链接原件授权或版本在读取期间已变更。');
+  }
+  return open().catch(e => { throw requestError(409, e instanceof Error ? e.message : '链接读取状态已变更。'); });
+}
 
 export interface KnowledgeRouteDeps {
   readonly db?: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
@@ -132,4 +218,85 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       }
     });
   };
+}
+
+const publicImageLimits = { maxInputPixels: 16_000_000, maxCropBytes: 1100 * 1024 };
+const blindDropImageLimits = { maxInputPixels: 64_000_000, maxCropBytes: 32 * 1024 * 1024 };
+
+async function cropImage(
+  bytes: Buffer, mediaType: string, limits: { maxInputPixels: number; maxCropBytes: number },
+  rect: (w: number, h: number) => { left: number; top: number; width: number; height: number },
+) {
+  const size = await readDocumentImage(bytes, mediaType, undefined, limits);
+  if (size.kind !== 'available') return undefined;
+  const box = rect(size.width, size.height);
+  const crop = box.width > 0 && box.height > 0 ? await readDocumentImage(bytes, mediaType, box, limits) : undefined;
+  return crop?.kind === 'available' && crop.image ? Buffer.from(crop.image.data, 'base64') : undefined;
+}
+
+export async function readIntakeDiagramPng(db: Db, fact: FactSnapshot, draftId: string) {
+  const doc = intakeDocument(fact.value);
+  const ref = doc.extraction.drafts?.questions.find(d => d.draftId === draftId)?.diagramCropRef;
+  if (!ref || ref.bbox.every((edge, i) => edge === (i < 2 ? 0 : 1000))) return;
+  const pageNum = doc.original.mediaType === 'application/pdf' ? 1 : ref.page;
+  const original = intakeDocumentPages(doc).find(i => i.page === pageNum);
+  if (!original || original.sha256 !== ref.sha256) return;
+  const bytes = await openIntakeObjects(db).readPage(doc.materialId, pageNum, original);
+  if (digest(bytes) !== ref.sha256) return;
+  let targetBytes: Buffer = bytes;
+  let targetType = original.mediaType;
+  if (original.mediaType === 'application/pdf') {
+    const page = (await rasterizeIntakePdf(bytes, maxIntakePhotoPages))[ref.page - 1];
+    if (!page || (ref.rasterSha256 !== undefined && digest(page) !== ref.rasterSha256)) return;
+    targetBytes = page;
+    targetType = 'image/png';
+  }
+  const [left, top, right, bottom] = ref.bbox;
+  return cropImage(targetBytes, targetType, blindDropImageLimits, (w, h) => ({
+    left: Math.floor(left * w / 1000), top: Math.floor(top * h / 1000),
+    width: Math.ceil(right * w / 1000) - Math.floor(left * w / 1000), height: Math.ceil(bottom * h / 1000) - Math.floor(top * h / 1000),
+  }));
+}
+
+function readWorkbookQuestionImage(db: Db, id: string, rev: number, itemId: string, send: (image: Buffer) => void) {
+  const host = studioHost(db);
+  return host.lockedTx(async tx => {
+    const read = host.read(tx, 'storage');
+    const fact = await read.fact(factId(id), { mode: 'pinned', rev: revision(rev) });
+    if (fact.type !== workbookPaperType) return false;
+    const paper = workbookPaper(fact.value);
+    const question = paper.questions.find(q => q.id === itemId);
+    const diagram = question?.kind !== 'bank' ? question?.intakeDiagram : undefined;
+    const document = diagram && paper.materialId ? await readIntakeWorkbookDiagram(read, factId(paper.materialId), diagram) : undefined;
+    const image = document && await readIntakeDiagramPng(host.boundDb(tx), document, diagram!.draftId);
+    if (!image) return false;
+    send(image);
+    return true;
+  });
+}
+
+export function readQuestionImage(db: Db, id: string, rev: number, blockId: string, send?: (image: Buffer) => void) {
+  const host = studioHost(db);
+  const readImage = async (tx: ReadTransaction, storage: Db) => {
+    const read = createCommandReadContext(tx, 'teaching');
+    const fact = await read.fact(factId(id), { mode: 'pinned', rev: revision(rev), requirePurpose: 'teaching' });
+    if (fact.type !== assetType) return;
+    const asset = questionAsset(fact.value);
+    const body = publicQuestionBlocks(asset).find(b => b.id === blockId)?.body;
+    if (body?.kind !== 'image') return;
+    await checkQuestionTeachingSources(read, asset);
+    const image = await publicQuestionImage(read, asset, body.source);
+    if (!image) return;
+    if (image.kind === 'intake') return readIntakeDiagramPng(storage, image.document, image.draftId);
+    const bytes = await openIntakeObjects(storage).readPage(image.owner, image.page, image.original);
+    return cropImage(bytes, image.original.mediaType, publicImageLimits, (w, h) => ({
+      left: Math.ceil(image.bounds.left * w), top: Math.ceil(image.bounds.top * h),
+      width: Math.floor(image.bounds.right * w) - Math.ceil(image.bounds.left * w), height: Math.floor(image.bounds.bottom * h) - Math.ceil(image.bounds.top * h),
+    }));
+  };
+  return send ? host.lockedTx(async tx => {
+    const image = await readImage(tx, host.boundDb(tx));
+    if (image) send(image);
+    return image;
+  }) : host.snapshot(tx => readImage(tx, db));
 }

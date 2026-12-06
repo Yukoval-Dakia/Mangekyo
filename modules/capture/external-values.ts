@@ -10,20 +10,14 @@ const genericIdPattern = /^[a-zA-Z0-9._:@/-]{1,128}$/;
 
 export function externalResourceId(input: unknown): string {
   if (typeof input !== 'string' || !input.trim() || input !== input.trim()) throw new Error('外部来源标识无效。');
-  if (uuidPattern.test(input)) {
-    return input.replaceAll('-', '').toLowerCase().replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-  }
+  if (uuidPattern.test(input)) return input.replaceAll('-', '').toLowerCase().replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
   if (!genericIdPattern.test(input)) throw new Error('外部来源标识无效。');
   return input;
 }
 
 export function externalTimestamp(input: unknown): string {
-  if (typeof input !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(input)) {
-    throw new Error('外部来源编辑时间无效。');
-  }
-  const exact = !input.includes('.')
-    ? input.replace('Z', '.000Z')
-    : input.replace(/\.(\d{1,3})Z$/, (_, ms: string) => '.' + ms.padEnd(3, '0') + 'Z');
+  if (typeof input !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(input)) throw new Error('外部来源编辑时间无效。');
+  const exact = !input.includes('.') ? input.replace('Z', '.000Z') : input.replace(/\.(\d{1,3})Z$/, (_, ms: string) => '.' + ms.padEnd(3, '0') + 'Z');
   const parsed = new Date(input);
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString() !== exact) throw new Error('外部来源编辑时间无效。');
   return exact;
@@ -34,13 +28,8 @@ export function externalSelectionId(input: unknown): string {
   return input;
 }
 
-export function externalRecord(input: unknown): Record<string, unknown> {
-  return captureRecord(input, '外部来源记录格式无效。');
-}
-
-export function externalJsonDigest(value: Json): Promise<string> {
-  return sha256Hex(canonicalJsonString(value));
-}
+export const externalRecord = (input: unknown): Record<string, unknown> => captureRecord(input, '外部来源记录格式无效。');
+export const externalJsonDigest = (value: Json): Promise<string> => sha256Hex(canonicalJsonString(value));
 
 export async function verifyExternalBlockHashes(source: SourceEnvelope): Promise<void> {
   if (!isExternalSourceData(source)) throw new Error('原件不是外部来源快照。');
@@ -52,9 +41,8 @@ export async function verifyExternalBlockHashes(source: SourceEnvelope): Promise
   }));
 }
 
-export function externalSourceId(learner: LearnerId, selectionId: string, resourceId: string, selectionEpoch: string) {
-  return sha256FactId(['capture.external.v2', learner, externalSelectionId(selectionId), selectionEpoch, externalResourceId(resourceId)]);
-}
+export const externalSourceId = (learner: LearnerId, selectionId: string, resourceId: string, selectionEpoch: string) =>
+  sha256FactId(['capture.external.v2', learner, externalSelectionId(selectionId), selectionEpoch, externalResourceId(resourceId)]);
 
 function externalText(value: unknown): string {
   if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\0')) throw new Error('外部来源文本无效。');
@@ -73,9 +61,8 @@ export async function externalSourceProjection(input: unknown) {
     const block = externalRecord(entry);
     const id = externalResourceId(block.id);
     const parentId = block.parentId == null ? null : externalResourceId(block.parentId);
-    if (parentId === null) {
-      ancestry = [];
-    } else {
+    if (parentId === null) ancestry = [];
+    else {
       const index = ancestry.lastIndexOf(parentId);
       if (index === -1) throw new Error('外部块的父级不在当前位置。');
       ancestry.length = index + 1;

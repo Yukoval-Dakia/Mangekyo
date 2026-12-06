@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { extractionAnchor, extractionBlockTarget } from '../extraction.ts';
-import { captureText } from '../parse.ts';
+import { captureText, compact } from '../parse.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope, type Block } from '../source.ts';
 
 export default defineCommand({
@@ -21,10 +21,7 @@ export default defineCommand({
     const { kind, layer, itemId, slotId, crop_ref } = block.body;
     const correction: Block = {
       ...block,
-      body: {
-        kind, layer, ...(itemId ? { itemId } : {}), ...(slotId ? { slotId } : {}), ...(crop_ref ? { crop_ref } : {}),
-        status: 'known', text, author: 'learner', sticky: true,
-      },
+      body: compact({ kind, layer, itemId, slotId, crop_ref, status: 'known' as const, text, author: 'learner' as const, sticky: true as const }),
     };
     const blocks = source.unit.blocks.some(entry => entry.id === block.id)
       ? source.unit.blocks.map(entry => (entry.id === block.id ? correction : entry))

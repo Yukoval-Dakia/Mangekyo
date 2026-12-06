@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import pg from 'pg';
-import { pathToFileURL } from 'node:url';
 import { Client, Connection } from '@temporalio/client';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
@@ -22,25 +25,21 @@ import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../m
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '../../modules/learner/views/retention.ts';
 import { artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost, defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms, openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway, openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace, type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost } from './classroom-workbook/index.ts';
-import { sourceBuildId } from './core/build.ts';
 import { openCarePause } from './core/care-pause.ts';
 import { createStudioCommandHooks } from './core/command-hooks.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from './core/external-source-host.ts';
 import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule } from './core/identity.ts';
-import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork } from './core/intake-cloud.ts';
-import { visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
-import { openIntake } from './core/intake.ts';
+import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
+import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
 import { loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
 import { systemReleaseRoutePack } from './core/system-release.ts';
 import { executeQuestionVerification, gardeningRoutePack, openIqdb, openLocalQuestionEffects, openOrganizer, openRelationReview, openSilentGardening, openTextbook, type TextbookPulseHost } from './knowledge/index.ts';
-import { openVisionIntakeWork } from './knowledge/intake-vision.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
-import { openPlaybookDistiller } from './research/experience-compounding-playbooks.ts';
 import { openFacultyArtifacts } from './research/faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrator } from './research/faculty-orchestrator.ts';
 import { backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority, currentResearchSettings, initialResearchSettings, isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention, openRetentionComparison, openStandingMandates, openTransparency, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport } from './research/index.ts';
-import type { LiftRecomputeResult } from './research/playbook-lift-runner.ts';
+import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
 import type { StudioJitCounter } from './companion/first-turn-jit.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
@@ -49,6 +48,28 @@ import { openStudio } from './companion/sessions.ts';
 import { listenForSessionEvents, prepareSessionEvents } from './companion/stream.ts';
 import { recordTerminalFailure, teach } from './companion/teach.ts';
 import { openWorkspaceAccess } from './companion/workspace-access.ts';
+
+const buildDirs = [
+  'kernel/src', 'kernel/dist', 'modules/activity', 'modules/capture', 'modules/content', 'modules/learner',
+  'modules/plan', 'surfaces/shared/presentation', 'modules/companion', 'executors/connectors',
+  'executors/document-extraction', 'executors/temporal/src', 'executors/teaching', 'runtime',
+];
+async function sourceBuildId() {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const digest = createHash('sha256');
+  const add = async (p: string) => { digest.update(relative(root, p)).update('\0').update(await readFile(p)).update('\0'); };
+  const scan = async (dir: string) => {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
+      const p = join(dir, entry.name);
+      if (entry.isDirectory() && !['node_modules', 'dist', 'test'].includes(entry.name)) await scan(p);
+      if (entry.isFile() && /\.(?:ts|js)$|^package\.json$/.test(entry.name) && !entry.name.endsWith('.test.ts')) await add(p);
+    }
+  };
+  for (const dir of buildDirs) await scan(join(root, dir));
+  await add(join(root, 'executors/document-extraction/extract-document.swift'));
+  await add(join(root, 'pnpm-lock.yaml'));
+  return 'dev-' + digest.digest('hex').slice(0, 20);
+}
 
 const validPort = (raw: string | undefined, fallback: number, name: string) => {
   const n = raw !== undefined ? Number(raw) : fallback;

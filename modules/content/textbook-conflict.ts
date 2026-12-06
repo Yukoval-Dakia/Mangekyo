@@ -1,5 +1,5 @@
-import { FactNotFoundError, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { fields, hasPurpose, pageId, record, revision } from './views/parse.ts';
+import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
+import { fields, findFact, hasPurpose, pageId, record, revision } from './views/parse.ts';
 import { applyTextbookRevision, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import { checkTextbookBasis, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext } from './views/textbook-page.ts';
 
@@ -38,10 +38,7 @@ export async function saveTextbookDraft(
 ): Promise<readonly FactWrite[]> {
   const current = await ctx.read.fact(draft.id, { mode: 'following' });
   const currentPage = textbookPageFrom(current);
-  const existing = await ctx.read.fact(draftId, { mode: 'following' }).catch(error => {
-    if (error instanceof FactNotFoundError) return null;
-    throw error;
-  });
+  const existing = await findFact(ctx.read, draftId);
   if (!existing && current.ref.rev === draft.expectedRev) {
     return [{ kind: 'correct', id: draft.id, expectedRev: draft.expectedRev, data: await applyTextbookRevision(ctx, currentPage, draft, false) }];
   }
@@ -54,8 +51,7 @@ export async function saveTextbookDraft(
     if (draft.clientEditSeq <= saved.draft.clientEditSeq) throw new Error('教材草稿编辑序号已过时。');
     headRev = saved.headRev;
   }
-  const base = await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev });
-  await rebuildTextbookDraft(ctx, base, draft);
+  await rebuildTextbookDraft(ctx, await ctx.read.fact(draft.id, { mode: 'pinned', rev: draft.expectedRev }), draft);
   const data = parseTextbookConflict({ headRev, draft });
   return existing
     ? [{ kind: 'correct', id: draftId, expectedRev: existing.ref.rev, data }]

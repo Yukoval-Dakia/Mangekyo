@@ -1,4 +1,5 @@
-import { captureInt, captureObject, sha256 } from './parse.ts';
+import { isRecord } from '@mangekyo/kernel';
+import { assertUnique, captureInt, captureObject, compact, opt, sha256 } from './parse.ts';
 
 export type PaperBox = readonly [left: number, top: number, right: number, bottom: number];
 export type EvidenceCropRef = { readonly page: number; readonly sha256: string; readonly bbox: PaperBox };
@@ -11,50 +12,30 @@ export type PaperLossKind = typeof paperLossKinds[number];
 type PaperObservedLoss = { readonly points: number; readonly kind: PaperLossKind; readonly bbox?: PaperBox; readonly quote?: string };
 
 export type PaperPageItem = {
-  readonly index: number;
-  readonly number: string;
-  readonly bbox: PaperBox;
-  readonly result: 'correct' | 'incorrect' | 'blank' | 'unknown';
-  readonly observedLoss?: PaperObservedLoss;
+  readonly index: number; readonly number: string; readonly bbox: PaperBox;
+  readonly result: 'correct' | 'incorrect' | 'blank' | 'unknown'; readonly observedLoss?: PaperObservedLoss;
 };
-
 export type PaperProcessStep = {
-  readonly text: string;
-  readonly ink: 'student' | 'red' | 'unknown';
+  readonly text: string; readonly ink: 'student' | 'red' | 'unknown';
   readonly trace: 'clear' | 'altered' | 'diagram_conflict' | 'ambiguous';
-  readonly evidenceCropRef: EvidenceCropRef;
-  readonly alternatives?: readonly [string, string];
-  readonly changesConclusion: boolean;
-  readonly downstreamResolves: boolean;
-  readonly conceptual_cause?: string;
-  readonly execution_slip_type?: ExecutionSlipType;
+  readonly evidenceCropRef: EvidenceCropRef; readonly alternatives?: readonly [string, string];
+  readonly changesConclusion: boolean; readonly downstreamResolves: boolean;
+  readonly conceptual_cause?: string; readonly execution_slip_type?: ExecutionSlipType;
 };
-
 export type PaperProcessQuestion = {
-  readonly index: number;
-  readonly number: string;
-  readonly steps: readonly PaperProcessStep[];
+  readonly index: number; readonly number: string; readonly steps: readonly PaperProcessStep[];
   readonly audits: readonly { readonly kind: typeof paperAuditKinds[number]; readonly step: number }[];
 };
-
 export type PaperProcessPage = {
-  readonly page: number;
-  readonly originalSha256?: string;
-  readonly sha256: string;
-  readonly width: number;
-  readonly height: number;
-  readonly state: 'ready' | 'blurred';
-  readonly items?: readonly PaperPageItem[];
-  readonly questions: readonly PaperProcessQuestion[];
+  readonly page: number; readonly originalSha256?: string; readonly sha256: string;
+  readonly width: number; readonly height: number; readonly state: 'ready' | 'blurred';
+  readonly items?: readonly PaperPageItem[]; readonly questions: readonly PaperProcessQuestion[];
 };
-
 export type PaperChoice = 'insufficient-evidence' | 'first' | 'second';
 
 const integer = (value: unknown, min: number, max: number) => captureInt(value, min, max, '纸面过程坐标或序号');
 
-export function paperStepId(page: PaperProcessPage, question: number, step: number) {
-  return `${page.sha256}.${question}.${step}`;
-}
+export const paperStepId = (page: PaperProcessPage, question: number, step: number) => `${page.sha256}.${question}.${step}`;
 
 export function neutralPaperChoices(page: PaperProcessPage) {
   return page.questions.flatMap(question => question.steps.flatMap((step, index) =>
@@ -65,82 +46,71 @@ export function neutralPaperChoices(page: PaperProcessPage) {
 
 export function paperBox(value: unknown, width: number, height: number): PaperBox {
   if (!Array.isArray(value) || value.length !== 4) throw new Error('纸面区域无效。');
-  const [left, top, right, bottom] = [
-    integer(value[0], 0, width), integer(value[1], 0, height),
-    integer(value[2], 0, width), integer(value[3], 0, height),
-  ];
+  const [left, top, right, bottom] = [integer(value[0], 0, width), integer(value[1], 0, height), integer(value[2], 0, width), integer(value[3], 0, height)];
   if (right <= left || bottom <= top) throw new Error('纸面区域为空。');
   return [left, top, right, bottom];
 }
 
 export function paperRedLoss(value: unknown, width: number, height: number) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
-  const row = captureObject(value);
-  const quote = typeof row.quote === 'string' ? row.quote.trim() : '';
+  if (!isRecord(value)) return;
+  const quote = typeof value.quote === 'string' ? value.quote.trim() : '';
   const points = Number(/^(?:[-−－]|扣)\s*(\d{1,4}(?:\.\d{1,2})?)\s*分?$/.exec(quote)?.[1]);
-  const kind = paperLossKinds.find(candidate => candidate === row.kind);
-  if (!kind || !(points > 0 && points <= 1000) || (row.points !== undefined && row.points !== points)) return;
-  try { return { quote, points, kind, bbox: paperBox(row.bbox, width, height) }; }
+  const kind = paperLossKinds.find(candidate => candidate === value.kind);
+  if (!kind || !(points > 0 && points <= 1000) || (value.points !== undefined && value.points !== points)) return;
+  try { return { quote, points, kind, bbox: paperBox(value.bbox, width, height) }; }
   catch { return; }
 }
 
 function paperLossItem(value: unknown): { readonly result: 'incorrect'; readonly observedLoss: PaperObservedLoss } | undefined {
-  if (typeof value !== 'object' || value === null) return;
-  const { result, observedLoss } = value as { readonly result?: unknown; readonly observedLoss?: unknown };
-  if (result !== 'incorrect' || typeof observedLoss !== 'object' || observedLoss === null ||
-      !('points' in observedLoss) || !('kind' in observedLoss) ||
-      typeof observedLoss.points !== 'number' || !Number.isFinite(observedLoss.points) ||
-      observedLoss.points <= 0 || observedLoss.points > 1000) return;
-  const kind = paperLossKinds.find(candidate => candidate === observedLoss.kind);
-  return kind ? { result, observedLoss: { kind, points: observedLoss.points } } : undefined;
+  if (!isRecord(value) || value.result !== 'incorrect' || !isRecord(value.observedLoss)) return;
+  const { points, kind: rawKind } = value.observedLoss;
+  if (typeof points !== 'number' || !Number.isFinite(points) || points <= 0 || points > 1000) return;
+  const kind = paperLossKinds.find(candidate => candidate === rawKind);
+  return kind ? { result: 'incorrect', observedLoss: { kind, points } } : undefined;
 }
 
-function boundedText(value: unknown, limit: number) {
-  return typeof value === 'string' && value.isWellFormed() && !value.includes('\u0000')
-    ? value.trim().slice(0, limit).toWellFormed() : '';
-}
+const boundedText = (value: unknown, limit: number) =>
+  (typeof value === 'string' && value.isWellFormed() && !value.includes('\u0000') ? value.trim().slice(0, limit).toWellFormed() : '');
 
 function parseStep(value: unknown, page: Omit<PaperProcessPage, 'questions'>): PaperProcessStep {
   const row = captureObject(value);
   const ref = captureObject(row.evidenceCropRef);
   if (ref.page !== page.page || ref.sha256 !== page.sha256) throw new Error('纸面证据原件不匹配。');
-  const ink = row.ink === 'student' || row.ink === 'red' ? row.ink : 'unknown';
-  const trace = row.trace === 'clear' || row.trace === 'altered' || row.trace === 'diagram_conflict' ? row.trace : 'ambiguous';
+  const ink = row.ink === 'student' || row.ink === 'red' ? row.ink : 'unknown' as const;
+  const trace = row.trace === 'clear' || row.trace === 'altered' || row.trace === 'diagram_conflict' ? row.trace : 'ambiguous' as const;
   let alternatives: readonly [string, string] | undefined;
   if (Array.isArray(row.alternatives) && row.alternatives.length === 2) {
     const first = boundedText(row.alternatives[0], 80);
     const second = boundedText(row.alternatives[1], 80);
     if (first && second && first.normalize('NFKC') !== second.normalize('NFKC')) alternatives = [first, second];
   }
-  const conceptualCause = boundedText(row.conceptual_cause, 120);
-  const slip = executionSlipTypes.find(kind => kind === row.execution_slip_type);
   return {
     text: boundedText(row.text, 500), ink, trace,
     evidenceCropRef: { page: page.page, sha256: page.sha256, bbox: paperBox(ref.bbox, page.width, page.height) },
-    ...(alternatives ? { alternatives } : {}),
     changesConclusion: row.changesConclusion === true, downstreamResolves: row.downstreamResolves !== false,
-    ...(conceptualCause ? { conceptual_cause: conceptualCause } : {}),
-    ...(slip ? { execution_slip_type: slip } : {}),
+    ...compact({
+      alternatives, conceptual_cause: boundedText(row.conceptual_cause, 120) || undefined,
+      execution_slip_type: executionSlipTypes.find(kind => kind === row.execution_slip_type),
+    }),
   };
 }
 
 export function paperPageItems(value: unknown, size: { readonly width: number; readonly height: number }): readonly PaperPageItem[] {
   if (!Array.isArray(value)) throw new Error('纸面切题格式无效。');
-  const seen = new Set<number>();
-  return value.map(item => {
+  const items = value.map(item => {
     const row = captureObject(item);
     const index = integer(row.index, 1, Number.MAX_SAFE_INTEGER);
-    if (seen.has(index)) throw new Error('纸面题位重复。');
-    seen.add(index);
     const legacy = paperLossItem(row);
     const loss = legacy && (paperRedLoss(row.observedLoss, size.width, size.height) ?? legacy.observedLoss);
-    return {
+    return compact({
       index, number: boundedText(row.number, 40) || String(index),
       bbox: paperBox(row.bbox, size.width, size.height),
-      result: row.result === 'correct' || row.result === 'incorrect' || row.result === 'blank' ? row.result : 'unknown',
-      ...(loss ? { observedLoss: loss } : {}),
-    } satisfies PaperPageItem;
+      result: (row.result === 'correct' || row.result === 'incorrect' || row.result === 'blank' ? row.result : 'unknown') as PaperPageItem['result'],
+      observedLoss: loss || undefined,
+    });
   }).sort((a, b) => a.index - b.index);
+  assertUnique(items, item => item.index, '纸面题位重复。');
+  return items;
 }
 
 export function paperProcessQuestion(value: unknown, page: Omit<PaperProcessPage, 'questions'>): PaperProcessQuestion {
@@ -162,21 +132,22 @@ export function paperProcessPages(value: unknown): readonly PaperProcessPage[] {
   const seen = new Set<number>();
   return value.map(entry => {
     const row = captureObject(entry);
-    const page = {
+    const page = compact({
       page: integer(row.page, 1, 1_000_000), sha256: sha256(row.sha256),
-      ...(row.originalSha256 === undefined ? {} : { originalSha256: sha256(row.originalSha256) }),
+      originalSha256: opt(row.originalSha256, raw => sha256(raw)),
       width: integer(row.width, 1, 64_000_000), height: integer(row.height, 1, 64_000_000),
       state: row.state === 'blurred' ? 'blurred' as const : 'ready' as const,
-    };
-    if (seen.has(page.page) || !Array.isArray(row.questions) || row.questions.length > 3 ||
-        (page.state === 'blurred' && row.questions.length)) throw new Error('纸面过程题目位置无效。');
+    });
+    if (seen.has(page.page) || !Array.isArray(row.questions) || row.questions.length > 3 || (page.state === 'blurred' && row.questions.length)) {
+      throw new Error('纸面过程题目位置无效。');
+    }
     seen.add(page.page);
     const questions = row.questions.map(item => paperProcessQuestion(item, page)).sort((a, b) => a.index - b.index);
-    if (new Set(questions.map(question => question.index)).size !== questions.length) throw new Error('纸面题位重复。');
-    const items = row.items === undefined ? undefined : paperPageItems(row.items, page);
+    assertUnique(questions, question => question.index, '纸面题位重复。');
+    const items = opt(row.items, raw => paperPageItems(raw, page));
     if (items?.length && page.state === 'blurred') throw new Error('模糊页须重新识别。');
     const wrongItems = items && new Set(items.filter(item => item.result === 'incorrect').map(item => item.index));
     if (wrongItems && questions.some(question => !wrongItems.has(question.index))) throw new Error('纸面步骤须对应本页的错题。');
-    return { ...page, questions, ...(items === undefined ? {} : { items }) };
+    return compact({ ...page, questions, items });
   }).sort((a, b) => a.page - b.page);
 }

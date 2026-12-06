@@ -16,7 +16,7 @@ import { lockLearner } from '../../../../kernel/src/db/learner.ts';
 import { recordCompletedEffect } from '../../../../kernel/src/work/effects.ts';
 import { retrieveStudioContext } from '../studio-retrieval.ts';
 import { calcArtifactFactType } from '../../../../modules/content/calc-artifact-binding.ts';
-import { persistTurnCalcArtifacts, readCalcArtifactById } from '../../classroom-workbook/calc-artifacts.ts';
+import { persistTurnCalcArtifacts, readCalcArtifactById } from '../../classroom-workbook/presentation-store.ts';
 import { externalSourceRecipient, runConfirmedEndpointEffect } from '../../core/endpoint-kit.ts';
 import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { openIntakeLifecycle } from '../../core/intake-lifecycle.ts';
@@ -24,7 +24,6 @@ import { loadExposedQuestionIds } from '../../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
 import { createTtsRoutePack } from '../../knowledge/tts-route.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from '../../research/faculty-orchestrator.ts';
-import { studioRetrieval } from '../memory-gateway.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 function unitVector(dim: number, hotIndex: number): number[] {
@@ -410,12 +409,11 @@ studioPgTest(
 
       // Verify 4: dialectic(depth='deep') + getReasoningChain with authorization guard
       const maySend = externalSourceRecipient('recipient-p0-test', fact => fact.ref.id !== restrictedExternalId);
-      const studioPorts = studioRetrieval(tx, maySend);
       let deepRes: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
       await retrieveStudioContext(
         tx,
         { scene: 'companion_turn', query: '复合函数求导 链式', anchors: [], maxBytes: 4096 },
-        studioPorts,
+        maySend,
         async (inner, req, driverPorts) => {
           deepRes = await queryLearnerModel(
             inner,

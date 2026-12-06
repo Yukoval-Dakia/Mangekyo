@@ -1,9 +1,12 @@
 import {
-  readFactCommandBirth, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
+  listLiveFactRows, readFactCommandBirth,
+  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
-import { frozenWorkbookRevision, readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
+import {
+  frozenWorkbookRevision, jsonContains, readActivitySubmissionBirth, type ActivityEvidenceReadScope,
+} from './evidence-read.ts';
 import { sameHelpRef, type HelpRef } from './help-exposure-values.ts';
-import { memoAsync, openFactOrNull } from './validation.ts';
+import { memoAsync, openFactOrNull, optionalRecord } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from './workbook-presentation.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 import { verifyWorkspaceEntryBasis, workspaceEntry, workspaceEntryType } from './workspace-values.ts';
@@ -51,24 +54,30 @@ export async function historicalWorkbookMount(
 export async function workbookCapsuleLinkCandidates(
   tx: ActivityEvidenceReadScope, question: HelpRef, edgeType: string, purpose: string,
 ) {
-  const { rows } = await tx.query<{ id: FactId }>(
-    `WITH visible AS (
-      SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
-      WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL
-        AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
-    ), direct AS (
-      SELECT id,data FROM visible WHERE data#>'{from,sourceUse}' @> $4::jsonb AND data->>'kind' IN ('targets_concept','instance_of')
-    ), explanations AS (
-      SELECT d.id AS bridge,n.id AS note FROM visible n JOIN direct d ON n.data#>'{to,sourceUse}'=d.data#>'{to,sourceUse}'
-      WHERE n.data->>'kind'='explains' AND d.data->>'kind'='targets_concept'
-        AND n.data#>>'{from,kind}'='note' AND n.data#>>'{from,blockId}' IS NOT NULL
-        AND n.data#>>'{to,kind}'='concept' AND n.data#>>'{to,blockId}' IS NULL
-    )
-    SELECT id FROM direct WHERE data->>'kind'='instance_of' OR EXISTS (SELECT FROM explanations WHERE bridge=direct.id)
-    UNION ALL SELECT note FROM explanations LIMIT 129`,
-    [tx.learner, edgeType, purpose, JSON.stringify(question)],
-  );
-  return rows.length > 128 ? [] : [...new Set(rows.map(({ id }) => id))];
+  const visible = await listLiveFactRows(tx as unknown as ReadTransaction, { types: [edgeType], purpose });
+  const direct = visible.flatMap(row => {
+    const data = optionalRecord(row.data);
+    const kind = data?.kind;
+    if ((kind !== 'targets_concept' && kind !== 'instance_of') || !jsonContains(optionalRecord(data?.from)?.sourceUse, question)) return [];
+    return [{ id: row.id, kind, toUse: optionalRecord(data?.to)?.sourceUse }];
+  });
+  const targetBridges = direct.filter(d => d.kind === 'targets_concept');
+  const explanations: { bridge: FactId; note: FactId }[] = [];
+  for (const row of visible) {
+    const data = optionalRecord(row.data);
+    const from = optionalRecord(data?.from);
+    const to = optionalRecord(data?.to);
+    if (data?.kind !== 'explains' || from?.kind !== 'note' || from.blockId == null || to?.kind !== 'concept' || to.blockId != null) continue;
+    for (const d of targetBridges) {
+      if (sameWorkbookJson(to.sourceUse, d.toUse)) explanations.push({ bridge: d.id, note: row.id });
+    }
+  }
+  const explainedBridges = new Set(explanations.map(e => e.bridge));
+  const ids = [
+    ...direct.filter(d => d.kind === 'instance_of' || explainedBridges.has(d.id)).map(d => d.id),
+    ...explanations.map(e => e.note),
+  ];
+  return ids.length > 128 ? [] : [...new Set(ids)];
 }
 
 export async function verifyWorkbookQuestionPermit(

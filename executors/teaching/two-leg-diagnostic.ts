@@ -14,49 +14,39 @@ const reasonText = {
 
 export type DiagnosticReason = keyof typeof reasonText;
 
-export const twoLegDiagnosticFormat =
-  '选择 diagnostic_question 时基于 originalLegs 仅改一个正数条件输出 diagnosticLegs（两项含 speed/duration），' +
-  '并用 diagnosticReasons 选 1-2 项依据（ambiguous_original/assisted_only/missing_method/response_unclear；选 assisted_only 须引用 evidenceIds），省略 rationale 与 nextStep。';
+export const twoLegDiagnosticFormat = '选择 diagnostic_question 时基于 originalLegs 仅改一个正数条件输出 diagnosticLegs（两项含 speed/duration），并用 diagnosticReasons 选 1-2 项依据（ambiguous_original/assisted_only/missing_method/response_unclear；选 assisted_only 须引用 evidenceIds），省略 rationale 与 nextStep。';
 
 export function readDiagnosticReasons(value: unknown, evidenceIds: readonly string[]): DiagnosticReason[] | undefined {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 2) return undefined;
+  if (!Array.isArray(value) || !value.length || value.length > 2) return undefined;
   if (!value.every((r): r is DiagnosticReason => typeof r === 'string' && Object.hasOwn(reasonText, r))) return undefined;
-  if (value.includes('assisted_only') && evidenceIds.length === 0) return undefined;
-  return [...new Set(value)];
+  return value.includes('assisted_only') && !evidenceIds.length ? undefined : [...new Set(value)];
 }
 
-export function renderDiagnosticReasons(reasons: readonly DiagnosticReason[]): string {
-  return reasons.map(reason => reasonText[reason]).join('');
-}
+export const renderDiagnosticReasons = (reasons: readonly DiagnosticReason[]): string =>
+  reasons.map(reason => reasonText[reason]).join('');
 
+const positiveFinite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 function readLeg(value: unknown): Leg | undefined {
-  if (!isRecord(value)) return undefined;
-  const { speed, duration } = value;
-  if (typeof speed !== 'number' || !Number.isFinite(speed) || speed <= 0) return undefined;
-  if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) return undefined;
-  return { speed, duration };
+  if (!isRecord(value) || !positiveFinite(value.speed) || !positiveFinite(value.duration)) return undefined;
+  return { speed: value.speed, duration: value.duration };
 }
 
 export function readTwoLegVariant(value: unknown): TwoLegVariant | undefined {
   if (!Array.isArray(value) || value.length !== 2) return undefined;
-  const first = readLeg(value[0]);
-  const second = readLeg(value[1]);
+  const first = readLeg(value[0]), second = readLeg(value[1]);
   return first && second ? [first, second] : undefined;
 }
 
-export function twoLegProblem([first, second]: TwoLegVariant): string {
-  return `一名骑车人先以每小时 ${first.speed} 公里的速度骑了 ${first.duration} 小时，再以每小时 ${second.speed} 公里的速度骑了 ${second.duration} 小时。全程平均速度是多少？`;
-}
+export const twoLegProblem = ([first, second]: TwoLegVariant): string =>
+  `一名骑车人先以每小时 ${first.speed} 公里的速度骑了 ${first.duration} 小时，再以每小时 ${second.speed} 公里的速度骑了 ${second.duration} 小时。全程平均速度是多少？`;
 
 export function checkTwoLegVariant(original: TwoLegVariant, candidate: TwoLegVariant | undefined): string | undefined {
   if (!candidate) return undefined;
-  const [first, second] = candidate;
-  const orig = original.flatMap(({ speed, duration }) => [speed, duration]);
+  const [first, second] = candidate, orig = original.flatMap(({ speed, duration }) => [speed, duration]);
   const vals = [first.speed, first.duration, second.speed, second.duration];
   if (vals.filter((v, i) => v !== orig[i]).length !== 1) return undefined;
   const combined = (first.speed * first.duration + second.speed * second.duration) / (first.duration + second.duration);
   const unweighted = (first.speed + second.speed) / 2;
-  if (!Number.isFinite(combined) || !Number.isFinite(unweighted)) return undefined;
-  if (Math.abs(combined - unweighted) <= Math.max(combined, unweighted) * Number.EPSILON * 16) return undefined;
+  if (!Number.isFinite(combined) || !Number.isFinite(unweighted) || Math.abs(combined - unweighted) <= Math.max(combined, unweighted) * Number.EPSILON * 16) return undefined;
   return twoLegProblem(candidate) + '请写出关键算式或说明理由。';
 }

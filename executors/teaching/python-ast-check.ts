@@ -315,37 +315,30 @@ function normalizeAnswer(raw: string): string {
   return text.replace(/\s+/gu, ' ').trim().replace(/\s*([=,;:/()+\-])\s*/gu, '$1');
 }
 
+export function normalizeScientificNotation(raw: string): string {
+  return raw.trim()
+    .replace(/\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u, (_, b: string | undefined, bare: string | undefined) => `e${b ?? bare}`)
+    .replace(/^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u, (_, sign: string, b: string | undefined, bare: string | undefined) => `${sign}1e${b ?? bare}`);
+}
+
 function parseNumericAnswer(normalized: string): number | null {
-  const candidate = stripOuterParens(normalized);
+  const candidate = normalizeScientificNotation(stripOuterParens(normalized));
   if (!candidate) return null;
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/u.test(candidate)) {
     const num = Number(candidate);
     return Number.isFinite(num) ? num : null;
   }
-  const sciLatex = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:\\times|\*|×|·)\s*10\s*\^\s*(?:\{([+-]?\d+)\}|([+-]?\d+))$/u.exec(candidate);
-  if (sciLatex) {
-    const num = Number(`${sciLatex[1]}e${sciLatex[2] ?? sciLatex[3]}`);
-    return Number.isFinite(num) ? num : null;
-  }
   const frac = /^([+-]?(?:\d+\.?\d*|\.\d+))\/([+-]?(?:\d+\.?\d*|\.\d+))$/u.exec(candidate);
-  if (frac?.[1] && frac[2]) {
-    const n = Number(frac[1]), d = Number(frac[2]);
-    if (Number.isFinite(n) && Number.isFinite(d) && d !== 0) {
-      const ratio = n / d;
-      return Number.isFinite(ratio) ? ratio : null;
-    }
-  }
-  return null;
+  if (!frac?.[1] || !frac[2]) return null;
+  const n = Number(frac[1]), d = Number(frac[2]);
+  const ratio = Number.isFinite(n) && Number.isFinite(d) && d !== 0 ? n / d : Number.NaN;
+  return Number.isFinite(ratio) ? ratio : null;
 }
 
-function numbersEquivalent(left: number, right: number): boolean {
-  return left === right || (Number.isFinite(left) && Number.isFinite(right) &&
-    Math.abs(left - right) <= Math.max(1e-5 * Math.max(Math.abs(left), Math.abs(right)), 1e-30));
-}
+const numbersEquivalent = (left: number, right: number) =>
+  left === right || (Number.isFinite(left) && Number.isFinite(right) && Math.abs(left - right) <= Math.max(1e-5 * Math.max(Math.abs(left), Math.abs(right)), 1e-30));
 
 type Exact = { readonly numerator: bigint; readonly denominator: bigint };
-const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
-const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
 const decimalSpelling = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 
 function decimalExact(raw: string): Exact | null {
@@ -356,17 +349,11 @@ function decimalExact(raw: string): Exact | null {
   const shift = Number(exponent || 0) - (fraction ?? leading).length;
   if (!digits || !Number.isSafeInteger(shift) || Math.abs(shift) > 512 || digits.replace(/^0+/, '').length > 512) return null;
   const coefficient = BigInt((sign === '-' ? '-' : '') + digits);
-  return shift >= 0
-    ? { numerator: coefficient * 10n ** BigInt(shift), denominator: 1n }
-    : { numerator: coefficient, denominator: 10n ** BigInt(-shift) };
+  return shift >= 0 ? { numerator: coefficient * 10n ** BigInt(shift), denominator: 1n } : { numerator: coefficient, denominator: 10n ** BigInt(-shift) };
 }
 
-/** Exact value of a normalized spelling: set roots and interval endpoints never get float slack. */
 function exactRational(raw: string): Exact | null {
-  const text = raw.normalize('NFKC').replace(/−/gu, '-').trim()
-    .replace(scientificMultiplier, (_, braced: string | undefined, bare: string | undefined) => `e${braced ?? bare}`)
-    .replace(barePower, (_, sign: string, braced: string | undefined, bare: string | undefined) => `${sign}1e${braced ?? bare}`);
-  const [left, right, extra] = text.split('/');
+  const [left, right, extra] = normalizeScientificNotation(raw.normalize('NFKC').replace(/−/gu, '-')).split('/');
   if (left === undefined || extra !== undefined) return null;
   const numerator = decimalExact(stripOuterParens(left.trim()));
   const denominator = right === undefined ? { numerator: 1n, denominator: 1n } : decimalExact(stripOuterParens(right.trim()));
@@ -375,9 +362,7 @@ function exactRational(raw: string): Exact | null {
   return value.denominator < 0n ? { numerator: -value.numerator, denominator: -value.denominator } : value;
 }
 
-function sameExact(left: Exact, right: Exact): boolean {
-  return left.numerator * right.denominator === right.numerator * left.denominator;
-}
+const sameExact = (left: Exact, right: Exact) => left.numerator * right.denominator === right.numerator * left.denominator;
 
 function atomsEquivalent(left: string, right: string, exact = false): boolean {
   const a = stripOuterParens(left), b = stripOuterParens(right);

@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactSnapshot, type Revision } from '../../../../kernel/src/host-api.ts';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
-import { issueBusCitation } from '../bus-surface.ts';
-import { decodePassageRef, encodePassageRef, extractPassageBlocks, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../passage-citation.ts';
+import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitation, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../bus-surface.ts';
 
 const ID = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
 

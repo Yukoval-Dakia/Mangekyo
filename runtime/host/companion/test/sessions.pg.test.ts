@@ -5,7 +5,7 @@ import { commandId } from '../../../../kernel/src/declarations/ids.ts';
 import type { Db } from '../../../../kernel/src/db/types.ts';
 import { parseManifest } from '../../../../kernel/src/derivations/manifest.ts';
 import { prepareTurnStreamTable, publishTurnStreamProgress } from '../../core/stream-kit.ts';
-import { registerActiveTurn, releaseActiveTurn } from '../../core/turn-cancel.ts';
+import { registerActiveTurn, releaseActiveTurn } from '../../core/session-effects.ts';
 import type { WorkRef } from '../../../../kernel/src/work/index.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

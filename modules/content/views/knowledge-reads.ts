@@ -7,21 +7,17 @@ import {
   KnowledgeEdgeBasisError, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeEdgeRevision, readKnowledgeUse,
   walkKnowledgeEdges, workspaceEntryType, type KnowledgeEdge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
+import { getOrInit } from './content-guard.ts';
 import { hasPurpose, isPlainObject } from './parse.ts';
 import { projectQuestionPrompt } from '../question-verification.ts';
 
 /** The host binds read to one snapshot, the actual recipient, and the requested purpose. */
 export type KnowledgeReadAccess = AssetReadContext & {
-  readonly purpose: string;
-  readonly recipient: string;
+  readonly purpose: string; readonly recipient: string;
   readonly isUnavailable: (error: unknown) => boolean;
   readonly reopenLegacyQuestion?: (use: KnowledgeSourceUse) => Promise<boolean>;
 };
-
-export type ProofDependencyAccess = {
-  readonly dependenciesFor?: (witness: BusWitness) => readonly BusWitness[];
-};
-
+export type ProofDependencyAccess = { readonly dependenciesFor?: (witness: BusWitness) => readonly BusWitness[] };
 type CandidateSet = { readonly edgeIds: readonly FactId[]; readonly complete: boolean };
 
 export const isKnowledgeUnavailable = (access: Pick<KnowledgeReadAccess, 'isUnavailable'>, error: unknown): boolean =>
@@ -33,22 +29,17 @@ export const validPurposes = (value: unknown): value is readonly string[] =>
   value.every(item => typeof item === 'string' && item.isWellFormed() && item.trim().length > 0);
 
 function normalizeWitness(input: unknown): BusWitness | undefined {
-  if (!isPlainObject(input)) return undefined;
-  let id: FactId;
-  try {
-    id = factId(input.id as string);
-  } catch {
-    return undefined;
-  }
-  if (typeof input.learner !== 'string' || !input.learner.trim() ||
+  if (!isPlainObject(input) || typeof input.learner !== 'string' || !input.learner.trim() ||
       typeof input.rev !== 'number' || !Number.isSafeInteger(input.rev) || input.rev < 1 ||
       typeof input.type !== 'string' || !input.type.trim() ||
       (input.mode !== 'pinned' && input.mode !== 'following') ||
       typeof input.accessEpoch !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(input.accessEpoch)) return undefined;
-  return {
-    learner: input.learner as BusWitness['learner'], id, rev: input.rev as BusWitness['rev'],
-    type: input.type, mode: input.mode, accessEpoch: input.accessEpoch as Tick,
-  };
+  try {
+    return {
+      learner: input.learner as BusWitness['learner'], id: factId(input.id as string), rev: input.rev as BusWitness['rev'],
+      type: input.type, mode: input.mode, accessEpoch: input.accessEpoch as Tick,
+    };
+  } catch { return undefined; }
 }
 
 export function proofReader(access: KnowledgeReadAccess & ProofDependencyAccess, strict = false) {
@@ -56,30 +47,24 @@ export function proofReader(access: KnowledgeReadAccess & ProofDependencyAccess,
   return (witnesses: Map<string, BusWitness>) => ({
     async fact<Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]): Promise<FactSnapshot<Value>> {
       const scoped = strict && options.mode === 'pinned'
-        ? { ...options, requirePurpose: options.requirePurpose ?? access.purpose }
-        : options;
+        ? { ...options, requirePurpose: options.requirePurpose ?? access.purpose } : options;
       const key = JSON.stringify([id, scoped.mode, scoped.mode === 'pinned' ? [scoped.rev, scoped.requirePurpose] : null]);
-      let pending = cache.get(key);
-      if (!pending) {
-        pending = access.read.fact(id, scoped).then(fact => {
-          const rawWitness = { ...fact?.ref, type: fact?.type, accessEpoch: fact?.accessEpoch, mode: scoped.mode };
-          if (!strict) {
-            const witness = rawWitness as BusWitness;
-            return { fact, proofs: [witness, ...(access.dependenciesFor?.(witness) ?? [])] };
-          }
-          if (!fact?.ref || fact.ref.learner !== access.learner ||
-              !validPurposes(fact.purpose) || !hasPurpose(fact.purpose, access.purpose)) {
-            throw new KnowledgeEdgeBasisError('事实用途或归属未获授权。');
-          }
-          const witness = normalizeWitness(rawWitness);
-          if (!witness) throw new KnowledgeEdgeBasisError('事实证明字段不完整。');
-          const rawDeps = access.dependenciesFor?.(witness);
-          const deps = Array.isArray(rawDeps) ? rawDeps.map(normalizeWitness).filter((item): item is BusWitness => item !== undefined) : [];
-          return { fact, proofs: [witness, ...deps] };
-        });
-        cache.set(key, pending);
-      }
-      const { fact, proofs } = await pending;
+      const { fact, proofs } = await getOrInit(cache, key, () => access.read.fact(id, scoped).then(fact => {
+        const rawWitness = { ...fact?.ref, type: fact?.type, accessEpoch: fact?.accessEpoch, mode: scoped.mode };
+        if (!strict) {
+          const witness = rawWitness as BusWitness;
+          return { fact, proofs: [witness, ...(access.dependenciesFor?.(witness) ?? [])] };
+        }
+        if (!fact?.ref || fact.ref.learner !== access.learner ||
+            !validPurposes(fact.purpose) || !hasPurpose(fact.purpose, access.purpose)) {
+          throw new KnowledgeEdgeBasisError('事实用途或归属未获授权。');
+        }
+        const witness = normalizeWitness(rawWitness);
+        if (!witness) throw new KnowledgeEdgeBasisError('事实证明字段不完整。');
+        const rawDeps = access.dependenciesFor?.(witness);
+        const deps = Array.isArray(rawDeps) ? rawDeps.map(normalizeWitness).filter((item): item is BusWitness => item !== undefined) : [];
+        return { fact, proofs: [witness, ...deps] };
+      }));
       for (const proof of proofs) witnesses.set(`${knowledgeUseKey(proof)}:${proof.type}:${proof.mode}`, proof);
       return fact as FactSnapshot<Value>;
     },

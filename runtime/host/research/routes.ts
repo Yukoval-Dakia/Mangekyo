@@ -2,13 +2,11 @@ import type { Db, DurableJobManager } from '../../../kernel/src/host-api.ts';
 import type { RoutePack } from '../core/context.ts';
 import { studioLearner } from '../core/identity.ts';
 import { openFacultyDraftShelf } from './faculty-artifacts.ts';
-import type { openPlaybookEffectiveness } from './playbook-effectiveness.ts';
+import type { openPlaybookEffectiveness, openStandingMandates } from './faculty-orchestrator.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
 import type { openResearch } from './research.ts';
-import { retentionComparisonWork, type openRetentionComparison } from './retention-comparison.ts';
-import type { openRetention } from './retention.ts';
+import { retentionComparisonWork, type openRetention, type openRetentionComparison } from './retention.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from './shadow-pk.ts';
-import type { openStandingMandates } from './standing-mandate.ts';
 import type { openTransparency } from './transparency.ts';
 
 export type ResearchRouteDeps = {

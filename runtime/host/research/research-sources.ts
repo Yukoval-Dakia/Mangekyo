@@ -1,7 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import {
-  commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction,
-} from '../../../kernel/src/index.ts';
+import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
 import { independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '../../../modules/companion/research.ts';

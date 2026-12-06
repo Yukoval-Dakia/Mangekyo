@@ -34,28 +34,28 @@
   },
   "lineBudgets": {
     "kernel": 7628,
-    "runtimeTotal": 26285,
+    "runtimeTotal": 24942,
     "surfacesShared": 1994,
     "surfacesWeb": 45438,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
-      "activity": 11791,
-      "capture": 7946,
+      "activity": 10737,
+      "capture": 7283,
       "companion": 5613,
-      "content": 11873,
+      "content": 10790,
       "learner": 10212,
       "plan": 6795
     },
     "executors": {
       "agent-platform": 2667,
-      "code-sandbox": 1009,
+      "code-sandbox": 1001,
       "connectors": 2024,
       "document-extraction": 3332,
       "llm-transport": 3112,
-      "memory-engine": 2072,
+      "memory-engine": 2062,
       "python-deriver": 968,
-      "teaching": 7936,
+      "teaching": 6719,
       "temporal": 1519
     }
   },
@@ -66,10 +66,10 @@
   },
   "semanticRatchets": {
     "fakeModuleExports": 0,
-    "nonKernelRawSqlCalls": 158,
+    "nonKernelRawSqlCalls": 89,
     "nonKernelCoreDmlWrites": 0,
     "smuggledHostFiles": 0,
-    "modulePortsBags": 29,
+    "modulePortsBags": 26,
     "studioServiceLocatorCalls": 0
   },
   "semanticTargets": {

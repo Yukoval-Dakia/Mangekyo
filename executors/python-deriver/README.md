@@ -1,16 +1,15 @@
 # @mangekyo/python-deriver
 
-The long-lived pure-computation worker uses line-delimited JSON (kernel design §11).
+The long-lived pure-computation worker uses line-delimited JSON (`docs/ARCHITECTURE.md`, `docs/adr/0003-typescript-control-plane-polyglot-derivers.md`).
 The TypeScript caller awaits `createPythonDeriverHost().derive(deriver, input)`
 and closes the host during shutdown.
 
 | Deriver route | Method version |
 | --- | --- |
-| `learner/cognition@3` | `cognition@3` (an independent correct answer with confidence ≤0.35 contributes one quarter of its positive mastery and stability gain) |
-| `learner/cognition@2` | `cognition@2` (graded exposure, error stage and high-confidence probes) |
-| `learner/cognition@1` | `cognition@1` |
-| `learner/retention-forecast@1` | `dimensioned-retention@1` |
+| `learner/cognition@6.1` | `cognition@6.1` (Dynamic State-Space EKF-IRT + Dual-Track FSRS + bidirectional FIRe, shipped prior bundle) |
+| `learner/cognition@6` | `cognition@6` (Dynamic State-Space EKF-IRT + Dual-Track FSRS baseline route) |
 | `learner/intervention-lift@1` | `intervention-lift@1` |
+| `learner/intervention-lift@2` | `intervention-lift@2` |
 | `plan/exam-pacing@1` | `plan/exam-pacing@1` |
 | `plan/exam-pacing@2` | `plan/exam-pacing@2` (one submission’s item time-value bar) |
 

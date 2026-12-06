@@ -8,7 +8,7 @@ const root = mkdtempSync(join(tmpdir(), 'mangekyo-tts-settings-'));
 process.env.MANGEKYO_TTS_SETTINGS_FILE = join(root, 'tts.json');
 process.env.MANGEKYO_SETTINGS_FILE = join(root, 'provider.json');
 
-const { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, defaultTtsSettings } = await import('../../core/tts-settings.ts');
+const { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, defaultTtsSettings } = await import('../tts-route.ts');
 
 afterEach(() => {
   delete process.env.MANGEKYO_TTS_BASE_URL;
@@ -75,7 +75,7 @@ function response(body: unknown, status = 200) {
   return new Response(body instanceof Buffer || body instanceof Uint8Array ? body : typeof body === 'string' ? body : JSON.stringify(body), { status });
 }
 async function withServer<T>(fetchImpl: typeof fetch, run: (origin: string) => Promise<T>, upstreamIp = '93.184.216.34', carePaused = async () => false) {
-  const { createHostCoreHttp } = await import('../../core/http.ts');
+  const { createHostCoreHttp } = await import('../../companion/http.ts');
   const { createTtsRoutePack } = await import('../tts-route.ts');
   const { createServer } = await import('node:net');
   const port = await new Promise<number>((resolve, reject) => {

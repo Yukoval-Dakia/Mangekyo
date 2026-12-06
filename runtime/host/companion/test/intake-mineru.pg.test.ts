@@ -9,7 +9,7 @@ import { aroundAll, describe, expect, it, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, runEffect, type WorkRef } from '../../../../kernel/src/work/index.ts';
 import { slotType, stableId, studioLearner } from '../../core/identity.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
-import { cloudIntakeRoute, openCloudIntakeWork, type MineruClient } from '../../core/intake-cloud.ts';
+import { cloudIntakeRoute, openCloudIntakeWork, type MineruClient } from '../../core/intake.ts';
 import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { loadStudioTestModules } from './modules.ts';

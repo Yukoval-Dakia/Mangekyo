@@ -1,13 +1,6 @@
-import {
-  createCommandReadContext, factId, FactNotFoundError, isFactUnavailable,
-  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
-} from '@mangekyo/kernel';
-import {
-  assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, refreshPurposeOnlyTeachingSources,
-} from '@mangekyo/module-content/views/asset-contract';
-import {
-  openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification,
-} from '@mangekyo/module-content/views/question-release';
+import { createCommandReadContext, factId, FactNotFoundError, isFactUnavailable, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import { assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, refreshPurposeOnlyTeachingSources } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
 import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, openFactOrNull, textValue, tryOr, unknownFieldsParser } from './validation.ts';
@@ -42,8 +35,7 @@ function uniqueTexts(raw: unknown, label: string, maxCount: number, check: (s: s
 }
 
 export function parseProposal(row: Record<string, unknown>) {
-  fields(row, 'requestId', 'need', 'durationMinutes', 'coverage', 'questionRefs',
-    'conceptIds', 'errorStageFocus', 'excludeQuestionIds', 'targetNovelty');
+  fields(row, 'requestId', 'need', 'durationMinutes', 'coverage', 'questionRefs', 'conceptIds', 'errorStageFocus', 'excludeQuestionIds', 'targetNovelty');
   const { durationMinutes } = row;
   const need = text(row.need, '练习需求').trim();
   const coverage = uniqueTexts(row.coverage, '覆盖目标', 20, v => v.length <= 120);
@@ -52,15 +44,14 @@ export function parseProposal(row: Record<string, unknown>) {
   const errorStageFocus = uniqueTexts(row.errorStageFocus, '错因阶段', 5, s => VALID_ERROR_STAGES.has(s));
   const excludeQuestionIds = uniqueTexts(row.excludeQuestionIds, '排除题目', 50, id => id.length > 0 && id.length <= 120);
   const targetNovelty = row.targetNovelty === undefined ? undefined : text(row.targetNovelty, '新颖度目标').trim();
-  if (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 ||
-      durationMinutes > 240 || need.length > 500 || questionRefs.length > 20 ||
-      new Set(questionRefs.map(ref => ref.id)).size !== questionRefs.length ||
-      (targetNovelty !== undefined && !VALID_NOVELTIES.has(targetNovelty))) throw new Error('练习范围或时长无效。');
+  if (typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 240 || need.length > 500 ||
+      questionRefs.length > 20 || new Set(questionRefs.map(ref => ref.id)).size !== questionRefs.length || (targetNovelty !== undefined && !VALID_NOVELTIES.has(targetNovelty))) {
+    throw new Error('练习范围或时长无效。');
+  }
   return {
     requestId: workbookRequestId(row.requestId), need, durationMinutes, coverage, questionRefs,
     ...(conceptIds.length ? { conceptIds } : {}), ...(errorStageFocus.length ? { errorStageFocus } : {}),
-    ...(excludeQuestionIds.length ? { excludeQuestionIds } : {}),
-    ...(targetNovelty !== undefined ? { targetNovelty: targetNovelty as 'same' | 'isomorphic' | 'transfer' } : {}),
+    ...(excludeQuestionIds.length ? { excludeQuestionIds } : {}), ...(targetNovelty !== undefined ? { targetNovelty: targetNovelty as 'same' | 'isomorphic' | 'transfer' } : {}),
   };
 }
 
@@ -96,8 +87,7 @@ export async function inspectBankQuestion(read: ReadContext, id: FactId, pinned?
   let reviewed = false;
   if (status === 'needs_verification') {
     try {
-      const ref = { learner: fact.ref.learner, type: questionVerificationType, key: questionVerificationKey(stored.version) };
-      const { outcome } = await read.slot<QuestionVerification>(ref, { mode: 'following' });
+      const { outcome } = await read.slot<QuestionVerification>({ learner: fact.ref.learner, type: questionVerificationType, key: questionVerificationKey(stored.version) }, { mode: 'following' });
       reviewed = outcome.kind === 'value' && outcome.value.status === 'needs-review';
       if (outcome.kind === 'value' && outcome.value.status === 'ready') {
         const { contract } = await openQuestionForRelease(read, id, use);
@@ -111,13 +101,10 @@ export async function inspectBankQuestion(read: ReadContext, id: FactId, pinned?
   return { public: { ...stored.public, status }, version: stored.version, reviewed };
 }
 
-export async function inspectPurposeGrantedBankQuestion(
-  storage: Pick<ReadContext, 'fact'>, teaching: ReadContext, fact: FactSnapshot, pinned?: QuestionRef['rev'],
-) {
+export async function inspectPurposeGrantedBankQuestion(storage: Pick<ReadContext, 'fact'>, teaching: ReadContext, fact: FactSnapshot, pinned?: QuestionRef['rev']) {
   const stored = await inspectStoredBankQuestion(storage, fact, pinned);
   if (!stored) return;
-  const basis = await refreshPurposeOnlyTeachingSources(storage, questionAsset(fact.value).basis ?? []);
-  await checkQuestionTeachingSources(teaching, { basis });
+  await checkQuestionTeachingSources(teaching, { basis: await refreshPurposeOnlyTeachingSources(storage, questionAsset(fact.value).basis ?? []) });
   return { ...stored, reviewed: false };
 }
 
@@ -131,43 +118,39 @@ export async function inspectTeachingBankQuestion(
 ): Promise<NonNullable<Awaited<ReturnType<typeof inspectBankQuestion>>> | undefined> {
   const fact = await openFactOrNull(storage, id, { mode: 'following' }, isUnavailableFact);
   if (!fact || fact.type !== assetType || !allowsPurpose(fact.purpose, 'teaching')) return;
-  try {
-    return await inspectBankQuestion(teaching, id, pinned);
-  } catch (error) {
+  try { return await inspectBankQuestion(teaching, id, pinned); }
+  catch (error) {
     if (!basisChanged(error) && !isUnavailableFact(error)) throw error;
-    return inspectPurposeGrantedBankQuestion(storage, teaching, fact, pinned).catch(fallbackError => {
-      if (isFactUnavailable(fallbackError) || basisChanged(fallbackError)) return undefined;
-      throw fallbackError;
+    return inspectPurposeGrantedBankQuestion(storage, teaching, fact, pinned).catch(e => {
+      if (isFactUnavailable(e) || basisChanged(e)) return undefined;
+      throw e;
     });
   }
 }
 
 export async function storedIqdbQuestionView(
-  tx: ReadTransaction,
-  { id, purposes, teachingOnly, teachingPurpose }: { id: FactId; purposes: readonly string[]; teachingOnly: boolean; teachingPurpose: string },
+  tx: ReadTransaction, { id, purposes, teachingOnly, teachingPurpose }: { id: FactId; purposes: readonly string[]; teachingOnly: boolean; teachingPurpose: string },
 ) {
   const storage = createCommandReadContext(tx, 'storage');
   const fact = await openFactOrNull(storage, id);
-  const stored = fact ? await inspectStoredBankQuestion(storage, fact).catch(error => {
-    if (isFactUnavailable(error)) return;
-    throw error;
+  const stored = fact ? await inspectStoredBankQuestion(storage, fact).catch(e => {
+    if (isFactUnavailable(e)) return;
+    throw e;
   }) : undefined;
   if (!fact || !stored) return;
   if (!allowsPurpose(purposes, 'teaching')) return teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
-  const opened = await inspectPurposeGrantedBankQuestion(storage, createCommandReadContext(tx, teachingPurpose), fact).catch(error => {
-    if (isFactUnavailable(error) || basisChanged(error)) return;
-    throw error;
+  const opened = await inspectPurposeGrantedBankQuestion(storage, createCommandReadContext(tx, teachingPurpose), fact).catch(e => {
+    if (isFactUnavailable(e) || basisChanged(e)) return;
+    throw e;
   });
   return opened ? { view: opened, teachingAuthorized: true } : teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
 }
 
-export const selectBankQuestions = (
-  input: ReturnType<typeof parseProposal>, questions: readonly { id: FactId; rev: QuestionRef['rev']; title: string; prompt: string }[],
-) => questions.filter(q => [input.need, ...input.coverage].some(term => mentions(q, term))).slice(0, 20).map(({ id, rev }) => ({ id, rev }));
+export const selectBankQuestions = (input: ReturnType<typeof parseProposal>, questions: readonly { id: FactId; rev: QuestionRef['rev']; title: string; prompt: string }[]) =>
+  questions.filter(q => [input.need, ...input.coverage].some(term => mentions(q, term))).slice(0, 20).map(({ id, rev }) => ({ id, rev }));
 
 export function questionSourceMaterialIds(question: FactSnapshot, metadata: FactSnapshot): ReadonlySet<FactId> {
-  const asset = questionAsset(question.value);
-  const draft = parseQuestionMetaDraft(metadata.value);
+  const [asset, draft] = [questionAsset(question.value), parseQuestionMetaDraft(metadata.value)];
   if (draft.id !== question.ref.id || draft.expectedRev !== question.ref.rev) throw new Error('题目活元信息与题版不匹配。');
   return new Set([...asset.basis ?? [], ...draft.basis].filter(source => source.type === 'activity.textMaterial').map(source => source.id));
 }
@@ -178,9 +161,8 @@ export function bankProposalView(
 ) {
   const issue = selected.length > 0 && selected.length === requested.length && selected.every(entry => entry.public.status === 'release_ready');
   const gaps = [
-    'duration_unestimated', ...(input.coverage.length ? ['coverage_unconfirmed'] : []),
-    ...(!requested.length ? ['no_matching_question'] : []), ...(selected.length !== requested.length ? ['question_unavailable'] : []),
-    ...selected.flatMap(({ public: q }) => q.status === 'release_ready' ? [] : [q.status]),
+    'duration_unestimated', ...(input.coverage.length ? ['coverage_unconfirmed'] : []), ...(!requested.length ? ['no_matching_question'] : []),
+    ...(selected.length !== requested.length ? ['question_unavailable'] : []), ...selected.flatMap(({ public: q }) => q.status === 'release_ready' ? [] : [q.status]),
   ];
   return {
     ...input, proposalId, questionRefs: selected.map(({ public: { id, rev } }) => ({ id, rev })),

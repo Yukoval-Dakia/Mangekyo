@@ -1,36 +1,255 @@
+import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
+import { toolFailure } from '../../../executors/teaching/learning-tools.ts';
 import type { PreparedPythonAttempts } from '../../../executors/teaching/skills/companion-skill.ts';
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
-import { observationToolInput, parseOpenLearningArgs, presentationTool, validateWorkspaceToolArgs, workspaceStoredReceipt, workspaceWriteResult, type ReceiveStudyImage, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
+import { observationToolInput, openLearningSearchNext, parseOpenLearningArgs, presentationTool, validateWorkspaceToolArgs, workspaceStoredReceipt, workspaceWriteResult, type ImageCrop, type OpenLearningArgs, type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { commandId, factId, isFactUnavailable, isJson, isKernelErrorKind, stableId, type Db, type ExternalSourceRecipient, type FactSnapshot, type Json, type Manifest, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
+import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
+import { commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson, isKernelErrorKind, readable, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type LearnerHost, type Manifest, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
+import { validateInteractiveArtifactV1 } from '../../../kernel/src/presentation-contract.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
+import { materialType } from '../../../modules/activity/library-values.ts';
 import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '../../../modules/activity/views/workbook-values.ts';
+import { projectOpenedLearning, type OpenedLearningRecord } from '../../../modules/activity/workspace-source-projection.ts';
 import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError, workspaceProofKey, type WorkspaceWitness } from '../../../modules/activity/workspace-values.ts';
+import { intakeFactType, type IntakeOriginal } from '../../../modules/capture/views/intake-document.ts';
 import { openedAnswerCitations } from '../../../modules/companion/belief.ts';
 import type { ActivityCitation } from '../../../modules/companion/understanding.ts';
+import { AssetBasisError, assetType } from '../../../modules/content/views/asset-contract.ts';
+import { parseSaveQuestion, QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
+import { questionMetaDraftId, questionStateId } from '../../../modules/content/views/question-state.ts';
 import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
+import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '../../../modules/content/workspace-slice.ts';
+import { projectAgentRecordFlow } from '../../../modules/learner/views/record-flow.ts';
 import { goalType } from '../../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';
-import type { ReadArtifactAssessmentWitness } from '../classroom-workbook/artifact-assessment.ts';
-import { cropIntakeImage, planIntakeImage, type IntakeImage } from '../classroom-workbook/intake-image.ts';
+import type { ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { mountArtifact } from '../classroom-workbook/presentation-store.ts';
-import { openLearningBatch } from '../classroom-workbook/workspace-open.ts';
+import { readWorkbookDiagnosis } from '../classroom-workbook/workbook-diagnosis.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
-import { purpose, studioHost, studioLearner, studioModule, toWitness, ulidExact } from '../core/identity.ts';
+import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
+import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitness, ulidExact } from '../core/identity.ts';
+import { openIntakeObjects } from '../core/intake-lifecycle.ts';
+import { intakeTextOf } from '../core/reading.ts';
+import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '../core/studio-reads.ts';
-import { openWorkspaceQuestion, type DraftWitness } from '../knowledge/workspace-question.ts';
-import { openWorkspaceRelation } from '../knowledge/workspace-relation.ts';
-import { openWorkspaceTextbook } from '../knowledge/workspace-textbook.ts';
+import { openWorkspaceRelation } from '../knowledge/organizer.ts';
+import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
 import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
-import { readPythonAttempts } from '../research/python-attempts.ts';
+import { readPythonAttempts } from './learning-sdk.ts';
 import { workspaceAssessmentBasis, workspaceRead, workspaceSearch, type WorkspaceAssessmentBasis } from '../research/workspace-read.ts';
 import type { OpenedCurrentLearningObject } from './current-learning-object.ts';
-import { reopenWorkspaceBasis } from './workspace-receipts.ts';
+
+export type DraftWitness = { id: FactId; rev: number; epoch: Tick };
+type IntakeImage = { sourceRef: SourceRefV1; title: string; crop?: ImageCrop; original: Pick<IntakeOriginal, 'size' | 'sha256' | 'mediaType'> };
+type QuestionReceipt = { id: string; rev: number; title: string; question: { status: 'saved'; undo_token: string } | { status: 'proposed'; proposalId: string } };
+
+async function unreadable(tx: ReadTransaction, id: string, known: boolean, maySend: WorkspaceSourceRecipient) {
+  if (!known) return learningToolError('not_found', 'refs', '未能定位可打开的学习对象。', openLearningSearchNext);
+  const stale = await readable(async () => {
+    const current = await teachingRead(tx).fact(factId(id), { mode: 'following' });
+    return maySend(current) ? learningToolError('basis_stale', 'refs', '所选版本或其依据当前不可用。', openLearningSearchNext) : undefined;
+  });
+  return stale ?? learningToolError('access_revoked', 'refs', '此前读到的记录当前不可读。', openLearningSearchNext);
+}
+
+async function planIntakeImage(
+  tx: ReadTransaction, input: string, crop: ImageCrop | undefined,
+  access: { known: (id: string) => boolean; maySend: WorkspaceSourceRecipient; track: SourceTrack },
+) {
+  const ref = parseLearningReference(input);
+  if (!ref || (typeof ref !== 'string' && (ref.fact.type !== materialType || ref.anchor.kind !== 'whole'))) return learningToolError('invalid_args', 'refs', '请使用交入材料 id 或其整份 sourceRef。');
+  const id = typeof ref === 'string' ? ref : ref.fact.id;
+  const witnesses: FactSnapshot[] = [];
+  const source = await resolveSource(tx, ref, { recipient: 'workspace', maySend: access.maySend, track: f => witnesses.push(f) });
+  if (!source) return unreadable(tx, id, access.known(id), access.maySend);
+  const { sourceRef, title } = source;
+  const document = witnesses.find(f => f.type === intakeFactType && f.ref.id === sourceRef.textFact?.id);
+  if (sourceRef.fact.type !== materialType || !document) return learningToolError('image_unavailable', 'refs', '请使用带 PNG 或 JPEG 原件的交入材料。');
+  const { mediaType, size, sha256 } = intakeTextOf(document).original;
+  if (mediaType !== 'image/png' && mediaType !== 'image/jpeg') return learningToolError('image_unavailable', 'refs', '原图裁剪目前支持 PNG 和 JPEG。');
+  witnesses.forEach(w => access.track(w, 'pinned'));
+  return { sourceRef, title, original: { mediaType, size, sha256 }, ...(crop && { crop }) } satisfies IntakeImage;
+}
+
+async function cropIntakeImage(db: Db, { sourceRef, title, original, crop }: IntakeImage): Promise<{ value: unknown; image?: StudyImage }> {
+  const unavailable = () => ({ value: learningToolError('image_unavailable', 'refs', '无法读取这份 PNG 或 JPEG 原件，原图上限为 1600 万像素。') });
+  try {
+    const decoded = await readDocumentImage(await openIntakeObjects(db).read(sourceRef.fact.id, original), original.mediaType, crop, { maxInputPixels: 16_000_000, maxCropBytes: 1100 * 1024 });
+    if (decoded.kind === 'unavailable') return unavailable();
+    if (decoded.kind === 'too_large') return { value: learningToolError('image_unavailable', 'crop', '裁剪图超过大小上限，请缩小区域。') };
+    const { width, height } = decoded;
+    if (decoded.kind === 'out_of_bounds') {
+      return { value: learningToolError('invalid_args', 'crop', `裁剪区域须完全位于 ${width} × ${height} 像素的原图内。`, { tool: 'open_learning', args: { refs: JSON.stringify(sourceRef), part: 'image_crop' }, why: '先确认原图尺寸再选择区域。' }) };
+    }
+    const item = { id: sourceRef.fact.id, rev: sourceRef.fact.rev, title, sourceRef, part: { kind: 'image_crop', ...(crop && { crop }) }, width, height, content: crop ? '所选区域见本次工具结果配套的图像。' : '请用原件编码像素坐标选择要读取的矩形区域。' };
+    return { value: { ok: true, items: [item] }, ...(decoded.image ? { image: decoded.image } : {}) };
+  } catch { return unavailable(); }
+}
+
+async function openLearningBatch(
+  tx: ReadTransaction, args: OpenLearningArgs,
+  access: {
+    known: (id: string) => boolean; maySend: WorkspaceSourceRecipient; track: SourceTrack;
+    currentObject?: { alias: string; sourceRef: SourceRefV1 } | undefined;
+    trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
+  },
+  read: (id: string, track: SourceTrack) => Promise<string>,
+) {
+  let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
+  const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: access.maySend }));
+  const openOne = async (input: string) => {
+    const current = access.currentObject?.alias === input ? access.currentObject.sourceRef : undefined;
+    if ((input === 'current_attempt' || input === 'current_page') && !current) return learningToolError('not_found', 'refs', '本轮没有绑定这个当前学习对象。', openLearningSearchNext);
+    const ref = current ?? parseLearningReference(input);
+    if (!ref) return learningToolError('invalid_args', 'refs', '请使用 id 或 sourceRef。', openLearningSearchNext);
+    const id = typeof ref === 'string' ? ref : ref.fact.id;
+    const witnesses: Parameters<SourceTrack>[] = [];
+    const track: SourceTrack = (...w) => { witnesses.push(w); };
+    if (args.lens === 'diagnose') {
+      const diagnosis = await readWorkbookDiagnosis(tx, ref, { maySend: access.maySend, track, ...(access.trackAssessment ? { trackAssessment: access.trackAssessment } : {}) });
+      if (!diagnosis) return learningToolError(access.known(id) ? 'basis_stale' : 'not_found', 'refs', '没有可用于诊断的已交卷作答及获准题源。');
+      for (const witness of witnesses) access.track(...witness);
+      return { ok: true as const, ...diagnosis };
+    }
+    const value = JSON.parse(await read(current ? JSON.stringify(current) : input, track)) as OpenedLearningRecord;
+    if (value.error || !value.sourceRef) return unreadable(tx, id, access.known(id), access.maySend);
+    const root = witnesses.find(([fact]) => fact.ref.id === id && fact.ref.rev === value.sourceRef?.fact.rev)?.[0];
+    const result = root ? projectOpenedLearning(value, root, args.part) ?? learningToolError('not_found', 'part', args.part.kind === 'block' ? '未找到所选教材块。' : '没有找到所选题项。', openLearningSearchNext) : value;
+    if (result.ok !== false) {
+      for (const [fact, mode] of witnesses) access.track(fact, fact === root && fact.type === textbookPageType ? 'pinned' : mode);
+      const { snap, snapshots } = await getFlowSnap();
+      const agentFlow = projectAgentRecordFlow(id, snap);
+      if (agentFlow && agentFlow.witnessFactIds.every(fid => snapshots.has(fid))) {
+        const { witnessFactIds, ...flow } = agentFlow;
+        for (const fid of witnessFactIds) if (fid !== id || root?.type !== textbookPageType) access.track(snapshots.get(fid)!, 'following');
+        return { ...result, flow };
+      }
+    }
+    return result;
+  };
+  const items = [];
+  for (const input of args.refs) items.push(await openOne(input));
+  const failureCode = pickOpenLearningBatchFailure(items);
+  return { items, ...(failureCode ? learningToolError(failureCode as Parameters<typeof learningToolError>[0], 'refs', '部分或全部引用未打开，详见逐项结果。') : { ok: true }) };
+}
+
+function parseQuestionRefId(ref: string): FactId {
+  try { return factId(ref); } catch { /* try wire json */ }
+  try {
+    const wire = JSON.parse(ref) as { fact?: { id?: unknown } };
+    if (typeof wire.fact?.id === 'string') return factId(wire.fact.id);
+  } catch { /* fall through */ }
+  throw new QuestionAuthoringError('invalid_args', 'ref', '题目标识无效。');
+}
+
+function openWorkspaceQuestion(
+  db: Db, turn: string, maySend: WorkspaceSourceRecipient, authorize: (tx: ReadTransaction) => Promise<void>,
+  witnesses: () => DraftWitness[], saved?: (receipt: QuestionReceipt, command: string) => void,
+) {
+  const host = studioHost(db, { actor: 'companion' });
+  const schema = { tool: 'find_tools', args: { query: 'save_question' } };
+  return async (args: Record<string, unknown>, step: number) => {
+    try {
+      const parsed = parseSaveQuestion(args);
+      const id = parsed.kind === 'create' ? factId(stableId('learning-question', turn, String(step))) : parseQuestionRefId(parsed.ref);
+      const interaction = parsed.kind === 'create' ? parsed.question.interaction : parsed.patch.interaction;
+      if (interaction !== undefined && !validateInteractiveArtifactV1(interaction).ok) throw new QuestionAuthoringError('invalid_args', 'interaction', '交互题面无效。');
+      const pins = [...new Map(witnesses().map(w => [`${w.id}:${w.rev}`, w])).values()];
+      const opened = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
+        const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
+        await authorize(tx);
+        const reopened = await Promise.all(pins.filter(w => parsed.kind === 'create' || w.id !== id).map(async w => ({
+          ...w, type: (await read.reopen({ id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'pinned' })).type,
+        })));
+        if (parsed.kind === 'create') return { pins: reopened };
+        const targetPin = pins.find(w => w.id === id && w.rev === parsed.expected_rev) ?? pins.filter(w => w.id === id).at(-1);
+        if (!targetPin) return { pins: reopened, notOpened: true as const };
+        let commandPurpose = purpose;
+        const targetFact = await read.reopen({ id: targetPin.id, rev: targetPin.rev, accessEpoch: targetPin.epoch, mode: 'pinned' }).catch(async error => {
+          if (!isFactReadDenied(error) || error.reason !== 'purpose') throw error;
+          const stored = await createAuthorizedFactReader(tx, 'storage', maySend).fact(targetPin.id, { mode: 'pinned', rev: targetPin.rev as Revision });
+          if (stored.purpose.includes(purpose) || stored.purpose.includes('all') || stored.type !== assetType || stored.accessEpoch !== targetPin.epoch || !(await isUneditedCompanionDraft(tx, targetPin.id))) throw error;
+          commandPurpose = 'storage';
+          return stored;
+        });
+        if (targetFact.type !== assetType || targetFact.ref.rev !== parsed.expected_rev) return { pins: reopened, versionConflict: true as const };
+        const metaSnap = !Object.keys(parsed.patch).length
+          ? await createAuthorizedFactReader(tx, commandPurpose, maySend)
+              .fact(await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }), { mode: 'following' })
+              .catch(e => (isFactNotFound(e) ? undefined : Promise.reject(e)))
+          : undefined;
+        const targetTitle = typeof targetFact.value === 'object' && targetFact.value !== null ? String((targetFact.value as { title?: unknown }).title ?? '题目草稿') : '题目草稿';
+        return { pins: reopened, commandPurpose, target: { epoch: targetFact.accessEpoch, targetTitle, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) } };
+      });
+      if ('notOpened' in opened) return toolFailure('evidence_not_opened', '请先打开本轮要修订的题目。', schema);
+      if ('versionConflict' in opened) return toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
+      const commandPurpose = 'commandPurpose' in opened ? opened.commandPurpose! : purpose;
+      const draftIds = commandPurpose === 'storage' && parsed.kind === 'revise' ? new Set<FactId>([
+        id, await questionStateId(id),
+        await questionMetaDraftId({ learner: studioLearner, id, rev: parsed.expected_rev }),
+        await questionMetaDraftId({ learner: studioLearner, id, rev: (parsed.expected_rev + 1) as Revision }),
+      ]) : null;
+      const handle = host.boundHandler([await studioModule('content')], createStudioCommandHooks({ afterFactsChanged: authorize }), undefined, {
+        bindCommandRead: (tx, _req, base) => {
+          const teachingReader = createExternalSourceReader(tx, { purpose, recipient: maySend });
+          const draftReader = draftIds ? createAuthorizedFactReader(tx, 'storage', maySend) : teachingReader;
+          return { ...base, fact: ((fid, opts) => (draftIds?.has(fid) ? draftReader : teachingReader).fact(fid, opts)) as typeof base.fact };
+        },
+      });
+      await host.snapshot(authorize);
+      const commands = buildWorkspaceQuestionCommands(parsed, {
+        id, learner: studioLearner, basis: opened.pins.filter(w => w.id !== id),
+        ...(opened.target?.epoch === undefined ? {} : { questionEpoch: opened.target.epoch }),
+        ...(opened.target?.expectedMetaRev === undefined ? {} : { expectedMetaRev: opened.target.expectedMetaRev as Revision }),
+      });
+      const cmdKey = (k: string) => commandId(stableId('learning-question-command', turn, String(step), k));
+      let rev = parsed.kind === 'revise' ? parsed.expected_rev : 1;
+      let metaProposalId: string | undefined;
+      let executedKey: string | undefined;
+      for (const command of commands.commands) {
+        const receipt = await handle({ actor: 'companion', purpose: commandPurpose, id: cmdKey(command.key), type: command.type, input: command.input });
+        rev = receipt.wrote.find(w => w.id === id)?.rev ?? rev;
+        if (command.type === 'content.proposeQuestionMeta' && receipt.state === 'proposed') metaProposalId = receipt.commandId;
+        if (command.key === 'question' || executedKey === undefined) executedKey = command.key;
+      }
+      const qCmd = commands.commands.find(c => c.type === 'content.saveQuestion');
+      const question = qCmd && executedKey === qCmd.key ? { status: 'saved' as const, undo_token: cmdKey(qCmd.key) } : metaProposalId ? { status: 'proposed' as const, proposalId: metaProposalId } : undefined;
+      if (question) saved?.({ id, rev, title: parsed.kind === 'create' ? parsed.question.title : parsed.patch.title ?? opened.target?.targetTitle ?? '题目草稿', question }, question.status === 'saved' ? question.undo_token : question.proposalId);
+      return { ok: true as const, data: { status: 'draft', ref: id, rev, commandId: cmdKey(executedKey ?? 'question'), ...(metaProposalId ? { metaProposalId } : {}) } };
+    } catch (error) {
+      if (isFactUnavailable(error)) return toolFailure('access_revoked', '题目草稿的依据已不可用。', schema);
+      if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
+      if (error instanceof AssetBasisError) return toolFailure('invalid_args', error.message, schema);
+      if (error instanceof Error) {
+        if (error.message.startsWith('Fact revision conflict') || error.message === 'Only an unedited companion draft can be revised') return toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
+        if (error.message.startsWith('教材依据已变更') || error.message.startsWith('题目来源未授权教学用途或依据已变化')) return toolFailure('basis_stale', '题目草稿的依据已变更。', schema);
+        if (error.message.includes('重复或超过上限') || error.message.startsWith('教材依据重复')) return toolFailure('invalid_args', error.message, schema);
+        if (/题目|评估|作答|题干|JSON/.test(error.message)) return toolFailure('invalid_args', '题面或评估契约无效。', schema);
+      }
+      throw error;
+    }
+  };
+}
+
+export async function reopenWorkspaceBasis(host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient) {
+  const reader = createExternalSourceReader(tx, { purpose: 'teaching', recipient: maySend, base: host.trackingReader(tx, 'teaching', maySend) });
+  const bankWitnesses: WorkspaceWitness[] = [];
+  let derivedSource = false;
+  for (const witness of witnesses) {
+    const fact = await reader.reopen({ ...workspaceInput(witness), type: witness.type });
+    await readFrozenWorkbookRecord(reader, fact, (source, mode) => bankWitnesses.push(toWitness(source, mode)));
+    if (fact.type === workspaceEntryType && ['observation', 'annotation'].includes(workspaceEntry(fact.value).kind)) derivedSource = true;
+  }
+  return { bankWitnesses, derivedSource };
+}
 
 export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
 export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true };

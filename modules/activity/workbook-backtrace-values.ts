@@ -1,11 +1,12 @@
 import {
-  factId, type BusWitness, type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick,
+  factId, listFactsStatus, readFactOrigin, revisionsOnlyChangeGrants,
+  type BusWitness, type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
+import { jsonContains, readActivitySubmissionBirth, readRev1Facts, readRevisionData, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-values.ts';
 import { recordedWorkbookForecast } from './retention-history.ts';
 import { posttestIssuanceType, posttestSubmissionType, type posttestIssuance, type RetentionWindow } from './views/retention-posttest.ts';
-import { busWitnessOf, pushToMap } from './validation.ts';
+import { asReadTx, asRecords, busWitnessOf, compareAscii, optionalRecord, pushToMap, recordAt } from './validation.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, type WorkbookPaper } from './views/workbook-values.ts';
 
 type Attempt = { submission: FactRef; item: { paper: FactRef; itemId: string }; occurredAt: string; admittedAt: Tick };
@@ -20,32 +21,25 @@ export type WorkbookTraceQuestionRef = { id: string; rev: number };
 export type WorkbookTraceProof = { text: string; content: { id: FactId; rev: Revision }; witnesses: readonly BusWitness[] };
 export class WorkbookTraceReadError extends Error {}
 
-export function isFrozenWorkbookFollowup(
+export const isFrozenWorkbookFollowup = (
   input: FollowupInput, release: ReturnType<typeof posttestIssuance>, earlier: Attempt, later: Attempt,
-) {
-  const { scheduledAt, through, requestedAt } = input.window;
-  return Boolean(
-    scheduledAt && scheduledAt > requestedAt && scheduledAt > earlier.occurredAt &&
-    scheduledAt <= release.startedAt && through === release.through &&
-    BigInt(earlier.admittedAt) <= BigInt(input.observedThrough) && BigInt(later.admittedAt) > BigInt(release.effectiveTick) &&
-    input.target.condition === 'same-item' && input.target.paper.id === later.item.paper.id &&
-    input.target.paper.rev === later.item.paper.rev && input.target.itemId === later.item.itemId &&
-    input.observations.some(o => o.submission.id === earlier.submission.id && o.submission.rev === earlier.submission.rev &&
-      o.exposure.kind === 'independent' && o.result === 'correct'),
-  );
-}
+) => Boolean(
+  input.window.scheduledAt && input.window.scheduledAt > input.window.requestedAt && input.window.scheduledAt > earlier.occurredAt &&
+  input.window.scheduledAt <= release.startedAt && input.window.through === release.through &&
+  BigInt(earlier.admittedAt) <= BigInt(input.observedThrough) && BigInt(later.admittedAt) > BigInt(release.effectiveTick) &&
+  input.target.condition === 'same-item' && input.target.paper.id === later.item.paper.id &&
+  input.target.paper.rev === later.item.paper.rev && input.target.itemId === later.item.itemId &&
+  input.observations.some(o => o.submission.id === earlier.submission.id && o.submission.rev === earlier.submission.rev &&
+    o.exposure.kind === 'independent' && o.result === 'correct'),
+);
 
-export function workbookTraceOtherQuestion(
-  from: WorkbookTraceQuestionRef, to: WorkbookTraceQuestionRef, question: WorkbookTraceQuestionRef,
-) {
+export function workbookTraceOtherQuestion(from: WorkbookTraceQuestionRef, to: WorkbookTraceQuestionRef, question: WorkbookTraceQuestionRef) {
   const same = (ref: WorkbookTraceQuestionRef) => ref.id === question.id && ref.rev === question.rev;
   const other = same(from) ? to : same(to) ? from : undefined;
   return other?.id === question.id ? undefined : other;
 }
 
-export function workbookWitnessReader(
-  read: Reader, tx: Pick<ActivityEvidenceReadScope, 'learner'>, basis: readonly BusWitness[] = [],
-) {
+export function workbookWitnessReader(read: Reader, tx: Pick<ActivityEvidenceReadScope, 'learner'>, basis: readonly BusWitness[] = []) {
   const witnesses = new Map(basis.map(w => [JSON.stringify(w), w]));
   const traced: ReadContext = {
     async fact<Value>(id: Parameters<Reader['fact']>[0], options: Parameters<Reader['fact']>[1]) {
@@ -62,8 +56,7 @@ export function workbookWitnessReader(
 }
 
 export async function selectWorkbookTrace(
-  proofs: readonly WorkbookTraceProof[], read: Reader,
-  isRemote: (fact: FactSnapshot) => boolean,
+  proofs: readonly WorkbookTraceProof[], read: Reader, isRemote: (fact: FactSnapshot) => boolean,
   choose: (proofs: readonly (readonly FactSnapshot[])[]) => Promise<number | undefined>,
   requested?: (proof: WorkbookTraceProof) => boolean,
 ) {
@@ -95,8 +88,7 @@ export function sharedWorkbookTraceConcepts(current: readonly ConceptLink[], pri
     links.forEach(link => pushToMap(byId, link.conceptId, link));
     return byId;
   };
-  const left = group(current);
-  const right = group(prior);
+  const [left, right] = [group(current), group(prior)];
   return [...left.keys()].filter(id => right.has(id)).sort().map(id => ({ id, current: left.get(id)!, prior: right.get(id)! }));
 }
 
@@ -126,13 +118,22 @@ export async function workbookTraceCutoff(
   ref: WorkbookTraceQuestionRef | undefined, read: Reader,
 ) {
   if (!ref) {
-    const { rows: [row] } = await tx.query<{ tick: Tick }>(
-      `SELECT born.tick::text FROM fact_revs born JOIN fact_revs frozen
-         ON (frozen.learner_id,frozen.fact_id,frozen.rev)=(born.learner_id,born.fact_id,$3)
-       WHERE born.learner_id=$1 AND born.fact_id=$2 AND born.rev=1 AND born.kind='value' AND born.data=frozen.data`,
-      [tx.learner, root.target.paper.id, root.target.paper.rev],
-    );
-    return row && { observedThrough: row.tick, asOfAt: root.paper.savedAt };
+    const readTx = asReadTx(tx);
+    const paperId = factId(root.target.paper.id);
+    const frozenRev = root.target.paper.rev as Revision;
+    const [[status], born] = await Promise.all([listFactsStatus(readTx, [paperId]), readFactOrigin(readTx, paperId, 1 as Revision)]);
+    if (!status || !born) return;
+    if (frozenRev !== 1) {
+      if (!await readFactOrigin(readTx, paperId, frozenRev)) return;
+      if (!await revisionsOnlyChangeGrants(readTx, paperId, 1 as Revision, frozenRev)) {
+        const [bornData, frozenData] = await Promise.all([
+          readRevisionData(readTx, paperId, 1 as Revision, status.currentRev, status.retractedRev),
+          readRevisionData(readTx, paperId, frozenRev, status.currentRev, status.retractedRev),
+        ]);
+        if (bornData === undefined || frozenData === undefined || !sameWorkbookJson(bornData, frozenData)) return;
+      }
+    }
+    return { observedThrough: born.tick, asOfAt: root.paper.savedAt };
   }
   const fact = await read.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev as Revision });
   if (fact.type !== workbookAttemptType) return;
@@ -143,21 +144,33 @@ export async function workbookTraceCutoff(
   return { observedThrough: birth.tick, asOfAt: attempt.submittedAt, submissionId: fact.ref.id };
 }
 
-export async function earlierWorkbookTraceAttempts(
-  tx: ActivityEvidenceReadScope, oldQuestion: WorkbookTraceQuestionRef, through: Tick,
-) {
-  return (await tx.query<{ paper: string; item: string; attempts: string[] }>(
-    `SELECT i.data#>>'{paper,id}' AS paper,i.data->>'itemId' AS item,
-       (array_agg(r.fact_id ORDER BY r.tick DESC,r.fact_id))[1:2] AS attempts
-     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,1)
-     JOIN fact_revs i ON (i.learner_id,i.fact_id,i.rev)=(r.learner_id,r.data->>'paperId',1)
-     JOIN facts issued ON (issued.learner_id,issued.id)=(i.learner_id,i.fact_id)
-     WHERE f.learner_id=$1 AND f.type=$2 AND issued.type=$3 AND r.tick<$4
-       AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data#>'{paper,questions}') q
-         WHERE q->>'id'=i.data->>'itemId' AND q->'sourceQuestionRef' @> $5::jsonb)
-     GROUP BY 1,2 HAVING count(*)>=2 ORDER BY max(r.tick) DESC LIMIT 12`,
-    [tx.learner, posttestSubmissionType, posttestIssuanceType, through, JSON.stringify({ id: oldQuestion.id, rev: oldQuestion.rev })],
-  )).rows;
+export async function earlierWorkbookTraceAttempts(tx: ActivityEvidenceReadScope, oldQuestion: WorkbookTraceQuestionRef, through: Tick) {
+  const rows = await readRev1Facts(tx, [posttestSubmissionType, posttestIssuanceType]);
+  const issuances = new Map(rows.filter(r => r.type === posttestIssuanceType).map(r => [r.id, optionalRecord(r.data)]));
+  const limit = BigInt(through);
+  const groups = new Map<string, { paper: string; item: string; maxTick: bigint; rows: { id: FactId; tick: bigint }[] }>();
+  for (const row of rows) {
+    if (row.type !== posttestSubmissionType || BigInt(row.tick) >= limit) continue;
+    const data = optionalRecord(row.data);
+    const issued = typeof data?.paperId === 'string' ? issuances.get(data.paperId as FactId) : undefined;
+    const [paper, item] = [recordAt(issued, 'paper')?.id, issued?.itemId];
+    if (typeof paper !== 'string' || typeof item !== 'string' ||
+        !asRecords(recordAt(data, 'paper')?.questions).some(q => q.id === item && jsonContains(q.sourceQuestionRef, oldQuestion))) continue;
+    const key = `${paper}\0${item}`;
+    const tick = BigInt(row.tick);
+    const group = groups.get(key) ?? { paper, item, maxTick: tick, rows: [] };
+    if (tick > group.maxTick) group.maxTick = tick;
+    group.rows.push({ id: row.id, tick });
+    groups.set(key, group);
+  }
+  return [...groups.values()]
+    .filter(g => g.rows.length >= 2)
+    .sort((a, b) => (a.maxTick === b.maxTick ? 0 : b.maxTick > a.maxTick ? 1 : -1))
+    .slice(0, 12)
+    .map(g => ({
+      paper: g.paper, item: g.item,
+      attempts: g.rows.sort((a, b) => (a.tick === b.tick ? compareAscii(a.id, b.id) : b.tick > a.tick ? 1 : -1)).slice(0, 2).map(r => r.id as string),
+    }));
 }
 
 export async function readWorkbookFollowupForecast<Input, Method>(

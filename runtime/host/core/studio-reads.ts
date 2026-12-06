@@ -1,7 +1,5 @@
-import {
-  createAuthorizedFactReader, factId, listLiveFactRows, readable, readFactCommandBirth,
-  type CommandId, type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { createAuthorizedFactReader, factId, listEffectReceipts, listFactsStatus, listLiveFactRows, listRevisionProvenance, readable, readEffectiveDerivation, readFactCommandBirth, readFactOrigin, readRecordedCommand, type CommandId, type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
@@ -61,8 +59,22 @@ export function bindWorkspaceAccessCatalog(lexicalSql: (parameter: number, trigr
   };
 }
 
-export const readWorkspaceAccessRow = (tx: ReadTransaction, id: FactId) =>
-  tx.query<WorkspaceAccessRow>(`${WORKSPACE_ROW_FROM} WHERE f.learner_id=$1 AND f.id=$2 AND f.retracted_rev IS NULL`, [tx.learner, id]);
+export async function readWorkspaceAccessRow(tx: ReadTransaction, id: FactId) {
+  const [status] = await listFactsStatus(tx, [id]);
+  if (!status || status.retractedRev !== null) return { rows: [] as WorkspaceAccessRow[] };
+  const [live, origin] = await Promise.all([
+    listLiveFactRows(tx, { types: [status.type] }),
+    readFactOrigin(tx, id),
+  ]);
+  const row = live.find(r => r.id === id);
+  if (!row || !origin) return { rows: [] as WorkspaceAccessRow[] };
+  return {
+    rows: [{
+      id: row.id, type: row.type, current_rev: row.currentRev, purpose: row.purpose,
+      created_tick: row.createdTick, author: origin.author,
+    }],
+  };
+}
 
 export const listExternalSourceRevisions = (tx: ReadTransaction, factType: string, ids: readonly FactId[]) =>
   tx.query<{ id: string; rev: number }>(
@@ -109,22 +121,33 @@ export const listPinnedTeachingMetadata = (tx: ReadTransaction, ids: readonly st
     [tx.learner, ids, revisions],
   );
 
-export const readClassroomCarePause = (tx: ReadTransaction, slotType: string, sessionId: FactId) =>
-  tx.query<{ any: boolean; start: boolean }>(
-    `SELECT COALESCE(BOOL_OR(COALESCE(d.value ? 'carePause', FALSE)), FALSE) AS any, COALESCE(BOOL_OR(f.id=$3 AND COALESCE(d.value ? 'carePause', FALSE)), FALSE) AS start
-     FROM facts f ${CURRENT_REV_JOIN} JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$2,f.id)
-     JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
-     WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND f.retracted_rev IS NULL AND r.data->>'sessionId'=$3
-       AND NOT d.is_shadow AND d.lifecycle='effective' AND d.invalidated_tick IS NULL`,
-    [tx.learner, slotType, sessionId],
-  );
+export async function readClassroomCarePause(tx: ReadTransaction, slotType: string, sessionId: FactId) {
+  const turns = (await listLiveFactRows(tx, { types: ['activity.studyTurn'] }))
+    .filter(r => (r.data as { sessionId?: unknown } | null)?.sessionId === sessionId);
+  const derivs = await Promise.all(turns.map(r => readEffectiveDerivation(tx, { slotType, slotKey: r.id, requireCurrent: true })));
+  const paused = (v: unknown) => Boolean(v && typeof v === 'object' && 'carePause' in (v as Record<string, unknown>));
+  const any = derivs.some(d => paused(d?.value));
+  const start = turns.some((r, i) => r.id === sessionId && paused(derivs[i]?.value));
+  return { rows: [{ any, start }] };
+}
 
-export const listArtifactActionReceipts = (tx: ReadTransaction, mountId: string, through: number | null) =>
-  tx.query<{ id: string; receipt: CommandReceipt | null }>(
-    `SELECT f.id,c.receipt FROM facts f ${CURRENT_REV_JOIN} LEFT JOIN commands c ON c.learner_id=r.learner_id AND c.id=r.command_id
-     WHERE f.learner_id=$1 AND f.type='activity.artifactAction' AND r.data->>'mountId'=$2 AND ($3::bigint IS NULL OR (r.data->>'stateRev')::bigint<=$3) ORDER BY f.created_tick`,
-    [tx.learner, mountId, through],
-  );
+export async function listArtifactActionReceipts(tx: ReadTransaction, mountId: string, through: number | null) {
+  const live = (await listLiveFactRows(tx, { types: ['activity.artifactAction'] }))
+    .filter(r => {
+      const d = r.data as { mountId?: unknown; stateRev?: unknown } | null;
+      return d?.mountId === mountId && (through === null || BigInt(String(d.stateRev ?? 0)) <= BigInt(through));
+    })
+    .sort((a, b) => {
+      const diff = BigInt(a.createdTick) - BigInt(b.createdTick);
+      return diff === 0n ? 0 : diff < 0n ? -1 : 1;
+    });
+  const rows = await Promise.all(live.map(async r => {
+    const birth = await readFactCommandBirth(tx, r.id, { rev: r.currentRev });
+    const cmd = birth ? await readRecordedCommand(tx, birth.commandId) : undefined;
+    return { id: r.id as string, receipt: (cmd?.receipt ?? null) as CommandReceipt | null };
+  }));
+  return { rows };
+}
 
 export const listTurnArtifactIds = async (tx: ReadTransaction, session: string, turn: string) => {
   const rows = (await listLiveFactRows(tx, { types: ['content.mountedArtifact'], order: 'id' }))
@@ -137,31 +160,45 @@ export const listTurnArtifactIds = async (tx: ReadTransaction, session: string, 
   return { rows };
 };
 
-export const findLatestRecallSubmission = (tx: ReadTransaction, factType: string, issuanceJson: string, itemId: string, responseId: string, commandType: string) =>
-  tx.query<{ id: string }>(
-    `SELECT r.fact_id AS id FROM fact_revs r JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id JOIN commands c ON c.learner_id=r.learner_id AND c.id=r.command_id
-     WHERE r.learner_id=$1 AND f.type=$2 AND r.rev=1 AND r.kind='value' AND r.author='learner'
-       AND r.data->'issuance'=$3::jsonb AND r.data->>'itemId'=$4 AND r.data->>'responseId'=$5 AND c.type=$6 AND c.state='done' ORDER BY r.tick DESC LIMIT 1`,
-    [tx.learner, factType, issuanceJson, itemId, responseId, commandType],
-  );
+export async function findLatestRecallSubmission(
+  tx: ReadTransaction, factType: string, issuanceJson: string, itemId: string, responseId: string, commandType: string,
+) {
+  const expectedIssuance = JSON.parse(issuanceJson) as unknown;
+  const rows = await listLiveFactRows(tx, { types: [factType], order: 'created_desc' });
+  for (const row of rows) {
+    const d = row.data as { issuance?: unknown; itemId?: unknown; responseId?: unknown } | null;
+    if (!d || d.itemId !== itemId || d.responseId !== responseId || !isDeepStrictEqual(d.issuance, expectedIssuance)) continue;
+    const birth = await readFactCommandBirth(tx, row.id, { rev: 1, commandTypes: [commandType], author: 'learner' });
+    if (birth) return { rows: [{ id: row.id as string }] };
+  }
+  return { rows: [] as { id: string }[] };
+}
 
-export const readCurrentTeachingFeedback = <Feedback>(tx: ReadTransaction, slotType: string, id: string) =>
-  tx.query<{ id: string; value: Feedback; manifest: unknown }>(
-    `SELECT d.id, d.value, d.manifest FROM slot_state s JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3 AND NOT EXISTS (
-       SELECT 1 FROM effects e WHERE e.learner_id=$1 AND e.owner_kind='session' AND e.owner_id=$3
-         AND e.label='local:python_attempts' AND ((e.result #>> '{}')::jsonb->>'pythonAttemptsProjection') IS DISTINCT FROM '1')`,
-    [tx.learner, slotType, id],
-  );
+export async function readCurrentTeachingFeedback<Feedback>(tx: ReadTransaction, slotType: string, id: string) {
+  const [deriv, receipts] = await Promise.all([
+    readEffectiveDerivation(tx, { slotType, slotKey: id, requireCurrent: true }),
+    listEffectReceipts(tx, { ownerKind: 'session', ownerId: id, labels: ['local:python_attempts'] }),
+  ]);
+  if (!deriv) return { rows: [] as { id: string; value: Feedback; manifest: unknown }[] };
+  for (const e of receipts) {
+    let parsed: unknown = e.result;
+    if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { parsed = null; } }
+    if (!parsed || typeof parsed !== 'object' || String((parsed as Record<string, unknown>).pythonAttemptsProjection ?? '') !== '1') {
+      return { rows: [] as { id: string; value: Feedback; manifest: unknown }[] };
+    }
+  }
+  return { rows: [{ id: deriv.id, value: deriv.value as Feedback, manifest: deriv.manifest }] };
+}
 
 export async function sourcesExistedAtTurnStart(tx: ReadTransaction, turn: string, refs: readonly { id: string; rev: number }[]) {
-  const { rows: [row] } = await tx.query<{ count: number }>(
-    `SELECT count(*)::int AS count FROM fact_revs source JOIN facts turn ON turn.learner_id=source.learner_id AND turn.id=$2
-     JOIN jsonb_to_recordset($3::jsonb) AS ref(id text, rev integer) ON (source.fact_id,source.rev)=(ref.id,ref.rev)
-     WHERE source.learner_id=$1 AND source.tick<=turn.created_tick`,
-    [tx.learner, turn, JSON.stringify(refs)],
-  );
-  return row?.count === refs.length;
+  if (!refs.length) return true;
+  const [turnOrigin, prov] = await Promise.all([
+    readFactOrigin(tx, factId(turn)),
+    listRevisionProvenance(tx, refs.map(r => ({ id: factId(r.id), rev: r.rev as Revision }))),
+  ]);
+  if (!turnOrigin || prov.length !== refs.length) return false;
+  const turnTick = BigInt(turnOrigin.tick);
+  return prov.every(p => BigInt(p.tick) <= turnTick);
 }
 
 export const listGardeningContent = (tx: ReadTransaction) =>

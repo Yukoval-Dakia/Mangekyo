@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { commandId, createCommandHandler, createPropagationHooks, factId, learnerId } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioModule } from '../../core/identity.ts';
-import { handlePublicLinkRead, isPrivateIp } from '../../knowledge/public-link-route.ts';
+import { handlePublicLinkRead, isPrivateIp } from '../../knowledge/routes.ts';
 it('enforces SSRF IP blocking, explicit learning purpose, deriver settlement and replay', { timeout: 20_000 }, async () => {
   for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fe80::1%en0', '::ffff:7f00:1', '::ffff:10.0.0.1']) expect(isPrivateIp(ip)).toBe(true);
   for (const ip of ['93.184.216.34', '1.1.1.1', '2606:2800:220:1:248:1893:25c8:1946']) expect(isPrivateIp(ip)).toBe(false);

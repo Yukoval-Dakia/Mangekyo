@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { assertDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
-import {
-  canonicalJsonString, commandId, isFactUnavailable, recipientId as makeRecipientId,
-  type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+import { canonicalJsonString, commandId, isFactUnavailable, recipientId as makeRecipientId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { AuthoringError } from '../../../executors/teaching/authoring-shared.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
@@ -17,10 +14,7 @@ import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { createExternalSourceGuard, type ExternalSourceGuardPort, type ExternalSourceRecipient, type RoutePack, type StudioRouteKit } from './context.ts';
-import {
-  compileHttpPattern, createHttpRouteKit, dispatchLockedEffect, readHttpJsonObject,
-  runDurableEndpointEffect, runHttpAbortable, sendHttpJson, type CompiledHttpRoute, type EndpointFailureRecord,
-} from './http-kit.ts';
+import { compileHttpPattern, createHttpRouteKit, dispatchLockedEffect, readHttpJsonObject, runDurableEndpointEffect, runHttpAbortable, sendHttpJson, type CompiledHttpRoute, type EndpointFailureRecord } from './http-kit.ts';
 import { modelRecipientId, stableId, studioHost, studioLearner, ulidExact } from './identity.ts';
 import { loadSettings, readWorkspaceAccess } from './settings.ts';
 

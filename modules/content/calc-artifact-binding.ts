@@ -1,6 +1,6 @@
 import type { CalcArtifactBindingWire, CalcBindingsFreezeVerificationWire, FactId, Json, JsonObject, Revision } from '@mangekyo/kernel';
 import { compareText } from './views/content-guard.ts';
-import { choice, compact, fields, list, pageId, record, requireIso, revision, text } from './views/parse.ts';
+import { choice, compact, fields, list, nonNegInt, opt, pageId, record, requireIso, revision, text } from './views/parse.ts';
 
 export const calcHandlePattern = /^@calc_[a-zA-Z0-9_-]{1,64}$/;
 export const calcArtifactFactType = 'activity.calcArtifact';
@@ -12,10 +12,7 @@ export const calcSpoilerForbiddenKeys = [
 ] as const;
 
 export class CalcArtifactSpoilerError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CalcArtifactSpoilerError';
-  }
+  override name = 'CalcArtifactSpoilerError';
 }
 
 export type CalcSeriesSummary = NonNullable<CalcArtifactBindingWire['seriesSummary']>;
@@ -40,29 +37,22 @@ function walkValue(
   value: unknown, cycleLabel: string, seen: Set<object>, skipKeys: ReadonlySet<string> | undefined,
   visit: { readonly key?: (k: string) => void; readonly str?: (s: string) => void },
 ): void {
-  if (typeof value === 'string') {
-    visit.str?.(value);
-    return;
-  }
+  if (typeof value === 'string') return visit.str?.(value);
   if (value === null || typeof value !== 'object') return;
   if (seen.has(value)) throw new Error(`${cycleLabel}不能包含循环引用。`);
   seen.add(value);
   if (Array.isArray(value)) for (const item of value) walkValue(item, cycleLabel, seen, undefined, visit);
-  else {
-    for (const [k, entry] of Object.entries(value)) {
-      if (skipKeys?.has(k)) continue;
-      visit.key?.(k);
-      walkValue(entry, cycleLabel, seen, undefined, visit);
-    }
+  else for (const [k, entry] of Object.entries(value)) {
+    if (skipKeys?.has(k)) continue;
+    visit.key?.(k);
+    walkValue(entry, cycleLabel, seen, undefined, visit);
   }
   seen.delete(value);
 }
 
 const assertNoSpoilerKeys = (value: unknown, label: string, skipKeys?: ReadonlySet<string>) =>
   walkValue(value, label, new Set(), skipKeys, {
-    key: k => {
-      if (forbiddenKeySet.has(k.toLowerCase())) throw new CalcArtifactSpoilerError(`${label}包含禁止的剧透字段：${k}。`);
-    },
+    key: k => { if (forbiddenKeySet.has(k.toLowerCase())) throw new CalcArtifactSpoilerError(`${label}包含禁止的剧透字段：${k}。`); },
   });
 
 export function parseCalcArtifactBinding(input: unknown): CalcArtifactBinding {
@@ -74,16 +64,14 @@ export function parseCalcArtifactBinding(input: unknown): CalcArtifactBinding {
   const outputSha256 = text(row.outputSha256, '输出 SHA256');
   if (!calcOutputSha256Pattern.test(outputSha256)) throw new Error('输出 SHA256 必须是 64 位小写十六进制字符串。');
   if (row.producer !== 'python_calculation_sandbox') throw new Error('验算工件绑定 producer 必须为 python_calculation_sandbox。');
-  let seriesSummary: CalcSeriesSummary | undefined;
-  if (row.seriesSummary !== undefined) {
-    const s = record(row.seriesSummary);
+  const seriesSummary = opt(row.seriesSummary, raw => {
+    const s = record(raw);
     fields(s, 'pointCount', 'unit', 'xLabel', 'yLabel');
-    if (typeof s.pointCount !== 'number' || !Number.isSafeInteger(s.pointCount) || s.pointCount < 0) throw new Error('数据序列点数必须是非负整数。');
-    seriesSummary = Object.freeze(compact({
-      pointCount: s.pointCount, unit: s.unit === undefined ? undefined : text(s.unit, '数据单位'),
-      xLabel: s.xLabel === undefined ? undefined : text(s.xLabel, '横轴标签'), yLabel: s.yLabel === undefined ? undefined : text(s.yLabel, '纵轴标签'),
+    return Object.freeze(compact({
+      pointCount: nonNegInt(s.pointCount, '数据序列点数'),
+      unit: opt(s.unit, v => text(v, '数据单位')), xLabel: opt(s.xLabel, v => text(v, '横轴标签')), yLabel: opt(s.yLabel, v => text(v, '纵轴标签')),
     }));
-  }
+  });
   return Object.freeze(compact({
     handle, artifactId: pageId(row.artifactId), artifactRev: revision(row.artifactRev), outputSha256,
     producer: 'python_calculation_sandbox' as const, mediaKind: choice(row.mediaKind, calcMediaKinds, '验算工件媒体类型'),
@@ -137,21 +125,18 @@ export function verifyCalcBindingsFrozen(
     if (currentMap.has(artifactId)) throw new Error(`当前工件列表包含重复的工件标识：${artifactId}。`);
     currentMap.set(artifactId, { artifactId, artifactRev: revision(row.artifactRev), outputSha256 });
   }
-  let aggregate: CalcBindingFreezeStatus = 'exact';
   const entries: CalcBindingVerificationEntry[] = parsedFrozen.map(binding => {
     const current = currentMap.get(binding.artifactId);
     const base = { handle: binding.handle, artifactId: binding.artifactId, frozenRev: binding.artifactRev, frozenSha256: binding.outputSha256 };
-    if (!current) {
-      aggregate = 'missing_keep_frozen';
-      return Object.freeze({ ...base, status: 'missing_keep_frozen' as const, reason: '当前源工件已缺失，继续保留历史冻结验算绑定。' });
-    }
+    if (!current) return Object.freeze({ ...base, status: 'missing_keep_frozen' as const, reason: '当前源工件已缺失，继续保留历史冻结验算绑定。' });
     const drifted = current.artifactRev !== binding.artifactRev || current.outputSha256 !== binding.outputSha256;
-    if (drifted && aggregate === 'exact') aggregate = 'drifted_keep_frozen';
     return Object.freeze({
       ...base, currentRev: current.artifactRev, currentSha256: current.outputSha256,
       status: drifted ? 'drifted_keep_frozen' as const : 'exact' as const,
       reason: drifted ? '当前源工件修订或输出摘要已漂移，继续保留历史冻结验算绑定。' : '冻结验算绑定与当前源工件修订及输出摘要完全一致。',
     });
   });
-  return Object.freeze({ status: aggregate, preservedFrozen: true as const, entries: Object.freeze(entries) });
+  const status: CalcBindingFreezeStatus = entries.some(e => e.status === 'missing_keep_frozen') ? 'missing_keep_frozen'
+    : entries.some(e => e.status === 'drifted_keep_frozen') ? 'drifted_keep_frozen' : 'exact';
+  return Object.freeze({ status, preservedFrozen: true as const, entries: Object.freeze(entries) });
 }

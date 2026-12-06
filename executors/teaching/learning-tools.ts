@@ -49,22 +49,18 @@ export type LearningTools = {
   writes(): readonly WorkspaceWriteReceipt[];
 };
 
-const text = { type: 'string', minLength: 1, maxLength: 600 };
-const action = { type: 'string', enum: ['remember', 'update', 'forget'] };
-const supersedes = { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$' };
-const datetime = { type: 'string', format: 'date-time', description: 'UTC 时间，含毫秒。' };
+const text = { type: 'string', minLength: 1, maxLength: 600 }, action = { type: 'string', enum: ['remember', 'update', 'forget'] };
+const supersedes = { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$' }, datetime = { type: 'string', format: 'date-time', description: 'UTC 时间，含毫秒。' };
 const target = { if: { properties: { action: { const: 'remember' } } }, then: { not: { required: ['supersedes'] } }, else: { required: ['supersedes'] } };
+const whenAction = (val: string, required: string[]) => ({ if: { properties: { action: { const: val } } }, then: { required } });
 export const saveBeliefDefinition = { type: 'function', function: {
   name: 'save_belief',
   description: '对一条记忆执行 remember、update 或 forget。学习者的原话与边界用 directive，实证假设用 hypothesis。update 与 forget 用本轮已确认的旧条目作为 supersedes；补充反证用 update。',
   parameters: { type: 'object', oneOf: [
     { type: 'object', additionalProperties: false, required: ['category', 'action', 'quote_excerpt'], properties: {
-      category: { type: 'string', enum: ['directive'] }, action, supersedes,
-      kind: { type: 'string', enum: ['preference', 'claim', 'state', 'refusal'] },
-      quote_excerpt: { ...text, description: '本轮学习者的连续逐字原话。' },
-      text: { ...text, description: '可省略。填写时与 quote_excerpt 逐字一致。' },
-      scope: { type: 'string', enum: ['general', 'current_object', 'unknown'] },
-      valid_until: { type: ['string', 'null'], format: 'date-time', description: '短期状态的明确有效期，UTC 含毫秒。' },
+      category: { type: 'string', enum: ['directive'] }, action, supersedes, kind: { type: 'string', enum: ['preference', 'claim', 'state', 'refusal'] },
+      quote_excerpt: { ...text, description: '本轮学习者的连续逐字原话。' }, text: { ...text, description: '可省略。填写时与 quote_excerpt 逐字一致。' },
+      scope: { type: 'string', enum: ['general', 'current_object', 'unknown'] }, valid_until: { type: ['string', 'null'], format: 'date-time', description: '短期状态的明确有效期，UTC 含毫秒。' },
       goal: { ...text, maxLength: 200 }, intent_key: { ...text, maxLength: 160 },
       reopen_condition: { oneOf: [
         { type: 'object', required: ['kind'], additionalProperties: false, properties: { kind: { const: 'learner_request' } } },
@@ -78,20 +74,14 @@ export const saveBeliefDefinition = { type: 'function', function: {
       ] },
     }] },
     { type: 'object', additionalProperties: false, required: ['category', 'action'], properties: {
-      category: { type: 'string', enum: ['hypothesis'] }, action, supersedes, text,
-      scope: { type: 'string', enum: ['general', 'current_object'] },
+      category: { type: 'string', enum: ['hypothesis'] }, action, supersedes, text, scope: { type: 'string', enum: ['general', 'current_object'] },
       quote_excerpt: { ...text, description: '撤回时逐字引用本轮学习者要求。' },
       evidence_refs: { type: 'array', minItems: 1, maxItems: 6, items: {
         type: 'object', additionalProperties: false, required: ['id', 'rev', 'accessEpoch', 'anchor', 'excerpt', 'direction'],
-        properties: { id: supersedes, rev: { type: 'integer', minimum: 1, maximum: 2147483647 },
-          accessEpoch: { type: 'string', pattern: '^(0|[1-9][0-9]*)$' }, anchor: { ...text, maxLength: 160 },
-          excerpt: { ...text, maxLength: 360 }, direction: { type: 'string', enum: ['support', 'contradict'] } },
+        properties: { id: supersedes, rev: { type: 'integer', minimum: 1, maximum: 2147483647 }, accessEpoch: { type: 'string', pattern: '^(0|[1-9][0-9]*)$' },
+          anchor: { ...text, maxLength: 160 }, excerpt: { ...text, maxLength: 360 }, direction: { type: 'string', enum: ['support', 'contradict'] } },
       } },
-    }, allOf: [target,
-      { if: { properties: { action: { const: 'remember' } } }, then: { required: ['text', 'scope', 'evidence_refs'] } },
-      { if: { properties: { action: { const: 'update' } } }, then: { required: ['evidence_refs'] } },
-      { if: { properties: { action: { const: 'forget' } } }, then: { required: ['quote_excerpt'] } },
-    ] },
+    }, allOf: [target, whenAction('remember', ['text', 'scope', 'evidence_refs']), whenAction('update', ['evidence_refs']), whenAction('forget', ['quote_excerpt'])] },
   ] },
 } };
 
@@ -102,10 +92,10 @@ export function formatLearningResult(result: LearningResult): string {
 
 export const workspaceToolAliases = { search_learning: 'search_workspace', open_learning: 'open_learning', save_page: 'save_page', save_edge: 'save_relation' } as const;
 const workspaceDefinitionByName = new Map(workspaceDefinitions.map(def => [def.function.name, def]));
-function renamed<K extends keyof typeof workspaceToolAliases>(name: K) {
+const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
   const def = workspaceDefinitionByName.get(workspaceToolAliases[name])!;
   return { ...def, function: { ...def.function, name } };
-}
+};
 export const learningToolFallback = (name: string) => ({ tool: 'find_tools', args: { query: name } });
 type WorkspaceFailure = { code?: unknown; field?: unknown; message?: unknown; selfHeal?: unknown; next?: { tool: string; args: JsonObject } };
 const PASSTHROUGH_CODES = new Set<ToolErrorCode>(['not_found', 'access_revoked', 'basis_stale', 'version_conflict', 'evidence_not_opened', 'limit_exceeded']);
@@ -113,17 +103,13 @@ const RETRYABLE_TOOLS = new Set(['open_learning', 'search_learning', 'search_wor
 
 function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?: 'workspace-v2'): LearningError {
   const next = value.next?.tool;
-  const redirect = next === 'read_workspace' ? 'open_learning'
-    : next === 'search_workspace' && !catalog ? 'search_learning'
-      : next === 'save_relation' ? 'save_edge' : next;
+  const redirect = next === 'read_workspace' ? 'open_learning' : next === 'search_workspace' && !catalog ? 'search_learning' : next === 'save_relation' ? 'save_edge' : next;
   const id = value.next?.args?.id;
   const args = next === 'read_workspace' ? (typeof id === 'string' ? { refs: id } : undefined) : value.next?.args;
   const emptyWrite = Boolean(catalog && redirect?.startsWith('save_') && args && !Object.keys(args).length);
-  const retry = redirect && args && !emptyWrite && RETRYABLE_TOOLS.has(redirect)
-    ? { tool: redirect, args }
+  const retry = redirect && args && !emptyWrite && RETRYABLE_TOOLS.has(redirect) ? { tool: redirect, args }
     : name === 'mount_artifact' ? { tool: 'mount_artifact', args: {} } : learningToolFallback(name);
-  const normalized: ToolErrorCode = value.code === 'budget_or_limit'
-    ? 'limit_exceeded'
+  const normalized: ToolErrorCode = value.code === 'budget_or_limit' ? 'limit_exceeded'
     : typeof value.code === 'string' && PASSTHROUGH_CODES.has(value.code as ToolErrorCode) ? value.code as ToolErrorCode : 'invalid_args';
   const err = toolFailure(normalized, String(value.message ?? '工具无法完成。'), retry, typeof value.field === 'string' ? value.field : undefined);
   return value.selfHeal !== undefined ? { ...err, selfHeal: value.selfHeal } : err;
@@ -136,21 +122,16 @@ export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'w
   const warnings: LearningError[] = [];
   const items = value.items.map((item: unknown) => {
     if (!isRecord(item) || item.ok !== false) return item;
-    // A failed item may come from an older receipt without a witness for its hint.
     const warning = adaptWorkspaceError({ ...item, next: { tool: 'search_workspace', args: {} } }, name, catalog);
     warnings.push(warning);
     return warning;
   });
-  return value.code === 'partial_success'
-    ? { ok: true, data: { code: value.code, items }, warnings }
-    : { ...adaptWorkspaceError(value, name, catalog), items };
+  return value.code === 'partial_success' ? { ok: true, data: { code: value.code, items }, warnings } : { ...adaptWorkspaceError(value, name, catalog), items };
 }
 
 const saveQuestionDefinition = toolDef('save_question', '保存独立题面草稿；若是大题下的小题，可用 shared_materials 引用大题共享题干/阅读材料，并用 save_edge 建立 part_of 关系。题库核验前不可发放。', {
-  title: { type: 'string', maxLength: 240 }, prompt: { type: 'string', maxLength: 8000 },
-  shared_materials: { ...stringListSchema, maxItems: 8 },
-  response_schema: { type: 'array', items: { type: 'object' }, maxItems: 32 },
-  assessment_contract: { type: 'array', items: { type: 'object' }, maxItems: 32 },
+  title: { type: 'string', maxLength: 240 }, prompt: { type: 'string', maxLength: 8000 }, shared_materials: { ...stringListSchema, maxItems: 8 },
+  response_schema: { type: 'array', items: { type: 'object' }, maxItems: 32 }, assessment_contract: { type: 'array', items: { type: 'object' }, maxItems: 32 },
 }, ['title', 'prompt']);
 
 // The agentVersion 2 catalog names its narrow saves directly; save_workspace stays only in v1 replay.
@@ -159,28 +140,21 @@ export const narrowWorkspaceDefinitions: ToolDefinition[] = [
 ].map(name => workspaceDefinitionByName.get(name)!).concat(renamed('save_edge'), saveQuestionDefinition);
 
 const methodStepProperties = {
-  stepId: textSchema, kind: { type: 'string', enum: ['predict', 'try_first', 'worked_example', 'faded_example', 'counterexample',
-    'teach_companion', 'independent_check', 'independent_transfer', 'self_explanation', 'reflection_summary'] },
+  stepId: textSchema, kind: { type: 'string', enum: ['predict', 'try_first', 'worked_example', 'faded_example', 'counterexample', 'teach_companion', 'independent_check', 'independent_transfer', 'self_explanation', 'reflection_summary'] },
   title: textSchema, promptHint: textSchema, observationRequired: { type: 'boolean' }, blocksSpoiler: { type: 'boolean' }, maxMinutes: posIntSchema,
 };
-
 const saveMethodTemplateDefinition = toolDef('save_method_template',
   '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。', {
     confirmedExcerpt: textSchema, templateId: textSchema, version: posIntSchema, replacesVersion: posIntSchema,
     name: textSchema, goal: textSchema, disciplineTags: stringListSchema, observationRequirements: stringListSchema,
-    steps: { type: 'array', items: { type: 'object', additionalProperties: false, properties: methodStepProperties,
-      required: Object.keys(methodStepProperties).filter(key => key !== 'maxMinutes') } },
+    steps: { type: 'array', items: { type: 'object', additionalProperties: false, properties: methodStepProperties, required: Object.keys(methodStepProperties).filter(key => key !== 'maxMinutes') } },
   }, ['confirmedExcerpt', 'templateId', 'version', 'name', 'goal', 'disciplineTags', 'steps', 'observationRequirements']);
 
-export const queryLearnerModelDefinition = toolDef(
-  'query_learner_model',
-  '按需只读辩证查询学习者认知模型与推理链。depth=quick 返回过滤 HNSW + 15 步认知 PPR 证据摘要；depth=deep 额外沿 source_ids 推理树溯源并解析矛盾。',
-  {
+export const queryLearnerModelDefinition = toolDef('query_learner_model',
+  '按需只读辩证查询学习者认知模型与推理链。depth=quick 返回过滤 HNSW + 15 步认知 PPR 证据摘要；depth=deep 额外沿 source_ids 推理树溯源并解析矛盾。', {
     question: { type: 'string', minLength: 1, maxLength: 400, description: '要核查的学习者认知或教学策略问题。' },
     depth: { type: 'string', enum: ['quick', 'deep', 'dialectic'], description: 'quick 快速检索；deep / dialectic 深度推理链辩证查询。' },
-  },
-  ['question'],
-);
+  }, ['question']);
 
 export function learningHostDefinitions(
   manageBeliefs: boolean, allowedIntents: readonly string[],
@@ -196,12 +170,9 @@ export function learningHostDefinitions(
       expand: { type: 'object', additionalProperties: false, required: ['region', 'start', 'basisDigest'], description: '仅用于非 radar 意图的分页展开，需原样传入上次返回的 omitted.expand 对象。',
         properties: { region: textSchema, start: { type: 'integer', minimum: 0 }, basisDigest: { type: 'string', pattern: '^[0-9a-f]{64}$' } } },
     }, ['intent']),
-    save_page: renamed('save_page'), save_edge: renamed('save_edge'),
-    save_question: saveQuestionDefinition, query_learner_model: queryLearnerModelDefinition,
+    save_page: renamed('save_page'), save_edge: renamed('save_edge'), save_question: saveQuestionDefinition, query_learner_model: queryLearnerModelDefinition,
     ...(methodTemplates ? { save_method_template: saveMethodTemplateDefinition } : {}),
-    manage_activity: toolDef('manage_activity', '用正常挂载命令为当前回合发放作品。动作 mount_artifact。', {
-      action: { const: 'mount_artifact' }, ...((artifact?.function.parameters.properties ?? {}) as object),
-    }, ['action', 'view']),
+    manage_activity: toolDef('manage_activity', '用正常挂载命令为当前回合发放作品。动作 mount_artifact。', { action: { const: 'mount_artifact' }, ...((artifact?.function.parameters.properties ?? {}) as object) }, ['action', 'view']),
     ...(artifact ? { mount_artifact: { ...artifact, function: { ...artifact.function, name: 'mount_artifact' as const } } } : {}),
     ...(externalSourceRead ? { external_source_read: { ...externalSourceRead, function: { ...externalSourceRead.function, name: 'external_source_read' as const } } } : {}),
   };
@@ -323,6 +294,7 @@ export function buildLearningToolSpecs(
   const residentWrites = defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites;
   const discoverables = [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
   const failOut = (err: LearningError, summary?: string) => ({ content: formatLearningResult(err), isError: true as const, ...(summary ? { summary } : {}) });
+  const badArgs = (tool: string, message: string, field?: string) => failOut(toolFailure('invalid_args', message, learningToolFallback(tool), field));
   const emitMeta = (callId: string, pub: { preview?: string | undefined; delivery?: DeliveredToolRange | undefined; isError?: boolean | undefined }) =>
     onMeta?.(callId, { ...(pub.preview ? { preview: pub.preview } : {}), ...(pub.delivery ? { delivery: pub.delivery } : {}), ...(pub.isError !== undefined ? { isError: pub.isError } : {}) });
   const handlesFor = async (archive: ToolResultArchive, refs: unknown, name: string, step: number): Promise<{ ok: true; handles: Record<string, ResultHandle> } | LearningError> => {
@@ -334,7 +306,10 @@ export function buildLearningToolSpecs(
       handles[r] = { step: e.step, value: e.value, ...(e.mediaType === 'image/png' ? { mediaType: 'image/png' } : {}) };
     }
     const steps = [...new Set(Object.values(handles).map(e => e.step))];
-    if (steps.length) { const access = await host.authorizeHandles(steps, step); if (!access.ok) return access; }
+    if (steps.length) {
+      const access = await host.authorizeHandles(steps, step);
+      if (!access.ok) return access;
+    }
     return { ok: true, handles };
   };
   const wrapHosted = (def: ToolDefinition, discoverable: boolean): ToolSpec => {
@@ -351,7 +326,10 @@ export function buildLearningToolSpecs(
         let image: StudyImage | undefined;
         const val = await host.execute(name, args, { step: ctx.step, handles: accessRes.handles, priorRead: ctx.priorRead, receiveImage: img => { image = img; } });
         const output = formatLearningResult(val);
-        if (!val.ok) { onMeta?.(ctx.callId, { isError: true }); return { content: output, summary: `学习工具 · ${name}`, isError: true }; }
+        if (!val.ok) {
+          onMeta?.(ctx.callId, { isError: true });
+          return { content: output, summary: `学习工具 · ${name}`, isError: true };
+        }
         const radar = name === 'read_context' && args.intent === 'radar' && isRecord(val.data) && 'in_flight_todos' in val.data;
         const pub = publishLearningWithArchive(ctx.archive, name, ctx.step, output, [], radar);
         emitMeta(ctx.callId, pub);
@@ -364,11 +342,11 @@ export function buildLearningToolSpecs(
     parameters: runCalculationDefinition.function.parameters, access: 'serial', journaled: false, label: '运行 Python 验算',
     summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
-      if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k))) return failOut(toolFailure('invalid_args', '计算仅接受 code、inputs 和 reads。', learningToolFallback('run_calculation')));
+      if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k))) return badArgs('run_calculation', '计算仅接受 code、inputs 和 reads。');
       const code = args.code, invalid = pythonCodeError(code);
       if (invalid || typeof code !== 'string') return failOut(toolFailure(invalid?.code === 'budget_or_limit' ? 'limit_exceeded' : 'invalid_args', invalid?.message ?? '请输入 Python 代码。', learningToolFallback('run_calculation'), 'code'));
       const reads = pythonReads(args.reads);
-      if (!reads) return failOut(toolFailure('invalid_args', '请按工具参数定义声明最多 8 个只读查询。', learningToolFallback('run_calculation')));
+      if (!reads) return badArgs('run_calculation', '请按工具参数定义声明最多 8 个只读查询。');
       const inp = await handlesFor(ctx.archive, args.inputs ?? [], 'run_calculation', ctx.step);
       if (!inp.ok) return failOut(inp);
       const sel = await host.preparePython(reads, ctx.step);
@@ -382,8 +360,7 @@ export function buildLearningToolSpecs(
       if (!res.ok) return failOut(toolFailure(res.code === 'budget_or_limit' ? 'limit_exceeded' : res.code === 'tool_unavailable' ? 'not_found' : 'invalid_args', res.message, { tool: 'run_calculation', args: {} }, res.field), '完成 Python 计算');
       const persisted = res.artifacts?.length && host.persistCalcArtifacts ? await host.persistCalcArtifacts(res.artifacts, ctx.step).catch(() => []) : [];
       const pub = publishLearningWithArchive(ctx.archive, 'run_calculation', ctx.step,
-        formatLearningResult({ ok: true, data: { text: res.text, ...(persisted.length ? { calcArtifacts: persisted } : {}) }, ...(sel.warnings && { warnings: sel.warnings }) }),
-        res.artifacts);
+        formatLearningResult({ ok: true, data: { text: res.text, ...(persisted.length ? { calcArtifacts: persisted } : {}) }, ...(sel.warnings && { warnings: sel.warnings }) }), res.artifacts);
       emitMeta(ctx.callId, pub);
       return { ...pub, summary: '完成 Python 计算' };
     },
@@ -393,14 +370,14 @@ export function buildLearningToolSpecs(
     parameters: { type: 'object', properties: { handle: textSchema, start: { type: 'integer', minimum: 0 } }, required: ['handle'], additionalProperties: false },
     recoveryTarget: a => typeof a.handle === 'string' ? a.handle : '',
     async execute(args, ctx) {
-      if (Object.keys(args).some(k => k !== 'handle' && k !== 'start') || typeof args.handle !== 'string') return failOut(toolFailure('invalid_args', '请传本轮的结果句柄及可选起始位置。', learningToolFallback('open_tool_result')));
+      if (Object.keys(args).some(k => k !== 'handle' && k !== 'start') || typeof args.handle !== 'string') return badArgs('open_tool_result', '请传本轮的结果句柄及可选起始位置。');
       const accessRes = await handlesFor(ctx.archive, [args.handle], 'open_tool_result', ctx.step);
       if (!accessRes.ok) return failOut(accessRes);
       const entry = accessRes.handles[args.handle]!;
       if (entry.mediaType) {
         return args.start === undefined
           ? { content: formatLearningResult({ ok: true, data: { handle: args.handle } }), image: { mediaType: entry.mediaType, data: entry.value }, summary: '读取工具结果' }
-          : failOut(toolFailure('invalid_args', '图像句柄不接受分页位置。', learningToolFallback('open_tool_result')));
+          : badArgs('open_tool_result', '图像句柄不接受分页位置。');
       }
       const opened = ctx.archive.open(args);
       emitMeta(ctx.callId, { preview: opened.preview, delivery: opened.delivery as DeliveredToolRange | undefined, isError: opened.isError });
@@ -413,25 +390,19 @@ export function buildLearningToolSpecs(
     access: 'read', journaled: false, label: '查找可用工具', async execute() { return ''; },
   };
   return [
-    ...hostedReads.map(n => wrapHosted(defs[n], false)),
-    ...(discoverables.length ? [findToolsMarker] : []),
-    ...residentWrites.map(n => wrapHosted(defs[n], false)),
-    ...(defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : []),
-    calcSpec, openResultSpec,
-    ...discoverables.map(d => wrapHosted(d, true)),
+    ...hostedReads.map(n => wrapHosted(defs[n], false)), ...(discoverables.length ? [findToolsMarker] : []),
+    ...residentWrites.map(n => wrapHosted(defs[n], false)), ...(defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : []),
+    calcSpec, openResultSpec, ...discoverables.map(d => wrapHosted(d, true)),
   ];
 }
 
-/** Convenience test/PG adapter exposing execute, registry & resident/discoverable definitions backed by ToolResultArchive. */
 export function createLearningTurnAdapter(host: LearningTools, model: string) {
-  const archive = createToolResultArchive();
-  const specs = buildLearningToolSpecs(host, model);
+  const archive = createToolResultArchive(), specs = buildLearningToolSpecs(host, model);
   const byName = new Map(specs.map(s => [s.name, s]));
-  const registry = new ToolRegistry({ specs, residentHints: residentTaskHints, maxEmptyFindTools: 2 });
+  const toDef = (s: ToolSpec) => ({ type: 'function', function: { name: s.name, description: s.description, parameters: s.parameters } });
   return {
-    registry,
-    resident: specs.filter(s => !s.discoverable).map(s => ({ type: 'function', function: { name: s.name, description: s.description, parameters: s.parameters } })),
-    discoverable: specs.filter(s => s.discoverable).map(s => ({ type: 'function', function: { name: s.name, description: s.description, parameters: s.parameters } })),
+    registry: new ToolRegistry({ specs, residentHints: residentTaskHints, maxEmptyFindTools: 2 }),
+    resident: specs.filter(s => !s.discoverable).map(toDef), discoverable: specs.filter(s => s.discoverable).map(toDef),
     async execute(name: string, args: ToolArgs, step: number, priorRead: Promise<unknown>) {
       const spec = byName.get(name);
       if (!spec) return undefined;

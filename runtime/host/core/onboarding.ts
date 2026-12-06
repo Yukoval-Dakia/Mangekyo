@@ -1,10 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  appendDirectFactRevision, commandId, factId, listFactIds, listFactsStatus, patchEffectResult,
-  readCurrentFactValues, recordCompletedEffect, stableId,
-  type CommandHooks, type Db, type DbTransaction, type DirectFactRevisionSpec, type DurableJobHandler,
-  type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { appendDirectFactRevision, commandId, factId, listFactIds, listFactsStatus, patchEffectResult, readCurrentFactValues, readEffectReceipt, recordCompletedEffect, stableId, type CommandHooks, type Db, type DbTransaction, type DirectFactRevisionSpec, type DurableJobHandler, type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
@@ -228,7 +223,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
               ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
             }, `onboarding:${requestId}`);
           }
-          await saveSessionEffect(tx, tick, `onboarding:${undoToken}`, 'onboarding-undo', 'onboarding-undo', { requestId, undoToken, expiresAtMs }, { manifest, undoneAtMs: null });
+          await saveSessionEffect(tx, tick, `onboarding:${undoToken}`, 'onboarding-undo', 'onboarding-undo', { requestId, undoToken, expiresAtMs }, { manifest, undoneAtMs: null, expiresAtMs });
         }));
         await ctx.emit('stage', { stage: 'done', status: 'done' });
         return { applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount: concepts.size, questionCount: plan.starterQuestions.length }, undoToken, expiresAtMs, honestyNote: plan.honestyNote, links: { today: '/today', graph: '/materials?tab=graph', bank: '/materials?tab=bank' } };
@@ -245,15 +240,14 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
       if (!undoToken) throw new RequestError(400, '缺少撤回凭据。');
       const ownerId = `onboarding:${undoToken}`;
       return host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-        const { rows: [row] } = await tx.query<{ input: { expiresAtMs: number }; result: { manifest: ManifestEntry[]; undoneAtMs: number | null } }>(
-          `SELECT input, result FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND step_key='onboarding-undo'`, [tx.learner, ownerId],
-        );
-        if (!row) throw new RequestError(404, '未找到可撤回的初始化记录。');
-        if (row.result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: row.result.manifest.length };
-        if (now().getTime() > Number(row.input.expiresAtMs)) throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
+        const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo', label: 'onboarding-undo' });
+        const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
+        if (!result) throw new RequestError(404, '未找到可撤回的初始化记录。');
+        if (result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
+        if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs)) throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
         const undoCmdId = commandId(stableId('ob-undo', undoToken));
         const changes: FactChange[] = [];
-        for (const item of [...row.result.manifest].reverse()) {
+        for (const item of [...result.manifest].reverse()) {
           const retract = item.priorRev === 0 || item.priorRetracted;
           const current = await readFactState(tx, item.factId, retract ? undefined : item.priorRev);
           if (!current) continue;
@@ -267,7 +261,7 @@ export function openOnboarding(db: Db, modules: { plan: LoadedModule; content: L
         }
         if (changes.length) await hooks.onFactsChanged(tx, tick, changes);
         await patchEffectResult(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo' }, { undoneAtMs: now().getTime() });
-        return { ok: true as const, status: 'undone' as const, revertedCount: row.result.manifest.length };
+        return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
       }));
     },
   };

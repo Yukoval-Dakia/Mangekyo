@@ -1,9 +1,10 @@
+import { isRecord, listLiveFactRows } from '@mangekyo/kernel';
 import {
   coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval,
   type RankingCandidate, type Tier,
 } from './ranking.ts';
 import { recallGraph, type GraphPorts } from './retrieval-graph.ts';
-import type { ConclusionTier, Point, RetrievalChannel, RetrievalTransaction, StalenessWatermark, Witness } from './types.ts';
+import { asReadTx, detectPgVector, enableHnswIterativeScan, vectorLiteral, type ConclusionTier, type Point, type RetrievalChannel, type RetrievalTransaction, type StalenessWatermark, type Witness } from './types.ts';
 
 export type IndexCandidate = {
   id: string;
@@ -52,7 +53,6 @@ type Candidate = RankingCandidate & {
 const names = new Set(['content.asset', 'content.knowledgeName', 'activity.workspaceEntry']);
 const consolidatedTypes = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
 const candidateId = (row: IndexCandidate) => (names.has(row.type) ? row.concepts[0] : undefined) ?? row.id;
-const IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export type RetrievalPorts = GraphPorts & {
   readonly openCandidate: (row: IndexCandidate) => Promise<RetrievedPoint | undefined>;
@@ -64,26 +64,6 @@ export type RetrievalPorts = GraphPorts & {
 export function queryTerms(query: string) {
   const words = query.normalize('NFKC').toLowerCase().match(/[a-z0-9_]+/gu) ?? [];
   return [...new Set([...words, ...[...ngrams(query)].filter(token => /\p{Script=Han}/u.test(token))])].slice(0, 128);
-}
-
-function vectorLiteral(vec: readonly number[]): string {
-  return `[${vec.map(v => (Number.isFinite(v) ? v : 0)).join(',')}]`;
-}
-
-async function detectPgVector(tx: RetrievalTransaction): Promise<{ schema: string | null; hasIterativeScan: boolean; dbNow: Date | null }> {
-  const { rows: [row] } = await tx.query<{ schema: string | null; has_iter: boolean; db_now: Date | string | null }>(
-    `SELECT
-       (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1) AS schema,
-       EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan') AS has_iter,
-       clock_timestamp() AS db_now`,
-  ).catch(() => ({ rows: [] as { schema: string | null; has_iter: boolean; db_now: Date | string | null }[] }));
-  const schema = row?.schema ?? null;
-  const parsedNow = row?.db_now instanceof Date ? row.db_now : typeof row?.db_now === 'string' ? new Date(row.db_now) : null;
-  return {
-    schema: schema && IDENT_RE.test(schema) ? schema : null,
-    hasIterativeScan: Boolean(row?.has_iter),
-    dbNow: parsedNow && !Number.isNaN(parsedNow.getTime()) ? parsedNow : null,
-  };
 }
 
 const ELIGIBLE_PREDICATE = `
@@ -118,29 +98,31 @@ const SELECT_FIELDS = `
 async function filterCorrectedAttempts(tx: RetrievalTransaction, rows: readonly IndexCandidate[]): Promise<IndexCandidate[]> {
   const attemptIds = [...new Set(rows.filter(r => r.type === 'activity.workbookAttempt').map(r => r.id))];
   if (!attemptIds.length) return [...rows];
-  const { rows: unresolved } = await tx.query<{ id: string }>(
-    `WITH corrections AS (
-      SELECT r.data#>>'{attempt,id}' AS attempt_id, r.data#>>'{attempt,rev}' AS rev,
-             r.data->>'accessEpoch' AS epoch, r.data->>'itemId' AS item_id
-      FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-      WHERE f.learner_id=$1 AND f.type='activity.workbookCorrection' AND f.retracted_rev IS NULL
-        AND f.purpose && ARRAY['teaching','all'] AND r.purpose && ARRAY['teaching','all']
-        AND r.data#>>'{attempt,id}'=ANY($2::text[])
-        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-    )
-    SELECT f.id FROM facts f
-    JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-    WHERE f.learner_id=$1 AND f.id=ANY($2::text[])
-      AND EXISTS (
-        SELECT 1 FROM jsonb_path_query(r.data,'$.feedback[*] ? (@.result == "incorrect" || @.result == "partial")') item
-        WHERE NOT EXISTS (
-          SELECT 1 FROM corrections c
-          WHERE c.attempt_id=f.id AND c.rev=f.current_rev::text AND c.epoch=f.access_epoch::text AND c.item_id=item->>'questionId'
-        )
-      )`,
-    [tx.learner, attemptIds],
-  );
-  const keep = new Set(unresolved.map(r => r.id));
+  const attemptSet = new Set(attemptIds);
+  const [correctionRows, attemptRows] = await Promise.all([
+    listLiveFactRows(asReadTx(tx), { types: ['activity.workbookCorrection'], purpose: 'teaching' }),
+    listLiveFactRows(asReadTx(tx), { types: ['activity.workbookAttempt'], purpose: 'teaching' }),
+  ]);
+  const corrected = new Set<string>();
+  for (const row of correctionRows) {
+    if (!isRecord(row.data) || !isRecord(row.data.attempt)) continue;
+    const aId = row.data.attempt.id, rev = row.data.attempt.rev;
+    const epoch = row.data.accessEpoch, itemId = row.data.itemId;
+    if (typeof aId === 'string' && attemptSet.has(aId) && (typeof rev === 'number' || typeof rev === 'string')
+        && typeof epoch === 'string' && typeof itemId === 'string') {
+      corrected.add(`${aId}\0${String(rev)}\0${epoch}\0${itemId}`);
+    }
+  }
+  const keep = new Set<string>();
+  for (const row of attemptRows) {
+    if (!attemptSet.has(row.id) || !isRecord(row.data) || !Array.isArray(row.data.feedback)) continue;
+    const hasUnresolved = row.data.feedback.some(item => {
+      if (!isRecord(item) || (item.result !== 'incorrect' && item.result !== 'partial')) return false;
+      const qid = typeof item.questionId === 'string' ? item.questionId : null;
+      return qid === null || !corrected.has(`${row.id}\0${row.currentRev}\0${row.accessEpoch}\0${qid}`);
+    });
+    if (hasUnresolved) keep.add(row.id);
+  }
   return rows.filter(r => r.type !== 'activity.workbookAttempt' || keep.has(r.id));
 }
 
@@ -155,9 +137,7 @@ async function querySemanticLane(
   if (!embedding?.vector.length) return { rows: [], hnswUsed: false };
   const vec = embedding.vector;
   if (pgvec.schema && vec.length === 512) {
-    if (pgvec.hasIterativeScan) {
-      await tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order');
-    }
+    if (pgvec.hasIterativeScan) await enableHnswIterativeScan(tx);
     const ext = pgvec.schema;
     const vecLit = vectorLiteral(vec);
     // Single Filtered HNSW Index Scan (returns top-56 active+cold non-resolved rows; cold puncture enforced below)
@@ -371,15 +351,15 @@ async function checkStalenessAndRawFallback(
      LIMIT 8`,
     [tx.learner, now, held, consolidatedTick],
   );
-  const { rows: [rawMax] } = await tx.query<{ raw_tick: string | null }>(
-    `SELECT COALESCE(MAX(f.changed_tick), 0)::text AS raw_tick FROM facts f
-     WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND f.changed_tick > $2::bigint
-       AND f.purpose && ARRAY['teaching','all']
-       AND f.type IN ('activity.workbookAttempt','activity.studyTurn','content.asset')
-       AND NOT (f.id=ANY($3::text[]))`,
-    [tx.learner, consolidatedTick, held],
-  );
-  const latestRawTick = rawMax?.raw_tick && BigInt(rawMax.raw_tick) > 0n ? rawMax.raw_tick : consolidatedTick;
+  const heldSet = new Set(held);
+  const recentRaw = await listLiveFactRows(asReadTx(tx), {
+    types: ['activity.workbookAttempt', 'activity.studyTurn', 'content.asset'],
+    purpose: 'teaching',
+    order: 'changed_desc',
+    limit: heldSet.size + 1,
+  });
+  const newestRaw = recentRaw.find(r => !heldSet.has(r.id) && BigInt(r.changedTick) > BigInt(consolidatedTick));
+  const latestRawTick = newestRaw ? newestRaw.changedTick : consolidatedTick;
   const stale = BigInt(latestRawTick) > BigInt(consolidatedTick);
   return { watermark: { scopeKey, consolidatedTick, latestRawTick, stale }, staleFallbackUsed: stale, rawRows: [...rawRows] };
 }

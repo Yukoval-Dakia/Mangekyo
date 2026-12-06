@@ -39,16 +39,14 @@ export function todayCompletion(fact: FactSnapshot, today: string, dayOf: (at: s
   return record.offlinePack && record.submittedAt && dayOf(record.submittedAt) === today ? `${record.offlinePack.id}@${record.offlinePack.rev}` : null;
 }
 
-export function todayPaper(
-  fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string, visibleIntakePapers?: ReadonlySet<string>,
-) {
+export function todayPaper(fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string, visibleIntakePapers?: ReadonlySet<string>) {
   const paper = workbookPaper(fact.value);
   if (paper.assessmentRelease || paper.questions.some(q => q.sourceQuestionRef) || (paper.materialId && !visibleIntakePapers?.has(fact.ref.id))) return;
   const { id, rev } = fact.ref;
   return {
     id: `${id}@${rev}`, title: paper.title, topic: paper.title, kind: 'review' as const,
-    minutes: Math.min(1440, paper.questions.length * 3), durationBasis: '按每题约 3 分钟估算。',
-    input: 'write' as const, open: { kind: 'activity' as const, id, rev },
+    minutes: Math.min(1440, paper.questions.length * 3), durationBasis: '按每题约 3 分钟估算。', input: 'write' as const,
+    open: { kind: 'activity' as const, id, rev },
     reason: paper.materialId ? '这份拍卷回练已经保存，可以直接作答。' : '这份自编练习已经保存，可以直接作答。',
     evidence: [`${id}@${rev}`], delayImpact: '推迟后，这份练习的本次作答结果仍未知。',
     ...(completed.has(`${id}/${paper.savedAt}`) ? { state: 'completed' as const, date: day } : {}),
@@ -56,9 +54,7 @@ export function todayPaper(
 }
 
 export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], read: ReadContext) {
-  const materials = new Set<string>();
-  const intakes = new Set<string>();
-  const papers = new Set<string>();
+  const [materials, intakes, papers] = [new Set<string>(), new Set<string>(), new Set<string>()];
   for (const fact of facts) {
     if (!allowsPurpose(fact.purpose, 'teaching')) continue;
     if (fact.type === materialType) materials.add(fact.ref.id);
@@ -70,13 +66,11 @@ export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], re
   for (const fact of facts) {
     if (fact.type !== workbookPaperType) continue;
     const paper = workbookPaper(fact.value);
-    if (!paper.materialId || !materials.has(paper.materialId) || !intakes.has(paper.materialId) ||
-        paper.assessmentRelease || paper.questions.some(q => q.sourceQuestionRef)) continue;
-    const available = await readable(() => readFrozenWorkbookBank(read, paper).then(() => true))
-      .catch(error => {
-        if (error instanceof WorkbookSourceMismatch) return false;
-        throw error;
-      });
+    if (!paper.materialId || !materials.has(paper.materialId) || !intakes.has(paper.materialId) || paper.assessmentRelease || paper.questions.some(q => q.sourceQuestionRef)) continue;
+    const available = await readable(() => readFrozenWorkbookBank(read, paper).then(() => true)).catch(error => {
+      if (error instanceof WorkbookSourceMismatch) return false;
+      throw error;
+    });
     if (available) papers.add(fact.ref.id);
   }
   return papers;
@@ -93,8 +87,7 @@ export async function collectPendingCorrectionSources(
   read: Parameters<typeof readWorkbookAppealGrades>[0],
 ) {
   const papers = new Map<string, FactSnapshot>();
-  const attempts: FactSnapshot[] = [];
-  const rubrics: FactSnapshot[] = [];
+  const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
   const corrections: (ReturnType<typeof workbookCorrection> & { id: FactSnapshot['ref']['id'] })[] = [];
   for (const fact of facts) {
     if (fact.type === workbookPaperType) papers.set(fact.ref.id, fact);
@@ -107,13 +100,12 @@ export async function collectPendingCorrectionSources(
     const attempt = workbookAttempt(attemptFact.value);
     const paper = papers.get(attempt.paperId);
     if (!paper) continue;
-    const corrected = (itemId: string) => corrections.some(r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact));
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
       if ((outcome !== 'incorrect' && outcome !== 'partial') || seen.has(evidenceRef)) return;
       seen.add(evidenceRef);
-      items.push({ itemId, outcome, source, corrected: corrected(itemId), evidenceRef });
+      items.push({ itemId, outcome, source, corrected: corrections.some(r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact)), evidenceRef });
     };
     const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
     for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', `${grade.ref.id}@${grade.ref.rev}`);
@@ -122,29 +114,19 @@ export async function collectPendingCorrectionSources(
     }
     for (const rubricFact of rubrics) {
       const grade = workbookRubricAssessment(rubricFact.value);
-      if (!appeals.has(grade.questionId) && grade.attemptId === attemptFact.ref.id && grade.paperId === attempt.paperId) {
-        recordItem(grade.questionId, grade.verdict, 'rubric', `${rubricFact.ref.id}@${rubricFact.ref.rev}`);
-      }
+      if (!appeals.has(grade.questionId) && grade.attemptId === attemptFact.ref.id && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${rubricFact.ref.id}@${rubricFact.ref.rev}`);
     }
     for (const grade of settledRubrics?.get(attemptFact.ref.id) ?? []) {
       if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
     }
-    if (items.length) {
-      rows.push({
-        paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
-        title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items,
-      });
-    }
+    if (items.length) rows.push({ paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev, title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items });
   }
   return rows;
 }
 
-export function collectFreshMaterialSources(
-  facts: readonly FactSnapshot[], confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>,
-): FreshMaterialSource[] {
+export function collectFreshMaterialSources(facts: readonly FactSnapshot[], confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>): FreshMaterialSource[] {
   const sources = new Map<string, Omit<FreshMaterialSource, 'hasDerivedActivity'>>();
-  const derived = new Set<string>();
-  const blocked = new Set<string>();
+  const [derived, blocked] = [new Set<string>(), new Set<string>()];
   const intakes = new Map<string, ReturnType<typeof extractIntakeFreshMaterialHints>>();
   for (const fact of facts) {
     if (fact.type === materialType) {
@@ -157,9 +139,7 @@ export function collectFreshMaterialSources(
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
       if (paper.materialId !== null) derived.add(paper.materialId);
-      for (const q of paper.questions) {
-        if (q.sourceQuestionRef?.id !== undefined) derived.add(q.sourceQuestionRef.id);
-      }
+      paper.questions.forEach(q => { if (q.sourceQuestionRef?.id !== undefined) derived.add(q.sourceQuestionRef.id); });
     } else if (fact.type === studyTurnType) {
       const turn = studyTurn(fact.value);
       if (turn.attachment !== undefined) derived.add(turn.attachment.id);
@@ -171,15 +151,11 @@ export function collectFreshMaterialSources(
 
 const reviewNumbers = (items: readonly { number: string }[]) => `第 ${items.slice(0, 5).map(i => i.number).join('、')}${items.length > 5 ? ' 等题' : ' 题'}`;
 
-function capturedReviewCandidate(
-  material: FactSnapshot, intake: CapturedPaperGrades['intake'],
-  wrong: CapturedPaperGrades['items'], unchecked: readonly { number: string }[],
-) {
+function capturedReviewCandidate(material: FactSnapshot, intake: CapturedPaperGrades['intake'], wrong: CapturedPaperGrades['items'], unchecked: readonly { number: string }[]) {
   const { title } = textMaterial(material.value);
   const count = wrong.length + unchecked.length;
   return {
-    id: `captured-review:${material.ref.id}@${intake.rev}`,
-    title: `回练《${title}》的 ${count} 道${unchecked.length ? '待复盘题' : '核验错题'}`,
+    id: `captured-review:${material.ref.id}@${intake.rev}`, title: `回练《${title}》的 ${count} 道${unchecked.length ? '待复盘题' : '核验错题'}`,
     topic: title, kind: 'review' as const, input: 'write' as const, minutes: Math.min(15, 3 * count),
     open: { kind: 'material' as const, id: material.ref.id, rev: material.ref.rev }, durationBasis: '按每题约 3 分钟估算。',
     reason: `${wrong.length ? `${reviewNumbers(wrong)}核验判错。` : ''}${unchecked.length ? `${reviewNumbers(unchecked)}有原卷红笔标记，待核对。` : ''}`,

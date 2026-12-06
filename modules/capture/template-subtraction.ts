@@ -1,11 +1,7 @@
 import type { PdfSlot } from './anchored-pdf.ts';
 import type { PaperBox } from './paper-process.ts';
 
-export type PaperRaster = {
-  readonly width: number;
-  readonly height: number;
-  readonly data: Uint8Array;
-};
+export type PaperRaster = { readonly width: number; readonly height: number; readonly data: Uint8Array };
 
 export function pdfSlotPixels(slot: PdfSlot, page: { readonly width: number; readonly height: number }, raster: PaperRaster): PaperBox {
   const [l, t, r, b] = slot.bbox;
@@ -13,16 +9,11 @@ export function pdfSlotPixels(slot: PdfSlot, page: { readonly width: number; rea
     Math.round(r * raster.width / page.width), Math.round(b * raster.height / page.height)];
 }
 
-function channel(data: Uint8Array, index: number) {
-  return data[index] ?? 255;
-}
+const channel = (data: Uint8Array, index: number) => data[index] ?? 255;
 
 export function subtractPaperSlot(input: {
-  readonly clean: PaperRaster;
-  readonly returned: PaperRaster;
-  readonly bbox: PaperBox;
-  readonly slotKind: PdfSlot['slotKind'];
-  readonly photo: boolean;
+  readonly clean: PaperRaster; readonly returned: PaperRaster; readonly bbox: PaperBox;
+  readonly slotKind: PdfSlot['slotKind']; readonly photo: boolean;
 }) {
   const { clean, returned, bbox: [left, top, right, bottom], slotKind, photo } = input;
   const width = right - left, height = bottom - top;
@@ -45,8 +36,7 @@ export function subtractPaperSlot(input: {
         for (let i = Math.max(0, x - 2); i <= Math.min(clean.width - 1, x + 2); i++)
           localBase = Math.min(localBase, channel(clean.data, (j * clean.width + i) * 4));
     }
-    const answer = !correction && changed && Math.max(r, g, b) < (photo ? 125 : 225) &&
-      localBase - Math.min(r, g, b) > (photo ? 42 : 24);
+    const answer = !correction && changed && Math.max(r, g, b) < (photo ? 125 : 225) && localBase - Math.min(r, g, b) > (photo ? 42 : 24);
     if (correction) {
       red.set([r, g, b, 255], output);
       redPixels++;

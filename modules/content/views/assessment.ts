@@ -1,5 +1,5 @@
 import { factId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
-import { choice, compact, finiteNumber, isStrictPlainObject, storable, uniqueList } from './parse.ts';
+import { choice, compact, finiteNumber, isStrictPlainObject, opt, storable, uniqueList } from './parse.ts';
 
 export type AssessmentRevisionRef = { readonly id: FactId; readonly rev: Revision };
 export type AssessmentEvaluatorRef = { readonly id: string; readonly version: string };
@@ -39,27 +39,22 @@ function strictRecord(value: unknown, label: string, allowed: readonly string[])
   if (!isStrictPlainObject(value) || Object.keys(value).some(k => !allowed.includes(k))) throw new Error(`${label}字段无效。`);
   return value;
 }
-
 function nonEmptyList(value: unknown, label: string): unknown[] {
   if (!Array.isArray(value) || !value.length) throw new Error(`${label}必须是列表。`);
   return Array.from(value);
 }
-
 function nonEmptyText(value: unknown, label: string): string {
   if (!storable(value) || !value.trim()) throw new Error(`${label}必须是非空文字。`);
   return value;
 }
-
 function token(value: unknown, label: string): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(value)) throw new Error(`${label}无效。`);
   return value;
 }
-
 function pointer(value: unknown): string {
   if (!storable(value) || !/^(?:\/(?:[^~/]|~0|~1)*)*$/.test(value)) throw new Error('作答或来源路径必须是 JSON Pointer。');
   return value;
 }
-
 function revisionRef(value: unknown, label: string): AssessmentRevisionRef {
   const { id, rev } = strictRecord(value, label, ['id', 'rev']);
   if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw new Error(`${label}须有固定修订。`);
@@ -109,8 +104,8 @@ function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): Assessmen
     const addr = strictRecord(entry, '标准输入', ['slotId', 'path']);
     return { slotId: token(addr.slotId, '作答位标识'), path: pointer(addr.path) };
   }), ({ slotId, path }) => JSON.stringify([slotId, path]), '标准输入');
-  for (const { slotId, path } of inputs) {
-    if (!slots.find(s => s.slotId === slotId)?.fields.some(f => f.path === path)) throw new Error(`标准 ${criterionId} 引用了未声明的作答位或路径。`);
+  if (inputs.some(({ slotId, path }) => !slots.find(s => s.slotId === slotId)?.fields.some(f => f.path === path))) {
+    throw new Error(`标准 ${criterionId} 引用了未声明的作答位或路径。`);
   }
   const evaluator = strictRecord(row.evaluator, '判定器', ['id', 'version']);
   const source = strictRecord(row.source, '规则来源', ['kind', 'ref', 'path']);
@@ -119,10 +114,10 @@ function parseCriterion(value: unknown, slots: readonly AnswerSlot[]): Assessmen
   return compact({
     criterionId, inputs, evaluator: { id: token(evaluator.id, '判定器标识'), version: token(evaluator.version, '判定器版本') },
     parameters: parseJson(row.parameters),
-    source: compact({ kind: choice(source.kind, ['school-rubric', 'product-rubric'] as const, '规则来源类型'), ref: revisionRef(source.ref, '规则来源'), path: source.path === undefined ? undefined : pointer(source.path) }),
+    source: compact({ kind: choice(source.kind, ['school-rubric', 'product-rubric'] as const, '规则来源类型'), ref: revisionRef(source.ref, '规则来源'), path: opt(source.path, pointer) }),
     maximum, missingEvidence: choice(row.missingEvidence, ['insufficient-evidence', 'allow-qualitative'] as const, '缺证据政策'),
-    kcLinks: row.kcLinks === undefined ? undefined : parseAssessmentKcLinks(row.kcLinks),
-    interaction: row.interaction === undefined ? undefined : choice(row.interaction, assessmentInteractions, '知识点交互方式'),
+    kcLinks: opt(row.kcLinks, parseAssessmentKcLinks),
+    interaction: opt(row.interaction, v => choice(v, assessmentInteractions, '知识点交互方式')),
   });
 }
 
@@ -133,12 +128,11 @@ export function assessmentQuestionContract(responseSchema: unknown, assessmentCo
   return { slots, criteria };
 }
 
-export function bindQuestionAssessment(responseSchema: unknown, assessmentContract: unknown, questionRef: AssessmentRevisionRef) {
-  return assessmentQuestionContract(responseSchema, nonEmptyList(assessmentContract, '题目评估标准').map((entry, index) => {
+export const bindQuestionAssessment = (responseSchema: unknown, assessmentContract: unknown, questionRef: AssessmentRevisionRef) =>
+  assessmentQuestionContract(responseSchema, nonEmptyList(assessmentContract, '题目评估标准').map((entry, index) => {
     if (!isStrictPlainObject(entry) || Object.hasOwn(entry, 'source')) throw new Error('评分依据由系统绑定到固定题版。');
     return { ...entry, source: { kind: 'product-rubric', ref: questionRef, path: `/assessment_contract/${index}` } };
   }));
-}
 
 export function assessmentRelease(value: unknown): AssessmentRelease {
   const release = strictRecord(value, '发放契约', ['releaseRef', 'items']);
@@ -146,8 +140,8 @@ export function assessmentRelease(value: unknown): AssessmentRelease {
     const item = strictRecord(entry, '发放题目', ['itemId', 'promptRef', 'workRef', 'slots', 'criteria']);
     return compact({
       itemId: token(item.itemId, '题目标识'),
-      promptRef: item.promptRef === undefined ? undefined : revisionRef(item.promptRef, '题面'),
-      workRef: item.workRef === undefined ? undefined : revisionRef(item.workRef, '作品'),
+      promptRef: opt(item.promptRef, v => revisionRef(v, '题面')),
+      workRef: opt(item.workRef, v => revisionRef(v, '作品')),
       ...assessmentQuestionContract(item.slots, item.criteria),
     });
   }), item => item.itemId, '题目标识');
@@ -157,13 +151,9 @@ export function assessmentRelease(value: unknown): AssessmentRelease {
 
 export function assessmentPublicationInput(value: unknown, registered: readonly AssessmentEvaluatorRef[]): AssessmentRelease {
   const release = assessmentRelease(value);
-  for (const item of release.items) {
-    for (const { criterionId, evaluator } of item.criteria) {
-      if (!registered.some(e => e.id === evaluator.id && e.version === evaluator.version)) {
-        throw new Error(`题目 ${item.itemId} 的标准 ${criterionId} 使用了未注册的判定器 ${evaluator.id}@${evaluator.version}。`);
-      }
-    }
-  }
+  const bad = release.items.flatMap(i => i.criteria.map(c => ({ itemId: i.itemId, ...c })))
+    .find(({ evaluator }) => !registered.some(e => e.id === evaluator.id && e.version === evaluator.version));
+  if (bad) throw new Error(`题目 ${bad.itemId} 的标准 ${bad.criterionId} 使用了未注册的判定器 ${bad.evaluator.id}@${bad.evaluator.version}。`);
   return release;
 }
 

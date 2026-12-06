@@ -41,23 +41,15 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
     return learningToolError('invalid_args', 'refs', `refs 须为 1–${openLearningLimit} 个可打开的引用。`, openLearningSearchNext);
   }
   if (refs.length > openLearningLimit) {
-    return learningToolError('budget_or_limit', 'refs', '一次最多打开 8 个引用。', {
-      tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。',
-    });
+    return learningToolError('budget_or_limit', 'refs', '一次最多打开 8 个引用。', { tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。' });
   }
   const lens = args.lens === undefined ? 'raw' : args.lens;
-  if (lens !== 'raw' && lens !== 'diagnose') {
-    return learningToolError('invalid_args', 'lens', 'lens 须为 raw 或 diagnose。', { tool: 'open_learning', args: { refs }, why: '打开原记录。' });
-  }
-  if (lens === 'diagnose' && args.part !== undefined) {
-    return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', { tool: 'open_learning', args: { refs, lens }, why: '一次打开题面与作答依据。' });
-  }
+  if (lens !== 'raw' && lens !== 'diagnose') return learningToolError('invalid_args', 'lens', 'lens 须为 raw 或 diagnose。', { tool: 'open_learning', args: { refs }, why: '打开原记录。' });
+  if (lens === 'diagnose' && args.part !== undefined) return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', { tool: 'open_learning', args: { refs, lens }, why: '一次打开题面与作答依据。' });
   if (args.part === 'image_crop') {
     if (refs.length !== 1) return learningToolError('invalid_args', 'refs', '原图裁剪每次只接受一个交入材料引用。');
     const crop = imageCrop(args.crop);
-    if (args.crop !== undefined && !crop) {
-      return learningToolError('invalid_args', 'crop', `crop 须包含非负整数 left、top 和 1–${imageCropEdgeLimit} 的整数 width、height。`);
-    }
+    if (args.crop !== undefined && !crop) return learningToolError('invalid_args', 'crop', `crop 须包含非负整数 left、top 和 1–${imageCropEdgeLimit} 的整数 width、height。`);
     return { refs: [refs[0].trim()], part: { kind: 'image_crop', ...(crop ? { crop } : {}) }, lens: 'raw' } satisfies OpenImageArgs;
   }
   if (args.crop !== undefined) return learningToolError('invalid_args', 'crop', 'crop 仅可用于 part: image_crop。');
@@ -69,11 +61,7 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
     const block = typeof args.part === 'string' && /^block:([A-Za-z0-9_.-]{1,128})$/.exec(args.part);
     if (question) part = { kind: 'question', index: Number(question[1]) };
     else if (block && block[1]) part = { kind: 'block', blockId: block[1] };
-    else {
-      return learningToolError('invalid_args', 'part', 'part 须为 question:<题号>、block:<块标识>、assessment 或 image_crop。', {
-        tool: 'open_learning', args: { refs }, why: '先打开可用范围，再选择题号。',
-      });
-    }
+    else return learningToolError('invalid_args', 'part', 'part 须为 question:<题号>、block:<块标识>、assessment 或 image_crop。', { tool: 'open_learning', args: { refs }, why: '先打开可用范围，再选择题号。' });
   }
   return { refs: refs.map(ref => ref.trim()), part, lens } satisfies OpenLearningArgs;
 }
@@ -172,7 +160,7 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
 const V2_NODE_GUIDE = '节点数组：micro_canvas(kind/id/label/html|svg/style?/script?/height?/fallback，用 M3E 变量 --surface/--on-surface/--primary/--outline-variant，禁外链/fetch/storage/eval)；compare(dimensions/items/cells)；graph(layout:"dag"|"tree"|"force"/nodes/edges，禁手写 x/y)；plot(axes/series/sliders?/presets?)；timeline(orientation?/events)；annotatedText(format/paragraphs/segments)；checklist(items)；text(text)。';
 
 export function presentationTool(schema: object, bindings: string) {
-  const line = { type: 'array', minItems: 1, maxItems: 128, items: text };
+  const line = { type: 'array', minItems: 1, maxItems: 128, items: text }, obj = { type: 'object' }, objs = { type: 'array', items: obj };
   const v2Schema = {
     type: 'object',
     description: 'GenUI 2.0 作品定义（优先 version: 2，兼容 version: 1）。单画布 ≤2 耦合滑块、可配 detents[] 与 skippable:true 的 predictGate；禁含 assessment_contract。',
@@ -180,46 +168,36 @@ export function presentationTool(schema: object, bindings: string) {
       type: 'object', required: ['version', 'id', 'title', 'sections'],
       properties: {
         version: { const: 2 }, id: text, revision: text, title: text, fallback: text, simpleSummary: text,
-        visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] },
-        detents: { type: 'array', items: { type: 'number' } }, presets: { type: 'array', items: { type: 'object' } },
-        predictGate: { type: 'object', description: '可选猜想条，须带 skippable: true。' },
-        calcBindings: { type: 'array', items: { type: 'object' } }, capture: { type: 'object' },
+        visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] }, detents: { type: 'array', items: { type: 'number' } },
+        presets: objs, predictGate: { ...obj, description: '可选猜想条，须带 skippable: true。' }, calcBindings: objs, capture: obj,
         sections: {
           type: 'array', minItems: 1,
           items: { type: 'object', required: ['id', 'title', 'nodes'], properties: {
             id: text, title: text, layout: { type: 'string', enum: ['stack', 'columns'] },
-            nodes: { type: 'array', minItems: 1, items: { type: 'object' }, description: V2_NODE_GUIDE },
+            nodes: { type: 'array', minItems: 1, items: obj, description: V2_NODE_GUIDE },
           } },
         },
       },
     }, schema],
   };
-  return toolDef(
-    'mount_artifact',
-    '本轮常驻工具（直接调用，勿经 find_tools）。用 GenUI 2.0 view 挂载交互图解/对照/演变轴/精读批注/micro_canvas；所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings,
-    {
-      view: v2Schema,
-      predictionPrompt: { ...text, maxLength: 160 },
+  return toolDef('mount_artifact',
+    '本轮常驻工具（直接调用，勿经 find_tools）。用 GenUI 2.0 view 挂载交互图解/对照/演变轴/精读批注/micro_canvas；所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings, {
+      view: v2Schema, predictionPrompt: { ...text, maxLength: 160 },
       sentenceBreaks: { anyOf: [
         { type: 'array', minItems: 2, maxItems: 2, items: line },
         { type: 'object', required: ['alternatives'], additionalProperties: false, properties: { alternatives: { type: 'array', minItems: 1, items: line }, maxBreaks: integer } },
       ] },
-      calcBindings: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'object' }, description: '精密计算先用 Python 验算，再在 view 中引用本轮 @calc_ 句柄自动绑定。' },
-    },
-    ['view'],
-  );
+      calcBindings: { type: 'array', minItems: 1, maxItems: 32, items: obj, description: '精密计算先用 Python 验算，再在 view 中引用本轮 @calc_ 句柄自动绑定。' },
+    }, ['view']);
 }
 
-export function workspaceWriteResult(state: string, command: string, written: { id: string; rev: number } | undefined, observation: boolean) {
-  if (!written) return { state, command };
-  return observation
-    ? { ok: true, status: 'saved', kind: 'inferred', ref: { id: written.id, rev: written.rev }, undo_token: command }
-    : { state, id: written.id, rev: written.rev };
-}
+export const workspaceWriteResult = (state: string, command: string, written: { id: string; rev: number } | undefined, observation: boolean) =>
+  !written ? { state, command }
+    : observation ? { ok: true, status: 'saved', kind: 'inferred', ref: { id: written.id, rev: written.rev }, undo_token: command }
+      : { state, id: written.id, rev: written.rev };
 
-export function workspaceStoredReceipt({ id, rev }: { id: string; rev: number }, entry: Record<string, unknown>, command: string, observation: boolean): WorkspaceWriteReceipt {
-  return { id, rev, title: String(entry.title), ...(observation ? { observation: { status: 'saved', text: String(entry.body), undo_token: command } } : {}) };
-}
+export const workspaceStoredReceipt = ({ id, rev }: { id: string; rev: number }, entry: Record<string, unknown>, command: string, observation: boolean): WorkspaceWriteReceipt =>
+  ({ id, rev, title: String(entry.title), ...(observation ? { observation: { status: 'saved', text: String(entry.body), undo_token: command } } : {}) });
 
 export function radarArguments(args: Record<string, unknown>, isFactId: (value: unknown) => boolean) {
   const { scope, horizon_hours: hours } = args;
@@ -237,11 +215,8 @@ export function radarArguments(args: Record<string, unknown>, isFactId: (value: 
 
 export function observationToolInput(args: Record<string, unknown>, isReference: (value: string) => boolean) {
   const { title, text: body, evidence_refs: refs } = args;
-  if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) {
-    return learningToolError('invalid_args', 'text', '请填写标题和作为推断的观察正文。');
-  }
-  if (!Array.isArray(refs) || !refs.length || refs.length > openLearningLimit ||
-      !refs.every(ref => typeof ref === 'string' && ref.length <= 4096 && isReference(ref))) {
+  if (typeof title !== 'string' || !title.trim() || typeof body !== 'string' || !body.trim()) return learningToolError('invalid_args', 'text', '请填写标题和作为推断的观察正文。');
+  if (!Array.isArray(refs) || !refs.length || refs.length > openLearningLimit || !refs.every(ref => typeof ref === 'string' && ref.length <= 4096 && isReference(ref))) {
     return learningToolError('invalid_args', 'evidence_refs', '请提供 1–8 个原答引用。');
   }
   return { title, text: body, refs: refs as string[] };

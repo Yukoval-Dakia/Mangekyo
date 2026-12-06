@@ -9,7 +9,7 @@ import { selectQuestionsForConceptNode } from '../../../../modules/plan/views/no
 import { projectQuestionPrompt } from '../../../../modules/content/question-verification.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
-import { createKnowledgeGraphAccess } from '../../knowledge/knowledge-graph.ts';
+import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import { isCanonicalEvidenceSlice } from '../../../../executors/python-deriver/schema.ts';
 import { openIqdb, selectionEvidenceRows } from '../../knowledge/iqdb.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';

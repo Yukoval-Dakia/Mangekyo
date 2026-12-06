@@ -1,10 +1,10 @@
-import { derivationId, factId, FactNotFoundError, learnerId, type FactId, type FactWrite, type ReadContext } from '@mangekyo/kernel';
+import { derivationId, FactNotFoundError, learnerId, type FactId, type FactWrite, type ReadContext } from '@mangekyo/kernel';
 import { clarificationRegion, cropKey, firstAnswerBlocks, layeredExtractionSlot, mayExtract, mergeLayeredSource,
   type LayeredExtractionValue } from './extraction.ts';
 import { reconcileAnswerRegions } from './paper-answer-regions.ts';
 import { defaultPaperRunId, openIssuedPaper, paperRun, paperRunType } from './paper.ts';
 import { projectPdfProcess } from './pdf-process-diagnostic.ts';
-import { captureInt, captureObject as object, captureRef, captureText as text, sha256 } from './parse.ts';
+import { captureId, captureInt, captureObject as object, captureRef, captureText as text, compact, sha256 } from './parse.ts';
 import { captureSourceType, sourceEnvelope, validSourceCropPage, type Block } from './source.ts';
 
 type PaperRunRequest = { readonly issuanceId: FactId; readonly runId?: FactId; readonly extraction?: 'saved' | 'layered' };
@@ -56,9 +56,7 @@ async function openPage(
     if (process?.state === 'blurred' || observed?.steps.some(step => step.ink === 'red' || step.ink === 'unknown' || step.trace !== 'clear')) continue;
     const key = cropKey(block)!;
     const prior = blocks.get(key);
-    if (prior && (prior.body.itemId !== block.body.itemId || prior.body.slotId !== block.body.slotId)) {
-      throw new Error('同一手写区域识别出冲突题位。');
-    }
+    if (prior && (prior.body.itemId !== block.body.itemId || prior.body.slotId !== block.body.slotId)) throw new Error('同一手写区域识别出冲突题位。');
     if (!prior || (prior.body.status === 'known' && block.body.status === 'unknown')) blocks.set(key, block);
   }
   const edits = (source.paperAnswerEdits ?? []).filter(edit => edit.runId === runId && accept(edit.block));
@@ -77,20 +75,17 @@ export async function readPaperProcessRun(read: ReadContext, request: PaperRunRe
     if (source.kind === 'paper-return' && original?.sha256 === page.hash && process?.sha256 === page.hash) {
       const diagnostic = source.pdfReturn?.diagnostic;
       pages.push({
-        sourceId: fact.ref.id, original,
-        process: diagnostic ? projectPdfProcess(process, diagnostic) : process,
-        canDiagnosePdf: Boolean(source.pdfReturn && !diagnostic &&
-          printed.pageLayoutManifest?.pages.some(sheet => sheet.page === page.number && sheet.slots.length)),
+        sourceId: fact.ref.id, original, process: diagnostic ? projectPdfProcess(process, diagnostic) : process,
+        canDiagnosePdf: Boolean(source.pdfReturn && !diagnostic && printed.pageLayoutManifest?.pages.some(sheet => sheet.page === page.number && sheet.slots.length)),
       });
     }
   }
   const recognized = new Set(pages.filter(page => page.process.state === 'ready').map(page => page.process.page));
-  return {
+  return compact({
     runId: id, revision, issuanceId: run.issuanceId, pages, questionAnchors: printed.questionAnchors,
     expected: printed.questionAnchors.map(question => question.number),
-    complete: printed.pages.every(page => recognized.has(page.number)),
-    ...(run.review === undefined ? {} : { review: run.review }),
-  };
+    complete: printed.pages.every(page => recognized.has(page.number)), review: run.review,
+  });
 }
 
 export async function openPaperRun(read: ReadContext, request: PaperRunRequest) {
@@ -126,14 +121,10 @@ export async function openPaperRun(read: ReadContext, request: PaperRunRequest) 
   return { runId: id, issuanceId: run.issuanceId, items };
 }
 
-function paperAnswerContext(row: Record<string, unknown>) {
-  return {
-    issuanceId: factId(text(row.issuanceId, '发卷标识', 26)),
-    runId: factId(text(row.runId, '作答标识', 26)),
-    itemId: text(row.itemId, '固定题位', 200),
-    slotId: text(row.slotId, '作答位', 200),
-  };
-}
+const paperAnswerContext = (row: Record<string, unknown>) => ({
+  issuanceId: captureId(row.issuanceId, '发卷标识'), runId: captureId(row.runId, '作答标识'),
+  itemId: text(row.itemId, '固定题位', 200), slotId: text(row.slotId, '作答位', 200),
+});
 
 export function paperAnswerInput(input: unknown) {
   const row = object(input);
@@ -157,8 +148,7 @@ export function paperAnswerInput(input: unknown) {
       blockId: text(witness.blockId, '手写块标识', 200),
       source: { ...captureRef(witness.source), learner: learnerId(text(object(witness.source).learner, '原件归属', 26)) },
       accessEpoch: text(witness.accessEpoch, '原件授权版本', 100),
-      originalSha256: sha256(witness.originalSha256),
-      regionKey: text(witness.regionKey, '手写区域', 500),
+      originalSha256: sha256(witness.originalSha256), regionKey: text(witness.regionKey, '手写区域', 500),
     },
   };
 }
@@ -167,8 +157,7 @@ export async function paperAnswerWrites(
   read: ReadContext, input: ReturnType<typeof paperAnswerInput>, correction?: string,
 ): Promise<readonly FactWrite[]> {
   const { witness, itemId, slotId } = input;
-  if (witness.issuanceId !== input.issuanceId || witness.runId !== input.runId ||
-      witness.itemId !== itemId || witness.slotId !== slotId) {
+  if (witness.issuanceId !== input.issuanceId || witness.runId !== input.runId || witness.itemId !== itemId || witness.slotId !== slotId) {
     throw new Error('作答见证与发卷、作答或题位不符。');
   }
   const { id, run, printed } = await openRun(read, input);
@@ -177,9 +166,7 @@ export async function paperAnswerWrites(
     throw new Error('已回收页与原图见证不符。');
   }
   const { fact, source, blocks, basis } = await openPage(read, page, id, printed.questionAnchors, witness.basis.mode);
-  if (basis.mode !== witness.basis.mode || basis.derivationId !== witness.basis.derivationId) {
-    throw new Error('纸卷抽取版本已变更，请重新打开作答。');
-  }
+  if (basis.mode !== witness.basis.mode || basis.derivationId !== witness.basis.derivationId) throw new Error('纸卷抽取版本已变更，请重新打开作答。');
   const block = blocks.find(entry => entry.id === witness.blockId && entry.body.itemId === itemId &&
     entry.body.slotId === slotId && cropKey(entry) === witness.regionKey);
   if (!block || block.body.crop_ref?.page !== witness.originalPage ||

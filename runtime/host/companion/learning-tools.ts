@@ -14,17 +14,15 @@ import { ClaimInputError } from '../../../modules/companion/claim.ts';
 import { listMemoryHolds } from '../research/research-reads.ts';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '../../../modules/companion/recall-packet.ts';
 import { retrieveStudioContext } from './studio-retrieval.ts';
-import { enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts } from '../classroom-workbook/calc-artifacts.ts';
+import { enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts } from '../classroom-workbook/presentation-store.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
 import { purpose, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
-import { questionReceiptsCurrent } from '../knowledge/question-exposure.ts';
-import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
 import { readLearningSdk } from './learning-sdk.ts';
-import { studioRetrieval } from './memory-gateway.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
@@ -120,7 +118,7 @@ export function openLearningTools(options: {
         const result = await studioHost(db).snapshot(async tx => {
           await authorize(tx);
           let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
-          await retrieveStudioContext(tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, studioRetrieval(tx, maySend), async (inner, req, driverPorts) => {
+          await retrieveStudioContext(tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, maySend, async (inner, req, driverPorts) => {
             out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
             return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
           }, undefined, new Date(), await listMemoryHolds(tx));

@@ -1,11 +1,11 @@
-import { FactNotFoundError, type CommandContext, type FactId, type FactWrite } from '@mangekyo/kernel';
+import type { CommandContext, FactId, FactWrite } from '@mangekyo/kernel';
 import { arithmeticPractice, arithmeticQuestion, arithmeticQuestionId, openArithmeticPractice } from './arithmetic-practice.ts';
 import {
   assetBodyReference, assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
   mergeTextbookBasis, parseAssetBlocks, parseTextbookBasis, questionAsset, requireTextbookBodyBasis,
   verifyAssetBlockReference, type Block, type QuestionAsset,
 } from './asset-contract.ts';
-import { choice, fields, hasPurpose, pageId, record, revision, text } from './parse.ts';
+import { choice, compact, fields, findFact, hasPurpose, opt, pageId, record, revision, text } from './parse.ts';
 import { parseSaveQuestion } from '../question-authoring.ts';
 import { questionMetaDraftId, questionMetaDraftType, questionStateId, questionStateType, readQuestionState, supersedePendingMetaDraft } from './question-state.ts';
 
@@ -20,15 +20,14 @@ const writePurposes = ['storage', 'teaching'] as const;
 export function parseQuestionWrite(input: unknown) {
   const value = record(input);
   const id = pageId(value.id);
+  const purpose = opt(value.purpose, v => choice(v, writePurposes, '题目用途'));
   if (value.arithmeticPractice !== undefined) {
     fields(value, 'id', 'arithmeticPractice', 'purpose');
-    const purpose = value.purpose === undefined ? undefined : choice(value.purpose, writePurposes, '题目用途');
     const practice = arithmeticPractice(value.arithmeticPractice);
     return { id, asset: arithmeticQuestion(practice).asset, teaching: purpose !== 'storage', arithmeticPractice: practice };
   }
   if (value.expectedRev === undefined) {
     fields(value, 'id', 'asset', 'purpose');
-    const purpose = value.purpose === undefined ? undefined : choice(value.purpose, writePurposes, '题目用途');
     return { id, asset: questionAsset(value.asset), teaching: purpose === 'teaching' };
   }
   fields(value, 'id', 'expectedRev', 'patch', 'basis');
@@ -105,9 +104,7 @@ export async function writeQuestion(ctx: CommandContext, input: ReturnType<typeo
   const practice = 'arithmeticPractice' in input ? input.arithmeticPractice : undefined;
   if (practice) {
     if (id !== await arithmeticQuestionId(practice)) throw new Error('整数练习来源与题目定义不匹配。');
-    const current = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
-      if (!(error instanceof FactNotFoundError)) throw error;
-    });
+    const current = await findFact(ctx.read, id);
     if (current) {
       if (!await openArithmeticPractice(ctx.read, id, current, 'storage')) throw new Error('当前版本不可用于整数练习。');
       return [];
@@ -125,7 +122,7 @@ export async function createQuestionWrites(
     { kind: 'create', id, factType: assetType, data: asset, purpose },
     {
       kind: 'create', id: await questionStateId(id), factType: questionStateType, purpose,
-      data: { questionId: id, restrictions: [], last: null, recheck: 0, ...(practice ? { arithmeticPractice: practice } : {}) },
+      data: { questionId: id, restrictions: [], last: null, recheck: 0, ...compact({ arithmeticPractice: practice }) },
     },
     await newQuestionMeta(ctx, id, revision(1), purpose),
   ];
@@ -166,7 +163,7 @@ export function parseQuestionMetaProposal(input: unknown) {
   const parsed = parseSaveQuestion({ ref: id, expected_rev: expectedRev, append_metadata: value.append_metadata });
   if (!parsed.append_metadata) throw new Error('题目元信息提议为空。');
   return {
-    id, expectedRev, expectedMetaRev: value.expectedMetaRev === undefined ? undefined : revision(value.expectedMetaRev),
+    id, expectedRev, expectedMetaRev: opt(value.expectedMetaRev, revision),
     append_metadata: parsed.append_metadata, basis: parseTextbookBasis(value.basis),
   };
 }

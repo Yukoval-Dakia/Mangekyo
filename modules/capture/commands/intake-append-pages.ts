@@ -1,4 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
+import { compact } from '../parse.ts';
 import {
   appendIntakePagesCommand, appendIntakePagesInput, IntakeAppendPagesConflict,
   intakeDocumentPages, intakeUpdateWrites, maxIntakePhotoPages, pendingPageExtraction,
@@ -19,12 +20,10 @@ function existingPageExtractions(archived: IntakeDocument): readonly IntakePageE
     return [{ page: 1, status: 'fallback', method: 'vision_fallback', text: extraction.text, error: null, warnings: extraction.warnings, questionCount: 0 }];
   }
   if (extraction.method === 'vision_llm' && (extraction.status === 'ok' || extraction.status === 'partial')) {
-    return [{
-      page: 1, status: 'ready', method: 'vision_llm', text: extraction.text, error: null, warnings: extraction.warnings,
-      questionCount: extraction.drafts?.questions.length ?? 0,
-      ...(extraction.drafts?.paperTitle !== undefined ? { paperTitle: extraction.drafts.paperTitle } : {}),
-      ...(extraction.drafts?.subject !== undefined ? { subject: extraction.drafts.subject } : {}),
-    }];
+    return [compact({
+      page: 1, status: 'ready' as const, method: 'vision_llm' as const, text: extraction.text, error: null, warnings: extraction.warnings,
+      questionCount: extraction.drafts?.questions.length ?? 0, paperTitle: extraction.drafts?.paperTitle, subject: extraction.drafts?.subject,
+    })];
   }
   return [pendingPageExtraction(1)];
 }
@@ -53,26 +52,20 @@ export default defineCommand({
       }
       seenBatchHashes.add(page.sha256);
     }
-    if (priorPages.length + input.pages.length > maxIntakePhotoPages) {
-      throw new IntakeAppendPagesConflict(`同一份拍卷最多合并 ${maxIntakePhotoPages} 页照片。`);
-    }
+    if (priorPages.length + input.pages.length > maxIntakePhotoPages) throw new IntakeAppendPagesConflict(`同一份拍卷最多合并 ${maxIntakePhotoPages} 页照片。`);
 
-    const nextOriginals: IntakePageOriginal[] = [
-      ...priorPages, ...input.pages.map((page, offset) => ({ ...page, page: priorPages.length + offset + 1 })),
-    ];
+    const nextOriginals: IntakePageOriginal[] = [...priorPages, ...input.pages.map((page, offset) => ({ ...page, page: priorPages.length + offset + 1 }))];
     const priorPageExtractions = existingPageExtractions(archived);
     const nextPageExtractions = [...priorPageExtractions, ...input.pages.map((_, offset) => pendingPageExtraction(priorPages.length + offset + 1))];
     const readyPages = new Set(priorPageExtractions.filter(item => item.status === 'ready').map(item => item.page));
-    const preservedDrafts = preserveReadyDrafts(archived.extraction.drafts, readyPages, true);
-    const nextExtraction = pendingVisionExtraction('queued', {
+    const nextExtraction = pendingVisionExtraction('queued', compact({
       pageExtractions: nextPageExtractions,
-      ...(preservedDrafts ? { preservedDrafts } : {}),
-      ...(archived.extraction.paperProcess ? { preservedProcess: archived.extraction.paperProcess } : {}),
-    });
+      preservedDrafts: preserveReadyDrafts(archived.extraction.drafts, readyPages, true),
+      preservedProcess: archived.extraction.paperProcess,
+    }));
     const autoTitleSuffix = `（共 ${priorPages.length} 页）`;
     const nextTitle = archived.title.endsWith(autoTitleSuffix)
-      ? `${archived.title.slice(0, -autoTitleSuffix.length)}（共 ${nextOriginals.length} 页）`
-      : archived.title;
+      ? `${archived.title.slice(0, -autoTitleSuffix.length)}（共 ${nextOriginals.length} 页）` : archived.title;
     return intakeUpdateWrites(material, input.intakeId, document.ref.rev, {
       ...archived, title: nextTitle, originals: nextOriginals, requestedExtraction: 'vision_llm', extraction: nextExtraction,
     });

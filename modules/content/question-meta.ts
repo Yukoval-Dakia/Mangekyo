@@ -3,7 +3,8 @@ import {
   type GatherContext, type GatherInput, type Json, type JsonObject, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis, type AssetReadContext } from './views/asset-contract.ts';
-import { hasPurpose, isPlainObject, jsonDeepEqual, record } from './views/parse.ts';
+import { getOrInit } from './views/content-guard.ts';
+import { compact, dedupeBy, hasPurpose, isPlainObject, jsonDeepEqual, record } from './views/parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './question-effects.ts';
 import {
@@ -63,22 +64,22 @@ export async function gather(ctx: GatherContext, { id, rev }: { id: FactId; rev:
   const projected = await projectQuestionPrompt(ctx.read, asset, slots);
   if (projected.kind === 'blocked') return skip(projected.reason);
   const questionBasis = witness(question);
-  const sources = [source(questionBasis, asset.promptBlockId)];
-  for (const material of projected.content.sharedMaterials) {
-    const { id: mId, rev: mRev, type, accessEpoch } = material.source;
-    for (const piece of material.pieces) sources.push(source({ id: mId, rev: mRev, type, epoch: accessEpoch }, piece.blockId));
-  }
+  const sources = [
+    source(questionBasis, asset.promptBlockId),
+    ...projected.content.sharedMaterials.flatMap(({ source: m, pieces }) =>
+      pieces.map(piece => source({ id: m.id, rev: m.rev, type: m.type, epoch: m.accessEpoch }, piece.blockId))),
+  ];
   const gardening: GardeningPlan = {
     methodVersion: questionMetaMethodVersion, question: questionBasis, metadata: witness(metadata),
-    sources: [...new Map(sources.map(entry => [entry.ref, entry])).values()],
+    sources: dedupeBy(sources, entry => entry.ref),
   };
   return { kind: 'input', data: { draft, gardening }, effects: [{ ...gardeningStep, input: { ...projected.content, gardening } }] };
 }
 
 function merge<Field extends JsonObject>(approved: readonly Field[], suggested: readonly Suggested<Field>[], key: (value: Field) => string) {
   const approvedByKey = new Map(approved.map(value => [key(value), value]));
-  const additions = [];
-  const proposals = [];
+  const additions: Suggested<Field>[] = [];
+  const proposals: Suggested<Field>[] = [];
   for (const suggestion of suggested) {
     const previous = approvedByKey.get(key(suggestion));
     if (previous === undefined) additions.push(suggestion);
@@ -104,8 +105,8 @@ export function projectQuestionMeta(
       sticky: draft.sticky, basis: draft.basis, gardening,
       tags: [...confirmed.tags.map(tag => ({ ...tag, verification })), ...tags.additions],
       solutions: [...confirmed.solutions.map(solution => ({ ...solution, verification })), ...solutions.additions],
-      ...(ladder && draft.sticky ? { hint_ladder: { ...ladder, verification } } : {}),
-      proposals: { tags: tags.proposals, solutions: solutions.proposals, ...(suggested.hint_ladder ? { hint_ladder: suggested.hint_ladder } : {}) },
+      ...compact({ hint_ladder: ladder && draft.sticky ? { ...ladder, verification } : undefined }),
+      proposals: { tags: tags.proposals, solutions: solutions.proposals, ...compact({ hint_ladder: suggested.hint_ladder }) },
     },
   };
 }
@@ -122,7 +123,7 @@ function suggestions(result: Json, sources: readonly BoundSource[]): SuggestedMe
     });
   }
   const [ladder] = metadata.hint_ladder ? annotate([metadata.hint_ladder], item => item.source_ref) : [];
-  return { tags: annotate(metadata.tags, questionTagKey), solutions: annotate(metadata.solutions, questionSolutionKey), ...(ladder ? { hint_ladder: ladder } : {}) };
+  return { tags: annotate(metadata.tags, questionTagKey), solutions: annotate(metadata.solutions, questionSolutionKey), ...compact({ hint_ladder: ladder }) };
 }
 
 /** Apply only suggestions from a ledger receipt bound to the current sealed metadata plan. */
@@ -154,17 +155,14 @@ export function settle(sealed: SealedQuestionEffects, receipts: readonly Questio
 
 export async function readQuestionHintLevel(access: QuestionHintAccess, { question, level, reveal, expectedDerivationId }: QuestionHintInput) {
   if ((level !== 1 && level !== 2 && level !== 3) || question.learner !== access.learner ||
-      typeof access.recipient !== 'string' || !access.recipient.trim() || typeof access.purpose !== 'string' || !access.purpose.trim()) return undefined;
-  if (level === 3 ? reveal !== 'worked-example' && reveal !== 'solution' : reveal !== undefined) return undefined;
+      typeof access.recipient !== 'string' || !access.recipient.trim() || typeof access.purpose !== 'string' || !access.purpose.trim() ||
+      (level === 3 ? reveal !== 'worked-example' && reveal !== 'solution' : reveal !== undefined)) return undefined;
   const snapshots = new Map<string, ReturnType<AssetReadContext['read']['fact']>>();
   const read: AssetReadContext['read'] = {
     async fact(id, options) {
       const pinned = options.mode === 'pinned';
-      const k = JSON.stringify([id, options.mode, pinned ? options.rev : null]);
       const request: FactReadOptions = pinned ? { ...options, requirePurpose: 'teaching' } : options;
-      const pending = snapshots.get(k) ?? access.read.fact(id, request);
-      snapshots.set(k, pending);
-      const fact = await pending;
+      const fact = await getOrInit(snapshots, JSON.stringify([id, options.mode, pinned ? options.rev : null]), () => access.read.fact(id, request));
       if (fact.ref.learner !== access.learner || fact.ref.id !== id || (pinned && fact.ref.rev !== options.rev) ||
           !hasPurpose(fact.purpose, 'teaching') || !hasPurpose(fact.purpose, access.purpose)) throw new QuestionHintUnavailable();
       return fact;
@@ -184,18 +182,17 @@ export async function readQuestionHintLevel(access: QuestionHintAccess, { questi
     await checkQuestionTeachingSources(read, { basis: draft.basis });
     const slot = { learner: access.learner, type: questionMetaType, key: questionKey(question) };
     const overlay = await access.read.slot(slot, { mode: 'following' });
-    if (!overlay?.id || !jsonDeepEqual(slot, overlay.slot) || overlay.outcome?.kind !== 'value' ||
-        (expectedDerivationId !== undefined && overlay.id !== expectedDerivationId)) return undefined;
-    const value = overlay.outcome.value;
-    if (!isPlainObject(value) || value.sticky !== true || !value.hint_ladder ||
-        !jsonDeepEqual(value.hint_ladder, { ...ladder, verification: 'learner-reviewed' }) ||
-        !value.basis || !jsonDeepEqual(value.basis, draft.basis)) return undefined;
+    const value = overlay?.outcome?.kind === 'value' ? overlay.outcome.value : undefined;
+    if (!overlay?.id || !jsonDeepEqual(slot, overlay.slot) || (expectedDerivationId !== undefined && overlay.id !== expectedDerivationId) ||
+        !isPlainObject(value) || value.sticky !== true || !value.hint_ladder || !value.basis ||
+        !jsonDeepEqual(value.hint_ladder, { ...ladder, verification: 'learner-reviewed' }) || !jsonDeepEqual(value.basis, draft.basis)) {
+      return undefined;
+    }
     const scope = { question: { ...frozen.ref, accessEpoch: frozen.accessEpoch }, purpose: access.purpose, recipient: access.recipient };
     const witnessInfo = { ...scope, overlay: { slot, derivationId: overlay.id } };
     if (level !== 3) return { level, text: ladder[`l${level}`], step: hintSteps[level], witness: witnessInfo };
-    if (reveal === 'worked-example' && ladder.worked_example) return { level, text: ladder.worked_example, step: { kind: reveal, order: 3 } as const, witness: witnessInfo };
-    if (reveal === 'solution' && await access.authorizeSolution?.(scope) === true) return { level, text: ladder.l3, step: { kind: reveal, order: 3 } as const, witness: witnessInfo };
-    return undefined;
+    const textValue = reveal === 'worked-example' ? ladder.worked_example : await access.authorizeSolution?.(scope) === true ? ladder.l3 : undefined;
+    return textValue ? { level, text: textValue, step: { kind: reveal!, order: 3 } as const, witness: witnessInfo } : undefined;
   } catch (error) {
     if (error instanceof FactNotFoundError || error instanceof AssetBasisError ||
         error instanceof QuestionHintUnavailable || access.isUnavailable(error)) return undefined;

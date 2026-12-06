@@ -6,11 +6,11 @@ import { openStudioTestConfig } from '../../companion/test/fixtures/studio-confi
 import { closeServer, freePort, jsonBody, listenLoopback, startMockServer, uploadForm } from '../../companion/test/fixtures/studio-http.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
-import { paperProcessReviewRoutePack } from '../../classroom-workbook/paper-process-review.ts';
+import { paperProcessReviewRoutePack } from '../../classroom-workbook/capture-papers.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
-import { createHostCoreHttp } from '../http.ts';
+import { createHostCoreHttp } from '../../companion/http.ts';
 import { studioLearner } from '../identity.ts';
-import { openVisionIntakeWork } from '../../knowledge/intake-vision.ts';
+import { openVisionIntakeWork } from '../intake-vision.ts';
 import { visionIntakeRoute } from '../intake-vision.ts';
 import { handleIntakeRequest, openIntake } from '../intake.ts';
 

@@ -3,7 +3,7 @@ import { factId, readEffectiveDerivation, type Revision, type Tick } from '../..
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTakeaway, loadPaperHintsAndTakeaways } from '../takeaway.ts';
-import { loadFaultPatternsForLearner } from '../fault-pattern-routes.ts';
+import { loadFaultPatternsForLearner } from '../routes.ts';
 import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
 import { mistakeCrystalType } from '../../../../modules/companion/mistake-crystal-def.ts';
 import { workbookAttemptType, workbookPaperType } from '../../../../modules/activity/views/workbook-values.ts';

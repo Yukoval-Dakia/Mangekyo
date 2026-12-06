@@ -7,7 +7,7 @@ import { revision } from '../../../../modules/content/views/parse.ts';
 import { questionStateId } from '../../../../modules/content/views/question-state.ts';
 import { anchoredPdfVersion, pageLayoutManifest } from '../../../../modules/capture/anchored-pdf.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
-import { openIntakeObjects } from '../../core/intake-objects.ts';
+import { openIntakeObjects } from '../../core/intake-lifecycle.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
 import { openActivityCaptureStudio } from './support/studio-harness.ts';

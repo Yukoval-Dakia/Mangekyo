@@ -7,7 +7,6 @@ import * as k from '../../../kernel/src/host-api.ts';
 import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../../modules/activity/backtrace-evidence.ts';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
 import * as nm from '../../../modules/activity/near-miss-scan.ts';
-import { posttestAttemptFor, posttestIdFor, readPosttestIssuance as readPosttestIssuanceSupport } from '../research/retention-host-support.ts';
 import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
 import { workbookAttempt, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
@@ -16,9 +15,8 @@ import { backtrace } from '../../../modules/plan/retention-backtrace.ts';
 import { projectBacktraceFaultDrips } from '../../../modules/plan/views/backtrace-drip.ts';
 import * as hc from '../core/index.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
-import { scopedKnowledgeEdges } from '../knowledge/knowledge-graph.ts';
-import { readPosttestIssuance } from '../research/retention-posttest.ts';
-import { openRetentionTarget, readItemConceptLinks, retentionPurpose, studioWorkbookEvidence } from '../research/retention-workbook.ts';
+import { scopedKnowledgeEdges } from '../knowledge/source-read.ts';
+import { openRetentionTarget, posttestAttemptFor, posttestIdFor, readItemConceptLinks, readPosttestIssuance, retentionPurpose, studioWorkbookEvidence } from '../research/retention-posttest.ts';
 import { retentionHistoryValid } from '../research/retention.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
 import { manifestValid, matchesFactVersion, readRevokedDripIds } from './shared.ts';
@@ -32,7 +30,7 @@ export type W3Deps = { readonly loadProvider?: () => Promise<ProviderSettings | 
 const traceUnavailable = (error: unknown) => k.isFactUnavailable(error) || error instanceof bt.WorkbookTraceReadError || error instanceof hc.RequestError;
 const allowUnavailable = <T>(work: Promise<T>) => work.catch(error => (traceUnavailable(error) ? undefined : Promise.reject(error)));
 
-async function delayedSitting(tx: k.ReadTransaction, read: FactReader, earlier: BacktraceAttempt, later: BacktraceAttempt, readIssuance: typeof readPosttestIssuanceSupport) {
+async function delayedSitting(tx: k.ReadTransaction, read: FactReader, earlier: BacktraceAttempt, later: BacktraceAttempt, readIssuance: typeof readPosttestIssuance) {
   const submission = await read.fact(later.submission.id, { mode: 'following' });
   const { issuance, fact } = await readIssuance(tx, read, k.factId(workbookAttempt(submission.value).paperId));
   if (fact.ref.id !== posttestIdFor(issuance.forecastId) || later.submission.id !== posttestAttemptFor(fact.ref.id)) return false;
@@ -59,7 +57,7 @@ async function stableQuestion(item: OpenedTarget, edgeId: string, read: FactRead
 export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, facts: Parameters<typeof scopedKnowledgeEdges>[2]) {
   const open = scopedKnowledgeEdges(tx, { recipient: 'workspace', purpose: retentionPurpose, maySend: () => true, readExternalWitness: (fact: k.FactSnapshot) => reader.fact(fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }) }, facts);
   const birth = memoWorkbookRead((id: k.FactId) => readPosttestIssuanceBirth(tx, id));
-  const readIssuance: typeof readPosttestIssuanceSupport = (_innerTx, read, id) => readPosttestIssuanceSupport(tx, read, id, (_u, issuedId) => birth(issuedId));
+  const readIssuance: typeof readPosttestIssuance = (_innerTx, read, id) => readPosttestIssuance(tx, read, id, (_u, issuedId) => birth(issuedId));
   const readWorkbookEvidence = studioWorkbookEvidence(retentionPurpose, () => true, readPosttestIssuance).readWorkbookEvidence;
   const oldTarget = memoWorkbookRead(async (paper: k.FactId, item: string) => {
     const proof = bt.workbookWitnessReader(reader, tx);

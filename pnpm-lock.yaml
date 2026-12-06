@@ -96,6 +96,12 @@ importers:
         specifier: workspace:*
         version: link:../../kernel
 
+  executors/memory-engine:
+    dependencies:
+      '@mangekyo/kernel':
+        specifier: workspace:*
+        version: link:../../kernel
+
   executors/python-deriver:
     dependencies:
       '@mangekyo/kernel':
@@ -110,6 +116,9 @@ importers:
       '@mangekyo/executor-agent-platform':
         specifier: workspace:*
         version: link:../agent-platform
+      '@mangekyo/executor-code-sandbox':
+        specifier: workspace:*
+        version: link:../code-sandbox
       '@mangekyo/executor-connectors':
         specifier: workspace:*
         version: link:../connectors

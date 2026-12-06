@@ -12,7 +12,7 @@ import { memoryHoldType } from '../../../../modules/companion/memory-keypoints.t
 import { researchDecisionWithMode } from '../../../../modules/companion/research-triage-policy.ts';
 import { questionMetaDraftId, questionMetaDraftType } from '../../../../modules/content/views/question-state.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricGradingVersion } from '../../../../modules/activity/views/workbook-values.ts';
-import { persistTurnCalcArtifacts, readCalcArtifactById, resolveSavePageWithCalcArtifacts } from '../../classroom-workbook/calc-artifacts.ts';
+import { persistTurnCalcArtifacts, readCalcArtifactById, resolveSavePageWithCalcArtifacts } from '../../classroom-workbook/presentation-store.ts';
 import { loadPaperHintsAndTakeaways } from '../../classroom-workbook/takeaway.ts';
 import { openWorkbookAppealHost } from '../../classroom-workbook/workbook-appeal.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

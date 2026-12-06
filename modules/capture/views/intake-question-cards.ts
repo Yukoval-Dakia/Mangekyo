@@ -1,7 +1,7 @@
-import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
+import { isRecord, parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
 import { parseDiagramCropRef, type DiagramCropRef } from '../diagram-crop.ts';
 import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-document.ts';
-import { captureRecord, onlyKeys } from '../parse.ts';
+import { assertUnique, captureRecord, compact, onlyKeys, opt } from '../parse.ts';
 import type {
   StructuredPaperComplexity, StructuredPaperOption, StructuredPaperQuestionType,
   StructuredPaperRedInk, StructuredPaperStudentAnswer,
@@ -33,8 +33,8 @@ const objectiveKinds = new Set<StructuredPaperQuestionType>(['single_choice', 'm
 const overrideKeys = ['draftId', 'stem', 'options', 'confirmedAnswer', 'numericTolerance', 'numericUnit', 'rubric', 'explanation'] as const;
 
 export function intakeWorkbookDiagram(value: unknown): IntakeWorkbookDiagram {
-  if (typeof value !== 'object' || value === null || !('draftId' in value) || typeof value.draftId !== 'string' ||
-      !/^[A-Za-z0-9_-]{1,80}$/.test(value.draftId) || !('source' in value) || !('diagramCropRef' in value)) {
+  if (!isRecord(value) || typeof value.draftId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(value.draftId) ||
+      !('source' in value) || !('diagramCropRef' in value)) {
     throw new Error('练习题图来源无效。');
   }
   return { draftId: value.draftId, source: parseFactRevisionBasis(value.source), diagramCropRef: parseDiagramCropRef(value.diagramCropRef) };
@@ -54,9 +54,8 @@ export async function readIntakeWorkbookDiagram(
   return undefined;
 }
 
-export function isRedPenError(redInk: StructuredPaperRedInk): boolean {
-  return redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
-}
+export const isRedPenError = (redInk: StructuredPaperRedInk): boolean =>
+  redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
 
 function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[] {
   return parsed.extraction.drafts?.questions.map(question => {
@@ -69,32 +68,26 @@ function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[
         .filter(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear')
         .map(part => `${part.label} 作答或批注待核对`),
     ].filter(Boolean);
-    return {
+    return compact({
       draftId: question.draftId, index: question.index, number: question.questionNumber, kind: question.questionType,
       stem: question.stem, options: question.options, studentAnswer: question.studentAnswer, redPenMark: question.redInk,
-      ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
-      ...(question.parts ? { parts: question.parts } : {}),
-      ...(question.diagramCropRef ? { diagramCropRef: question.diagramCropRef } : {}),
-      ...(question.diagramDescription ? { diagramDescription: question.diagramDescription } : {}),
+      sharedMaterial: question.sharedMaterial, parts: question.parts,
+      diagramCropRef: question.diagramCropRef, diagramDescription: question.diagramDescription,
       isRedPenError: error, unclearNotice: notices.join('；') || null, defaultSelected: error,
-      conceptTags: question.conceptTags ? [...question.conceptTags] : [],
-      ...(question.pageNumber !== undefined ? { pageNumber: question.pageNumber } : {}),
-    };
+      conceptTags: question.conceptTags ? [...question.conceptTags] : [], pageNumber: question.pageNumber,
+    });
   }) ?? [];
 }
 
-export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
-  return cardsFromDocument(intakeDocument(intake));
-}
+export const projectIntakeQuestionCards = (intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] => cardsFromDocument(intakeDocument(intake));
 
 export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>) {
   const parsed = intakeDocument(intake);
   const questions = parsed.extraction.drafts?.questions;
   if (!questions?.length) return {};
-  const cards = cardsFromDocument(parsed);
   return {
     questionCount: questions.length,
-    redPenErrorCount: cards.filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length,
+    redPenErrorCount: cardsFromDocument(parsed).filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length,
   };
 }
 
@@ -122,16 +115,16 @@ function parseOverride(value: unknown): IntakeWorkbookQuestionOverride {
   }
   if (row.numericUnit !== undefined && row.numericUnit !== null && typeof row.numericUnit !== 'string') throw new Error('数值单位无效。');
   if (row.options !== undefined && (!Array.isArray(row.options) || row.options.length > 60)) throw new Error('题目选项数量无效。');
-  return {
+  return compact({
     draftId: storedText(row.draftId, '草案标识', 80),
-    ...(row.stem === undefined ? {} : { stem: storedText(row.stem, '题干', 20_000) }),
-    ...(row.options === undefined ? {} : { options: row.options.map(parseOption) }),
-    ...(row.confirmedAnswer === undefined ? {} : { confirmedAnswer: row.confirmedAnswer as string | number | null }),
-    ...(row.numericTolerance === undefined ? {} : { numericTolerance: row.numericTolerance as number }),
-    ...(row.numericUnit === undefined ? {} : { numericUnit: row.numericUnit === null ? null : storedText(row.numericUnit, '数值单位', 40) }),
-    ...(row.rubric === undefined ? {} : { rubric: storedText(row.rubric, '评分标准', 8_000) }),
-    ...(row.explanation === undefined ? {} : { explanation: row.explanation === null ? null : storedText(row.explanation, '题解', 4_000) }),
-  };
+    stem: opt(row.stem, raw => storedText(raw, '题干', 20_000)),
+    options: row.options === undefined ? undefined : (row.options as unknown[]).map(parseOption),
+    confirmedAnswer: row.confirmedAnswer as string | number | null | undefined,
+    numericTolerance: row.numericTolerance as number | undefined,
+    numericUnit: opt(row.numericUnit, raw => (raw === null ? null : storedText(raw, '数值单位', 40))),
+    rubric: opt(row.rubric, raw => storedText(raw, '评分标准', 8_000)),
+    explanation: opt(row.explanation, raw => (raw === null ? null : storedText(raw, '题解', 4_000))),
+  });
 }
 
 const optionLines = (options: readonly StructuredPaperOption[]) => options.map(o => `${o.label || '•'}. ${o.text}`).join('\n');
@@ -145,11 +138,11 @@ function prompt(stem: string, options: readonly StructuredPaperOption[]): string
 }
 
 function answerText(value: string, options: readonly StructuredPaperOption[]): string {
-  const compact = value.replaceAll(/\s+/g, '').toUpperCase();
+  const compactText = value.replaceAll(/\s+/g, '').toUpperCase();
   const labels = options.map(option => option.label.replaceAll(/\s+/g, '').toUpperCase()).filter(Boolean);
   const matchingText = options.find(option => option.text === value)?.label;
   if (matchingText) return matchingText.toUpperCase();
-  if (labels.length > 0 && [...compact].every(ch => labels.includes(ch))) return compact;
+  if (labels.length > 0 && [...compactText].every(ch => labels.includes(ch))) return compactText;
   const grouped = value.split(/[,，、\s]+/).filter(Boolean).map(part => part.toUpperCase());
   if (grouped.length > 1 && grouped.every(part => labels.includes(part))) return grouped.join('');
   return value.trim();
@@ -189,10 +182,7 @@ function questionDraft(question: IntakeQuestionCard, override: IntakeWorkbookQue
     if (!Number.isFinite(confirmed)) throw new Error('标准数值答案无效。');
     const tolerance = override.numericTolerance ?? 0;
     if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error('数值容差不能小于零。');
-    return {
-      kind: 'numeric', prompt: fullPrompt, answer: confirmed === 0 ? 0 : confirmed,
-      tolerance, unit: override.numericUnit ?? null, explanation: sourceExplanation(question, override, null),
-    };
+    return { kind: 'numeric', prompt: fullPrompt, answer: confirmed === 0 ? 0 : confirmed, tolerance, unit: override.numericUnit ?? null, explanation: sourceExplanation(question, override, null) };
   }
   if (typeof confirmed === 'string') {
     const answer = answerText(storedText(confirmed, '标准答案', 500), override.options ?? question.options);
@@ -218,10 +208,10 @@ function selectedQuestionDrafts(
     blockId: 'shared-stem', title: shared?.title ?? '共用材料', source,
     pieces: [{ blockId: card.parts?.length ? card.draftId : shared?.id ?? card.draftId, text: sharedText }],
   }] : undefined;
-  const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride) => {
+  const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride): IntakeWorkbookDraftQuestion => {
     const stem = edits.stem ?? part.stem;
     const draft = questionDraft(part, { ...edits, stem: sharedText && !materials ? `${sharedText}\n\n${stem}` : stem });
-    return { ...draft, ...(materials ? { sharedMaterials: materials } : {}), ...(intakeDiagram ? { intakeDiagram } : {}) };
+    return { ...draft, ...compact({ sharedMaterials: materials, intakeDiagram }) };
   };
   if (!card.parts?.length) return [withContext(card, override)];
   if (override.confirmedAnswer != null) throw new Error('组合题的每个小题需要各自的答案。');
@@ -229,7 +219,7 @@ function selectedQuestionDrafts(
     ...card, number: `${card.number} ${part.label}`, stem: `${part.label} ${part.prompt}`, options: [], kind: 'short_answer',
     studentAnswer: part.studentAnswer ?? { status: 'absent', text: null },
     redPenMark: part.redInk ?? { verdict: 'none', marks: [], correction: null, score: null },
-  }, { draftId: card.draftId, ...(override.rubric === undefined ? {} : { rubric: override.rubric }) }));
+  }, compact({ draftId: card.draftId, rubric: override.rubric })));
 }
 
 export function buildWorkbookDraftFromIntakeSelection(
@@ -244,10 +234,10 @@ export function buildWorkbookDraftFromIntakeSelection(
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) throw new Error('微卷需要选择 1 到 100 道题。');
   const overrides = items.map(parseOverride);
   const selectedIds = overrides.map(item => item.draftId);
-  if (new Set(selectedIds).size !== selectedIds.length) throw new Error('微卷选题不能重复。');
+  assertUnique(selectedIds, id => id, '微卷选题不能重复。');
   const cards = new Map(cardsFromDocument(parsed).map(card => [card.draftId, card]));
   if (selectedIds.some(id => !cards.has(id))) throw new Error('微卷选题包含无效草案标识。');
-  const customTitle = selection.title === undefined ? undefined : storedText(selection.title, '试卷标题', 240);
+  const customTitle = opt(selection.title, raw => storedText(raw, '试卷标题', 240));
   const allErrors = overrides.every(item => cards.get(item.draftId)?.isRedPenError === true);
   const suffix = selectedIds.length === questions.length && !allErrors ? '（拍卷练习）' : '（错题复盘）';
   const title = (customTitle ?? `${parsed.title.slice(0, 240 - suffix.length).toWellFormed()}${suffix}`).slice(0, 240).toWellFormed();

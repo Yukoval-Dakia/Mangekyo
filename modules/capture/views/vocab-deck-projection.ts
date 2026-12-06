@@ -1,5 +1,6 @@
 import type { FactId, Outcome } from '@mangekyo/kernel';
 import type { ExtractionValue } from '../extraction-pipeline.ts';
+import { compact } from '../parse.ts';
 import type { Block, SourceEnvelope } from '../source.ts';
 
 type ProjectedVocabEntry = {
@@ -8,12 +9,8 @@ type ProjectedVocabEntry = {
 };
 
 export interface ProjectedVocabDeck {
-  readonly sourceId: FactId;
-  readonly title: string;
-  readonly lang: string;
-  readonly entries: readonly ProjectedVocabEntry[];
-  readonly entryCount: number;
-  readonly mediaCount: number;
+  readonly sourceId: FactId; readonly title: string; readonly lang: string;
+  readonly entries: readonly ProjectedVocabEntry[]; readonly entryCount: number; readonly mediaCount: number;
 }
 
 function parseEntryBlock(block: Block): ProjectedVocabEntry | null {
@@ -22,13 +19,11 @@ function parseEntryBlock(block: Block): ProjectedVocabEntry | null {
     const parsed = JSON.parse(block.body.text) as Record<string, unknown>;
     const term = typeof parsed.term === 'string' ? parsed.term : '';
     if (!term) return null;
-    return {
-      key: typeof parsed.key === 'string' ? parsed.key : block.body.itemId ?? block.id,
-      term, meaning: typeof parsed.meaning === 'string' ? parsed.meaning : '',
-      ...(typeof parsed.lang === 'string' ? { lang: parsed.lang } : {}),
-      ...(typeof parsed.reading === 'string' ? { reading: parsed.reading } : {}),
-      ...(typeof parsed.example === 'string' ? { example: parsed.example } : {}),
-    };
+    const str = (value: unknown) => (typeof value === 'string' ? value : undefined);
+    return compact({
+      key: str(parsed.key) ?? block.body.itemId ?? block.id, term, meaning: str(parsed.meaning) ?? '',
+      lang: str(parsed.lang), reading: str(parsed.reading), example: str(parsed.example),
+    });
   } catch { return null; }
 }
 

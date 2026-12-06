@@ -24,14 +24,9 @@ const frameLimit = 64;
 
 const templateHarness = String.raw`
 import ast, contextlib, io, json, math, sys
-
 template, answers, entrypoint, trace, byte_limit, frame_limit, marker = json.loads(PAYLOAD)
-safe_calls = {'abs', 'all', 'any', 'bool', 'enumerate', 'float', 'int', 'len', 'list',
-              'max', 'min', 'range', 'round', 'set', 'sorted', 'str', 'sum', 'tuple', 'zip'}
-allowed = (ast.Constant, ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.BoolOp,
-           ast.Compare, ast.IfExp, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Subscript,
-           ast.Slice, ast.Call, ast.keyword, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
-
+safe_calls = {'abs', 'all', 'any', 'bool', 'enumerate', 'float', 'int', 'len', 'list', 'max', 'min', 'range', 'round', 'set', 'sorted', 'str', 'sum', 'tuple', 'zip'}
+allowed = (ast.Constant, ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Subscript, ast.Slice, ast.Call, ast.keyword, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
 def expression(text):
     tree = ast.parse(text, mode='eval').body
     nodes = list(ast.walk(tree))
@@ -47,7 +42,6 @@ def expression(text):
         if isinstance(node, ast.keyword) and (node.arg is None or node.arg.startswith('_')):
             raise ValueError('Unsupported keyword in slot expression')
     return tree
-
 seen = set()
 class FillSlots(ast.NodeTransformer):
     def visit_Name(self, node):
@@ -61,43 +55,39 @@ class FillSlots(ast.NodeTransformer):
             if hasattr(child, 'lineno'):
                 ast.copy_location(child, node)
         return replacement
-
 code = FillSlots().visit(ast.parse(template, '<template>', 'exec'))
 if seen != answers.keys():
     raise ValueError('Every template slot must occur as an expression')
-
 frames = []
 def trace_value(value, depth=0):
-    if value is None or type(value) is bool:
+    t = type(value)
+    if value is None or t is bool:
         return value
-    if type(value) is int:
+    if t is int:
         return value if abs(value) <= 9007199254740991 else '<large integer>'
-    if type(value) is float:
+    if t is float:
         return value if math.isfinite(value) else '<non-finite>'
-    if type(value) is str:
+    if t is str:
         return value[:80].replace('\x00', '\ufffd').encode('utf-8', 'replace').decode('utf-8')
-    if type(value) in (tuple, list) and depth < 2:
+    if t in (tuple, list) and depth < 2:
         return [trace_value(item, depth + 1) for item in value[:8]]
     return '<unsupported>'
-
 def snapshot(frame, event, arg):
     if frame.f_code.co_filename != '<template>':
         return None
     if event in ('line', 'return') and len(frames) < frame_limit:
-        # Exclude non-data locals such as functions and imported modules.
-        keys = sorted(key for key, value in frame.f_locals.items() if not key.startswith('_')
-                      and type(value) in (type(None), bool, int, float, str, tuple, list))
-        variables = {key: trace_value(frame.f_locals[key]) for key in keys[:12]}
-        frames.append({'line': frame.f_lineno, 'event': event, 'variables': variables})
+        keys = sorted(k for k, v in frame.f_locals.items() if not k.startswith('_') and type(v) in (type(None), bool, int, float, str, tuple, list))
+        frames.append({'line': frame.f_lineno, 'event': event, 'variables': {k: trace_value(frame.f_locals[k]) for k in keys[:12]}})
     return snapshot if len(frames) < frame_limit else None
-
 namespace = {'__name__': '<student>' if entrypoint else '__main__'}
-if not trace:
+def run_template():
     exec(compile(code, '<template>', 'exec'), namespace)
     if entrypoint:
         result = namespace[entrypoint](sys.stdin.read())
         if result is not None:
             print(result if isinstance(result, str) else json.dumps(result), end='')
+if not trace:
+    run_template()
 else:
     class BoundedOutput(io.StringIO):
         bytes = 0
@@ -106,17 +96,12 @@ else:
             if self.bytes > byte_limit:
                 raise ValueError('Output limit exceeded')
             return super().write(text)
-
     out, err = BoundedOutput(), BoundedOutput()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             sys.settrace(snapshot)
             try:
-                exec(compile(code, '<template>', 'exec'), namespace)
-                if entrypoint:
-                    result = namespace[entrypoint](sys.stdin.read())
-                    if result is not None:
-                        print(result if isinstance(result, str) else json.dumps(result), end='')
+                run_template()
             finally:
                 sys.settrace(None)
     finally:
@@ -150,8 +135,8 @@ function buildTemplateSource(template: string, answer: unknown, rule: Suite, tra
     return id;
   });
   if (!names.size || names.size > 20 || Object.keys(expressions).length !== names.size || Object.keys(slots).length !== names.size) return null;
-  const data = [substituted, expressions, rule.entrypoint ?? null, trace, rule.limits.maxOutputBytes, frameLimit, traceMarker];
-  const payload = JSON.stringify(JSON.stringify(data)).replace(/[\u2028\u2029]/gu, ch => ch === '\u2028' ? '\\u2028' : '\\u2029');
+  const payload = JSON.stringify(JSON.stringify([substituted, expressions, rule.entrypoint ?? null, trace, rule.limits.maxOutputBytes, frameLimit, traceMarker]))
+    .replace(/[\u2028\u2029]/gu, ch => ch === '\u2028' ? '\\u2028' : '\\u2029');
   return templateHarness.replace('PAYLOAD', () => payload);
 }
 
@@ -192,8 +177,9 @@ async function evaluateTemplate(rule: Suite, template: string, answer: unknown, 
     if (sourceCode === null) return null;
     const raw = await run({ language: rule.language, limits: rule.limits, sourceCode, cases });
     if (!isRecord(raw) || raw.executorKind !== isolatedCodeSandboxExecutorKind || raw.language !== rule.language || !Array.isArray(raw.results) ||
-        (raw.timedOut !== undefined && typeof raw.timedOut !== 'boolean') ||
-        (raw.compileError !== undefined && typeof raw.compileError !== 'string')) throw new Error('代码模板沙箱报告不可信。');
+        (raw.timedOut !== undefined && typeof raw.timedOut !== 'boolean') || (raw.compileError !== undefined && typeof raw.compileError !== 'string')) {
+      throw new Error('代码模板沙箱报告不可信。');
+    }
     const report = raw as CodeSandboxRunReport;
     timedOut ||= report.timedOut === true;
     if (report.compileError !== undefined) compileError = '代码模板无法编译。';
@@ -206,20 +192,18 @@ async function evaluateTemplate(rule: Suite, template: string, answer: unknown, 
       }
       const { frames, stderr } = parseTraceFrames(row.stderr, row.caseId);
       results.push({ ...row, stderr });
-      if (row.status === 'passed') {
-        for (const frame of frames) {
-          remainingTraceBytes -= encoder.encode(JSON.stringify(frame)).byteLength;
-          if (traceFrames.length >= 256 || remainingTraceBytes < 0) break;
-          traceFrames.push(frame);
-        }
+      if (row.status !== 'passed') continue;
+      for (const frame of frames) {
+        remainingTraceBytes -= encoder.encode(JSON.stringify(frame)).byteLength;
+        if (traceFrames.length >= 256 || remainingTraceBytes < 0) break;
+        traceFrames.push(frame);
       }
     }
   }
   return { report: { executorKind: isolatedCodeSandboxExecutorKind, language: rule.language, results, timedOut, ...(compileError ? { compileError } : {}) }, traceFrames };
 }
 
-const ungradable = (key: { itemId: string; criterionId: string }, reason: string): AssessmentCriterionOutcome =>
-  ({ ...key, state: 'ungradable', reason });
+const ungradable = (key: { itemId: string; criterionId: string }, reason: string): AssessmentCriterionOutcome => ({ ...key, state: 'ungradable', reason });
 
 export async function evaluateCodeSandboxCriterion(
   item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission, run?: CodeSandboxRunner,

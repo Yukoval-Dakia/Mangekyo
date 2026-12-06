@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
 import { validateArtifact } from '../../../../surfaces/shared/presentation/index.ts';
-import { defaultReadArtifactAssessmentWitness, qualifyArtifactAssessment, sentenceBreakGoldKey } from '../artifact-assessment.ts';
+import { defaultReadArtifactAssessmentWitness, qualifyArtifactAssessment, sentenceBreakGoldKey } from '../presentation-store.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 

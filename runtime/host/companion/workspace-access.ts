@@ -31,10 +31,10 @@ import { materialIntakeLink } from '../core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import { bindWorkspaceAccessCatalog, readWorkspaceAccessRow, type WorkspaceAccessRow } from '../core/studio-reads.ts';
-import { openKnowledgeEdge, openKnowledgeEdgeEvidence } from '../knowledge/knowledge-graph.ts';
+import { openKnowledgeEdge, openKnowledgeEdgeEvidence } from '../knowledge/source-read.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { workspaceQuery } from '../research/workspace-read.ts';
-import { lexicalWorkspaceSql, trigramFunction } from '../research/workspace-search.ts';
+import { lexicalWorkspaceSql, trigramFunction } from '../research/workspace-read.ts';
 
 export { workspaceGrantRevision, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
 export { displayOf } from '../../../modules/activity/workspace-source-projection.ts';

@@ -1,6 +1,7 @@
 import {
   executionSlipTypes, neutralPaperChoices, paperStepId, type ExecutionSlipType, type PaperChoice, type PaperProcessPage, type PaperProcessStep,
 } from '../paper-process.ts';
+import { compact } from '../parse.ts';
 import type { FactRef } from '@mangekyo/kernel';
 
 export type ControlledPaperCompetence = {
@@ -32,14 +33,13 @@ export function assessPaperProcess(page: PaperProcessPage, options: { readonly c
   }));
   const steps = page.questions.flatMap(question => question.steps.map((step, index) => {
     const track = classifyPaperStep(step);
-    return {
+    const keepCause = track === 'student_work' || track === 'execution';
+    return compact({
       id: paperStepId(page, question.index, index), question: question.index,
       text: step.text, evidenceCropRef: step.evidenceCropRef, track, ekfWeight: 0 as const,
-      ...(track === 'student_work' || track === 'execution' ? {
-        ...(step.conceptual_cause ? { conceptual_cause: step.conceptual_cause } : {}),
-        ...(step.execution_slip_type ? { execution_slip_type: step.execution_slip_type } : {}),
-      } : {}),
-    };
+      conceptual_cause: keepCause ? step.conceptual_cause : undefined,
+      execution_slip_type: keepCause ? step.execution_slip_type : undefined,
+    });
   }));
   const clarification = neutralPaperChoices(page).map(choice => ({ ...choice, state: options.choices?.[choice.id] ?? 'optional' as const }));
   return { independence: 'unknown' as const, competence_evidence: [] as readonly ControlledPaperCompetence[], grader_audit, steps, clarification };

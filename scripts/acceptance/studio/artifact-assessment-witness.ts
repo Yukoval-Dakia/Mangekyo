@@ -1,7 +1,7 @@
 import { factId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import { sentenceBreakRelease } from '../../../modules/companion/sentence-break-assessment.ts';
-import { artifactAssessmentDigest, type ReadArtifactAssessmentWitness } from '../artifact-assessment.ts';
-import { stableId } from '../identity.ts';
+import { artifactAssessmentDigest, type ReadArtifactAssessmentWitness } from '../../../runtime/host/classroom-workbook/presentation-store.ts';
+import { stableId } from '../../../runtime/host/core/identity.ts';
 
 // A fixed synthetic review. The generation fixture independently supplies its proposed rules.
 // Only the exact reviewed work can obtain these manual expectations.

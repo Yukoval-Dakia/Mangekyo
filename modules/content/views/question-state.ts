@@ -1,7 +1,7 @@
-import { classifyKernelError, isFactNotFound, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
+import { classifyKernelError, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset-contract.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
-import { choice, fields, hasPurpose, isPlainObject, list, pageId, record, revision, text } from './parse.ts';
+import { choice, compact, fields, findFact, hasPurpose, isPlainObject, list, nonNegInt, opt, pageId, parseWireRef, record, revision, text } from './parse.ts';
 import { parseQuestionMetadata } from '../question-authoring.ts';
 import { pinQuestionHintSource } from '../question-meta-source.ts';
 import { independentQuestionExecutions, type QuestionExecution } from '../question-effects.ts';
@@ -47,17 +47,11 @@ export function classifySetQuestionTeachingError(
 ): { readonly status: 404 | 409; readonly message: string } | null {
   const { kind, reason } = classifyKernelError(error);
   const deniedReason = flags?.deniedReason ?? (kind === 'denied' ? reason : undefined);
-  if (flags?.notFound || kind === 'not_found' || (deniedReason !== undefined && deniedReason !== 'purpose')) {
-    return { status: 404, message: '找不到这道题。' };
-  }
-  if (deniedReason === 'purpose' || (error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。')) {
-    return { status: 409, message: '题目来源未授权教学用途，请先开放对应来源材料的教学权限。' };
-  }
-  if (kind === 'revision_conflict' || (error instanceof Error && error.message === '题目基版已变化。')) {
-    return { status: 409, message: '题目基版已变化，请刷新后再试。' };
-  }
-  if (kind === 'duplicate_command') return { status: 409, message: '同一个请求标识已经用于不同的教学授权。' };
-  return null;
+  const msg = error instanceof Error ? error.message : '';
+  if (flags?.notFound || kind === 'not_found' || (deniedReason !== undefined && deniedReason !== 'purpose')) return { status: 404, message: '找不到这道题。' };
+  if (deniedReason === 'purpose' || msg === '题目来源未授权教学用途或依据已变化。') return { status: 409, message: '题目来源未授权教学用途，请先开放对应来源材料的教学权限。' };
+  if (kind === 'revision_conflict' || msg === '题目基版已变化。') return { status: 409, message: '题目基版已变化，请刷新后再试。' };
+  return kind === 'duplicate_command' ? { status: 409, message: '同一个请求标识已经用于不同的教学授权。' } : null;
 }
 
 export function parseQuestionVerificationKey(key: string) {
@@ -65,19 +59,15 @@ export function parseQuestionVerificationKey(key: string) {
   try {
     const version = { id: pageId(rawId), rev: revision(Number(rawRev)), recheck: Number(rawRecheck) };
     if (Number.isSafeInteger(version.recheck) && version.recheck >= 0 && questionVerificationKey(version) === key) return version;
-  } catch {
-    // Treat an invalid slot coordinate as unavailable.
-  }
+  } catch { /* invalid coordinate */ }
   return undefined;
 }
 
 export function parseQuestionDisposition(input: unknown) {
   const value = record(input);
   fields(value, 'action', 'scope', 'reason');
-  const action = choice(value.action, dispositionActions, '题目处置方式');
-  const scope = text(value.scope, '影响用途');
+  const [action, scope, reason] = [choice(value.action, dispositionActions, '题目处置方式'), text(value.scope, '影响用途'), text(value.reason, '处置原因')];
   if (scope.length > 160 || (action === 'withdraw' && scope !== 'all')) throw new Error('题目处置范围无效。');
-  const reason = text(value.reason, '处置原因');
   if (reason.length > 2000) throw new Error('题目处置原因过长。');
   return { action, scope, reason } as const;
 }
@@ -85,18 +75,13 @@ export function parseQuestionDisposition(input: unknown) {
 export function parseQuestionState(input: unknown) {
   const value = record(input);
   fields(value, 'questionId', 'restrictions', 'last', 'recheck', 'arithmeticPractice');
-  const recheck = value.recheck;
-  if (typeof recheck !== 'number' || !Number.isSafeInteger(recheck) || recheck < 0) throw new Error('复验代次无效。');
   const restrictions = list(value.restrictions).map(parseQuestionDisposition);
   if (restrictions.length > 32 || new Set(restrictions.map(entry => entry.scope)).size !== restrictions.length ||
-      restrictions.some(entry => entry.action !== 'stop' && entry.action !== 'withdraw')) {
-    throw new Error('题目停发记录无效。');
-  }
-  const practice = value.arithmeticPractice === undefined ? undefined : parseArithmeticPractice(value.arithmeticPractice);
+      restrictions.some(entry => entry.action !== 'stop' && entry.action !== 'withdraw')) throw new Error('题目停发记录无效。');
   return {
-    questionId: pageId(value.questionId), restrictions, recheck,
-    ...(practice === undefined ? {} : { arithmeticPractice: practice }),
+    questionId: pageId(value.questionId), restrictions, recheck: nonNegInt(value.recheck, '复验代次'),
     last: value.last === null ? null : parseQuestionDisposition(value.last),
+    ...compact({ arithmeticPractice: opt(value.arithmeticPractice, parseArithmeticPractice) }),
   };
 }
 
@@ -111,11 +96,12 @@ export async function readQuestionState(read: { fact(...args: Parameters<ReadCon
 export function parseQuestionMetaDraft(input: unknown) {
   const value = record(input);
   fields(value, 'id', 'expectedRev', 'append_metadata', 'basis', 'sticky');
-  const id = pageId(value.id);
-  const expectedRev = revision(value.expectedRev);
-  const append_metadata = value.append_metadata === null ? null : parseQuestionMetadata(value.append_metadata);
   if (typeof value.sticky !== 'boolean') throw new Error('题目活元信息无效。');
-  return { id, expectedRev, append_metadata, basis: parseTextbookBasis(value.basis), sticky: value.sticky };
+  return {
+    id: pageId(value.id), expectedRev: revision(value.expectedRev),
+    append_metadata: value.append_metadata === null ? null : parseQuestionMetadata(value.append_metadata),
+    basis: parseTextbookBasis(value.basis), sticky: value.sticky,
+  };
 }
 
 export type QuestionMetaDraft = ReturnType<typeof parseQuestionMetaDraft>;
@@ -132,24 +118,19 @@ export const questionVerificationReview = (basis: QuestionVerificationBasis, rea
 /** The public settler supplies results already matched to the sealed ledger plan. */
 export function evaluateQuestionVerification(basis: QuestionVerificationBasis, checks: readonly VerificationReceipt[]) {
   const review = (reason: string) => questionVerificationReview(basis, reason);
-  if (checks.length !== 4 || checks.some(check => !check.invocationId) ||
-      new Set(checks.map(check => check.invocationId)).size !== checks.length ||
-      !independentQuestionExecutions(checks.map(check => check.execution))) {
-    return review('需要三次独立求解和一次独立契约验收回执。');
-  }
-  const [first, second, third, validation] = checks;
-  const solutions = [first, second, third].map(check => check?.result);
-  const valid = (result: Json | undefined): result is { readonly [key: string]: Json } => isPlainObject(result);
-  if (!solutions.every(valid) || !valid(validation?.result)) return review('独立验证结果无效。');
+  if (checks.length !== 4 || checks.some(c => !c.invocationId) || new Set(checks.map(c => c.invocationId)).size !== 4 ||
+      !independentQuestionExecutions(checks.map(c => c.execution))) return review('需要三次独立求解和一次独立契约验收回执。');
+  const solutions = checks.slice(0, 3).map(c => c.result);
+  const validation = checks[3]?.result;
+  const isObj = (v: Json | undefined): v is { readonly [key: string]: Json } => isPlainObject(v);
+  if (!solutions.every(isObj) || !isObj(validation)) return review('独立验证结果无效。');
   const [primary] = solutions;
-  if (!primary || typeof primary.answerKey !== 'string' || !primary.answerKey.trim() ||
-      typeof primary.conditionKey !== 'string' || !primary.conditionKey.trim() ||
-      solutions.some(s => s.answerKey !== primary.answerKey || s.conditionKey !== primary.conditionKey ||
-        typeof s.reasoning !== 'string' || !s.reasoning.trim())) {
+  const nonEmpty = (v: Json | undefined): v is string => typeof v === 'string' && v.trim().length > 0;
+  if (!primary || !nonEmpty(primary.answerKey) || !nonEmpty(primary.conditionKey) ||
+      solutions.some(s => s.answerKey !== primary.answerKey || s.conditionKey !== primary.conditionKey || !nonEmpty(s.reasoning))) {
     return review('独立求解对答案、单位或题目条件的结论不一致。');
   }
-  if (validation.result.eligible !== true || validation.result.answerKey !== primary.answerKey ||
-      validation.result.conditionKey !== primary.conditionKey) {
+  if (validation.eligible !== true || validation.answerKey !== primary.answerKey || validation.conditionKey !== primary.conditionKey) {
     return review('冻结评估契约未通过独立样例验证，或其结论与独立求解冲突。');
   }
   return {
@@ -159,13 +140,9 @@ export function evaluateQuestionVerification(basis: QuestionVerificationBasis, c
 }
 
 /** Server-only release read. Use a witness-tracking context and project for the actual recipient. */
-export async function openQuestionForRelease(
-  read: Pick<ReadContext, 'fact' | 'slot'>, id: FactId, releaseUse: string | readonly string[],
-) {
+export async function openQuestionForRelease(read: Pick<ReadContext, 'fact' | 'slot'>, id: FactId, releaseUse: string | readonly string[]) {
   const releaseUses = typeof releaseUse === 'string' ? [releaseUse] : [...releaseUse];
-  if (!releaseUses.length || releaseUses.some(use => typeof use !== 'string' || !use.trim())) {
-    throw new Error('请提供至少一种有效的题目发放用途。');
-  }
+  if (!releaseUses.length || releaseUses.some(use => typeof use !== 'string' || !use.trim())) throw new Error('请提供至少一种有效的题目发放用途。');
   const question = await read.fact(id, { mode: 'following' });
   if (question.type !== assetType) throw new Error('请选择题目资产。');
   const asset = questionAsset(question.value);
@@ -175,15 +152,13 @@ export async function openQuestionForRelease(
   if (state.arithmeticPractice) throw new Error('整数练习须经封闭练习发放。');
   const stop = state.restrictions.find(entry => entry.scope === 'all' || releaseUses.includes(entry.scope));
   if (stop) throw new Error(stop.reason);
-  const slot = await read.slot<QuestionVerification>({
+  const { outcome } = await read.slot<QuestionVerification>({
     learner: question.ref.learner, type: questionVerificationType, key: questionVerificationKey({ ...question.ref, recheck: state.recheck }),
   }, { mode: 'following' });
-  const result = slot.outcome;
-  if (result.kind !== 'value' || result.value.status !== 'ready' ||
-      result.value.basis.id !== id || result.value.basis.rev !== question.ref.rev ||
-      result.value.basis.accessEpoch !== question.accessEpoch || result.value.basis.recheck !== state.recheck ||
-      result.value.basis.methodVersion !== questionVerificationMethodVersion ||
-      !independentQuestionExecutions(result.value.executions)) {
+  const basis = outcome.kind === 'value' && outcome.value.status === 'ready' ? outcome.value.basis : null;
+  if (!basis || basis.id !== id || basis.rev !== question.ref.rev || basis.accessEpoch !== question.accessEpoch ||
+      basis.recheck !== state.recheck || basis.methodVersion !== questionVerificationMethodVersion ||
+      !independentQuestionExecutions(outcome.kind === 'value' && outcome.value.status === 'ready' ? outcome.value.executions : [])) {
     throw new Error('这版题目需要当前有效的独立验收。');
   }
   return { ref: question.ref, asset, contract: freezeQuestionAssessment(asset, question.ref) };
@@ -192,10 +167,7 @@ export async function openQuestionForRelease(
 /** A newer question revision supersedes the previous revision's pending metadata proposal; exactly one stays active. */
 export async function supersedePendingMetaDraft(read: AssetReadContext['read'], question: FactSnapshot['ref']) {
   const priorId = await questionMetaDraftId(question);
-  const prior = await read.fact(priorId, { mode: 'following' }).catch(error => {
-    if (isFactNotFound(error)) return undefined;
-    throw error;
-  });
+  const prior = await findFact(read, priorId);
   return prior && parseQuestionMetaDraft(prior.value).append_metadata !== null
     ? [{ kind: 'retract' as const, id: priorId, expectedRev: prior.ref.rev }] : [];
 }
@@ -206,9 +178,7 @@ export async function readQuestionMetaForUpdate(read: AssetReadContext['read'], 
   if (target.ref.learner !== question.learner || target.type !== assetType) throw new Error('请选择授权的题版。');
   await checkTextbookBasis(read, questionAsset(target.value).basis ?? []);
   const snapshot = await read.fact(await questionMetaDraftId(question), { mode: 'following' });
-  if (snapshot.ref.learner !== question.learner || snapshot.type !== questionMetaDraftType) {
-    throw new Error('活元信息记录类型或归属不匹配。');
-  }
+  if (snapshot.ref.learner !== question.learner || snapshot.type !== questionMetaDraftType) throw new Error('活元信息记录类型或归属不匹配。');
   const draft = parseQuestionMetaDraft(snapshot.value);
   if (draft.id !== question.id || draft.expectedRev !== question.rev) throw new Error('活元信息与题版不匹配。');
   await checkTextbookBasis(read, draft.basis);
@@ -216,25 +186,19 @@ export async function readQuestionMetaForUpdate(read: AssetReadContext['read'], 
 }
 
 export async function openQuestionMetaDraft(read: AssetReadContext['read'], question: FactSnapshot['ref']) {
-  const { snapshot, draft } = await readQuestionMetaForUpdate(read, question);
-  const ladder = draft.append_metadata?.hint_ladder;
-  if (ladder) await pinQuestionHintSource({ learner: question.learner, read }, ladder.source_ref, draft.basis);
-  return { snapshot, draft };
+  const res = await readQuestionMetaForUpdate(read, question);
+  const ladder = res.draft.append_metadata?.hint_ladder;
+  if (ladder) await pinQuestionHintSource({ learner: question.learner, read }, ladder.source_ref, res.draft.basis);
+  return res;
 }
 
 export function validateQuestionMetaReferences(draft: QuestionMetaDraft) {
   if (!draft.append_metadata) return;
   const { tags, solutions, hint_ladder: ladder } = draft.append_metadata;
   for (const { source_ref } of [...tags, ...solutions, ...(ladder ? [ladder] : [])]) {
-    if (!source_ref || draft.basis.some(use => use.id === source_ref)) continue;
-    let source;
-    try {
-      const ref = record(JSON.parse(source_ref));
-      if (ref.v === 1) source = record(ref.fact);
-    } catch {
-      // A plain ID or the established versioned reference wire format is required.
-    }
-    if (!source || !draft.basis.some(use => use.id === source.id && use.rev === source.rev && use.type === source.type)) {
+    if (!source_ref || draft.basis.some(u => u.id === source_ref)) continue;
+    const source = parseWireRef(source_ref)?.fact;
+    if (!source || !draft.basis.some(u => u.id === source.id && u.rev === source.rev && u.type === source.type)) {
       throw new Error('请先打开题目元信息引用的来源版本。');
     }
   }

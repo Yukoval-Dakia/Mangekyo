@@ -33,10 +33,7 @@ export default defineCommand({
       { kind: 'set_purpose', id, expectedRev, purpose },
       { kind: 'set_purpose', id: state.ref.id, expectedRev: state.ref.rev, purpose },
       ...(superseded.length ? superseded : [{ kind: 'set_purpose' as const, id: metadata.ref.id, expectedRev: metadata.ref.rev, purpose: ['storage'] }]),
-      {
-        kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }),
-        factType: questionMetaDraftType, purpose, data: { ...draft, expectedRev: nextRev, basis: refreshedDraftBasis },
-      },
+      { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }), factType: questionMetaDraftType, purpose, data: { ...draft, expectedRev: nextRev, basis: refreshedDraftBasis } },
     ];
   },
 });

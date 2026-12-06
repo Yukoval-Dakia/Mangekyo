@@ -7,14 +7,8 @@ import { lockLearner, type Db, type DbTransaction } from '../../../kernel/src/ho
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { defaultTtsSettings, normalizeTtsSettings, type TtsStoredSettings } from '@mangekyo/executor-llm-transport';
 import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';
-import {
-  completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings,
-  normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings, type StoredSettings,
-} from '@mangekyo/executor-llm-transport/settings';
-import {
-  autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess,
-  providerViews, workspaceGrantRevision, type StoredRoute, type WorkspaceProviderView,
-} from '../../../executors/teaching/workspace-provider-grants.ts';
+import { completeReplacement, defaultStored as defaultProviderSettings, flatten, mergeSettings, normalizeSaved, providerAccount, publicSettings, type ProviderAccount, type ProviderSettings, type StoredSettings } from '@mangekyo/executor-llm-transport/settings';
+import { autoAuthorizeActiveRoute, defaultStored as defaultWorkspaceAccess, normalizeStored as normalizeWorkspaceAccess, providerViews, workspaceGrantRevision, type StoredRoute, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
 import { modelRecipientId, studioHost } from './identity.ts';
 
 export { providerAccount, publicSettings } from '@mangekyo/executor-llm-transport/settings';

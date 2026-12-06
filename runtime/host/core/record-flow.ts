@@ -1,14 +1,8 @@
-import {
-  createAuthorizedFactReader, factId, FactReadDeniedError, manifestFactInputs, parseManifest, revalidateManifest,
-  type FactSnapshot, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/index.ts';
+import { createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance, manifestFactInputs, parseManifest, revalidateManifest, type FactSnapshot, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
 import type { AuthoringWitnessInput } from '../../../modules/content/textbook-authoring.ts';
-import {
-  FLOW_DERIVATION_SLOT_TYPES, FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow,
-  type FlowGraphSnapshot, type RawFlowDerivation, type RawFlowFact,
-} from '../../../modules/learner/views/record-flow.ts';
+import { FLOW_DERIVATION_SLOT_TYPES, FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow, type FlowGraphSnapshot, type RawFlowDerivation, type RawFlowFact } from '../../../modules/learner/views/record-flow.ts';
 import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType } from '../../../modules/learner/views/workbook-appeal-grade.ts';
 import { requireExternalSourceGuardProvider, type ExternalSourceGuardPort, type ExternalSourceRecipient } from './context.ts';
 
@@ -47,20 +41,21 @@ export async function loadAuthorizedRecordFlowSnapshot(
 ): Promise<{ snap: FlowGraphSnapshot; snapshots: ReadonlyMap<string, FactSnapshot> }> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
-  const [factsRes, derivRes] = await Promise.all([
-    tx.query<FactRow>(
-      `SELECT f.id, f.type, f.current_rev AS rev, born.author, f.created_tick::text AS "createdTick", f.purpose, f.access_epoch::text AS "accessEpoch", r.data FROM facts f
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)
-       WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[]) AND f.purpose && ARRAY[$3::text, 'all']
-         AND r.purpose && ARRAY[$3::text, 'all'] AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
-      [tx.learner, [...FLOW_FACT_TYPES], use]),
+  const [liveFacts, derivRes] = await Promise.all([
+    listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
     tx.query<RawFlowDerivation>(
       `SELECT d.id, s.slot_type AS "slotType", s.slot_key AS "slotKey", d.value, d.manifest, d.effective_tick::text AS "effectiveTick" FROM slot_state s
        JOIN derivations d ON (d.learner_id, d.slot_type, d.slot_key, d.id)=(s.learner_id, s.slot_type, s.slot_key, s.current_id)
        WHERE s.learner_id=$1 AND s.slot_type = ANY($2::text[]) AND d.lifecycle='effective' AND NOT d.is_shadow AND d.invalidated_tick IS NULL`,
       [tx.learner, [...FLOW_DERIVATION_SLOT_TYPES]]),
   ]);
+  const authors = new Map(
+    (await listRevisionProvenance(tx, liveFacts.map(r => ({ id: r.id, rev: r.currentRev as Revision })))).map(p => [p.id, p.author]),
+  );
+  const factRows: FactRow[] = liveFacts.map(r => ({
+    id: r.id, type: r.type, rev: r.currentRev, author: authors.get(r.id) ?? '',
+    createdTick: r.createdTick, purpose: [...r.purpose], accessEpoch: r.accessEpoch, data: r.data,
+  }));
   const snapshots = new Map<string, FactSnapshot>();
   const allowed: RawFlowFact[] = [];
   const gradeReader = createAuthorizedFactReader(tx, use, fact => !options.excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true));
@@ -70,7 +65,7 @@ export async function loadAuthorizedRecordFlowSnapshot(
     await checkExternalFact(tx, fact, use, recipient, options.sourceGuard);
     return fact;
   };
-  for (const row of factsRes.rows) {
+  for (const row of factRows) {
     if (options.excludedIds?.has(row.id)) continue;
     const snapshot = toSnapshot(tx, row);
     if (options.maySend && !options.maySend(snapshot)) continue;

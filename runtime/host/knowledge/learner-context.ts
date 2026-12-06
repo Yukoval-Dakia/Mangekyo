@@ -1,22 +1,13 @@
 import { createHash } from 'node:crypto';
-import {
-  readAvailable, snapshotFactReaders, SURFACE_BLOCK_MASKS,
-  type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
-  type ContextSurface, type Db, type FactId, type FactSnapshot, type Json,
-  type LearnerContextAssemblerPort, type OmissionLedgerEntry, type PrivacyProfile,
-  type ReadTransaction, type Revision, type StalenessWatermarkCheck, type Tick,
-} from '../../../kernel/src/host-api.ts';
+import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
+import { listLiveFactRows, readAvailable, snapshotFactReaders, SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId, type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort, type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision, type StalenessWatermarkCheck, type Tick } from '../../../kernel/src/host-api.ts';
 import { applySurfaceMask, type ContextCandidateItem } from '../../../modules/companion/learner-context-assembler.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
 import { formatPersonaPrompt } from '../../../modules/companion/persona.ts';
 import { inferConclusionTier } from '../../../modules/companion/understanding.ts';
+import { interventionLiftType, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity } from '../../../modules/learner/playbook.ts';
+import { witness } from '../../../modules/learner/views/memory-evidence.ts';
 import { studioLearner, ulidExact } from '../core/identity.ts';
-import { pickPlaybookRecall, readPlaybookRecall } from './playbook-recall.ts';
-
-type RawContextFactRow = {
-  id: string; type: string; rev: number; access_epoch: string;
-  purpose: string[]; data: unknown; created_tick: string;
-};
+import { listMemoryHolds } from '../research/research-reads.ts';
 
 const CONTEXT_FACT_TYPES = [
   'companion.carePause', 'companion.persona', 'companion.claim', 'companion.mistakeCrystal',
@@ -24,6 +15,10 @@ const CONTEXT_FACT_TYPES = [
   'activity.studyGoal', 'plan.rule', 'content.disciplineContext', 'content.studyMethodTemplate',
   'content.externalSource',
 ] as const;
+
+const WATERMARK_RAW_TYPES = new Set(['activity.studyTurn', 'activity.workbookAttempt', 'learner.preference', 'companion.claim']);
+const WATERMARK_CONSOLIDATED_TYPES = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal']);
+const WATERMARK_ALL_TYPES = [...WATERMARK_RAW_TYPES, ...WATERMARK_CONSOLIDATED_TYPES] as const;
 
 const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
   'companion.persona': 'B1', 'learner.preference': 'B2', 'plan.goal': 'B3', 'activity.studyGoal': 'B3',
@@ -34,21 +29,20 @@ const STATIC_BLOCKS: Partial<Record<string, ContextBlockId>> = {
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const asRec = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const asStr = (v: unknown, max = 360) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const compareBigIntDesc = (a: string, b: string) => {
+  const diff = BigInt(b) - BigInt(a);
+  return diff === 0n ? 0 : diff > 0n ? 1 : -1;
+};
+const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function parseContextSurface(raw: string | null | undefined): ContextSurface {
   const candidate = (raw ?? 'copilot').trim();
   return Object.prototype.hasOwnProperty.call(SURFACE_BLOCK_MASKS, candidate) ? candidate as ContextSurface : 'copilot';
 }
 
-const AUTHORIZED_FACT_JOIN = `FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)`;
-const NOT_TOMBSTONED = `NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id = f.learner_id AND t.kind = 'fact' AND t.id = f.id)`;
-const FACT_SELECT = `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS access_epoch, f.purpose, r.data, f.created_tick::text AS created_tick ${AUTHORIZED_FACT_JOIN}`;
-const authorizedWhere = (purposeParam: string) =>
-  `f.learner_id = $1 AND f.retracted_rev IS NULL AND f.purpose && ${purposeParam}::text[] AND r.purpose && ${purposeParam}::text[] AND r.kind = 'value' AND ${NOT_TOMBSTONED}`;
-
-const toSnapshot = (tx: ReadTransaction, row: RawContextFactRow): FactSnapshot => ({
-  ref: { learner: tx.learner, id: row.id as FactId, rev: row.rev as Revision },
-  type: row.type, value: row.data as Json, purpose: row.purpose, accessEpoch: String(row.access_epoch) as Tick,
+const toSnapshot = (tx: ReadTransaction, row: LiveFactRow): FactSnapshot => ({
+  ref: { learner: tx.learner, id: row.id, rev: row.currentRev as Revision },
+  type: row.type, value: row.data as Json, purpose: row.purpose, accessEpoch: row.accessEpoch as Tick,
 });
 
 function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
@@ -58,7 +52,7 @@ function isExpired(data: Record<string, unknown>, nowMs: number): boolean {
   return Number.isFinite(parsed) && parsed <= nowMs;
 }
 
-function blockIdForFact(row: RawContextFactRow): ContextBlockId | null {
+function blockIdForFact(row: Pick<LiveFactRow, 'type' | 'data'>): ContextBlockId | null {
   const mapped = STATIC_BLOCKS[row.type];
   if (mapped) return mapped;
   const d = asRec(row.data);
@@ -69,10 +63,10 @@ function blockIdForFact(row: RawContextFactRow): ContextBlockId | null {
   return null;
 }
 
-function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): ContextCandidateItem | null {
+function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCandidateItem | null {
   const d = asRec(row.data);
   const mk = (provenance: ContextCandidateItem['provenance'], text: string, sourceLabel: string, priority: number, extra: Partial<ContextCandidateItem> = {}): ContextCandidateItem | null =>
-    text ? { blockId, factId: row.id, rev: row.rev, epoch: String(row.access_epoch), factType: row.type, mode: 'following', provenance, text, sourceLabel, priority, ...extra } : null;
+    text ? { blockId, factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch), factType: row.type, mode: 'following', provenance, text, sourceLabel, priority, ...extra } : null;
 
   switch (row.type) {
     case 'companion.carePause':
@@ -80,11 +74,7 @@ function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): Con
     case 'companion.persona': {
       let text = '';
       if ('addressAs' in d || 'strictness' in d || 'hintPacing' in d || 'note' in d) {
-        try {
-          text = formatPersonaPrompt(d);
-        } catch {
-          text = '';
-        }
+        try { text = formatPersonaPrompt(d); } catch { text = ''; }
       }
       const voice = text ? '' : asStr(d.voice) || asStr(d.tone) || asStr(d.name) || asStr(d.summary) || asStr(d.text);
       return mk('learner_declared', text || (voice ? `${voice}(仅调表达,不改防剧透与安全红线)` : ''), '同伴人格', 10, { conclusionTier: 'explicit' });
@@ -135,21 +125,12 @@ function candidateFromFact(row: RawContextFactRow, blockId: ContextBlockId): Con
   }
 }
 
-async function readStalenessWatermark(
-  tx: ReadTransaction, allowedPurposes: readonly string[] = ['teaching', 'all'],
-): Promise<{ readonly watermark: readonly StalenessWatermarkCheck[]; readonly staleFallbackUsed: boolean }> {
-  const purposes = allowedPurposes.length ? [...new Set([...allowedPurposes, 'all'])] : ['teaching', 'all'];
-  const guard = authorizedWhere('$2');
-  const { rows: [ticks] } = await tx.query<{ raw_tick: string | null; consolidated_tick: string | null }>(
-    `SELECT
-       (SELECT MAX(f.created_tick)::text ${AUTHORIZED_FACT_JOIN} WHERE ${guard} AND f.type IN ('activity.studyTurn','activity.workbookAttempt','learner.preference','companion.claim')) AS raw_tick,
-       (SELECT MAX(f.created_tick)::text ${AUTHORIZED_FACT_JOIN} WHERE ${guard} AND f.type IN ('companion.memoryAssertion','companion.mistakeCrystal')) AS consolidated_tick`,
-    [tx.learner, purposes],
-  );
-  const latestRawTick = ticks?.raw_tick ?? '0';
-  const consolidatedTick = ticks?.consolidated_tick ?? '0';
-  const stale = BigInt(latestRawTick) > BigInt(consolidatedTick) && BigInt(latestRawTick) > 0n;
-  return { watermark: [{ scopeKey: 'learner_memory', consolidatedTick, latestRawTick, stale }], staleFallbackUsed: stale };
+async function listAuthorizedRows(tx: ReadTransaction, types: readonly string[], purposes: readonly string[]): Promise<LiveFactRow[]> {
+  const uniquePurposes = purposes.length ? [...new Set(purposes)] : ['teaching'];
+  const batches = await Promise.all(uniquePurposes.map(purpose => listLiveFactRows(tx, { types, purpose, order: 'changed_desc' })));
+  const byId = new Map<string, LiveFactRow>();
+  for (const batch of batches) for (const row of batch) if (!byId.has(row.id)) byId.set(row.id, row);
+  return [...byId.values()].sort((a, b) => compareBigIntDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
 }
 
 export function createLearnerContextAssembler(tx: ReadTransaction): LearnerContextAssemblerPort {
@@ -157,45 +138,31 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
       const heldFactIds = await listMemoryHolds(tx);
       const nowMs = Date.parse(input.now) || Date.now();
-      const nowIso = new Date(nowMs).toISOString();
       const mask = SURFACE_BLOCK_MASKS[input.surface];
       const effectivePurposeMask = input.purposeMask.length ? input.purposeMask : mask.defaultPurposeMask;
-      const allowedPurposes = [...new Set([...effectivePurposeMask, 'all'])];
 
-      const { rows } = await tx.query<RawContextFactRow>(
-        `${FACT_SELECT} WHERE ${authorizedWhere('$3')} AND f.type = ANY($2::text[]) ORDER BY r.tick DESC, f.id ASC LIMIT 160`,
-        [tx.learner, [...CONTEXT_FACT_TYPES], allowedPurposes],
-      );
+      const [authorized, allLive, watermarkRows] = await Promise.all([
+        listAuthorizedRows(tx, CONTEXT_FACT_TYPES, effectivePurposeMask),
+        listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
+        listAuthorizedRows(tx, WATERMARK_ALL_TYPES, effectivePurposeMask),
+      ]);
+      const authorizedIds = new Set(authorized.map(r => r.id));
+      const rows = authorized.slice(0, 160);
 
-      const { rows: omittedRows } = await tx.query<{ block_id: ContextBlockId | null; cause: 'save_only' | 'purpose_denied'; cnt: number }>(
-        `SELECT
-           CASE
-             WHEN f.type = 'companion.carePause' THEN CASE WHEN COALESCE(r.data->>'active', 'true') = 'false' OR NULLIF(COALESCE(r.data->>'resumedAt', ''), '') IS NOT NULL THEN NULL ELSE 'B0' END
-             WHEN f.type = 'companion.persona' THEN 'B1'
-             WHEN f.type = 'learner.preference' THEN 'B2'
-             WHEN f.type = 'companion.claim' THEN CASE WHEN r.data->>'action' = 'forget' THEN NULL WHEN r.data->>'category' = 'refusal' THEN 'B0' WHEN r.data->>'authority' = 'directive' THEN 'B2' ELSE 'B6' END
-             WHEN f.type IN ('plan.goal', 'activity.studyGoal', 'plan.rule', 'content.disciplineContext') THEN 'B3'
-             WHEN f.type IN ('learner.playbook', 'content.studyMethodTemplate') THEN 'B5'
-             WHEN f.type = 'companion.mistakeCrystal' THEN CASE WHEN r.data->>'withdrawn' = 'true' OR r.data->>'cognitive_state' = 'resolved' THEN NULL ELSE 'B6' END
-             WHEN f.type = 'companion.memoryAssertion' THEN CASE WHEN r.data->'belief'->>'forgotten' = 'true' OR r.data->>'cognitive_state' = 'resolved' THEN NULL ELSE 'B7' END
-             WHEN f.type = 'content.externalSource' THEN 'B8'
-           END AS block_id,
-           CASE WHEN f.purpose = ARRAY['storage']::text[] THEN 'save_only' ELSE 'purpose_denied' END AS cause,
-           count(*)::int AS cnt
-         ${AUTHORIZED_FACT_JOIN}
-         WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[]) AND r.kind = 'value'
-           AND NOT (f.purpose && $3::text[] AND r.purpose && $3::text[]) AND ${NOT_TOMBSTONED}
-           AND NOT (COALESCE(r.data->>'valid_until', r.data->>'ttl') IS NOT NULL
-             AND pg_input_is_valid(COALESCE(r.data->>'valid_until', r.data->>'ttl'), 'timestamptz')
-             AND COALESCE(r.data->>'valid_until', r.data->>'ttl')::timestamptz <= $4::timestamptz)
-         GROUP BY 1, 2`,
-        [tx.learner, [...CONTEXT_FACT_TYPES], allowedPurposes, nowIso],
-      );
+      const omissionCounts = new Map<string, { blockId: ContextBlockId; cause: 'save_only' | 'purpose_denied'; count: number }>();
+      for (const row of allLive) {
+        if (authorizedIds.has(row.id) || isExpired(asRec(row.data), nowMs)) continue;
+        const blockId = blockIdForFact(row);
+        if (!blockId) continue;
+        const cause = row.purpose.length === 1 && row.purpose[0] === 'storage' ? 'save_only' : 'purpose_denied';
+        const key = `${blockId}:${cause}`;
+        const prev = omissionCounts.get(key);
+        if (prev) prev.count += 1;
+        else omissionCounts.set(key, { blockId, cause, count: 1 });
+      }
 
       const candidates: ContextCandidateItem[] = [];
-      const preOmissions: OmissionLedgerEntry[] = omittedRows
-        .filter((r): r is { block_id: ContextBlockId; cause: 'save_only' | 'purpose_denied'; cnt: number } => Boolean(r.block_id) && r.cnt > 0)
-        .map(r => ({ cause: r.cause, blockId: r.block_id, count: r.cnt }));
+      const preOmissions: OmissionLedgerEntry[] = [...omissionCounts.values()];
       const playbooks: (ContextCandidateItem & { antiPattern: boolean; pinned: boolean; legacy: boolean })[] = [];
       const factReaders = snapshotFactReaders(tx);
 
@@ -234,7 +201,7 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
           }
           const { title, steps, counters, basis, antiPattern, pinned, legacy, verified } = recall;
           playbooks.push({
-            blockId, factId: row.id, rev: row.rev, epoch: row.access_epoch, factType: row.type, provenance: 'system_inferred',
+            blockId, factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch), factType: row.type, provenance: 'system_inferred',
             basis: basis.map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch, type: f.type, mode: 'following' })),
             text: [asStr(title, 64), steps.slice(0, 3).join('；'), counters.length ? `反例注意：${counters.slice(0, 2).join('；')}` : ''].filter(Boolean).join(' · '),
             sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : '历史学法',
@@ -277,12 +244,23 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
         }
       }
 
-      const { watermark, staleFallbackUsed } = await readStalenessWatermark(tx, allowedPurposes);
-      if (staleFallbackUsed && watermark[0]) {
-        const { rows: freshRaw } = await tx.query<RawContextFactRow>(
-          `${FACT_SELECT} WHERE ${authorizedWhere('$3')} AND f.type IN ('activity.studyTurn', 'activity.workbookAttempt') AND f.created_tick > $2::bigint ORDER BY f.created_tick DESC, f.id ASC LIMIT 3`,
-          [tx.learner, watermark[0].consolidatedTick, allowedPurposes],
-        );
+      let rawMax = 0n;
+      let consolidatedMax = 0n;
+      for (const r of watermarkRows) {
+        const t = BigInt(r.createdTick);
+        if (WATERMARK_RAW_TYPES.has(r.type) && t > rawMax) rawMax = t;
+        if (WATERMARK_CONSOLIDATED_TYPES.has(r.type) && t > consolidatedMax) consolidatedMax = t;
+      }
+      const staleFallbackUsed = rawMax > consolidatedMax && rawMax > 0n;
+      const watermark: readonly StalenessWatermarkCheck[] = [{
+        scopeKey: 'learner_memory', consolidatedTick: String(consolidatedMax), latestRawTick: String(rawMax), stale: staleFallbackUsed,
+      }];
+
+      if (staleFallbackUsed) {
+        const freshRaw = watermarkRows
+          .filter(r => (r.type === 'activity.studyTurn' || r.type === 'activity.workbookAttempt') && BigInt(r.createdTick) > consolidatedMax)
+          .sort((a, b) => compareBigIntDesc(a.createdTick, b.createdTick) || compareIdAsc(a.id, b.id))
+          .slice(0, 3);
         for (const rRow of freshRaw) {
           if (heldFactIds.has(rRow.id) || !(await input.recipientCheck(toSnapshot(tx, rRow)))) continue;
           const rd = asRec(rRow.data);
@@ -293,7 +271,7 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
               : '';
           if (rawText) {
             candidates.push({
-              blockId: 'B7', provenance: 'learner_declared', factId: rRow.id, rev: rRow.rev, epoch: String(rRow.access_epoch), factType: rRow.type,
+              blockId: 'B7', provenance: 'learner_declared', factId: rRow.id, rev: rRow.currentRev, epoch: String(rRow.accessEpoch), factType: rRow.type,
               text: rawText, sourceLabel: '最新原始证据（巩固未追平直读）', conclusionTier: 'explicit', priority: 36,
             });
           }
@@ -322,4 +300,69 @@ export async function previewLearnerContext(
       ...(mask.stripPersona ? { blindRehearsal: true } : {}),
     }),
   );
+}
+
+const recallTextList = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : [];
+
+export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot) {
+  const data = asRec(snapshot.value);
+  if (typeof data.version !== 'number') return;
+  const slot = await readCurrentSlotOutcome<{
+    playbookId: string; version: number; strategyId: string; polarity: unknown; summary?: unknown; verificationRefs?: unknown;
+  }>(tx, { learner: tx.learner, type: interventionLiftType, key: playbookLiftSlotKey(snapshot.ref.id, data.version) }, playbookLiftMethod, 'background-research');
+  if (slot?.outcome.kind !== 'value') return;
+  const v = slot.outcome.value;
+  if (v.playbookId === snapshot.ref.id && v.version === data.version && v.strategyId === data.strategyId &&
+      v.polarity === data.polarity && v.summary && Array.isArray(v.verificationRefs) && v.verificationRefs.length) {
+    return { id: slot.id, summary: asRec(v.summary), verificationRefs: v.verificationRefs.map(witness) };
+  }
+  return undefined;
+}
+
+export async function readPlaybookRecall(
+  snapshot: FactSnapshot, nowMs: number, reopen: (ref: ReturnType<typeof witness>) => Promise<FactSnapshot | undefined>,
+  tx?: ReadTransaction, trialConcepts: readonly string[] = [],
+) {
+  const data = asRec(snapshot.value);
+  const governance = asRec(data.governance);
+  const legacy = data.polarity === undefined;
+  const pinned = governance.learnerPin === true;
+  const expires = typeof governance.ttlUntil === 'string' ? Date.parse(governance.ttlUntil) : Infinity;
+  if (data.withdrawn === true || (legacy && data.status === 'demoted') || data.status === 'disputed' ||
+      data.status === 'retired' || (!pinned && governance.sticky !== true && !(expires > nowMs))) return;
+  const counters = recallTextList(data.counterexamples);
+  const steps = recallTextList(data.action_how ?? data.strategy_steps);
+  const antiPattern = data.polarity === 'anti_pattern' || (legacy && counters.length > 0);
+  if (!legacy && data.polarity !== 'anti_pattern' && data.polarity !== 'effective') return;
+  const evidence = !legacy && tx ? await readPlaybookEvidence(tx, snapshot) : undefined;
+  const status = legacy ? data.status : statusFromLift(data.polarity as PlaybookPolarity, evidence?.summary.verdict);
+  const verified = status === 'verified';
+  const trial = !antiPattern && status === 'candidate' && (data.status === 'candidate' || data.status === undefined) &&
+    ['system_distilled', 'merged'].includes(String(asRec(data.dedup_meta).origin)) &&
+    recallTextList(asRec(data.scope).triggerConcepts).some(concept => trialConcepts.includes(concept));
+  if ((!legacy && !pinned && !verified && !trial) || (!steps.length && !counters.length)) return;
+  const refs = asRec(data.reflection).evidence_refs ?? data.evidence_refs;
+  if (!legacy && (!Array.isArray(refs) || !refs.length)) return;
+  const basis: FactSnapshot[] = [];
+  for (const raw of [...(Array.isArray(refs) ? refs : []), ...(evidence?.verificationRefs ?? [])]) {
+    let ref: ReturnType<typeof witness>;
+    try { ref = witness(raw); } catch { return; }
+    const fact = await readAvailable(() => reopen(ref));
+    if (!fact || fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch) return;
+    basis.push(fact);
+  }
+  const title = typeof data.strategyId === 'string' ? data.strategyId.trim() : '';
+  return { title, steps, counters, basis, antiPattern, verified, pinned, legacy, status, trial: trial && !pinned };
+}
+
+export function pickPlaybookRecall<T extends { antiPattern: boolean; pinned: boolean; legacy: boolean; trial?: boolean }>(entries: readonly T[]): T[] {
+  const prioritized = entries.filter(entry => !entry.trial).sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const trial = entries.find(entry => entry.trial);
+  if (trial && prioritized.filter(entry => !entry.antiPattern && entry.pinned).length < 3) {
+    const index = prioritized.findIndex(entry => !entry.pinned);
+    prioritized.splice(index < 0 ? prioritized.length : index, 0, trial);
+  }
+  if (prioritized.every(entry => entry.legacy)) return prioritized.slice(0, 5);
+  return [...prioritized.filter(entry => entry.antiPattern).slice(0, 2), ...prioritized.filter(entry => !entry.antiPattern).slice(0, 3)];
 }

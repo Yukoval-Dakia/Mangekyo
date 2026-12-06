@@ -1,4 +1,4 @@
-import { isFactUnavailable, type FactId, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
+import { isFactUnavailable, listLiveFactRows, type FactId, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext } from './views/asset-contract.ts';
 import {
   checkIntakeAssetContinuation, intakeConceptId, intakeConceptScope, intakeQuestionConceptEdgeId,
@@ -9,7 +9,7 @@ import {
   type KnowledgeSourceUse,
 } from './views/knowledge-edge.ts';
 import type { ContentReadScope } from './views/knowledge-graph-overview.ts';
-import { hasPurpose } from './views/parse.ts';
+import { dedupeBy, hasPurpose, isPlainObject, sourceUseOf } from './views/parse.ts';
 
 export const syncIntakeQuestionGraphCommand = 'content.syncIntakeQuestionGraph';
 export const intakeGraphSteps = ['rebind_concepts', 'teach_concepts', 'rebind_edges', 'teach_edges'] as const;
@@ -18,32 +18,30 @@ export type IntakeGraphStep = (typeof intakeGraphSteps)[number];
 const teaching = (fact: FactSnapshot) => hasPurpose(fact.purpose, 'teaching');
 const allowTeaching = (fact: FactSnapshot): FactWrite =>
   ({ kind: 'set_purpose', id: fact.ref.id, expectedRev: fact.ref.rev, purpose: [...fact.purpose, 'teaching'] });
-const snapshotUse = ({ ref, accessEpoch }: FactSnapshot): KnowledgeSourceUse => ({ id: ref.id, rev: ref.rev, accessEpoch });
+const endpointSourceId = (e: unknown) =>
+  isPlainObject(e) && isPlainObject(e.sourceUse) && typeof e.sourceUse.id === 'string' ? e.sourceUse.id : undefined;
 
 async function available<T>(open: () => Promise<T>): Promise<T | undefined> {
-  try {
-    return await open();
-  } catch (error) {
+  try { return await open(); } catch (error) {
     if (isFactUnavailable(error) || error instanceof AssetBasisError || error instanceof KnowledgeEdgeBasisError) return undefined;
     throw error;
   }
 }
 
 export async function listIntakeQuestionEdgeIds(tx: ContentReadScope, questionIds: readonly FactId[]) {
-  const { rows } = await tx.query<{ id: FactId }>(`
-    WITH edges AS (
-      SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-      WHERE f.learner_id=$1 AND f.type=$2 AND f.retracted_rev IS NULL AND r.kind='value' AND f.purpose && ARRAY['storage','all']::text[]
-        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-    ), linked_concepts AS (
-      SELECT data#>>'{to,sourceUse,id}' AS id FROM edges
-      WHERE data->>'kind'='targets_concept' AND data->>'scope'=$4 AND data#>>'{from,sourceUse,id}'=ANY($3::text[])
-    )
-    SELECT id FROM edges WHERE EXISTS (
-      SELECT 1 FROM jsonb_array_elements(data->'sourceUses') AS witness
-      WHERE witness->>'id'=ANY($3::text[]) OR witness->>'id' IN (SELECT id FROM linked_concepts)
-    ) ORDER BY id`, [tx.learner, knowledgeEdgeType, questionIds, intakeConceptScope]);
-  return rows.map(({ id }) => id);
+  const rows = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'storage', order: 'id' });
+  const questionSet = new Set<string>(questionIds);
+  const matchIds = new Set<string>(questionIds);
+  for (const { data } of rows) {
+    if (!isPlainObject(data) || data.kind !== 'targets_concept' || data.scope !== intakeConceptScope) continue;
+    const fromId = endpointSourceId(data.from);
+    const toId = endpointSourceId(data.to);
+    if (fromId && questionSet.has(fromId) && toId) matchIds.add(toId);
+  }
+  return rows
+    .filter(({ data }) => isPlainObject(data) && Array.isArray(data.sourceUses) &&
+      data.sourceUses.some(w => isPlainObject(w) && typeof w.id === 'string' && matchIds.has(w.id)))
+    .map(row => row.id);
 }
 
 async function openIntakeConcept(ctx: AssetReadContext, use: KnowledgeSourceUse, material: FactSnapshot) {
@@ -63,11 +61,12 @@ async function openIntakeConcept(ctx: AssetReadContext, use: KnowledgeSourceUse,
 
 async function rebindQuestionUse(ctx: AssetReadContext, use: KnowledgeSourceUse) {
   const current = await ctx.read.fact(use.id, { mode: 'following' });
-  if (knowledgeUseKey(use) !== knowledgeUseKey(snapshotUse(current))) {
+  const currentUse = sourceUseOf(current);
+  if (knowledgeUseKey(use) !== knowledgeUseKey(currentUse)) {
     const pinned = await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev });
     await checkIntakeAssetContinuation(ctx.read, use.accessEpoch, pinned, current, await refreshIntakeQuestionSources(ctx.read, pinned));
   }
-  return snapshotUse(current);
+  return currentUse;
 }
 
 export async function writeIntakeQuestionGraph(
@@ -117,8 +116,7 @@ export async function writeIntakeQuestionGraph(
   };
   for (const { fact, edge } of edges) {
     const touchesQuestion = edge.sourceUses.some(use => questionIds.has(use.id));
-    if (step === 'teach_edges' && (!touchesQuestion || teaching(fact))) continue;
-    if (!touchesQuestion && !edge.sourceUses.some(use => ownedConcepts.has(use.id))) continue;
+    if ((step === 'teach_edges' && (!touchesQuestion || teaching(fact))) || (!touchesQuestion && !edge.sourceUses.some(use => ownedConcepts.has(use.id)))) continue;
     const replacements = await available(async () => {
       const uses = new Map<string, KnowledgeSourceUse>();
       for (const use of edge.sourceUses) {
@@ -126,7 +124,7 @@ export async function writeIntakeQuestionGraph(
         if (questionIds.has(use.id)) next = await rebindQuestionUse(ctx, use);
         else if (ownedConcepts.has(use.id)) {
           const opened = await openIntakeConcept(ctx, use, shared.material);
-          if (opened) next = snapshotUse(opened.current);
+          if (opened) next = sourceUseOf(opened.current);
         } else await readKnowledgeUse(ctx, use);
         uses.set(knowledgeUseKey(use), next);
       }
@@ -135,11 +133,10 @@ export async function writeIntakeQuestionGraph(
     if (!replacements) continue;
     const changed = [...replacements].some(([key, use]) => key !== knowledgeUseKey(use));
     if (step === 'rebind_edges' && changed) {
-      const distinct = new Map([...replacements.values()].map(use => [knowledgeUseKey(use), use]));
       writes.push({
         kind: 'correct', id: fact.ref.id, expectedRev: fact.ref.rev,
         data: parseKnowledgeEdge({
-          ...edge, sourceUses: [...distinct.values()],
+          ...edge, sourceUses: dedupeBy([...replacements.values()], knowledgeUseKey),
           from: { ...edge.from, sourceUse: replacements.get(knowledgeUseKey(edge.from.sourceUse))! },
           to: { ...edge.to, sourceUse: replacements.get(knowledgeUseKey(edge.to.sourceUse))! },
         }),

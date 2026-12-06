@@ -1,5 +1,5 @@
-import type { EffectReceipt, EffectRequest, FactId, FactSnapshot, GatherContext, GatherInput, JsonObject, Outcome, Revision } from '@mangekyo/kernel';
-import { captureObject, captureRef, captureText } from './parse.ts';
+import { isRecord, type EffectReceipt, type EffectRequest, type FactId, type GatherContext, type GatherInput, type JsonObject, type Outcome, type Revision } from '@mangekyo/kernel';
+import { captureChoice, captureObject, captureRef, captureText, compact, opt } from './parse.ts';
 import { externalEpoch } from './external-selection.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope, type Block, type SourceEnvelope } from './source.ts';
 
@@ -9,55 +9,38 @@ export const extractionModes = ['local', 'vision_llm', 'mineru', 'anki', 'layere
 export type ExtractionMode = (typeof extractionModes)[number];
 
 type ExtractionKey = {
-  readonly sourceId: FactId;
-  readonly sourceRev: Revision;
-  readonly accessEpoch: string;
-  readonly mode: ExtractionMode;
-  readonly scopeKey?: string;
-  readonly params?: JsonObject;
+  readonly sourceId: FactId; readonly sourceRev: Revision; readonly accessEpoch: string;
+  readonly mode: ExtractionMode; readonly scopeKey?: string; readonly params?: JsonObject;
 };
-
 type ExtractionPlan = {
-  readonly key: ExtractionKey;
-  readonly kind: SourceEnvelope['kind'];
-  readonly originals: SourceEnvelope['originals'];
-  readonly effect: EffectRequest;
+  readonly key: ExtractionKey; readonly kind: SourceEnvelope['kind'];
+  readonly originals: SourceEnvelope['originals']; readonly effect: EffectRequest;
 };
-
 export type ExtractionValue = { readonly key: ExtractionKey; readonly blocks: readonly Block[]; readonly metadata?: JsonObject };
 
 export function parseExtractionKey(input: unknown): ExtractionKey {
   const row = captureObject(input);
   const ref = captureRef({ id: row.sourceId, rev: row.sourceRev });
-  if (typeof row.mode !== 'string' || !(extractionModes as readonly string[]).includes(row.mode)) throw new Error('抽取模式无效。');
-  const scopeKey = row.scopeKey === undefined ? undefined : captureText(row.scopeKey, '抽取范围键', 256);
-  const params = row.params === undefined ? undefined : captureObject(row.params) as JsonObject;
-  return {
-    sourceId: ref.id, sourceRev: ref.rev, accessEpoch: externalEpoch(row.accessEpoch), mode: row.mode as ExtractionMode,
-    ...(scopeKey ? { scopeKey } : {}),
-    ...(params ? { params } : {}),
-  };
+  return compact({
+    sourceId: ref.id, sourceRev: ref.rev, accessEpoch: externalEpoch(row.accessEpoch),
+    mode: captureChoice(row.mode, extractionModes, '抽取模式无效。'),
+    scopeKey: opt(row.scopeKey, value => captureText(value, '抽取范围键', 256)),
+    params: opt(row.params, value => captureObject(value) as JsonObject),
+  });
 }
 
-export function extractionWorkKey(key: ExtractionKey): string {
-  return JSON.stringify(parseExtractionKey(key));
-}
-
-export function parseExtractionWorkKey(raw: string): ExtractionKey {
-  return parseExtractionKey(JSON.parse(raw));
-}
+export const extractionWorkKey = (key: ExtractionKey): string => JSON.stringify(parseExtractionKey(key));
+export const parseExtractionWorkKey = (raw: string): ExtractionKey => parseExtractionKey(JSON.parse(raw));
 
 export function extractionEffectRequest(key: ExtractionKey, source: Pick<SourceEnvelope, 'kind' | 'originals' | 'url' | 'externalId'>): EffectRequest {
   return {
     label: `capture.extract:${key.mode}`,
     stepKey: key.scopeKey ? `${key.mode}:${key.scopeKey}` : key.mode,
-    input: {
+    input: compact({
       sourceId: key.sourceId, sourceRev: key.sourceRev, accessEpoch: key.accessEpoch,
       mode: key.mode, kind: source.kind, originals: source.originals,
-      ...(source.url ? { url: source.url } : {}),
-      ...(source.externalId ? { externalId: source.externalId } : {}),
-      ...(key.params ? { params: key.params } : {}),
-    },
+      url: source.url || undefined, externalId: source.externalId || undefined, params: key.params,
+    }),
   };
 }
 
@@ -81,23 +64,14 @@ export function settleExtraction(plan: ExtractionPlan, receipts: readonly Effect
   }
   const payload = captureObject(receipt.result);
   const blocks = Array.isArray(payload.blocks) ? payload.blocks as Block[] : [];
-  const metadata = payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
-    ? payload.metadata as JsonObject : undefined;
-  return { kind: 'value', value: { key: plan.key, blocks, ...(metadata ? { metadata } : {}) } };
+  const metadata = isRecord(payload.metadata) ? payload.metadata as JsonObject : undefined;
+  return { kind: 'value', value: compact({ key: plan.key, blocks, metadata }) };
 }
 
 function makeSourceEnvelope(
-  kind: SourceEnvelope['kind'],
-  title: string,
-  recordedAt: string,
-  blocks: readonly Block[],
-  extra?: Record<string, unknown>,
+  kind: SourceEnvelope['kind'], title: string, recordedAt: string, blocks: readonly Block[], extra?: Record<string, unknown>,
 ): SourceEnvelope {
-  return sourceEnvelope({
-    kind, occurredAt: null, recordedAt, retentionPolicy: 'retained', originals: [],
-    unit: { kind: 'capture', title, blocks },
-    ...extra,
-  });
+  return sourceEnvelope({ kind, occurredAt: null, recordedAt, retentionPolicy: 'retained', originals: [], unit: { kind: 'capture', title, blocks }, ...extra });
 }
 
 export function adaptLocalSource(input: {
@@ -112,13 +86,9 @@ export function adaptLocalSource(input: {
 
 export function adaptVisualSource(input: {
   readonly kind: 'photo' | 'pdf' | 'paper-return'; readonly title: string;
-  readonly originals: SourceEnvelope['originals']; readonly recordedAt: string;
-  readonly paperReturn?: SourceEnvelope['paperReturn'];
+  readonly originals: SourceEnvelope['originals']; readonly recordedAt: string; readonly paperReturn?: SourceEnvelope['paperReturn'];
 }): SourceEnvelope {
-  return makeSourceEnvelope(input.kind, input.title, input.recordedAt, [], {
-    originals: input.originals,
-    ...(input.paperReturn ? { paperReturn: input.paperReturn } : {}),
-  });
+  return makeSourceEnvelope(input.kind, input.title, input.recordedAt, [], compact({ originals: input.originals, paperReturn: input.paperReturn }));
 }
 
 export function adaptAnkiSource(input: {
@@ -127,8 +97,7 @@ export function adaptAnkiSource(input: {
   readonly originals?: SourceEnvelope['originals']; readonly recordedAt: string;
 }): SourceEnvelope {
   const blocks: Block[] = input.entries.map((entry, idx) => ({
-    id: `card-${idx + 1}-${entry.key.slice(0, 40)}`,
-    parentId: null,
+    id: `card-${idx + 1}-${entry.key.slice(0, 40)}`, parentId: null,
     body: { kind: 'capture', layer: 'source', status: 'known', itemId: entry.key, text: JSON.stringify({ lang: input.lang, ...entry }) },
   }));
   return makeSourceEnvelope('anki', input.title, input.recordedAt, blocks, { originals: input.originals ?? [] });
@@ -138,16 +107,7 @@ export function adaptPublicLinkSource(input: {
   readonly title: string; readonly url: string; readonly blocks?: readonly Block[];
   readonly confirmed?: boolean; readonly recordedAt: string;
 }): SourceEnvelope {
-  return makeSourceEnvelope('url', input.title, input.recordedAt, input.blocks ?? [], {
-    url: input.url,
-    ...(input.confirmed ? { urlReadConfirmed: true } : {}),
-  });
-}
-
-export function extractionKeyForSnapshot(fact: FactSnapshot, mode: ExtractionMode, scopeKey?: string, params?: JsonObject): ExtractionKey {
-  return {
-    sourceId: fact.ref.id, sourceRev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode,
-    ...(scopeKey ? { scopeKey } : {}),
-    ...(params ? { params } : {}),
-  };
+  return makeSourceEnvelope('url', input.title, input.recordedAt, input.blocks ?? [], compact({
+    url: input.url, urlReadConfirmed: input.confirmed ? true : undefined,
+  }));
 }

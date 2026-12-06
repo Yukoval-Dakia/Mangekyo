@@ -1,17 +1,14 @@
 import type { PaperProcessPage } from '../paper-process.ts';
 import type { paperRunReview } from '../paper-process-review.ts';
 import { examPostmortem } from '../exam-postmortem.ts';
+import { compact } from '../parse.ts';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback, type ControlledPaperCompetence } from './paper-process-assessment.ts';
 
 type Run = {
-  readonly runId: string;
-  readonly revision: number | null;
-  readonly complete: boolean;
-  readonly expected: readonly number[];
-  readonly review?: ReturnType<typeof paperRunReview> | undefined;
+  readonly runId: string; readonly revision: number | null; readonly complete: boolean;
+  readonly expected: readonly number[]; readonly review?: ReturnType<typeof paperRunReview> | undefined;
   readonly pages: readonly { readonly sourceId: string; readonly process: PaperProcessPage }[];
 };
-
 type LinkedCompetence = { readonly page: number; readonly evidence: ControlledPaperCompetence };
 
 function assessRun(run: Run, linked?: LinkedCompetence) {
@@ -26,26 +23,22 @@ function assessRun(run: Run, linked?: LinkedCompetence) {
   });
 }
 
-function runPostmortem(run: Run, assessments: ReturnType<typeof assessRun>, previous?: ReturnType<typeof examPostmortem>['contracts']) {
-  return examPostmortem({
+const runPostmortem = (run: Run, assessments: ReturnType<typeof assessRun>, previous?: ReturnType<typeof examPostmortem>['contracts']) =>
+  examPostmortem(compact({
     pages: run.pages.map(page => page.process), expected: run.expected, complete: run.complete,
-    assessments: assessments.map(page => page.assessment),
-    ...(run.review?.tailReason ? { tailReason: run.review.tailReason } : {}),
-    ...(previous ? { previous } : {}),
-  });
-}
+    assessments: assessments.map(page => page.assessment), tailReason: run.review?.tailReason, previous,
+  }));
 
 export function projectPaperProcessReview(run: Run, earlier: readonly Run[], now: number, linked?: LinkedCompetence) {
   const pages = assessRun(run, linked);
   const priorExam = earlier.find(prior => prior.review?.realExam && prior.complete);
   const previous = priorExam ? runPostmortem(priorExam, assessRun(priorExam)).contracts : undefined;
   const review = run.review ?? { realExam: false, choices: {} };
-  const examAt = review.examAt;
   return {
     runId: run.runId, revision: run.revision, review, pages,
     execution_fingerprint: executionFingerprint([run, ...earlier].map(item => ({
       id: item.runId, pages: (item === run ? pages : assessRun(item)).map(page => page.assessment),
-    })), examAt === undefined ? undefined : { now, examAt }),
+    })), review.examAt === undefined ? undefined : { now, examAt: review.examAt }),
     postmortem: review.realExam ? runPostmortem(run, pages, previous) : null,
   };
 }

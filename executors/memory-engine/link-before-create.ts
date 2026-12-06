@@ -1,10 +1,9 @@
 import { cosineSimilarity } from './ranking.ts';
-import type { ConclusionTier, RetrievalTransaction } from './types.ts';
+import { detectPgVector, enableHnswIterativeScan, vectorLiteral, type ConclusionTier, type RetrievalTransaction } from './types.ts';
 
 export const LINK_MERGE_COSINE = 0.88;
 export const LINK_DISPUTE_COSINE = 0.82;
 
-const IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const NEGATION_PATTERN = /(不要|别再|不再|不擅长|不想|拒绝|禁止|并非|不是|从不|切忌|反感|\bnot\b|\bnever\b|\bstop\b|\bdon't\b)/iu;
 
 export type LinkCandidateRow = {
@@ -144,13 +143,7 @@ export async function readLinkCandidates(
   factTypes: readonly string[],
   embedding: { readonly model: string; readonly vector: readonly number[] },
 ): Promise<readonly LinkCandidateRow[]> {
-  const { rows: extRows } = await tx.query<{ nspname: string | null; has_iter: boolean }>(
-    `SELECT
-       (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1) AS nspname,
-       EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan') AS has_iter`,
-  ).catch(() => ({ rows: [] as { nspname: string | null; has_iter: boolean }[] }));
-  const ext = extRows[0]?.nspname;
-  const hasIter = Boolean(extRows[0]?.has_iter);
+  const { schema: ext, hasIterativeScan } = await detectPgVector(tx);
   const teachingGuard = `i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND i.invalid_at IS NULL
     AND f.retracted_rev IS NULL
     AND f.purpose && ARRAY['teaching','all']::text[]
@@ -159,11 +152,9 @@ export async function readLinkCandidates(
     AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`;
 
   let candidates: LinkCandidateRow[] = [];
-  if (ext && IDENT_RE.test(ext) && embedding.vector.length === 512) {
-    if (hasIter) {
-      await tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order').catch(() => {});
-    }
-    const vecLit = `[${embedding.vector.map(v => (Number.isFinite(v) ? v : 0)).join(',')}]`;
+  if (ext && embedding.vector.length === 512) {
+    if (hasIterativeScan) await enableHnswIterativeScan(tx, true);
+    const vecLit = vectorLiteral(embedding.vector);
     const { rows } = await tx.query<{
       id: string; rev: number; type: string; text: string; similarity: number;
       conclusion_tier: ConclusionTier | null; source_ids: string[] | null;

@@ -1,7 +1,4 @@
-import {
-  factId, normalizeArtifact, stableId, verifyArtifactSecurityAndBindings,
-  type FactId, type Json, type JsonObject, type Revision,
-} from '@mangekyo/kernel';
+import { factId, normalizeArtifact, stableId, verifyArtifactSecurityAndBindings, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { factIdParser, int32Revision, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
@@ -55,19 +52,13 @@ const validKinds = new Set(['explanation', 'question', 'artifact']);
 const validQuestionKinds = new Set(['choice', 'short-answer', 'rubric']);
 const validSources = new Set(['iqdb', 'work', 'inline']);
 const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip']);
-
 const bounded = (value: unknown, limit: number, preserveWhitespace = false): string =>
   textValue(value, () => new Error('讲义块文本无效。'), { limit, preserveWhitespace, storable: false });
 const optBounded = (value: unknown, limit: number, preserveWhitespace = false): string | undefined =>
   typeof value === 'string' && value.trim() ? bounded(value, limit, preserveWhitespace) : undefined;
 const parseRev = (value: unknown): Revision => int32Revision(value, () => new Error('讲义版本号无效。'));
-const optPosInt = (value: unknown): number | undefined => isPositiveRevision(value) ? value : undefined;
-
-function replaceBlock(doc: HandoutDocument, idx: number, next: HandoutBlock): HandoutDocument {
-  const blocks = [...doc.blocks];
-  blocks[idx] = next;
-  return { ...doc, rev: doc.rev + 1, blocks };
-}
+const replaceBlock = (doc: HandoutDocument, idx: number, next: HandoutBlock): HandoutDocument =>
+  ({ ...doc, rev: doc.rev + 1, blocks: doc.blocks.with(idx, next) });
 
 export function assertSafeArtifactView(raw: unknown): JsonObject {
   const view = optionalRecord(raw) as JsonObject | undefined;
@@ -121,16 +112,14 @@ export function normalizeHandoutBlockDraft(raw: unknown, fallbackId: string, sta
     const qId = typeof refRaw.id === 'string' && refRaw.id.trim() ? idField(refRaw.id) : factId(stableId('handout-question', id, snapshot.prompt.slice(0, 64)));
     const qRev = isPositiveRevision(refRaw.rev) ? refRaw.rev : (1 as Revision);
     const gkRaw = optionalRecord(o.gradingKey);
-    const expected = optBounded(gkRaw?.expected, 1000, true);
-    const explanation = optBounded(gkRaw?.explanation, 4000, true);
+    const [expected, explanation] = [optBounded(gkRaw?.expected, 1000, true), optBounded(gkRaw?.explanation, 4000, true)];
     return {
       id, kind: 'question', title, questionRef: { id: qId, rev: qRev, source }, snapshot, status,
       ...(expected || explanation ? { gradingKey: { ...(expected ? { expected } : {}), ...(explanation ? { explanation } : {}) } } : {}),
     };
   }
-  const view = assertSafeArtifactView(o.view);
   const mountId = typeof o.mountId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(o.mountId) ? o.mountId : undefined;
-  return { id, kind: 'artifact', title, view, ...(mountId ? { mountId } : {}), status };
+  return { id, kind: 'artifact', title, view: assertSafeArtifactView(o.view), ...(mountId ? { mountId } : {}), status };
 }
 
 export function parseHandoutDocument(input: unknown): HandoutDocument {
@@ -144,12 +133,11 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
     if (!validStatuses.has(status)) throw new Error('讲义块状态无效。');
     const base = normalizeHandoutBlockDraft(o, `blk-${idx + 1}`, status);
     const revFields = {
-      ...(optPosInt(o.frozenAtRev) ? { frozenAtRev: o.frozenAtRev as number } : {}),
-      ...(optPosInt(o.updatedByAiRev) ? { updatedByAiRev: o.updatedByAiRev as number } : {}),
+      ...(isPositiveRevision(o.frozenAtRev) ? { frozenAtRev: o.frozenAtRev } : {}),
+      ...(isPositiveRevision(o.updatedByAiRev) ? { updatedByAiRev: o.updatedByAiRev } : {}),
     };
     if (base.kind === 'question') {
-      const subRaw = optionalRecord(o.submissionRef);
-      const ansRaw = optionalRecord(o.answerState);
+      const [subRaw, ansRaw] = [optionalRecord(o.submissionRef), optionalRecord(o.answerState)];
       return {
         ...base, ...revFields, ...(o.helpExposed === true ? { helpExposed: true } : {}),
         ...(subRaw ? { submissionRef: { id: idField(subRaw.id), rev: parseRev(subRaw.rev) } } : {}),
@@ -181,8 +169,8 @@ export const projectPublicHandout = (doc: HandoutDocument): HandoutDocument => (
     if (block.kind !== 'question') return block;
     const { gradingKey: _sealed, ...pub } = block;
     if (!pub.answerState && pub.snapshot.masterFirst30s) {
-      const { masterFirst30s: _spoiler, ...cleanSnap } = pub.snapshot;
-      return { ...pub, snapshot: cleanSnap };
+      const { masterFirst30s: _spoiler, ...snapshot } = pub.snapshot;
+      return { ...pub, snapshot };
     }
     return pub;
   }),
@@ -218,8 +206,8 @@ export function buildFallbackHandout(
   return buildHandoutFromDrafts(drafts, { presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}) });
 }
 
-function normalizeDraftStrict(raw: unknown, fallbackId: string): HandoutBlock {
-  if (!optionalRecord(raw)) throw new ClassroomValidationError('讲义修订操作缺少有效的 block 对象。');
+function normalizeDraftStrict(raw: unknown, fallbackId: string, op: string): HandoutBlock {
+  if (!optionalRecord(raw)) throw new ClassroomValidationError(`${op} 操作必须提供 block 对象。`);
   try { return normalizeHandoutBlockDraft(raw, fallbackId, 'unpresented'); }
   catch (err) {
     if (err instanceof ClassroomValidationError || err instanceof ClassroomConflict) throw err;
@@ -233,15 +221,8 @@ function findBlockIndex(blocks: readonly HandoutBlock[], blockId: string, missin
   return idx;
 }
 
-function requireBlockDraft(raw: unknown, op: string): Record<string, unknown> {
-  const draft = optionalRecord(raw);
-  if (!draft) throw new ClassroomValidationError(`${op} 操作必须提供 block 对象。`);
-  return draft;
-}
-
 function editableBlock<K extends HandoutBlock['kind']>(
-  doc: HandoutDocument, blockId: string, kind: K,
-  archivedMsg: string, missingMsg: string, wrongKindMsg: string,
+  doc: HandoutDocument, blockId: string, kind: K, archivedMsg: string, missingMsg: string, wrongKindMsg: string,
 ): { idx: number; current: Extract<HandoutBlock, { kind: K }> } {
   if (doc.archivedSnapshot) throw new ClassroomConflict(archivedMsg);
   const idx = findBlockIndex(doc.blocks, blockId, missingMsg);
@@ -260,8 +241,7 @@ export function applyHandoutPatch(
   const changed: string[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = optionalRecord(ops[i]);
-    if (!op) throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作必须是对象。`);
-    if (typeof op.op !== 'string' || !validPatchOps.has(op.op)) throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作类型无效。`);
+    if (!op || typeof op.op !== 'string' || !validPatchOps.has(op.op)) throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作无效。`);
     if (op.op === 'insert') {
       if (op.afterBlockId !== undefined && (typeof op.afterBlockId !== 'string' || !op.afterBlockId.trim())) {
         throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');
@@ -269,10 +249,10 @@ export function applyHandoutPatch(
       const insertAt = op.afterBlockId === undefined ? blocks.length : findBlockIndex(blocks, op.afterBlockId, `找不到插入锚点块：${op.afterBlockId}`) + 1;
       if (blocks.slice(insertAt).some(b => b.status === 'presented' || b.status === 'answered')) throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。');
       if (blocks.length >= 32) throw new ClassroomConflict('讲义块数量已达上限。');
-      const blockDraft = requireBlockDraft(op.block, 'insert');
-      const draftId = typeof blockDraft.id === 'string' && blockDraft.id.trim() ? blockDraft.id.trim() : undefined;
+      const rawDraft = optionalRecord(op.block);
+      const draftId = typeof rawDraft?.id === 'string' && rawDraft.id.trim() ? rawDraft.id.trim() : undefined;
       const created: HandoutBlock = {
-        ...normalizeDraftStrict(blockDraft, draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`),
+        ...normalizeDraftStrict(op.block, draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`, 'insert'),
         updatedByAiRev: nextRev,
       };
       blocks.splice(insertAt, 0, created);
@@ -286,10 +266,10 @@ export function applyHandoutPatch(
     if (op.op === 'delete') {
       if (blocks.length <= 1) throw new ClassroomConflict('讲义至少保留一个块。');
       blocks.splice(idx, 1);
-    } else if (op.op === 'skip') {
-      blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
-    } else {
-      blocks[idx] = { ...normalizeDraftStrict({ ...requireBlockDraft(op.block, 'replace'), id: target.id }, target.id), updatedByAiRev: nextRev };
+    } else if (op.op === 'skip') blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
+    else {
+      const replacement = optionalRecord(op.block);
+      blocks[idx] = { ...normalizeDraftStrict(replacement ? { ...replacement, id: target.id } : op.block, target.id, 'replace'), updatedByAiRev: nextRev };
     }
     changed.push(target.id);
   }
@@ -305,10 +285,8 @@ export function recordHandoutQuestionAnswer(
   const cleanAnswer = bounded(payload.answer, 4000, true);
   const expected = current.gradingKey?.expected;
   const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
-  const actualNum = expected ? numericAnswerRational(cleanAnswer) : null;
-  const targetNum = expected ? numericAnswerRational(expected) : null;
-  const matched = actualNum !== null && targetNum !== null ? compareRationals(actualNum, targetNum) === 0
-    : expected ? norm(cleanAnswer) === norm(expected) : false;
+  const [actualNum, targetNum] = expected ? [numericAnswerRational(cleanAnswer), numericAnswerRational(expected)] : [null, null];
+  const matched = actualNum !== null && targetNum !== null ? compareRationals(actualNum, targetNum) === 0 : Boolean(expected && norm(cleanAnswer) === norm(expected));
   const result: HandoutQuestionAnswerState['result'] = current.snapshot.kind === 'rubric' || !expected ? 'self-check' : matched ? 'correct' : 'incorrect';
   const block: HandoutQuestionBlock = {
     ...current, status: 'answered', frozenAtRev: doc.rev + 1, submissionRef: payload.submissionRef,
@@ -356,18 +334,16 @@ export function handoutBlockToTextbookBlock(block: HandoutBlock): {
   return { id, parentId: null, title: block.title, body: { kind: 'text', text: parts.join('\n\n') } };
 }
 
-export function buildClassroomAttemptFact(params: {
+export function buildClassroomAttemptFact({ classroomId, topic, block, requestId }: {
   readonly classroomId: FactId; readonly topic: string; readonly block: HandoutQuestionBlock; readonly requestId: string;
 }): Json {
-  const { classroomId, topic, block, requestId } = params;
   const state = block.answerState;
   if (!state) throw new ClassroomConflict('题目尚未作答，无法生成提交记录。');
   const expectedVal = state.expected?.trim() || state.answer.trim() || 'self-check';
   const req = /^[A-Za-z0-9_-]{8,100}$/.test(requestId) ? requestId : `cls_${stableId('cls-req', requestId)}`;
   const sourceRef = block.questionRef.source === 'iqdb' ? { sourceQuestionRef: { id: block.questionRef.id, rev: block.questionRef.rev } } : {};
   return workbookAttempt({
-    paperId: factId(stableId('classroom-paper', classroomId, block.id)), requestId: req,
-    submittedAt: state.submittedAt, gradingVersion: workbookGradingVersion,
+    paperId: factId(stableId('classroom-paper', classroomId, block.id)), requestId: req, submittedAt: state.submittedAt, gradingVersion: workbookGradingVersion,
     paper: {
       title: `${topic} · ${block.title}`.slice(0, 180), materialId: null, savedAt: state.submittedAt,
       questions: [{ id: 'q1', kind: 'exact', prompt: block.snapshot.prompt, answers: [expectedVal], selfCheck: state.result === 'self-check', explanation: state.explanation ?? null, ...sourceRef }],

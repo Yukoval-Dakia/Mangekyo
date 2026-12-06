@@ -11,7 +11,7 @@ import {
 import {
   isKnowledgeUnavailable, proofReader, type KnowledgeReadAccess, type ProofDependencyAccess,
 } from './knowledge-reads.ts';
-import { list, record } from './parse.ts';
+import { list, record, sourceUseOf } from './parse.ts';
 
 export { proofReader } from './knowledge-reads.ts';
 
@@ -26,9 +26,7 @@ export type TextbookPulseBlockProof = {
 };
 type ConceptQuestions = { readonly conceptId: FactId; readonly targetEdges: TextbookPulseEdgeSet };
 export type TextbookPulseObservation = {
-  readonly conceptIds: readonly FactId[];
-  readonly question: KnowledgeSourceUse;
-  readonly itemId: string;
+  readonly conceptIds: readonly FactId[]; readonly question: KnowledgeSourceUse; readonly itemId: string;
   readonly submissionAccessEpoch: Tick;
   readonly observation: {
     readonly submission: Pick<FactRef, 'id' | 'rev'>; readonly admittedAt: Tick; readonly submittedAt: string;
@@ -42,13 +40,12 @@ type TrackPulseFacts = (facts: readonly BusWitness[]) => void;
 
 const usable = (access: KnowledgeReadAccess, edges: TextbookPulseEdgeSet) =>
   Boolean(access.purpose.trim() && access.recipient.trim() && edges.complete && edges.edgeIds.length <= 128);
-const useOf = ({ ref: { id, rev }, accessEpoch }: FactSnapshot): KnowledgeSourceUse => ({ id, rev, accessEpoch });
 const followingWitness = (fact: FactSnapshot): BusWitness =>
   ({ ...fact.ref, type: fact.type, accessEpoch: fact.accessEpoch, mode: 'following' });
 
 export async function openCurrentTextbookBlock(access: KnowledgeReadAccess, block: TextbookPulseBlock) {
   const current = await access.read.fact(block.id, { mode: 'following' });
-  if (current.ref.learner !== access.learner || knowledgeUseKey(useOf(current)) !== knowledgeUseKey(block)) return;
+  if (current.ref.learner !== access.learner || knowledgeUseKey(sourceUseOf(current)) !== knowledgeUseKey(block)) return;
   const page = current.type === textbookPageType ? textbookPageFrom(current)
     : current.type === assetType ? parseAsset(current.value) : undefined;
   if (!page || knowledgeEndpointKind(current) !== 'chapter' || ('archived' in page && page.archived)) return;
@@ -61,36 +58,27 @@ export async function openCurrentTextbookBlock(access: KnowledgeReadAccess, bloc
 
 /** Enumerate current `explains` and `maps_to_chapter` edges touching this exact block witness. */
 export async function readTextbookBlockConcepts(
-  access: TextbookBlockAccess,
-  input: { readonly block: TextbookPulseBlock; readonly edges: TextbookPulseEdgeSet },
+  access: TextbookBlockAccess, { block, edges }: { readonly block: TextbookPulseBlock; readonly edges: TextbookPulseEdgeSet },
   onProof?: (proof: TextbookPulseBlockProof) => void,
 ) {
-  const { block, edges } = input;
   if (!usable(access, edges)) return;
   try {
-    const scopedRead = proofReader(access);
-    const blockProof = new Map<string, BusWitness>();
+    const [scopedRead, blockProof] = [proofReader(access), new Map<string, BusWitness>()];
     const opened = await openCurrentTextbookBlock({ ...access, read: scopedRead(blockProof) }, block);
     if (!opened) return;
-    const { current } = opened;
     const edgeIds = [...new Set(edges.edgeIds)].sort();
     if (edgeIds.length > 1) await access.preloadFollowingEdges?.(edgeIds);
     const root = { kind: 'chapter', sourceUse: block, blockId: block.blockId } as const;
     const touchesBlock = (chapter: KnowledgeEndpoint, concept: KnowledgeEndpoint) =>
       chapter.kind === 'chapter' && chapter.blockId === block.blockId &&
-      knowledgeUseKey(chapter.sourceUse) === knowledgeUseKey(block) &&
-      concept.kind === 'concept' && concept.blockId === undefined;
-    const acceptEdge = ({ kind, from, to }: KnowledgeEdge) =>
-      (kind === 'explains' || kind === 'maps_to_chapter') && (touchesBlock(from, to) || touchesBlock(to, from));
+      knowledgeUseKey(chapter.sourceUse) === knowledgeUseKey(block) && concept.kind === 'concept' && concept.blockId === undefined;
+    const acceptEdge = ({ kind, from, to }: KnowledgeEdge) => (kind === 'explains' || kind === 'maps_to_chapter') && (touchesBlock(from, to) || touchesBlock(to, from));
     const links: TextbookPulseBlockProof['concepts'][number][] = [];
-    let rootProof: Map<string, BusWitness> | undefined;
-    let incomplete = false;
+    let [rootProof, incomplete]: [Map<string, BusWitness> | undefined, boolean] = [undefined, false];
     for (const id of edgeIds) {
       const proof = new Map<string, BusWitness>();
       const read = scopedRead(proof);
-      try {
-        await read.fact(id, { mode: 'following' });
-      } catch (error) {
+      try { await read.fact(id, { mode: 'following' }); } catch (error) {
         if (!isKnowledgeUnavailable(access, error)) throw error;
         continue;
       }
@@ -98,27 +86,21 @@ export async function readTextbookBlockConcepts(
         rootProof = new Map();
         await openKnowledgeWalkRoot({ ...access, read: scopedRead(rootProof) }, root, 'following');
       }
-      for (const [key, witness] of rootProof) proof.set(key, witness);
+      for (const [k, witness] of rootProof) proof.set(k, witness);
       try {
         const edgeOpened = await openKnowledgeWalkEdge({ ...access, read }, id, { mode: 'following', acceptEdge, classifyMalformed: true });
         if (!edgeOpened) continue;
         const { fact, projected: { from, to } } = edgeOpened;
-        const concept = from.kind === 'concept' ? from : to;
-        links.push({ conceptId: concept.sourceUse.id, edge: followingWitness(fact), basis: [...proof.values()] });
+        links.push({ conceptId: (from.kind === 'concept' ? from : to).sourceUse.id, edge: followingWitness(fact), basis: [...proof.values()] });
       } catch (error) {
         if (!isKnowledgeUnavailable(access, error)) throw error;
         incomplete = true;
       }
     }
     if (incomplete && !links.length) return;
-    onProof?.({ blockId: block.blockId, page: followingWitness(current), basis: [...blockProof.values()], concepts: links });
-    return {
-      block: { ...useOf(current), blockId: block.blockId },
-      conceptIds: [...new Set(links.map(({ conceptId }) => conceptId))].sort(),
-    };
-  } catch (error) {
-    if (!isKnowledgeUnavailable(access, error)) throw error;
-  }
+    onProof?.({ blockId: block.blockId, page: followingWitness(opened.current), basis: [...blockProof.values()], concepts: links });
+    return { block: { ...sourceUseOf(opened.current), blockId: block.blockId }, conceptIds: [...new Set(links.map(({ conceptId }) => conceptId))].sort() };
+  } catch (error) { if (!isKnowledgeUnavailable(access, error)) throw error; }
   return undefined;
 }
 
@@ -127,8 +109,7 @@ async function conceptQuestions(access: KnowledgeReadAccess, { conceptId, target
   const concept = await access.read.fact(conceptId, { mode: 'following' });
   if (concept.ref.learner !== access.learner || concept.ref.id !== conceptId || knowledgeEndpointKind(concept) !== 'concept') return;
   const { paths, root } = await walkKnowledgeEdges(access, {
-    root: { kind: 'concept', sourceUse: useOf(concept) }, edgeIds: targetEdges.edgeIds,
-    mode: 'following', hops: 1, direction: 'inbound',
+    root: { kind: 'concept', sourceUse: sourceUseOf(concept) }, edgeIds: targetEdges.edgeIds, mode: 'following', hops: 1, direction: 'inbound',
     acceptEdge: ({ kind, from, to }) => kind === 'targets_concept' && from.blockId === undefined && to.blockId === undefined,
   });
   return root.sourceUse.id === conceptId ? paths.map(({ endpoint }) => endpoint.sourceUse) : undefined;
@@ -139,22 +120,15 @@ function frozenItem(submission: FactSnapshot, itemId: string) {
   return list(record(record(submission.value).paper).questions).map(record).find(item => item.id === itemId);
 }
 
-async function reopenStability(
-  access: BlockAccess, conceptId: FactId, question: KnowledgeSourceUse,
-  submission: FactSnapshot, proof: TextbookPulseObservation['priorStable'],
-) {
-  if (!proof?.conceptIds.includes(conceptId) || !proof.basis.some(ref => ref.id === conceptId) ||
-      !proof.basis.some(ref => knowledgeUseKey(ref) === knowledgeUseKey(question)) ||
-      !proof.basis.some(ref => knowledgeUseKey(ref) === knowledgeUseKey(useOf(submission))) ||
-      !proof.basis.some(ref => ref.type === 'activity.retentionPosttest')) return false;
-  const sittings = new Set(proof.basis
-    .filter(ref => ref.type === 'activity.workbookAttempt' || ref.type === 'activity.retentionPosttestSubmission')
-    .map(ref => ref.id));
-  if (sittings.size < 2) return false;
-  for (const witness of proof.basis) {
-    const fact = await access.read.fact(witness.id, witness.mode === 'pinned' ? { mode: 'pinned', rev: witness.rev } : { mode: 'following' });
-    if (witness.learner !== access.learner || fact.ref.learner !== witness.learner ||
-        fact.type !== witness.type || knowledgeUseKey(useOf(fact)) !== knowledgeUseKey(witness)) return false;
+async function reopenStability(access: BlockAccess, conceptId: FactId, question: KnowledgeSourceUse, submission: FactSnapshot, proof: TextbookPulseObservation['priorStable']) {
+  if (!proof?.conceptIds.includes(conceptId) || !proof.basis.some(r => r.id === conceptId) ||
+      !proof.basis.some(r => knowledgeUseKey(r) === knowledgeUseKey(question)) ||
+      !proof.basis.some(r => knowledgeUseKey(r) === knowledgeUseKey(sourceUseOf(submission))) ||
+      !proof.basis.some(r => r.type === 'activity.retentionPosttest') ||
+      new Set(proof.basis.filter(r => r.type === 'activity.workbookAttempt' || r.type === 'activity.retentionPosttestSubmission').map(r => r.id)).size < 2) return false;
+  for (const w of proof.basis) {
+    const fact = await access.read.fact(w.id, w.mode === 'pinned' ? { mode: 'pinned', rev: w.rev } : { mode: 'following' });
+    if (w.learner !== access.learner || fact.ref.learner !== w.learner || fact.type !== w.type || knowledgeUseKey(sourceUseOf(fact)) !== knowledgeUseKey(w)) return false;
   }
   return true;
 }
@@ -162,16 +136,11 @@ async function reopenStability(
 /** Feed authorized Activity observations and their exact frozen item witnesses. */
 export async function readTextbookPulseHistory(
   access: BlockAccess,
-  input: ConceptQuestions & {
-    readonly asOf: string; readonly recentErrorSince: string;
-    readonly activity: { readonly complete: boolean; readonly observations: readonly TextbookPulseObservation[] };
-  },
+  input: ConceptQuestions & { readonly asOf: string; readonly recentErrorSince: string; readonly activity: { readonly complete: boolean; readonly observations: readonly TextbookPulseObservation[] } },
   onProof?: TrackPulseFacts,
 ) {
-  const asOf = Date.parse(input.asOf);
-  const since = Date.parse(input.recentErrorSince);
-  if (!input.activity.complete || input.activity.observations.length > 128 ||
-      !Number.isFinite(asOf) || !Number.isFinite(since) || since > asOf) return;
+  const [asOf, since] = [Date.parse(input.asOf), Date.parse(input.recentErrorSince)];
+  if (!input.activity.complete || input.activity.observations.length > 128 || !Number.isFinite(asOf) || !Number.isFinite(since) || since > asOf) return;
   const proof = new Map<string, BusWitness>();
   const scoped = { ...access, read: proofReader(access)(proof) };
   try {
@@ -180,17 +149,15 @@ export async function readTextbookPulseHistory(
     const linked = new Set(questions.map(knowledgeUseKey));
     const evidence = input.activity.observations.flatMap(row => {
       const time = Date.parse(row.observation.submittedAt);
-      if (!row.conceptIds.includes(input.conceptId) || !linked.has(knowledgeUseKey(row.question)) ||
-          !Number.isFinite(time) || time > asOf) return [];
-      return [{ row, time, tick: BigInt(row.observation.admittedAt) }];
+      return !row.conceptIds.includes(input.conceptId) || !linked.has(knowledgeUseKey(row.question)) || !Number.isFinite(time) || time > asOf
+        ? [] : [{ row, time, tick: BigInt(row.observation.admittedAt) }];
     }).sort((a, b) => b.time - a.time || (a.tick < b.tick ? 1 : a.tick > b.tick ? -1 : 0));
     const latest = new Set<FactId>();
     let stable: KnowledgeSourceUse | undefined;
     for (const { row: { itemId, question, submissionAccessEpoch, observation, process, priorStable }, time } of evidence) {
       if (latest.has(question.id)) continue;
       const recentError = observation.result === 'incorrect' && time >= since;
-      const independentCorrect = observation.result === 'correct' &&
-        observation.exposure.kind === 'independent' && process.helpLevel === 'independent';
+      const independentCorrect = observation.result === 'correct' && observation.exposure.kind === 'independent' && process.helpLevel === 'independent';
       const submission = await readKnowledgeUse(scoped, { ...observation.submission, accessEpoch: submissionAccessEpoch });
       const item = frozenItem(submission, itemId);
       if (!item?.sourceQuestionRef || record(submission.value).submittedAt !== observation.submittedAt) continue;
@@ -209,17 +176,15 @@ export async function readTextbookPulseHistory(
       if (recentError) {
         if (item.kind !== 'bank') continue;
         onProof?.([...proof.values()]);
-        return { kind: 'recent-error' as const, question: useOf(fact) };
+        return { kind: 'recent-error' as const, question: sourceUseOf(fact) };
       }
-      if (await reopenStability(scoped, input.conceptId, question, submission, priorStable)) stable = useOf(fact);
+      if (await reopenStability(scoped, input.conceptId, question, submission, priorStable)) stable = sourceUseOf(fact);
     }
     if (stable) {
       onProof?.([...proof.values()]);
       return { kind: 'past-stable' as const, question: stable };
     }
-  } catch (error) {
-    if (!isKnowledgeUnavailable(access, error)) throw error;
-  }
+  } catch (error) { if (!isKnowledgeUnavailable(access, error)) throw error; }
   return undefined;
 }
 
@@ -229,43 +194,31 @@ export type TextbookPulseQuestionAccess = CorrectionMicroVariantAccess & ProofDe
 
 export async function readTextbookPulseQuestion(
   access: TextbookPulseQuestionAccess,
-  input: ConceptQuestions & {
-    readonly source?: QuestionWitness; readonly excludeQuestionId?: FactId; readonly complete: boolean;
-    readonly variantEdgeIds: readonly FactId[]; readonly archetypeEdgeIds: readonly FactId[];
-  },
+  input: ConceptQuestions & { readonly source?: QuestionWitness; readonly excludeQuestionId?: FactId; readonly complete: boolean; readonly variantEdgeIds: readonly FactId[]; readonly archetypeEdgeIds: readonly FactId[] },
   onProof?: TrackPulseFacts,
 ) {
-  if (!input.complete || input.variantEdgeIds.length > 128 || input.archetypeEdgeIds.length > 128 ||
-      (input.source && input.source.learner !== access.learner)) return;
+  if (!input.complete || input.variantEdgeIds.length > 128 || input.archetypeEdgeIds.length > 128 || (input.source && input.source.learner !== access.learner)) return;
   const proof = new Map<string, BusWitness>();
   const scoped = { ...access, read: { ...access.read, ...proofReader(access)(proof) }, releaseUses: ['practice', ...access.releaseUses] };
   try {
-    const linked = await conceptQuestions(scoped, input);
-    const roots = linked?.filter(question => !input.source || knowledgeUseKey(question) === knowledgeUseKey(input.source));
+    const roots = (await conceptQuestions(scoped, input))?.filter(q => !input.source || knowledgeUseKey(q) === knowledgeUseKey(input.source));
     if (!roots || roots.length > 8) return;
     for (const question of roots.sort((a, b) => knowledgeUseKey(a).localeCompare(knowledgeUseKey(b)))) {
       const source = { learner: access.learner, ...question };
       const candidate = await readUnexposedArchetypeVariant(scoped, { ...input, source }, edge => {
         const relation = edge.variant?.relation;
-        if (relation === 'numbers_only' || relation === 'single_condition') {
-          return canUseDistinguishingVariant(edge, source.id, 'solution_seen', relation);
-        }
-        return (relation === 'same_source' || relation === 'translation' || relation === 'representation_transfer') &&
-          edge.variant?.spoilsNext === 'none';
+        if (relation === 'numbers_only' || relation === 'single_condition') return canUseDistinguishingVariant(edge, source.id, 'solution_seen', relation);
+        return (relation === 'same_source' || relation === 'translation' || relation === 'representation_transfer') && edge.variant?.spoilsNext === 'none';
       }, async witness => {
         if (witness.id === input.excludeQuestionId) return false;
-        const duration = await access.readDuration(witness);
-        return Boolean(duration && duration.question.learner === access.learner &&
-          knowledgeUseKey(duration.question) === knowledgeUseKey(witness) &&
-          Number.isSafeInteger(duration.upperMs) && duration.upperMs > 0 && duration.upperMs <= 120_000);
+        const d = await access.readDuration(witness);
+        return Boolean(d && d.question.learner === access.learner && knowledgeUseKey(d.question) === knowledgeUseKey(witness) && Number.isSafeInteger(d.upperMs) && d.upperMs > 0 && d.upperMs <= 120_000);
       });
       if (candidate) {
         onProof?.([...proof.values()]);
         return candidate;
       }
     }
-  } catch (error) {
-    if (!isKnowledgeUnavailable(access, error)) throw error;
-  }
+  } catch (error) { if (!isKnowledgeUnavailable(access, error)) throw error; }
   return undefined;
 }

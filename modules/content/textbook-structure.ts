@@ -1,5 +1,5 @@
 import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
-import { fields, key, list, pageId, record, revision, text } from './views/parse.ts';
+import { compact, fields, key, list, pageId, record, revision, text } from './views/parse.ts';
 import {
   checkTextbookBasis, mergeTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,
   verifyTextbookBodyReference, type TextbookBlock, type TextbookPage,
@@ -40,11 +40,9 @@ export function parseMergeTextbookPages(input: unknown) {
 
 function reserveMovedBlockIds(page: TextbookPage, sourceId: string, used: Set<string>) {
   const ids = new Map<string, string>();
-  for (const { id } of page.blocks) {
-    if (!used.has(id)) {
-      ids.set(id, id);
-      used.add(id);
-    }
+  for (const { id } of page.blocks) if (!used.has(id)) {
+    ids.set(id, id);
+    used.add(id);
   }
   for (const { id } of page.blocks) {
     if (ids.has(id)) continue;
@@ -88,14 +86,13 @@ export async function mergeTextbookPages(ctx: CommandContext, input: ReturnType<
     }
     const movedBlocks = [...(page.movedBlocks ?? []), ...page.blocks.map(block => ({
       blockId: block.id, pageId: input.target.id,
-      ...(ids.get(block.id) === block.id ? {} : { targetBlockId: ids.get(block.id)! }),
+      ...compact({ targetBlockId: ids.get(block.id) === block.id ? undefined : ids.get(block.id) }),
     }))];
     writes.push(revise(snapshot, { ...page, blocks: [], archived: true, mergedInto: input.target.id, movedBlocks }));
   }
   return [revise(target.snapshot, {
-    ...target.page, blocks, ...(basis ? { basis } : {}),
-    mergedFrom: [...(target.page.mergedFrom ?? []), ...input.sources.map(s => s.id)],
-    ...(tags.size ? { tags: [...tags] } : {}),
+    ...target.page, blocks, mergedFrom: [...(target.page.mergedFrom ?? []), ...input.sources.map(s => s.id)],
+    ...compact({ basis, tags: tags.size ? [...tags] : undefined }),
   }), ...writes];
 }
 
@@ -126,8 +123,7 @@ export async function splitTextbookPage(ctx: CommandContext, input: ReturnType<t
   await verifyMovedContent(ctx, page, blocks);
   const moved = new Set(blocks.map(block => block.id));
   const child = parseTextbookPage({
-    title: input.title, parentPageId: input.source.id,
-    ...(page.basis ? { basis: page.basis } : {}), ...(page.tags ? { tags: page.tags } : {}),
+    title: input.title, parentPageId: input.source.id, ...compact({ basis: page.basis, tags: page.tags }),
     blocks: blocks.map(block => (block.parentId !== null && !moved.has(block.parentId) ? { ...block, parentId: null } : block)),
   });
   return [

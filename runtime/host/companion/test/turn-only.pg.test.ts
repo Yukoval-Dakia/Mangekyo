@@ -8,12 +8,12 @@ import { responseFrame, sseResponse } from '../../../../executors/teaching/test/
 import { confirmedTeachingMethod, studioLearner } from '../../core/identity.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { openIntake } from '../../core/intake.ts';
-import { readResearchForeground } from '../../research/research-foreground.ts';
+import { readResearchForeground } from '../../research/research-understanding.ts';
 import { getSession, openStudio, recentConversations } from '../sessions.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
-import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../research/workspace-search.ts';
+import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../research/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
