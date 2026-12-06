@@ -4,7 +4,7 @@ import { materialType, storagePurpose } from '../library-values.ts';
 import { optionalRecord } from '../validation.ts';
 import { studyTurn, turnResearchPurpose } from '../values.ts';
 import { isWorkbookAnswerDisplay, workbookPresentationType } from '../workbook-presentation.ts';
-import { workbookPaperType, workbookResearchPurpose } from '../workbook-values.ts';
+import { workbookPaperType, workbookResearchPurpose } from '../views/workbook-values.ts';
 import {
   setWorkspaceTeachingCommand, setWorkspaceTeachingInput, workspaceEntry, workspaceEntryType, workspaceShareableTypes,
 } from '../workspace-values.ts';

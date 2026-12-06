@@ -1,6 +1,6 @@
 import type { JsonObject } from '@mangekyo/kernel';
-import type { AnswerSlot } from './assessment-values.ts';
-import { isPlainObject } from './parse.ts';
+import type { AnswerSlot } from './views/assessment.ts';
+import { isPlainObject } from './views/parse.ts';
 import { topologyEquivalenceEvaluator } from './question-evaluators.ts';
 
 export type QuestionTopologyInput = { readonly slotId: string; readonly path: string; readonly kind: 'diagram' | 'circuit' };

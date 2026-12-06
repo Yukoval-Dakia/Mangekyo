@@ -1,4 +1,4 @@
-import type { IntakeQuestionCard } from '@mangekyo/module-capture/facts/intake-question-cards';
+import type { IntakeQuestionCard } from '@mangekyo/module-capture/views/intake-question-cards';
 import type { CapturedPaperGrades } from './captured-paper-grade.ts';
 
 function cardsWithCapturedGrades<T extends { questionCards: readonly IntakeQuestionCard[] }>(

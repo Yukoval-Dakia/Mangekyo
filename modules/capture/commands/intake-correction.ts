@@ -2,7 +2,7 @@ import { defineCommand } from '@mangekyo/kernel';
 import {
   correctIntakeCommand, correctIntakeInput, intakeDocument, intakeFactType,
   intakeUpdateWrites, materialType, type CorrectIntakeInput, type IntakeExtraction,
-} from '../intake-values.ts';
+} from '../views/intake-document.ts';
 import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../vision-paper-ocr.ts';
 
 function correctAnswer(extraction: IntakeExtraction, input: Extract<CorrectIntakeInput, { draftId: string }>): IntakeExtraction {

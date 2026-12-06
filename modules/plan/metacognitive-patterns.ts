@@ -1,4 +1,4 @@
-import { crisisScopeFromSnap, formatErrorStageLabel, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact } from '@mangekyo/module-learner/facts/record-flow';
+import { crisisScopeFromSnap, formatErrorStageLabel, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact } from '@mangekyo/module-learner/views/record-flow';
 import { asRecord, trimmedStr } from './validation.ts';
 
 export type MetacognitiveObservation = {

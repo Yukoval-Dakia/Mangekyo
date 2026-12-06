@@ -6,10 +6,10 @@ import {
   frozenInputs, frozenValue, readComparisonPlan, selectPair, validComparisonPlan,
   type RetentionComparisonDeps, type RetentionComparisonPlan,
 } from './retention-host-support.ts';
-import { retentionTeachingPurpose as retentionPurpose } from '../../../modules/activity/retention-posttest.ts';
+import { retentionTeachingPurpose as retentionPurpose } from '../../../modules/activity/views/retention-posttest.ts';
 import { matchesRetentionComparisonPlan, parseRetentionComparisonStart, projectRetentionComparisonState } from '../../../modules/learner/retention-slice.ts';
 import { retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation } from '../../../modules/learner/retention-view.ts';
-import { forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast } from '../../../modules/learner/retention.ts';
+import { forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast } from '../../../modules/learner/views/retention.ts';
 import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '../../../modules/learner/shadow-calibration-pk.ts';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';

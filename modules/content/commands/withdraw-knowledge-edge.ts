@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { knowledgeEdgeType, withdrawKnowledgeEdgeCommand } from '../knowledge-edge.ts';
-import { fields, pageId, record, revision } from '../parse.ts';
+import { knowledgeEdgeType, withdrawKnowledgeEdgeCommand } from '../views/knowledge-edge.ts';
+import { fields, pageId, record, revision } from '../views/parse.ts';
 
 export default defineCommand({
   type: withdrawKnowledgeEdgeCommand,

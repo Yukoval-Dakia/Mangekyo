@@ -3,9 +3,9 @@ import { openLearningSearchNext, type OpenLearningArgs } from '../../../executor
 import { factId, readable, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { parseLearningReference, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
 import { projectOpenedLearning, type OpenedLearningRecord } from '../../../modules/activity/workspace-source-projection.ts';
-import { textbookPageType } from '../../../modules/content/textbook-page.ts';
+import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { pickOpenLearningBatchFailure } from '../../../modules/content/workspace-slice.ts';
-import { projectAgentRecordFlow } from '../../../modules/learner/record-flow.ts';
+import { projectAgentRecordFlow } from '../../../modules/learner/views/record-flow.ts';
 import { loadAuthorizedRecordFlowSnapshot, purpose, teachingRead } from '../core/index.ts';
 import type { SourceTrack, WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import type { WorkspaceAssessmentBasis } from '../research/workspace-read.ts';

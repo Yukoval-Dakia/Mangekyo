@@ -2,10 +2,10 @@ import {
   derivationId, listFactsStatus,
   type ExternalSourceRecipient, type FactSnapshot, type ManifestInput, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel';
-import { posttestOpensAt, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
+import { posttestOpensAt, posttestSubmissionType, retentionPaperType } from './views/retention-posttest.ts';
 import { tryOr } from './validation.ts';
 import { retentionEvidenceLink } from './views/workspace.ts';
-import { isStandaloneWorkbookPaper, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
+import { isStandaloneWorkbookPaper, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 
 export type RadarSlot = Extract<ManifestInput, { kind: 'slot' }>;
 type FactInput = Extract<ManifestInput, { kind: 'fact' }>;

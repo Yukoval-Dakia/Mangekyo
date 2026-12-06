@@ -1,18 +1,18 @@
 import { FactNotFoundError, defineCommand, factId, stableId, type FactId, type FactWrite } from '@mangekyo/kernel';
-import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../asset.ts';
+import { buildSubQuestionAsset, checkTextbookBasis, parseAsset, questionAsset, questionPrompt, type Block, type QuestionAsset } from '../views/asset-contract.ts';
 import materialFact from '../facts/material.ts';
-import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../intake-answer-reference.ts';
+import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '../views/intake-answer-reference.ts';
 import {
   assetType, confirmIntakeQuestionsCommand, intakeConceptId, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
-} from '../intake-question-bank.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../knowledge-edge.ts';
+} from '../views/intake-question-bank.ts';
+import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import {
   contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName,
-} from '../knowledge-entity.ts';
-import { hasPurpose, isPlainObject } from '../parse.ts';
+} from '../views/knowledge-entity.ts';
+import { hasPurpose, isPlainObject } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../question-public-capture.ts';
-import { createQuestionWrites, writeQuestion } from '../question-writes.ts';
+import { createQuestionWrites, writeQuestion } from '../views/question-writes.ts';
 
 export default defineCommand({
   type: confirmIntakeQuestionsCommand, destructive: true, schema: { parse: parseConfirmIntakeQuestions },

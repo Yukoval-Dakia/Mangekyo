@@ -1,5 +1,5 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
-import { intakeDocumentPages, type IntakeDocument } from './intake-values.ts';
+import { intakeDocumentPages, type IntakeDocument } from './views/intake-document.ts';
 import { neutralPaperChoices } from './paper-process.ts';
 
 export function capturedPaperProcessRun(document: IntakeDocument, fact: FactSnapshot) {

@@ -8,11 +8,11 @@ import {
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import annotationFact from '../../../modules/activity/facts/passage-annotation.ts';
 import { sourceReference } from '../../../modules/activity/source-values.ts';
-import { intakeDocument } from '../../../modules/capture/intake-values.ts';
+import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, textbookPageFrom, textbookPageType } from '../../../modules/content/asset.ts';
-import { KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint } from '../../../modules/content/knowledge-edge.ts';
-import type { QuestionConceptLink } from '../../../modules/content/knowledge-graph-overview.ts';
+import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, textbookPageFrom, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
+import { KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint } from '../../../modules/content/views/knowledge-edge.ts';
+import type { QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/reading-preflight.ts';
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/source-reconciler.ts';
 import { materialType } from '../../../modules/content/text-material.ts';

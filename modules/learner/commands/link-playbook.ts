@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { integer, record, text } from '../memory-evidence.ts';
+import { integer, record, text } from '../views/memory-evidence.ts';
 import { mergePlaybooks, openReflection, playbook, playbookType, playbookValidUntil, protectedPlaybook } from '../playbook.ts';
 
 function validUntilMirror(data: ReturnType<typeof playbook>) {

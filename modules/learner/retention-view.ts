@@ -1,5 +1,5 @@
 import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
-import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './retention.ts';
+import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './views/retention.ts';
 import { compareRetentionObservations, retentionBaseline, summarizeRetentionReplay } from './retention-replay.ts';
 import { nearFlashCrossing } from './views/mastery.ts';
 

@@ -11,14 +11,14 @@ import {
 import { recallSubmissionType, submitRecallCommand } from './recall-values.ts';
 import {
   closedPosttest, issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType,
-} from './retention-posttest.ts';
+} from './views/retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './sealed-practice.ts';
 import { sameJsonValue } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation.ts';
 import {
   saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType,
   type WorkbookSourceQuestionRef,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export type ActivityEvidenceReadScope = {
   learner: LearnerId;

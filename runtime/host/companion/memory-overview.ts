@@ -3,8 +3,8 @@ import {
   type ConclusionTier, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { listMemoryHolds } from '../research/research-reads.ts';
-import type { RefusalBoundary } from '@mangekyo/module-learner/facts/cognition';
-import type { CalibrationSummary } from '@mangekyo/module-learner/facts/knowledge-mastery';
+import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
+import type { CalibrationSummary } from '../../../modules/learner/knowledge-mastery.ts';
 import { hypothesisStatus, managedUnderstanding, saveBeliefCommand } from '../../../modules/companion/belief.ts';
 import { claimType, claimValue, ClaimInputError, manageClaimCommand, matchesClaimEvidence, type ClaimRef } from '../../../modules/companion/claim.ts';
 import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';

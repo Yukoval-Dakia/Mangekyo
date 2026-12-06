@@ -1,11 +1,11 @@
-import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { FactId, FactRef, Revision, Tick } from '@mangekyo/kernel';
-import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-content/facts/code-sandbox-contract';
-import { questionTopologyInputs } from '@mangekyo/module-content/facts/question-release';
+import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-content/views/code-sandbox-contract';
+import { questionTopologyInputs } from '@mangekyo/module-content/views/question-release';
 import {
   formalItemErrorStage,
   type AssessmentErrorStage, type AssessmentRelease, type AssessmentResult, type AssessmentRevisionRef, type FormalAssessmentValue,
-} from '../assessment-values.ts';
+} from './assessment-values.ts';
 import type { HelpTarget } from '../help-exposure-values.ts';
 import type { PracticeView } from '../practice-values.ts';
 import type { SourceRefV1 } from '../source-values.ts';
@@ -13,7 +13,7 @@ import { sameRevisionRef, scoreReleaseItem, scoreToVerdict } from '../validation
 import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
   WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
-} from '../workbook-values.ts';
+} from './workbook-values.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
 export type ReviewEntry = {

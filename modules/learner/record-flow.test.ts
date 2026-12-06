@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot, projectAgentRecordFlow,
   projectRecordFlow, summarizeRecordFlowForList, type RawFlowDerivation, type RawFlowFact,
-} from './record-flow.ts';
+} from './views/record-flow.ts';
 import { buildConceptAuthoringContext } from './authoring-context.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 

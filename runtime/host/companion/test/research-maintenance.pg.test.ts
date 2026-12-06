@@ -5,7 +5,7 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { runLivingMineMaintenanceAddons } from '../../research/research-maintenance.ts';
 import { buildAuthoredTextbookCommands } from '../../../../modules/content/textbook-authoring.ts';
-import { questionMetaDraftId } from '../../../../modules/content/question-state.ts';
+import { questionMetaDraftId } from '../../../../modules/content/views/question-state.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts';

@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { createVerifiedKnowledgeEdgeCommand, parseEdgeWrite, sourceUse, writeKnowledgeEdge } from '../knowledge-edge.ts';
-import { fields, record } from '../parse.ts';
+import { createVerifiedKnowledgeEdgeCommand, parseEdgeWrite, sourceUse, writeKnowledgeEdge } from '../views/knowledge-edge.ts';
+import { fields, record } from '../views/parse.ts';
 
 export default defineCommand({
   type: createVerifiedKnowledgeEdgeCommand, destructive: false,

@@ -1,4 +1,4 @@
-import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   commandId, derivationId, factId, FactNotFoundError, isJson,
   type CommandId, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
@@ -13,7 +13,7 @@ import {
   readWorkbookQuestionAttachments, uniqueWorkbookAttachmentIds, workbookAttachmentErrorStatus,
   workbookAttachmentRecordedAt, workbookAttachmentUrl,
   type WorkbookAttachmentUploadInput, type WorkbookAttachmentUploadReceipt, type WorkbookQuestionAttachments,
-} from './workbook-attachments.ts';
+} from './views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   openWorkbookCorrectionTarget, readWorkbookCorrections, sameWorkbookCorrectionAttempt,
@@ -31,7 +31,7 @@ import {
   type WorkbookAnswer, type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookAttemptRequest,
   type WorkbookDetail, type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
   type WorkbookRubricAssessmentView, type WorkbookRubricQuestion, type WorkbookSourceView,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 import { projectWorkbookDetail, type readWorkbookAttempts } from './workbook-views.ts';
 
 export class UncertainRubricEffect extends Error {}

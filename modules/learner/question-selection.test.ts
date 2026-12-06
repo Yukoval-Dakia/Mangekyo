@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { EvidenceEventV1 } from '@mangekyo/kernel';
-import { indexRecordFlowSnapshot, type RawFlowFact } from './record-flow.ts';
-import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan } from './question-selection.ts';
+import { indexRecordFlowSnapshot, type RawFlowFact } from './views/record-flow.ts';
+import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan } from './views/question-selection.ts';
 const use = (id: string) => ({ sourceUse: { id } });
 const fact = (id: string, type: string, tick: string, data: unknown): RawFlowFact => ({ id, type, rev: 1, author: 'test', createdTick: tick, data });
 const edge = (id: string, tick: string, kind: string, fromKind: string, from: string, toKind: string, to: string, extra: Record<string, unknown> = {}) =>

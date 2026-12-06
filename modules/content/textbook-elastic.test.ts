@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { TextbookPage } from './textbook-page.ts';
+import type { TextbookPage } from './views/textbook-page.ts';
 import {
   buildMarginAnnotation,
   projectElasticTextbook,

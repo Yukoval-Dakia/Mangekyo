@@ -4,15 +4,15 @@ import {
 } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, refreshPurposeOnlyTeachingSources,
-} from '@mangekyo/module-content/facts/asset-contract';
+} from '@mangekyo/module-content/views/asset-contract';
 import {
   openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification,
-} from '@mangekyo/module-content/facts/question-release';
-import { parseQuestionMetaDraft } from '@mangekyo/module-content/facts/question-state';
+} from '@mangekyo/module-content/views/question-release';
+import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, openFactOrNull, textValue, tryOr, unknownFieldsParser } from './validation.ts';
 import { object } from './values.ts';
-import { sourceQuestionRef, workbookRequestId } from './workbook-values.ts';
+import { sourceQuestionRef, workbookRequestId } from './views/workbook-values.ts';
 
 const use = 'practice';
 const disallowUnknownFields = unknownFieldsParser(() => new Error('题库请求含有未声明字段。'));

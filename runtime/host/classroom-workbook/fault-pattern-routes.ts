@@ -1,6 +1,6 @@
 import { factId, parseManifest, readEffectiveDerivation, type Db, type ModelCompetitionOutputV1 } from '../../../kernel/src/host-api.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource, type FaultPatternProjection } from '../../../modules/companion/fault-pattern.ts';
 import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';

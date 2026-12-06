@@ -1,5 +1,5 @@
 import { defineCommand, derivationId, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { integer, openWitness, record, text } from '../memory-evidence.ts';
+import { integer, openWitness, record, text } from '../views/memory-evidence.ts';
 import { openReflection, playbook, playbookType, readPlaybookLift, retirePlaybookCommand, verifiedStatus } from '../playbook.ts';
 
 // 「教研团经验本」一键删除。撤回本身是命令、保留历史；destructive 标记让

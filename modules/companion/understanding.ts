@@ -1,6 +1,6 @@
-import type { StudyObjectWitness } from '@mangekyo/module-activity/facts/current-object';
+import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import type { ConclusionTier, FactId, FactSnapshot, Outcome } from '@mangekyo/kernel';
-import { preferenceUnderstanding, type Understanding, type UnderstandingRef } from '@mangekyo/module-learner/facts/understanding';
+import { preferenceUnderstanding, type Understanding, type UnderstandingRef } from '@mangekyo/module-learner/views/understanding';
 import { claimExpiry, claimId, ClaimInputError, claimRecord, claimRef, claimText, claimType, claimValue } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 

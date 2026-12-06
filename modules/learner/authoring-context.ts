@@ -2,7 +2,7 @@ import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   describeBasisFact, projectAgentRecordFlow, projectRecordFlow, recordFlowAttemptQuestions,
   type FlowGraphSnapshot, type RawFlowFact, type RecordFlowAttempt, type RecordFlowMasteryLevel,
-} from './record-flow.ts';
+} from './views/record-flow.ts';
 import { arr, formatErrorStageLabel, rec, str } from './views/mastery.ts';
 
 export type ConceptAuthoringMode = 'full' | 'cheatsheet' | 'concept_gap' | 'mistake_variant';

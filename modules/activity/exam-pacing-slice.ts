@@ -1,15 +1,15 @@
-import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   factId, isExternalSourceTransientError, isFactUnavailable, listFactIds, readLearnerClock,
   type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId, type FactSnapshot,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import type { AssessmentRelease, AssessmentRevisionRef, FormalAssessmentValue } from './assessment-values.ts';
+import type { AssessmentRelease, AssessmentRevisionRef, FormalAssessmentValue } from './views/assessment-values.ts';
 import { gradeRefsOf } from './exam-time-value.ts';
 import { isInt32Revision, isUlid, openFactOrNull, sameJsonValue, tryOr } from './validation.ts';
 import { workbookExamPacingEvent, workbookExamPacingItems } from './views/evidence.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from './workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from './views/workbook-values.ts';
 
 type ExamPacingFormalResult = {
   readonly state: string; readonly releaseRef?: AssessmentRevisionRef;

@@ -5,11 +5,11 @@ import { createAuthorizedFactReader, isFactUnavailable, readAvailable, type Read
 import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '../../../modules/activity/evidence-read.ts';
 import { arithmeticPracticePaperId, practiceCustodyId, practiceCustodyType, readPracticeCustody } from '../../../modules/activity/sealed-practice.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
-import { workbookPaper, type WorkbookSourceQuestionRef } from '../../../modules/activity/workbook-values.ts';
+import { workbookPaper, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
 import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { openArithmeticPractice } from '../../../modules/content/arithmetic-practice.ts';
-import { assetType } from '../../../modules/content/asset.ts';
-import { knowledgeEdgeType } from '../../../modules/content/knowledge-edge.ts';
+import { openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';
 import { openKnowledgeEdge } from '../knowledge/knowledge-graph.ts';

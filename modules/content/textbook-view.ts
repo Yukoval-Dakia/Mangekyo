@@ -1,7 +1,7 @@
 import { factId, matchKernelError, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { assetBodyReference, assetType, parseAsset } from './asset.ts';
-import { compact, isPlainObject, key, purposeList } from './parse.ts';
-import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './textbook-page.ts';
+import { assetBodyReference, assetType, parseAsset } from './views/asset-contract.ts';
+import { compact, isPlainObject, key, purposeList } from './views/parse.ts';
+import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './views/textbook-page.ts';
 
 type ReferenceWitness = Awaited<ReturnType<typeof openTextbookReference>> & { readonly blockId: string };
 export type TextbookPageView = {

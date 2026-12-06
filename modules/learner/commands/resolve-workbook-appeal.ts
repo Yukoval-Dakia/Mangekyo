@@ -1,5 +1,5 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import { workbookAppealGradeId, workbookAppealGradePurposes, workbookAppealGradeType } from '../workbook-appeal-grade.ts';
+import { workbookAppealGradeId, workbookAppealGradePurposes, workbookAppealGradeType } from '../views/workbook-appeal-grade.ts';
 import { resolveWorkbookAppeal, reviewObject, reviewRevision, workbookGradeAppeal, workbookGradeAppealType,
   workbookReviewId, workbookReviewTarget, workbookReviewWitness } from '../workbook-review-values.ts';
 

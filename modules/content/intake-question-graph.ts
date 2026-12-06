@@ -1,15 +1,15 @@
 import { isFactUnavailable, type FactId, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext } from './asset.ts';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, type AssetReadContext } from './views/asset-contract.ts';
 import {
   checkIntakeAssetContinuation, intakeConceptId, intakeConceptScope, intakeQuestionConceptEdgeId,
   intakeSharedParentSources, materialType, openIntakeMaterial, refreshIntakeQuestionSources,
-} from './intake-question-bank.ts';
+} from './views/intake-question-bank.ts';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeUseKey, parseKnowledgeEdge, readKnowledgeUse, verifyKnowledgeEdge,
   type KnowledgeSourceUse,
-} from './knowledge-edge.ts';
-import type { ContentReadScope } from './knowledge-graph-overview.ts';
-import { hasPurpose } from './parse.ts';
+} from './views/knowledge-edge.ts';
+import type { ContentReadScope } from './views/knowledge-graph-overview.ts';
+import { hasPurpose } from './views/parse.ts';
 
 export const syncIntakeQuestionGraphCommand = 'content.syncIntakeQuestionGraph';
 export const intakeGraphSteps = ['rebind_concepts', 'teach_concepts', 'rebind_edges', 'teach_edges'] as const;

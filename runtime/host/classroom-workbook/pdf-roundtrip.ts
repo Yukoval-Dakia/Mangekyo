@@ -6,7 +6,7 @@ import { canonicalJsonString, commandId, factId, type Db, type ReadContext, type
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import { bindPdfStrokeTrace, readStrokeTrace, type StrokeTrace } from '../../../modules/capture/anchored-pdf-strokes.ts';
 import { pdfPageMarks, type PdfAnchor } from '../../../modules/capture/anchored-pdf.ts';
-import { intakeFileLimit } from '../../../modules/capture/intake-values.ts';
+import { intakeFileLimit } from '../../../modules/capture/views/intake-document.ts';
 import type { PaperProcessPage } from '../../../modules/capture/paper-process.ts';
 import { defaultPaperRunId, paperReturnCaptureInput, type collectPaperInput, type paperCollectionReceipt } from '../../../modules/capture/paper.ts';
 import { captureRef } from '../../../modules/capture/parse.ts';

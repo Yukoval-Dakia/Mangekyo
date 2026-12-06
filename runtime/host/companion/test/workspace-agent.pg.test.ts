@@ -22,7 +22,7 @@ import {readCurrentLearningObject} from '../current-learning-object.ts';
 import {openResearch} from '../../research/research.ts';
 import {openRelationReview} from '../../knowledge/workspace-relation.ts';
 import {factWriter} from '../../../../kernel/test/fact-writer.ts';
-import {retentionPaperType,retentionTeachingPurpose} from '../../../../modules/activity/retention-posttest.ts';
+import {retentionPaperType,retentionTeachingPurpose} from '../../../../modules/activity/views/retention-posttest.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioFactEpoch } from './modules.ts';
 import { seedDerivationSlot, seedRubricAssessment, studioPgTest } from './fixtures/studio-pg.ts';
 

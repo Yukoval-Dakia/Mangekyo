@@ -1,9 +1,9 @@
 import type { CommandContext, FactSnapshot, FactWrite } from '@mangekyo/kernel';
-import { fields, key, list, pageId, record, revision, text } from './parse.ts';
+import { fields, key, list, pageId, record, revision, text } from './views/parse.ts';
 import {
   checkTextbookBasis, mergeTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,
   verifyTextbookBodyReference, type TextbookBlock, type TextbookPage,
-} from './textbook-page.ts';
+} from './views/textbook-page.ts';
 
 export function parseTextbookHead(input: unknown) {
   const value = record(input);

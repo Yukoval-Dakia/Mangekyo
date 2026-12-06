@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { parseTextbookPage, textbookPageType } from '../textbook-page.ts';
+import { parseTextbookPage, textbookPageType } from '../views/textbook-page.ts';
 
 export default defineFact({
   type: textbookPageType,

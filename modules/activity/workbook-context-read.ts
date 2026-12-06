@@ -5,7 +5,7 @@ import { frozenWorkbookRevision, readActivitySubmissionBirth, type ActivityEvide
 import { sameHelpRef, type HelpRef } from './help-exposure-values.ts';
 import { memoAsync, openFactOrNull } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from './workbook-presentation.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
+import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 import { verifyWorkspaceEntryBasis, workspaceEntry, workspaceEntryType } from './workspace-values.ts';
 
 export { memoAsync as memoWorkbookRead } from './validation.ts';

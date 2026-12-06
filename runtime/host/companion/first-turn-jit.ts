@@ -5,7 +5,7 @@ import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import { factId, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readFactOrigin, type Db, type FactSnapshot, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
 import { listMemoryHolds } from '../research/research-reads.ts';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';

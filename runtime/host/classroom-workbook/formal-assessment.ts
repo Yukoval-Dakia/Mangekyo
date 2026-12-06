@@ -1,7 +1,7 @@
 import type { CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { parseManifest, readEffectiveDerivation, readSlotStatus, type DbTransaction, type FactSnapshot, type ReadTransaction, type Tick } from '../../../kernel/src/index.ts';
 import { requestCatalogedWork } from '../../../kernel/src/work/index.ts';
-import { settledAssessmentState, type AssessmentRevisionRef, type FormalAssessmentValue } from '../../../modules/activity/assessment-values.ts';
+import { settledAssessmentState, type AssessmentRevisionRef, type FormalAssessmentValue } from '../../../modules/activity/views/assessment-values.ts';
 import { manifestEpochsMatch, projectFormalAssessmentFallback } from '../../../modules/learner/diagnosis-slice.ts';
 import { stableId } from '../core/index.ts';
 import { manifestValidFor } from './shared.ts';

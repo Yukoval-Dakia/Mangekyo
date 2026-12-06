@@ -1,5 +1,5 @@
 import type { Directive } from '@mangekyo/kernel';
-import { blocksRefusal, effectiveDirective } from '@mangekyo/module-learner/facts/cognition';
+import { blocksRefusal, effectiveDirective } from '@mangekyo/module-learner/views/cognition';
 
 export type ScoutWork = {
   readonly ref: string;

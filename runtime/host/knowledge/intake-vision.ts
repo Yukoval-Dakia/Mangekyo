@@ -7,7 +7,7 @@ import type { Db } from '../../../kernel/src/host-api.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { bindBlindDropDiagramCrops, blindDropOcrPrompt, parseBlindDropOcr } from '../../../modules/capture/blind-drop.ts';
 import { diagramBoxInEncodedPage } from '../../../modules/capture/diagram-crop.ts';
-import { completeMultiPageVisionExtraction, failedVisionExtraction, fallbackVisionExtraction, intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction } from '../../../modules/capture/intake-values.ts';
+import { completeMultiPageVisionExtraction, failedVisionExtraction, fallbackVisionExtraction, intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction } from '../../../modules/capture/views/intake-document.ts';
 import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
 import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr } from '../../../modules/capture/vision-paper-ocr.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

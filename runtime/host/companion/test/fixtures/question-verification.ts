@@ -1,5 +1,5 @@
 import type { Db, FactId, LearnerId, Revision, Tick } from '../../../../../kernel/src/host-api.ts';
-import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../../../modules/content/question-state.ts';
+import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '../../../../../modules/content/views/question-state.ts';
 import { localVerificationExecution } from '../../../../../modules/content/samples/fixtures/question.ts';
 
 export function readyVerification(ref: { id: FactId; rev: Revision; accessEpoch: string; recheck: number }, solution: string) {

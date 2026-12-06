@@ -2,11 +2,11 @@ import {
   factId, normalizeArtifact, stableId, verifyArtifactSecurityAndBindings,
   type FactId, type Json, type JsonObject, type Revision,
 } from '@mangekyo/kernel';
-import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/facts/parse';
-import type { StudyMethodPlanInstance } from '@mangekyo/module-content/facts/study-method-template';
+import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
+import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { factIdParser, int32Revision, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
 import { object } from './values.ts';
-import { workbookAttempt, workbookGradingVersion } from './workbook-values.ts';
+import { workbookAttempt, workbookGradingVersion } from './views/workbook-values.ts';
 
 export class ClassroomConflict extends Error {}
 export class ClassroomValidationError extends Error {}

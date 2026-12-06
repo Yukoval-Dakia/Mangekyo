@@ -1,8 +1,8 @@
 import type { CriterionObservationV2, EvidenceEventV1 } from '@mangekyo/kernel';
 import { parseEventRefKey } from '../evidence-refs.ts';
-import type { FormalReleaseCriterionLike } from '../evidence-slice-v2.ts';
-import type { CrisisScope, FlowGraphSnapshot } from '../record-flow.ts';
-import type { CognitionBeliefSummary, CognitionEnvPolicy, CognitionOutput, CognitionPriorBeliefMeta } from '../retention.ts';
+import type { FormalReleaseCriterionLike } from './evidence-slice-v2.ts';
+import type { CrisisScope, FlowGraphSnapshot } from './record-flow.ts';
+import type { CognitionBeliefSummary, CognitionEnvPolicy, CognitionOutput, CognitionPriorBeliefMeta } from './retention.ts';
 
 export const DAY_MS = 86_400_000;
 export const MASTERY_CROSSING_PROBABILITY = 0.60;

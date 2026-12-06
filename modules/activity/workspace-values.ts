@@ -2,7 +2,7 @@ import {
   factId, parseFactRevisionBasis,
   type CommandContext, type FactId, type FactRevisionBasis, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { textbookPageType } from '@mangekyo/module-content/facts/textbook-page';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import goal from '@mangekyo/module-plan/facts/goal';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { helpExposureType } from './help-exposure-values.ts';
@@ -12,7 +12,7 @@ import { ridingPracticeType } from './practice-values.ts';
 import { ownWordsClaimType } from './takeaway-values.ts';
 import { isPositiveRevision, optionalRecord, positiveRevision, recordParser, textValue, tryOr } from './validation.ts';
 import { turnResearchPurpose } from './values.ts';
-import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
+import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
 
 export class WorkspaceInputError extends Error {}
 

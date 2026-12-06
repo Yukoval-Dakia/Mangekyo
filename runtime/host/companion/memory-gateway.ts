@@ -7,10 +7,10 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import { listMemoryHolds, listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import type { StudioMemoryScope } from '../../../modules/activity/current-object-basis.ts';
+import type { StudioMemoryScope } from '../../../modules/activity/views/current-object.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '../../../modules/companion/belief.ts';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '../../../modules/companion/memory-assertion.ts';
 import { compressKeypointText, type OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
@@ -22,7 +22,7 @@ import { retrieveStudioContext } from './studio-retrieval.ts';
 import type { GatewayWitness } from '../../../modules/companion/study-context.ts';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '../../../modules/companion/understanding.ts';
 import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
-import { projectLearnerModelFlowSignals } from '../../../modules/learner/record-flow.ts';
+import { projectLearnerModelFlowSignals } from '../../../modules/learner/views/record-flow.ts';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
@@ -36,7 +36,7 @@ import { currentMemoryClaims, openClaimEvidence, readClaimValue } from './memory
 export type { GatewayWitness, MemoryIntent, RegionPage };
 export { recallPacket, recallRegions };
 export type MemoryScope = StudioMemoryScope;
-export { memoryScopeForObject } from '../../../modules/activity/current-object-basis.ts';
+export { memoryScopeForObject } from '../../../modules/activity/views/current-object.ts';
 
 export function studioRetrieval(tx: ReadTransaction, maySend: WorkspaceSourceRecipient | 'learner') {
   const fn: WorkspaceSourceRecipient = maySend === 'learner' ? () => true : maySend;

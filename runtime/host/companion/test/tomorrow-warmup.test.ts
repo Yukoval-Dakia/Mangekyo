@@ -8,7 +8,7 @@ import {
   workbookGradingVersion,
   workbookPaper,
   workbookPaperType,
-} from '../../../../modules/activity/workbook-values.ts';
+} from '../../../../modules/activity/views/workbook-values.ts';
 import { TomorrowWarmupConflict, type PlanRule } from '../../../../modules/plan/rules.ts';
 import { resolveTomorrowWarmupPreview, tomorrowWarmupDay } from '../../../../modules/plan/views/today-extras.ts';
 import { translateOrganizerError } from '../../knowledge/organizer.ts';

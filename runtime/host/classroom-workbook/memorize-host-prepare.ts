@@ -1,9 +1,9 @@
 import type { FactId, ReadContext, ReadTransaction } from '@mangekyo/kernel';
 import { catalogRead, prepareMemorizeCompletion, prepareStudyMark, prepareStudyWithdraw, readMemorizeOccurrence } from '../../../modules/learner/memorize-read.ts';
-import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot, type SingleConceptFaultWitness } from '../../../modules/learner/record-flow.ts';
+import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot, type SingleConceptFaultWitness } from '../../../modules/learner/views/record-flow.ts';
 import type { AnswerReader } from '../../../modules/learner/study-mark-read.ts';
 import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders } from '../../../modules/learner/study-mark.ts';
-import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/vocab-encounter.ts';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/views/vocab-encounter.ts';
 import { arr, rec, str, ULID_RE } from '../../../modules/learner/views/mastery.ts';
 
 export type MemorizeFail = (status: number, message: string) => Error;

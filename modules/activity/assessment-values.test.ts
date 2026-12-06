@@ -3,15 +3,15 @@ import { factId, type Revision } from '@mangekyo/kernel';
 import {
   assessmentRelease, assessmentResult, assessmentSubmission,
   readAssessmentScore,
-} from './assessment-values.ts';
+} from './views/assessment-values.ts';
 import { evaluateBankCriterion, validateBankItem } from './question-assessment.ts';
 import { evaluateCodeSandboxCriterion } from './code-sandbox-assessment.ts';
 import { evaluateSentenceBreaks, sentenceBreakRelease } from '../companion/sentence-break-assessment.ts';
 import { runCodeSandbox } from '../../executors/code-sandbox/index.ts';
-import type { CodeSandboxProjection } from '../content/code-sandbox-contract.ts';
+import type { CodeSandboxProjection } from '../content/views/code-sandbox-contract.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/question-evaluators.ts';
 import { boundedWorkbookReply, workbookAssessmentValue, workbookAttemptView, workbookEvaluation } from './workbook-assessment-values.ts';
-import { workbookAssessmentResult } from './workbook-values.ts';
+import { workbookAssessmentResult } from './views/workbook-values.ts';
 
 const ref = (suffix: number, rev = 1) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: rev as Revision });
 const releaseRef = ref(10);

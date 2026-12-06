@@ -1,14 +1,14 @@
 import { factId, type BusWitness, type FactId, type FactRef, type FactSnapshot, type Tick } from '@mangekyo/kernel';
-import { assetType } from './asset.ts';
+import { assetType } from './views/asset-contract.ts';
 import {
   knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, readKnowledgeUse, sourceUse, walkKnowledgeEdges,
   type KnowledgeEndpoint, type KnowledgeSourceUse,
-} from './knowledge-edge.ts';
-import { openKnowledgeEntity } from './knowledge-entity.ts';
+} from './views/knowledge-edge.ts';
+import { openKnowledgeEntity } from './views/knowledge-entity.ts';
 import {
   isKnowledgeUnavailable, proofReader, validPurposes, type KnowledgeReadAccess, type ProofDependencyAccess,
-} from './knowledge-reads.ts';
-import { hasPurpose, isPlainObject } from './parse.ts';
+} from './views/knowledge-reads.ts';
+import { hasPurpose, isPlainObject } from './views/parse.ts';
 
 export const thoughtPinPurpose = 'storage' as const;
 export const thoughtPinTextLimit = 60;

@@ -2,13 +2,13 @@ import {
   factId, isFactNotFound, isFactReadDenied, isFactUnavailable,
   type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { RequestError } from '@mangekyo/module-capture/facts/request';
-import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
-import type { FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
+import { RequestError } from '@mangekyo/module-capture/views/request';
+import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
   buildDualBacktrace, type DualBacktraceAttemptInput, type DualBacktraceEdgeInput,
   type DualBacktraceHelpExposure, type DualBacktraceResult,
-} from '@mangekyo/module-plan/facts/dual-backtrace';
+} from '@mangekyo/module-plan/views/dual-backtrace';
 import {
   factBirthTick, frozenWorkbookRevision, mountedWorkbookItemProcess, readActivitySubmissionBirth,
   type ActivityEvidenceReadScope,
@@ -18,7 +18,7 @@ import { isInt32Revision, optionalRecord, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 const clip = (text: string, limit: number) => text.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined;
 const bigTick = (tick: string) => tryOr(() => BigInt(tick)) ?? 0n;

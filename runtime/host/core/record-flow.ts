@@ -3,13 +3,13 @@ import {
   type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/index.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../../modules/content/asset.ts';
+import { checkQuestionTeachingSources, checkSharedMaterialProvenance, textbookPageFrom, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
 import type { AuthoringWitnessInput } from '../../../modules/content/textbook-authoring.ts';
 import {
   FLOW_DERIVATION_SLOT_TYPES, FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow,
   type FlowGraphSnapshot, type RawFlowDerivation, type RawFlowFact,
-} from '../../../modules/learner/record-flow.ts';
-import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType } from '../../../modules/learner/workbook-appeal-grade.ts';
+} from '../../../modules/learner/views/record-flow.ts';
+import { readWorkbookAppealGrade, workbookAppealGrade, workbookAppealGradeType } from '../../../modules/learner/views/workbook-appeal-grade.ts';
 import { requireExternalSourceGuardProvider, type ExternalSourceGuardPort, type ExternalSourceRecipient } from './context.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>

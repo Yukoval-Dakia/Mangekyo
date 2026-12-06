@@ -4,16 +4,16 @@ import { resolveWorkbookPreSubmitRevised } from '../pre-submit-revision.ts';
 import { frozenWorkbookSubmission } from '../question-assessment.ts';
 import {
   closedPosttest, issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType, retentionTeachingPurpose,
-} from '../retention-posttest.ts';
+} from '../views/retention-posttest.ts';
 import { practiceCustodyId, readPracticeCustody } from '../sealed-practice.ts';
 import { creation, object } from '../values.ts';
-import { authorizeWorkbookSubmissionAttachments } from '../workbook-attachments.ts';
+import { authorizeWorkbookSubmissionAttachments } from '../views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from '../workbook-bank.ts';
 import {
   checkWorkbookPacingItems, gradeWorkbook, sameWorkbookJson, submitWorkbookAttemptCommand,
   workbookAssessmentPurpose, workbookAttemptRequest, workbookAttemptType, workbookGradingVersion,
   workbookPaper, workbookPaperType, WorkbookRevisionMismatch, workbookRubricGradingVersion,
-} from '../workbook-values.ts';
+} from '../views/workbook-values.ts';
 
 export default defineCommand({
   type: submitWorkbookAttemptCommand, destructive: false,

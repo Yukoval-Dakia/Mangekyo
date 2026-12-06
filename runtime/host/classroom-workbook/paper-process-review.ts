@@ -4,9 +4,9 @@ import type { OriginalWitness } from '@mangekyo/executor-document-extraction/ori
 import { resolvePaperCrop } from '../../../executors/document-extraction/paper-extraction.ts';
 import * as k from '../../../kernel/src/host-api.ts';
 import { activityEvidenceEventRef } from '../../../modules/activity/evidence-slice.ts';
-import { posttestIssuanceType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
 import { AnchoredPdfError } from '../../../modules/capture/anchored-pdf.ts';
-import { intakeDocument, intakeFactType, materialType, maxIntakePhotoPages } from '../../../modules/capture/intake-values.ts';
+import { intakeDocument, intakeFactType, materialType, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
 import { readPaperProcessRun } from '../../../modules/capture/paper-answers.ts';
 import { projectPaperProcessReview } from '../../../modules/capture/paper-process-assessment-view.ts';
 import { capturedPaperProcessRun } from '../../../modules/capture/paper-process-intake.ts';

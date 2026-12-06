@@ -1,6 +1,6 @@
 import { type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import { checkQuestionTeachingSources, questionAsset } from './asset.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge, readKnowledgeUse } from './knowledge-edge.ts';
+import { checkQuestionTeachingSources, questionAsset } from './views/asset-contract.ts';
+import { knowledgeEdgeType, parseKnowledgeEdge, readKnowledgeUse } from './views/knowledge-edge.ts';
 import { projectQuestionPrompt } from './question-verification.ts';
 
 type Ref = Pick<FactSnapshot['ref'], 'id' | 'rev'>;

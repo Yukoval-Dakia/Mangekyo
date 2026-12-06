@@ -1,4 +1,4 @@
-import { evidenceTime, instant } from './memory-evidence.ts';
+import { evidenceTime, instant } from './views/memory-evidence.ts';
 import { DAY_MS, ERROR_STAGE_META, ERROR_STAGE_ORDER, normalizeWeaknessStatus, type ErrorStage } from './views/mastery.ts';
 
 export type { ErrorStage } from './views/mastery.ts';

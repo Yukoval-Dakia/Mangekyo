@@ -3,15 +3,15 @@ import type {
   KbGardeningPlanWire, KbStaleUnusedDraftWire, Revision,
 } from '@mangekyo/kernel';
 import { factId, stableId } from '@mangekyo/kernel';
-import { normalizeKnowledgeName } from '@mangekyo/module-content/facts/knowledge-entity';
+import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import {
   addSetValue, compareText, entityRedirectTarget, indexLatestById, parseIsoMs, parseOptionalIsoMs, purposeAllowed,
-} from '@mangekyo/module-content/facts/content-guard';
+} from '@mangekyo/module-content/views/content-guard';
 import {
   findDuplicateEntityCandidates, followEntityRedirect,
   type DuplicateEntityCandidate, type ResolvableEntityInput,
-} from '@mangekyo/module-content/facts/entity-resolver';
-import { evolveGraphCommand } from '@mangekyo/module-content/facts/graph-evolution';
+} from '@mangekyo/module-content/views/entity-resolver';
+import { evolveGraphCommand } from '@mangekyo/module-content/views/graph-evolution';
 
 export type KbEntityAssetInput = ResolvableEntityInput & {
   readonly sticky?: boolean; readonly updatedAt?: string; readonly learnerAuthored?: boolean; readonly hasDefinition?: boolean;

@@ -1,10 +1,10 @@
 import type { CommandContext, FactId, FactWrite, Revision } from '@mangekyo/kernel';
-import { jsonDeepEqual } from './parse.ts';
+import { jsonDeepEqual } from './views/parse.ts';
 import { pruneTextbookGroupBasis } from './textbook-undo-basis.ts';
 import {
   checkTextbookBasis, parseTextbookPage, textbookPageFrom, verifyTextbookBodyReference,
   type TextbookBlock, type TextbookPage,
-} from './textbook-page.ts';
+} from './views/textbook-page.ts';
 
 function restoreSelectedBlocks(
   page: TextbookPage, previous: TextbookPage, blockIds: readonly string[], moveBlockIds: readonly string[],

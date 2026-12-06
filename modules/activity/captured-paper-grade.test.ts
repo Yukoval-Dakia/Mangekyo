@@ -1,8 +1,8 @@
 import { derivationId, FactNotFoundError, factId, learnerId, stableId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
-import { completeVisionExtraction, intakeFactType, materialType } from '@mangekyo/module-capture/facts/intake-document';
-import { intakeQuestionId } from '@mangekyo/module-content/facts/intake-question-bank';
-import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/facts/question-release';
-import { questionStateId, questionStateType } from '@mangekyo/module-content/facts/question-state';
+import { completeVisionExtraction, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
+import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-release';
+import { questionStateId, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { expect, it } from 'vitest';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { capturedPaperPlanning } from './today-values.ts';

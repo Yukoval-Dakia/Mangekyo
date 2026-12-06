@@ -4,7 +4,7 @@ import {
 } from '../../../kernel/src/index.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck } from '../../../modules/activity/pre-submit-revision.ts';
-import { workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '../../../modules/learner/diagnosis-slice.ts';
 import { projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead } from '../../../modules/learner/pre-submit-pitfalls.ts';
 import type { RecurringErrorItemRef } from '../../../modules/learner/recurring-error-cluster.ts';

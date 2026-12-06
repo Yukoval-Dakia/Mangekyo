@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { compact, fields, key, list, pageId, record, revision } from '../parse.ts';
+import { compact, fields, key, list, pageId, record, revision } from '../views/parse.ts';
 import { undoTextbookWrite } from '../textbook-undo.ts';
 
 export default defineCommand({

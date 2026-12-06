@@ -2,11 +2,11 @@ import type { Json } from '@mangekyo/kernel';
 import {
   assessmentRelease, assessmentResult, assessmentSubmission,
   type AssessmentRelease, type AssessmentResult, type AssessmentRevisionRef, type AssessmentSubmission,
-} from '@mangekyo/module-activity/facts/assessment-values';
+} from '@mangekyo/module-activity/views/assessment-values';
 import {
   checkAssessmentPublication, type AssessmentPublicationRun, type AssessmentPublicationTarget,
   type AssessmentPublicationWitness, type TrustedAssessmentPublicationSample,
-} from '@mangekyo/module-activity/facts/assessment-publication';
+} from '@mangekyo/module-activity/views/assessment-publication';
 
 export const sentenceBreakEvaluator = { id: 'sentence-breaks', version: '1' } as const;
 const SCHEMA = 'sentence-breaks-v1';

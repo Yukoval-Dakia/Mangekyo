@@ -3,11 +3,11 @@ import { factId, isFactUnavailable, readLearnerClock, snapshotFactReaders, type 
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import { buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion } from '../../../modules/activity/node-practice-candidates.ts';
 import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
-import { applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '../../../modules/content/asset.ts';
-import { readAuthorizedKnowledgeGraph } from '../../../modules/content/knowledge-graph-overview.ts';
+import { applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials } from '../../../modules/content/views/asset-contract.ts';
+import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
-import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan } from '../../../modules/learner/question-selection.ts';
-import { finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode } from '../../../modules/plan/node-practice.ts';
+import { buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan } from '../../../modules/learner/views/question-selection.ts';
+import { finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode } from '../../../modules/plan/views/node-practice.ts';
 import { createExternalSourceReader, intakeIdFor, loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, RequestError, stableId, storageRead } from '../core/index.ts';
 import { loadExposedQuestionIds, selectionEvidenceRows } from '../knowledge/iqdb.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';

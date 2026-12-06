@@ -2,7 +2,7 @@ import {
   factId, type CommandHandler, type CommandHooks, type DbTransaction, type ExternalSourceRecipient,
   type FactId, type FactSnapshot, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel';
-import { textbookPageType } from '@mangekyo/module-content/facts/textbook-page';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { activityEvidenceTypes, admittedActivityFragments, citeQuestion, hasLinkedAttempt, turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
 import { defaultResearchPace, researchEnabled, researchPace, researchPurpose, researchRetentionDays } from '../../../modules/companion/research.ts';
 import { extractedUnderstanding, extractorProfile, extractionGoal, extractionKey, opensCitation, reviewUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';

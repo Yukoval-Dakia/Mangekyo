@@ -1,9 +1,9 @@
-import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factId, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import type { AssessmentResult } from './assessment-values.ts';
+import type { AssessmentResult } from './views/assessment-values.ts';
 import { helpRef, sameHelpRef } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
-import { retentionDeadline } from './retention-posttest.ts';
+import { retentionDeadline } from './views/retention-posttest.ts';
 import { isTick, ITEM_ID_PATTERN, openFactOrNull, pushToMap, scoreReleaseItem } from './validation.ts';
 import { object } from './values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
@@ -11,7 +11,7 @@ import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch,
   type WorkbookAttempt, type WorkbookQuestion, type WorkbookRubricAssessmentView,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 import { WorkspaceInputError } from './workspace-values.ts';
 
 export const workbookCorrectionType = 'activity.workbookCorrection';

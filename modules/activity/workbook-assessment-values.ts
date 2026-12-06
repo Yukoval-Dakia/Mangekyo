@@ -1,15 +1,15 @@
 import { isFactUnavailable, type FactId, type Json, type JsonObject, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/facts/asset-contract';
-import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './assessment-publication.ts';
+import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
+import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './views/assessment-publication.ts';
 import {
   assessmentRelease, assessmentResult, formalAssessmentValue, isAssessmentErrorStage,
   type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentRelease,
   type AssessmentRevisionRef, type AssessmentSubmission,
-} from './assessment-values.ts';
+} from './views/assessment-values.ts';
 import { frozenWorkbookSubmission } from './question-assessment.ts';
 import formalAssessmentSlot from './slots/workbook-formal-assessment.ts';
 import { openFactOrNull, optionalRecord, sameJsonValue, sameRevisionRef } from './validation.ts';
-import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './workbook-attachments.ts';
+import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   bankTextRubric, gradingText as text, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints,
@@ -19,7 +19,7 @@ import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentVersion,
   type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookDraft, type WorkbookPaper,
   type WorkbookRubricAssessment, type WorkbookRubricQuestion,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export { workbookGradingConstraints, workbookTextEvaluator };
 export { sameRevisionRef as sameAssessmentRef } from './validation.ts';

@@ -5,7 +5,7 @@ import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts
 import { commandId, factId, isFactUnavailable, isKernelErrorKind, type Db, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { parseLearningReference } from '../../../modules/activity/source-values.ts';
 import { parseSavePage, parseTextbookRevision, previewTextbookRevision } from '../../../modules/content/textbook-edits.ts';
-import { checkTextbookBasis, parseTextbookBasis, textbookPageFrom, textbookPageType } from '../../../modules/content/textbook-page.ts';
+import { checkTextbookBasis, parseTextbookBasis, textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { classifyTextbookWriteError, findTextbookPreviewFailure, findUnopenedTextbookLink, violatesTextbookBlockAnchor } from '../../../modules/content/workspace-slice.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';

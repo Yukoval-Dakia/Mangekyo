@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
 import { createCommandReadContext, readAvailable, readFactOrigin, revalidateManifest, type FactSnapshot, type Manifest, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
-import type { StudyObjectWitness } from '../../../modules/activity/current-object-basis.ts';
+import type { StudyObjectWitness } from '../../../modules/activity/views/current-object.ts';
 import { saveBeliefCommand, type memoryReceipt } from '../../../modules/companion/belief.ts';
 import { claimType, matchesClaimEvidence, type ClaimRef } from '../../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';

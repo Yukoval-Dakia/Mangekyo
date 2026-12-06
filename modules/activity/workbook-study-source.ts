@@ -10,7 +10,7 @@ import { openWorkbookCorrectionSource } from './workbook-correction.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookPaper, type WorkbookQuestion,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 type Read = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
 const unavailable = (error: unknown) => isFactUnavailable(error) || error instanceof WorkbookSourceMismatch;

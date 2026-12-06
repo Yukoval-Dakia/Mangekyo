@@ -1,5 +1,5 @@
 import { derivationId, factId, type DerivationId, type FactId } from '@mangekyo/kernel';
-import { parseStudyMethodPlanInstance, type StudyMethodPlanInstance } from '@mangekyo/module-content/facts/study-method-template';
+import { parseStudyMethodPlanInstance, type StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { buildFallbackHandout, ClassroomConflict, freezeHandoutArchive, parseHandoutDocument, type HandoutDocument } from './classroom-handout.ts';
 import { factIdParser, int32Revision, isPositiveRevision, parseEnum, textValue } from './validation.ts';
 import { object, studyCurrentObjectSelection } from './values.ts';

@@ -3,9 +3,9 @@ import { pythonAttemptsLimit } from '../../../executors/teaching/agent-tools.ts'
 import type { ExternalSourceCheck } from '../../../kernel/src/host-api.ts';
 import { snapshotFactReaders, type BusWitness, type FactId, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { bindPulseReader, isTextbookPulseUnavailable, projectTextbookPulse, reopenPulseWitnesses } from '../../../modules/activity/textbook-pulse-evidence.ts';
-import { assetType } from '../../../modules/content/asset.ts';
-import { workspaceEntryType } from '../../../modules/content/knowledge-edge.ts';
-import { projectTextbookMastery, type TextbookMasteryScope } from '../../../modules/learner/textbook-mastery.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { workspaceEntryType } from '../../../modules/content/views/knowledge-edge.ts';
+import { projectTextbookMastery, type TextbookMasteryScope } from '../../../modules/learner/views/textbook-mastery.ts';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { studioWorkbookEvidence } from '../research/retention-workbook.ts';
 import { readCurrentQuestionVerification } from './iqdb-verification.ts';

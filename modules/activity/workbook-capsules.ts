@@ -1,5 +1,5 @@
 import type { FactId, FactSnapshot, LearnerId, ReadContext } from '@mangekyo/kernel';
-import { listPaperCapsules, openPaperCapsule, type PaperCapsuleBinding } from '@mangekyo/module-content/facts/paper-capsules';
+import { listPaperCapsules, openPaperCapsule, type PaperCapsuleBinding } from '@mangekyo/module-content/views/paper-capsules';
 import { helpRef, type HelpRef } from './help-exposure-values.ts';
 import { selectWorkbookTrace, workbookWitnessReader, type WorkbookTraceProof } from './workbook-backtrace-values.ts';
 import type { workbookCapsuleHandles, WorkbookCapsuleKind } from './workbook-context-handles.ts';
@@ -7,7 +7,7 @@ import {
   localWorkbookCapsuleKinds as localKinds, workbookCapsuleKinds as allKinds,
   withWorkbookWorkspaceBasis, type BoundWorkbookMount,
 } from './workbook-context-read.ts';
-import type { WorkbookQuestion } from './workbook-values.ts';
+import type { WorkbookQuestion } from './views/workbook-values.ts';
 import { WorkspaceInputError } from './workspace-values.ts';
 
 type ConfirmCapsuleFact = ((fact: FactSnapshot) => Promise<void>) & {

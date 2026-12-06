@@ -1,7 +1,7 @@
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import * as k from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { assessmentRelease } from '../../../modules/activity/assessment-values.ts';
+import { assessmentRelease } from '../../../modules/activity/views/assessment-values.ts';
 import type { ClassroomEvidence } from '../../../modules/activity/classroom.ts';
 import * as sh from '../../../modules/activity/shadow-observation.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';

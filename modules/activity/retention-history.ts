@@ -11,9 +11,9 @@ import type { HelpRef } from './help-exposure-values.ts';
 import {
   insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType,
   type posttestIssuance, type RetentionWindow,
-} from './retention-posttest.ts';
+} from './views/retention-posttest.ts';
 import type { ActivityEvidenceObservation, activityHelpProcess } from './views/evidence.ts';
-import { sameWorkbookJson } from './workbook-values.ts';
+import { sameWorkbookJson } from './views/workbook-values.ts';
 
 type Observation = {
   submission: { id: FactId; rev: Revision }; admittedAt: Tick; submittedAt: string;

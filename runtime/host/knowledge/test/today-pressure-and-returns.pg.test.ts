@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { materialType } from '../../../../modules/content/text-material.ts';
-import { captureIntakeCommand, retainedWithoutExtraction } from '../../../../modules/capture/intake-values.ts';
+import { captureIntakeCommand, retainedWithoutExtraction } from '../../../../modules/capture/views/intake-document.ts';
 import { setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
 import { stableId } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';

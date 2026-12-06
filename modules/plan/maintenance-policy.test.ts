@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/facts/record-flow';
+import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import { buildConceptAuthoringContext } from '../learner/authoring-context.ts';
 import {

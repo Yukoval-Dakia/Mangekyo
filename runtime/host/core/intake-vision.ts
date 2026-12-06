@@ -4,7 +4,7 @@ import { recordCompletedEffect, type CommandHooks, type Db, type DbTransaction, 
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
-import { completeVisionIntakeCommand, type IntakeExtraction } from '../../../modules/capture/intake-values.ts';
+import { completeVisionIntakeCommand, type IntakeExtraction } from '../../../modules/capture/views/intake-document.ts';
 import { visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot } from '../../../modules/capture/vision-paper-ocr.ts';
 import type { studioHost } from './identity.ts';
 import { completeIntakeWorkCommand, enqueueIntakeWork, readPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork } from './intake-lifecycle.ts';

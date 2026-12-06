@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react';
-import type { WorkbookSourceQuestionRef } from '../../../modules/activity/workbook-values';
+import type { WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values';
 import { Icon } from './icons';
 import { useResource, ReadState } from './workspace';
 import { capsuleLabel, PaperReadingCapsule, type ReadingContextEntry } from './paper-reading-capsule';

@@ -21,7 +21,7 @@ import type {
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { WorkspaceWitness } from '../../../modules/activity/workspace-values.ts';
 import type * as intakeOps from '../../../modules/capture/intake-operations.ts';
-import type { IntakeOriginal } from '../../../modules/capture/intake-values.ts';
+import type { IntakeOriginal } from '../../../modules/capture/views/intake-document.ts';
 import type { CarePauseStatus } from '../../../modules/companion/care-pause.ts';
 import type { createHttpRouteKit } from './http-kit.ts';
 

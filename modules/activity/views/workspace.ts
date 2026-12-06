@@ -1,18 +1,18 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
-import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/facts/asset-contract';
-import { parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody } from '@mangekyo/module-content/facts/textbook-page';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
+import { parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody } from '@mangekyo/module-content/views/textbook-page';
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
 import { materialType, textMaterial } from '../library-values.ts';
 import { organizerNote, organizerNoteType } from '../organizer-values.ts';
 import { practiceSubmission, ridingPracticeType } from '../practice-values.ts';
-import { posttestSubmissionType } from '../retention-posttest.ts';
+import { posttestSubmissionType } from './retention-posttest.ts';
 import { isSourceFactId, sourceReference, type SourceAnchorV1, type SourceRefV1 } from '../source-values.ts';
 import { isOwnWordsClaim, ownWordsClaimType } from '../takeaway-values.ts';
 import { allowsPurpose, isTick, optionalRecord, tryOr } from '../validation.ts';
 import { studyRecord, studyRecordType } from '../values.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from '../workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
 import { workspaceAttemptTypes, workspaceEntry, workspaceEntryKinds, workspaceEntryType, type LearningOverview } from '../workspace-values.ts';
 import { formatWorkbookExpected } from './workbook.ts';
 

@@ -1,7 +1,7 @@
 import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { checkQuestionTeachingSources } from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/facts/question-release';
+import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
 import { questionMetaEffectResult, questionMetaMethodVersion, settle as settleQuestionMeta } from '@mangekyo/module-content/question-meta';
 import {
   gather, openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,

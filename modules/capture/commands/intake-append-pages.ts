@@ -4,7 +4,7 @@ import {
   intakeDocumentPages, intakeUpdateWrites, maxIntakePhotoPages, pendingPageExtraction,
   pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
   type IntakeDocument, type IntakePageExtraction, type IntakePageOriginal,
-} from '../intake-values.ts';
+} from '../views/intake-document.ts';
 import { visionOcrSupports } from '../vision-paper-ocr.ts';
 
 function existingPageExtractions(archived: IntakeDocument): readonly IntakePageExtraction[] {

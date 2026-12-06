@@ -1,5 +1,5 @@
 import turnFact from '@mangekyo/module-activity/facts/turn';
-import type { StudyObjectWitness } from '@mangekyo/module-activity/facts/current-object';
+import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import type { FactId, FactSnapshot, Json, ReadContext, ToolError } from '@mangekyo/kernel';
 import { activityEvidence } from './activity-evidence.ts';
 import {

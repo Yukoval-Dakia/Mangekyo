@@ -5,7 +5,7 @@ import { isStorable } from './validation.ts';
 import {
   legacyWorkspaceKinds, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds,
 } from './views/workspace.ts';
-import { workbookAttemptType, workbookPaperType } from './workbook-values.ts';
+import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
 import {
   workspaceEntryKinds, workspaceEntryType, workspaceShareableTypes, workspaceTagLimit,
   type LearningOverviewWitness,

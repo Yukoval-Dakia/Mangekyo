@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { WorkbookQuestionView } from '../../../modules/activity/workbook-values';
-import type { reconcileRetention } from '../../../modules/learner/retention';
+import type { WorkbookQuestionView } from '../../../modules/activity/views/workbook-values';
+import type { reconcileRetention } from '../../../modules/learner/views/retention';
 import { api, ApiError, formatLearnerError, requestId } from './api';
 import type { ReadingContextEntry } from './paper-reading-capsule';
 import { QuestionContext } from './reading-drawer';

@@ -8,12 +8,12 @@ import {
   closedPosttest, insideFrozenPosttestWindow, issuePosttestCommand, posttestIssuance,
   posttestIssuanceType, posttestSubmissionType, retentionPaper, retentionPaperType,
   retentionTeachingPurpose, type RetentionWindow,
-} from '../../../modules/activity/retention-posttest.ts';
+} from '../../../modules/activity/views/retention-posttest.ts';
 import { factIdParser, isStorable, openFactOrNull } from '../../../modules/activity/validation.ts';
 import {
   gradeWorkbook, sameWorkbookJson, saveWorkbookPaperCommand, submitWorkbookAttemptCommand,
   workbookAttempt, workbookDraft, workbookQuestionView, workbookRequestId, type WorkbookPaper,
-} from '../../../modules/activity/workbook-values.ts';
+} from '../../../modules/activity/views/workbook-values.ts';
 
 export type PosttestWriterDeps = {
   readonly createCommandReadContext: typeof createCommandReadContext;

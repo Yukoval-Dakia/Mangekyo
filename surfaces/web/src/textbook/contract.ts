@@ -1,4 +1,4 @@
-import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/textbook-page.ts';
+import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/views/textbook-page.ts';
 import type { TextbookEdit } from '../../../../modules/content/textbook-edits.ts';
 import type { ElasticBlockProjection } from '@mangekyo/contracts/wire';
 import type { PulseReader, PulseRows } from './pulse-projection.ts';

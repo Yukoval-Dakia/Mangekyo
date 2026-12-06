@@ -13,15 +13,15 @@ import { examTimeValueMethod, projectWorkbookExamTimeValue, unknownExamTimeValue
 import { allAssessments, openWorkbookExamTimeValueBundle, verifyWorkbookExamTimeValueBundle, type AuthorizedExamTimeValueBundle, type WorkbookExamTimeValueAccess } from '../../../modules/activity/learning-attempt-read.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { bindPreSubmitRevisionWitness } from '../../../modules/activity/pre-submit-revision.ts';
-import { posttestIssuanceType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
 import { includesBankReferences } from '../../../modules/activity/workbook-bank.ts';
 import { recordWorkbookCorrection } from '../../../modules/activity/workbook-correction.ts';
 import * as ops from '../../../modules/activity/workbook-operations.ts';
 import { recordWorkbookPresentationCommand } from '../../../modules/activity/workbook-presentation.ts';
-import { workbookPaperType, workbookQuestionsView, type WorkbookAttemptView, type WorkbookDetail, type WorkbookPaper, type WorkbookSummary } from '../../../modules/activity/workbook-values.ts';
+import { workbookPaperType, workbookQuestionsView, type WorkbookAttemptView, type WorkbookDetail, type WorkbookPaper, type WorkbookSummary } from '../../../modules/activity/views/workbook-values.ts';
 import { projectWorkbookReview, readWorkbookAttempts, readWorkbookSummaries, type ReviewEntry } from '../../../modules/activity/workbook-views.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
-import { formatQuestionPromptWithSharedMaterials } from '../../../modules/content/asset.ts';
+import { formatQuestionPromptWithSharedMaterials } from '../../../modules/content/views/asset-contract.ts';
 import * as hc from '../core/index.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
 import { workbookPartEdges } from '../knowledge/question-projection.ts';

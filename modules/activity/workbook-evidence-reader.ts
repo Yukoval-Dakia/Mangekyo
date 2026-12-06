@@ -1,8 +1,8 @@
-import { readWorkbookAppealGrade } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   factId, type DerivationId, type FactId, type FactRef, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import type { AssessmentResult, AssessmentRevisionRef } from './assessment-values.ts';
+import type { AssessmentResult, AssessmentRevisionRef } from './views/assessment-values.ts';
 import {
   mountedWorkbookItemProcess, readActivityHelpEvents, readActivitySubmissionBirth, readControlledWorkbookHelp,
   workbookLinkCandidates, workbookWitnessesBy, type ActivityEvidenceReadScope, type ActivityFactReader,
@@ -11,7 +11,7 @@ import { helpAppliesTo, type HelpPresentation, type HelpRef } from './help-expos
 import {
   matchesControlledSubmission, posttestIssuance, posttestSubmissionType, retentionPaperType,
   workbookRetentionTarget, workbookVariantItem,
-} from './retention-posttest.ts';
+} from './views/retention-posttest.ts';
 import { sourceReference, type SourceRefV1 } from './source-values.ts';
 import { activityHelpProcess } from './views/evidence.ts';
 import { projectHelpExposure } from './views/help-exposure.ts';
@@ -19,7 +19,7 @@ import { formalItemOutcome } from './views/workbook.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   type WorkbookAttempt, type WorkbookSourceQuestionRef,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 type Edge = Parameters<typeof workbookVariantItem>[2][number];
 type OpenedEdge = { value: Edge; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?])[] };

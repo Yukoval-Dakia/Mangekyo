@@ -1,5 +1,5 @@
 import type { DerivationId, EffectReceipt, EffectRequest, GatherInput, Json, JsonObject } from '@mangekyo/kernel';
-import { isPlainObject, jsonDeepEqual } from './parse.ts';
+import { isPlainObject, jsonDeepEqual } from './views/parse.ts';
 
 export type SealedQuestionEffects = { readonly id: DerivationId; readonly plan: GatherInput<Json> };
 /** The host takes the owner from the effect ledger. The sealed candidate is the ledger owner. */

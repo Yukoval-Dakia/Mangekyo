@@ -7,7 +7,7 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
-import { parseTextbookPage } from '../../../modules/content/asset.ts';
+import { parseTextbookPage } from '../../../modules/content/views/asset-contract.ts';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';

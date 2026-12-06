@@ -3,7 +3,7 @@ import {
   canRetryVisionExtraction, intakeDocumentPages, intakeUpdateWrites, IntakeVisionRetryConflict,
   pendingPageExtraction, pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
   retryableVisionPages, retryVisionIntakeCommand, retryVisionIntakeInput,
-} from '../intake-values.ts';
+} from '../views/intake-document.ts';
 
 export default defineCommand({
   type: retryVisionIntakeCommand,

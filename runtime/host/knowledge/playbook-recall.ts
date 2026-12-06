@@ -1,6 +1,6 @@
 import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
 import { readAvailable, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/host-api.ts';
-import { witness } from '../../../modules/learner/memory-evidence.ts';
+import { witness } from '../../../modules/learner/views/memory-evidence.ts';
 import { interventionLiftType, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity } from '../../../modules/learner/playbook.ts';
 
 const rec = (value: unknown): Record<string, unknown> =>

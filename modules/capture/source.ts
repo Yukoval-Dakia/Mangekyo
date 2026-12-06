@@ -1,5 +1,5 @@
 import { factId, isJson, type Asset as KernelAsset, type FactId, type FactSnapshot, type JsonObject } from '@mangekyo/kernel';
-import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/facts/asset-contract';
+import { parseAssetBlocks, type Block as AssetBlock, type ContentUnit } from '@mangekyo/module-content/views/asset-contract';
 import { captureInt, captureObject as object, captureText as text, onlyKeys, paperAssignment, sha256 } from './parse.ts';
 import { externalEpoch, externalRoot } from './external-selection.ts';
 import type { ExternalRoot } from './external-values.ts';

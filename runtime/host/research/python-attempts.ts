@@ -3,9 +3,9 @@ import { parsePythonAttemptSelection } from '../../../executors/teaching/python-
 import { factId, readAvailable, type EvidenceEventV1, type ReadTransaction, type Tick } from '../../../kernel/src/index.ts';
 import { workbookExamPacingEvent, workbookExamPacingItems } from '../../../modules/activity/evidence-slice.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestSubmissionType, retentionPaperType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestSubmissionType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
 import { currentWorkbookScore, workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../../modules/learner/retention-slice.ts';
 import { openWorkbookQuestionSources, readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { purposeReader } from '../core/identity.ts';

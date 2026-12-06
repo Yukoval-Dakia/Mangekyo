@@ -2,8 +2,8 @@ import { isRecord, type Json } from '@mangekyo/kernel';
 import {
   isolatedCodeSandboxExecutorKind, parseCodeTestSuiteRule, projectCodeSandboxOutcome, replacePythonTemplateSlots,
   type CodeLanguage, type CodeSandboxRunReport,
-} from '@mangekyo/module-content/facts/code-sandbox-contract';
-import type { AssessmentCriterion, AssessmentCriterionOutcome, AssessmentRelease, AssessmentSubmission } from './assessment-values.ts';
+} from '@mangekyo/module-content/views/code-sandbox-contract';
+import type { AssessmentCriterion, AssessmentCriterionOutcome, AssessmentRelease, AssessmentSubmission } from './views/assessment-values.ts';
 import { isCodeTestSuiteCriterion, resolveCriterionEvidence } from './question-assessment.ts';
 import { isPositiveRevision } from './validation.ts';
 

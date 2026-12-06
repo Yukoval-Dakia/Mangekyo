@@ -7,8 +7,8 @@ import {
   type Tick,
 } from '@mangekyo/kernel';
 import { listResearchForeground, readResearchWatermark } from './research-reads.ts';
-import { studyTurn } from '@mangekyo/module-activity/facts/values';
-import type { ForegroundDigest } from '@mangekyo/module-activity/facts/foreground-digest';
+import { studyTurn } from '../../../modules/activity/values.ts';
+import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
 import { researchPurpose } from '../../../modules/companion/research.ts';
 
 type ResearchForegroundOptions = {

@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { integer, record, text } from '../memory-evidence.ts';
+import { integer, record, text } from '../views/memory-evidence.ts';
 import { openReflection, playbook, playbookType, playbookValidUntil } from '../playbook.ts';
 
 function proposalInput(value: unknown) {

@@ -1,7 +1,7 @@
 import { it, type TestOptions } from 'vitest';
 import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '../../../../../kernel/src/host-api.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
-import { workbookRubricAssessmentVersion, workbookRubricVersion } from '../../../../../modules/activity/workbook-values.ts';
+import { workbookRubricAssessmentVersion, workbookRubricVersion } from '../../../../../modules/activity/views/workbook-values.ts';
 import { slotType as turnSlotType, stableId, studioLearner } from '../../../core/identity.ts';
 
 export function studioPgTest(name: string, run: (db: Db) => Promise<void>, options: TestOptions = {}) {

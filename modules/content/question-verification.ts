@@ -5,9 +5,9 @@ import {
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionAsset, questionPrompt,
   type AssetReadContext, type Block, type QuestionAsset,
-} from './asset.ts';
-import type { AnswerSlot } from './assessment-values.ts';
-import { hasPurpose, pageId, record, revision } from './parse.ts';
+} from './views/asset-contract.ts';
+import type { AnswerSlot } from './views/assessment.ts';
+import { hasPurpose, pageId, record, revision } from './views/parse.ts';
 import { publicAnswerControls } from './question-controls.ts';
 import {
   jsonObject, readQuestionVerificationEffect, sameEffectInput, verificationSteps,
@@ -17,12 +17,12 @@ import { projectPublicCaptureMaterial, publicQuestionImage, readPublicSource } f
 import {
   evaluateQuestionVerification, questionVerificationMethodVersion, questionVerificationReview,
   type QuestionVerification, type QuestionVerificationBasis, type VerificationReceipt,
-} from './question-state.ts';
+} from './views/question-state.ts';
 import { structuredBlocks, type StructuredBlock, type StructuredImageBlock, type StructuredInteractionBlock } from './question-structure.ts';
 import { projectTopologyDiagram, questionTopologyInputs } from './question-topology.ts';
 
-export { openQuestionForRelease, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from './question-state.ts';
-export type { QuestionVerification, QuestionVerificationBasis } from './question-state.ts';
+export { openQuestionForRelease, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from './views/question-state.ts';
+export type { QuestionVerification, QuestionVerificationBasis } from './views/question-state.ts';
 export { questionVerificationEffectResult } from './question-effects.ts';
 export type { QuestionEffectReceipt as QuestionVerificationEffectReceipt } from './question-effects.ts';
 

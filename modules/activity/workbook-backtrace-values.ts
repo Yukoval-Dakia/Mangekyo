@@ -4,9 +4,9 @@ import {
 import { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-values.ts';
 import { recordedWorkbookForecast } from './retention-history.ts';
-import { posttestIssuanceType, posttestSubmissionType, type posttestIssuance, type RetentionWindow } from './retention-posttest.ts';
+import { posttestIssuanceType, posttestSubmissionType, type posttestIssuance, type RetentionWindow } from './views/retention-posttest.ts';
 import { busWitnessOf, pushToMap } from './validation.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, type WorkbookPaper } from './workbook-values.ts';
+import { sameWorkbookJson, workbookAttempt, workbookAttemptType, type WorkbookPaper } from './views/workbook-values.ts';
 
 type Attempt = { submission: FactRef; item: { paper: FactRef; itemId: string }; occurredAt: string; admittedAt: Tick };
 type FollowupInput = {

@@ -6,7 +6,7 @@ import { acknowledgeStartedWork, cancelWork, failWork, finishWork, readWork } fr
 import { cancelResearchTodos, checkTodoTriggers, emitTodo, enqueueWork, recordTodoEvent, saveFactWatermark, todoSlot } from '../../../kernel/src/work/todos.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
-import { setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { activityEvidenceTypes, turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
 import { createResearchHost } from './research-host-support.ts';

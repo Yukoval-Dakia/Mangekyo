@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { storagePurpose } from '../library-values.ts';
-import { issuedPosttestPaper, issuePosttestCommand, posttestIssuance, posttestIssuanceType, retentionTeachingPurpose } from '../retention-posttest.ts';
+import { issuedPosttestPaper, issuePosttestCommand, posttestIssuance, posttestIssuanceType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
 import { creation } from '../values.ts';
 
 export default defineCommand({

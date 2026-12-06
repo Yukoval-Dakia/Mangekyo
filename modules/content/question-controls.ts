@@ -1,6 +1,6 @@
 import { normalizeArtifact, verifyArtifactSecurityAndBindings, type Json, type JsonObject } from '@mangekyo/kernel';
-import type { AnswerSlot } from './assessment-values.ts';
-import { isPlainObject } from './parse.ts';
+import type { AnswerSlot } from './views/assessment.ts';
+import { isPlainObject } from './views/parse.ts';
 
 function publicV2AnswerControls(view: JsonObject, slots: readonly AnswerSlot[]): JsonObject | undefined {
   const normalized = normalizeArtifact(view);

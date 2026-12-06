@@ -1,5 +1,5 @@
 import { defineCommand, factId, stableId, turnOnlyPurpose, type FactWrite } from '@mangekyo/kernel';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, storagePurpose } from '../library-values.ts';
 import { creation, studyTurn, turnResearchPurpose } from '../values.ts';
 

@@ -1,5 +1,5 @@
 import { defineCommand, isFactNotFound, isFactReadDenied, type FactWrite } from '@mangekyo/kernel';
-import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput, vocabEncounterType } from '../vocab-encounter.ts';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput, vocabEncounterType } from '../views/vocab-encounter.ts';
 const missing = (error: unknown) => {
   if (isFactNotFound(error)) return undefined;
   if (isFactReadDenied(error) && error.reason === 'retracted') return undefined;

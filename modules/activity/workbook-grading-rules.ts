@@ -1,5 +1,5 @@
 import { isRecord } from '@mangekyo/kernel';
-import type { AssessmentCriterion, AssessmentRelease } from './assessment-values.ts';
+import type { AssessmentCriterion, AssessmentRelease } from './views/assessment-values.ts';
 import { isStorable, sameJsonValue } from './validation.ts';
 
 export const workbookTextEvaluator = { id: 'workbook-text-rubric', version: '1' } as const;

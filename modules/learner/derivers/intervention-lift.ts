@@ -1,6 +1,6 @@
 import { defineDeriver, type GatherContext } from '@mangekyo/kernel';
 import { interventionLiftType, type InterventionLiftV2Input, type LiftInput, type WitnessRef } from '../intervention-lift.ts';
-import { openWitness } from '../memory-evidence.ts';
+import { openWitness } from '../views/memory-evidence.ts';
 import { openReflection, playbook, playbookType } from '../playbook.ts';
 
 const LIFT_PURPOSE = 'background-research';

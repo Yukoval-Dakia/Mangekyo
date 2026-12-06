@@ -2,16 +2,16 @@ import type { FactId, Json, Revision } from '@mangekyo/kernel';
 import {
   evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, isExtendedQuestionEvaluator, matchesSelectionConstraint,
   numericEquivalenceEvaluator, selectionConstraintEvaluator, validateExtendedQuestionCriterion, validateSelectionConstraint,
-} from '@mangekyo/module-content/facts/assessment';
-import { codeTestSuiteEvaluator, validateCodeTestSuiteCriterion } from '@mangekyo/module-content/facts/code-sandbox-contract';
-import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/facts/parse';
+} from '@mangekyo/module-content/views/assessment';
+import { codeTestSuiteEvaluator, validateCodeTestSuiteCriterion } from '@mangekyo/module-content/views/code-sandbox-contract';
+import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import {
   assessmentSubmission, type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentCriterionOutcome,
   type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
-} from './assessment-values.ts';
+} from './views/assessment-values.ts';
 import { optionalRecord, sameJsonValue, tryOr } from './validation.ts';
 import { bankTextRubric } from './workbook-grading-rules.ts';
-import type { WorkbookAnswer } from './workbook-values.ts';
+import type { WorkbookAnswer } from './views/workbook-values.ts';
 
 type Item = AssessmentRelease['items'][number];
 const frozenValueEvaluator = { id: 'frozen-value-match', version: '1' };

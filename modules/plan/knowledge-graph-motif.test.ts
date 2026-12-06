@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, learnerId, type FactId, type FactSnapshot, type Json, type Revision, type Tick } from '@mangekyo/kernel';
-import { foldArchetypeClusters } from '@mangekyo/module-content/facts/archetype-folding';
+import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import { foldingInputsFromSnapshots } from './archetype-folding-input.ts';
 import { computeFireCredit, projectFireFreshnessEdges } from './fire-credit.ts';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay, projectKnowledgeGraphHubs } from './knowledge-graph-motif.ts';

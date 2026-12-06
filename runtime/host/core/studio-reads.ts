@@ -3,8 +3,8 @@ import {
   type CommandId, type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestSubmissionType } from '../../../modules/activity/retention-posttest.ts';
-import { workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { objectiveBeliefEvidence } from '../../../modules/companion/belief.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
 import { checkMemoryClaimsCurrent } from '../companion/memory-overview.ts';

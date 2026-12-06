@@ -1,6 +1,6 @@
 import type { FactId, FactSnapshot, ReadContext, ReadTransaction, Revision, Tick } from '@mangekyo/kernel';
 import type { FactReadChecks } from './evidence-read.ts';
-import type { WorkbookAttempt } from './workbook-values.ts';
+import type { WorkbookAttempt } from './views/workbook-values.ts';
 import type { WorkbookDiagnosisContext } from './workbook-views.ts';
 
 export type DiagnosisTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;

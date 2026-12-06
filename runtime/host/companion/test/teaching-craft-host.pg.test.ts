@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import * as skills from '../../../../executors/teaching/teaching-skills.ts';
-import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '../../../../modules/content/study-method-template.ts';
+import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '../../../../modules/content/views/study-method-template.ts';
 import { loadTeachingCraft } from '../teach.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 

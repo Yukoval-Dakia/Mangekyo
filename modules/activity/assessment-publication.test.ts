@@ -1,7 +1,7 @@
 import { factId, type Revision } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
-import { checkAssessmentPublication, type VerifiedAssessmentPublicationEvidence } from './assessment-publication.ts';
-import type { AssessmentRelease } from './assessment-values.ts';
+import { checkAssessmentPublication, type VerifiedAssessmentPublicationEvidence } from './views/assessment-publication.ts';
+import type { AssessmentRelease } from './views/assessment-values.ts';
 
 const ref = (suffix: number) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: 1 as Revision });
 const releaseRef = ref(10), first = { slotId: 'steps', path: '/first' }, second = { slotId: 'steps', path: '/second' }, inputs = [first, second];

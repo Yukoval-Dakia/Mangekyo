@@ -1,5 +1,5 @@
 import type { ModelCompetitionOutputV1 } from '@mangekyo/kernel';
-import { projectModelCompetitionView, type ModelCompetitionView } from '@mangekyo/module-learner/facts/model-competition-engine';
+import { projectModelCompetitionView, type ModelCompetitionView } from '@mangekyo/module-learner/views/model-competition-engine';
 
 export const INHIBITION_ANCHOR_MAX_CHARS = 90;
 

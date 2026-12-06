@@ -1,8 +1,8 @@
 import { factId, learnerId } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { buildAuthoredQuestionCommands } from './question-authoring.ts';
-import { parseQuestionWrite } from './question-writes.ts';
-import { parseEdgeWrite } from './knowledge-edge.ts';
+import { parseQuestionWrite } from './views/question-writes.ts';
+import { parseEdgeWrite } from './views/knowledge-edge.ts';
 
 it('writes a stem, two independently graded parts and pinned part edges', async () => {
   const learner = learnerId('01KFS4AAA00000000000000001');

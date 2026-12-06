@@ -2,7 +2,7 @@ import type { PythonDeriverHost } from '../../../executors/python-deriver/host.t
 import type { CommandHooks, Db, DurableJobManager } from '../../../kernel/src/host-api.ts';
 import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';
 import type { CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
-import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../../modules/activity/workbook-attachments.ts';
+import { parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit } from '../../../modules/activity/views/workbook-attachments.ts';
 import { ridingReview } from '../../../modules/activity/workbook-views.ts';
 import { readBody, readJsonBody, RequestError, runAbortable, sendJson, studyMethodRoutePack, type RoutePack } from '../core/index.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';

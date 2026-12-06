@@ -13,7 +13,7 @@ import {
   type EvidenceZone,
   type LoadTier,
   type ModelCompetitionAttemptSample,
-} from '../model-competition-engine.ts';
+} from '../views/model-competition-engine.ts';
 
 export type ModelCompetitionAttemptRef = {
   readonly id: FactId;

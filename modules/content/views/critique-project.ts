@@ -1,4 +1,4 @@
-import { choice, compact, isPlainObject, list, record, requireIso, text } from '../parse.ts';
+import { choice, compact, isPlainObject, list, record, requireIso, text } from './parse.ts';
 
 export const studioProjectType = 'content.studioProject' as const;
 export const STUDIO_PROJECT_EXCLUDED_FROM_COGNITION = true as const;

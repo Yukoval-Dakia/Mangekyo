@@ -19,13 +19,13 @@ import { afterFreeze, posttestAttemptFor, posttestIdFor, posttestWriter, recordI
 import {
   matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest,
   retentionFreezeRequest, retentionTeachingPurpose as retentionPurpose,
-} from '../../../modules/activity/retention-posttest.ts';
-import { sameWorkbookJson, workbookGradingVersion } from '../../../modules/activity/workbook-values.ts';
+} from '../../../modules/activity/views/retention-posttest.ts';
+import { sameWorkbookJson, workbookGradingVersion } from '../../../modules/activity/views/workbook-values.ts';
 import forecast from '../../../modules/learner/derivers/retention-forecast.ts';
 import reconciliation from '../../../modules/learner/derivers/retention-reconciliation.ts';
 import { buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionFreezeScope, unwrapPythonRetentionOutcome } from '../../../modules/learner/retention-slice.ts';
 import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
-import { defaultRetentionMethod, evaluateFrozenRetention, readAnyRetentionMethod, type RetentionForecast, type RetentionObservation, type RetentionTarget } from '../../../modules/learner/retention.ts';
+import { defaultRetentionMethod, evaluateFrozenRetention, readAnyRetentionMethod, type RetentionForecast, type RetentionObservation, type RetentionTarget } from '../../../modules/learner/views/retention.ts';
 import forecastSlot from '../../../modules/learner/slots/forecast.ts';
 import reconciliationSlot from '../../../modules/learner/slots/reconciliation.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

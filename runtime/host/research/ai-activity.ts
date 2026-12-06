@@ -5,11 +5,11 @@ import {
   listAiActivityWork, listAiActivityCompletedTodos, listAiActivityFeedback, listAiActivityEffects,
   listAiActivityProposals, listAiActivityWorksheets, listAiActivityExternalSelections,
 } from './research-reads.ts';
-import { graphProposalCommands, type KnowledgeGraphProposal } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/facts/foreground-digest';
-import { inspectBankQuestion } from '@mangekyo/module-activity/facts/iqdb-selection';
-import { studyTurn } from '@mangekyo/module-activity/facts/values';
-import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/facts/intake-document';
+import { graphProposalCommands, type KnowledgeGraphProposal } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreground-digest.ts';
+import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts';
+import { studyTurn } from '../../../modules/activity/values.ts';
+import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { isUlidToken } from '../../../modules/companion/views/recall-budget.ts';
 
 export type AiRunningKind = 'teaching' | 'research' | 'retention' | 'intake' | 'assessment' | 'verification' | 'other';

@@ -1,6 +1,6 @@
 import type { ArchetypeClusterProjectionWire, FactId } from '@mangekyo/kernel';
-import { addSetValue, compareText, purposeAllowed, pushMapValue } from '../content-guard.ts';
-import { compact, dedupeStrings } from '../parse.ts';
+import { addSetValue, compareText, purposeAllowed, pushMapValue } from './content-guard.ts';
+import { compact, dedupeStrings } from './parse.ts';
 
 export type ArchetypeFoldingMastery = 'steady' | 'due' | 'weak' | 'unknown';
 export type ArchetypeClusterQuestionInput = {

@@ -1,8 +1,8 @@
 import type { CommandContext, FactWrite } from '@mangekyo/kernel';
-import { assetType, parseAsset } from './asset.ts';
-import { edgePurposes, readKnowledgeUse, sourceUse } from './knowledge-edge.ts';
-import { knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity } from './knowledge-entity.ts';
-import { choice, fields, hasPurpose, list, pageId, record, revision, text } from './parse.ts';
+import { assetType, parseAsset } from './views/asset-contract.ts';
+import { edgePurposes, readKnowledgeUse, sourceUse } from './views/knowledge-edge.ts';
+import { knowledgeNameId, knowledgeNameType, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName, parseKnowledgeEntity } from './views/knowledge-entity.ts';
+import { choice, fields, hasPurpose, list, pageId, record, revision, text } from './views/parse.ts';
 
 export function parseCreateKnowledgeEntity(input: unknown) {
   const value = record(input);

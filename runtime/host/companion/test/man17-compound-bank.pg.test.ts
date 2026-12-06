@@ -6,7 +6,7 @@ import { acknowledgeStartedWork, readWork, relayPending, type WorkRef } from '..
 import { openWorkbookAssessment, workbookAssessmentSlot } from '../../classroom-workbook/workbook-assessment.ts';
 import { expect } from 'vitest';
 import { factId, type FactId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
-import { intakeQuestionId } from '../../../../modules/content/intake-question-bank.ts';
+import { intakeQuestionId } from '../../../../modules/content/views/intake-question-bank.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';

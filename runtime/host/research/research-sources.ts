@@ -3,7 +3,7 @@ import {
   commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction,
 } from '../../../kernel/src/index.ts';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
-import { independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '../../../modules/companion/research.ts';
 import { projectWorksheet, type ReviewAccess } from '../../../modules/companion/worksheet-policy.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

@@ -1,6 +1,6 @@
 import type { JsonObject } from '@mangekyo/kernel';
-import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from '../asset.ts';
-import { compact, isPlainObject } from '../parse.ts';
+import { parseAsset, questionPrompt, type Asset, type Block, type QuestionAsset } from './asset-contract.ts';
+import { compact, isPlainObject } from './parse.ts';
 
 export type QuestionSolutionFields = { readonly answer?: string; readonly rubric?: string };
 export type QuickPaperDraftQuestion = {

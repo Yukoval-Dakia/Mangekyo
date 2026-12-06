@@ -4,14 +4,14 @@ import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts'
 import { withinLearnerTransaction } from '../../../../kernel/src/db/learner.ts';
 import type { DbTransaction } from '../../../../kernel/src/db/types.ts';
 import { commandId, derivationId, factId, type FactId, type FactSnapshot, type JsonObject, type Revision } from '../../../../kernel/src/declarations/index.ts';
-import { closedPosttest, issuePosttestCommand } from '../../../../modules/activity/retention-posttest.ts';
-import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '../../../../modules/activity/workbook-values.ts';
+import { closedPosttest, issuePosttestCommand } from '../../../../modules/activity/views/retention-posttest.ts';
+import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '../../../../modules/activity/views/workbook-values.ts';
 import { saveWorkspaceEntryCommand, setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
-import { createKnowledgeEdgeCommand } from '../../../../modules/content/knowledge-edge.ts';
+import { createKnowledgeEdgeCommand } from '../../../../modules/content/views/knowledge-edge.ts';
 import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from './fixtures/correction-micro-variant.ts';
 import { localVerificationExecution } from '../../../../modules/content/samples/fixtures/question.ts';
 import { verificationSteps } from '../../../../modules/content/question-effects.ts';
-import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/question-state.ts';
+import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
 import { seedVerification } from './fixtures/question-verification.ts';
 import { stableId } from '../../core/identity.ts';
 import { readCurrentQuestionVerification } from '../../knowledge/iqdb-verification.ts';

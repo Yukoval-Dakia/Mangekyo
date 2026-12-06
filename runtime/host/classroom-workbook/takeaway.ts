@@ -9,8 +9,8 @@ import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '../
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import * as tk from '../../../modules/activity/takeaway-values.ts';
 import { openWorkbookStudySource } from '../../../modules/activity/workbook-study-source.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
-import { questionMetaDraftId, questionMetaDraftType } from '../../../modules/content/question-state.ts';
+import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { questionMetaDraftId, questionMetaDraftType } from '../../../modules/content/views/question-state.ts';
 import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
 import { asRecord, assertDone, listCurrentFactsByRevDesc, openFact, parseRev, scanTypedFacts, type FactReader } from './shared.ts';
 

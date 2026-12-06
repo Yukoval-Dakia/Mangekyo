@@ -5,7 +5,7 @@ import {
   type HelpExposureEvent, type HelpPresentation, type HelpRef,
 } from '../help-exposure-values.ts';
 import { storagePurpose } from '../library-values.ts';
-import { posttestIssuance, posttestIssuanceType, retentionTeachingPurpose } from '../retention-posttest.ts';
+import { posttestIssuance, posttestIssuanceType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
 
 const readPinned = (ctx: CommandContext, ref: HelpRef) => ctx.read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
 

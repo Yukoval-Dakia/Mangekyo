@@ -12,14 +12,14 @@ import { capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../../modules/activity/values.ts';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch } from '../../../modules/activity/workbook-values.ts';
-import { intakeDocument, intakeFactType } from '../../../modules/capture/intake-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch } from '../../../modules/activity/views/workbook-values.ts';
+import { intakeDocument, intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../companion/studio-retrieval.ts';
 import { isCuriosityIsolated } from '../../../modules/learner/curiosity-isolation.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../../modules/learner/memorize-read.ts';
-import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../../modules/learner/record-flow.ts';
-import type { CognitionOutput } from '../../../modules/learner/retention.ts';
+import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../../modules/learner/views/record-flow.ts';
+import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
 import { completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '../../../modules/learner/vocab-rehearsal.ts';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../../modules/plan/asymmetric-recipe.ts';
 import { applyCampaignPhaseGate } from '../../../modules/plan/campaign-arc.ts';

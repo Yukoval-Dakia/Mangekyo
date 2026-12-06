@@ -11,22 +11,22 @@ import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { gradeIntakeView } from '../../../modules/activity/captured-paper-grade-view.ts';
 import capturedPaperGrade from '../../../modules/activity/derivers/captured-paper-grade.ts';
 import * as intakeOps from '../../../modules/capture/intake-operations.ts';
-import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection } from '../../../modules/capture/intake-question-cards.ts';
+import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection } from '../../../modules/capture/views/intake-question-cards.ts';
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,
   correctIntakeCommand, enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeLearningInput,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
-} from '../../../modules/capture/intake-values.ts';
+} from '../../../modules/capture/views/intake-document.ts';
 import type { IntakeMetadata } from '../../../modules/capture/intake-view.ts';
 import type { paperReturnSelection } from '../../../modules/capture/paper.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import {
   assetType as questionAssetType, classifyConfirmIntakeError, confirmIntakeQuestionsCommand,
   parseBankConfirmRequest, summarizeIntakeQuestionConfirmation,
-} from '../../../modules/content/intake-question-bank.ts';
-import { questionMetaDraftType, questionStateType } from '../../../modules/content/question-state.ts';
+} from '../../../modules/content/views/intake-question-bank.ts';
+import { questionMetaDraftType, questionStateType } from '../../../modules/content/views/question-state.ts';
 import { materialType } from '../../../modules/content/text-material.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';

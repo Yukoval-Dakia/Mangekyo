@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { completeCloudIntakeCommand, parseIntakeCompletionInput, writeIntakeCompletion } from '../intake-values.ts';
+import { completeCloudIntakeCommand, parseIntakeCompletionInput, writeIntakeCompletion } from '../views/intake-document.ts';
 
 export default defineCommand({
   type: completeCloudIntakeCommand,

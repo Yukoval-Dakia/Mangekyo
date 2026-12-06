@@ -1,5 +1,5 @@
 import { defineCommand, derivationId, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { integer, openWitness, record, text, witnessList } from '../memory-evidence.ts';
+import { integer, openWitness, record, text, witnessList } from '../views/memory-evidence.ts';
 import {
   applyLiftTransition, applyPlaybookLiftCommand, parseLiftVerdict, playbook, playbookType,
   playbookValidUntil, readPlaybookLift,

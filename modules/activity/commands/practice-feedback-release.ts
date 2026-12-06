@@ -4,7 +4,7 @@ import { storagePurpose } from '../library-values.ts';
 import { openSealedPractice, releasePracticeFeedbackCommand } from '../sealed-practice.ts';
 import { sameRevisionRef } from '../validation.ts';
 import { object } from '../values.ts';
-import { workbookPaperType } from '../workbook-values.ts';
+import { workbookPaperType } from '../views/workbook-values.ts';
 
 export default defineCommand({
   type: releasePracticeFeedbackCommand, destructive: false,

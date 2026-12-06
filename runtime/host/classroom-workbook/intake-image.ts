@@ -4,7 +4,7 @@ import type { ImageCrop, StudyImage } from '../../../executors/teaching/workspac
 import type { Db, FactSnapshot, ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';
 import { parseLearningReference, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
-import { intakeFactType, type IntakeOriginal } from '../../../modules/capture/intake-values.ts';
+import { intakeFactType, type IntakeOriginal } from '../../../modules/capture/views/intake-document.ts';
 import { intakeTextOf, openIntakeObjects } from '../core/index.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { unreadable } from './workspace-open.ts';

@@ -7,7 +7,7 @@ import { readLearningOverview } from '../../../modules/activity/learning-overvie
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
 import { radarInventory, radarOverview } from '../../../modules/activity/workspace-source-projection.ts';
 import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '../../../modules/learner/retention-view.ts';
-import { forecastType, reconciliationType } from '../../../modules/learner/retention.ts';
+import { forecastType, reconciliationType } from '../../../modules/learner/views/retention.ts';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from '@mangekyo/kernel';
 import { parseRecallMount, type RecallMount } from './recall-values.ts';
 import { isUlid, tryOr } from './validation.ts';
-import { workbookRequestId } from './workbook-values.ts';
+import { workbookRequestId } from './views/workbook-values.ts';
 
 export class RecallRequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }

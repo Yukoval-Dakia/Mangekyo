@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
-import { foldArchetypeClusters, projectPastWorkContrastPairs } from './archetype-folding.ts';
-import { KnowledgeEdgeCycleError, knowledgeEdgeLabels, parseKnowledgeEdge } from './knowledge-edge.ts';
+import { foldArchetypeClusters, projectPastWorkContrastPairs } from './views/archetype-folding.ts';
+import { KnowledgeEdgeCycleError, knowledgeEdgeLabels, parseKnowledgeEdge } from './views/knowledge-edge.ts';
 
 const id = (tail: string): FactId => factId(`01KMAN11C000000000000000${tail}`);
 const use = (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: '0' });

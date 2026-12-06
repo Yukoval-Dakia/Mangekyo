@@ -1,6 +1,6 @@
 import { globalTurnSteeringRegistry } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
-import { describeBasisFact } from '@mangekyo/module-learner/facts/record-flow';
+import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
 import { evaluateCrisisSupport } from '../../../executors/teaching/crisis-support.ts';
 import { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
 import { projectTeachingFeedback, unavailableReply, type TeachingFeedback } from '../../../executors/teaching/session-feedback.ts';
@@ -11,8 +11,8 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { requestWork } from '../../../kernel/src/work/index.ts';
 import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
 import { isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyAttachmentRequest, studyCurrentObjectRequest, studyMcpGrants, studyTurn, studyTurnForRouting, turnResearchAccess, type StudyTurnReplay } from '../../../modules/activity/values.ts';
-import { intakeFactType, materialType } from '../../../modules/capture/intake-values.ts';
-import { RequestError } from '../../../modules/capture/request.ts';
+import { intakeFactType, materialType } from '../../../modules/capture/views/intake-document.ts';
+import { RequestError } from '../../../modules/capture/views/request.ts';
 import { openClassrooms } from '../classroom-workbook/classroom.ts';
 import { mountPermissionFields, turnArtifacts } from '../classroom-workbook/presentation-store.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -37,7 +37,7 @@ import type { WorkspaceWitness } from './workspace-agent.ts';
 export { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../../executors/teaching/session-feedback.ts';
 export type { WorkspaceWriteView } from '../../../executors/teaching/workspace-tools.ts';
-export { clientRequest } from '../../../modules/capture/request.ts';
+export { clientRequest } from '../../../modules/capture/views/request.ts';
 export { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 export { RequestError };
 

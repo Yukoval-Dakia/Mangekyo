@@ -1,7 +1,7 @@
 import type { FactWrite, ReadContext } from '@mangekyo/kernel';
-import { parseAsset } from './asset.ts';
-import { normalizeKnowledgeName, openKnowledgeName, type KnowledgeEntityKind } from './knowledge-entity.ts';
-import { pageId, record, revision, text } from './parse.ts';
+import { parseAsset } from './views/asset-contract.ts';
+import { normalizeKnowledgeName, openKnowledgeName, type KnowledgeEntityKind } from './views/knowledge-entity.ts';
+import { pageId, record, revision, text } from './views/parse.ts';
 
 export const addKnowledgeAliasCommand = 'content.addKnowledgeAlias';
 export const removeKnowledgeAliasCommand = 'content.removeKnowledgeAlias';

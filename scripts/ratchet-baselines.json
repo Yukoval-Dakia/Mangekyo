@@ -43,7 +43,7 @@
       "activity": 11791,
       "capture": 7946,
       "companion": 5613,
-      "content": 11874,
+      "content": 11873,
       "learner": 10212,
       "plan": 6795
     },
@@ -65,7 +65,7 @@
     "surfacesWeb": "<= 35000"
   },
   "semanticRatchets": {
-    "fakeModuleExports": 74,
+    "fakeModuleExports": 0,
     "nonKernelRawSqlCalls": 158,
     "nonKernelCoreDmlWrites": 0,
     "smuggledHostFiles": 0,

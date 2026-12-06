@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Revision } from '@mangekyo/kernel';
-import { parseAsset, questionSolutionFields, type QuestionAsset } from './asset.ts';
+import { parseAsset, questionSolutionFields, type QuestionAsset } from './views/asset-contract.ts';
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, normalizeStoredLatex, normalizeStoredText,
   numberParagraphs, partLabel, partOrderFromScope, projectSharedMaterialBlock, type StructureBankRow,

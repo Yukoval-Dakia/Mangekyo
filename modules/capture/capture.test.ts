@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { commandId, factId, learnerId } from '@mangekyo/kernel';
-import { archivedIntake, completeVisionExtraction, intakeDocument } from './intake-values.ts';
+import { archivedIntake, completeVisionExtraction, intakeDocument } from './views/intake-document.ts';
 import { voiceTranscriptionRequest, voiceTranscriptionResult } from './extraction.ts';
-import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards } from './intake-question-cards.ts';
+import { buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards } from './views/intake-question-cards.ts';
 import { buildVisionPaperOcrPrompt, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './vision-paper-ocr.ts';
 import { consumePublicLink, openPublicLink, publicLinkEffect, publicLinkVersion, type PublicLinkReadRequest } from './public-link.ts';
 

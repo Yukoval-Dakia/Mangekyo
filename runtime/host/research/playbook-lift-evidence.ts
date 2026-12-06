@@ -4,12 +4,12 @@ import {
   readAvailable, type DerivationId, type FactId, type FactSnapshot, type LearnerId,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
-import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '../../../modules/activity/retention-posttest.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
+import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import type { LiftExposureInput, WitnessRef } from '../../../modules/learner/intervention-lift.ts';
 import { playbook, playbookType } from '../../../modules/learner/playbook.ts';
 import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
-import type { RetentionForecast, RetentionObservation, RetentionTarget } from '../../../modules/learner/retention.ts';
+import type { RetentionForecast, RetentionObservation, RetentionTarget } from '../../../modules/learner/views/retention.ts';
 import {
   canonicalInstant, finiteProbability, isRecord, isResearchUnavailable, listLiveFacts, MS_PER_DAY, purposeAllows, safeInstant, trySync,
 } from './research-shared.ts';

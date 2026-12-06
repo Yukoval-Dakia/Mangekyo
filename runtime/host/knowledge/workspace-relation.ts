@@ -4,7 +4,7 @@ import { readCommandProposals, readRecordedCommand } from '../../../kernel/src/c
 import { commandId, factId, FactReadDeniedError, isFactUnavailable, listFactsStatus, mapKernelError, readFactCommandBirth, stableId, type CommandHooks, type Db, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
-import { createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeEvidenceType, KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite, withdrawKnowledgeEdgeCommand, type KnowledgeEdge } from '../../../modules/content/knowledge-edge.ts';
+import { createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeEvidenceType, KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite, withdrawKnowledgeEdgeCommand, type KnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';

@@ -7,7 +7,7 @@ import { studyTurn } from '../../../modules/activity/values.ts';
 import {
   builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate,
   StudyMethodInvariantError, type StudyMethodTemplate,
-} from '../../../modules/content/study-method-template.ts';
+} from '../../../modules/content/views/study-method-template.ts';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
 import { openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 

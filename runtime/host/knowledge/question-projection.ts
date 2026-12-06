@@ -1,6 +1,6 @@
 import { createCommandReadContext, factId, type FactId, type Json, type ReadTransaction, type Revision } from '../../../kernel/src/host-api.ts';
-import { freezeQuestionAssessment, parseAsset, publicQuestionBlocks, type QuestionAsset } from '../../../modules/content/asset.ts';
-import { parseKnowledgeEdge } from '../../../modules/content/knowledge-edge.ts';
+import { freezeQuestionAssessment, parseAsset, publicQuestionBlocks, type QuestionAsset } from '../../../modules/content/views/asset-contract.ts';
+import { parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import { readQuestionPartMaterial } from '../../../modules/content/question-part-material.ts';
 import { backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope, type QuestionStructure, type StructureBankRow } from '../../../modules/content/question-structure.ts';
 import { projectQuestionBlocks } from '../../../modules/content/question-verification.ts';

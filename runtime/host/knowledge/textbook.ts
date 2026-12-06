@@ -14,13 +14,13 @@ import { sourceReference } from '../../../modules/activity/source-values.ts';
 import { parseTextbookPulseClaim, textbookPulseClaimMatches } from '../../../modules/activity/textbook-pulse-evidence.ts';
 import { listMemoryHolds } from '../research/research-reads.ts';
 import { readMistakeCrystals, withMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { editSequence, key, pageId, revision } from '../../../modules/content/parse.ts';
+import { editSequence, key, pageId, revision } from '../../../modules/content/views/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import type { L2ParkedPatch } from '../../../modules/content/textbook-classroom-patch.ts';
 import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../../modules/content/textbook-diff.ts';
 import { parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookRevision } from '../../../modules/content/textbook-edits.ts';
 import { projectElasticTextbook, type ElasticMasteryConceptInput, type ElasticTextbookProjection } from '../../../modules/content/textbook-elastic.ts';
-import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType } from '../../../modules/content/textbook-page.ts';
+import { checkTextbookBasis, openTextbookBlock, parseTextbookPage, textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { undoTextbookReceipt } from '../../../modules/content/textbook-undo-receipt.ts';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
@@ -29,7 +29,7 @@ import {
 } from '../../../modules/content/textbook-view.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { projectQuietMasteryMirror } from '../../../modules/learner/mastery-mirror.ts';
-import { textbookShelfMetadata } from '../../../modules/learner/record-flow.ts';
+import { textbookShelfMetadata } from '../../../modules/learner/views/record-flow.ts';
 import { clientRequest, isRequestError, RequestError, requestError, rethrowEndpointError, runAuthorizedModelRoute, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
 import { parseRequest, purpose as teaching, studioHost, studioLearner } from '../core/identity.ts';

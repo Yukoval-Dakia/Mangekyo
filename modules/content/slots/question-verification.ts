@@ -1,6 +1,6 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { assetType } from '../asset.ts';
-import { questionVerificationKey, questionStateType, questionVerificationType, type QuestionVerification } from '../question-state.ts';
+import { assetType } from '../views/asset-contract.ts';
+import { questionVerificationKey, questionStateType, questionVerificationType, type QuestionVerification } from '../views/question-state.ts';
 
 export default defineSlot<{ id: string; rev: number; recheck?: number }, QuestionVerification>({
   type: questionVerificationType,

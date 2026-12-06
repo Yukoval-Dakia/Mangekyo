@@ -42,7 +42,7 @@ import {
   revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError,
 } from '../../../modules/capture/external-source.ts';
 import { externalSelectionId } from '../../../modules/capture/external-values.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { createDefaultConnectorRegistry } from './connectors.ts';

@@ -1,6 +1,6 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
-import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/facts/retention';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import type { BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../../executors/teaching/skills/adversarial-skill.ts';
 import * as k from '../../../kernel/src/host-api.ts';
@@ -10,7 +10,7 @@ import * as nm from '../../../modules/activity/near-miss-scan.ts';
 import { posttestAttemptFor, posttestIdFor, readPosttestIssuance as readPosttestIssuanceSupport } from '../research/retention-host-support.ts';
 import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
-import { workbookAttempt, type WorkbookSourceQuestionRef } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../../modules/companion/adversarial-inputs.ts';
 import { backtrace } from '../../../modules/plan/retention-backtrace.ts';
 import { projectBacktraceFaultDrips } from '../../../modules/plan/views/backtrace-drip.ts';

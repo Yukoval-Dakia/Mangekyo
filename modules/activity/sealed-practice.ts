@@ -1,9 +1,9 @@
 import { factId, isFactNotFound, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import { arithmeticPracticeV1, independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/facts/arithmetic-practice';
+import { arithmeticPracticeV1, independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { helpRef } from './help-exposure-values.ts';
 import { openFactOrNull } from './validation.ts';
 import { object } from './values.ts';
-import { workbookPaper, type WorkbookPaper } from './workbook-values.ts';
+import { workbookPaper, type WorkbookPaper } from './views/workbook-values.ts';
 
 export const sealedPracticePurpose = arithmeticPracticeV1;
 export const practiceCustodyType = 'activity.practiceCustody';

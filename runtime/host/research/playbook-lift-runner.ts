@@ -10,7 +10,7 @@ import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../
 import {
   interventionLiftType, type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
 } from '../../../modules/learner/intervention-lift.ts';
-import { openWitness } from '../../../modules/learner/memory-evidence.ts';
+import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
 import { openReflection, playbook as parsePlaybook, playbookLiftSlotKey, playbookType } from '../../../modules/learner/playbook.ts';
 import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
 import {

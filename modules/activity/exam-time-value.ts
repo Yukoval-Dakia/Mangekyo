@@ -1,4 +1,4 @@
-import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   factId, FactNotFoundError, readLearnerClock,
   type EvidenceEventV1, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
@@ -12,7 +12,7 @@ import {
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookAttempt,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export {
   buildWorkbookExamTimeValueInput, examTimeValueMethod, projectWorkbookExamTimeValue, unknownExamTimeValue,

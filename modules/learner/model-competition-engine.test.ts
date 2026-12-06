@@ -2,7 +2,7 @@ import { factId, learnerId, type FactId, type Revision } from '@mangekyo/kernel'
 import { describe, expect, it } from 'vitest';
 import { isModelCompetitionOutput } from './model-competition.ts';
 import modelCompetitionDeriver from './derivers/model-competition.ts';
-import { computeModelCompetition, MODEL_COMPETITION_LN3, projectModelCompetitionView, type ModelCompetitionAttemptSample } from './model-competition-engine.ts';
+import { computeModelCompetition, MODEL_COMPETITION_LN3, projectModelCompetitionView, type ModelCompetitionAttemptSample } from './views/model-competition-engine.ts';
 
 const id = (n: number): FactId => factId(String(n).padStart(26, '0'));
 const sample = (n: number, verdict: 'correct' | 'incorrect', extra: Partial<ModelCompetitionAttemptSample> = {}): ModelCompetitionAttemptSample => ({

@@ -6,7 +6,7 @@ import {
 import { cancelWork, readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { completeTodo, deferDispatchedTodo, emitTodo, readTodo, type TodoDeferral, type TodoSpec } from '../../../kernel/src/work/todos.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { posttestIssuanceType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
 import { memoWorkbookFacts } from '../../../modules/activity/workbook-context-read.ts';
 import { openWorkbookCorrectionTarget, recordWorkbookCorrection, workbookCorrection, workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
 import { readRecordedCorrectionHost, unavailableVariantPoolReason } from './research-triage-engine.ts';

@@ -1,6 +1,6 @@
 import { factId, type Json, type JsonObject } from '@mangekyo/kernel';
-import type { AssetReadContext, AssetReference, QuestionAsset } from './asset.ts';
-import { hasPurpose } from './parse.ts';
+import type { AssetReadContext, AssetReference, QuestionAsset } from './views/asset-contract.ts';
+import { hasPurpose } from './views/parse.ts';
 import { jsonObject } from './question-effects.ts';
 
 export const intakeDiagramSourceType = 'activity.intakeDocument';

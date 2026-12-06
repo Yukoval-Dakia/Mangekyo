@@ -1,7 +1,7 @@
 import { FactNotFoundError, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
 import { readCorrectionMicroVariant } from '../correction-micro-variant.ts';
-import { readArchetypeCoverage, readFrozenGradeQuestion } from '../knowledge-reads.ts';
-import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../textbook-mastery-pulse.ts';
+import { readArchetypeCoverage, readFrozenGradeQuestion } from '../views/knowledge-reads.ts';
+import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../views/textbook-mastery-pulse.ts';
 import { expect, test } from 'vitest';
 import { createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
@@ -9,7 +9,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learn
 import { readActivityHelpEvents } from '../../activity/evidence-read.ts';
 import { projectHelpExposure } from '../../activity/help-exposure.ts';
 import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from '../../../runtime/host/companion/test/fixtures/correction-micro-variant.ts';
-import { freezeQuestionAssessment, questionAsset } from '../asset.ts';
+import { freezeQuestionAssessment, questionAsset } from '../views/asset-contract.ts';
 
 const { learner, input, first, second, display } = fixture;
 const unavailable = (error: unknown) => error instanceof FactNotFoundError || error instanceof FactReadDeniedError;

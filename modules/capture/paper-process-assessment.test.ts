@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { PaperProcessPage, PaperProcessStep } from './paper-process.ts';
-import { assessPaperProcess, executionFingerprint } from './paper-process-assessment.ts';
+import { assessPaperProcess, executionFingerprint } from './views/paper-process-assessment.ts';
 
 const sha256 = 'a'.repeat(64);
 const rawStep:PaperProcessStep={ink:'student',trace:'clear',text:'x > 0',evidenceCropRef:{page:1,sha256,bbox:[20,30,110,70]},changesConclusion:false,downstreamResolves:true,};

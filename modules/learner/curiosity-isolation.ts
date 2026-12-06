@@ -1,5 +1,5 @@
 import { factId, type FactId, type Revision } from '@mangekyo/kernel';
-import { evidenceTime, instant, integer, record, text } from './memory-evidence.ts';
+import { evidenceTime, instant, integer, record, text } from './views/memory-evidence.ts';
 import { DAY_MS } from './views/mastery.ts';
 
 export const CURIOSITY_PURPOSE = 'curiosity' as const;

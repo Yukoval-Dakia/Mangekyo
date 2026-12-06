@@ -3,21 +3,21 @@ import {
   type CanonicalEvidenceSliceV2, type ConceptGraphNodeV2, type EvidenceEventV2,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
-import { catalogById, catalogHead, memorizeCatalogs, type Catalog } from '@mangekyo/module-content/facts/memorize-catalog';
-import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/facts/vocab-deck';
-import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
-import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { catalogById, catalogHead, memorizeCatalogs, type Catalog } from '@mangekyo/module-content/views/memorize-catalog';
+import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/views/vocab-deck';
+import { buildCanonicalEvidenceSliceV2 } from './views/evidence-slice-v2.ts';
+import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './views/retention.ts';
 import {
   addDays, vocabEncounterType, vocabStudyKey, type MemorizeCardKind, type MemorizeSourceContext,
   type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
-} from './vocab-encounter.ts';
+} from './views/vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
 import { markStudyText, studyKey, studyMark, studyMarkId, studyMarkType, withdrawStudyMark, type StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
 import { arr, indexBeliefsByKc, rec, str } from './views/mastery.ts';
 
-export type { MemorizeCardKind, MemorizeSourceContext } from './vocab-encounter.ts';
+export type { MemorizeCardKind, MemorizeSourceContext } from './views/vocab-encounter.ts';
 export const catalogReadType = 'learner.catalogRead';
 export const readCatalogEntry = 'learner.readCatalogEntry';
 

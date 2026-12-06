@@ -11,11 +11,11 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
 import { workspaceGrantRevision } from '../../../executors/teaching/workspace-provider-grants.ts';
-import { AssetBasisError } from '../../../modules/content/asset.ts';
+import { AssetBasisError } from '../../../modules/content/views/asset-contract.ts';
 import { QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../../modules/content/textbook-authoring.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { createExternalSourceGuard, type ExternalSourceGuardPort, type ExternalSourceRecipient, type RoutePack, type StudioRouteKit } from './context.ts';
 import {
   compileHttpPattern, createHttpRouteKit, dispatchLockedEffect, readHttpJsonObject,

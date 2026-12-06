@@ -1,12 +1,12 @@
 import { commandId, type CommandId, type LearnerId } from '@mangekyo/kernel';
-import { contentStableId } from './knowledge-entity.ts';
+import { contentStableId } from './views/knowledge-entity.ts';
 import {
   groupTextbookEdits, parseTextbookRevision, previewTextbookRevision,
   textbookPositionAnchors, type TextbookRevision,
 } from './textbook-edits.ts';
 import {
   checkTextbookBasis, locateTextbookBlock, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext,
-} from './textbook-page.ts';
+} from './views/textbook-page.ts';
 import { sameTextbookBlockPosition } from './textbook-undo.ts';
 
 export const textbookDiffCommand = 'content.reviseTextbookPage';

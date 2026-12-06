@@ -11,7 +11,7 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { workbookAttempt } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt } from '../../../modules/activity/views/workbook-values.ts';
 import {
   decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook, playbookType,
   playbookValidUntil, proposePlaybookCommand, protectedPlaybook,

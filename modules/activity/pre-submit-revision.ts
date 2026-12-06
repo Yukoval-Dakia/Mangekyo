@@ -9,7 +9,7 @@ import {
   normalizeExactWorkbookAnswer, normalizeWorkbookAnswer, sameWorkbookJson,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookAnswer, type WorkbookAttemptRequest, type WorkbookPaper, type WorkbookQuestion,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export { busWitnessOf } from './validation.ts';
 

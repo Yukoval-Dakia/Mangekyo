@@ -10,7 +10,7 @@ import type {
   RefusalBoundary,
   Tick,
 } from '@mangekyo/kernel';
-import { allows, instant, isAttemptEvidenceType, record, text, witness, witnessIdentity, type Witness } from './memory-evidence.ts';
+import { allows, instant, isAttemptEvidenceType, record, text, witness, witnessIdentity, type Witness } from './views/memory-evidence.ts';
 
 export type { RefusalBoundary } from '@mangekyo/kernel';
 export type AsOf = { validAt: string; knownAt: string };

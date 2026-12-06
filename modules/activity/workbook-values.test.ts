@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import { evaluateBankCriterion, frozenWorkbookSubmission } from './question-assessment.ts';
-import { detectWorkbookAttachmentMimeType, WorkbookAttachmentMediaError } from './workbook-attachments.ts';
-import { gradeWorkbook, workbookAttempt, workbookAttemptRequest, workbookDraft, workbookPaper, workbookQuestionsView, workbookRubricGradingVersion } from './workbook-values.ts';
+import { detectWorkbookAttachmentMimeType, WorkbookAttachmentMediaError } from './views/workbook-attachments.ts';
+import { gradeWorkbook, workbookAttempt, workbookAttemptRequest, workbookDraft, workbookPaper, workbookQuestionsView, workbookRubricGradingVersion } from './views/workbook-values.ts';
 
 it('unwraps single-slot structured trace rows and evaluates kind=trace in multi-scheme-best', () => {
   const ref = { id: factId('01KFS4AAA00000000000000020'), rev: 1 as Revision };

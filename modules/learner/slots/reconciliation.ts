@@ -1,5 +1,5 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { reconciliationType } from '../retention.ts';
+import { reconciliationType } from '../views/retention.ts';
 
 export default defineSlot({
   type: reconciliationType,

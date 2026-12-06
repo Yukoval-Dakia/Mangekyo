@@ -10,7 +10,7 @@ import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-s
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
-import { knowledgeNameId, normalizeKnowledgeName } from '../../../modules/content/knowledge-entity.ts';
+import { knowledgeNameId, normalizeKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
 import { planRule } from '../../../modules/plan/rules.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';

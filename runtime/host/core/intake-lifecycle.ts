@@ -7,10 +7,10 @@ import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal }
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { cancelWork, finishWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { isExpectedCloudCompletion, parseIntakeErasureRequest, planIntakeErasureTarget } from '../../../modules/capture/intake-operations.ts';
-import { intakeDocument, intakeFactType, intakePurpose, materialType, type IntakeExtraction, type IntakeRequestedExtraction } from '../../../modules/capture/intake-values.ts';
-import { RequestError } from '../../../modules/capture/request.ts';
+import { intakeDocument, intakeFactType, intakePurpose, materialType, type IntakeExtraction, type IntakeRequestedExtraction } from '../../../modules/capture/views/intake-document.ts';
+import { RequestError } from '../../../modules/capture/views/request.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { planIntakeBankErasure } from '../../../modules/content/intake-answer-reference.ts';
+import { planIntakeBankErasure } from '../../../modules/content/views/intake-answer-reference.ts';
 import { memorizeErasurePlan } from '../../../modules/learner/memorize-erasure.ts';
 import { intakeIdFor, stableId, studioHost, studioLearner } from './identity.ts';
 import { teachingErasure } from './teaching-erasure.ts';

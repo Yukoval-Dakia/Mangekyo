@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deriveLapseStreaks, mergeMistakeMicrocardRows, projectMemorizeEvidenceForCognition } from './memorize-read.ts';
-import type { VocabEncounter } from './vocab-encounter.ts';
+import type { VocabEncounter } from './views/vocab-encounter.ts';
 
 const enc = (key: string, outcome: 'correct' | 'incorrect' | 'revealed', extra: Partial<VocabEncounter['signal']> = {}, createdAt = '2026-01-01T10:00:00.000Z'): VocabEncounter => ({
   key, lang: 'en', day: createdAt.slice(0, 10), createdAt,

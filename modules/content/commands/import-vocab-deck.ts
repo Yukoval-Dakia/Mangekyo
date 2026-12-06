@@ -1,5 +1,5 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import { importVocabDeckCommand, importVocabDeckInput, vocabDeck, vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '../vocab-deck.ts';
+import { importVocabDeckCommand, importVocabDeckInput, vocabDeck, vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '../views/vocab-deck.ts';
 export default defineCommand({
   type: importVocabDeckCommand, destructive: false, schema: { parse: importVocabDeckInput },
   async write(ctx, input): Promise<readonly FactWrite[]> {

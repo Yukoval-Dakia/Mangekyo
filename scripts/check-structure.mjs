@@ -41,12 +41,11 @@ const SEMANTIC_RATCHET_KEYS = [
 ];
 
 const LEGACY_SHARED_IMPORTS = new Set([
-  'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/assessment-values.ts',
+  'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/views/assessment-values.ts',
 ]);
 const LEGACY_PACKED_COUNTS = new Map([
   ['modules/activity/workbook-capsules.ts', 1],
-  ['modules/content/archetype-folding.ts', 1],
-  ['modules/content/code-sandbox-contract.ts', 1],
+  ['modules/content/views/code-sandbox-contract.ts', 1],
   ['modules/content/dual-backtrace.ts', 1],
   ['executors/document-extraction/vision-ocr.ts', 2],
 ]);
@@ -493,17 +492,15 @@ function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
   if (key === 'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts') return true;
   if (!typeOnly) return false;
   const typeOnlyAllowed = new Set([
-    'surfaces/web/src/expected-view.tsx|../../../modules/activity/workbook-values.ts',
     'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
     'surfaces/web/src/starter.tsx|../../../modules/activity/practice-values.ts',
-    'surfaces/web/src/bank-question.tsx|../../../modules/activity/assessment-values',
-    'surfaces/web/src/bank-question.tsx|../../../modules/activity/workbook-values',
+    'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/assessment-values',
+    'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/workbook-values',
     'surfaces/web/src/concept-reading.tsx|../../../modules/activity/source-values',
-    'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/workbook-values',
-    'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/retention',
-    'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/workbook-values',
-    'surfaces/web/src/research.tsx|../../../modules/activity/workbook-values.ts',
-    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-page.ts',
+    'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/views/workbook-values',
+    'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/views/retention',
+    'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/views/workbook-values',
+    'surfaces/web/src/textbook/contract.ts|../../../../modules/content/views/textbook-page.ts',
     'surfaces/web/src/textbook/contract.ts|../../../../modules/content/textbook-edits.ts',
   ]);
   return typeOnlyAllowed.has(key);

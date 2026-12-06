@@ -4,7 +4,7 @@ import { factId, type FactId, type Revision, type Tick } from '../../../../kerne
 import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
 import { throughTick, workbookItemHistory } from '../../../../modules/activity/evidence-read.ts';
 import { mapGraphConceptMastery } from '../../../../modules/activity/graph-mastery-evidence.ts';
-import { createKnowledgeEdgeCommand, type KnowledgeEdgeKind } from '../../../../modules/content/knowledge-edge.ts';
+import { createKnowledgeEdgeCommand, type KnowledgeEdgeKind } from '../../../../modules/content/views/knowledge-edge.ts';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { openKnowledgeEdge, readKnowledgeGraph } from '../../knowledge/knowledge-graph.ts';
 import { readItemConceptLinks } from '../../research/retention-workbook.ts';
@@ -13,8 +13,8 @@ import { openTransparency } from '../../research/transparency.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { retentionPaperType, retentionTeachingPurpose } from '../../../../modules/activity/retention-posttest.ts';
-import { workbookPaperType } from '../../../../modules/activity/workbook-values.ts';
+import { retentionPaperType, retentionTeachingPurpose } from '../../../../modules/activity/views/retention-posttest.ts';
+import { workbookPaperType } from '../../../../modules/activity/views/workbook-values.ts';
 import { mutateFactAccess, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
 const fact = (key: string) => factId(stableId('d1p0', key));

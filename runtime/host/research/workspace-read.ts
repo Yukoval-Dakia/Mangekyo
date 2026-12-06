@@ -9,13 +9,13 @@ import { readLearningOverview } from '../../../modules/activity/learning-overvie
 import { isSourceFactId, parseLearningReference, sourceRefV1 } from '../../../modules/activity/source-values.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType, workbookRubricAssessmentType,
-} from '../../../modules/activity/workbook-values.ts';
+} from '../../../modules/activity/views/workbook-values.ts';
 import { workspaceReadRecord } from '../../../modules/activity/workspace-source-projection.ts';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '../../../modules/content/knowledge-edge.ts';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
 import {
   buildLearnerModelPayload, extractAssessmentManifestFacts, findUnsupportedWorkspaceQueryFields, validateWorkspaceGraphParams,
 } from '../../../modules/content/workspace-slice.ts';
-import { readWorkbookAppealGrades } from '../../../modules/learner/workbook-appeal-grade.ts';
+import { readWorkbookAppealGrades } from '../../../modules/learner/views/workbook-appeal-grade.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, syntheticStudyRecords } from '../core/identity.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, readKnowledgeGraph } from '../knowledge/knowledge-graph.ts';

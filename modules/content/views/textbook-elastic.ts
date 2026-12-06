@@ -1,7 +1,7 @@
 import type { EnvPolicyV6 } from '@mangekyo/kernel';
 import type { BlockInlineMetadata, DerivationOrigin, ElasticBlockLayer, ElasticBlockProjection, ElasticDepthState, FaultInhibitionAnchor, PhysicalPageRef } from '@mangekyo/contracts/wire';
-import { compact, safeSlice } from '../parse.ts';
-import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../textbook-page.ts';
+import { compact, safeSlice } from './parse.ts';
+import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
 
 export type { BlockInlineMetadata, DerivationOrigin, ElasticBlockLayer, ElasticBlockProjection, ElasticDepthState, FaultInhibitionAnchor, PhysicalPageRef };
 

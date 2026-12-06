@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/executor-document-extraction/mineru';
 import { isFactUnavailable, LifecycleError, parseManifest, readLearnerClock, type Db, type DbTransaction, type ReadTransaction, type Tick } from '../../../kernel/src/host-api.ts';
 import { runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { completeMineruExtraction, failedMineruExtraction, intakePurpose, type IntakeExtraction } from '../../../modules/capture/intake-values.ts';
+import { completeMineruExtraction, failedMineruExtraction, intakePurpose, type IntakeExtraction } from '../../../modules/capture/views/intake-document.ts';
 import { enqueueIntakeWork, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork } from './intake-lifecycle.ts';
 
 export const cloudIntakeSlot = 'activity.intakeCloudExtraction';

@@ -1,5 +1,5 @@
-import { compact, isPlainObject } from './parse.ts';
-import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './textbook-page.ts';
+import { compact, isPlainObject } from './views/parse.ts';
+import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './views/textbook-page.ts';
 
 export const L1_UNDO_WINDOW_MS = 10_000;
 export const MAX_L2_PARKED_PER_PAGE = 2;

@@ -1,6 +1,6 @@
 import type { FactId, FactRevisionBasis, FactSnapshot, ReadContext } from '@mangekyo/kernel';
 import attemptFact from '@mangekyo/module-activity/facts/workbook-attempt';
-import { matchesWorkbookAttachmentBasis, readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from '@mangekyo/module-activity/facts/workbook-attachments';
+import { matchesWorkbookAttachmentBasis, readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
   readResearchSource, researchWorksheetType, researchWorksheet, readResearchBasis, researchOrder,
   researchPurpose, ResearchBasisChanged, isWorksheetProfile, retentionReviewPermissionType, type retentionReviewPermission,

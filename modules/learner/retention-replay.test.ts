@@ -3,7 +3,7 @@ import type { EvidenceEventV1, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { evaluateStudioRetention } from '../../runtime/host/research/retention.ts';
 import { flashCheckPriority, projectRetentionRead } from './retention-view.ts';
-import { freezeCognition, readPythonRetentionMethod, retentionSlice, type RetentionInput, type RetentionObservation } from './retention.ts';
+import { freezeCognition, readPythonRetentionMethod, retentionSlice, type RetentionInput, type RetentionObservation } from './views/retention.ts';
 import { snapshot, use } from './test/facts.ts';
 
 const tick = '9007199254740997' as Tick, rev = 2 as Revision, now = '2026-11-21T00:00:00.000Z';

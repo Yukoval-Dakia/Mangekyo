@@ -1,7 +1,7 @@
 import type { PaperProcessPage } from '../paper-process.ts';
 import type { paperRunReview } from '../paper-process-review.ts';
 import { examPostmortem } from '../exam-postmortem.ts';
-import { assessPaperProcess, executionFingerprint, wisePaperFeedback, type ControlledPaperCompetence } from '../paper-process-assessment.ts';
+import { assessPaperProcess, executionFingerprint, wisePaperFeedback, type ControlledPaperCompetence } from './paper-process-assessment.ts';
 
 type Run = {
   readonly runId: string;

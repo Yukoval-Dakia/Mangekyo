@@ -1,6 +1,6 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
-import { witnessIdentity } from '@mangekyo/module-learner/facts/memory-evidence';
-import { preSubmitRevisionWitness } from '@mangekyo/module-learner/facts/pre-submit-process';
+import { witnessIdentity } from '@mangekyo/module-learner/views/memory-evidence';
+import { preSubmitRevisionWitness } from '@mangekyo/module-learner/views/pre-submit-process';
 import { hypothesisStatus, memoryReceipt, saveBeliefCommand } from './belief.ts';
 import { claimRef, claimText, claimType, ClaimInputError } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';

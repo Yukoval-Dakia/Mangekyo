@@ -1,9 +1,9 @@
-import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/facts/asset-contract';
-import { RequestError } from '@mangekyo/module-capture/facts/request';
-import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
-import { type FlowGraphSnapshot } from '@mangekyo/module-learner/facts/record-flow';
-import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/facts/question-selection';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/facts/workbook-values';
+import { assetType, parseAsset, questionPrompt, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
+import { RequestError } from '@mangekyo/module-capture/views/request';
+import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { independentConceptMasteryFromSnap } from '@mangekyo/module-learner/views/question-selection';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { isUlidToken } from './views/recall-budget.ts';
 
 export type AdversarialSpotInput = {

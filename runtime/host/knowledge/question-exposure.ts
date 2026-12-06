@@ -2,11 +2,11 @@ import { listCompletedEffects, type FactId, type ReadTransaction } from '../../.
 import { learningPythonReadLabel, questionNegativeRefs } from '../../../executors/teaching/question-read-receipts.ts';
 import { preservesUnexposedPractice } from '../../../modules/activity/arithmetic-practice-history.ts';
 import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
-import { posttestSubmissionType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { readIndependentSealedPractice } from '../../../modules/activity/sealed-practice.ts';
 import teachingFeedbackSlot from '../../../modules/activity/slots/feedback.ts';
-import { workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
-import { independentArithmeticV1 } from '../../../modules/content/arithmetic-practice.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { independentArithmeticV1 } from '../../../modules/content/views/arithmetic-practice.ts';
 import { teachingRead } from '../core/identity.ts';
 
 export const companionReplyStartedLabel = 'local:companion-reply-started';

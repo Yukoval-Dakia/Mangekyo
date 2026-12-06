@@ -4,9 +4,9 @@ import { pythonPrerequisiteKinds, pythonPrerequisites, type PythonRead, type Pyt
 import { createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readCurrentFactValues, type CanonicalEvidenceSliceV1, type EvidenceEventV1, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/index.ts';
 import { activityEvidenceSlice } from '../../../modules/activity/evidence-slice.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';

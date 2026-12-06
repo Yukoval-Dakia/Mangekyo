@@ -1,14 +1,14 @@
-import { buildCanonicalEvidenceSliceV2, type EvidenceSliceAuthorizationV2 } from '@mangekyo/module-learner/facts/evidence-slice-v2';
-import type { WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { buildCanonicalEvidenceSliceV2, type EvidenceSliceAuthorizationV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   learnerId,
   type CanonicalEvidenceSliceV1, type CanonicalEvidenceSliceV2, type ConceptGraphNodeV2,
   type CriterionObservationV2, type EvidenceEventV1, type EvidenceEventV2, type FactId, type FactRef, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { formalItemErrorStage, type AssessmentResult, type AssessmentRevisionRef, type FormalAssessmentValue } from '../assessment-values.ts';
+import { formalItemErrorStage, type AssessmentResult, type AssessmentRevisionRef, type FormalAssessmentValue } from './assessment-values.ts';
 import { helpAppliesTo, type HelpTarget } from '../help-exposure-values.ts';
 import { isDurationMs, isValidScore, optionalRecord, scoreReleaseItem } from '../validation.ts';
-import type { WorkbookAttempt } from '../workbook-values.ts';
+import type { WorkbookAttempt } from './workbook-values.ts';
 import { projectHelpExposure, type AdmittedHelpEvent, type HelpExposureEvidence } from './help-exposure.ts';
 import { currentWorkbookScore } from './workbook.ts';
 

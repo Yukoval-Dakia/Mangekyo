@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId } from '../../../../kernel/src/host-api.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { workbookAttemptType } from '../../../../modules/activity/workbook-values.ts';
+import { workbookAttemptType } from '../../../../modules/activity/views/workbook-values.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';

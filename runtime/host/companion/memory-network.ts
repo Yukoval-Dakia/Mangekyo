@@ -4,7 +4,7 @@ import { readMemoryNetworkView } from './memory-network-view.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 import { memoryPreferenceWriteError, validateMemoryPreference } from '../../../modules/companion/memory-preference-write.ts';
 import { declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand } from '../../../modules/learner/preference-values.ts';
-import { describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot } from '../../../modules/learner/record-flow.ts';
+import { describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { stableId, studioModule } from '../core/identity.ts';

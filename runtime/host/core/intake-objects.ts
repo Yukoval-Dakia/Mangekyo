@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { factId, LifecycleError, listFactsStatus, type Db } from '../../../kernel/src/host-api.ts';
 import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
-import { intakeFileLimit, intakeOriginal } from '../../../modules/capture/intake-values.ts';
+import { intakeFileLimit, intakeOriginal } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError } from './endpoint-kit.ts';
 import { studioHost } from './identity.ts';
 

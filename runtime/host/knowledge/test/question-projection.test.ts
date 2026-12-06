@@ -2,8 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { factId, learnerId, type ReadTransaction, type Revision } from '../../../../kernel/src/host-api.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { assetType, type Block, type QuestionAsset } from '../../../../modules/content/asset.ts';
-import { knowledgeEdgeType } from '../../../../modules/content/knowledge-edge.ts';
+import { assetType, type Block, type QuestionAsset } from '../../../../modules/content/views/asset-contract.ts';
+import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
 import { stableId } from '../../core/identity.ts';
 import { projectQuestionBankStructure } from '../question-projection.ts';
 

@@ -1,12 +1,12 @@
 import type { CommandContext, FactId, FactWrite, Revision } from '@mangekyo/kernel';
-import { pushMapValue } from './content-guard.ts';
-import { editSequence, fields, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
-import { textbookUpdateSource, type TextbookUpdateSource } from './asset.ts';
+import { pushMapValue } from './views/content-guard.ts';
+import { editSequence, fields, key, list, optionalKey, pageId, record, revision, text } from './views/parse.ts';
+import { textbookUpdateSource, type TextbookUpdateSource } from './views/asset-contract.ts';
 import {
   checkTextbookBasis, checkTextbookTree, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
   parseTextbookBlockBody, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, verifyTextbookBodyReference,
   type TextbookBasis, type TextbookBlock, type TextbookBlockBody, type TextbookPage, type TextbookReadContext,
-} from './textbook-page.ts';
+} from './views/textbook-page.ts';
 
 type BlockPlacement = { readonly parentId: string | null; readonly beforeId: string | null };
 export type TextbookEdit = { readonly blockId: string } & (

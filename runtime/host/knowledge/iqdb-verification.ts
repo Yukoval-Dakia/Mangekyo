@@ -6,7 +6,7 @@ import { createPropagationHooks, FactNotFoundError, guardAccess, readSlotStatus,
 import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import deriver from '../../../modules/content/derivers/question-verification.ts';
 import { bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps } from '../../../modules/content/question-effects.ts';
-import { parseQuestionVerificationKey, readQuestionState } from '../../../modules/content/question-state.ts';
+import { parseQuestionVerificationKey, readQuestionState } from '../../../modules/content/views/question-state.ts';
 import { gather, questionVerificationEffectResult, questionVerificationKey, questionVerificationType, settle, type QuestionVerificationEffectReceipt } from '../../../modules/content/question-verification.ts';
 import { purpose, studioHost } from '../core/identity.ts';
 

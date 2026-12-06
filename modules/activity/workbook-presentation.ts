@@ -4,7 +4,7 @@ import { openSealedPractice } from './sealed-practice.ts';
 import { INT32_MAX, isInt32Revision, ITEM_ID_PATTERN } from './validation.ts';
 import { object } from './values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './workbook-values.ts';
+import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 
 export const workbookPresentationType = 'activity.workbookPresentation';
 export const recordWorkbookPresentationCommand = 'activity.recordWorkbookPresentation';

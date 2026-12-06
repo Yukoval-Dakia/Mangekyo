@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { completeVisionIntakeCommand, parseIntakeCompletionInput, writeIntakeCompletion } from '../intake-values.ts';
+import { completeVisionIntakeCommand, parseIntakeCompletionInput, writeIntakeCompletion } from '../views/intake-document.ts';
 
 export default defineCommand({
   type: completeVisionIntakeCommand,

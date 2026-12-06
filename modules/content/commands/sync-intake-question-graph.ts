@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { assetType } from '../asset.ts';
+import { assetType } from '../views/asset-contract.ts';
 import { intakeGraphSteps, syncIntakeQuestionGraphCommand, writeIntakeQuestionGraph } from '../intake-question-graph.ts';
-import { fields, list, pageId, record, revision } from '../parse.ts';
+import { fields, list, pageId, record, revision } from '../views/parse.ts';
 
 export default defineCommand({
   type: syncIntakeQuestionGraphCommand,

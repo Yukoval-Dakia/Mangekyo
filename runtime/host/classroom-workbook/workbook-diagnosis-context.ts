@@ -2,20 +2,20 @@ import {
   createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable,
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import type { readAuthorizedKnowledgeGraph, QuestionConceptLink } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import { intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
+import type { readAuthorizedKnowledgeGraph, QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   extractProbabilisticForecastInputs, filterValidDiagnosisSignals, indexLinksByQuestionRev,
   projectDiagnosisConceptHistory, projectDiagnosisMastery, projectDiagnosisRetention,
-} from '@mangekyo/module-learner/facts/diagnosis-slice';
-import { extractConceptForecastSignals, projectBatchConceptMastery } from '@mangekyo/module-learner/facts/knowledge-mastery';
-import { widenedRevOr } from '@mangekyo/module-learner/facts/widened-rev';
-import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/facts/concept-evidence';
-import { sourceRefV1 } from '@mangekyo/module-activity/facts/source-values';
-import type { StudioDiagnosisAccess, StudioDiagnosisDeps } from '@mangekyo/module-activity/facts/diagnosis-contracts';
-import type { WorkbookAttempt } from '@mangekyo/module-activity/facts/workbook-values';
-import type { WorkbookDiagnosisContext } from '@mangekyo/module-activity/facts/workbook-views';
-import { intakeTextOf } from '@mangekyo/module-activity/facts/workspace-source-projection';
+} from '../../../modules/learner/diagnosis-slice.ts';
+import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
+import { mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../modules/activity/concept-evidence.ts';
+import { sourceRefV1 } from '../../../modules/activity/source-values.ts';
+import type { StudioDiagnosisAccess, StudioDiagnosisDeps } from '../../../modules/activity/diagnosis-contracts.ts';
+import type { WorkbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
+import type { WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
+import { intakeTextOf } from '../../../modules/activity/workspace-source-projection.ts';
 
 type ForecastFacts = Parameters<typeof mapConceptForecastInputs>[0][number]['facts'];
 

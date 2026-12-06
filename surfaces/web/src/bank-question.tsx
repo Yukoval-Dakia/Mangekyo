@@ -1,5 +1,5 @@
-import type { AssessmentRelease } from '../../../modules/activity/assessment-values';
-import type { WorkbookSourceQuestionRef } from '../../../modules/activity/workbook-values';
+import type { AssessmentRelease } from '../../../modules/activity/views/assessment-values';
+import type { WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values';
 import { artifactNodes, compileArtifact } from '../../shared/presentation';
 import { isRecord } from '../../shared/presentation/schema';
 import { Message } from './message';

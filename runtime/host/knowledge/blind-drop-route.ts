@@ -1,7 +1,7 @@
 import { createCommandReadContext, factId, isFactUnavailable, type Db } from '../../../kernel/src/host-api.ts';
 import { blindDropAlignmentTemplatePdf } from '../../../modules/capture/blind-drop-alignment.ts';
 import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '../../../modules/capture/intake-operations.ts';
-import { intakeFactType, intakeFileLimit, materialType } from '../../../modules/capture/intake-values.ts';
+import { intakeFactType, intakeFileLimit, materialType } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError, sendJson, submittedWatermark, type StudioRouteKit } from '../core/endpoint-kit.ts';
 import { intakeIdFor, studioHost } from '../core/identity.ts';
 import { captureBlindDrop, readBody, type openIntake } from '../core/intake.ts';

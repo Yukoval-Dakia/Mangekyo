@@ -1,9 +1,9 @@
 import {
   commandId, isJson, type CommandId, type CommandReceipt, type FactId, type Json, type LearnerId, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import { isPlainObject, jsonDeepEqual } from './parse.ts';
+import { isPlainObject, jsonDeepEqual } from './views/parse.ts';
 import { changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
-import { textbookPageFrom, type TextbookReadContext } from './textbook-page.ts';
+import { textbookPageFrom, type TextbookReadContext } from './views/textbook-page.ts';
 import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from './textbook-undo-basis.ts';
 
 const undoWrite = 'content.undoTextbookWrite';

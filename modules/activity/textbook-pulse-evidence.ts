@@ -5,25 +5,25 @@ import {
 } from '@mangekyo/kernel';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind, openKnowledgeEdgeRevision,
-} from '@mangekyo/module-content/facts/knowledge-edge';
-import type { KnowledgeReadAccess } from '@mangekyo/module-content/facts/knowledge-reads';
+} from '@mangekyo/module-content/views/knowledge-edge';
+import type { KnowledgeReadAccess } from '@mangekyo/module-content/views/knowledge-reads';
 import {
   readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion,
   type TextbookPulseBlockProof, type TextbookPulseObservation,
-} from '@mangekyo/module-content/facts/textbook-mastery-pulse';
-import type { CognitionOutput } from '@mangekyo/module-learner/facts/retention';
-import type { projectTextbookMastery } from '@mangekyo/module-learner/facts/textbook-mastery';
+} from '@mangekyo/module-content/views/textbook-mastery-pulse';
+import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import type { projectTextbookMastery } from '@mangekyo/module-learner/views/textbook-mastery';
 import {
   readActivitySubmissionBirth, workbookLinkCandidates, workbookWitnessesBy,
   type ActivityEvidenceReadScope,
 } from './evidence-read.ts';
-import { posttestIssuanceType, posttestSubmissionType } from './retention-posttest.ts';
+import { posttestIssuanceType, posttestSubmissionType } from './views/retention-posttest.ts';
 import { sourceReference } from './source-values.ts';
 import { allowsPurpose, busWitnessOf, isInt32Revision, isTick, isUlid, optionalRecord, tryOr } from './validation.ts';
 import { activityEvidenceSlice, type ActivityEvidenceObservation } from './views/evidence.ts';
 import { workbookWitnessReader } from './workbook-backtrace-values.ts';
 import type { workbookEvidenceReader } from './workbook-evidence-reader.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType, workbookRequestId } from './workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType, workbookRequestId } from './views/workbook-values.ts';
 
 type PulseConceptAccess = Omit<KnowledgeReadAccess, 'reopenLegacyQuestion'> & {
   readonly reopenLegacyQuestion?: (pin: { id: string; rev: number }) => Promise<boolean>;

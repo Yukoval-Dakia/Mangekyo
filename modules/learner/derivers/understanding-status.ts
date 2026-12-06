@@ -3,7 +3,7 @@
 // outcome. The raw-evidence-only reflection guard (anti-echo-chamber) is
 // inherited from playbook.ts unchanged.
 import { defineDeriver, factId } from '@mangekyo/kernel';
-import { openWitness } from '../memory-evidence.ts';
+import { openWitness } from '../views/memory-evidence.ts';
 import { openReflection, playbook, playbookGardeningProposal, playbookType, readPlaybookLift,
   understandingStatusType, verifiedStatus } from '../playbook.ts';
 

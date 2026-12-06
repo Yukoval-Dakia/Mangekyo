@@ -2,11 +2,11 @@ import { commandId, factId, mapKernelError, readAvailable, type CommandHooks, ty
 import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody, releasePracticeFeedbackCommand, sealedPracticePurpose } from '../../../modules/activity/sealed-practice.ts';
-import { saveWorkbookPaperCommand, workbookRequestId } from '../../../modules/activity/workbook-values.ts';
-import { arithmeticQuestionId, openArithmeticPractice } from '../../../modules/content/arithmetic-practice.ts';
-import { assetType } from '../../../modules/content/asset.ts';
+import { saveWorkbookPaperCommand, workbookRequestId } from '../../../modules/activity/views/workbook-values.ts';
+import { arithmeticQuestionId, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
 import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../../modules/content/generated-practice.ts';
-import { saveQuestionCommand } from '../../../modules/content/question-writes.ts';
+import { saveQuestionCommand } from '../../../modules/content/views/question-writes.ts';
 import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost } from '../core/index.ts';
 import { grantsPurpose, isPositiveInt } from './shared.ts';
 

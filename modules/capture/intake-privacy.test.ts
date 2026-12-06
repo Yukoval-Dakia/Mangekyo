@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { parseIntakePrivacy } from './intake-operations.ts';
 import captureIntake from './commands/intake.ts';
-import { intakePurposes, retainedWithoutExtraction } from './intake-values.ts';
+import { intakePurposes, retainedWithoutExtraction } from './views/intake-document.ts';
 
 it('defaults to storage and gives retained turn-only input no teaching or research purpose', () => {
   const base = {

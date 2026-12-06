@@ -5,7 +5,7 @@ import posttest from '@mangekyo/module-activity/facts/retention-posttest-submiss
 import turn from '@mangekyo/module-activity/facts/turn';
 import workbook from '@mangekyo/module-activity/facts/workbook-attempt';
 import intake from '@mangekyo/module-capture/facts/intake';
-import { parseTextbookPage, textbookPageType } from '@mangekyo/module-content/facts/textbook-page';
+import { parseTextbookPage, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import type { ActivityCitation } from './understanding.ts';
 import { retentionReviewPermission, retentionReviewPermissionType } from './research.ts';
 

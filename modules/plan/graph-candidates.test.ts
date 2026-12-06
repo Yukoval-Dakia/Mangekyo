@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectGraphConceptSources, indexRecordFlowSnapshot, projectAgentRecordFlow,
   projectLearnerModelFlowSignals, projectRecordFlow, type RawFlowDerivation,
-} from '../learner/record-flow.ts';
+} from '../learner/views/record-flow.ts';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import { projectGraphAndBankCandidates } from './graph-candidates.ts';
 import type { PlanRule } from './rules.ts';

@@ -1,8 +1,8 @@
 import {
   AssetBasisError, assetType, parseAsset, parseTextbookReference, questionPrompt,
   type AssetBasis, type AssetReadContext, type AssetReference,
-} from './asset.ts';
-import { fields, hasPurpose, record } from './parse.ts';
+} from './views/asset-contract.ts';
+import { fields, hasPurpose, record } from './views/parse.ts';
 import { projectPublicCaptureMaterial } from './question-public-capture.ts';
 
 function sourceReference(learner: AssetReadContext['learner'], ref: string, basis: readonly AssetBasis[]) {

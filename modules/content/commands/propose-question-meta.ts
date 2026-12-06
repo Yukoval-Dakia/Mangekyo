@@ -1,10 +1,10 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { assetType, checkQuestionTeachingSources, checkTextbookBasis, mergeTextbookBasis, type AssetBasis } from '../asset.ts';
-import { hasPurpose } from '../parse.ts';
+import { assetType, checkQuestionTeachingSources, checkTextbookBasis, mergeTextbookBasis, type AssetBasis } from '../views/asset-contract.ts';
+import { hasPurpose } from '../views/parse.ts';
 import { sameEffectInput } from '../question-effects.ts';
 import { pinQuestionHintSource } from '../question-meta-source.ts';
-import { questionSolutionKey, questionTagKey, readQuestionMetaForUpdate, validateQuestionMetaReferences } from '../question-state.ts';
-import { parseQuestionMetaProposal, proposeQuestionMetaCommand } from '../question-writes.ts';
+import { questionSolutionKey, questionTagKey, readQuestionMetaForUpdate, validateQuestionMetaReferences } from '../views/question-state.ts';
+import { parseQuestionMetaProposal, proposeQuestionMetaCommand } from '../views/question-writes.ts';
 
 export default defineCommand({
   type: proposeQuestionMetaCommand, destructive: true, schema: { parse: parseQuestionMetaProposal },

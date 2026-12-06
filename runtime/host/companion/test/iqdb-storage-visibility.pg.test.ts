@@ -1,11 +1,11 @@
 import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
 import { commandId, factId, type FactId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
-import { intakeConceptId, intakeQuestionId } from '../../../../modules/content/intake-question-bank.ts';
+import { intakeConceptId, intakeQuestionId } from '../../../../modules/content/views/intake-question-bank.ts';
 import { buildNodePracticeInput } from '../../../../modules/activity/node-practice-candidates.ts';
-import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '../../../../modules/content/asset.ts';
-import { readAuthorizedKnowledgeGraph } from '../../../../modules/content/knowledge-graph-overview.ts';
-import { selectQuestionsForConceptNode } from '../../../../modules/plan/node-practice.ts';
+import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '../../../../modules/content/views/asset-contract.ts';
+import { readAuthorizedKnowledgeGraph } from '../../../../modules/content/views/knowledge-graph-overview.ts';
+import { selectQuestionsForConceptNode } from '../../../../modules/plan/views/node-practice.ts';
 import { projectQuestionPrompt } from '../../../../modules/content/question-verification.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';

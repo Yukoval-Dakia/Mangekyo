@@ -6,12 +6,12 @@ import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../exec
 import { readConceptAttemptEvidence } from '../activity/concept-evidence.ts';
 import { graphMasterySources } from '../activity/graph-mastery-evidence.ts';
 import { conceptLinksFromSnap, selectionEvidenceRows } from '../../runtime/host/knowledge/iqdb.ts';
-import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from './evidence-slice-v2.ts';
+import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from './views/evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from './knowledge-mastery.ts';
-import { buildSelectionEvidenceSlice, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan } from './question-selection.ts';
-import { FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow, type RawFlowFact } from './record-flow.ts';
-import { readConceptMastery, type TextbookMasteryEvidenceAnchor, type TextbookMasteryScope } from './textbook-mastery.ts';
-import { defaultRetentionMethod, freezeCognition, independentRetentionEvidence, retentionSlice, type CognitionOutput, type RetentionInput } from './retention.ts';
+import { buildSelectionEvidenceSlice, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan } from './views/question-selection.ts';
+import { FLOW_FACT_TYPES, indexRecordFlowSnapshot, projectRecordFlow, type RawFlowFact } from './views/record-flow.ts';
+import { readConceptMastery, type TextbookMasteryEvidenceAnchor, type TextbookMasteryScope } from './views/textbook-mastery.ts';
+import { defaultRetentionMethod, freezeCognition, independentRetentionEvidence, retentionSlice, type CognitionOutput, type RetentionInput } from './views/retention.ts';
 import { retentionBaseline, summarizeRetentionReplay } from './retention-replay.ts';
 import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases, type RetentionReplayCases } from './shadow-calibration-pk.ts';
 

@@ -2,13 +2,13 @@ import { factId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, freezeQuestionAssessment, parseTextbookBasis,
   publicQuestionBlocks, questionAsset, sameJsonValue, type QuestionAsset,
-} from '@mangekyo/module-content/facts/asset-contract';
+} from '@mangekyo/module-content/views/asset-contract';
 import {
   projectPublicCaptureMaterial, projectQuestionPrompt, publicQuestionImage, questionTopologyInputs, readQuestionPartMaterial,
-} from '@mangekyo/module-content/facts/question-release';
+} from '@mangekyo/module-content/views/question-release';
 import { anchoredWorkbookSlots, type PdfContent, type PdfCropRef, type PdfDiagram, type PdfPrintPiece } from './anchored-pdf.ts';
 import { captureObject, captureRef, captureText } from './parse.ts';
-import { intakeWorkbookDiagram, readIntakeWorkbookDiagram } from './intake-question-cards.ts';
+import { intakeWorkbookDiagram, readIntakeWorkbookDiagram } from './views/intake-question-cards.ts';
 
 type Projection = Extract<Awaited<ReturnType<typeof projectQuestionPrompt>>, { kind: 'ready' }>['content'];
 type PublicBlock = NonNullable<Projection['blocks']>[number];

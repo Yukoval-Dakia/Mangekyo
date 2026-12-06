@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import { freezeQuestionAssessment, questionAsset } from '@mangekyo/module-content/facts/asset-contract';
-import { projectQuestionPrompt } from '@mangekyo/module-content/facts/question-release';
+import { freezeQuestionAssessment, questionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { projectQuestionPrompt } from '@mangekyo/module-content/views/question-release';
 import { evaluateBankCriterion, frozenWorkbookSubmission } from './question-assessment.ts';
-import { gradeWorkbook, workbookAttemptRequest, workbookQuestionView, type WorkbookBankQuestion } from './workbook-values.ts';
+import { gradeWorkbook, workbookAttemptRequest, workbookQuestionView, type WorkbookBankQuestion } from './views/workbook-values.ts';
 
 const ref = { id: factId('01KFS4AAA00000000000000020'), rev: 1 as Revision };
 const diagram = { kind: 'diagram', segments: [{ from: [0.2, 0.3], to: [0.8, 0.3], style: 'dashed' }] };

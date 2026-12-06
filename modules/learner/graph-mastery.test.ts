@@ -6,9 +6,9 @@ import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { id, learner, seed, use } from './test/facts.ts';
-import { projectGraphConceptMastery } from './graph-mastery.ts';
-import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './textbook-mastery.ts';
-import type { CognitionOutput, PythonRetentionMethod } from './retention.ts';
+import { projectGraphConceptMastery } from './views/graph-mastery.ts';
+import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './views/textbook-mastery.ts';
+import type { CognitionOutput, PythonRetentionMethod } from './views/retention.ts';
 
 const asOf = '2026-01-02T00:00:00.000Z', watermark = '10' as Tick;
 const scope = { learner, purpose: 'teaching', recipientId: 'graph', asOf, clockWatermark: watermark };

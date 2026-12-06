@@ -1,9 +1,9 @@
 import type { FactId, JsonObject, QuestionMetaStickyFieldKeyWire, Revision } from '@mangekyo/kernel';
-import { assetType, type AssetBasis } from '@mangekyo/module-content/facts/asset-contract';
-import { compareText, purposeAllowed } from '@mangekyo/module-content/facts/content-guard';
-import { jsonDeepEqual } from '@mangekyo/module-content/facts/parse';
-import { parseQuestionMetaProposal } from '@mangekyo/module-content/facts/question-writes';
-import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from '@mangekyo/module-content/facts/question-state';
+import { assetType, type AssetBasis } from '@mangekyo/module-content/views/asset-contract';
+import { compareText, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { jsonDeepEqual } from '@mangekyo/module-content/views/parse';
+import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-writes';
+import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 
 export type QuestionMetaGap = 'missing_target_skill' | 'missing_discriminator' | 'missing_hint_ladder' | 'missing_time_calibration';
 export type QuestionMetaStickyFieldKey = QuestionMetaStickyFieldKeyWire;

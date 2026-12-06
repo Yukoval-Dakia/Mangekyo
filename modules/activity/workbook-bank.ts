@@ -1,11 +1,11 @@
 import { factId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   checkQuestionTeachingSources, checkSharedMaterialProvenance, formatQuestionPromptWithSharedMaterials,
   frozenBankQuestionBasis, questionAsset, type TextbookBasis,
-} from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/facts/question-release';
-import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial } from '@mangekyo/module-content/views/question-release';
+import { assessmentRelease, type AssessmentRelease } from './views/assessment-values.ts';
 import { validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, memoAsync } from './validation.ts';
 import { bankTextRubric, workbookGradingConstraints } from './workbook-grading-rules.ts';
@@ -13,7 +13,7 @@ import {
   sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookBankQuestion, type WorkbookPaper, type WorkbookSourceQuestionRef,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export function includesBankReferences(value: unknown) {
   const questions = (value as { questions?: unknown } | null)?.questions;

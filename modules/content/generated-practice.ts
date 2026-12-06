@@ -1,5 +1,5 @@
 import { randomInt, type ReadTransaction } from '@mangekyo/kernel';
-import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1 } from './arithmetic-practice.ts';
+import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1 } from './views/arithmetic-practice.ts';
 export class PracticeAdmissionError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }

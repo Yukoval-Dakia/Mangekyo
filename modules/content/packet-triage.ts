@@ -1,7 +1,7 @@
 import { defineCommand, defineFact, factId, isFactNotFound, type FactWrite, type Json } from '@mangekyo/kernel';
-import { pushMapValue } from './content-guard.ts';
+import { pushMapValue } from './views/content-guard.ts';
 import { isTopicOutOfSyllabus, type ExamSpecFreshness, type ExamSpecProfile } from './exam-spec.ts';
-import { compact } from './parse.ts';
+import { compact } from './views/parse.ts';
 
 export const PACKET_TRIAGE_VERSION = 'packet_triage@1' as const;
 export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;

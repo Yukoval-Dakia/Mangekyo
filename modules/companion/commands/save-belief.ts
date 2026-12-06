@@ -1,4 +1,4 @@
-import {studyObjectBasisDigest} from '@mangekyo/module-activity/facts/current-object';
+import {studyObjectBasisDigest} from '@mangekyo/module-activity/views/current-object';
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { beliefInput, originalHypothesisObject, matchesBeliefEvidence, saveBeliefCommand } from '../belief.ts';
 import { claimRef, ClaimInputError, matchesClaimEvidence, writeTurnClaims } from '../claim.ts';

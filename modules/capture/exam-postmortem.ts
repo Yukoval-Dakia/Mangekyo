@@ -1,5 +1,5 @@
 import { paperLossKinds, type PaperLossKind, type PaperProcessPage } from './paper-process.ts';
-import { executionChecks, type PaperProcessAssessment } from './paper-process-assessment.ts';
+import { executionChecks, type PaperProcessAssessment } from './views/paper-process-assessment.ts';
 
 const labels = {
   quick_recovery: '零新知识白捡分', partial_credit: '残局抢分带',

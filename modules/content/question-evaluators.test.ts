@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
-import type { AssessmentCriterion } from './assessment-values.ts';
+import type { AssessmentCriterion } from './views/assessment.ts';
 import {
   evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, numericEquivalenceEvaluator,
   topologyEquivalenceEvaluator, validateExtendedQuestionCriterion,

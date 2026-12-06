@@ -1,11 +1,11 @@
 import { isFactUnavailable, readable, type FactId, type FactRef, type ReadContext } from '@mangekyo/kernel';
-import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/facts/intake-document';
-import { assessPaperProcess, wisePaperFeedback, type PaperProcessAssessment } from '@mangekyo/module-capture/facts/paper-process-assessment';
-import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, type QuestionAsset } from '@mangekyo/module-content/facts/asset-contract';
-import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '@mangekyo/module-content/facts/intake-answer-reference';
-import { intakeQuestionFullPrompt, intakeQuestionId } from '@mangekyo/module-content/facts/intake-question-bank';
-import { openQuestionForRelease, readQuestionState } from '@mangekyo/module-content/facts/question-release';
-import { assessmentSubmission, type AssessmentAnswerValue, type AssessmentRelease } from './assessment-values.ts';
+import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { assessPaperProcess, wisePaperFeedback, type PaperProcessAssessment } from '@mangekyo/module-capture/views/paper-process-assessment';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceType } from '@mangekyo/module-content/views/intake-answer-reference';
+import { intakeQuestionFullPrompt, intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
+import { openQuestionForRelease, readQuestionState } from '@mangekyo/module-content/views/question-release';
+import { assessmentSubmission, type AssessmentAnswerValue, type AssessmentRelease } from './views/assessment-values.ts';
 import { evaluateBankCriterion, isCodeTestSuiteCriterion, isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
 import { allowsPurpose } from './validation.ts';
 

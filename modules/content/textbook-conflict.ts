@@ -1,7 +1,7 @@
 import { FactNotFoundError, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { fields, hasPurpose, pageId, record, revision } from './parse.ts';
+import { fields, hasPurpose, pageId, record, revision } from './views/parse.ts';
 import { applyTextbookRevision, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
-import { checkTextbookBasis, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext } from './textbook-page.ts';
+import { checkTextbookBasis, textbookPageFrom, verifyTextbookBodyReference, type TextbookReadContext } from './views/textbook-page.ts';
 
 export const textbookConflictType = 'content.textbookConflict';
 

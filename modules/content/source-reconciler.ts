@@ -1,5 +1,5 @@
 import { AUTHORITY_TIER_RANK, type AuthorityTier } from './exam-spec.ts';
-import { charBigramJaccard, normalizeTextKey } from './parse.ts';
+import { charBigramJaccard, normalizeTextKey } from './views/parse.ts';
 
 export const SOURCE_RECONCILER_VERSION = 'source_reconciler@1' as const;
 export type SourceMaterialKind = 'official_syllabus' | 'textbook' | 'teacher_ppt' | 'coaching_handout' | 'learner_note';

@@ -13,7 +13,7 @@ import {
   type InteractiveNodeV2,
   type ViewNode,
 } from './index.ts';
-import { assessmentSubmission, type AssessmentRelease } from '../../../modules/activity/assessment-values.ts';
+import { assessmentSubmission, type AssessmentRelease } from '../../../modules/activity/views/assessment-values.ts';
 import { isRecord } from './schema.ts';
 import { exerciseView, operationLocks, type HostStateV1 } from './mount.ts';
 

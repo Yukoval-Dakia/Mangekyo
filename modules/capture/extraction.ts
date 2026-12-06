@@ -1,6 +1,6 @@
 import type { EffectReceipt, EffectRequest, FactId, FactSnapshot, GatherContext, GatherInput, Outcome, ReadContext } from '@mangekyo/kernel';
-import { questionPrompt, sameJsonValue, type QuestionAsset } from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease } from '@mangekyo/module-content/facts/question-release';
+import { questionPrompt, sameJsonValue, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease } from '@mangekyo/module-content/views/question-release';
 import { captureObject, captureRef, captureText } from './parse.ts';
 import { captureSourceType, requireSourceCropPage, sourceEnvelope, sourceBlocks, validSourceCropPage,
   type Block, type SourceEnvelope } from './source.ts';

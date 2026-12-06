@@ -1,9 +1,9 @@
 import type { FactId, JsonObject } from '@mangekyo/kernel';
-import { intakeDocument } from '@mangekyo/module-capture/facts/intake-document';
-import { isRedPenError, projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intake-question-cards';
-import { intakeQuestionId } from '@mangekyo/module-content/facts/intake-question-bank';
-import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import { questionPartMembership, type ConceptMasteryState, type NodePracticeCandidate, type SelectNodePracticeInput } from '@mangekyo/module-plan/facts/node-practice';
+import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { isRedPenError, projectIntakeQuestionCards } from '@mangekyo/module-capture/views/intake-question-cards';
+import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
+import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { questionPartMembership, type ConceptMasteryState, type NodePracticeCandidate, type SelectNodePracticeInput } from '@mangekyo/module-plan/views/node-practice';
 import type { ConceptEvidenceRow } from './concept-evidence.ts';
 
 type NodePracticeQuestionBase = { readonly id: FactId; readonly rev: number; readonly prompt: string; readonly isRedPenError?: boolean };

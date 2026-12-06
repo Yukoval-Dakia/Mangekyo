@@ -1,9 +1,9 @@
 import type { FactId, FactSnapshot } from '@mangekyo/kernel';
-import { parseAsset, type Asset } from '@mangekyo/module-content/facts/asset-contract';
-import { parseKnowledgeEdge } from '@mangekyo/module-content/facts/knowledge-edge';
+import { parseAsset, type Asset } from '@mangekyo/module-content/views/asset-contract';
+import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type {
   ArchetypeClusterArchetypeInput, ArchetypeClusterEdgeInput, ArchetypeClusterQuestionInput, ArchetypeFoldingMastery,
-} from '@mangekyo/module-content/facts/archetype-folding';
+} from '@mangekyo/module-content/views/archetype-folding';
 import { asRecord } from './validation.ts';
 
 export type QuestionPastWorkMetadata = {

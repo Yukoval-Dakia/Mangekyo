@@ -1,6 +1,6 @@
 import type { JsonObject, Revision } from '@mangekyo/kernel';
-import { publicQuestionBlocks, type Block, type QuestionAsset } from '../asset.ts';
-import { pushMapValue } from '../content-guard.ts';
+import { publicQuestionBlocks, type Block, type QuestionAsset } from './asset-contract.ts';
+import { pushMapValue } from './content-guard.ts';
 
 export const questionStructureVersion = 'question-structure@1' as const;
 const maxParts = 32;

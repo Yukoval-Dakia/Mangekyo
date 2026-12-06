@@ -1,12 +1,12 @@
-import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factId, listFactIds, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
-import type { AssessmentResult } from './assessment-values.ts';
+import type { AssessmentResult } from './views/assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { openFactOrNull } from './validation.ts';
 import {
   currentWorkbookScore, workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary, type ReviewEntry,
 } from './views/workbook.ts';
-import { projectWorkbookAttemptAttachments } from './workbook-attachments.ts';
+import { projectWorkbookAttemptAttachments } from './views/workbook-attachments.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import {
   openWorkbookCorrectionSource, sameWorkbookCorrectionAttempt, workbookCorrectionItems, type readWorkbookCorrections,
@@ -15,7 +15,7 @@ import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch,
   type WorkbookAttempt, type WorkbookDetail, type WorkbookPaper, type WorkbookQuestionView,
   type WorkbookRubricAssessmentView, type WorkbookSourceView, type WorkbookSummary,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export {
   formalDiagnosisSummary, ridingReview, workbookDiagnosisView,

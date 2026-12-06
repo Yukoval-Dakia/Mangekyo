@@ -1,6 +1,6 @@
 import type { CanonicalEvidenceSliceV2, ConceptGraphNodeV2, EvidenceEventV1, EvidenceEventV2, Tick } from '@mangekyo/kernel';
-import { buildCanonicalEvidenceSliceV2, eventAttributionStatus, type EvidenceSliceAuthorizationV2 } from './evidence-slice-v2.ts';
-import type { RetentionForecast, RetentionObservation, RetentionTarget } from './retention.ts';
+import { buildCanonicalEvidenceSliceV2, eventAttributionStatus, type EvidenceSliceAuthorizationV2 } from './views/evidence-slice-v2.ts';
+import type { RetentionForecast, RetentionObservation, RetentionTarget } from './views/retention.ts';
 import { evaluateShadowCalibrationPk, type RetentionReplaySummary } from './shadow-calibration-pk.ts';
 import { ULID_RE } from './views/mastery.ts';
 

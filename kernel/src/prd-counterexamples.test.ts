@@ -6,7 +6,7 @@ import { runEffect } from './work/effects.ts';
 import { loadStudioTestModule } from '../../runtime/host/companion/test/modules.ts';
 import { mergeLayeredSource } from '../../modules/capture/extraction.ts';
 import { sourceEnvelope, sourceBlocks } from '../../modules/capture/source.ts';
-import { workbookAttempt } from '../../modules/activity/workbook-values.ts';
+import { workbookAttempt } from '../../modules/activity/views/workbook-values.ts';
 import { planToday } from '../../modules/plan/today.ts';
 import { mergePackCandidatesWithCompletion } from '../../modules/plan/organizer-slice.ts';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../test/prd-counterexamples.ts';

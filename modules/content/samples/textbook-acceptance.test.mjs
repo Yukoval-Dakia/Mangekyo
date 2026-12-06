@@ -5,12 +5,12 @@ import { openKnowledgeEntity, openKnowledgeName } from '@mangekyo/module-content
 import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/question-authoring';
 import { gather, openQuestionMetaDraft, questionKey, questionMetaDeriver, questionMetaEffectResult, questionMetaType,
   readQuestionHintLevel, settle } from '@mangekyo/module-content/question-meta';
-import { proposeQuestionMetaCommand, saveQuestionCommand } from '../question-writes.ts';
+import { proposeQuestionMetaCommand, saveQuestionCommand } from '../views/question-writes.ts';
 import graph from './graph-evolution.json' with { type: 'json' };
 
 export default async function exerciseContent(fixture, decideProposal) {
   const { db, learner, load, send, sendCompanion, stableId, assert, read, current, content, hooks } = fixture;
-  const { openTextbookBlock } = await load('modules/content/textbook-page.ts');
+  const { openTextbookBlock } = await load('modules/content/views/textbook-page.ts');
   const { openTextbookConflict } = await load('modules/content/textbook-conflict.ts');
   const { previewTextbookRevision, selectTextbookEdits } = await load('modules/content/textbook-edits.ts');
   const idFor = name => stableId('textbook-acceptance', name);

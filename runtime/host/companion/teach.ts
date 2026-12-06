@@ -1,7 +1,7 @@
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
-import type { StudyMethodPlanInstance } from '@mangekyo/module-content/facts/study-method-template';
+import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { embedTextsLocal } from '../../../executors/memory-engine/embedding-client.ts';
 import { recordMemoryUtilization, recordTeachingMemoryUse } from '../../../executors/memory-engine/utilization.ts';
 import { executeCompanionTurn } from '../../../executors/teaching/skills/companion-skill.ts';

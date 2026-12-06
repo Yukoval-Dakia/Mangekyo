@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
-import { readFrozenQuestionText, readSubmittedFeedback } from '@mangekyo/module-activity/facts/workbook-study-source';
-import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/facts/vocab-deck';
+import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
+import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { commandId, factId, type CommandHooks, type Db, type DbTransaction, type Json, type ReadContext, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
@@ -12,7 +12,7 @@ import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-
 import { eraseVocabDeckPlan } from '../../../modules/learner/memorize-erasure.ts';
 import * as memPrep from './memorize-host-prepare.ts';
 import * as memRead from '../../../modules/learner/memorize-read.ts';
-import type { CognitionOutput } from '../../../modules/learner/retention.ts';
+import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
 import { markStudyText, withdrawStudyMark, type StudyReaders } from '../../../modules/learner/study-mark.ts';
 import { projectFaultMicrocardDrips } from '../../../modules/plan/asymmetric-recipe.ts';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';

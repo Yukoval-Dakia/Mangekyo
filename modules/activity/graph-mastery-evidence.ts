@@ -2,14 +2,14 @@ import {
   isFactUnavailable, listFactIds,
   type BusWitness, type CanonicalEvidenceSliceV2, type FactId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
-import { intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
-import type { KnowledgeGraphMastery } from '@mangekyo/module-content/facts/knowledge-graph-overview';
-import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/facts/graph-mastery';
-import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/facts/retention';
-import type { TextbookMasteryScope, TextbookMasterySources } from '@mangekyo/module-learner/facts/textbook-mastery';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
+import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/views/retention';
+import type { TextbookMasteryScope, TextbookMasterySources } from '@mangekyo/module-learner/views/textbook-mastery';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
-import { posttestSubmissionType } from './retention-posttest.ts';
+import { posttestSubmissionType } from './views/retention-posttest.ts';
 import { busWitnessOf } from './validation.ts';
 import { activityEvidenceSlice } from './views/evidence.ts';
 

@@ -16,7 +16,7 @@ import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaperType,
   workbookRubricAssessment, workbookRubricAssessmentType, workbookRubricAssessmentVersion,
   type WorkbookRubricAssessment, type WorkbookRubricAssessmentView,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 export type { AuthorizedExamTimeValueBundle } from './exam-time-value.ts';
 export { readActivityHelpEvents, readActivitySubmissionBirth } from './evidence-read.ts';

@@ -1,7 +1,7 @@
-import { readWorkbookAppealGrades } from '@mangekyo/module-learner/facts/workbook-appeal-grade';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { readable, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
-import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/facts/intake-question-cards';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/views/intake-question-cards';
 import { readCapturedPaperGrades, type CapturedPaperGrades } from './captured-paper-grade.ts';
 import { materialType, textMaterial } from './library-values.ts';
 import { allowsPurpose, optionalRecord, parseEnum, tryOr } from './validation.ts';
@@ -11,7 +11,7 @@ import { sameWorkbookCorrectionAttempt, workbookCorrection, workbookCorrectionTy
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   workbookRubricAssessment, workbookRubricAssessmentType, WorkbookSourceMismatch, type WorkbookRubricAssessmentView,
-} from './workbook-values.ts';
+} from './views/workbook-values.ts';
 
 const todayModes = ['any', 'one-hand', 'voice'] as const;
 

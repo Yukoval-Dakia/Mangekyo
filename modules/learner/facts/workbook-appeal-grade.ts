@@ -1,4 +1,4 @@
 import { defineFact } from '@mangekyo/kernel';
-import { workbookAppealGrade, workbookAppealGradeType } from '../workbook-appeal-grade.ts';
+import { workbookAppealGrade, workbookAppealGradeType } from '../views/workbook-appeal-grade.ts';
 
 export default defineFact({ type: workbookAppealGradeType, schema: { parse: workbookAppealGrade } });

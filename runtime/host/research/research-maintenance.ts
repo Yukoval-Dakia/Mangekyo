@@ -13,15 +13,15 @@ import {
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect } from '../../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { listMemoryHolds } from './research-reads.ts';
 import { researchPurpose } from '../../../modules/companion/research.ts';
-import { checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields } from '../../../modules/content/asset.ts';
-import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../../modules/content/knowledge-edge.ts';
+import { checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields } from '../../../modules/content/views/asset-contract.ts';
+import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
-import { parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState } from '../../../modules/content/question-state.ts';
+import { parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState } from '../../../modules/content/views/question-state.ts';
 import { buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, type AuthoringWitnessInput } from '../../../modules/content/textbook-authoring.ts';
-import { textbookPageFrom, textbookPageType } from '../../../modules/content/textbook-page.ts';
+import { textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
 import {

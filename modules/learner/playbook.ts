@@ -1,6 +1,6 @@
 import { factId, type DerivationSnapshot, type FactId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { allows, integer, openWitness, record, text, witnessList, type Witness } from './memory-evidence.ts';
-import { preSubmitRevisionWitness } from './pre-submit-process.ts';
+import { allows, integer, openWitness, record, text, witnessList, type Witness } from './views/memory-evidence.ts';
+import { preSubmitRevisionWitness } from './views/pre-submit-process.ts';
 
 export const playbookType = 'learner.playbook';
 export const interventionLiftType = 'learner.interventionLift';

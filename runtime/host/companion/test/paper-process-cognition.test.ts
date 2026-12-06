@@ -3,9 +3,9 @@ import { createPythonDeriverHost } from '../../../../executors/python-deriver/ho
 import { createAuthorizedFactReader, derivationId, factId, readLearnerClock } from '../../../../kernel/src/host-api.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { closedPosttest, issuePosttestCommand } from '../../../../modules/activity/retention-posttest.ts';
-import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '../../../../modules/activity/workbook-values.ts';
-import { correctIntakeCommand } from '../../../../modules/capture/intake-values.ts';
+import { closedPosttest, issuePosttestCommand } from '../../../../modules/activity/views/retention-posttest.ts';
+import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '../../../../modules/activity/views/workbook-values.ts';
+import { correctIntakeCommand } from '../../../../modules/capture/views/intake-document.ts';
 import { paperReturnCaptureInput } from '../../../../modules/capture/paper.ts';
 import type { PaperProcessPage, PaperProcessStep } from '../../../../modules/capture/paper-process.ts';
 import { parseStructuredPaperOcr, structuredPaperToDrafts } from '../../../../modules/capture/vision-paper-ocr.ts';

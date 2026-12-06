@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { assetType, parseAsset } from '../asset.ts';
-import { fields, pageId, purposeList, record, revision } from '../parse.ts';
+import { assetType, parseAsset } from '../views/asset-contract.ts';
+import { fields, pageId, purposeList, record, revision } from '../views/parse.ts';
 
 export default defineCommand({
   type: 'content.saveDisciplineContext', destructive: true,

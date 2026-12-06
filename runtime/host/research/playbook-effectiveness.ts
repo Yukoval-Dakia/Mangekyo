@@ -3,7 +3,7 @@ import {
   type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { openWitness } from '../../../modules/learner/memory-evidence.ts';
+import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
 import { governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift } from '../../../modules/learner/playbook.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { createExternalSourceGuard } from '../core/context.ts';

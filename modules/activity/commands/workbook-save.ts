@@ -1,17 +1,17 @@
 import { defineCommand, factId, isJson, stableId } from '@mangekyo/kernel';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/facts/intake-document';
-import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/facts/intake-question-cards';
-import { openArithmeticPractice } from '@mangekyo/module-content/facts/arithmetic-practice';
-import { assetType, questionAsset, questionPrompt } from '@mangekyo/module-content/facts/asset-contract';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
+import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { assetType, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import { storagePurpose, textMaterial } from '../library-values.ts';
-import { closedPosttest, retentionPaper, retentionPaperType, retentionTeachingPurpose } from '../retention-posttest.ts';
+import { closedPosttest, retentionPaper, retentionPaperType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
 import { arithmeticPracticePaper, arithmeticPracticePaperId, practiceCustody, practiceCustodyId, practiceCustodyType, sealedPracticePurpose } from '../sealed-practice.ts';
 import { isPositiveRevision, tryOr } from '../validation.ts';
 import { creation, object } from '../values.ts';
 import { freezeWorkbookBank } from '../workbook-bank.ts';
 import {
   saveWorkbookPaperCommand, workbookAssessmentPurpose, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookQuestion,
-} from '../workbook-values.ts';
+} from '../views/workbook-values.ts';
 import { workspaceEntry, workspaceEntryType } from '../workspace-values.ts';
 
 function matchesWorkspaceQuestion(entry: ReturnType<typeof workspaceEntry>, question: WorkbookQuestion): boolean {

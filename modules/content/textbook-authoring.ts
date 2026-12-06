@@ -1,8 +1,8 @@
 import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
-import { contentStableId } from './knowledge-entity.ts';
-import { endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse } from './knowledge-edge.ts';
-import { compact, safeSlice, storable, ulidPattern } from './parse.ts';
-import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './textbook-page.ts';
+import { contentStableId } from './views/knowledge-entity.ts';
+import { endpointKindByAssetKind, endpointKindsByFactType, parseEdgeWrite, type KnowledgeEndpointKind, type KnowledgeSourceUse } from './views/knowledge-edge.ts';
+import { compact, safeSlice, storable, ulidPattern } from './views/parse.ts';
+import { parseTextbookBasis, parseTextbookPage, type TextbookBasis, type TextbookBlock } from './views/textbook-page.ts';
 import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 
 export class TextbookAuthoringNotFoundError extends Error {

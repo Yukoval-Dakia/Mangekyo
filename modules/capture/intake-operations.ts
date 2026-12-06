@@ -8,11 +8,11 @@ import {
   intakeResearchPermission, intakeRetention, intakeTextLimit, intakeTitle, IntakeVisionRetryConflict,
   learnerNoteText, materialType, maxIntakePhotoPages, retryVisionIntakeCommand, retryVisionIntakeInput,
   setIntakeResearchCommand, type IntakeOriginal, type IntakePageOriginal,
-} from './intake-values.ts';
+} from './views/intake-document.ts';
 import { projectIntakeMetadata, type IntakeMetadata } from './views/intake-view.ts';
 import { visionOcrSupports } from './vision-paper-ocr.ts';
 import { paperReturnSelection } from './paper.ts';
-import { clientRequest, RequestError } from './request.ts';
+import { clientRequest, RequestError } from './views/request.ts';
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from './source.ts';
 
 type IntakePrivacyInput = { readonly purposePreset?: unknown; readonly expiresAt?: unknown; readonly signal?: AbortSignal | undefined };

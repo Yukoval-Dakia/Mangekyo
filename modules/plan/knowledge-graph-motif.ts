@@ -1,4 +1,4 @@
-import type { KnowledgeEdgeKind, KnowledgeMotifBridge } from '@mangekyo/module-content/facts/knowledge-edge';
+import type { KnowledgeEdgeKind, KnowledgeMotifBridge } from '@mangekyo/module-content/views/knowledge-edge';
 import { clamp, DAY_MS, roundTo } from './validation.ts';
 
 export type KnowledgeHubKind = 'concept' | 'archetype' | 'method';

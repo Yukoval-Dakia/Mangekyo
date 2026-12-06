@@ -1,12 +1,12 @@
 import { createCommandReadContext, FactReadDeniedError, isFactUnavailable, type ExternalSourceCheck, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { reopenControlledHelpBasis } from '../../../modules/activity/help-exposure-values.ts';
-import { retentionTeachingPurpose } from '../../../modules/activity/retention-posttest.ts';
+import { retentionTeachingPurpose } from '../../../modules/activity/views/retention-posttest.ts';
 import type { SourceRefV1 } from '../../../modules/activity/source-values.ts';
 import { workbookEvidenceReader } from '../../../modules/activity/workbook-evidence-reader.ts';
 import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '../../../modules/capture/external-source.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { assetType } from '../../../modules/content/asset.ts';
-import { knowledgeEdgeType, workspaceEntryType } from '../../../modules/content/knowledge-edge.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { knowledgeEdgeType, workspaceEntryType } from '../../../modules/content/views/knowledge-edge.ts';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { readStudioExternalSource } from '../core/external-source-host.ts';

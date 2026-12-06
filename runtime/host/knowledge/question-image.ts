@@ -2,11 +2,11 @@ import { readDocumentImage } from '@mangekyo/executor-document-extraction/image'
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import { digest } from '@mangekyo/executor-document-extraction/original';
 import { createCommandReadContext, factId, type Db, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/host-api.ts';
-import { workbookPaper, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
-import { readIntakeWorkbookDiagram } from '../../../modules/capture/intake-question-cards.ts';
-import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/intake-values.ts';
-import { assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset } from '../../../modules/content/asset.ts';
-import { revision } from '../../../modules/content/parse.ts';
+import { workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { readIntakeWorkbookDiagram } from '../../../modules/capture/views/intake-question-cards.ts';
+import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
+import { assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset } from '../../../modules/content/views/asset-contract.ts';
+import { revision } from '../../../modules/content/views/parse.ts';
 import { publicQuestionImage } from '../../../modules/content/question-public-capture.ts';
 import { studioHost } from '../core/identity.ts';
 import { openIntakeObjects } from '../core/intake-objects.ts';

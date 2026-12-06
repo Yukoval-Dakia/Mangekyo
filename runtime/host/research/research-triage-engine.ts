@@ -8,9 +8,9 @@ import {
   findResearchReviewWork, listPendingReviewTodos, listResearchDeltas, listResearchReviewAttempts,
   readGrantedCorrectionBirth,
 } from './research-reads.ts';
-import { sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/facts/workbook-values';
-import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/facts/evidence-read';
-import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
+import { sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
+import { readActivitySubmissionBirth, workbookLinkCandidates } from '../../../modules/activity/evidence-read.ts';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { bindLinkedCitationRead, questionOrigin } from '../../../modules/companion/activity-evidence.ts';
 import { ClaimInputError } from '../../../modules/companion/claim.ts';
 import {

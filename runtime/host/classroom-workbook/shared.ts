@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
 import * as k from '../../../kernel/src/host-api.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '../../../modules/plan/rules.ts';
 import { externalSourceReadScope, openStudioEndpointHost, RequestError, storageRead, studioLearner, ulidExact } from '../core/index.ts';
 

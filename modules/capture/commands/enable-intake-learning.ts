@@ -2,7 +2,7 @@ import { defineCommand, stableId } from '@mangekyo/kernel';
 import {
   enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeFactType, intakeLearningInput, IntakeLearningConflict,
   intakePurposes, intakeResearchPurpose, materialType, pendingVisionExtraction,
-} from '../intake-values.ts';
+} from '../views/intake-document.ts';
 import { visionOcrSupports } from '../vision-paper-ocr.ts';
 
 export default defineCommand({

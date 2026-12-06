@@ -2,7 +2,7 @@ import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { captureMaterial } from '../../../modules/capture/intake-values.ts';
+import { captureMaterial } from '../../../modules/capture/views/intake-document.ts';
 import { materialType, textMaterial } from '../../../modules/content/text-material.ts';
 import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';
 import * as vc from '../../../modules/learner/vocab-cue.ts';

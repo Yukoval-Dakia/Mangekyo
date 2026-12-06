@@ -3,8 +3,8 @@ import {
   type LearnerId, type ReadContext,
 } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, parseTextbookPage, questionAsset, questionPrompt, textbookPageType,
-  type AssetReference } from '@mangekyo/module-content/facts/asset-contract';
-import { openQuestionForRelease, questionVerificationType } from '@mangekyo/module-content/facts/question-release';
+  type AssetReference } from '@mangekyo/module-content/views/asset-contract';
+import { openQuestionForRelease, questionVerificationType } from '@mangekyo/module-content/views/question-release';
 import {
   captureEpoch, captureInt as integer, captureObject as object, captureRef, captureText as text,
   paperMarker, sha256, sha256FactId, sha256Hex,

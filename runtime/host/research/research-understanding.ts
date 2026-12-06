@@ -6,9 +6,9 @@ import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '.
 import { readActiveTodos } from '../../../kernel/src/work/todo-reads.ts';
 import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '../../../kernel/src/work/todos.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestSubmissionType } from '../../../modules/activity/retention-posttest.ts';
+import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { workbookAttemptType } from '../../../modules/activity/workbook-values.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
 import { claimType } from '../../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';

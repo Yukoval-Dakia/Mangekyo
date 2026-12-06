@@ -1,7 +1,7 @@
 import type { ExternalSourceCheck } from '../../../kernel/src/host-api.ts';
 import { factId, snapshotFactReaders, type FactId, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/index.ts';
 import { bindPulseReader, isTextbookPulseUnavailable, textbookPulseKnowledgeEdges } from '../../../modules/activity/textbook-pulse-evidence.ts';
-import { readTextbookBlockConcepts } from '../../../modules/content/textbook-mastery-pulse.ts';
+import { readTextbookBlockConcepts } from '../../../modules/content/views/textbook-mastery-pulse.ts';
 import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '../../../modules/content/thought-pin.ts';
 import { deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield, type TextbookMinefieldPayload } from '../../../modules/plan/textbook-minefield.ts';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';

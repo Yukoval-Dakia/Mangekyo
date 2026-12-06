@@ -1,5 +1,5 @@
 import { factId, type FactId } from '@mangekyo/kernel';
-import { choice, compact, dedupeStrings, fields, finiteNumber, list, normalizeTextKey, positiveInt, record, requireIso, text } from './parse.ts';
+import { choice, compact, dedupeStrings, fields, finiteNumber, list, normalizeTextKey, positiveInt, record, requireIso, text } from './views/parse.ts';
 
 export const AUTHORITY_TIERS = ['official_syllabus', 'provincial_exam', 'local_textbook', 'coaching_handout', 'community'] as const;
 export type AuthorityTier = (typeof AUTHORITY_TIERS)[number];

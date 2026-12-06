@@ -2,7 +2,7 @@ import {
   canRetryVisionExtraction, intakeResearchPurpose, materialTextLimit, retryableVisionPages,
   type IntakeDocument, type IntakeExtraction, type IntakeExtractionStage,
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
-} from '../intake-values.ts';
+} from './intake-document.ts';
 import { visionOcrSupports, type StructuredPaperDrafts } from '../vision-paper-ocr.ts';
 
 export type IntakeMetadata = {

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel';
 import { matchesCaptureReplay, matchesMultiPageCaptureReplay, parseMultipartIntakeForm, prepareIntakeCapture, prepareIntakeMultiPageCapture } from './intake-operations.ts';
-import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './intake-values.ts';
+import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtraction } from './views/intake-document.ts';
 
 const sha = 'a'.repeat(64);
 const photo = (name: string, size: number) => ({ name, mediaType: 'image/png' as const, size, sha256: sha });

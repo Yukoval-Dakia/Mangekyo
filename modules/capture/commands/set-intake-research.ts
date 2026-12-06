@@ -2,7 +2,7 @@ import { defineCommand } from '@mangekyo/kernel';
 import {
   intakeDocument, intakeFactType, intakeResearchPermission, intakeResearchPurpose, IntakeResearchConflict,
   materialType, setIntakeResearchCommand,
-} from '../intake-values.ts';
+} from '../views/intake-document.ts';
 
 export default defineCommand({
   type: setIntakeResearchCommand,

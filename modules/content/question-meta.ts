@@ -2,17 +2,17 @@ import {
   FactNotFoundError, type DerivationId, type FactId, type FactReadOptions, type FactRef, type FactSnapshot,
   type GatherContext, type GatherInput, type Json, type JsonObject, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis, type AssetReadContext } from './asset.ts';
-import { hasPurpose, isPlainObject, jsonDeepEqual, record } from './parse.ts';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis, type AssetReadContext } from './views/asset-contract.ts';
+import { hasPurpose, isPlainObject, jsonDeepEqual, record } from './views/parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './question-effects.ts';
 import {
   openQuestionMetaDraft, parseQuestionMetaDraft, questionKey, questionMetaType, questionSolutionKey, questionTagKey,
   readQuestionState, validateQuestionMetaReferences, type QuestionMetaDraft,
-} from './question-state.ts';
+} from './views/question-state.ts';
 import { projectQuestionPrompt } from './question-verification.ts';
 
-export { openQuestionMetaDraft, questionKey, questionMetaType } from './question-state.ts';
+export { openQuestionMetaDraft, questionKey, questionMetaType } from './views/question-state.ts';
 export { questionEffectResult as questionMetaEffectResult } from './question-effects.ts';
 export type { QuestionEffectReceipt as QuestionMetaEffectReceipt } from './question-effects.ts';
 

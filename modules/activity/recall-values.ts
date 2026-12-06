@@ -2,7 +2,7 @@ import { derivationId, factId, type FactRef, type Tick } from '@mangekyo/kernel'
 import { sameHelpRef, sameHelpTarget, type HelpExposureEvent, type HelpRef, type HelpTarget } from './help-exposure-values.ts';
 import { exactRecordParser, factIdParser, isTick, positiveRevision, recordParser, textValue } from './validation.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './views/help-exposure.ts';
-import { gradeWorkbook, workbookRequestId, type WorkbookQuestion } from './workbook-values.ts';
+import { gradeWorkbook, workbookRequestId, type WorkbookQuestion } from './views/workbook-values.ts';
 
 export const recallIssuanceType = 'activity.recallIssuance';
 export const recallSubmissionType = 'activity.recallSubmission';
