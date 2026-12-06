@@ -138,14 +138,26 @@ function buildSrcdoc(
       window.dispatchEvent(new CustomEvent('mangekyo:state', { detail: state }));
     }
   });
+  var lastH = 0;
   function measure(){
-    var root = document.body;
+    var root = document.getElementById('__mk_root') || document.body;
     if (!root) return;
-    var h = Math.max(root.scrollHeight, root.offsetHeight, 120);
-    post({ type: 'mangekyo:height', height: Math.min(720, h + 12) });
+    var rectH = root.getBoundingClientRect ? Math.ceil(root.getBoundingClientRect().height) : 0;
+    var h = Math.max(rectH, 120);
+    var next = Math.min(720, h + 12);
+    if (Math.abs(next - lastH) < 2) return;
+    lastH = next;
+    post({ type: 'mangekyo:height', height: next });
+  }
+  function bindResize(){
+    var target = document.getElementById('__mk_root') || document.body;
+    if (target && typeof ResizeObserver === 'function'){
+      new ResizeObserver(measure).observe(target);
+    }
   }
   document.addEventListener('DOMContentLoaded', function(){
     post({ type: 'mangekyo:ready' });
+    bindResize();
     measure();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(measure);
   });
@@ -153,9 +165,6 @@ function buildSrcdoc(
     post({ type: 'mangekyo:ready' });
     measure();
   });
-  if (typeof ResizeObserver === 'function'){
-    new ResizeObserver(measure).observe(document.documentElement);
-  }
 })();
 `;
 
@@ -163,7 +172,7 @@ function buildSrcdoc(
     `:root{${tokenCss}}`,
     '*{box-sizing:border-box}',
     'html,body{margin:0;padding:0;background:transparent;color:var(--on-surface,#181c19);font-family:var(--font-sans,system-ui,-apple-system,sans-serif);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}',
-    'body{padding:4px 2px}',
+    '#__mk_root{display:flow-root;padding:4px 2px}',
     'svg{max-width:100%;height:auto;display:block}',
     'button{font:inherit;color:var(--on-surface);background:var(--surface-container-high,rgba(127,127,127,.14));border:1px solid var(--outline-variant,rgba(127,127,127,.3));border-radius:999px;padding:6px 14px;cursor:pointer}',
     'button:hover{background:var(--primary-container,rgba(127,127,127,.22));color:var(--on-primary-container,inherit)}',
@@ -184,7 +193,7 @@ function buildSrcdoc(
     '</head>',
     '<body>',
     `<script>${bridgeBootstrap}</script>`,
-    bodyMarkup,
+    `<div id="__mk_root">${bodyMarkup}</div>`,
     userScript ? `<script>${userScript}</script>` : '',
     '</body>',
     '</html>',
