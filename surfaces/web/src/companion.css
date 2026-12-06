@@ -4,6 +4,13 @@
   .personal-chat .chat-thread,
   .personal-chat .chat-composer,
   .personal-chat .chat-notices { width: min(100%, 760px); margin-inline: auto; }
+  .chat-composer .companion-mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+  }
 
   .chat-thread > .turn:not(:last-child),
   .drawer-thread > .drawer-turn:not(:last-child) {

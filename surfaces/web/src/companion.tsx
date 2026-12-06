@@ -435,7 +435,7 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
                   onChange={setPickedItems}
                   disabled={inputLocked}
                   title="选要带给同伴的学习项"
-                  label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '+ 选学习项'}
+                  label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项'}
                 />
               )}
               {mode === 'companion' && !prepare && !isTurnOnly && (<Button type="button" variant={teaching ? 'filled' : 'tonal'} size="sm" disabled={inputLocked} aria-pressed={teaching} onClick={() => {
