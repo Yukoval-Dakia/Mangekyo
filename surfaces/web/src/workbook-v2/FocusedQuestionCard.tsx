@@ -445,7 +445,6 @@ function HintLadderDisclosure({
 export function FocusedQuestionCard({
   paperId,
   paperRev,
-  paperTitle,
   index,
   total,
   question,
@@ -490,7 +489,6 @@ export function FocusedQuestionCard({
 }: {
   paperId: string;
   paperRev?: number | undefined;
-  paperTitle?: string | undefined;
   index: number;
   total: number;
   question: FocusedQuestion;
@@ -552,10 +550,6 @@ export function FocusedQuestionCard({
     setActiveScaffold(null);
     setScratchOpen(false);
   }, [question.id]);
-  const subjectHint = useMemo(
-    () => [paperTitle, question.prompt].filter(Boolean).join(' '),
-    [paperTitle, question.prompt],
-  );
 
   // 交互画板题：interaction 校验为合法 GenUI 1.0/2.0 Artifact 时在作答区直接渲染。
   const artifact = useMemo(() => {
@@ -1077,7 +1071,6 @@ export function FocusedQuestionCard({
             paperRev={paperRev ?? 1}
             itemId={question.id}
             questionTitle={excerptOf(question.prompt, 40)}
-            subjectHint={subjectHint}
             disabled={Boolean(disabled)}
             onRequestLateral={({ label, prompt }) =>
               onCite?.({

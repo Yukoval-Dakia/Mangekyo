@@ -787,7 +787,6 @@ export function WorkbookSurface({
       key={`${paperId}:${current.id}`}
       paperId={paperId}
       paperRev={paper.revision}
-      paperTitle={paper.title}
       index={index}
       total={total}
       question={current}
@@ -862,7 +861,6 @@ export function WorkbookSurface({
               key={`${reviewKey}:${q.id}`}
               paperId={paperId}
               paperRev={a.paperRev ?? paper.revision}
-              paperTitle={paper.title}
               index={index}
               total={total}
               question={q}

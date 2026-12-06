@@ -206,7 +206,6 @@ export const facultyCruiseSkill: StructuredSkillSpec<FacultyCruiseInput, Faculty
   id: 'faculty-cruise-v1',
   mode: 'background_deep',
   cacheTtl: '5m',
-  maxTokens: 4_096,
   autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },

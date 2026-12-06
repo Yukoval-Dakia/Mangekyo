@@ -66,6 +66,55 @@ export function checkRouteCapability(profile: ModelRoute, requirement: RouteRequ
   return { ok: true };
 }
 
+function estimateWireInputTokens(messages: readonly unknown[], tools?: unknown): number {
+  let imageTokens = 0;
+  const sanitized = messages.map(raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+    const message = raw as { content?: unknown };
+    if (!Array.isArray(message.content)) return message;
+    return {
+      ...message,
+      content: message.content.map((part: { type?: string; image_url?: { detail?: string } } | null) => {
+        if (part?.type !== 'image_url') return part;
+        imageTokens += part.image_url?.detail === 'low' ? 256 : 1_024;
+        return { type: 'image_url' };
+      }),
+    };
+  });
+  const text = JSON.stringify([sanitized, tools]);
+  const nonAscii = text.replace(/[\x00-\x7f]/g, '').length;
+  return Math.ceil(nonAscii * 1.45 + (text.length - nonAscii) / 3.6) + imageTokens;
+}
+
+/**
+ * Derive outbound `max_tokens` from the active model's capabilities (`maxOutputTokens`
+ * and `contextWindow` headroom), optionally bounded downward by an explicit caller ceiling.
+ */
+export function resolveModelMaxOutputTokens(
+  provider: TeachingProvider,
+  opts?: {
+    readonly explicitCap?: number | undefined;
+    readonly messages?: readonly unknown[] | undefined;
+    readonly tools?: unknown;
+  },
+): number {
+  const model = provider.model ?? teachingProfile.model;
+  const protocol = provider.protocol ?? 'openai';
+  const caps = provider.capabilities ?? inferModelCapabilities(model, protocol);
+  const authoritative = Boolean(provider.capabilities || hasCatalogModel(model));
+  let limit = caps.maxOutputTokens;
+  if (opts?.explicitCap !== undefined && Number.isFinite(opts.explicitCap) && opts.explicitCap > 0) {
+    const requested = Math.floor(opts.explicitCap);
+    limit = authoritative ? Math.min(limit, requested) : requested;
+  }
+  if (opts?.messages && caps.contextWindow > 0) {
+    const estimatedInput = estimateWireInputTokens(opts.messages, opts.tools);
+    const headroom = Math.max(256, caps.contextWindow - estimatedInput);
+    limit = Math.min(limit, headroom);
+  }
+  return Math.max(256, Math.floor(limit));
+}
+
 /** Check the actual outbound prompt after the caller has compacted eligible history.
  *  Keep model-specific tokenization approximate and count images independently of base64 length.
  */
@@ -76,21 +125,14 @@ export function checkCompletionRequest(provider: TeachingProvider, body: string)
   const model = provider.model ?? teachingProfile.model;
   const profile = { ...provider, model, protocol: provider.protocol ?? 'openai' };
   const caps = provider.capabilities ?? inferModelCapabilities(model, profile.protocol);
-  let imageTokens = 0;
-  const messages = wire.messages.map(message => {
-    if (!Array.isArray(message?.content)) return message;
-    return { ...message, content: message.content.map((part: { type?: string; image_url?: { detail?: string } } | null) => {
-      if (part?.type !== 'image_url') return part;
-      imageTokens += part.image_url?.detail === 'low' ? 256 : 1_024;
-      return { type: 'image_url' };
-    }) };
-  });
-  const text = JSON.stringify([messages, wire.tools]);
-  const gate = checkRouteCapability(profile, { vision: imageTokens > 0, tools: Array.isArray(wire.tools) && wire.tools.length > 0 });
+  const hasImages = wire.messages.some(message =>
+    Boolean(message && typeof message === 'object' && Array.isArray((message as { content?: unknown }).content) &&
+      ((message as { content: unknown[] }).content.some(part => Boolean(part && typeof part === 'object' && (part as { type?: string }).type === 'image_url')))),
+  );
+  const gate = checkRouteCapability(profile, { vision: hasImages, tools: Array.isArray(wire.tools) && wire.tools.length > 0 });
   if (!gate.ok) throw new RouteCapabilityError(`模型「${model}」。${gate.reason}`);
 
-  const nonAscii = text.replace(/[\x00-\x7f]/g, '').length;
-  const input = Math.ceil(nonAscii * 1.45 + (text.length - nonAscii) / 3.6) + imageTokens;
+  const input = estimateWireInputTokens(wire.messages, wire.tools);
   const requestedOutput = wire.max_completion_tokens ?? wire.max_tokens;
   const output = typeof requestedOutput === 'number' && requestedOutput > 0 ? requestedOutput : caps.maxOutputTokens;
   if (input + output > caps.contextWindow) {

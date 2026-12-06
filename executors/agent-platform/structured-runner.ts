@@ -6,6 +6,7 @@ import {
   providerEndpoint,
   providerProtocol,
   publicAssistantContent,
+  resolveModelMaxOutputTokens,
   type Completion,
   type CompletionTransport,
   type ProviderHooks,
@@ -108,8 +109,16 @@ export async function runStructuredSkill<TInput, TOutput>(
 
   const baseRequestId = (options.requestId ?? `${skill.id}-${randomUUID()}`).replace(/[^\x21-\x7e]/g, '').slice(0, 480)
     || `${skill.id}-${randomUUID()}`;
-  const initialMaxTokens = options.maxTokens ?? skill.maxTokens ?? 4_096;
-  const maxRetryTokens = skill.maxRetryTokens ?? Math.min(32_768, initialMaxTokens * 2);
+  const explicitMax = options.maxTokens ?? skill.maxTokens;
+  const initialMaxTokens = resolveModelMaxOutputTokens(options.provider, explicitMax !== undefined ? { explicitCap: explicitMax } : undefined);
+  const maxRetryTokens = resolveModelMaxOutputTokens(
+    options.provider,
+    skill.maxRetryTokens !== undefined
+      ? { explicitCap: skill.maxRetryTokens }
+      : explicitMax !== undefined
+        ? { explicitCap: initialMaxTokens * 2 }
+        : undefined,
+  );
   const minRetryBudgetMs = skill.minRetryBudgetMs ?? 20_000;
   const autoRepairRounds = skill.autoRepairRounds ?? 1;
   const maxEmptyRetries = skill.retryOnEmpty ?? 0;
@@ -127,9 +136,13 @@ export async function runStructuredSkill<TInput, TOutput>(
     remainingBudgetMs?: number,
   ): Promise<{ readonly text: string; readonly truncated: boolean }> => {
     const wire = messages.map(m => (m.role === 'system' ? { role: 'system', content: m.content, ...(m.cache ? { cache: m.cache } : {}) } : m));
+    const effectiveMaxTokens = resolveModelMaxOutputTokens(options.provider, {
+      explicitCap: maxTokens,
+      messages: wire,
+    });
     const body = JSON.stringify({
       model: profile.model,
-      max_tokens: maxTokens,
+      max_tokens: effectiveMaxTokens,
       stream,
       ...(stream && protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
       ...(temperature !== undefined ? { temperature } : {}),

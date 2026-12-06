@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   anthropicRequestBody,
+  checkCompletionRequest,
   checkProviderOutcome,
   inferModelCapabilities,
   requestCompletion,
+  resolveModelMaxOutputTokens,
   runWithRouteFallback,
   classifyFatalProviderError,
   createStreamWatchdog,
@@ -177,5 +179,12 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'high', capabilities: discovered?.capabilities }).reasoningEffort).toBe('high');
     expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'low', capabilities: discovered?.capabilities }).reasoningEffort).toBe('default');
     expect(profileFor({baseUrl:'https://api.example.com/v1',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true},}).reasoningEffort).toBe('default');
+    const huge = { baseUrl: 'https://api.example.com/v1', model: 'group/powerful', capabilities: { contextWindow: 1_048_576, maxOutputTokens: 1_048_576, supportsVision: true, supportsReasoning: true, supportsTools: true } };
+    const msgs = [{ role: 'user', content: '解释康德的先验范畴' }];
+    const maxOut = resolveModelMaxOutputTokens(huge, { messages: msgs });
+    expect(maxOut).toBeGreaterThan(1_000_000);
+    expect(() => checkCompletionRequest(huge, JSON.stringify({ model: huge.model, max_tokens: maxOut, messages: msgs }))).not.toThrow();
+    expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' })).toBe(128_000);
+    expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
   });
 });

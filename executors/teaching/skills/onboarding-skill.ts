@@ -83,7 +83,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
 }
 
 export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolean; exaApiKey?: string }, OnboardingPlan> = {
-  id: 'onboarding', maxRounds: 4, toolCallBudget: 3, maxTokens: 4096, verifyModelFamily: true, parallelToolCalls: false,
+  id: 'onboarding', maxRounds: 4, toolCallBudget: 3, verifyModelFamily: true, parallelToolCalls: false,
   tools: input => {
     const study = createStudyTools({ allowSearch: input.allowSearch === true, ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}) });
     const specs: ToolSpec[] = study.names.filter(n => n === 'python' || n === 'exa_search').map(name => ({

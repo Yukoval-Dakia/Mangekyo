@@ -73,7 +73,6 @@ export const facultyBlindRehearsalSkill: StructuredSkillSpec<BlindRehearsalSkill
   id: 'faculty-blind-rehearsal-v1',
   mode: 'background_deep',
   cacheTtl: '5m',
-  maxTokens: 3_072,
   autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },

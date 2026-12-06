@@ -72,7 +72,8 @@ export async function runCompanionAgent(
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<AgentTurnMessage[], { message: string; reportedModel?: string; usage?: CompletionUsage; trace?: string[]; completion?: 'receipts_only' }> = {
       id: 'companion', cacheTtl: '1h', maxRounds: Math.floor(maxToolCalls) + 1, toolCallBudget: maxToolCalls,
-      stride: workspace || options.learningTools ? 16 : 8, maxTokens: options.maxCompletionTokens ?? 16_384,
+      stride: workspace || options.learningTools ? 16 : 8,
+      ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true, parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
@@ -131,7 +132,7 @@ export async function runCompanionTurn(
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
   const unified = Boolean(dependencies.learningTools);
   const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, dependencies, prepare, preference);
-  const result = await runCompanionAgent(turnMsgs, prepare ? { ...dependencies, ...(dependencies.tools || unified ? { maxCompletionTokens: 16_384 } : {}) } : { ...dependencies, discoverTools: true }, !prepare);
+  const result = await runCompanionAgent(turnMsgs, prepare ? dependencies : { ...dependencies, discoverTools: true }, !prepare);
   if (!prepare) return result;
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {

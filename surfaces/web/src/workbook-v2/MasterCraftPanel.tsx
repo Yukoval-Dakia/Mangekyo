@@ -21,13 +21,19 @@ export type MasterCraftPanelProps = {
   readonly heading?: string;
 };
 
+export type LateralChannelOption = {
+  readonly channel: LateralChannelWire;
+  readonly label: string;
+  readonly buildPrompt: (title?: string) => string;
+};
+
 export type LateralIntuitionBarProps = {
   readonly paperId: string;
   readonly paperRev: number;
   readonly itemId: string;
   readonly questionTitle?: string;
-  /** Optional subject / paper / prompt text used to tailor the 3 lateral lenses to the discipline. */
-  readonly subjectHint?: string;
+  /** Optional per-question lenses supplied by authoring; defaults to universal domain-agnostic lenses. */
+  readonly channels?: readonly LateralChannelOption[];
   readonly disabled?: boolean;
   /**
    * Invoked after recording independent `lateral_intuition` exposure so the host
@@ -40,161 +46,30 @@ export type LateralIntuitionBarProps = {
   }) => void;
 };
 
-type LateralChannelSpec = {
-  readonly channel: LateralChannelWire;
-  readonly label: string;
-  readonly buildPrompt: (title?: string) => string;
-};
-
-type DisciplineProfile = 'chem_bio' | 'tech_code' | 'politics_humanities' | 'language' | 'math_physics' | 'general';
-
-function inferDiscipline(hint?: string): DisciplineProfile {
-  const text = (hint ?? '').trim();
-  if (!text) return 'general';
-  if (/化学|反应|平衡常数|浓度|摩尔|mol|氧化|还原|离子|分子|原子|滴定|有机|无机|催化剂|电解|生物|细胞|基因|DNA|RNA|遗传|光合|呼吸|神经|激素|生态|代谢|蛋白质|酶|pH/i.test(text)) {
-    return 'chem_bio';
-  }
-  if (/代码|编程|算法|时间复杂度|空间复杂度|递归|链表|二叉树|数组|数据库|SQL|HTTP|TCP|网络协议|状态机|Python|JavaScript|TypeScript|Java|Rust|排序|哈希/i.test(text)) {
-    return 'tech_code';
-  }
-  if (/历史|朝代|史料|近代|现代|古代|改革|条约|政治|哲学|唯物|辩证|矛盾|经济|市场|宏观调控|制度|民主|法治|主权|外交|地理|气候|地形|洋流|季风|区位|人口|城市化|水循环|板块/i.test(text)) {
-    return 'politics_humanities';
-  }
-  if (/阅读理解|文言文|古诗|诗词|赏析|修辞|主旨|段落|作者|情感|论证|作文|语病|成语|翻译|语法|时态|从句|完形填空|短文|sentence|grammar|passage|vocabulary|paragraph/i.test(text)) {
-    return 'language';
-  }
-  if (/数学|函数|方程|导数|积分|向量|矩阵|几何|三角|数列|概率|不等式|极限|圆锥曲线|物理|力学|加速度|速度|动量|能量|电场|磁场|电路|电流|电压|电阻|光学|折射|热力学|牛顿|欧姆|功和能|\\frac|\\int|\\sum/i.test(text)) {
-    return 'math_physics';
-  }
-  return 'general';
-}
-
-const LATERAL_BY_DISCIPLINE: Record<DisciplineProfile, readonly LateralChannelSpec[]> = {
-  chem_bio: [
-    {
-      channel: 'extreme_case',
-      label: '条件推演',
-      buildPrompt: title =>
-        `【换个视角看·条件推演】我在${title ? `「${title}」` : '这道题'}卡住了。请把温度、浓度、压强或关键外界条件推到极端，帮我看清体系往哪边变化，绝不要写出本题算式、步骤或答案。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '微观过程',
-      buildPrompt: title =>
-        `【换个视角看·微观过程】我在${title ? `「${title}」` : '这道题'}卡住了。请从微观粒子碰撞、反应机理或生理过程的角度帮我看见背后正在发生什么，绝不要剧透本题算式或答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '生活类比',
-      buildPrompt: title =>
-        `【换个视角看·生活类比】我在${title ? `「${title}」` : '这道题'}卡住了。请用贴近生活体感的一个干净类比帮我翻译这个现象背后的道理，绝不要泄露本题步骤或答案。`,
-    },
-  ],
-  tech_code: [
-    {
-      channel: 'extreme_case',
-      label: '跑一组小数据',
-      buildPrompt: title =>
-        `【换个视角看·跑一组小数据】我在${title ? `「${title}」` : '这道题'}卡住了。请用极小规模或边界输入（如空集、1个元素）帮我推演核心规律，绝不要给出本题代码、步骤或答案。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '结构与流向',
-      buildPrompt: title =>
-        `【换个视角看·结构与流向】我在${title ? `「${title}」` : '这道题'}卡住了。请用数据流向、状态转换或结构示意帮我看清内在关系，绝不要剧透本题完整解法或答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '生活类比',
-      buildPrompt: title =>
-        `【换个视角看·生活类比】我在${title ? `「${title}」` : '这道题'}卡住了。请用生活里熟悉的流程类比帮我理解这个机制，绝不要泄露本题步骤或答案。`,
-    },
-  ],
-  politics_humanities: [
-    {
-      channel: 'extreme_case',
-      label: '反例辨析',
-      buildPrompt: title =>
-        `【换个视角看·反例辨析】我在${title ? `「${title}」` : '这道题'}卡住了。请假设拿掉某个关键前提或换个反面情形，帮我看清核心因果，绝不要直接给出本题答案要点。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '拆主体与脉络',
-      buildPrompt: title =>
-        `【换个视角看·拆主体与脉络】我在${title ? `「${title}」` : '这道题'}卡住了。请帮我拆清涉及的核心主体、因果链条或时空脉络，只帮我看清审题切入点，绝不要剧透本题答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '现实案例',
-      buildPrompt: title =>
-        `【换个视角看·现实案例】我在${title ? `「${title}」` : '这道题'}卡住了。请用一个熟悉的现实情境或同类案例帮我理解背后的逻辑，绝不要泄露本题答案。`,
-    },
-  ],
-  language: [
-    {
-      channel: 'extreme_case',
-      label: '替换对比',
-      buildPrompt: title =>
-        `【换个视角看·替换对比】我在${title ? `「${title}」` : '这道题'}卡住了。请把关键用词、句式或表达换一种说法对比一下，帮我体会原本的作用与差别，绝不要直接给出本题答案。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '结构与线索',
-      buildPrompt: title =>
-        `【换个视角看·结构与线索】我在${title ? `「${title}」` : '这道题'}卡住了。请帮我梳理句段结构、上下文线索或逻辑承接，只帮我看清读法，绝不要剧透本题答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '换场景体会',
-      buildPrompt: title =>
-        `【换个视角看·换场景体会】我在${title ? `「${title}」` : '这道题'}卡住了。请换一个日常熟悉的语境帮我体会这里的意思与语气，绝不要泄露本题答案。`,
-    },
-  ],
-  math_physics: [
-    {
-      channel: 'extreme_case',
-      label: '极限特例',
-      buildPrompt: title =>
-        `【换个视角看·极限特例】我在${title ? `「${title}」` : '这道题'}卡住了。请帮我把某个量推到极限或边界特例，只帮我看清直觉方向，绝不要写出本题算式、步骤或答案。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '画图直觉',
-      buildPrompt: title =>
-        `【换个视角看·画图直觉】我在${title ? `「${title}」` : '这道题'}卡住了。请用图像、受力/电路示意或直观画面（必要时画一张交互直觉图）帮我看见结构本身，绝不要剧透本题算式或答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '生活类比',
-      buildPrompt: title =>
-        `【换个视角看·生活类比】我在${title ? `「${title}」` : '这道题'}卡住了。请用贴近生活体感的一个干净类比帮我翻译背后的道理，绝不要泄露本题步骤或答案。`,
-    },
-  ],
-  general: [
-    {
-      channel: 'extreme_case',
-      label: '极简例子',
-      buildPrompt: title =>
-        `【换个视角看·极简例子】我在${title ? `「${title}」` : '这道题'}卡住了。请先缩小成一个最简单的小例子或边界情形，帮我看清背后的规律，绝不要剧透本题步骤或答案。`,
-    },
-    {
-      channel: 'geometric_picture',
-      label: '拆解结构',
-      buildPrompt: title =>
-        `【换个视角看·拆解结构】我在${title ? `「${title}」` : '这道题'}卡住了。请把核心条件与关系拆成清晰的结构脉络，只帮我看清切入点，绝不要剧透本题答案。`,
-    },
-    {
-      channel: 'life_analogy',
-      label: '生活类比',
-      buildPrompt: title =>
-        `【换个视角看·生活类比】我在${title ? `「${title}」` : '这道题'}卡住了。请用贴近生活体感的一个干净类比帮我翻译背后的道理，绝不要泄露本题步骤或答案。`,
-    },
-  ],
-};
-
-export function resolveLateralChannels(subjectHint?: string): readonly LateralChannelSpec[] {
-  return LATERAL_BY_DISCIPLINE[inferDiscipline(subjectHint)];
-}
+/**
+ * 领域无关的通用横向思维视角（不做任何学科硬编码，适用于任意知识领域）。
+ * 由伴学模型结合当前题面与所属领域自然展开。
+ */
+export const UNIVERSAL_LATERAL_CHANNELS: readonly LateralChannelOption[] = [
+  {
+    channel: 'extreme_case',
+    label: '反例与边界',
+    buildPrompt: title =>
+      `【换个视角看·反例与边界】我在${title ? `「${title}」` : '这道题'}卡住了。请帮我把关键前提推到边界、缩小成极简情形，或举一个反例/对照，只帮我看清核心规律与方向，绝不要写出本题步骤或答案。`,
+  },
+  {
+    channel: 'geometric_picture',
+    label: '拆解结构',
+    buildPrompt: title =>
+      `【换个视角看·拆解结构】我在${title ? `「${title}」` : '这道题'}卡住了。请按本题所属领域最自然的方式帮我拆清核心概念、条件关系或内在结构（适合可视化时可配一张直观图示），只帮我看清切入点，绝不要剧透本题步骤或答案。`,
+  },
+  {
+    channel: 'life_analogy',
+    label: '生活类比',
+    buildPrompt: title =>
+      `【换个视角看·生活类比】我在${title ? `「${title}」` : '这道题'}卡住了。请用一个贴近日常经验的干净类比帮我翻译背后的道理，绝不要泄露本题步骤或答案。`,
+  },
+];
 
 /**
  * Solution-area 1-click toggle between `洁净解法` (default) and `看高手前 30 秒`
@@ -299,17 +174,16 @@ export function LateralIntuitionBar({
   paperRev,
   itemId,
   questionTitle,
-  subjectHint,
+  channels = UNIVERSAL_LATERAL_CHANNELS,
   disabled = false,
   onRequestLateral,
 }: LateralIntuitionBarProps) {
   const [busyChannel, setBusyChannel] = useState<LateralChannelWire | null>(null);
   const [openedChannels, setOpenedChannels] = useState<ReadonlySet<LateralChannelWire>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
-  const channels = resolveLateralChannels(subjectHint ?? questionTitle);
 
   const handleChoose = useCallback(
-    async (entry: LateralChannelSpec) => {
+    async (entry: LateralChannelOption) => {
       if (disabled || busyChannel) return;
       setBusyChannel(entry.channel);
       setError(null);

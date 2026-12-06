@@ -202,7 +202,7 @@ export async function assessWithAgent(
     },
   };
   const spec: AgentSpec<GradingInput, Assessment> = {
-    id: 'assessment', maxRounds: 2, toolCallBudget: 1, maxTokens: 4096, verifyModelFamily: true, parallelToolCalls: false,
+    id: 'assessment', maxRounds: 2, toolCallBudget: 1, verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
     buildInitialMessages: i => [{ role: 'system', content: gated ? instructions + gateInstructions : instructions },
       { role: 'user', content: JSON.stringify({ ...i, maximum }) }],

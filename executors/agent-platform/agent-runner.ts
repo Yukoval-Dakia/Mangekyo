@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   checkProviderOutcome,
+  inferModelCapabilities,
   invokeWatchedCompletion,
   profileFor,
   providerEndpoint,
   providerIdentifier,
   providerProtocol,
   publicAssistantContent,
+  resolveModelMaxOutputTokens,
   verifyTeachingModel,
   type ChatContentPart,
   type Completion,
@@ -385,10 +387,8 @@ export async function runAgentStep<TInput, TOutput>(
   const maxMidFlowRetries = spec.maxMidFlowRetries ?? 5;
   const maxReplyChars = options.maxReplyChars ?? 12_000;
   const baseRequestId = (options.requestId ?? turnId).replace(/[^\x21-\x7e]/g, '').slice(0, 480) || `agent-${randomUUID()}`;
-  const requestedMaxOut = options.maxTokens ?? spec.maxTokens ?? 8_192;
-  const maxOutputTokens = options.provider.capabilities?.maxOutputTokens
-    ? Math.min(requestedMaxOut, options.provider.capabilities.maxOutputTokens)
-    : requestedMaxOut;
+  const effectiveCapabilities = options.provider.capabilities ?? inferModelCapabilities(profile.model, protocol);
+  const explicitMaxOut = options.maxTokens ?? spec.maxTokens;
 
   const state: AgentTurnState = stateInput
     ? cloneState(stateInput)
@@ -449,11 +449,15 @@ export async function runAgentStep<TInput, TOutput>(
 
   const invokeModelRound = async (roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string) => {
     const customTransformed = spec.transformContext ? await spec.transformContext(state.messages, state) : state.messages;
-    const managed = manageAgentContextWindow(customTransformed, options.provider.capabilities).messages;
+    const managed = manageAgentContextWindow(customTransformed, effectiveCapabilities).messages;
     const wire = wireMessagesFor(managed, protocol);
-    const roundMaxOut = spec.resolveMaxTokens
-      ? (options.provider.capabilities?.maxOutputTokens ? Math.min(spec.resolveMaxTokens(state, input), options.provider.capabilities.maxOutputTokens) : spec.resolveMaxTokens(state, input))
-      : maxOutputTokens;
+    const activeTools = allowTools && definitions.length ? definitions : undefined;
+    const explicitCap = spec.resolveMaxTokens ? spec.resolveMaxTokens(state, input) : explicitMaxOut;
+    const roundMaxOut = resolveModelMaxOutputTokens(options.provider, {
+      ...(explicitCap !== undefined ? { explicitCap } : {}),
+      messages: wire,
+      ...(activeTools ? { tools: activeTools } : {}),
+    });
     const body = JSON.stringify({
       model: profile.model,
       max_tokens: roundMaxOut,
@@ -462,7 +466,7 @@ export async function runAgentStep<TInput, TOutput>(
       ...(profile.reasoningEffort !== 'default' ? { reasoning_effort: profile.reasoningEffort } : {}),
       messages: wire,
       ...(spec.cacheTtl ? { cache_ttl: spec.cacheTtl } : {}),
-      ...(allowTools && definitions.length ? { tools: definitions, ...(spec.parallelToolCalls === false && protocol === 'openai' ? { parallel_tool_calls: false } : {}) } : {}),
+      ...(activeTools ? { tools: activeTools, ...(spec.parallelToolCalls === false && protocol === 'openai' ? { parallel_tool_calls: false } : {}) } : {}),
     });
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {

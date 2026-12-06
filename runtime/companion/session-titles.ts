@@ -48,7 +48,6 @@ export function fallbackConversationTitle(rawAnswer: string): string {
 export const conversationTitleSkill: StructuredSkillSpec<TitleInput, string> = {
   id: 'companion/session-title',
   mode: 'background_light',
-  maxTokens: 512,
   temperature: 0.2,
   autoRepairRounds: 0,
   buildPrompt({ question, reply }) {

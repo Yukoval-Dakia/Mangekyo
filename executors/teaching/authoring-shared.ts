@@ -7,6 +7,7 @@ import {
   providerIdentifier,
   providerProtocol,
   requestCompletion,
+  resolveModelMaxOutputTokens,
   TeachingError,
   type Completion,
   type CompletionTransport,
@@ -190,7 +191,11 @@ export async function invokeBackgroundCompletion(
 ) {
   const { provider, endpoint, profile, reasoningEffort } = resolveBackgroundProvider(rawProvider);
   const configured = options.maxTokens === undefined ? Number.NaN : Math.trunc(options.maxTokens);
-  const maxTokens = Number.isSafeInteger(configured) && configured > 0 ? Math.min(8_192, configured) : 4_096;
+  const explicitCap = Number.isSafeInteger(configured) && configured > 0 ? configured : undefined;
+  const maxTokens = resolveModelMaxOutputTokens(provider, {
+    ...(explicitCap !== undefined ? { explicitCap } : {}),
+    messages,
+  });
   const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? options.timeoutMs : undefined;
   const clientRequestId = options.requestId?.replace(/[^\x21-\x7e]/g, '').slice(0, 512) || `${options.requestPrefix}-${randomUUID()}`;
