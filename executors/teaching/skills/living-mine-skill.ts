@@ -1,9 +1,6 @@
 import type { LivingMineMetricBucketWire, LivingMineMetricKeyWire, LivingMineRadarHandleWire, LivingMineRadarWire } from '@mangekyo/kernel';
 import { cleanText, isRecord, stringList, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import {
-  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
-} from '../authoring-shared.ts';
+import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import type { MaintenanceAssetTemplateId } from './research-draft-skill.ts';
 import type { AuthoredTextbookDraft, AuthoredTextbookSection } from './textbook-author-skill.ts';
 
@@ -25,7 +22,7 @@ export type RetroactiveAttempt = { readonly attemptId: string; readonly attemptR
 export type RetroactiveReinterpretationInput = { readonly pattern: RetroactivePattern; readonly attempts: readonly RetroactiveAttempt[]; readonly lockedStickySlots?: readonly string[] };
 export type LiveReinterpretationProposal = { readonly attemptId: string; readonly targetSlot: LiveReinterpretationSlot; readonly targetLayer: 'live_overlay'; readonly content: string; readonly rationale: string; readonly confidence?: number; readonly mutatesFrozenAttempt: false; readonly preservesSticky: true; readonly provenance: 'system_inference'; readonly undo_token: string };
 export type RetroactiveReinterpretationResult = { readonly proposals: readonly LiveReinterpretationProposal[]; readonly usage: AuthoringUsage };
-export type LivingMineLlmOptions = { readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string; readonly maxTokens?: number; readonly timeoutMs?: number; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal };
+export type LivingMineLlmOptions = BackgroundSkillOptions;
 export type CompressionMistakeEvidence = { readonly id?: string; readonly summary: string; readonly errorStage?: string | null };
 export type CompressionSourceSnippet = { readonly id: string; readonly title?: string; readonly excerpt: string };
 export type ChapterEmergencyCardInput = {
@@ -100,12 +97,12 @@ export async function runRetroactiveReinterpretation(input: RetroactiveReinterpr
     }
   }
   if (!attempts.length) throw new AuthoringError('invalid_input', '历史作答缺少合法的 attemptId。');
-  try {
-    const { output, usage } = await runBackgroundSkill(RetroactiveReinterpretationSkill, { input, attempts, byId, globalSticky: new Set((input.lockedStickySlots ?? []).map(s => s.trim()).filter(Boolean)) }, options);
-    return { proposals: output, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: proposals, usage } = await runAuthoringSkill(
+    RetroactiveReinterpretationSkill,
+    { input, attempts, byId, globalSticky: new Set((input.lockedStickySlots ?? []).map(s => s.trim()).filter(Boolean)) },
+    options,
+  );
+  return { proposals, usage };
 }
 
 type EmergencyTaskInput = { readonly input: ChapterEmergencyCardInput; readonly title: string; readonly kind: 'chapter' | 'concept' | undefined; readonly targetId: string; readonly ids: ReadonlySet<string>; readonly noteEvidence: readonly string[]; readonly mistakeEvidence: readonly string[] };
@@ -159,18 +156,14 @@ export async function compressChapterEmergencyCard(input: ChapterEmergencyCardIn
   const snippetEvidence = (input.sourceSnippets ?? []).map(s => cleanText(s?.excerpt, 1_000)).filter(Boolean);
   if (!title) throw new AuthoringError('invalid_input', '急救卡压缩需要章节/概念标题或主题。');
   if (!noteEvidence.length && !mistakeEvidence.length && !snippetEvidence.length) throw new AuthoringError('invalid_input', '急救卡压缩需要真实的错因或笔记证据，拒绝空手编造。');
-  try {
-    const { output: draft, usage } = await runBackgroundSkill(EmergencyCardSkill, { input, title, kind, targetId, ids, noteEvidence, mistakeEvidence }, options);
-    const undoToken = `undo:kb-garden:propose_emergency_card:${targetId}:${cleanText(input.candidateKey, 200) || 'draft'}`;
-    return {
-      draft, undoToken, undo_token: undoToken, cardKind: 'chapter_emergency_card', sourceCount: ids.size, usage,
-      ...(kind === 'chapter' || input.chapterId ? { targetChapterId: cleanText(input.chapterId, 200) || targetId } : {}),
-      ...(kind === 'concept' || input.conceptId ? { targetConceptId: cleanText(input.conceptId, 200) || targetId } : {}),
-      ...(input.existingPageId?.trim() && input.sticky !== true && input.hasUserAuthoredPage !== true ? { targetPageId: input.existingPageId.trim() } : {}),
-      ...(input.recommendedArtifact ? { recommendedArtifact: input.recommendedArtifact } : {}),
-      ...(input.hasUserAuthoredPage === true || input.sticky === true ? { appendOnly: true as const } : {}),
-    };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: draft, usage } = await runAuthoringSkill(EmergencyCardSkill, { input, title, kind, targetId, ids, noteEvidence, mistakeEvidence }, options);
+  const undoToken = `undo:kb-garden:propose_emergency_card:${targetId}:${cleanText(input.candidateKey, 200) || 'draft'}`;
+  return {
+    draft, undoToken, undo_token: undoToken, cardKind: 'chapter_emergency_card', sourceCount: ids.size, usage,
+    ...(kind === 'chapter' || input.chapterId ? { targetChapterId: cleanText(input.chapterId, 200) || targetId } : {}),
+    ...(kind === 'concept' || input.conceptId ? { targetConceptId: cleanText(input.conceptId, 200) || targetId } : {}),
+    ...(input.existingPageId?.trim() && input.sticky !== true && input.hasUserAuthoredPage !== true ? { targetPageId: input.existingPageId.trim() } : {}),
+    ...(input.recommendedArtifact ? { recommendedArtifact: input.recommendedArtifact } : {}),
+    ...(input.hasUserAuthoredPage === true || input.sticky === true ? { appendOnly: true as const } : {}),
+  };
 }

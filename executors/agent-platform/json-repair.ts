@@ -19,7 +19,7 @@ const latexMathOnlyCommands = new Set([
 
 function isLatexEscapeAt(raw: string, slashIdx: number, inMath: boolean): boolean {
   const next = raw[slashIdx + 1];
-  if (!next || (next !== 'b' && next !== 'f' && next !== 'n' && next !== 'r' && next !== 't')) return false;
+  if (!next || !'bfnrt'.includes(next)) return false;
   const match = /^[a-zA-Z]+/.exec(raw.slice(slashIdx + 1));
   if (!match) return false;
   const cmd = match[0];
@@ -49,12 +49,8 @@ export function repairInvalidJsonEscapes(raw: string): string {
       out += ch;
       continue;
     }
-    if (ch === '\n') {
-      out += '\\n';
-      continue;
-    }
-    if (ch === '\r') {
-      out += '\\r';
+    if (ch === '\n' || ch === '\r') {
+      out += ch === '\n' ? '\\n' : '\\r';
       continue;
     }
     if (ch === '$') {
@@ -83,13 +79,10 @@ export function repairInvalidJsonEscapes(raw: string): string {
       i++;
       continue;
     }
-    if (next === '(' || next === '[') inMath = true;
-    else if (next === ')' || next === ']') inMath = false;
-    else if (next === '\\') {
-      const after = raw[i + 2];
-      if (after === '(' || after === '[') inMath = true;
-      else if (after === ')' || after === ']') inMath = false;
-    }
+    const marker = next === '\\' ? raw[i + 2] : next;
+    if (marker === '(' || marker === '[') inMath = true;
+    else if (marker === ')' || marker === ']') inMath = false;
+
     if (next !== undefined && validJsonEscape.has(next) && !isLatexEscapeAt(raw, i, inMath)) {
       out += '\\' + next;
       i++;
@@ -103,9 +96,7 @@ export function repairInvalidJsonEscapes(raw: string): string {
   return out;
 }
 
-function stripThinkAndWhitespace(raw: string): string {
-  return raw.trim().replace(/^(?:<think>[\s\S]*?<\/think>\s*)+/i, '');
-}
+const stripThinkAndWhitespace = (raw: string) => raw.trim().replace(/^(?:<think>[\s\S]*?<\/think>\s*)+/i, '');
 
 function tryParseJson(candidate: string): unknown | undefined {
   try {
@@ -119,23 +110,28 @@ function tryParseJson(candidate: string): unknown | undefined {
   }
 }
 
+/** Advance from an opening `"` to its matching closing `"` (or `source.length` if unterminated). */
+function skipJsonString(source: string, openQuote: number): number {
+  for (let i = openQuote + 1; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"') return i;
+  }
+  return source.length;
+}
+
 function scanBalancedJson(source: string, allowArray: boolean): unknown | undefined {
   let start = -1;
   let openChar = '';
   let closeChar = '';
   let depth = 0;
-  let inString = false;
-  let escaped = false;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]!;
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
     if (ch === '"') {
-      inString = true;
+      i = skipJsonString(source, i);
       continue;
     }
     if (depth === 0) {
@@ -148,13 +144,10 @@ function scanBalancedJson(source: string, allowArray: boolean): unknown | undefi
       continue;
     }
     if (ch === openChar) depth++;
-    else if (ch === closeChar) {
-      depth--;
-      if (depth === 0 && start >= 0) {
-        const parsed = tryParseJson(source.slice(start, i + 1));
-        if (parsed !== undefined) return parsed;
-        start = -1;
-      }
+    else if (ch === closeChar && --depth === 0 && start >= 0) {
+      const parsed = tryParseJson(source.slice(start, i + 1));
+      if (parsed !== undefined) return parsed;
+      start = -1;
     }
   }
   return undefined;
@@ -169,7 +162,6 @@ function extractJson(raw: string, accept: (value: unknown) => boolean, allowArra
     if (!cleaned) return null;
     const direct = tryParseJson(cleaned);
     if (accept(direct)) return direct;
-
     const fence = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
     if (fence?.[1]) {
       const value = tryParseJson(fence[1]);
@@ -180,12 +172,10 @@ function extractJson(raw: string, accept: (value: unknown) => boolean, allowArra
   }
 }
 
-/** Extract a JSON value from a structured model reply. */
 export function extractJsonValue(raw: string): unknown | null {
   return extractJson(raw, value => value !== undefined, true);
 }
 
-/** Extract a plain JSON object from a structured model reply. */
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
   const value = extractJson(raw, isRecord, false);
   return isRecord(value) ? value : null;
@@ -219,69 +209,39 @@ export function salvageTruncatedArray(
     const objStart = source.indexOf('{', searchFrom);
     if (objStart < 0) return null;
 
-    let inString = false;
-    let escaped = false;
     let depth = 0;
     let targetKeyStart = -1;
     let targetArrayStart = -1;
-    let expectingColon = false;
-    let expectingArray = false;
-    let stringStart = -1;
+    let phase: 'scan' | 'colon' | 'array' = 'scan';
     let scanEnd = source.length;
 
-    for (let i = objStart; i < source.length; i += 1) {
+    for (let i = objStart; i < source.length; i++) {
       const ch = source[i]!;
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-        if (ch === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (ch === '"') {
-          inString = false;
-          if (depth === 1 && stringStart >= 0 && source.slice(stringStart + 1, i) === arrayKey) {
-            targetKeyStart = stringStart;
-            expectingColon = true;
-          }
-          stringStart = -1;
-        }
-        continue;
-      }
-      if (expectingColon) {
-        if (ch === ':') {
-          expectingColon = false;
-          expectingArray = true;
-          continue;
-        }
+      if (phase === 'colon') {
+        if (ch === ':') { phase = 'array'; continue; }
         if (/\s/.test(ch)) continue;
-        expectingColon = false;
+        phase = 'scan';
         targetKeyStart = -1;
       }
-      if (expectingArray) {
-        if (ch === '[') {
-          targetArrayStart = i;
-          depth += 1;
-          break;
-        }
+      if (phase === 'array') {
+        if (ch === '[') { targetArrayStart = i; break; }
         if (/\s/.test(ch)) continue;
-        expectingArray = false;
+        phase = 'scan';
         targetKeyStart = -1;
       }
       if (ch === '"') {
-        inString = true;
-        stringStart = i;
+        const end = skipJsonString(source, i);
+        if (end < source.length && depth === 1 && source.slice(i + 1, end) === arrayKey) {
+          targetKeyStart = i;
+          phase = 'colon';
+        }
+        i = end;
         continue;
       }
-      if (ch === '{' || ch === '[') depth += 1;
-      else if (ch === '}' || ch === ']') {
-        depth -= 1;
-        if (depth <= 0) {
-          scanEnd = i + 1;
-          break;
-        }
+      if (ch === '{' || ch === '[') depth++;
+      else if ((ch === '}' || ch === ']') && --depth <= 0) {
+        scanEnd = i + 1;
+        break;
       }
     }
 
@@ -291,48 +251,30 @@ export function salvageTruncatedArray(
     }
 
     const recovered: Record<string, unknown>[] = [];
-    inString = false;
-    escaped = false;
     let itemDepth = 0;
     let itemStart = -1;
-
-    for (let i = targetArrayStart + 1; i < source.length; i += 1) {
+    for (let i = targetArrayStart + 1; i < source.length; i++) {
       const ch = source[i]!;
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-          continue;
-        }
-        if (ch === '\\') {
-          escaped = true;
-          continue;
-        }
-        if (ch === '"') inString = false;
-        continue;
-      }
       if (ch === '"') {
-        inString = true;
+        i = skipJsonString(source, i);
         continue;
       }
       if (ch === '{') {
         if (itemDepth === 0) itemStart = i;
-        itemDepth += 1;
-        continue;
-      }
-      if (ch === '}') {
+        itemDepth++;
+      } else if (ch === '}') {
         if (itemDepth === 0) break;
-        itemDepth -= 1;
-        if (itemDepth === 0 && itemStart >= 0) {
+        if (--itemDepth === 0 && itemStart >= 0) {
           const parsedItem = tryParseJson(source.slice(itemStart, i + 1));
           if (isRecord(parsedItem)) recovered.push(parsedItem);
           itemStart = -1;
         }
-        continue;
+      } else if (ch === ']' && itemDepth === 0) {
+        break;
       }
-      if (ch === ']' && itemDepth === 0) break;
     }
 
-    if (recovered.length === 0) {
+    if (!recovered.length) {
       searchFrom = scanEnd < source.length ? scanEnd : objStart + 1;
       continue;
     }
@@ -345,9 +287,7 @@ export function salvageTruncatedArray(
     }
 
     const merged: Record<string, unknown> = { ...defaults, ...prefix, [arrayKey]: recovered };
-    if (options?.warningKey && options.warningText) {
-      merged[options.warningKey] = [options.warningText(recovered.length)];
-    }
+    if (options?.warningKey && options.warningText) merged[options.warningKey] = [options.warningText(recovered.length)];
     return merged;
   }
 

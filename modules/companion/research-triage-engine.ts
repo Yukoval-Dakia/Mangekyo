@@ -1,32 +1,12 @@
 import {
-  listResearchDeltas,
-  listResearchReviewAttempts,
-  findResearchReviewWork,
-  listPendingReviewTodos,
-  readGrantedCorrectionBirth,
-  commandId,
-  createAuthorizedFactReader,
-  createCommandReadContext,
-  factId,
-  isFactUnavailable,
-  listFactIds,
-  readLearnerClock,
-  stableId,
-  type BusWitness,
-  type CommandId,
-  type CommandReceipt,
-  type DbTransaction,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type LearnerId,
-  type ReadContext,
-  type ReadTransaction,
-  type Tick,
+  listResearchDeltas, listResearchReviewAttempts, findResearchReviewWork, listPendingReviewTodos,
+  readGrantedCorrectionBirth, commandId, createAuthorizedFactReader, createCommandReadContext,
+  factId, isFactUnavailable, listFactIds, readLearnerClock, stableId,
+  type BusWitness, type CommandId, type CommandReceipt, type DbTransaction, type FactId,
+  type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel';
 import { sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/facts/workbook-values';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/facts/evidence-read';
-import { posttestIssuanceType } from '@mangekyo/module-activity/facts/retention-posttest';
 import { knowledgeEdgeType } from '@mangekyo/module-content/facts/knowledge-edge';
 import { bindLinkedCitationRead, questionOrigin } from './activity-evidence.ts';
 import { ClaimInputError } from './claim.ts';
@@ -38,18 +18,13 @@ import {
   type ResearchHostDeps,
 } from './research-host-support.ts';
 import { researchPurpose, researchSettingsType, researchWorksheetType, retentionReviewPermissionType } from './research.ts';
-import { coverage, projectResearchOverview, projectReviewTodo, researchTriageRequest, reviewAction, reviewGoal } from './research-triage-policy.ts';
-import type { TriageSnapshot } from './research-triage-snapshot.ts';
-import {
-  conversationExtractionInstructions,
-  extractionInstructions,
-  extractorProfile,
-  extractUnderstandings,
-  publishUnderstandingCommand,
-} from './understanding.ts';
+import { coverage, projectResearchOverview, projectReviewTodo, researchTriageRequest, reviewAction, reviewGoal, type TriageSnapshot } from './research-triage-policy.ts';
+import { conversationExtractionInstructions, extractionInstructions, extractUnderstandings, publishUnderstandingCommand } from './understanding.ts';
 import { completedWorksheetEvent, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem } from './worksheet-policy.ts';
 
-const RETRY_SHEET_LIFETIME_MS = 24 * 60 * 60 * 1000;
+export { publishUnderstandingCommand };
+
+const RETRY_SHEET_LIFETIME_MS = 86_400_000;
 const RECENT_WINDOW = 8;
 const DETAIL_LIMIT = 4;
 
@@ -75,11 +50,7 @@ export type TriageEnginePorts<TodoSpecT extends TriageSpec> = {
   readonly readRetentionRadar: (tx: ReadTransaction) => Promise<Parameters<typeof researchTriageRequest>[0]['retention']>;
 };
 
-async function readTriageDeltas<TodoSpecT extends TriageSpec>(
-  tx: ReadTransaction,
-  reviewed: Tick,
-  ports: TriageEnginePorts<TodoSpecT>,
-) {
+async function readTriageDeltas<TodoSpecT extends TriageSpec>(tx: ReadTransaction, reviewed: Tick, ports: TriageEnginePorts<TodoSpecT>) {
   const { rows } = await listResearchDeltas(tx, reviewed, researchSettingsType, workbookAttemptType, researchWorksheetType, ports.goalType, ports.organizerTaskType, researchPurpose, DETAIL_LIMIT + 1, retentionReviewPermissionType);
   const events: Record<string, Json> = {};
   const read = ports.researchReader(tx);
@@ -90,10 +61,9 @@ async function readTriageDeltas<TodoSpecT extends TriageSpec>(
     if (row.type === researchWorksheetType) {
       const opened = await ports.readWorksheetById(tx, factId(row.id));
       if (!opened || !('todoId' in opened.worksheet) || !opened.worksheet.digest) continue;
-      const { worksheet, fact } = opened;
-      const todo = await ports.readTodo(tx, worksheet.todoId);
-      if (todo?.state !== 'completed' || todo.resultId !== worksheet.id) continue;
-      events[row.id] = completedWorksheetEvent(fact, worksheet, worksheet.digest, todo);
+      const todo = await ports.readTodo(tx, opened.worksheet.todoId);
+      if (todo?.state !== 'completed' || todo.resultId !== opened.worksheet.id) continue;
+      events[row.id] = completedWorksheetEvent(opened.fact, opened.worksheet, opened.worksheet.digest, todo);
       completed += 1;
       continue;
     }
@@ -109,40 +79,32 @@ async function readTriageDeltas<TodoSpecT extends TriageSpec>(
       if (row.type === researchSettingsType) add('research_enabled', {});
       else if (row.type === retentionReviewPermissionType) {
         if (await ports.activeRetentionReview(tx, fact)) add('authorized_retention_miss', { status: 'missed' });
-      } else {
-        add('authorized_attempt_changed', { submitted_at: workbookAttempt(fact.value).submittedAt });
-      }
+      } else add('authorized_attempt_changed', { submitted_at: workbookAttempt(fact.value).submittedAt });
     }
   }
-  const completionRows = rows.filter(row => row.type === researchWorksheetType).length;
-  return { events, discovery: discovery || completed > 0, coverage: coverage(completed, completionRows, DETAIL_LIMIT) };
+  return {
+    events, discovery: discovery || completed > 0,
+    coverage: coverage(completed, rows.filter(r => r.type === researchWorksheetType).length, DETAIL_LIMIT),
+  };
 }
 
-async function readTriageInventory<TodoSpecT extends TriageSpec>(
-  tx: ReadTransaction,
-  ports: TriageEnginePorts<TodoSpecT>,
-) {
+async function readTriageInventory<TodoSpecT extends TriageSpec>(tx: ReadTransaction, ports: TriageEnginePorts<TodoSpecT>) {
   const rows = await listFactIds(tx, { types: [researchWorksheetType], purpose: researchPurpose, order: 'created_desc', limit: DETAIL_LIMIT + 1 });
   const items: Record<string, Json> = {};
   for (const id of rows.slice(0, DETAIL_LIMIT)) {
     const opened = await ports.readWorksheetById(tx, id);
     if (!opened) continue;
-    const { worksheet } = opened;
-    if ('todoId' in worksheet) {
-      const todo = await ports.readTodo(tx, worksheet.todoId);
+    if ('todoId' in opened.worksheet) {
+      const todo = await ports.readTodo(tx, opened.worksheet.todoId);
       if (todo?.state !== 'completed' || todo.resultId !== id) continue;
     }
-    items[id] = worksheetInventoryItem(opened, ports.textSlice(worksheet.title, 0, 80).content);
+    items[id] = worksheetInventoryItem(opened, ports.textSlice(opened.worksheet.title, 0, 80).content);
   }
   return { items, coverage: coverage(Object.keys(items).length, rows.length, DETAIL_LIMIT) };
 }
 
 async function readTriageReviewAttempts<TodoSpecT extends TriageSpec>(
-  tx: ReadTransaction,
-  discovery: boolean,
-  settingsRevision: number,
-  now: number,
-  ports: TriageEnginePorts<TodoSpecT>,
+  tx: ReadTransaction, discovery: boolean, settingsRevision: number, now: number, ports: TriageEnginePorts<TodoSpecT>,
 ) {
   const { rows } = await listResearchReviewAttempts(tx, workbookAttemptType, researchPurpose, RECENT_WINDOW, discovery, retentionReviewPermissionType);
   const facts: Record<string, Json> = {};
@@ -160,24 +122,14 @@ async function readTriageReviewAttempts<TodoSpecT extends TriageSpec>(
     const attempt = retention ? undefined : workbookAttempt(fact.value);
     const anchor = retention ? ports.retentionReviewAnchor : attempt?.feedback.find(item => item.result === 'incorrect')?.questionId;
     if (discovery && !intent && anchor) {
-      const eligibleLane = !attempt || (await ports.reviewMaterialAvailable(tx, attempt.paper));
-      if (!eligibleLane) continue;
+      if (attempt && !(await ports.reviewMaterialAvailable(tx, attempt.paper))) continue;
       const sourceFactRev = { id, revision: fact.ref.rev, accessEpoch: fact.accessEpoch, anchor };
       const dedupKey = reviewDedupKey(sourceFactRev);
       const pub = await ports.worksheetPublication(tx, id, fact.ref.rev, fact.accessEpoch);
-      const known = await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision));
-      if (!known.rowCount) {
+      if (!(await findResearchReviewWork(tx, pub.factId, dedupKey, JSON.stringify(sourceFactRev), String(settingsRevision))).rowCount) {
         intent = {
-          dedupKey,
-          workerProfile: 'deterministic_compute',
-          trigger: { kind: 'immediate' },
-          goal: reviewGoal,
-          refs: [],
-          sourceFactRev,
-          settingsRevision,
-          autonomyTier: 1,
-          budgetCap: 0,
-          expiresAtMs: now + RETRY_SHEET_LIFETIME_MS,
+          dedupKey, workerProfile: 'deterministic_compute', trigger: { kind: 'immediate' }, goal: reviewGoal, refs: [],
+          sourceFactRev, settingsRevision, autonomyTier: 1, budgetCap: 0, expiresAtMs: now + RETRY_SHEET_LIFETIME_MS,
         };
       }
     }
@@ -189,12 +141,8 @@ async function readTriageReviewAttempts<TodoSpecT extends TriageSpec>(
 }
 
 export async function prepareResearchTriageEngine<TodoSpecT extends TriageSpec>(
-  tx: ReadTransaction,
-  reviewed: Tick,
-  settingsRevision: number,
-  now: number,
-  eligible: (spec: TodoSpecT) => Promise<boolean>,
-  ports: TriageEnginePorts<TodoSpecT>,
+  tx: ReadTransaction, reviewed: Tick, settingsRevision: number, now: number,
+  eligible: (spec: TodoSpecT) => Promise<boolean>, ports: TriageEnginePorts<TodoSpecT>,
 ) {
   const background = await readTriageDeltas(tx, reviewed, ports);
   const foreground = await ports.readResearchForeground(tx, reviewed);
@@ -213,48 +161,35 @@ export async function prepareResearchTriageEngine<TodoSpecT extends TriageSpec>(
   const retention = await ports.readRetentionRadar(tx);
   const prefix = { facts, todos, inventory: inventory.items, forecasts: {}, memos: {}, work: {}, signals: {}, chain: null, budget: { remaining: 0 } };
   const snapshot: TriageSnapshot = {
-    ...prefix,
-    events,
+    ...prefix, events,
     facts: intent && olderCandidate ? { ...facts, [intent.sourceFactRev.id]: olderCandidate } : facts,
   };
   const action = intent && reviewAction(intent.sourceFactRev.id);
   const request = researchTriageRequest({
-    prefix,
-    events,
-    olderCandidate,
-    settingsRevision,
-    overview,
-    retention,
-    recentWindow: RECENT_WINDOW,
+    prefix, events, olderCandidate, settingsRevision, overview, retention, recentWindow: RECENT_WINDOW,
     todoCoverage: coverage(Object.keys(todos).length, rows.length, RECENT_WINDOW),
-    inventoryCoverage: inventory.coverage,
-    foregroundCoverage: foreground.coverage,
-    backgroundCoverage: background.coverage,
-    action,
+    inventoryCoverage: inventory.coverage, foregroundCoverage: foreground.coverage, backgroundCoverage: background.coverage, action,
   });
   return { snapshot, request, intent, action };
 }
 
 export async function readRecordedCorrectionHost<RecordedCorrectionT extends { source: BusWitness; originalQuestion: BusWitness; researchAuthorization?: BusWitness; frozenPaper?: BusWitness; admittedAt: Tick; correctedAt: string }>(
-  tx: ReadTransaction,
-  id: FactId,
+  tx: ReadTransaction, id: FactId,
   deps: {
-    readonly workbookCorrectionType: string;
-    readonly recordWorkbookCorrection: string;
+    readonly workbookCorrectionType: string; readonly recordWorkbookCorrection: string;
     readonly parseCorrection: (v: unknown) => { attempt: { id: FactId; rev: number }; accessEpoch: Tick; paperId: FactId; itemId: string; correctedAt: string };
     readonly openCorrectionTarget: (read: ReadContext, correction: unknown) => Promise<{ attempt: { basis?: readonly { id: FactId }[]; paper: ReturnType<typeof workbookPaper> } }>;
     readonly memoFacts: (load: ReadContext['fact']) => Pick<ReadContext, 'fact'>;
     readonly whenAvailable: <T>(fn: () => Promise<T>) => Promise<T | null>;
   },
 ) {
-  const explicitResearch = (fact: FactSnapshot) => fact.purpose.includes(researchPurpose);
   const witness = ({ ref, type, accessEpoch }: FactSnapshot, mode: BusWitness['mode']): BusWitness => ({ ...ref, type, accessEpoch, mode });
   return deps.whenAvailable(async () => {
     const erasureBasis = new Set<FactId>();
     const storage = createCommandReadContext(tx, 'storage');
     const read = {
       ...storage,
-      ...deps.memoFacts(async <Value>(fId: FactId, options: Parameters<ReadContext["fact"]>[1]) => {
+      ...deps.memoFacts(async <Value>(fId: FactId, options: Parameters<ReadContext['fact']>[1]) => {
         const fact = await storage.fact<Value>(fId, options);
         erasureBasis.add(fId);
         return fact;
@@ -263,27 +198,23 @@ export async function readRecordedCorrectionHost<RecordedCorrectionT extends { s
     const source = await read.fact(id, { mode: 'following' });
     if (source.type !== deps.workbookCorrectionType || source.ref.rev !== 1) return null;
     const correction = deps.parseCorrection(source.value);
-    const grant = await createAuthorizedFactReader(tx, researchPurpose, explicitResearch).fact(correction.attempt.id, { mode: 'following' });
+    const grant = await createAuthorizedFactReader(tx, researchPurpose, f => f.purpose.includes(researchPurpose)).fact(correction.attempt.id, { mode: 'following' });
     if (grant.type !== workbookAttemptType || grant.ref.rev !== correction.attempt.rev || grant.accessEpoch !== correction.accessEpoch) return null;
     const { rows: [birth] } = await readGrantedCorrectionBirth(tx, id, deps.recordWorkbookCorrection, grant.ref.id, grant.ref.rev, setWorkbookResearchUse);
-    if (!birth) return null;
-    const submitted = await readActivitySubmissionBirth(tx, grant.ref, workbookAttemptType);
-    if (!submitted?.unchanged || BigInt(submitted.tick) >= BigInt(birth.tick)) return null;
+    const submitted = birth ? await readActivitySubmissionBirth(tx, grant.ref, workbookAttemptType) : null;
+    if (!birth || !submitted?.unchanged || BigInt(submitted.tick) >= BigInt(birth.tick)) return null;
     const { attempt } = await deps.openCorrectionTarget(read, correction);
     for (const entry of attempt.basis ?? []) erasureBasis.add(entry.id);
     const release = attempt.paper.assessmentRelease?.releaseRef;
-    const item = attempt.paper.questions.find(question => question.id === correction.itemId);
+    const item = attempt.paper.questions.find(q => q.id === correction.itemId);
     if (release?.id !== correction.paperId || item?.kind !== 'bank') return null;
     const paper = await read.fact(release.id, { mode: 'pinned', rev: release.rev });
     if (paper.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paper.value), attempt.paper)) return null;
     const question = await read.fact(factId(item.sourceQuestionRef.id), { mode: 'pinned', rev: item.sourceQuestionRef.rev, requirePurpose: 'teaching' });
     const recorded = {
-      source: witness(source, 'following'),
-      originalQuestion: witness(question, 'pinned'),
-      researchAuthorization: witness(grant, 'following'),
-      frozenPaper: witness(paper, 'pinned'),
-      admittedAt: birth.tick,
-      correctedAt: correction.correctedAt,
+      source: witness(source, 'following'), originalQuestion: witness(question, 'pinned'),
+      researchAuthorization: witness(grant, 'following'), frozenPaper: witness(paper, 'pinned'),
+      admittedAt: birth.tick, correctedAt: correction.correctedAt,
     } as RecordedCorrectionT;
     const reopen = async (ref: { id: FactId }, p: string) =>
       p === researchPurpose ? grant : p === 'teaching' ? question : ref.id === id ? source : paper;
@@ -295,27 +226,18 @@ export async function readRecordedCorrectionHost<RecordedCorrectionT extends { s
 }
 
 export async function unavailableVariantPoolReason(
-  tx: ReadTransaction,
-  question: { id: FactId; rev: FactSnapshot['ref']['rev'] },
-  teachingRead: (tx: ReadTransaction) => Pick<ReadContext, 'fact'>,
-  whenAvailable: <T>(fn: () => Promise<T>) => Promise<T | null>,
+  tx: ReadTransaction, question: { id: FactId; rev: FactSnapshot['ref']['rev'] },
+  teachingRead: (tx: ReadTransaction) => Pick<ReadContext, 'fact'>, whenAvailable: <T>(fn: () => Promise<T>) => Promise<T | null>,
 ): Promise<'coverage_unknown' | 'no_unexposed_variant'> {
   const edges = await workbookLinkCandidates(tx, knowledgeEdgeType, question, await readLearnerClock(tx), ['variant_of'], 'unspoiled-variant');
   const read = teachingRead(tx);
-  for (const edge of edges) {
-    if (await whenAvailable(() => read.fact(edge.id, { mode: 'following' }))) return 'coverage_unknown';
-  }
+  for (const edge of edges) if (await whenAvailable(() => read.fact(edge.id, { mode: 'following' }))) return 'coverage_unknown';
   return 'no_unexposed_variant';
 }
 
-const EXTRACTION_WINDOW_MS = 86_400_000;
-
 export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
-  readonly learner: LearnerId;
-  readonly understandingHostDeps: ResearchHostDeps;
-  readonly maySend?: (fact: FactSnapshot) => boolean;
-  readonly route: string;
-  readonly claimUndoToken: (cmd: CommandId, id: FactId) => string;
+  readonly learner: LearnerId; readonly understandingHostDeps: ResearchHostDeps; readonly maySend?: (fact: FactSnapshot) => boolean;
+  readonly route: string; readonly claimUndoToken: (cmd: CommandId, id: FactId) => string;
   readonly snapshot: <T>(run: (tx: ReadTransaction) => Promise<T>) => Promise<T>;
   readonly readTodo: (tx: ReadTransaction, id: string) => Promise<{ state: string; revision: number; spec: Parameters<typeof eligibleExtractionSupport>[2] } | null | undefined>;
   readonly readReadyWork: (tx: ReadTransaction, ref: WorkRefT) => Promise<unknown>;
@@ -324,48 +246,32 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
   readonly finishWork: (ref: WorkRefT) => Promise<unknown>;
   readonly completeTodoInTx: (tx: DbTransaction, tick: Tick, ref: WorkRefT, todo: unknown, resultId: FactId) => Promise<boolean>;
   readonly invokeModel: (params: {
-    todoId: string;
-    sourceId: FactId;
-    instructions: string;
-    input: string;
-    basisDigest?: string;
-    matches: (tx: ReadTransaction) => Promise<void>;
-    readOutput: (raw: string) => ReturnType<typeof extractUnderstandings>;
+    todoId: string; sourceId: FactId; instructions: string; input: string; basisDigest?: string;
+    matches: (tx: ReadTransaction) => Promise<void>; readOutput: (raw: string) => ReturnType<typeof extractUnderstandings>;
   }) => Promise<{ kind: string; result?: unknown }>;
   readonly publishCommand: (params: {
-    command: CommandId;
-    entries: unknown;
+    command: CommandId; entries: unknown;
     afterFactsChanged: (tx: DbTransaction, tick: Tick) => Promise<void>;
     bindCommandRead: (tx: ReadTransaction, req: unknown, base: ReadContext) => ReadContext;
   }) => Promise<CommandReceipt>;
 }) {
   const { understandingHostDeps: deps, maySend, route } = options;
-
   return async function execute(ref: WorkRefT, todoId: string, settingsCurrent: (tx: ReadTransaction, rev: number) => Promise<boolean>) {
     const prepare = async (tx: ReadTransaction) => {
       const todo = await options.readTodo(tx, todoId);
-      if (todo?.state !== 'dispatched' || !(await options.readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision))) {
-        return null;
-      }
+      if (todo?.state !== 'dispatched' || !(await options.readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision))) return null;
       const source = await eligibleExtractionSupport(deps, tx, todo.spec, maySend, 0, researchPurpose);
       if (!source || (await learnerGovernedSinceSupport(deps, tx, source.born, source.ref.id))) return null;
       const prior = source.quoteOnly ? [] : await existingUnderstandingsSupport(deps, tx, source.ref.id, maySend);
-      const target = prior.map((entry: { ref: { id: string }; data: { kind: string; text: string; scope: unknown; ttl?: string | null }; directions: unknown }) => ({
-        id: entry.ref.id,
-        kind: entry.data.kind,
-        text: entry.data.text,
-        scope: entry.data.scope,
-        ttl: entry.data.ttl,
-        directions: entry.directions,
-      }));
+      const target = prior.map((e: { ref: { id: string }; data: { kind: string; text: string; scope: unknown; ttl?: string | null }; directions: unknown }) =>
+        ({ id: e.ref.id, kind: e.data.kind, text: e.data.text, scope: e.data.scope, ttl: e.data.ttl, directions: e.directions }));
       const input = JSON.stringify({
         source: { ref: source.ref, kind: source.kind, fragments: source.fragments },
-        considered_at: new Date(todo.spec.expiresAtMs - EXTRACTION_WINDOW_MS).toISOString(),
+        considered_at: new Date(todo.spec.expiresAtMs - RETRY_SHEET_LIFETIME_MS).toISOString(),
         ...(!source.quoteOnly ? { existing: target } : {}),
       });
       return { todo, source, prior, input };
     };
-
     const prepared = await options.snapshot(prepare);
     if (!prepared) {
       const current = await options.snapshot(tx => options.readTodo(tx, todoId));
@@ -373,65 +279,30 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
       else await options.cancelWork(ref, todoId);
       return;
     }
-
     const matches = async (tx: ReadTransaction) => {
-      const current = await prepare(tx);
-      if (
-        current?.input !== prepared.input ||
-        current.source.basisDigest !== prepared.source.basisDigest ||
-        JSON.stringify(current.prior) !== JSON.stringify(prepared.prior)
-      ) {
+      const cur = await prepare(tx);
+      if (cur?.input !== prepared.input || cur.source.basisDigest !== prepared.source.basisDigest || JSON.stringify(cur.prior) !== JSON.stringify(prepared.prior)) {
         throw new ClaimInputError('抽取活动或既有理解已变更。');
       }
     };
-
     try {
       const { todo, source, prior, input } = prepared;
-      const readOutput = (raw: string) => extractUnderstandings(raw, source, todo.spec.expiresAtMs - EXTRACTION_WINDOW_MS, prior);
-      const instructions = source.quoteOnly ? conversationExtractionInstructions : extractionInstructions;
+      const readOutput = (raw: string) => extractUnderstandings(raw, source, todo.spec.expiresAtMs - RETRY_SHEET_LIFETIME_MS, prior);
       const effect = await options.invokeModel({
-        todoId,
-        sourceId: source.ref.id,
-        instructions,
-        input,
-        ...(source.basisDigest ? { basisDigest: source.basisDigest } : {}),
-        matches,
-        readOutput,
+        todoId, sourceId: source.ref.id, instructions: source.quoteOnly ? conversationExtractionInstructions : extractionInstructions,
+        input, ...(source.basisDigest ? { basisDigest: source.basisDigest } : {}), matches, readOutput,
       });
-      if (effect.kind !== 'done') {
-        await options.failWork(ref, todoId);
-        return;
-      }
-      const parsed = readOutput(
-        JSON.stringify({
-          entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data }) => ({ target, ...data })),
-        }),
-      );
-      if (!parsed.length) {
-        await options.cancelWork(ref, todoId);
-        return;
-      }
-
+      if (effect.kind !== 'done') { await options.failWork(ref, todoId); return; }
+      const parsed = readOutput(JSON.stringify({ entries: (effect.result as ReturnType<typeof extractUnderstandings>).map(({ target, data }) => ({ target, ...data })) }));
+      if (!parsed.length) { await options.cancelWork(ref, todoId); return; }
       const command = commandId(stableId('publish-understanding-v1', todoId));
-      const entries = parsed.map(({ target, data }, index) => {
-        const previous = target && prior.find((entry: { ref: { id: string } }) => entry.ref.id === target);
-        const id = factId(
-          target ??
-            stableId(
-              'extracted-understanding-v1',
-              source.ref.id,
-              String(source.ref.rev),
-              ...(todo.spec.sourceFactRev.anchor ? [todo.spec.sourceFactRev.anchor] : []),
-              String(index),
-            ),
-        );
+      const entries = parsed.map(({ target, data }, idx) => {
+        const previous = target && prior.find((e: { ref: { id: string } }) => e.ref.id === target);
+        const id = factId(target ?? stableId('extracted-understanding-v1', source.ref.id, String(source.ref.rev), ...(todo.spec.sourceFactRev.anchor ? [todo.spec.sourceFactRev.anchor] : []), String(idx)));
         return {
-          id,
-          prior: previous ? previous.ref : null,
+          id, prior: previous ? previous.ref : null,
           data: {
-            ...data,
-            version: 2 as const,
-            sticky: false,
+            ...data, version: 2 as const, sticky: false,
             evidence_refs: [
               ...(previous ? previous.data.evidence_refs : []),
               ...data.evidence_refs.map(r => (source.basisDigest ? { ...r, basis_digest: source.basisDigest, ...questionOrigin(source, r.anchor, route) } : r)),
@@ -440,48 +311,31 @@ export function createUnderstandingExtractionExecutor<WorkRefT>(options: {
           },
         };
       });
-
-      const afterFactsChanged = async (tx: DbTransaction, tick: Tick) => {
-        const current = await options.readTodo(tx, todoId);
-        const citations = entries.flatMap(entry => entry.data.evidence_refs);
-        if (
-          current?.revision !== todo.revision ||
-          !(await options.readReadyWork(tx, ref)) ||
-          !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
-          !(await eligibleExtractionSupport(deps, tx, todo.spec, maySend, 0, researchPurpose)) ||
-          (await openUnderstandingCitationsSupport(deps, tx, citations, researchPurpose, maySend)).length !== citations.length ||
-          (await learnerGovernedSinceSupport(deps, tx, source.born, source.ref.id)) ||
-          !(await options.completeTodoInTx(tx, tick, ref, current, entries[0]!.id))
-        ) {
-          throw new ClaimInputError('抽取工作已失效。');
-        }
-      };
-
       await options.publishCommand({
-        command,
-        entries,
-        afterFactsChanged,
-        bindCommandRead: (tx, _, base) =>
-          bindLinkedCitationRead(base, async citation => {
-            if (citation.question_evidence && citation.question_evidence.recipient !== route) return undefined;
-            if (!(await openUnderstandingCitationsSupport(deps, tx, [citation], researchPurpose, maySend)).length) return undefined;
-            return { teaching: !!(await openUnderstandingCitationsSupport(deps, tx, [citation], 'teaching', maySend)).length };
-          }),
+        command, entries,
+        afterFactsChanged: async (tx, tick) => {
+          const current = await options.readTodo(tx, todoId);
+          const citations = entries.flatMap(e => e.data.evidence_refs);
+          if (current?.revision !== todo.revision || !(await options.readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision)) ||
+              !(await eligibleExtractionSupport(deps, tx, todo.spec, maySend, 0, researchPurpose)) ||
+              (await openUnderstandingCitationsSupport(deps, tx, citations, researchPurpose, maySend)).length !== citations.length ||
+              (await learnerGovernedSinceSupport(deps, tx, source.born, source.ref.id)) ||
+              !(await options.completeTodoInTx(tx, tick, ref, current, entries[0]!.id))) {
+            throw new ClaimInputError('抽取工作已失效。');
+          }
+        },
+        bindCommandRead: (tx, _, base) => bindLinkedCitationRead(base, async citation => {
+          if (citation.question_evidence && citation.question_evidence.recipient !== route) return undefined;
+          if (!(await openUnderstandingCitationsSupport(deps, tx, [citation], researchPurpose, maySend)).length) return undefined;
+          return { teaching: !!(await openUnderstandingCitationsSupport(deps, tx, [citation], 'teaching', maySend)).length };
+        }),
       });
       await options.finishWork(ref);
     } catch (error) {
-      if (
-        !(
-          error instanceof ClaimInputError ||
-          isFactUnavailable(error) ||
-          (error instanceof Error && error.message === 'Effect identity already used with different input')
-        )
-      ) {
+      if (!(error instanceof ClaimInputError || isFactUnavailable(error) || (error instanceof Error && error.message === 'Effect identity already used with different input'))) {
         throw error;
       }
       await options.cancelWork(ref, todoId);
     }
   };
 }
-
-export { posttestIssuanceType, publishUnderstandingCommand };

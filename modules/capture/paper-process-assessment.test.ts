@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { PaperProcessPage, PaperProcessStep } from '@mangekyo/module-capture/facts/intake-document';
+import type { PaperProcessPage, PaperProcessStep } from './paper-process.ts';
 import { assessPaperProcess, executionFingerprint } from './paper-process-assessment.ts';
 
 const sha256 = 'a'.repeat(64);

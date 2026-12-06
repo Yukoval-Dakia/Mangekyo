@@ -1,9 +1,4 @@
-export const MIRROR_COOLDOWN_MIN_DAYS = 14;
-export const MIRROR_COOLDOWN_MAX_DAYS = 28;
-export const DEFAULT_MIRROR_COOLDOWN_DAYS = 21;
-export const MIRROR_MIN_CONTRAST_GAP_DAYS = 14;
-
-const DAY_MS = 86_400_000;
+import { DAY_MS } from './views/mastery.ts';
 
 export type MirrorPastWitness = {
   readonly workRefId: string;
@@ -14,7 +9,6 @@ export type MirrorPastWitness = {
   readonly imageUrl?: string;
   readonly href?: string;
 };
-
 export type MirrorPresentWitness = {
   readonly workRefId: string;
   readonly conceptId: string;
@@ -23,59 +17,34 @@ export type MirrorPresentWitness = {
   readonly unprompted: boolean;
   readonly href?: string;
 };
-
 export type QuietMasteryMirrorCard = {
   readonly id: string;
   readonly conceptId: string;
   readonly conceptTitle: string;
   readonly generatedAt: string;
   readonly weeksAgo: number;
-  readonly past: {
-    readonly workRefId: string;
-    readonly occurredAt: string;
-    readonly weeksAgoLabel: string;
-    readonly stuckExcerpt: string;
-    readonly imageUrl?: string;
-    readonly href?: string;
-  };
-  readonly present: {
-    readonly workRefId: string;
-    readonly occurredAt: string;
-    readonly independentStepExcerpt: string;
-    readonly href?: string;
-  };
+  readonly past: { readonly workRefId: string; readonly occurredAt: string; readonly weeksAgoLabel: string; readonly stuckExcerpt: string; readonly imageUrl?: string; readonly href?: string };
+  readonly present: { readonly workRefId: string; readonly occurredAt: string; readonly independentStepExcerpt: string; readonly href?: string };
   readonly badges: readonly [];
   readonly toneVerified: true;
 };
-
 export type MasteryMirrorResult =
   | { readonly status: 'ready'; readonly card: QuietMasteryMirrorCard }
   | { readonly status: 'cooldown'; readonly nextEligibleAt: string; readonly remainingDays: number }
   | { readonly status: 'no_eligible_pair'; readonly reason: 'missing_witness' | 'gap_too_short' | 'not_unprompted' };
 
-const HYPE_PATTERN =
-  /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
-const CELEBRATION_EMOJI_PATTERN = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
+const HYPE_RE = /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
+const EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
 
-/**
- * Deterministic tone guard: removes exclamation marks, motivational hype, and badge emojis
- * so Quiet Mastery Mirror always stays calm and factual.
- */
-export function sanitizeQuietMirrorText(input: string): string {
-  const cleaned = input
-    .replace(CELEBRATION_EMOJI_PATTERN, '')
-    .replace(HYPE_PATTERN, '')
+function sanitizeText(input: string): string {
+  return input
+    .replace(EMOJI_RE, '')
+    .replace(HYPE_RE, '')
     .replace(/[!！]+/g, '。')
     .replace(/。{2,}/g, '。')
     .replace(/\s{2,}/g, ' ')
     .replace(/^[\s，,。、:：]+/, '')
     .trim();
-  return cleaned;
-}
-
-export function clampMirrorCooldownDays(days?: number): number {
-  if (days === undefined || !Number.isFinite(days)) return DEFAULT_MIRROR_COOLDOWN_DAYS;
-  return Math.min(MIRROR_COOLDOWN_MAX_DAYS, Math.max(MIRROR_COOLDOWN_MIN_DAYS, Math.round(days)));
 }
 
 export function projectQuietMasteryMirror(input: {
@@ -86,112 +55,75 @@ export function projectQuietMasteryMirror(input: {
   readonly cooldownDays?: number;
 }): MasteryMirrorResult {
   const nowMs = Date.parse(input.nowIso);
-  if (!Number.isFinite(nowMs)) {
-    return { status: 'no_eligible_pair', reason: 'missing_witness' };
-  }
+  if (!Number.isFinite(nowMs)) return { status: 'no_eligible_pair', reason: 'missing_witness' };
 
-  const cooldownDays = clampMirrorCooldownDays(input.cooldownDays);
+  const cooldownDays = input.cooldownDays === undefined || !Number.isFinite(input.cooldownDays)
+    ? 21 : Math.min(28, Math.max(14, Math.round(input.cooldownDays)));
   if (input.lastShownAt) {
     const lastMs = Date.parse(input.lastShownAt);
-    if (Number.isFinite(lastMs)) {
-      const nextEligibleMs = lastMs + cooldownDays * DAY_MS;
-      if (nowMs < nextEligibleMs) {
-        const remainingDays = Math.max(1, Math.ceil((nextEligibleMs - nowMs) / DAY_MS));
-        return {
-          status: 'cooldown',
-          nextEligibleAt: new Date(nextEligibleMs).toISOString(),
-          remainingDays,
-        };
-      }
+    const nextMs = lastMs + cooldownDays * DAY_MS;
+    if (Number.isFinite(lastMs) && nowMs < nextMs) {
+      return { status: 'cooldown', nextEligibleAt: new Date(nextMs).toISOString(), remainingDays: Math.max(1, Math.ceil((nextMs - nowMs) / DAY_MS)) };
     }
   }
+  if (!input.pastWitnesses.length || !input.presentWitnesses.length) return { status: 'no_eligible_pair', reason: 'missing_witness' };
 
-  if (input.pastWitnesses.length === 0 || input.presentWitnesses.length === 0) {
-    return { status: 'no_eligible_pair', reason: 'missing_witness' };
-  }
-
-  const earliestPastByConcept = new Map<string, { witness: MirrorPastWitness; ms: number }>();
+  const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
   for (const past of input.pastWitnesses) {
     const ms = Date.parse(past.occurredAt);
-    if (!Number.isFinite(ms) || ms > nowMs) continue;
-    const excerpt = sanitizeQuietMirrorText(past.stuckExcerpt);
-    if (!excerpt) continue;
-    const prev = earliestPastByConcept.get(past.conceptId);
+    const excerpt = sanitizeText(past.stuckExcerpt);
+    if (!Number.isFinite(ms) || ms > nowMs || !excerpt) continue;
+    const prev = earliestPast.get(past.conceptId);
     if (!prev || ms < prev.ms || (ms === prev.ms && past.workRefId < prev.witness.workRefId)) {
-      earliestPastByConcept.set(past.conceptId, { witness: past, ms });
+      earliestPast.set(past.conceptId, { witness: past, ms, excerpt });
     }
   }
 
-  let sawMatchingConcept = false;
+  let sawMatching = false;
   let sawUnprompted = false;
-  let bestPair:
-    | {
-        past: MirrorPastWitness;
-        pastMs: number;
-        present: MirrorPresentWitness;
-        presentMs: number;
-        spanMs: number;
-      }
-    | undefined;
+  let best: { past: MirrorPastWitness; pastExcerpt: string; present: MirrorPresentWitness; presentExcerpt: string; presentMs: number; spanMs: number } | undefined;
 
   for (const present of input.presentWitnesses) {
-    const pastEntry = earliestPastByConcept.get(present.conceptId);
+    const pastEntry = earliestPast.get(present.conceptId);
     if (!pastEntry) continue;
-    sawMatchingConcept = true;
+    sawMatching = true;
     if (!present.unprompted) continue;
     sawUnprompted = true;
     const presentMs = Date.parse(present.occurredAt);
-    if (!Number.isFinite(presentMs) || presentMs > nowMs) continue;
-    const stepText = sanitizeQuietMirrorText(present.independentStepExcerpt);
-    if (!stepText) continue;
+    const presentExcerpt = sanitizeText(present.independentStepExcerpt);
     const spanMs = presentMs - pastEntry.ms;
-    if (spanMs < MIRROR_MIN_CONTRAST_GAP_DAYS * DAY_MS) continue;
-    if (
-      !bestPair ||
-      presentMs > bestPair.presentMs ||
-      (presentMs === bestPair.presentMs && spanMs > bestPair.spanMs) ||
-      (presentMs === bestPair.presentMs && spanMs === bestPair.spanMs && present.conceptId < bestPair.present.conceptId)
-    ) {
-      bestPair = {
-        past: pastEntry.witness,
-        pastMs: pastEntry.ms,
-        present,
-        presentMs,
-        spanMs,
-      };
+    if (!Number.isFinite(presentMs) || presentMs > nowMs || !presentExcerpt || spanMs < 14 * DAY_MS) continue;
+    if (!best || presentMs > best.presentMs ||
+        (presentMs === best.presentMs && (spanMs > best.spanMs || (spanMs === best.spanMs && present.conceptId < best.present.conceptId)))) {
+      best = { past: pastEntry.witness, pastExcerpt: pastEntry.excerpt, present, presentExcerpt, presentMs, spanMs };
     }
   }
 
-  if (!bestPair) {
-    if (!sawMatchingConcept) return { status: 'no_eligible_pair', reason: 'missing_witness' };
-    if (!sawUnprompted) return { status: 'no_eligible_pair', reason: 'not_unprompted' };
-    return { status: 'no_eligible_pair', reason: 'gap_too_short' };
+  if (!best) {
+    return { status: 'no_eligible_pair', reason: !sawMatching ? 'missing_witness' : !sawUnprompted ? 'not_unprompted' : 'gap_too_short' };
   }
-
-  const weeksAgo = Math.max(2, Math.round(bestPair.spanMs / (7 * DAY_MS)));
-  const card: QuietMasteryMirrorCard = {
-    id: `mirror:${bestPair.past.conceptId}:${bestPair.past.workRefId}:${bestPair.present.workRefId}`,
-    conceptId: bestPair.past.conceptId,
-    conceptTitle: sanitizeQuietMirrorText(bestPair.past.conceptTitle),
-    generatedAt: input.nowIso,
-    weeksAgo,
-    past: {
-      workRefId: bestPair.past.workRefId,
-      occurredAt: bestPair.past.occurredAt,
-      weeksAgoLabel: `${weeksAgo} 周前卡壳原迹`,
-      stuckExcerpt: sanitizeQuietMirrorText(bestPair.past.stuckExcerpt),
-      ...(bestPair.past.imageUrl ? { imageUrl: bestPair.past.imageUrl } : {}),
-      ...(bestPair.past.href ? { href: bestPair.past.href } : {}),
+  const weeksAgo = Math.max(2, Math.round(best.spanMs / (7 * DAY_MS)));
+  return {
+    status: 'ready',
+    card: {
+      id: `mirror:${best.past.conceptId}:${best.past.workRefId}:${best.present.workRefId}`,
+      conceptId: best.past.conceptId,
+      conceptTitle: sanitizeText(best.past.conceptTitle),
+      generatedAt: input.nowIso,
+      weeksAgo,
+      past: {
+        workRefId: best.past.workRefId, occurredAt: best.past.occurredAt, weeksAgoLabel: `${weeksAgo} 周前卡壳原迹`,
+        stuckExcerpt: best.pastExcerpt,
+        ...(best.past.imageUrl ? { imageUrl: best.past.imageUrl } : {}),
+        ...(best.past.href ? { href: best.past.href } : {}),
+      },
+      present: {
+        workRefId: best.present.workRefId, occurredAt: best.present.occurredAt,
+        independentStepExcerpt: best.presentExcerpt,
+        ...(best.present.href ? { href: best.present.href } : {}),
+      },
+      badges: [],
+      toneVerified: true,
     },
-    present: {
-      workRefId: bestPair.present.workRefId,
-      occurredAt: bestPair.present.occurredAt,
-      independentStepExcerpt: sanitizeQuietMirrorText(bestPair.present.independentStepExcerpt),
-      ...(bestPair.present.href ? { href: bestPair.present.href } : {}),
-    },
-    badges: [],
-    toneVerified: true,
   };
-
-  return { status: 'ready', card };
 }

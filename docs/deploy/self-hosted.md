@@ -87,7 +87,7 @@ Temporal UI 改由独立服务 `temporal-ui`（`temporalio/ui:2.42.1`）提供�
 | `MANGEKYO_NOTION_TOKEN` | Notion 集成 | 可选 |
 | `MANGEKYO_PYTHON` / `MANGEKYO_SWIFT` | 本机计算/抽取工具 | 可选 |
 | `MANGEKYO_IQDB_LOCAL_WASM` | IQDB 本机核验模块 | 可选 |
-| `MANGEKYO_RETENTION_METHOD` | 保持方法覆盖 | 默认 `cognition@3` |
+| `MANGEKYO_RETENTION_METHOD` | 保持方法覆盖 | 默认 `cognition@6.1` |
 
 **安全**：`.env` 已被 `.gitignore` 的 `.env*` 规则忽略。`deploy/.env.example` 只含占位符与注释，不含真实密钥。生产环境请使用强随机密码，并通过秘密管理器注入。
 
@@ -180,7 +180,7 @@ scripts/ops/restore.sh \
 3. 无法证明凭据完整覆盖时保持隔离，禁止外发、付费重放和旧执行续跑；
 4. 已擦除内容在旧离线归档中标为 `unverified`，需用户自行清理旧备份文件。
 
-备份默认保留 30 天；删除凭据独立于可回退快照。详见 `docs/product-spec.md` D06 与 `docs/adr/0008-data-lifecycle-and-erasure.md`。
+备份默认保留 30 天；删除凭据独立于可回退快照。详见 `docs/PRD.md#d06` 与 `docs/adr/0008-data-lifecycle-and-erasure.md`。
 
 ## 6. Python 计算沙箱镜像（可选，默认未启用）
 

@@ -41,6 +41,29 @@ export function createPgDb(
       throw error;
     }
   };
+  async function runInTransaction<Result>(
+    beginSql: string,
+    body: (query: DbQuery['query']) => Promise<Result>,
+  ): Promise<Result> {
+    const client = await connect();
+    const { query } = createClientRunner(client);
+    let broken = false;
+    try {
+      await query(beginSql);
+      const result = await body(query);
+      await query('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        await query('ROLLBACK');
+      } catch {
+        broken = true;
+      }
+      throw error;
+    } finally {
+      client.release(broken);
+    }
+  }
   return {
     async query<Row>(sql: string, params: readonly SqlValue[] = []) {
       const client = await connect();
@@ -55,83 +78,39 @@ export function createPgDb(
         client.release(broken);
       }
     },
-    async schemaTransaction<Result>(run: (tx: DbQuery) => Promise<Result>) {
-      const client = await connect();
-      const { query } = createClientRunner(client);
-      let broken = false;
-      try {
-        await query('BEGIN ISOLATION LEVEL READ COMMITTED');
-        const result = await run({ query });
-        await query('COMMIT');
-        return result;
-      } catch (error) {
-        try {
-          await query('ROLLBACK');
-        } catch {
-          broken = true;
-        }
-        throw error;
-      } finally {
-        client.release(broken);
-      }
-    },
+    schemaTransaction: <Result>(run: (tx: DbQuery) => Promise<Result>) =>
+      runInTransaction('BEGIN ISOLATION LEVEL READ COMMITTED', query => run({ query })),
     async snapshot<Result>(scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>,
       {lockLearner: locked = false}: SnapshotOptions = {}) {
+      // PostgreSQL needs a writable transaction to acquire the row lock.
+      const beginSql = 'BEGIN ISOLATION LEVEL REPEATABLE READ' + (locked ? '' : ' READ ONLY');
       for (let attempt = 1; ; attempt++) {
-        const client = await connect();
-        const { query } = createClientRunner(client);
-        let broken = false;
         try {
-          // PostgreSQL needs a writable transaction to acquire the row lock.
-          await query('BEGIN ISOLATION LEVEL REPEATABLE READ' + (locked ? '' : ' READ ONLY'));
-          const tx: ReadTransaction = { ...scope, query };
-          if (locked) await lockLearner(tx, scope.learner);
-          const result = await read(tx);
-          await query('COMMIT');
-          return result;
+          return await runInTransaction(beginSql, async query => {
+            const tx: ReadTransaction = { ...scope, query };
+            if (locked) await lockLearner(tx, scope.learner);
+            return read(tx);
+          });
         } catch (error) {
-          try {
-            await query('ROLLBACK');
-          } catch {
-            broken = true;
-          }
           // Waiting behind a writer can invalidate the snapshot used to acquire the lock.
           if (!(locked && attempt < 5 && error instanceof pg.DatabaseError && error.code === '40001')) throw error;
-        } finally {
-          client.release(broken);
         }
       }
     },
-    async tx<Result>(scope: LearnerScope, run: (tx: DbTransaction) => Promise<Result>) {
-      const client = await connect();
-      const { query } = createClientRunner(client);
-      let broken = false;
-      try {
-        await query('BEGIN');
+    tx: <Result>(scope: LearnerScope, run: (tx: DbTransaction) => Promise<Result>) =>
+      runInTransaction('BEGIN', query => {
         const tx: DbTransaction = {
           ...scope,
           query,
           insert: (table, values, options) => scopedInsert(tx, table, values, options),
-          async withLearnerWrite<Result>(write: (tick: Tick) => Promise<Result>) {
+          async withLearnerWrite<WriteResult>(write: (tick: Tick) => Promise<WriteResult>) {
             await lockLearner(tx, scope.learner);
             const tick = await nextTick(tx, scope.learner);
             return write(tick);
           },
         };
-        const result = await run(tx);
-        await query('COMMIT');
-        return result;
-      } catch (error) {
-        try {
-          await query('ROLLBACK');
-        } catch {
-          broken = true;
-        }
-        throw error;
-      } finally {
-        client.release(broken);
-      }
-    },
+        return run(tx);
+      }),
     close: () => pool.end(),
   };
 }

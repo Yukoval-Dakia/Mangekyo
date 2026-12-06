@@ -5,7 +5,7 @@ import { api, describeAuthoringError, generatePersonalTextbook, listDurableJobs,
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import { ReadState, useResource } from '../workspace';
-import { Disclosure } from '../components/Disclosure';
+import { Disclosure } from '../ui/Disclosure';
 import { TextbookWorkspace, textbookLink, type Block, type Page, type Slots, type Transport } from './index';
 import { pulseRows } from './pulse-projection';
 import { PageProposals } from './ProposalReview';

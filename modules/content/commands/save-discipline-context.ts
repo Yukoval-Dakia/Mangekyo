@@ -1,10 +1,9 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, parseAsset } from '../asset.ts';
-import { fields, list, pageId, record, revision, text } from '../parse.ts';
+import { fields, pageId, purposeList, record, revision } from '../parse.ts';
 
 export default defineCommand({
-  type: 'content.saveDisciplineContext',
-  destructive: true,
+  type: 'content.saveDisciplineContext', destructive: true,
   schema: {
     parse(input: unknown) {
       const value = record(input);
@@ -17,9 +16,7 @@ export default defineCommand({
         if (value.purpose !== undefined) throw new Error('学科语境修订应沿用当前用途。');
         return { id, expectedRev: revision(value.expectedRev), asset: discipline };
       }
-      const purpose = value.purpose === undefined ? ['storage'] : list(value.purpose).map(item => text(item, '用途'));
-      if (!purpose.length || new Set(purpose).size !== purpose.length) throw new Error('学科语境用途无效。');
-      return { id, purpose, asset: discipline };
+      return { id, purpose: purposeList(value.purpose, '学科语境用途'), asset: discipline };
     },
   },
   async write(ctx, input): Promise<readonly FactWrite[]> {
@@ -27,9 +24,8 @@ export default defineCommand({
       return [{ kind: 'create', id: input.id, factType: assetType, purpose: input.purpose, data: input.asset }];
     }
     const current = await ctx.read.fact(input.id, { mode: 'following' });
-    if (current.type !== assetType) throw new Error('目标事实不是学科语境。');
-    const asset = parseAsset(current.value);
-    if (asset.kind !== 'discipline') throw new Error('目标事实不是学科语境。');
+    const asset = current.type === assetType ? parseAsset(current.value) : null;
+    if (asset?.kind !== 'discipline') throw new Error('目标事实不是学科语境。');
     if (current.ref.rev !== input.expectedRev) throw new Error(`Fact revision conflict: ${input.id}`);
     return [{
       kind: 'correct', id: input.id, expectedRev: input.expectedRev,

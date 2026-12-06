@@ -83,13 +83,6 @@ export type TakeawayReview = {
 
 // 把握度 1–5（完全选填）。
 export type Confidence = 1 | 2 | 3 | 4 | 5;
-export const CONFIDENCE_LABELS: Record<Confidence, string> = {
-  1: '很没把握',
-  2: '不太有把握',
-  3: '有点把握',
-  4: '比较有把握',
-  5: '很有把握',
-};
 
 // 单题视图（对齐 WorkbookQuestionView 的三种作答形态 + bank 渲染槽 + 代码沙箱扩展）。
 export type CodeSandboxExecutorKind = CodeSandboxExecutorKindWire;
@@ -108,29 +101,13 @@ export type CodeSandboxProjection = Omit<CodeSandboxProjectionWire, 'qualitative
   readonly qualitativeDimensions: readonly CodeSandboxQualitativeDimension[];
 };
 
-export type CodeSandboxRunReport = {
-  readonly criterionId?: string;
-  readonly executorKind: string;
-  readonly language: CodeSandboxLanguage;
-  readonly runId?: string;
-  readonly executedAtIso?: string;
-  readonly state?: CodeSandboxProjectionWire['state'];
-  readonly proportion?: number;
-  readonly earned?: number;
-  readonly maximum?: number;
-  readonly passedCount?: number;
-  readonly failedCount?: number;
-  readonly totalCount?: number;
-  readonly missingCaseIds?: readonly string[];
-  readonly compileError?: string;
-  readonly timedOut?: boolean;
-  readonly totalDurationMs?: number;
-  readonly durationMs?: number;
-  readonly peakMemoryMb?: number;
-  readonly results?: CodeSandboxRunReportWire['results'];
-  readonly caseOutcomes?: readonly CodeSandboxCaseOutcome[];
-  readonly qualitativeDimensions?: readonly (CodeSandboxQualitativeDimension | string)[];
-};
+export type CodeSandboxRunReport = Omit<CodeSandboxRunReportWire, 'executorKind' | 'results' | 'qualitativeDimensions'> &
+  Partial<Omit<CodeSandboxProjectionWire, 'executorKind' | 'language' | 'qualitativeDimensions'>> & {
+    readonly executorKind: string;
+    readonly durationMs?: number;
+    readonly results?: CodeSandboxRunReportWire['results'];
+    readonly qualitativeDimensions?: readonly (CodeSandboxQualitativeDimension | string)[];
+  };
 
 type _CodeSandboxWireChecks = [
   AssertAssignable<CodeSandboxProjectionWire, CodeSandboxProjection>,

@@ -24,6 +24,7 @@
     "packages/**/*.ts",
     "modules/**/*.ts",
     "executors/**/*.ts",
+    "ops/**/*.ts",
     "runtime/**/*.ts",
     "surfaces/shared/**/*.ts",
     "vitest*.ts"

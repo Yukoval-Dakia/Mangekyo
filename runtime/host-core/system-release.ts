@@ -1,6 +1,6 @@
 import type { Db } from '../../kernel/src/host-api.ts';
 import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../../executors/memory-engine/embedding-backfill.ts';
-import { openSystemRelease } from '../../executors/release-updater/runtime.ts';
+import { openSystemRelease } from '../../ops/release-updater/runtime.ts';
 import type { RoutePack } from './context.ts';
 import { requestError } from './endpoint-kit.ts';
 import { studioLearner } from './identity.ts';

@@ -111,8 +111,7 @@
     color: var(--on-surface);
   }
 
-  .mv2-slot-copy p,
-  .mv2-muted {
+  .mv2-slot-copy p {
     margin: 0;
     font-size: var(--type-body-sm);
     line-height: var(--type-body-sm-leading);
@@ -362,18 +361,6 @@
     color: var(--on-surface-variant);
   }
 
-  .mv2-cluster-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding-top: 10px;
-    border-top: 1px solid color-mix(in srgb, var(--outline-variant) 70%, transparent);
-  }
-
-  .mv2-practice-slot,
-  .mv2-cluster-secondary-actions,
   .mv2-item-actions {
     display: flex;
     align-items: center;
@@ -382,26 +369,12 @@
     min-width: 0;
   }
 
-  .mv2-action-hint {
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-    overflow-wrap: anywhere;
-  }
-
   .mv2-cluster-panel {
     border-top: 1px solid color-mix(in srgb, var(--outline-variant) 70%, transparent);
     background: var(--surface-container);
     padding: 14px 18px 18px;
     display: grid;
     gap: 12px;
-  }
-
-  .mv2-variant-edges {
-    display: grid;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--shape-md);
-    background: var(--surface-container-low);
   }
 
   .mv2-dimension-row {
@@ -420,26 +393,12 @@
     font-size: var(--type-meta);
   }
 
-  .mv2-variant-edge-list,
   .mv2-member-list {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
     gap: 8px;
-  }
-
-  .mv2-variant-edge-item {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    font-size: var(--type-meta);
-  }
-
-  .mv2-variant-edge-path {
-    font-weight: 600;
-    color: var(--on-surface);
   }
 
   .mv2-panel-header {
@@ -673,11 +632,6 @@
 
     .mv2-cluster-panel {
       padding: 12px 14px 14px;
-    }
-
-    .mv2-cluster-actions {
-      flex-direction: column;
-      align-items: stretch;
     }
 
     .mv2-expand-indicator {

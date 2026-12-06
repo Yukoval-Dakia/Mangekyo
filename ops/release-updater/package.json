@@ -1,0 +1,17 @@
+{
+  "name": "@mangekyo/ops-release-updater",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./manifest.ts",
+    "./runtime": "./runtime.ts",
+    "./daemon": "./daemon.ts"
+  },
+  "scripts": {
+    "daemon": "node main.ts"
+  },
+  "dependencies": {
+    "@temporalio/client": "1.26.0",
+    "tsx": "^4.20.0"
+  }
+}

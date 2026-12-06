@@ -1,7 +1,7 @@
 import { classifyKernelError, isFactNotFound, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
-import { fields, list, pageId, record, revision, text } from './parse.ts';
+import { choice, fields, hasPurpose, isPlainObject, list, pageId, record, revision, text } from './parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { pinQuestionHintSource } from './question-meta-source.ts';
 import { independentQuestionExecutions, type QuestionExecution } from './question-effects.ts';
@@ -12,9 +12,19 @@ export const questionMetaType = 'overlay.question_meta';
 export const questionVerificationType = 'content.questionVerification';
 export const questionVerificationMethodVersion = '4';
 export const questionMetaDraftType = 'content.questionMetaDraft';
+
+const dispositionActions = ['resume', 'stop', 'withdraw', 'recheck'] as const;
+
 export const questionKey = ({ id, rev }: { id: string; rev: number }) => `${id}:${rev}`;
 export const questionVerificationKey = (input: { id: string; rev: number; recheck?: number }) =>
   `${questionKey(input)}:${input.recheck ?? 0}:${questionVerificationMethodVersion}`;
+export const questionStateId = (id: FactId) => contentStableId(questionStateType, id);
+export const questionMetaDraftId = (question: FactSnapshot['ref']) =>
+  contentStableId(questionMetaDraftType, question.id, String(question.rev));
+export const questionTagKey = (tag: { kind: string; term: string; scope: string }) =>
+  JSON.stringify([tag.kind, normalizeKnowledgeName(tag.term), tag.scope]);
+export const questionSolutionKey = (solution: { method: string }) => normalizeKnowledgeName(solution.method);
+
 export function matchesQuestionVerificationSlot(
   slotKey: string, basis: QuestionVerificationBasis | undefined,
   inputs: readonly { readonly kind: string; readonly mode?: string; readonly id?: string; readonly rev?: number; readonly accessEpoch?: string }[],
@@ -24,8 +34,7 @@ export function matchesQuestionVerificationSlot(
 }
 
 export function parseSetQuestionTeachingInput(id: string, raw: Record<string, unknown> | undefined) {
-  const input = raw ?? {};
-  const { requestId, expectedRev, allowed, includeSourceMaterial } = input;
+  const { requestId, expectedRev, allowed, includeSourceMaterial } = raw ?? {};
   if (typeof requestId !== 'string' || !requestId.trim() || typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) ||
       expectedRev < 1 || typeof allowed !== 'boolean' || (includeSourceMaterial !== undefined && typeof includeSourceMaterial !== 'boolean')) {
     throw new Error('题库教学授权请求无效。');
@@ -38,36 +47,34 @@ export function classifySetQuestionTeachingError(
 ): { readonly status: 404 | 409; readonly message: string } | null {
   const { kind, reason } = classifyKernelError(error);
   const deniedReason = flags?.deniedReason ?? (kind === 'denied' ? reason : undefined);
-  if (flags?.notFound || kind === 'not_found' || (deniedReason !== undefined && deniedReason !== 'purpose'))
+  if (flags?.notFound || kind === 'not_found' || (deniedReason !== undefined && deniedReason !== 'purpose')) {
     return { status: 404, message: '找不到这道题。' };
-  if (deniedReason === 'purpose')
+  }
+  if (deniedReason === 'purpose' || (error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。')) {
     return { status: 409, message: '题目来源未授权教学用途，请先开放对应来源材料的教学权限。' };
-  if (kind === 'revision_conflict' || (error instanceof Error && error.message === '题目基版已变化。'))
+  }
+  if (kind === 'revision_conflict' || (error instanceof Error && error.message === '题目基版已变化。')) {
     return { status: 409, message: '题目基版已变化，请刷新后再试。' };
+  }
   if (kind === 'duplicate_command') return { status: 409, message: '同一个请求标识已经用于不同的教学授权。' };
-  if (error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。')
-    return { status: 409, message: '题目来源未授权教学用途，请先开放对应来源材料的教学权限。' };
   return null;
 }
+
 export function parseQuestionVerificationKey(key: string) {
   const [rawId, rawRev, rawRecheck] = key.split(':');
   try {
     const version = { id: pageId(rawId), rev: revision(Number(rawRev)), recheck: Number(rawRecheck) };
-    if (Number.isSafeInteger(version.recheck) && version.recheck >= 0 && questionVerificationKey(version) === key)
-      return version;
-  } catch { /* Treat an invalid slot coordinate as unavailable. */ }
+    if (Number.isSafeInteger(version.recheck) && version.recheck >= 0 && questionVerificationKey(version) === key) return version;
+  } catch {
+    // Treat an invalid slot coordinate as unavailable.
+  }
   return undefined;
 }
-
-export const questionStateId = (id: FactId) => contentStableId(questionStateType, id);
 
 export function parseQuestionDisposition(input: unknown) {
   const value = record(input);
   fields(value, 'action', 'scope', 'reason');
-  const action = value.action;
-  if (action !== 'resume' && action !== 'stop' && action !== 'withdraw' && action !== 'recheck') {
-    throw new Error('题目处置方式无效。');
-  }
+  const action = choice(value.action, dispositionActions, '题目处置方式');
   const scope = text(value.scope, '影响用途');
   if (scope.length > 160 || (action === 'withdraw' && scope !== 'all')) throw new Error('题目处置范围无效。');
   const reason = text(value.reason, '处置原因');
@@ -86,13 +93,14 @@ export function parseQuestionState(input: unknown) {
     throw new Error('题目停发记录无效。');
   }
   const practice = value.arithmeticPractice === undefined ? undefined : parseArithmeticPractice(value.arithmeticPractice);
-  return { questionId: pageId(value.questionId), restrictions, recheck,
-    ...(practice === undefined ? {} : {arithmeticPractice: practice}),
+  return {
+    questionId: pageId(value.questionId), restrictions, recheck,
+    ...(practice === undefined ? {} : { arithmeticPractice: practice }),
     last: value.last === null ? null : parseQuestionDisposition(value.last),
   };
 }
 
-export async function readQuestionState(read: {fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot>}, id: FactId) {
+export async function readQuestionState(read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, id: FactId) {
   const snapshot = await read.fact(await questionStateId(id), { mode: 'following' });
   if (snapshot.type !== questionStateType) throw new Error('题目处置记录类型不匹配。');
   const state = parseQuestionState(snapshot.value);
@@ -103,36 +111,26 @@ export async function readQuestionState(read: {fact(...args: Parameters<ReadCont
 export function parseQuestionMetaDraft(input: unknown) {
   const value = record(input);
   fields(value, 'id', 'expectedRev', 'append_metadata', 'basis', 'sticky');
-  const id = pageId(value.id), expectedRev = revision(value.expectedRev);
+  const id = pageId(value.id);
+  const expectedRev = revision(value.expectedRev);
   const append_metadata = value.append_metadata === null ? null : parseQuestionMetadata(value.append_metadata);
   if (typeof value.sticky !== 'boolean') throw new Error('题目活元信息无效。');
   return { id, expectedRev, append_metadata, basis: parseTextbookBasis(value.basis), sticky: value.sticky };
 }
 
 export type QuestionMetaDraft = ReturnType<typeof parseQuestionMetaDraft>;
-export const questionTagKey = (tag: { kind: string; term: string; scope: string }) =>
-  JSON.stringify([tag.kind, normalizeKnowledgeName(tag.term), tag.scope]);
-export const questionSolutionKey = (solution: { method: string }) => normalizeKnowledgeName(solution.method);
-
-
 export type QuestionVerificationBasis = {
-  readonly id: FactId;
-  readonly rev: Revision;
-  readonly accessEpoch: string;
-  readonly recheck: number;
-  readonly methodVersion: string;
+  readonly id: FactId; readonly rev: Revision; readonly accessEpoch: string;
+  readonly recheck: number; readonly methodVersion: string;
 };
 export type VerificationReceipt = { readonly invocationId: string; readonly result: Json; readonly execution: QuestionExecution };
 export type QuestionVerification = ReturnType<typeof evaluateQuestionVerification>;
 
-export function questionVerificationReview(basis: QuestionVerificationBasis, reason: string) {
-  return { status: 'needs-review' as const, basis, reason };
-}
+export const questionVerificationReview = (basis: QuestionVerificationBasis, reason: string) =>
+  ({ status: 'needs-review' as const, basis, reason });
 
 /** The public settler supplies results already matched to the sealed ledger plan. */
-export function evaluateQuestionVerification(
-  basis: QuestionVerificationBasis, checks: readonly VerificationReceipt[],
-) {
+export function evaluateQuestionVerification(basis: QuestionVerificationBasis, checks: readonly VerificationReceipt[]) {
   const review = (reason: string) => questionVerificationReview(basis, reason);
   if (checks.length !== 4 || checks.some(check => !check.invocationId) ||
       new Set(checks.map(check => check.invocationId)).size !== checks.length ||
@@ -141,22 +139,22 @@ export function evaluateQuestionVerification(
   }
   const [first, second, third, validation] = checks;
   const solutions = [first, second, third].map(check => check?.result);
-  const valid = (result: Json | undefined): result is { readonly [key: string]: Json } =>
-    result !== undefined && result !== null && typeof result === 'object' && !Array.isArray(result);
+  const valid = (result: Json | undefined): result is { readonly [key: string]: Json } => isPlainObject(result);
   if (!solutions.every(valid) || !valid(validation?.result)) return review('独立验证结果无效。');
   const [primary] = solutions;
   if (!primary || typeof primary.answerKey !== 'string' || !primary.answerKey.trim() ||
       typeof primary.conditionKey !== 'string' || !primary.conditionKey.trim() ||
-      solutions.some(solution => solution.answerKey !== primary.answerKey || solution.conditionKey !== primary.conditionKey ||
-        typeof solution.reasoning !== 'string' || !solution.reasoning.trim())) {
+      solutions.some(s => s.answerKey !== primary.answerKey || s.conditionKey !== primary.conditionKey ||
+        typeof s.reasoning !== 'string' || !s.reasoning.trim())) {
     return review('独立求解对答案、单位或题目条件的结论不一致。');
   }
   if (validation.result.eligible !== true || validation.result.answerKey !== primary.answerKey ||
       validation.result.conditionKey !== primary.conditionKey) {
     return review('冻结评估契约未通过独立样例验证，或其结论与独立求解冲突。');
   }
-  return { status: 'ready' as const, basis, invocations: checks.map(check => check.invocationId),
-    executions: checks.map(check => check.execution), solutions: solutions.map(solution => String(solution.reasoning)),
+  return {
+    status: 'ready' as const, basis, invocations: checks.map(c => c.invocationId),
+    executions: checks.map(c => c.execution), solutions: solutions.map(s => String(s.reasoning)),
   };
 }
 
@@ -171,9 +169,7 @@ export async function openQuestionForRelease(
   const question = await read.fact(id, { mode: 'following' });
   if (question.type !== assetType) throw new Error('请选择题目资产。');
   const asset = questionAsset(question.value);
-  if (!question.purpose.includes('teaching') && !question.purpose.includes('all')) {
-    throw new Error('题目未授权教学用途。');
-  }
+  if (!hasPurpose(question.purpose, 'teaching')) throw new Error('题目未授权教学用途。');
   await checkQuestionTeachingSources(read, asset);
   const { state } = await readQuestionState(read, id);
   if (state.arithmeticPractice) throw new Error('整数练习须经封闭练习发放。');
@@ -193,14 +189,13 @@ export async function openQuestionForRelease(
   return { ref: question.ref, asset, contract: freezeQuestionAssessment(asset, question.ref) };
 }
 
-export function questionMetaDraftId(question: FactSnapshot['ref']) {
-  return contentStableId(questionMetaDraftType, question.id, String(question.rev));
-}
-
 /** A newer question revision supersedes the previous revision's pending metadata proposal; exactly one stays active. */
 export async function supersedePendingMetaDraft(read: AssetReadContext['read'], question: FactSnapshot['ref']) {
   const priorId = await questionMetaDraftId(question);
-  const prior = await read.fact(priorId, { mode: 'following' }).catch(error => { if (isFactNotFound(error)) return undefined; throw error; });
+  const prior = await read.fact(priorId, { mode: 'following' }).catch(error => {
+    if (isFactNotFound(error)) return undefined;
+    throw error;
+  });
   return prior && parseQuestionMetaDraft(prior.value).append_metadata !== null
     ? [{ kind: 'retract' as const, id: priorId, expectedRev: prior.ref.rev }] : [];
 }
@@ -231,8 +226,7 @@ export function validateQuestionMetaReferences(draft: QuestionMetaDraft) {
   if (!draft.append_metadata) return;
   const { tags, solutions, hint_ladder: ladder } = draft.append_metadata;
   for (const { source_ref } of [...tags, ...solutions, ...(ladder ? [ladder] : [])]) {
-    if (!source_ref) continue;
-    if (draft.basis.some(use => use.id === source_ref)) continue;
+    if (!source_ref || draft.basis.some(use => use.id === source_ref)) continue;
     let source;
     try {
       const ref = record(JSON.parse(source_ref));

@@ -19,9 +19,8 @@ export async function readTextbookHead(ctx: CommandContext, head: ReturnType<typ
   return { snapshot, page };
 }
 
-function revise(snapshot: FactSnapshot, page: TextbookPage): FactWrite {
-  return { kind: 'correct', id: snapshot.ref.id, expectedRev: snapshot.ref.rev, data: parseTextbookPage(page) };
-}
+const revise = (snapshot: FactSnapshot, page: TextbookPage): FactWrite =>
+  ({ kind: 'correct', id: snapshot.ref.id, expectedRev: snapshot.ref.rev, data: parseTextbookPage(page) });
 
 export async function archiveTextbookPage(ctx: CommandContext, input: ReturnType<typeof parseTextbookHead>) {
   const { snapshot, page } = await readTextbookHead(ctx, input);
@@ -70,14 +69,14 @@ export async function mergeTextbookPages(ctx: CommandContext, input: ReturnType<
   const tags = new Set(target.page.tags);
   const blocks = [...target.page.blocks];
   const used = new Set([
-    ...blocks.map(block => block.id), ...(target.page.retiredBlockIds ?? []),
+    ...blocks.map(b => b.id), ...(target.page.retiredBlockIds ?? []),
     ...(target.page.movedBlocks ?? []).map(move => move.blockId),
   ]);
   const writes: FactWrite[] = [];
   for (const source of input.sources) {
     const { snapshot, page } = await readTextbookHead(ctx, source);
     if (snapshot.purpose.length !== target.snapshot.purpose.length ||
-      snapshot.purpose.some(purpose => !target.snapshot.purpose.includes(purpose))) {
+        snapshot.purpose.some(purpose => !target.snapshot.purpose.includes(purpose))) {
       throw new Error('教材合并要求来源页与目标页的用途一致。');
     }
     await verifyMovedContent(ctx, page);
@@ -93,9 +92,11 @@ export async function mergeTextbookPages(ctx: CommandContext, input: ReturnType<
     }))];
     writes.push(revise(snapshot, { ...page, blocks: [], archived: true, mergedInto: input.target.id, movedBlocks }));
   }
-  return [revise(target.snapshot, { ...target.page, blocks, ...(basis ? { basis } : {}),
-    mergedFrom: [...(target.page.mergedFrom ?? []), ...input.sources.map(source => source.id)],
-    ...(tags.size ? { tags: [...tags] } : {}) }), ...writes];
+  return [revise(target.snapshot, {
+    ...target.page, blocks, ...(basis ? { basis } : {}),
+    mergedFrom: [...(target.page.mergedFrom ?? []), ...input.sources.map(s => s.id)],
+    ...(tags.size ? { tags: [...tags] } : {}),
+  }), ...writes];
 }
 
 export function parseSplitTextbookPage(input: unknown) {
@@ -112,15 +113,9 @@ export function parseSplitTextbookPage(input: unknown) {
 
 function selectSubtrees(blocks: readonly TextbookBlock[], selected: Set<string>) {
   const byId = new Map(blocks.map(block => [block.id, block]));
-  for (const id of selected) {
-    if (!byId.has(id)) throw new Error(`教材块不存在：${id}`);
-  }
+  for (const id of selected) if (!byId.has(id)) throw new Error(`教材块不存在：${id}`);
   return blocks.filter(block => {
-    let id: string | null = block.id;
-    while (id !== null) {
-      if (selected.has(id)) return true;
-      id = byId.get(id)!.parentId;
-    }
+    for (let id: string | null = block.id; id !== null; id = byId.get(id)!.parentId) if (selected.has(id)) return true;
     return false;
   });
 }
@@ -133,12 +128,13 @@ export async function splitTextbookPage(ctx: CommandContext, input: ReturnType<t
   const child = parseTextbookPage({
     title: input.title, parentPageId: input.source.id,
     ...(page.basis ? { basis: page.basis } : {}), ...(page.tags ? { tags: page.tags } : {}),
-    blocks: blocks.map(block => block.parentId !== null && !moved.has(block.parentId)
-      ? { ...block, parentId: null } : block),
+    blocks: blocks.map(block => (block.parentId !== null && !moved.has(block.parentId) ? { ...block, parentId: null } : block)),
   });
   return [
-    revise(snapshot, { ...page, blocks: page.blocks.filter(block => !moved.has(block.id)),
-      movedBlocks: [...(page.movedBlocks ?? []), ...blocks.map(block => ({ blockId: block.id, pageId: input.newId }))] }),
+    revise(snapshot, {
+      ...page, blocks: page.blocks.filter(block => !moved.has(block.id)),
+      movedBlocks: [...(page.movedBlocks ?? []), ...blocks.map(block => ({ blockId: block.id, pageId: input.newId }))],
+    }),
     { kind: 'create', id: input.newId, factType: textbookPageType, data: child, purpose: snapshot.purpose } satisfies FactWrite,
   ];
 }

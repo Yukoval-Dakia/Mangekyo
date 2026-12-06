@@ -1,59 +1,39 @@
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
-import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
+import { HttpValidationError, readBoundedText } from '@mangekyo/executor-connectors/http';
+import { isRecord } from '@mangekyo/kernel';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type {PythonRead} from './python-sdk.ts';
+import type { PythonRead } from './python-sdk.ts';
+import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 
-const MAX_CODE_CHARS = 20_000;
-const MAX_PYTHON_INPUT_BYTES = 256 * 1024;
-const MAX_FILENAME_CHARS = 120;
-const MAX_FILES = 32;
-const MAX_FILE_BYTES = 16 * 1024;
-const MAX_WORKSPACE_BYTES = 64 * 1024;
-const MAX_PYTHON_STDOUT_BYTES = 256 * 1024;
-const MAX_PYTHON_STDERR_BYTES = 32 * 1024;
-const MAX_PYTHON_RESULT_CHARS = 24_000;
-const PYTHON_TIMEOUT_MS = 8_000;
-const calculationImage = 'mangekyo-calculation:1';
-const legacyPythonImage = 'python:3.12-alpine';
-const MAX_QUERY_CHARS = 500;
-const MAX_SEARCH_RESPONSE_BYTES = 64 * 1024;
-const MAX_SEARCH_RESULT_CHARS = 12_000;
-const SEARCH_TIMEOUT_MS = 8_000;
+const MAX_CODE_CHARS = 20_000, MAX_PYTHON_INPUT_BYTES = 256 * 1024;
+const MAX_FILENAME_CHARS = 120, MAX_FILES = 32, MAX_FILE_BYTES = 16 * 1024, MAX_WORKSPACE_BYTES = 64 * 1024;
+const MAX_PYTHON_STDOUT_BYTES = 256 * 1024, MAX_PYTHON_STDERR_BYTES = 32 * 1024, MAX_PYTHON_RESULT_CHARS = 24_000;
+const PYTHON_TIMEOUT_MS = 8_000, SEARCH_TIMEOUT_MS = 8_000;
+const calculationImage = 'mangekyo-calculation:1', legacyPythonImage = 'python:3.12-alpine';
+const MAX_QUERY_CHARS = 500, MAX_SEARCH_RESPONSE_BYTES = 64 * 1024, MAX_SEARCH_RESULT_CHARS = 12_000;
 const EXA_ENDPOINT = 'https://api.exa.ai/search';
-
 const baseNames = ['python', 'read_file', 'write_file'] as const;
-// A scratch file name is a logical label, never a path. Unicode letters,
-// marks, numbers and common safe punctuation (including Chinese text, spaces
-// and full-width parentheses) are allowed; separators, control characters,
-// traversal and path-like edges stay forbidden. The Python container rewrites
-// files under a fixed workdir by basename, so a wider alphabet cannot escape.
+const INVALID_FILENAME_MSG = '请输入一个不含路径或控制字符的文件名（可含中文、字母、数字、空格和常见符号，120 字以内）。';
 const unsafeFilenameCharacter = /[\\/\u0000-\u001f\u007f-\u009f\ufffd-\uffff]/u;
 const unsafeFilenameEdge = /^[\s.]+|[\s.]+$/u;
 
 function validFilename(value: unknown): value is string {
-  return typeof value === 'string' && value.isWellFormed() &&
-    value.length > 0 && value.length <= MAX_FILENAME_CHARS &&
-    Buffer.byteLength(value) <= 255 &&
-    !unsafeFilenameCharacter.test(value) &&
-    !unsafeFilenameEdge.test(value) &&
-    value !== '.' && value !== '..';
+  return typeof value === 'string' && value.isWellFormed() && value.length > 0 && value.length <= MAX_FILENAME_CHARS
+    && Buffer.byteLength(value) <= 255 && !unsafeFilenameCharacter.test(value)
+    && !unsafeFilenameEdge.test(value) && value !== '.' && value !== '..';
 }
 
-export {pythonAttemptsLimit} from './python-attempt-selection.ts';
+export { pythonAttemptsLimit } from './python-attempt-selection.ts';
 export type PythonAttemptRow = {
-  id: string;
-  paper_id?: string;
-  activity_kind?: 'controlled_posttest';
-  submitted_at: string;
-  effective_duration_ms?: number;
-  formal_score?: {earned: number; maximum: number};
-  results: {question_id: string; result: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unanswered' | 'self-check'}[];
+  id: string; paper_id?: string; activity_kind?: 'controlled_posttest'; submitted_at: string;
+  effective_duration_ms?: number; formal_score?: { earned: number; maximum: number };
+  results: { question_id: string; result: 'correct' | 'incorrect' | 'partial' | 'pending' | 'unanswered' | 'self-check' }[];
 };
-type PythonAttemptIssue = {index: number; code: 'not_found' | 'access_revoked' | 'basis_stale' | 'unknown'};
+type PythonAttemptIssue = { index: number; code: 'not_found' | 'access_revoked' | 'basis_stale' | 'unknown' };
 export type PythonAttemptsRead =
-  | {ok: false; code: string; field: string; message: string; issues?: PythonAttemptIssue[]}
-  | {ok: true; rows: PythonAttemptRow[]; issues: PythonAttemptIssue[]};
+  | { ok: false; code: string; field: string; message: string; issues?: PythonAttemptIssue[] }
+  | { ok: true; rows: PythonAttemptRow[]; issues: PythonAttemptIssue[] };
 
 const pythonWrapper = String.raw`
 import base64, contextlib, io, json, os, sys, traceback, types
@@ -231,28 +211,28 @@ type PythonEnvelope = { status: 'ok' | 'error' | 'fatal'; stdout: string; stderr
 type PythonOutcome = { kind: 'closed'; code: number | null; stdout: Buffer; stderr: Buffer } | { kind: 'timeout' } | { kind: 'overflow' } | { kind: 'unavailable' };
 const clip = (text: string, limit: number) => text.length <= limit ? text : text.slice(0, limit) + '…';
 const fail = (code: ToolErrorCode, message: string, field?: string) => learningToolError(code, field, message);
-const record = (value: unknown) => value === null || typeof value !== 'object' || Array.isArray(value) ? undefined : value as Record<string, unknown>;
 const validText = (value: unknown): value is string => typeof value === 'string' && value.isWellFormed() && !value.includes('\0');
+
 export function pythonCodeError(code: unknown): ToolError | undefined {
   if (!validText(code) || !code.trim()) return fail('invalid_args', '请输入 Python 代码。', 'code');
   if (code.length > MAX_CODE_CHARS) return fail('budget_or_limit', `代码超过 ${MAX_CODE_CHARS} 字符，请拆成几次计算。`, 'code');
   return undefined;
 }
+
 function dockerFailure(stderr: string, code: number | null, image: string): string {
   if (/Cannot connect to the Docker daemon|permission denied while trying to connect/i.test(stderr)) return 'python unavailable: docker daemon inaccessible';
-  if (/Unable to find image|pull access denied|No such image/i.test(stderr)) return 'python unavailable: ' + image + ' is not present';
+  if (/Unable to find image|pull access denied|No such image/i.test(stderr)) return `python unavailable: ${image} is not present`;
   return code === null ? 'python unavailable' : `python unavailable (docker exit ${code})`;
 }
+
 function removeContainer(name: string): Promise<void> {
   return new Promise(resolve => {
     const child = spawn('docker', ['rm', '-f', name], { stdio: 'ignore' });
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve();
-    }, 3_000);
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 3_000);
     timer.unref();
-    child.once('error', () => { clearTimeout(timer); resolve(); });
-    child.once('close', () => { clearTimeout(timer); resolve(); });
+    child.once('error', done);
+    child.once('close', done);
   });
 }
 
@@ -262,20 +242,16 @@ function runPythonContainer(name: string, input: string, image: string): Promise
     try {
       child = spawn('docker', [
         'run', '--interactive', '--rm', '--pull=never', '--name', name,
-        '--network=none', '--read-only', '--cap-drop=ALL',
-        '--security-opt', 'no-new-privileges', '--user=65534',
-        '--memory=128m', '--memory-swap=128m', '--cpus=0.5',
-        '--pids-limit=64', '--ulimit', 'nofile=64:64',
-        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m',
-        '--workdir', '/tmp',
+        '--network=none', '--read-only', '--cap-drop=ALL', '--security-opt', 'no-new-privileges', '--user=65534',
+        '--memory=128m', '--memory-swap=128m', '--cpus=0.5', '--pids-limit=64', '--ulimit', 'nofile=64:64',
+        '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m', '--workdir', '/tmp',
         image, 'python', '-I', '-B', '-c', pythonWrapper,
       ], { stdio: ['pipe', 'pipe', 'pipe'] });
     } catch {
       resolve({ kind: 'unavailable' });
       return;
     }
-
-    let settled = false, timedOut = false, overflow = false, cleanup: Promise<void> | undefined, stdoutBytes = 0, stderrBytes = 0;
+    let settled = false, timedOut = false, overflow = false, cleanup: Promise<void> | undefined;
     const stdout: Buffer[] = [], stderr: Buffer[] = [];
     const finish = (outcome: PythonOutcome) => {
       if (settled) return;
@@ -289,62 +265,56 @@ function runPythonContainer(name: string, input: string, image: string): Promise
       child.kill('SIGKILL');
       void clean().then(() => finish(outcome));
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      stop({ kind: 'timeout' });
-    }, PYTHON_TIMEOUT_MS);
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (timedOut || overflow) return;
-      stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_PYTHON_STDOUT_BYTES) {
-        overflow = true;
-        stop({ kind: 'overflow' });
-        return;
-      }
-      stdout.push(chunk);
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (timedOut || overflow) return;
-      stderrBytes += chunk.length;
-      if (stderrBytes > MAX_PYTHON_STDERR_BYTES) {
-        overflow = true;
-        stop({ kind: 'overflow' });
-        return;
-      }
-      stderr.push(chunk);
-    });
+    const attach = (stream: NodeJS.ReadableStream, limit: number, chunks: Buffer[]) => {
+      let bytes = 0;
+      stream.on('data', (chunk: Buffer) => {
+        if (timedOut || overflow) return;
+        bytes += chunk.length;
+        if (bytes > limit) {
+          overflow = true;
+          stop({ kind: 'overflow' });
+          return;
+        }
+        chunks.push(chunk);
+      });
+    };
+    const timer = setTimeout(() => { timedOut = true; stop({ kind: 'timeout' }); }, PYTHON_TIMEOUT_MS);
+    attach(child.stdout, MAX_PYTHON_STDOUT_BYTES, stdout);
+    attach(child.stderr, MAX_PYTHON_STDERR_BYTES, stderr);
     child.once('error', () => { if (!timedOut && !overflow) finish({ kind: 'unavailable' }); });
     child.once('close', (code: number | null) => {
-      if (timedOut) void clean().then(() => finish({ kind: 'timeout' }));
-      else if (overflow) void clean().then(() => finish({ kind: 'overflow' }));
-      else if (code === 0) finish({ kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
-      else void clean().then(() => finish({ kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) }));
+      const outcome: PythonOutcome = timedOut ? { kind: 'timeout' }
+        : overflow ? { kind: 'overflow' }
+          : { kind: 'closed', code, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) };
+      if (!timedOut && !overflow && code === 0) finish(outcome);
+      else void clean().then(() => finish(outcome));
     });
     child.stdin.on('error', () => undefined);
     child.stdin.end(input);
   });
 }
+
 export function readPythonEnvelope(text: string): PythonEnvelope | undefined {
   const marker = '__MANGEKYO_RESULT__', lineIndex = text.lastIndexOf('\n' + marker);
   const start = lineIndex >= 0 ? lineIndex + 1 + marker.length : text.startsWith(marker) ? marker.length : -1;
   if (start < 0) return;
   let value: unknown;
   try { value = JSON.parse(text.slice(start).trim()); } catch { return; }
-  const envelope = record(value);
-  if (!envelope) return;
-  const status = envelope.status;
+  if (!isRecord(value)) return;
+  const status = value.status;
   if (status !== 'ok' && status !== 'error' && status !== 'fatal') return;
-  const stdout = typeof envelope.stdout === 'string' ? clip(envelope.stdout, 16_000) : '', stderr = typeof envelope.stderr === 'string' ? clip(envelope.stderr, 16_000) : '';
+  const stdout = typeof value.stdout === 'string' ? clip(value.stdout, 16_000) : '';
+  const stderr = typeof value.stderr === 'string' ? clip(value.stderr, 16_000) : '';
   const files: Record<string, string> = {};
-  if (status !== 'fatal' && record(envelope.files)) {
-    for (const [name, content] of Object.entries(envelope.files as Record<string, unknown>)) {
+  if (status !== 'fatal' && isRecord(value.files)) {
+    for (const [name, content] of Object.entries(value.files)) {
       if (validFilename(name) && validText(content) && Buffer.byteLength(content) <= MAX_FILE_BYTES) files[name] = content;
     }
   }
   const images: Record<string, string> = {};
   let imageBytes = 0;
-  if (status === 'ok' && record(envelope.images)) {
-    for (const [name, content] of Object.entries(envelope.images as Record<string, unknown>)) {
+  if (status === 'ok' && isRecord(value.images)) {
+    for (const [name, content] of Object.entries(value.images)) {
       if (!validFilename(name) || !name.endsWith('.png') || typeof content !== 'string') continue;
       const bytes = Buffer.from(content, 'base64');
       if (bytes.length + imageBytes > MAX_WORKSPACE_BYTES || bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || Object.keys(images).length >= MAX_FILES) continue;
@@ -356,129 +326,88 @@ export function readPythonEnvelope(text: string): PythonEnvelope | undefined {
 }
 
 async function executePython(payload: string, image: string): Promise<PythonEnvelope | ToolError> {
-  if (Buffer.byteLength(payload) > MAX_PYTHON_INPUT_BYTES)
-    return fail('budget_or_limit','Python 输入超过限制，请减少作答或结果句柄。','inputs');
+  if (Buffer.byteLength(payload) > MAX_PYTHON_INPUT_BYTES) return fail('budget_or_limit', 'Python 输入超过限制，请减少作答或结果句柄。', 'inputs');
   const outcome = await runPythonContainer(`mangekyo-study-${randomUUID()}`, payload, image);
-  if (outcome.kind === 'timeout') return fail('budget_or_limit',`Python 超过 ${PYTHON_TIMEOUT_MS} 毫秒，请缩小计算范围。`,'code');
-  if (outcome.kind === 'overflow') return fail('budget_or_limit','Python 输出超过限制，请只输出结果摘要。','code');
-  if (outcome.kind === 'unavailable') return fail('tool_unavailable','当前无法启动 Python 沙箱。');
+  if (outcome.kind === 'timeout') return fail('budget_or_limit', `Python 超过 ${PYTHON_TIMEOUT_MS} 毫秒，请缩小计算范围。`, 'code');
+  if (outcome.kind === 'overflow') return fail('budget_or_limit', 'Python 输出超过限制，请只输出结果摘要。', 'code');
+  if (outcome.kind === 'unavailable') return fail('tool_unavailable', '当前无法启动 Python 沙箱。');
   const envelope = readPythonEnvelope(outcome.stdout.toString('utf8'));
-  if (!envelope) return fail('tool_unavailable',dockerFailure(outcome.stderr.toString('utf8'), outcome.code, image));
-  if (envelope.status === 'fatal') return fail('execution_failed','Python 沙箱未能准备输入。请缩小输入或改用其他工具。','inputs');
+  if (!envelope) return fail('tool_unavailable', dockerFailure(outcome.stderr.toString('utf8'), outcome.code, image));
+  if (envelope.status === 'fatal') return fail('execution_failed', 'Python 沙箱未能准备输入。请缩小输入或改用其他工具。', 'inputs');
   if (envelope.status === 'error') {
-    const lines = envelope.stderr.trim().split('\n').filter(Boolean);
-    const detail = lines.slice(-4).join('\n').slice(-320);
-    return fail('execution_failed',detail || 'Python 程序退出。请检查代码。','code');
+    const detail = envelope.stderr.trim().split('\n').filter(Boolean).slice(-4).join('\n').slice(-320);
+    return fail('execution_failed', detail || 'Python 程序退出。请检查代码。', 'code');
   }
   return envelope;
 }
 
-export async function runCalculation(code: string, inputs: Record<string, CalculationInput>,
-  sdk: readonly (PythonRead & {value: unknown})[]): Promise<ToolError | {
-    ok: true; text: string; artifacts: CalculationArtifact[];
-  }> {
+export async function runCalculation(
+  code: string, inputs: Record<string, CalculationInput>, sdk: readonly (PythonRead & { value: unknown })[],
+): Promise<ToolError | { ok: true; text: string; artifacts: CalculationArtifact[] }> {
   const error = pythonCodeError(code);
   if (error) return error;
-  const envelope = await executePython(JSON.stringify({code, inputs, sdk}), calculationImage);
+  const envelope = await executePython(JSON.stringify({ code, inputs, sdk }), calculationImage);
   if ('ok' in envelope) return envelope;
-  return {ok: true, text: [envelope.stdout.trimEnd(), envelope.stderr.trimEnd()].filter(Boolean).join('\n') || '(no output)',
+  return {
+    ok: true,
+    text: [envelope.stdout.trimEnd(), envelope.stderr.trimEnd()].filter(Boolean).join('\n') || '(no output)',
     artifacts: [
-      ...Object.entries(envelope.files).map(([name, value]) => ({name, value})),
-      ...Object.entries(envelope.images).map(([name, value]) => ({name, value, mediaType: 'image/png' as const})),
-    ]};
-}
-
-async function readBounded(response: Response, limit: number): Promise<string | undefined> {
-  if (!response.body) {
-    const text = await response.text();
-    return text.length <= limit ? text : undefined;
-  }
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => undefined);
-        return;
-      }
-      chunks.push(Buffer.from(value));
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks).toString('utf8');
+      ...Object.entries(envelope.files).map(([name, value]) => ({ name, value })),
+      ...Object.entries(envelope.images).map(([name, value]) => ({ name, value, mediaType: 'image/png' as const })),
+    ],
+  };
 }
 
 function renderSearch(value: unknown): string {
-  const data = record(value);
-  if (!data || !Array.isArray(data.results)) return 'no results';
+  if (!isRecord(value) || !Array.isArray(value.results)) return 'no results';
   const lines: string[] = [];
-  for (const item of data.results.slice(0, 3)) {
-    const result = record(item);
-    if (!result) continue;
-    const title = typeof result.title === 'string' ? clip(result.title.trim(), 300) : '';
-    const url = typeof result.url === 'string' ? clip(result.url.trim(), 1_000) : '';
+  for (const item of value.results.slice(0, 3)) {
+    if (!isRecord(item)) continue;
+    const url = typeof item.url === 'string' ? clip(item.url.trim(), 1_000) : '';
     if (!url) continue;
-    const highlights = Array.isArray(result.highlights)
-      ? result.highlights.filter(validText).slice(0, 3).map(text => clip(text.trim(), 1_500))
-      : [];
-    lines.push([
-      `${lines.length + 1}. ${title || '(untitled)'}`,
-      url,
-      highlights.join(' … '),
-    ].filter(Boolean).join('\n'));
+    const title = typeof item.title === 'string' ? clip(item.title.trim(), 300) : '';
+    const highlights = Array.isArray(item.highlights)
+      ? item.highlights.filter(validText).slice(0, 3).map(t => clip(t.trim(), 1_500)) : [];
+    lines.push([`${lines.length + 1}. ${title || '(untitled)'}`, url, highlights.join(' … ')].filter(Boolean).join('\n'));
   }
   return lines.length ? clip(lines.join('\n\n'), MAX_SEARCH_RESULT_CHARS) : 'no results';
 }
 
 export function createStudyTools(options: { exaApiKey?: string; allowSearch?: boolean; pythonOnly?: boolean } = {}): StudyTools {
   const workspace = new Map<string, string>();
-  const candidateKey = typeof options?.exaApiKey === 'string' ? options.exaApiKey.trim() : '';
-  const exaApiKey = candidateKey.length > 0 && candidateKey.length <= 512 &&
-    !/[\u0000-\u001f\u007f]/u.test(candidateKey) && candidateKey.isWellFormed()
-    ? candidateKey
-    : undefined;
+  const rawKey = typeof options?.exaApiKey === 'string' ? options.exaApiKey.trim() : '';
+  const exaApiKey = rawKey.length > 0 && rawKey.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(rawKey) && rawKey.isWellFormed()
+    ? rawKey : undefined;
   const searchEnabled = options?.allowSearch === true;
   const names = Object.freeze(options.pythonOnly
     ? searchEnabled ? ['python', 'exa_search'] as const : ['python'] as const
     : searchEnabled ? [...baseNames, 'exa_search'] : [...baseNames]);
 
   async function readFile(args: unknown): Promise<string | ToolError> {
-    const value = record(args);
-    if (!value || !validFilename(value.name)) return fail('invalid_args','请输入一个不含路径或控制字符的文件名（可含中文、字母、数字、空格和常见符号，120 字以内）。','name');
-    const content = workspace.get(value.name);
-    return content === undefined ? fail('not_found',`未找到文件 ${value.name}。`,'name') : content;
+    if (!isRecord(args) || !validFilename(args.name)) return fail('invalid_args', INVALID_FILENAME_MSG, 'name');
+    const content = workspace.get(args.name);
+    return content === undefined ? fail('not_found', `未找到文件 ${args.name}。`, 'name') : content;
   }
 
   async function writeFile(args: unknown): Promise<string | ToolError> {
-    const value = record(args);
-    if (!value || !validFilename(value.name)) return fail('invalid_args','请输入一个不含路径或控制字符的文件名（可含中文、字母、数字、空格和常见符号，120 字以内）。','name');
-    if (!validText(value.content)) return fail('invalid_args','文件内容须为文本。','content');
-    const bytes = Buffer.byteLength(value.content);
-    if (bytes > MAX_FILE_BYTES) return fail('budget_or_limit',`单个文件限 ${MAX_FILE_BYTES} 字节，请缩短文本。`,'content');
-    const previous = workspace.get(value.name);
-    const total = [...workspace.entries()].reduce(
-      (sum, [name, text]) => sum + (name === value.name ? 0 : Buffer.byteLength(text)),
-      0,
-    );
-    if (total + bytes > MAX_WORKSPACE_BYTES) return fail('budget_or_limit',`文件总量限 ${MAX_WORKSPACE_BYTES} 字节，请缩短现有文件。`,'content');
-    if (!workspace.has(value.name) && workspace.size >= MAX_FILES) return fail('budget_or_limit',`文件数量限 ${MAX_FILES}，请复用现有文件。`,'name');
-    workspace.set(value.name, value.content);
-    return `wrote ${value.name} (${bytes} bytes${previous === undefined ? '' : ', replaced'})`;
+    if (!isRecord(args) || !validFilename(args.name)) return fail('invalid_args', INVALID_FILENAME_MSG, 'name');
+    if (!validText(args.content)) return fail('invalid_args', '文件内容须为文本。', 'content');
+    const bytes = Buffer.byteLength(args.content);
+    if (bytes > MAX_FILE_BYTES) return fail('budget_or_limit', `单个文件限 ${MAX_FILE_BYTES} 字节，请缩短文本。`, 'content');
+    const previous = workspace.get(args.name);
+    const total = [...workspace.entries()].reduce((sum, [n, t]) => sum + (n === args.name ? 0 : Buffer.byteLength(t)), 0);
+    if (total + bytes > MAX_WORKSPACE_BYTES) return fail('budget_or_limit', `文件总量限 ${MAX_WORKSPACE_BYTES} 字节，请缩短现有文件。`, 'content');
+    if (!workspace.has(args.name) && workspace.size >= MAX_FILES) return fail('budget_or_limit', `文件数量限 ${MAX_FILES}，请复用现有文件。`, 'name');
+    workspace.set(args.name, args.content);
+    return `wrote ${args.name} (${bytes} bytes${previous === undefined ? '' : ', replaced'})`;
   }
 
   async function runPython(args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[]): Promise<string | ToolError> {
-    const code = record(args)?.code;
+    const code = isRecord(args) ? args.code : undefined;
     const error = pythonCodeError(code);
     if (error) return error;
-    const payload = JSON.stringify({ code, files: Object.fromEntries(workspace), inputs, attempts });
-    const envelope = await executePython(payload, legacyPythonImage);
+    const envelope = await executePython(JSON.stringify({ code, files: Object.fromEntries(workspace), inputs, attempts }), legacyPythonImage);
     if ('ok' in envelope) return envelope;
-
     const collected: Record<string, string> = {};
     let total = 0;
     for (const [file, content] of Object.entries(envelope.files)) {
@@ -489,10 +418,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     }
     workspace.clear();
     for (const [file, content] of Object.entries(collected)) workspace.set(file, content);
-
-    const parts: string[] = [];
-    if (envelope.stdout.trim()) parts.push(envelope.stdout.trimEnd());
-    if (envelope.stderr.trim()) parts.push(envelope.stderr.trimEnd());
+    const parts = [envelope.stdout.trim() ? envelope.stdout.trimEnd() : '', envelope.stderr.trim() ? envelope.stderr.trimEnd() : ''].filter(Boolean);
     if (!parts.length) parts.push('(no output)');
     const changed = Object.keys(collected).sort();
     if (changed.length) parts.push(`files: ${changed.join(', ')}`);
@@ -500,12 +426,10 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
   }
 
   async function search(args: unknown, dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
-    if (!searchEnabled) return fail('tool_unavailable','在线检索当前不可用。');
-    const value = record(args);
-    if (!value || !validText(value.query) || !value.query.trim()) return fail('invalid_args','请输入检索主题。','query');
-    const query = value.query.trim();
-    if (query.length > MAX_QUERY_CHARS) return fail('invalid_args',`检索主题最多 ${MAX_QUERY_CHARS} 字符。`,'query');
-
+    if (!searchEnabled) return fail('tool_unavailable', '在线检索当前不可用。');
+    if (!isRecord(args) || !validText(args.query) || !args.query.trim()) return fail('invalid_args', '请输入检索主题。', 'query');
+    const query = args.query.trim();
+    if (query.length > MAX_QUERY_CHARS) return fail('invalid_args', `检索主题最多 ${MAX_QUERY_CHARS} 字符。`, 'query');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
     const send = (url: string, init: RequestInit) => dispatch ? dispatch(() => fetch(url, init)) : fetch(url, init);
@@ -514,12 +438,10 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
         let result: { isError?: boolean; content?: unknown } | undefined;
         try {
           const raw = await callStatelessMcpTool('https://mcp.exa.ai/mcp?tools=web_search_exa', 'web_search_exa', { query, numResults: 2 }, {
-            timeoutMs: SEARCH_TIMEOUT_MS,
-            maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES,
-            signal: controller.signal,
-            ...(dispatch ? { dispatch } : {}),
+            timeoutMs: SEARCH_TIMEOUT_MS, maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES,
+            signal: controller.signal, ...(dispatch ? { dispatch } : {}),
           });
-          result = raw && typeof raw === 'object' ? raw as { isError?: boolean; content?: unknown } : undefined;
+          result = isRecord(raw) ? raw as { isError?: boolean; content?: unknown } : undefined;
         } catch (error) {
           if (error instanceof McpTransportError && error.code === 'http_error') {
             return fail(error.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${error.status}。`);
@@ -540,23 +462,29 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
         signal: controller.signal,
       });
       if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${response.status}。`); }
-      const body = await readBounded(response, MAX_SEARCH_RESPONSE_BYTES);
-      if (body === undefined) return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
+      let body: string;
+      try {
+        body = await readBoundedText(response, MAX_SEARCH_RESPONSE_BYTES);
+      } catch (error) {
+        if (error instanceof HttpValidationError && error.code === 'response_too_large') {
+          return fail('budget_or_limit', '结果超过限制，请缩小检索范围。', 'query');
+        }
+        throw error;
+      }
       try { return renderSearch(JSON.parse(body)); } catch { return fail('execution_failed', '检索服务返回了无法读取的结果。'); }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return fail('budget_or_limit', '检索超时，请缩小检索范围。', 'query');
       return fail('execution_failed', '检索服务未能完成查询。');
     } finally { clearTimeout(timer); }
   }
+
   async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[], dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
     try {
-      switch (name) {
-        case 'python': return await runPython(args, inputs, attempts);
-        case 'read_file': return await readFile(args);
-        case 'write_file': return await writeFile(args);
-        case 'exa_search': return await search(args, dispatch);
-        default: return fail('tool_unavailable', '请使用本轮已开放的工具。', 'name');
-      }
+      if (name === 'python') return await runPython(args, inputs, attempts);
+      if (name === 'read_file') return await readFile(args);
+      if (name === 'write_file') return await writeFile(args);
+      if (name === 'exa_search') return await search(args, dispatch);
+      return fail('tool_unavailable', '请使用本轮已开放的工具。', 'name');
     } catch { return fail('execution_failed', '工具未能完成。可调整输入或换用其他工具。'); }
   }
 

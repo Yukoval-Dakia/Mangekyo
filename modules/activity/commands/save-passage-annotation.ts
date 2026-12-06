@@ -5,17 +5,17 @@ import { positiveRevision, recordParser } from '../validation.ts';
 const invalid = () => new Error('批注版本或请求标识无效。');
 
 export default defineCommand({
-  type: 'activity.savePassageAnnotation',
-  requiredPurpose: 'storage',
-  destructive: true,
-  schema: { parse(input: unknown) {
-    const value = recordParser(invalid)(input);
-    if (typeof value.digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.digest)) throw invalid();
-    return {
-      data: annotation.schema.parse(value.data),
-      expectedRev: value.expectedRev === null ? null : positiveRevision(value.expectedRev, invalid),
-    };
-  } },
+  type: 'activity.savePassageAnnotation', requiredPurpose: 'storage', destructive: true,
+  schema: {
+    parse(input: unknown) {
+      const value = recordParser(invalid)(input);
+      if (typeof value.digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.digest)) throw invalid();
+      return {
+        data: annotation.schema.parse(value.data),
+        expectedRev: value.expectedRev === null ? null : positiveRevision(value.expectedRev, invalid),
+      };
+    },
+  },
   async write(ctx, { data, expectedRev }): Promise<FactWrite[]> {
     const id = data.annotationId;
     for (const w of data.basis) {

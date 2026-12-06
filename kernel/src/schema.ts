@@ -1,10 +1,8 @@
 import { insertMigratedRows } from './db/insert.ts';
-import { finishWorkPayloadCutover } from './work/legacy-payload-erasure.ts';
 import { migrateWorkPayloads } from './work/payload-erasure.ts';
-import { installErasureFence, migrateLifecycle, requireLifecycleCutover } from './lifecycle.ts';
+import { installErasureFence, migrateLifecycle } from './lifecycle.ts';
 import type { Db, DbQuery } from './db/types.ts';
 import { newUlid } from './work/identity.ts';
-import { migrateTodoWork } from './work/migrate-todos.ts';
 import { migrateRoutedTodos } from './work/routed-todos.ts';
 import { migrateWorkingState } from './work/todos.ts';
 import { migrateRetrievalCognitiveV2, migrateRetrievalIndex } from './retrieval-index.ts';
@@ -237,7 +235,29 @@ const migrations = [
     await tx.query("ALTER TABLE facts ALTER COLUMN purpose SET DEFAULT '{storage}'");
   },
   migrateWorkingState,
-  migrateTodoWork,
+  async (tx: DbQuery) => {
+    await tx.query(`ALTER TABLE work
+      DROP CONSTRAINT work_state_check,
+      ADD COLUMN family text NOT NULL DEFAULT 'derivation' CHECK (family IN ('derivation','todo')),
+      ADD COLUMN spec jsonb,
+      ADD COLUMN trigger text GENERATED ALWAYS AS (COALESCE(spec #>> '{trigger,kind}', 'immediate')) STORED,
+      ADD COLUMN fire_at bigint GENERATED ALWAYS AS ((spec #>> '{trigger,fireAtMs}')::bigint) STORED,
+      ADD COLUMN event_match jsonb GENERATED ALWAYS AS (spec #> '{trigger,event}') STORED,
+      ADD COLUMN dedup_key text GENERATED ALWAYS AS (spec->>'dedupKey') STORED,
+      ADD COLUMN priority smallint NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 2),
+      ADD COLUMN revision integer NOT NULL DEFAULT 1 CHECK (revision > 0),
+      ADD COLUMN chain_id text,
+      ADD COLUMN hop_count integer CHECK (hop_count BETWEEN 0 AND 3),
+      ADD COLUMN registered_tick bigint,
+      ADD COLUMN result_id text,
+      ADD CHECK (state IN ('pending','ready','waiting','satisfied','cancelled','blocked','unavailable','denied')),
+      ADD CHECK (family <> 'todo' OR (slot_type='working.todo' AND spec IS NOT NULL AND dedup_key IS NOT NULL
+        AND chain_id IS NOT NULL AND hop_count IS NOT NULL AND registered_tick IS NOT NULL
+        AND (state='satisfied')=(result_id IS NOT NULL)))`);
+    await tx.query(`CREATE UNIQUE INDEX work_active_todo ON work (learner_id,dedup_key)
+      WHERE family='todo' AND state IN ('pending','ready','waiting')`);
+    await tx.query('UPDATE kernel_runtime_identity SET minimum_worker_schema=GREATEST(minimum_worker_schema,6)');
+  },
   migrateLifecycle,
   async (tx: DbQuery) => {
     await tx.query(`ALTER TABLE work_outbox DROP CONSTRAINT work_outbox_state_check,
@@ -277,7 +297,16 @@ const migrations = [
   },
   migrateRoutedTodos,
   migrateWorkPayloads,
-  finishWorkPayloadCutover,
+  async (tx: DbQuery) => {
+    await tx.query(`ALTER TABLE erased_effect_receipts ADD COLUMN owner_kind text,
+      ADD COLUMN step_key text, ADD COLUMN label text,
+      ADD CHECK ((owner_kind IS NULL AND step_key IS NULL AND label IS NULL) OR
+        (owner_kind IS NOT NULL AND step_key IS NOT NULL AND label IS NOT NULL))`);
+    await tx.query(`CREATE UNIQUE INDEX erased_effect_identity_idx ON erased_effect_receipts
+      (learner_id,owner_kind,owner_id,step_key,label) WHERE owner_kind IS NOT NULL`);
+    await installErasureFence(tx, true, true);
+    await tx.query('UPDATE kernel_runtime_identity SET minimum_worker_schema=16');
+  },
   async (tx: DbQuery) => {
     await tx.query('LOCK TABLE learners IN EXCLUSIVE MODE');
     await tx.query(`ALTER TABLE effects ADD COLUMN prepaid_generation bigint,
@@ -352,7 +381,6 @@ export async function applyKernelSchema(db: Db): Promise<void> {
     if (applied.length > migrations.length || applied.some((row, index) => row.version !== index + 1)) {
       throw new Error('Unsupported kernel schema version');
     }
-    if (applied.length >= 6 && applied.length < 8) await requireLifecycleCutover(tx);
     for (const [index, migrate] of migrations.entries()) {
       if (index < applied.length) continue;
       await migrate(tx);

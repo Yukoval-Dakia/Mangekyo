@@ -1,49 +1,38 @@
-import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { TeachingError } from '@mangekyo/executor-llm-transport';
+import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
   mapAgentErrorToTeachingError, resolveBackgroundProvider, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
+  type AuthoringUsage, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 
-export type KnowledgeMaintenanceConcept = {
-  readonly id: string; readonly title: string; readonly summary?: string | null;
-  readonly masteryLevel?: string; readonly attemptCount?: number;
-  readonly errorStages?: readonly string[]; readonly linkedQuestionCount?: number;
-};
-export type KnowledgeMaintenanceEdge = { readonly fromId: string; readonly toId: string; readonly kind: string };
-export type KnowledgeMaintenanceSignal = { readonly id: string; readonly kind: string; readonly title: string; readonly excerpt: string };
-export type KnowledgeMaintenanceContext = {
-  readonly concepts: readonly KnowledgeMaintenanceConcept[];
-  readonly edges: readonly KnowledgeMaintenanceEdge[];
-  readonly recentSignals: readonly KnowledgeMaintenanceSignal[];
-  readonly currentDate: string;
-  readonly textbookTarget?: { title: string; conceptIds: readonly string[]; sourceIds: readonly string[]; reason: string; pageId?: string };
-  readonly textbookPages?: readonly { readonly id: string; readonly title: string; readonly excerpt?: string; readonly conceptIds?: readonly string[]; readonly updatedTick?: string }[];
-};
-export type KnowledgeMaintenanceEdgeSuggestion = { readonly fromId: string; readonly toId: string; readonly kind: 'prereq_of' | 'related_to'; readonly rationale: string };
-export type KnowledgeMaintenanceSummaryUpdate = { readonly conceptId: string; readonly summary: string; readonly rationale: string };
-export type KnowledgeMaintenancePrepNote = { readonly title: string; readonly focusConceptIds: string[]; readonly summary: string; readonly actionSteps: string[] };
-export type KnowledgeMaintenanceTextbookUpdate = { readonly pageId: string; readonly conceptIds?: readonly string[]; readonly changeSummary: string; readonly rationale: string; readonly suggestedAddition?: string };
-export type KnowledgeMaintenanceQuestionSuggestion = {
-  readonly conceptId: string; readonly prompt: string; readonly answer: string;
-  readonly explanation: string; readonly difficulty?: 'foundation' | 'standard' | 'challenge';
-  readonly errorStage?: string; readonly rationale: string;
-};
-export type KnowledgeMaintenanceProposal = {
-  readonly shouldAct: boolean; readonly rationale: string;
-  readonly suggestedEdges: KnowledgeMaintenanceEdgeSuggestion[];
-  readonly suggestedSummaryUpdates: KnowledgeMaintenanceSummaryUpdate[];
-  readonly suggestedPrepNote?: KnowledgeMaintenancePrepNote;
-  readonly suggestedTextbookUpdates?: KnowledgeMaintenanceTextbookUpdate[];
-  readonly suggestedTextbookPages?: { mode: 'full' | 'cheatsheet'; title: string; conceptIds: string[]; basis: string; sourceIds: string[] }[];
-  readonly suggestedQuestions?: KnowledgeMaintenanceQuestionSuggestion[];
-};
-export type KnowledgeMaintenanceOptions = {
-  readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string;
-  readonly maxTokens?: number; readonly timeoutMs?: number; readonly now?: () => Date;
-  readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
-};
-export type KnowledgeMaintenanceResult = { readonly proposal: KnowledgeMaintenanceProposal; readonly usage: AuthoringUsage };
+export type KnowledgeMaintenanceConcept = Readonly<{
+  id: string; title: string; summary?: string | null; masteryLevel?: string;
+  attemptCount?: number; errorStages?: readonly string[]; linkedQuestionCount?: number;
+}>;
+export type KnowledgeMaintenanceEdge = Readonly<{ fromId: string; toId: string; kind: string }>;
+export type KnowledgeMaintenanceSignal = Readonly<{ id: string; kind: string; title: string; excerpt: string }>;
+export type KnowledgeMaintenanceContext = Readonly<{
+  concepts: readonly KnowledgeMaintenanceConcept[]; edges: readonly KnowledgeMaintenanceEdge[];
+  recentSignals: readonly KnowledgeMaintenanceSignal[]; currentDate: string;
+  textbookTarget?: { title: string; conceptIds: readonly string[]; sourceIds: readonly string[]; reason: string; pageId?: string };
+  textbookPages?: readonly Readonly<{ id: string; title: string; excerpt?: string; conceptIds?: readonly string[]; updatedTick?: string }>[];
+}>;
+export type KnowledgeMaintenanceEdgeSuggestion = Readonly<{ fromId: string; toId: string; kind: 'prereq_of' | 'related_to'; rationale: string }>;
+export type KnowledgeMaintenanceSummaryUpdate = Readonly<{ conceptId: string; summary: string; rationale: string }>;
+export type KnowledgeMaintenancePrepNote = Readonly<{ title: string; focusConceptIds: string[]; summary: string; actionSteps: string[] }>;
+export type KnowledgeMaintenanceTextbookUpdate = Readonly<{ pageId: string; conceptIds?: readonly string[]; changeSummary: string; rationale: string; suggestedAddition?: string }>;
+export type KnowledgeMaintenanceQuestionSuggestion = Readonly<{
+  conceptId: string; prompt: string; answer: string; explanation: string;
+  difficulty?: 'foundation' | 'standard' | 'challenge'; errorStage?: string; rationale: string;
+}>;
+export type KnowledgeMaintenanceProposal = Readonly<{
+  shouldAct: boolean; rationale: string;
+  suggestedEdges: KnowledgeMaintenanceEdgeSuggestion[]; suggestedSummaryUpdates: KnowledgeMaintenanceSummaryUpdate[];
+  suggestedPrepNote?: KnowledgeMaintenancePrepNote; suggestedTextbookUpdates?: KnowledgeMaintenanceTextbookUpdate[];
+  suggestedTextbookPages?: { mode: 'full' | 'cheatsheet'; title: string; conceptIds: string[]; basis: string; sourceIds: string[] }[];
+  suggestedQuestions?: KnowledgeMaintenanceQuestionSuggestion[];
+}>;
+export type KnowledgeMaintenanceOptions = BackgroundSkillOptions;
+export type KnowledgeMaintenanceResult = Readonly<{ proposal: KnowledgeMaintenanceProposal; usage: AuthoringUsage }>;
 
 const sysPrompt = [
   '你是学习者的后台知识库园丁（Knowledge Gardener），负责在后台低打扰地检查概念图谱与近期学习信号。',
@@ -85,7 +74,6 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   }
   const rawRationale = cleanText(raw.rationale, 320);
   if (raw.shouldAct !== true) return { shouldAct: false, rationale: rawRationale || '当前无高信号维护项，保持知识库现状。', suggestedEdges: [], suggestedSummaryUpdates: [] };
-
   const seenEdges = new Set<string>(), suggestedEdges: KnowledgeMaintenanceEdgeSuggestion[] = [];
   for (const item of Array.isArray(raw.suggestedEdges) ? raw.suggestedEdges : []) {
     if (suggestedEdges.length >= 6 || !isRecord(item)) continue;
@@ -100,33 +88,20 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   let suggestedPrepNote: KnowledgeMaintenancePrepNote | undefined;
   if (isRecord(raw.suggestedPrepNote)) {
     const title = cleanText(raw.suggestedPrepNote.title, 120), summary = cleanText(raw.suggestedPrepNote.summary, 400);
-    const focusConceptIds = Array.isArray(raw.suggestedPrepNote.focusConceptIds)
-      ? [...new Set(raw.suggestedPrepNote.focusConceptIds.filter((id): id is string => typeof id === 'string').map(id => id.trim()).filter(id => conceptIds.has(id)))].slice(0, 5) : [];
-    const actionSteps = Array.isArray(raw.suggestedPrepNote.actionSteps)
-      ? raw.suggestedPrepNote.actionSteps.map(s => cleanText(s, 200)).filter(Boolean).slice(0, 5) : [];
+    const focusConceptIds = whitelistedIds(raw.suggestedPrepNote.focusConceptIds, conceptIds, 5);
+    const actionSteps = stringList(raw.suggestedPrepNote.actionSteps, 200, 5);
     if (title && summary && focusConceptIds.length && actionSteps.length) suggestedPrepNote = { title, focusConceptIds, summary, actionSteps };
   }
   const target = context.textbookTarget;
   const suggestedTextbookPages: NonNullable<KnowledgeMaintenanceProposal['suggestedTextbookPages']> = [];
   if (target && !target.pageId && Array.isArray(raw.suggestedTextbookPages)) {
     const page = raw.suggestedTextbookPages.find(isRecord);
-    const pageConceptIds = Array.isArray(page?.conceptIds)
-      ? [...new Set(page.conceptIds.filter((id): id is string => typeof id === 'string').map(id => id.trim()).filter(id => target.conceptIds.includes(id)))]
-      : [];
+    const pageConceptIds = whitelistedIds(page?.conceptIds, new Set(target.conceptIds));
     const rawSourceIds = Array.isArray(page?.sourceIds) ? page.sourceIds : [];
     const validSourceIds = rawSourceIds.every((id): id is string => typeof id === 'string' && target.sourceIds.includes(id.trim()));
     if (page && (page.mode === 'full' || page.mode === 'cheatsheet') && pageConceptIds.length >= 1 && validSourceIds) {
-      const title = cleanText(page.title, 240);
-      const basis = cleanText(page.basis, 500);
-      if (title && basis) {
-        suggestedTextbookPages.push({
-          mode: page.mode,
-          title,
-          basis,
-          conceptIds: pageConceptIds,
-          sourceIds: rawSourceIds.map(id => id.trim()),
-        });
-      }
+      const title = cleanText(page.title, 240), basis = cleanText(page.basis, 500);
+      if (title && basis) suggestedTextbookPages.push({ mode: page.mode, title, basis, conceptIds: pageConceptIds, sourceIds: rawSourceIds.map(id => id.trim()) });
     }
   }
   const pageIds = new Set(context.textbookPages?.map(p => p.id) ?? []), suggestedTextbookUpdates: KnowledgeMaintenanceTextbookUpdate[] = [];
@@ -135,8 +110,7 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
     const pageId = typeof item.pageId === 'string' ? item.pageId.trim() : '', changeSummary = cleanText(item.changeSummary, 240);
     const rationale = cleanText(item.rationale, 320), suggestedAddition = cleanText(item.suggestedAddition, 4_000);
     if (!pageIds.has(pageId) || !changeSummary || !rationale) continue;
-    const updateConceptIds = Array.isArray(item.conceptIds)
-      ? [...new Set(item.conceptIds.filter((id): id is string => typeof id === 'string').map(id => id.trim()).filter(id => conceptIds.has(id)))].slice(0, 8) : [];
+    const updateConceptIds = whitelistedIds(item.conceptIds, conceptIds, 8);
     suggestedTextbookUpdates.push({ pageId, ...(updateConceptIds.length ? { conceptIds: updateConceptIds } : {}), changeSummary, rationale, ...(suggestedAddition ? { suggestedAddition } : {}) });
   }
   const suggestedQuestions: KnowledgeMaintenanceQuestionSuggestion[] = [];
@@ -159,27 +133,21 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
 }
 
 export const MaintenanceSkill: StructuredSkillSpec<KnowledgeMaintenanceContext, KnowledgeMaintenanceProposal> = {
-  id: 'knowledge-maint',
-  mode: 'background',
-  autoRepairRounds: 0,
+  id: 'knowledge-maint', mode: 'background', autoRepairRounds: 0,
   buildPrompt: ctx => [{ role: 'system', content: sysPrompt }, { role: 'user', content: buildUserPrompt(ctx) }],
   parse: (extracted, _raw, ctx) => sanitizeProposal(extracted, ctx),
 };
 
 export async function proposeKnowledgeMaintenanceWithAgent(
-  context: KnowledgeMaintenanceContext,
-  options: KnowledgeMaintenanceOptions = {},
+  context: KnowledgeMaintenanceContext, options: KnowledgeMaintenanceOptions = {},
 ): Promise<KnowledgeMaintenanceResult> {
   const { profile } = resolveBackgroundProvider(options.provider);
-  if (context.concepts.length === 0) {
-    return {
-      proposal: { shouldAct: false, rationale: '当前知识图谱尚无概念节点，无需执行维护。', suggestedEdges: [], suggestedSummaryUpdates: [] },
-      usage: { model: profile.model, durationMs: 0 },
-    };
+  if (!context.concepts.length) {
+    return { proposal: { shouldAct: false, rationale: '当前知识图谱尚无概念节点，无需执行维护。', suggestedEdges: [], suggestedSummaryUpdates: [] }, usage: { model: profile.model, durationMs: 0 } };
   }
   try {
-    const { output, usage } = await runBackgroundSkill(MaintenanceSkill, context, options);
-    return { proposal: output, usage };
+    const { output: proposal, usage } = await runBackgroundSkill(MaintenanceSkill, context, options);
+    return { proposal, usage };
   } catch (error) {
     throw mapAgentErrorToTeachingError(error);
   }

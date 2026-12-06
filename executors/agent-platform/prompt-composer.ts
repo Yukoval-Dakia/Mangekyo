@@ -102,15 +102,11 @@ export function composePromptLayers(input: PromptComposerInput): ComposedPrompt 
     ? ''
     : formatCurrentDatePrompt(input.date, input.timeZone, { bilingual: input.bilingualDate === true });
 
-  const staticSections = [layer0Text, layer1Text, layer2Text].filter(Boolean);
-  const staticDataBlocks = (input.dataBlocks ?? [])
-    .filter(block => block.cache === 'static' && block.content.trim().length > 0)
-    .map(block => `<data label="${block.label.replace(/"/g, '&quot;')}">\n${block.content.trim()}\n</data>`);
-  const staticContent = [...staticSections, ...staticDataBlocks].filter(Boolean).join('\n\n');
-  const dynamicDataBlocksText = (input.dataBlocks ?? [])
-    .filter(block => block.cache !== 'static' && block.content.trim().length > 0)
-    .map(block => `<data label="${block.label.replace(/"/g, '&quot;')}">\n${block.content.trim()}\n</data>`)
-    .join('\n\n');
+  const formatBlock = (block: PromptDataBlock) => `<data label="${block.label.replace(/"/g, '&quot;')}">\n${block.content.trim()}\n</data>`;
+  const nonEmptyBlocks = (input.dataBlocks ?? []).filter(block => block.content.trim().length > 0);
+  const staticDataBlocks = nonEmptyBlocks.filter(block => block.cache === 'static').map(formatBlock);
+  const dynamicDataBlocksText = nonEmptyBlocks.filter(block => block.cache !== 'static').map(formatBlock).join('\n\n');
+  const staticContent = [...[layer0Text, layer1Text, layer2Text].filter(Boolean), ...staticDataBlocks].filter(Boolean).join('\n\n');
   const dataBlocksText = [...staticDataBlocks, dynamicDataBlocksText].filter(Boolean).join('\n\n');
 
   const systemMessages: ComposedSystemMessage[] = [];

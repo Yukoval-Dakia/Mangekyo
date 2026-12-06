@@ -3,8 +3,8 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, assetsManifest, isCommitSha, kernelSchemaVersion, parseReleaseMeta, readJson, sha256File, shortSha } from '../../executors/release-updater/manifest.ts';
-import { readRegistry, writeRegistry } from '../../executors/release-updater/state.ts';
+import { atomicWriteJson, assetsManifest, isCommitSha, kernelSchemaVersion, parseReleaseMeta, readJson, sha256File, shortSha } from '../../ops/release-updater/manifest.ts';
+import { readRegistry, writeRegistry } from '../../ops/release-updater/state.ts';
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => { const index = args.indexOf(name); return index < 0 ? fallback : args[index + 1]; };

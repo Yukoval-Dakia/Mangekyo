@@ -2,74 +2,53 @@ import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executo
 import type { CadenceBeat } from '@mangekyo/kernel';
 
 export type FacultyDecisionOutput =
-  | {
-    readonly decision: 'Now';
-    readonly dedupKey: string;
-    readonly goal: string;
-    readonly scopeKey: string;
-    readonly budgetUsd: number;
-    readonly targetArtifactId?: string;
-    readonly targetKind?: 'textbook_page' | 'cheatsheet';
-    readonly needsBlindReview: boolean;
-    /** Frozen MAN-23 handshake entrypoint when the work should flow into the flywheel. */
-    readonly entrypoint?: 'playbook-distiller' | 'intervention-lift-batch';
-    readonly mandateId?: string;
-    readonly rationale: string;
-  }
-  | {
-    readonly decision: 'Watch';
-    readonly dedupKey: string;
-    readonly watchTrigger:
-      | { readonly kind: 'on_scheduled_reverify'; readonly targetId: string; readonly targetKind: 'exam_spec' | 'playbook'; readonly fireAtMs: number }
-      | { readonly kind: 'on_event_kind'; readonly eventKinds: readonly string[] }
-      | { readonly kind: 'on_timer'; readonly fireAtMs: number };
-    readonly expiresAtMs: number;
-    readonly rationale: string;
-  }
-  | {
-    readonly decision: 'Dismiss';
-    readonly dedupKey: string;
-    readonly dismissReason: string;
-    readonly coolDownDays: number;
-  };
+  | Readonly<{
+      decision: 'Now'; dedupKey: string; goal: string; scopeKey: string; budgetUsd: number;
+      targetArtifactId?: string; targetKind?: 'textbook_page' | 'cheatsheet'; needsBlindReview: boolean;
+      entrypoint?: 'playbook-distiller' | 'intervention-lift-batch'; mandateId?: string; rationale: string;
+    }>
+  | Readonly<{
+      decision: 'Watch'; dedupKey: string; expiresAtMs: number; rationale: string;
+      watchTrigger:
+        | Readonly<{ kind: 'on_scheduled_reverify'; targetId: string; targetKind: 'exam_spec' | 'playbook'; fireAtMs: number }>
+        | Readonly<{ kind: 'on_event_kind'; eventKinds: readonly string[] }>
+        | Readonly<{ kind: 'on_timer'; fireAtMs: number }>;
+    }>
+  | Readonly<{ decision: 'Dismiss'; dedupKey: string; dismissReason: string; coolDownDays: number }>;
 
-export type FacultyInquiryProposalOutput = {
-  readonly dedupKey: string;
-  readonly kind: 'reverify_stale_exam_spec' | 'reconcile_school_vs_official_rubric' | 'investigate_repeatedly_failing_concept' | 'resolve_textbook_contradiction' | 'revive_orphaned_knowledge' | 'free_exploration';
-  readonly subjectIds: readonly string[];
-  readonly rationale: string;
-  readonly suggestedSmallBudget: number;
-};
+export type FacultyInquiryProposalOutput = Readonly<{
+  dedupKey: string;
+  kind: 'reverify_stale_exam_spec' | 'reconcile_school_vs_official_rubric' | 'investigate_repeatedly_failing_concept'
+    | 'resolve_textbook_contradiction' | 'revive_orphaned_knowledge' | 'free_exploration';
+  subjectIds: readonly string[]; rationale: string; suggestedSmallBudget: number;
+}>;
 
-export type FacultyCruiseInput = {
-  readonly beat: CadenceBeat;
-  readonly currentDate: string;
-  readonly nowMs: number;
-  readonly maintenanceUsd: number;
-  readonly explorationUsd: number;
-  readonly overview: {
-    readonly pendingTodos: readonly { readonly id: string; readonly title: string }[];
-    readonly revisitCandidates: readonly { readonly id: string; readonly rev: number; readonly kind: string; readonly title: string; readonly openContradictionCount: number }[];
-    readonly recentSignals: readonly { readonly kind: string; readonly summary: string }[];
-    readonly dismissedKeys: readonly string[];
-    readonly inquiryBacklog: readonly { readonly dedupKey: string; readonly kind: string; readonly rationale: string }[];
-    readonly entropyTop: readonly { readonly dimension: string; readonly subjectId: string; readonly detail: string; readonly weight: number }[];
-    readonly activeWatches: readonly { readonly dedupKey: string; readonly expiresAtMs: number }[];
-    readonly firedWatches: readonly { readonly dedupKey: string; readonly rationale: string }[];
-  };
-  readonly mandateTexts?: readonly string[];
-  readonly mandates?: readonly { id: string; text: string }[];
-};
+export type FacultyCruiseInput = Readonly<{
+  beat: CadenceBeat; currentDate: string; nowMs: number; maintenanceUsd: number; explorationUsd: number;
+  overview: Readonly<{
+    pendingTodos: readonly Readonly<{ id: string; title: string }>[];
+    revisitCandidates: readonly Readonly<{ id: string; rev: number; kind: string; title: string; openContradictionCount: number }>[];
+    recentSignals: readonly Readonly<{ kind: string; summary: string }>[];
+    dismissedKeys: readonly string[];
+    inquiryBacklog: readonly Readonly<{ dedupKey: string; kind: string; rationale: string }>[];
+    entropyTop: readonly Readonly<{ dimension: string; subjectId: string; detail: string; weight: number }>[];
+    activeWatches: readonly Readonly<{ dedupKey: string; expiresAtMs: number }>[];
+    firedWatches: readonly Readonly<{ dedupKey: string; rationale: string }>[];
+  }>;
+  mandateTexts?: readonly string[];
+  mandates?: readonly { id: string; text: string }[];
+}>;
+export type FacultyCruiseOutput = Readonly<{
+  decisions: readonly FacultyDecisionOutput[];
+  inquiryProposals: readonly FacultyInquiryProposalOutput[];
+  skipReason?: string;
+}>;
 
-export type FacultyCruiseOutput = {
-  readonly decisions: readonly FacultyDecisionOutput[];
-  readonly inquiryProposals: readonly FacultyInquiryProposalOutput[];
-  readonly skipReason?: string;
-};
-
-const MAX_DECISIONS = 4;
-const MAX_WATCH_DAYS = 90;
-const MAX_COOLDOWN_DAYS = 60;
+const MAX_DECISIONS = 4, MAX_WATCH_DAYS = 90, MAX_COOLDOWN_DAYS = 60;
+const INQUIRY_KINDS = new Set([
+  'reverify_stale_exam_spec', 'reconcile_school_vs_official_rubric', 'investigate_repeatedly_failing_concept',
+  'resolve_textbook_contradiction', 'revive_orphaned_knowledge', 'free_exploration',
+]);
 
 const sysPrompt = [
   '你是学习者的私人教研团总编排器（Faculty Orchestrator）。每次巡航你只负责一件事的判断：把面前的一手线索变成 Now / Watch / Dismiss 三类决策。',
@@ -83,153 +62,100 @@ const sysPrompt = [
   '输出 Schema：{"decisions":[{"decision":"Now","dedupKey":string,"goal":string,"scopeKey":string,"budgetUsd":number,"targetArtifactId?":string,"targetKind?":"textbook_page"|"cheatsheet","needsBlindReview":boolean,"mandateId?":string,"entrypoint?":"playbook-distiller"|"intervention-lift-batch","rationale":string}|{"decision":"Watch","dedupKey":string,"watchTrigger":{"kind":"on_scheduled_reverify","targetId":string,"targetKind":"exam_spec"|"playbook","fireAtMs":number}|{"kind":"on_event_kind","eventKinds":[string]}|{"kind":"on_timer","fireAtMs":number},"expiresAtMs":number,"rationale":string}|{"decision":"Dismiss","dedupKey":string,"dismissReason":string,"coolDownDays":number}],"inquiryProposals":[{"dedupKey":string,"kind":string,"subjectIds":[string],"rationale":string,"suggestedSmallBudget":number}],"skipReason?":string}',
 ].join('\n');
 
-function buildUserPrompt(input: FacultyCruiseInput): string {
-  const payload = {
-    beat: input.beat,
-    currentDate: input.currentDate,
-    nowMs: input.nowMs,
-    budgets: { maintenanceUsd: input.maintenanceUsd, explorationUsd: input.explorationUsd },
-    overview: input.overview,
-    standingDirectives: input.mandates?.map(({ id, text }) => ({ id, text })) ?? input.mandateTexts,
-  };
-  return `请根据以下巡航上下文输出 Now / Watch / Dismiss 决策 JSON：\n${JSON.stringify(payload)}`;
-}
-
-function parseKey(value: unknown): string | null {
+const parseKey = (value: unknown): string | null => {
   if (typeof value !== 'string') return null;
   const key = cleanText(value, 160).trim();
   return key.length >= 4 ? key : null;
-}
+};
 
 function parseDecision(raw: unknown, input: FacultyCruiseInput): FacultyDecisionOutput | null {
   if (!isRecord(raw)) return null;
   const dedupKey = parseKey(raw.dedupKey);
   if (!dedupKey) return null;
-  const laneBudget = input.maintenanceUsd + input.explorationUsd;
   if (raw.decision === 'Now') {
-    const goal = cleanText(raw.goal, 400);
+    const goal = cleanText(raw.goal, 400), rationale = cleanText(raw.rationale, 320);
     const scopeKey = typeof raw.scopeKey === 'string' ? cleanText(raw.scopeKey, 160).trim() : '';
-    const rationale = cleanText(raw.rationale, 320);
-    if (!goal || !scopeKey || !rationale) return null;
     const budgetUsd = typeof raw.budgetUsd === 'number' && raw.budgetUsd > 0
-      ? Math.min(laneBudget, Math.round(raw.budgetUsd * 10_000) / 10_000)
-      : 0;
-    if (budgetUsd <= 0) return null;
+      ? Math.min(input.maintenanceUsd + input.explorationUsd, Math.round(raw.budgetUsd * 10_000) / 10_000) : 0;
     const targetKind = raw.targetKind === 'textbook_page' || raw.targetKind === 'cheatsheet' ? raw.targetKind : undefined;
-    const entrypoint = raw.entrypoint === 'playbook-distiller' || raw.entrypoint === 'intervention-lift-batch'
-      ? raw.entrypoint
-      : undefined;
+    const entrypoint = raw.entrypoint === 'playbook-distiller' || raw.entrypoint === 'intervention-lift-batch' ? raw.entrypoint : undefined;
     const mandate = input.mandates?.find(row => row.id === raw.mandateId);
-    if (raw.mandateId !== undefined && !mandate || raw.entrypoint !== undefined && !entrypoint) return null;
+    if (!goal || !scopeKey || !rationale || budgetUsd <= 0
+        || (raw.mandateId !== undefined && !mandate) || (raw.entrypoint !== undefined && !entrypoint)) return null;
     return {
-      decision: 'Now',
-      dedupKey,
-      goal,
-      scopeKey,
-      budgetUsd,
+      decision: 'Now', dedupKey, goal, scopeKey, budgetUsd, needsBlindReview: raw.needsBlindReview === true, rationale,
       ...(mandate ? { mandateId: mandate.id } : {}),
       ...(typeof raw.targetArtifactId === 'string' && raw.targetArtifactId.trim() ? { targetArtifactId: raw.targetArtifactId.trim() } : {}),
       ...(targetKind ? { targetKind } : {}),
-      needsBlindReview: raw.needsBlindReview === true,
       ...(entrypoint ? { entrypoint } : {}),
-      rationale,
     };
   }
   if (raw.decision === 'Watch') {
     const rationale = cleanText(raw.rationale, 320);
     const expiresAtMs = typeof raw.expiresAtMs === 'number' && Number.isSafeInteger(raw.expiresAtMs) && raw.expiresAtMs > input.nowMs
-      ? Math.min(raw.expiresAtMs, input.nowMs + MAX_WATCH_DAYS * 86_400_000)
-      : null;
-    if (!rationale || expiresAtMs === null) return null;
+      ? Math.min(raw.expiresAtMs, input.nowMs + MAX_WATCH_DAYS * 86_400_000) : null;
     const trigger = isRecord(raw.watchTrigger) ? raw.watchTrigger : null;
-    if (!trigger) return null;
+    if (!rationale || expiresAtMs === null || !trigger) return null;
+    const inWindow = (t: unknown): t is number => typeof t === 'number' && t > input.nowMs && t <= expiresAtMs;
     if (trigger.kind === 'on_scheduled_reverify' && typeof trigger.targetId === 'string' && trigger.targetId.trim()
-        && (trigger.targetKind === 'exam_spec' || trigger.targetKind === 'playbook')
-        && typeof trigger.fireAtMs === 'number' && trigger.fireAtMs > input.nowMs && trigger.fireAtMs <= expiresAtMs) {
-      return {
-        decision: 'Watch', dedupKey, expiresAtMs, rationale,
-        watchTrigger: { kind: 'on_scheduled_reverify', targetId: trigger.targetId.trim(), targetKind: trigger.targetKind, fireAtMs: Math.trunc(trigger.fireAtMs) },
-      };
+        && (trigger.targetKind === 'exam_spec' || trigger.targetKind === 'playbook') && inWindow(trigger.fireAtMs)) {
+      return { decision: 'Watch', dedupKey, expiresAtMs, rationale, watchTrigger: { kind: 'on_scheduled_reverify', targetId: trigger.targetId.trim(), targetKind: trigger.targetKind, fireAtMs: Math.trunc(trigger.fireAtMs) } };
     }
     if (trigger.kind === 'on_event_kind' && Array.isArray(trigger.eventKinds)) {
-      const eventKinds = trigger.eventKinds.filter((kind): kind is string => typeof kind === 'string' && kind.trim().length > 0).slice(0, 16);
-      if (eventKinds.length) {
-        return { decision: 'Watch', dedupKey, expiresAtMs, rationale, watchTrigger: { kind: 'on_event_kind', eventKinds } };
-      }
+      const eventKinds = trigger.eventKinds.filter((k): k is string => typeof k === 'string' && k.trim().length > 0).slice(0, 16);
+      if (eventKinds.length) return { decision: 'Watch', dedupKey, expiresAtMs, rationale, watchTrigger: { kind: 'on_event_kind', eventKinds } };
     }
-    if (trigger.kind === 'on_timer' && typeof trigger.fireAtMs === 'number' && trigger.fireAtMs > input.nowMs && trigger.fireAtMs <= expiresAtMs) {
-      return {
-        decision: 'Watch', dedupKey, expiresAtMs, rationale,
-        watchTrigger: { kind: 'on_timer', fireAtMs: Math.trunc(trigger.fireAtMs) },
-      };
+    if (trigger.kind === 'on_timer' && inWindow(trigger.fireAtMs)) {
+      return { decision: 'Watch', dedupKey, expiresAtMs, rationale, watchTrigger: { kind: 'on_timer', fireAtMs: Math.trunc(trigger.fireAtMs) } };
     }
     return null;
   }
   if (raw.decision === 'Dismiss') {
     const dismissReason = cleanText(raw.dismissReason, 320);
     if (!dismissReason) return null;
-    const coolDownDays = typeof raw.coolDownDays === 'number' && raw.coolDownDays > 0
-      ? Math.min(MAX_COOLDOWN_DAYS, Math.round(raw.coolDownDays))
-      : 7;
+    const coolDownDays = typeof raw.coolDownDays === 'number' && raw.coolDownDays > 0 ? Math.min(MAX_COOLDOWN_DAYS, Math.round(raw.coolDownDays)) : 7;
     return { decision: 'Dismiss', dedupKey, dismissReason, coolDownDays };
   }
   return null;
 }
 
-const INQUIRY_KINDS = new Set([
-  'reverify_stale_exam_spec', 'reconcile_school_vs_official_rubric', 'investigate_repeatedly_failing_concept',
-  'resolve_textbook_contradiction', 'revive_orphaned_knowledge', 'free_exploration',
-]);
-
 function parseInquiryProposal(raw: unknown): FacultyInquiryProposalOutput | null {
   if (!isRecord(raw)) return null;
-  const dedupKey = parseKey(raw.dedupKey);
-  const rationale = cleanText(raw.rationale, 400);
-  if (!dedupKey || !rationale) return null;
-  if (!INQUIRY_KINDS.has(String(raw.kind))) return null;
+  const dedupKey = parseKey(raw.dedupKey), rationale = cleanText(raw.rationale, 400);
+  if (!dedupKey || !rationale || !INQUIRY_KINDS.has(String(raw.kind))) return null;
   const subjectIds = Array.isArray(raw.subjectIds)
-    ? raw.subjectIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 12)
-    : [];
+    ? raw.subjectIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 12) : [];
   const suggestedSmallBudget = typeof raw.suggestedSmallBudget === 'number' && raw.suggestedSmallBudget > 0
-    ? Math.min(5, Math.round(raw.suggestedSmallBudget * 100) / 100)
-    : 0.5;
-  return {
-    dedupKey,
-    kind: raw.kind as FacultyInquiryProposalOutput['kind'],
-    subjectIds,
-    rationale,
-    suggestedSmallBudget,
-  };
+    ? Math.min(5, Math.round(raw.suggestedSmallBudget * 100) / 100) : 0.5;
+  return { dedupKey, kind: raw.kind as FacultyInquiryProposalOutput['kind'], subjectIds, rationale, suggestedSmallBudget };
 }
 
 export const facultyCruiseSkill: StructuredSkillSpec<FacultyCruiseInput, FacultyCruiseOutput> = {
-  id: 'faculty-cruise-v1',
-  mode: 'background_deep',
-  cacheTtl: '5m',
-  autoRepairRounds: 0,
+  id: 'faculty-cruise-v1', mode: 'background_deep', cacheTtl: '5m', autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },
-    { role: 'user', content: buildUserPrompt(input) },
+    {
+      role: 'user',
+      content: `请根据以下巡航上下文输出 Now / Watch / Dismiss 决策 JSON：\n${JSON.stringify({
+        beat: input.beat, currentDate: input.currentDate, nowMs: input.nowMs,
+        budgets: { maintenanceUsd: input.maintenanceUsd, explorationUsd: input.explorationUsd },
+        overview: input.overview,
+        standingDirectives: input.mandates?.map(({ id, text }) => ({ id, text })) ?? input.mandateTexts,
+      })}`,
+    },
   ],
   parse: (extracted, _rawText, input) => parseFacultyCruiseOutput(extracted, input),
-  repairPrompt: (rawText, reason) => [
-    `上一次输出未能通过校验（原因：${reason}）。仅返回一个完整合法的 JSON 对象，不要 Markdown 围栏。`,
-    `上次输出供修复参考：\n${rawText.slice(0, 8_000)}`,
-  ].join('\n\n'),
+  repairPrompt: (rawText, reason) =>
+    `上一次输出未能通过校验（原因：${reason}）。仅返回一个完整合法的 JSON 对象，不要 Markdown 围栏。\n\n上次输出供修复参考：\n${rawText.slice(0, 8_000)}`,
 };
 
-/** Input-aware parse used by the host: StructuredSkillSpec.parse is invoked with input as third arg. */
 export function parseFacultyCruiseOutput(extracted: Record<string, unknown>, input: FacultyCruiseInput): FacultyCruiseOutput {
   const decisions: FacultyDecisionOutput[] = [];
-  const seenKeys = new Set<string>();
-  const handledMandates = new Set<string>();
-  const revisitIds = new Set(input.overview.revisitCandidates.map(candidate => candidate.id));
-  const remaining = {
-    exploration: Math.floor(input.explorationUsd * 10_000),
-    maintenance: Math.floor(input.maintenanceUsd * 10_000),
-  };
-  const due = new Set(input.overview.firedWatches.map(watch => watch.dedupKey));
-  const suppressed = new Set([...input.overview.dismissedKeys, ...input.overview.activeWatches.map(watch => watch.dedupKey).filter(key => !due.has(key))]);
+  const seenKeys = new Set<string>(), handledMandates = new Set<string>();
+  const revisitIds = new Set(input.overview.revisitCandidates.map(c => c.id));
+  const remaining = { exploration: Math.floor(input.explorationUsd * 10_000), maintenance: Math.floor(input.maintenanceUsd * 10_000) };
+  const due = new Set(input.overview.firedWatches.map(w => w.dedupKey));
+  const suppressed = new Set([...input.overview.dismissedKeys, ...input.overview.activeWatches.map(w => w.dedupKey).filter(k => !due.has(k))]);
   for (const raw of Array.isArray(extracted.decisions) ? extracted.decisions : []) {
     if (decisions.length >= MAX_DECISIONS) break;
     const decision = parseDecision(raw, input);
@@ -247,7 +173,7 @@ export function parseFacultyCruiseOutput(extracted: Record<string, unknown>, inp
     seenKeys.add(decision.dedupKey);
   }
   const inquiryProposals: FacultyInquiryProposalOutput[] = [];
-  const existingInquiries = new Set(input.overview.inquiryBacklog.map(entry => entry.dedupKey));
+  const existingInquiries = new Set(input.overview.inquiryBacklog.map(e => e.dedupKey));
   for (const raw of Array.isArray(extracted.inquiryProposals) ? extracted.inquiryProposals : []) {
     if (inquiryProposals.length >= 3) break;
     const proposal = parseInquiryProposal(raw);
@@ -260,11 +186,8 @@ export function parseFacultyCruiseOutput(extracted: Record<string, unknown>, inp
     inquiryProposals.push({ ...proposal, suggestedSmallBudget: units / 10_000 });
   }
   return {
-    decisions,
-    inquiryProposals,
-    ...(typeof extracted.skipReason === 'string' && extracted.skipReason.trim()
-      ? { skipReason: cleanText(extracted.skipReason, 240) }
-      : {}),
+    decisions, inquiryProposals,
+    ...(typeof extracted.skipReason === 'string' && extracted.skipReason.trim() ? { skipReason: cleanText(extracted.skipReason, 240) } : {}),
   };
 }
 

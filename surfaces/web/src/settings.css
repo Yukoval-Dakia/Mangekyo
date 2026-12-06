@@ -118,7 +118,6 @@
   .settings-list { display: grid; gap: 10px; }
 
   .settings-card,
-  .settings-route,
   .settings-empty {
     border-radius: var(--shape-lg);
     background: var(--surface-container-low);
@@ -468,12 +467,6 @@
     padding-inline: 12px 36px;
   }
 
-  .settings-dialog--structured .settings-route {
-    grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr);
-    align-items: center;
-    gap: 12px;
-  }
-
   .settings-toggle {
     justify-content: space-between;
     margin-block: 12px;
@@ -617,8 +610,7 @@
     .settings-dialog-body { padding-inline: 16px; }
     .settings-dialog-body { padding-top: 14px; }
     .settings-grid,
-    .settings-route-controls,
-    .settings-dialog--structured .settings-route { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .settings-route-controls { grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .settings-card { padding-inline: 12px; }
   }
 }

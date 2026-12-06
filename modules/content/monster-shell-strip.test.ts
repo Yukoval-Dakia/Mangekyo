@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
 import { foldArchetypeClusters, projectPastWorkContrastPairs } from './archetype-folding.ts';
 import { KnowledgeEdgeCycleError, knowledgeEdgeLabels, parseKnowledgeEdge } from './knowledge-edge.ts';
-import { projectMonsterShellStrip } from './monster-shell-strip.ts';
 
 const id = (tail: string): FactId => factId(`01KMAN11C000000000000000${tail}`);
 const use = (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: '0' });
-describe('MAN-11 content: edge semantics, preserved contrast, monster shell-strip', () => {
+describe('MAN-11 content: edge semantics and preserved contrast', () => {
   it('validates encompasses and shares_motif hard gates on knowledge edges', () => {
     const [a, b] = [id('01'), id('02')];
     expect([knowledgeEdgeLabels.encompasses, knowledgeEdgeLabels.shares_motif]).toEqual(['涵盖/包含', '共享母题']);
@@ -29,13 +28,5 @@ describe('MAN-11 content: edge semantics, preserved contrast, monster shell-stri
     const pairs=projectPastWorkContrastPairs({archetypes:[{id:arch,title:'斜面受力母题'}],questions:[{id:q1,title:'旧作A',conclusion:'静止'},{id:q2,title:'旧作B',conclusion:'加速'}],edges:[{kind:'instance_of',fromId:q1,toId:arch},{kind:'variant_of',fromId:q1,toId:q2,relation:'single_condition',preserved:['质点模型'],changed:['摩擦系数']}],});
     expect(pairs).toHaveLength(1);
     expect(pairs[0]).toMatchObject({ mode: 'silent_read_only', generatedVariantCount: 0, requiresTimedQuiz: false, changedCondition: '摩擦系数' });
-  });
-  it('strips monster shell non-destructively and keeps honest null links when absent', () => {
-    const prompt = '某新能源物流企业在山区测试无人机配送。已知无人机质量 m=2kg，满足合力方程 F-mg=ma，求最小升力。';
-    const res=projectMonsterShellStrip({questionId:id('21'),title:'无人机压轴题',prompt,preservedInvariants:['合力方程'],archetypeRef:{id:id('22'),title:'竖直牛二母题',href:'/graph?focus=arch22'},});
-    expect(res.segments.map(s => s.text).join('')).toBe(prompt);
-    expect(res.surfaceShellSegments.length).toBeGreaterThan(0);
-    expect(res.coreSkeletonSegments.length).toBeGreaterThan(0);
-    expect([res.archetypeRef?.title,res.archivedClassroomRef,res.defaultStripped,res.generatedVariantCount,res.requiresTimedQuiz]).toEqual(['竖直牛二母题',null,false,0,false]);
   });
 });

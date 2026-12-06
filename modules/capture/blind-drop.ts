@@ -13,31 +13,24 @@ export function blindDropOcrPrompt(options: Parameters<typeof buildVisionPaperOc
   };
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === 'object' && !Array.isArray(value))
-    return Object.fromEntries(Object.entries(value));
-  return undefined;
-}
+const asRecord = (value: unknown) => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined);
 
-export function parseBlindDropOcr(raw: unknown): {
-  readonly ocr: StructuredPaperOcr;
-  readonly regions: readonly (PaperBox | undefined)[];
-} {
+export function parseBlindDropOcr(raw: unknown): { readonly ocr: StructuredPaperOcr; readonly regions: readonly (PaperBox | undefined)[] } {
   const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
   const ocr = parseStructuredPaperOcr(value);
-  const root = record(value);
+  const root = asRecord(value);
   const questions: readonly unknown[] = Array.isArray(root?.questions) ? root.questions : [];
-  const regions = questions.map(question => {
-    const row = record(question);
-    return alignBlindDropRegion(root?.alignmentCorners, row?.scratchBox) ?? paperBox(row?.diagramBox);
-  });
-  return { ocr, regions };
+  return {
+    ocr,
+    regions: questions.map(question => {
+      const row = asRecord(question);
+      return alignBlindDropRegion(root?.alignmentCorners, row?.scratchBox) ?? paperBox(row?.diagramBox);
+    }),
+  };
 }
 
 export function bindBlindDropDiagramCrops(
-  recognized: ReturnType<typeof parseBlindDropOcr>,
-  source: Omit<DiagramCropRef, 'bbox'>,
-  orientation: number | null,
+  recognized: ReturnType<typeof parseBlindDropOcr>, source: Omit<DiagramCropRef, 'bbox'>, orientation: number | null,
 ): StructuredPaperOcr {
   return {
     ...recognized.ocr,

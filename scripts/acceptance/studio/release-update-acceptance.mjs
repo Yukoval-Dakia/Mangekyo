@@ -9,10 +9,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { udsRequest } from '../../../executors/release-updater/uds-client.ts';
-import { renderCaddyfile } from '../../../executors/release-updater/caddy.ts';
-import { verifyRelease } from '../../../executors/release-updater/manifest.ts';
-import { readRegistry } from '../../../executors/release-updater/state.ts';
+import { udsRequest } from '../../../ops/release-updater/uds-client.ts';
+import { renderCaddyfile } from '../../../ops/release-updater/caddy.ts';
+import { verifyRelease } from '../../../ops/release-updater/manifest.ts';
+import { readRegistry } from '../../../ops/release-updater/state.ts';
 
 const jsonHeaders = { 'content-type': 'application/json' };
 async function freePort() {
@@ -159,7 +159,7 @@ try {
   const allQueues = (builds, build) => Object.keys(builds).length === 6 && Object.values(builds).every(b => b === build);
   const socket = path.join(store, 'updater.sock');
   const startDaemon = async () => {
-    const child = detach([process.execPath, 'executors/release-updater/main.ts'], repo, {
+    const child = detach([process.execPath, 'ops/release-updater/main.ts'], repo, {
       ...baseEnv, MANGEKYO_RELEASE_STORE: store, MANGEKYO_PUBLIC_ORIGIN: origin, MANGEKYO_CADDY_ADMIN: admin, MANGEKYO_UPDATER_SLOT_ADAPTER: 'process', MANGEKYO_UPDATER_REHEARSAL: '1',
       MANGEKYO_UPDATER_RETIRE_DELAY_MS: '1500', MANGEKYO_UPDATER_DRAIN_TIMEOUT_MS: '8000', MANGEKYO_UPDATER_HEALTH_TIMEOUT_MS: '8000', MANGEKYO_TEMPORAL_DEPLOYMENT_PREFIX: storeId,
     }, path.join(store, 'logs', 'daemon.log'));
@@ -203,9 +203,9 @@ try {
     return result;
   };
   // structural: the coordinator has no database client at all; it only forwards the URL to the slots it starts
-  const updaterSources = (await readdir(path.join(repo, 'executors/release-updater'))).filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+  const updaterSources = (await readdir(path.join(repo, 'ops/release-updater'))).filter(f => f.endsWith('.ts') && !f.endsWith('.test.ts'));
   for (const file of updaterSources) {
-    const source = await readFile(path.join(repo, 'executors/release-updater', file), 'utf8');
+    const source = await readFile(path.join(repo, 'ops/release-updater', file), 'utf8');
     assert.ok(!/from\s+['"](pg|postgres|node:postgres)['"]|require\(['"]pg['"]\)/.test(source), `${file} must not import a database client`);
   }
   // hold background research (care pause) so the window observes the updater, not the app's own coordinator writes

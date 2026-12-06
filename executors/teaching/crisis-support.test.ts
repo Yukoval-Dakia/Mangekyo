@@ -5,7 +5,7 @@ import { runCompanionTurn } from './index.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { companionForegroundSummary, walkCompanionHistory, type GuardableTurn, type HistoryReply } from './turn-context.ts';
 import { createTurnWitnessLedger, type TurnWorkspaceWitness } from './turn-witness.ts';
-import { bodyOf, chatReply, deps, mockSettings, stubCompanionPorts, watchFetch } from './test/chat.ts';
+import { bodyOf, chatReply, deps, mockSettings, model, stubCompanionPorts, watchFetch } from './test/chat.ts';
 
 it.each(['我想要自杀。', '我不想活了。', 'I want to kill myself.', "I don't want to live anymore."])(
   'gives offline support and the minimal pause signal for %j', async question => {
@@ -41,7 +41,7 @@ it('returns explicit offline help card and includes D10 guidance in single compa
     for (const token of ['不新增前置审查链', '不读取“仅保存”材料', '不是学生本人危机']) expect(companionCrisisGuidance).toContain(token);
     return chatReply('我们先看题意。');
   });
-  expect(await runCompanionTurn('请解释这道题。', [], undefined, deps)).toEqual({ message: '我们先看题意。', reportedModel: 'auto/deepseek-v4.1-flash' });
+  expect(await runCompanionTurn('请解释这道题。', [], undefined, deps)).toEqual({ message: '我们先看题意。', reportedModel: model });
   expect(send).toHaveBeenCalledTimes(1);
 });
 

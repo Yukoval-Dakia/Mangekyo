@@ -7,7 +7,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateReleaseKeyPair } from '../../executors/release-updater/bundle.ts';
+import { generateReleaseKeyPair } from '../../ops/release-updater/bundle.ts';
 import { buildBundle } from './build-bundle.mjs';
 
 const args = process.argv.slice(2);
@@ -22,7 +22,7 @@ const sourceCopy = path.join(outRoot, 'source');
 await fs.mkdir(outRoot, { recursive: true });
 const include = [
   'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'release-meta.json',
-  'kernel', 'modules', 'executors', 'runtime', 'surfaces/shared', 'surfaces/web/dist', 'surfaces/web/package.json',
+  'kernel', 'modules', 'executors', 'ops', 'runtime', 'surfaces/shared', 'surfaces/web/dist', 'surfaces/web/package.json',
 ];
 await fs.mkdir(sourceCopy, { recursive: true });
 for (const item of include) {
@@ -89,7 +89,7 @@ const built = await buildBundle({
 // Point bundleUrl at the test HTTP feed server's canonical path.
 const feed = JSON.parse(await fs.readFile(path.join(outRoot, 'feed.json'), 'utf8'));
 feed.releases[0].bundleUrl = '/bundle.tar.gz';
-const { canonicalManifestPayload, signManifestPayload } = await import('../../executors/release-updater/bundle.ts');
+const { canonicalManifestPayload, signManifestPayload } = await import('../../ops/release-updater/bundle.ts');
 feed.releases[0].signature = signManifestPayload(canonicalManifestPayload(feed.releases[0]), keys.privateKey);
 await fs.writeFile(path.join(outRoot, 'feed.json'), JSON.stringify(feed, null, 2));
 console.log(JSON.stringify({

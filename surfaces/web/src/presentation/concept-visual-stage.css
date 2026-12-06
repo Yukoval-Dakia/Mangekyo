@@ -1,6 +1,7 @@
-.concept-visual-stage {
-  display: grid;
-  gap: 16px;
+@layer surfaces {
+  .concept-visual-stage {
+    display: grid;
+    gap: 16px;
   padding: clamp(14px, 2.6vw, 22px);
   border-radius: 20px;
   background: var(--surface-container-low);
@@ -88,9 +89,9 @@
 .concept-formula-math .katex-display {
   margin: 0;
   padding: 0;
+  max-width: 100%;
 }
 
-.concept-formula-math .katex-display,
 .concept-formula-math .katex {
   max-width: 100%;
 }
@@ -162,4 +163,5 @@
   .concept-visual-stage * {
     scroll-behavior: auto;
   }
+}
 }

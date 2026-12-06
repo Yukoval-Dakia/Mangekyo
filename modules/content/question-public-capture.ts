@@ -1,15 +1,13 @@
 import { factId, type Json, type JsonObject } from '@mangekyo/kernel';
 import type { AssetReadContext, AssetReference, QuestionAsset } from './asset.ts';
+import { hasPurpose } from './parse.ts';
 import { jsonObject } from './question-effects.ts';
 
-function isPublicCaptureLayer(body: JsonObject) {
-  return body.kind === 'capture' && (body.layer === 'material' || body.layer === 'prompt');
-}
+export const intakeDiagramSourceType = 'activity.intakeDocument';
+const isPublicCaptureLayer = (body: JsonObject) => body.kind === 'capture' && (body.layer === 'material' || body.layer === 'prompt');
 
 function publicCaptureBlocks(value: Json, anchor: AssetReference['anchor']) {
-  if (!jsonObject(value) || !jsonObject(value.unit) || !Array.isArray(value.unit.blocks) || anchor.kind === 'path') {
-    return undefined;
-  }
+  if (!jsonObject(value) || !jsonObject(value.unit) || !Array.isArray(value.unit.blocks) || anchor.kind === 'path') return undefined;
   const byId = new Map<string, JsonObject>();
   for (const block of value.unit.blocks) {
     if (!jsonObject(block) || typeof block.id !== 'string' || byId.has(block.id)) return undefined;
@@ -37,18 +35,25 @@ function publicCaptureBlocks(value: Json, anchor: AssetReference['anchor']) {
 
 export function projectPublicCaptureMaterial(value: Json, anchor: AssetReference['anchor']) {
   const blocks = publicCaptureBlocks(value, anchor);
-  if (!blocks?.every(block => block.text.trim())) return;
-  return blocks.map(({ blockId, text }) => ({ blockId, text }));
+  return blocks?.every(block => block.text.trim()) ? blocks.map(({ blockId, text }) => ({ blockId, text })) : undefined;
 }
 
-export const intakeDiagramSourceType = 'activity.intakeDocument';
+function box(value: Json | undefined) {
+  if (!Array.isArray(value) || value.length !== 4) return;
+  const [left, top, right, bottom] = value;
+  if (typeof left === 'number' && typeof top === 'number' && typeof right === 'number' && typeof bottom === 'number' &&
+      0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1) {
+    return { left, top, right, bottom };
+  }
+  return undefined;
+}
 
 export function intakeDiagramAnchors(value: Json) {
   if (!jsonObject(value) || value.blindDrop !== true || !jsonObject(value.extraction) ||
       !jsonObject(value.extraction.drafts) || !Array.isArray(value.extraction.drafts.questions)) return [];
   return value.extraction.drafts.questions.flatMap((row, index) => {
     if (!jsonObject(row) || typeof row.draftId !== 'string' || !jsonObject(row.diagramCropRef)) return [];
-    const bounds = box(Array.isArray(row.diagramCropRef.bbox) ? row.diagramCropRef.bbox.map(v => typeof v === 'number' ? v / 1000 : v) : undefined);
+    const bounds = box(Array.isArray(row.diagramCropRef.bbox) ? row.diagramCropRef.bbox.map(v => (typeof v === 'number' ? v / 1000 : v)) : undefined);
     if (!bounds || (bounds.left === 0 && bounds.top === 0 && bounds.right === 1 && bounds.bottom === 1)) return [];
     return [{ draftId: row.draftId, path: ['extraction', 'drafts', 'questions', String(index), 'diagramCropRef'] }];
   });
@@ -59,19 +64,8 @@ export async function readPublicSource(read: AssetReadContext['read'], asset: Qu
   const basis = asset.basis?.find(entry => entry.id === ref.id && entry.rev === ref.rev && entry.type === type);
   if (!basis) return;
   const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev, requirePurpose: 'teaching' });
-  if (fact.ref.learner === ref.learner && fact.ref.id === ref.id && fact.ref.rev === ref.rev &&
-      fact.type === type && fact.accessEpoch === basis.epoch &&
-      (fact.purpose.includes('teaching') || fact.purpose.includes('all'))) return fact;
-  return undefined;
-}
-
-function box(value: Json | undefined) {
-  if (!Array.isArray(value) || value.length !== 4) return;
-  const [left, top, right, bottom] = value;
-  if (typeof left === 'number' && typeof top === 'number' && typeof right === 'number' && typeof bottom === 'number' &&
-      0 <= left && left < right && right <= 1 && 0 <= top && top < bottom && bottom <= 1)
-    return { left, top, right, bottom };
-  return undefined;
+  return fact.ref.learner === ref.learner && fact.ref.id === ref.id && fact.ref.rev === ref.rev &&
+    fact.type === type && fact.accessEpoch === basis.epoch && hasPurpose(fact.purpose, 'teaching') ? fact : undefined;
 }
 
 /** Resolve only a recorded question crop backed by the learner's authorized source. */
@@ -81,7 +75,7 @@ export async function publicQuestionImage(read: AssetReadContext['read'], asset:
     const document = await readPublicSource(read, asset, source);
     const value = document?.value;
     if (!document || !jsonObject(value) || typeof value.materialId !== 'string') return;
-    const diagram = intakeDiagramAnchors(value).find(entry => entry.path.length === path.length && entry.path.every((part, i) => part === path[i]));
+    const diagram = intakeDiagramAnchors(value).find(entry => entry.path.length === path.length && entry.path.every((p, i) => p === path[i]));
     const material = asset.basis?.find(entry => entry.type === 'activity.textMaterial' && entry.id === value.materialId);
     if (!diagram || !material || !await readPublicSource(read, asset, {
       fact: { learner: source.fact.learner, id: factId(material.id), rev: material.rev }, type: material.type, anchor: { kind: 'whole' },
@@ -89,8 +83,7 @@ export async function publicQuestionImage(read: AssetReadContext['read'], asset:
     return { kind: 'intake' as const, document, draftId: diagram.draftId };
   }
   if (source.type !== 'capture.source' || source.anchor.kind !== 'block') return;
-  const fact = await readPublicSource(read, asset, source);
-  const value = fact?.value;
+  const value = (await readPublicSource(read, asset, source))?.value;
   if (!jsonObject(value) || value.kind !== 'photo' || value.workbookAttachment || !Array.isArray(value.originals) ||
       !jsonObject(value.unit) || !Array.isArray(value.unit.blocks)) return;
   const crop = publicCaptureBlocks(value, source.anchor)?.[0]?.crop;

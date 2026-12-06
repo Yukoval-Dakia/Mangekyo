@@ -1,6 +1,6 @@
 import { outline, blockTitle } from './outline.ts';
 import { useEffect, useRef, useState } from 'react';
-import { Disclosure } from '../components/Disclosure';
+import { Disclosure } from '../ui/Disclosure';
 import { fromHash, link, type Address, type Block, type Chapter, type Edit, type Page, type Slots, type Transport } from './contract.ts';
 import { TextbookPulse } from './TextbookPulse';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';

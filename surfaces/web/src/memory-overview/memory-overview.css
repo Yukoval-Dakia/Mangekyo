@@ -359,34 +359,6 @@
     background: var(--surface-container-low);
   }
 
-  .mn-snackbar {
-    position: fixed;
-    left: 50%;
-    bottom: calc(20px + var(--shell-bottom-nav-h, 0px) + env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%);
-    background: var(--inverse-surface);
-    color: var(--inverse-on-surface);
-    border-radius: var(--shape-md);
-    padding: 12px 16px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    max-width: calc(100vw - 24px);
-    z-index: 70;
-    font-size: var(--type-body-sm);
-    box-shadow: var(--elevation-3);
-  }
-
-  .mn-snackbar-undo {
-    border: 0;
-    background: transparent;
-    color: var(--inverse-primary);
-    font-weight: 660;
-    cursor: pointer;
-    min-height: 36px;
-    padding: 0 6px;
-  }
-
   .mn-surface-head {
     display: flex;
     flex-wrap: wrap;

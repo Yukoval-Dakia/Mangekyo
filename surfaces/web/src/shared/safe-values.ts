@@ -20,11 +20,6 @@ export function readNonEmptyString(value: unknown, fallback = ''): string {
   return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
 }
 
-/** Returns string or empty string (preserves whitespace when needed). */
-export function readRawString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
 /** Picks the first trimmed non-empty string among candidate keys on a record. */
 export function pickString(record: Record<string, unknown>, ...keys: readonly string[]): string | undefined {
   for (const key of keys) {
@@ -108,23 +103,6 @@ export function parseQuickPaperResponse(
     return { kind: 'paper', paperId, ...(href ? { href } : {}) };
   }
   throw new Error('抽题响应未包含试卷标识。');
-}
-
-export async function fetchOptionalJson(url: string, signal?: AbortSignal): Promise<unknown | null> {
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      ...(signal ? { signal } : {}),
-    });
-    if (!response.ok) return null;
-    const contentType = response.headers.get('content-type') ?? '';
-    if (contentType && !contentType.toLowerCase().includes('json')) return null;
-    return await response.json().catch(() => null);
-  } catch {
-    return null;
-  }
 }
 
 export type StructuredBankAnswerRow = {

@@ -20,14 +20,17 @@ function readStdin() {
 }
 
 function capText(text, maxBytes) {
-  const buf = Buffer.from(String(text ?? ''), 'utf8');
-  return buf.length <= maxBytes ? String(text ?? '') : buf.subarray(0, maxBytes).toString('utf8');
+  const s = String(text ?? '');
+  const buf = Buffer.from(s, 'utf8');
+  if (buf.length <= maxBytes) return s;
+  let end = maxBytes;
+  while (end > 0 && ((buf[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return buf.subarray(0, end).toString('utf8');
 }
 
 function parseRssKb(metaText, nonce) {
   let rssKb = 0;
-  const pattern = new RegExp(`^MGKYO_RSS_${nonce}=(\\d+)$`, 'gm');
-  for (const match of String(metaText ?? '').matchAll(pattern)) {
+  for (const match of String(metaText ?? '').matchAll(new RegExp(`^MGKYO_RSS_${nonce}=(\\d+)$`, 'gm'))) {
     rssKb = Math.max(rssKb, Number.parseInt(match[1] ?? '0', 10));
   }
   return rssKb;
@@ -64,22 +67,35 @@ function runHarness(spec, opts) {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     env: { ...opts.env, MGKYO_META_NONCE: nonce },
   });
-  const rssKb = parseRssKb(child.output?.[3] ?? '', nonce);
-  return { child, rssKb };
+  return { child, rssKb: parseRssKb(child.output?.[3] ?? '', nonce) };
+}
+
+function toCaseResult(caseId, child, durationMs, maxOutputBytes) {
+  if (child.error?.code === 'ETIMEDOUT') return { caseId, status: 'timeout', durationMs };
+  if (child.error?.code === 'ENOBUFS') return { caseId, status: 'output_limit_exceeded', durationMs };
+  const stdout = capText(child.stdout ?? '', maxOutputBytes);
+  const stderr = capText(child.stderr ?? '', maxOutputBytes);
+  const exitCode = Number.isInteger(child.status) ? child.status : 1;
+  return {
+    caseId,
+    status: exitCode === 0 ? 'passed' : 'runtime_error',
+    actualOutput: stdout,
+    ...(stderr.trim() ? { stderr } : {}),
+    durationMs,
+    exitCode,
+  };
 }
 
 async function main() {
-  const raw = await readStdin();
-  const req = JSON.parse(raw || '{}');
-  const tmpRoot = realpathSync(tmpdir());
-  const workDir = mkdtempSync(join(tmpRoot, 'mgkyo-box-'));
+  const req = JSON.parse((await readStdin()) || '{}');
+  const workDir = mkdtempSync(join(realpathSync(tmpdir()), 'mgkyo-box-'));
   const results = [];
   let timedOut = false;
   let compileError;
   let peakRssKb = 0;
 
   try {
-    const ext = req.language === 'python' ? 'py' : (req.language === 'typescript' ? 'mts' : 'mjs');
+    const ext = req.language === 'python' ? 'py' : req.language === 'typescript' ? 'mts' : 'mjs';
     const sourcePath = join(workDir, `student.${ext}`);
     writeFileSync(sourcePath, String(req.sourceCode ?? ''), { encoding: 'utf8', mode: 0o400 });
 
@@ -91,29 +107,23 @@ async function main() {
     const cases = Array.isArray(req.cases) ? req.cases : [];
     const childEnv = {
       PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
-      HOME: workDir,
-      TMPDIR: workDir,
-      PYTHONDONTWRITEBYTECODE: '1',
-      PYTHONNOUSERSITE: '1',
-      PYTHONSAFEPATH: '1',
-      PYTHONUTF8: '1',
-      NODE_OPTIONS: '',
+      HOME: workDir, TMPDIR: workDir, PYTHONDONTWRITEBYTECODE: '1',
+      PYTHONNOUSERSITE: '1', PYTHONSAFEPATH: '1', PYTHONUTF8: '1', NODE_OPTIONS: '',
     };
 
-    const checkSpec = harnessInvocation(req, 'check', sourcePath, cpuSec, memoryMb);
     const preBudget = Math.min(5000, Math.max(2000, perCaseTimeout), Math.max(1, deadline - Date.now()));
-    const { child: precheck, rssKb: preRss } = runHarness(checkSpec, {
-      cwd: workDir, timeout: preBudget, maxBuffer: Math.max(maxOutputBytes, 65536) * 2, env: childEnv,
-    });
+    const { child: precheck, rssKb: preRss } = runHarness(
+      harnessInvocation(req, 'check', sourcePath, cpuSec, memoryMb),
+      { cwd: workDir, timeout: preBudget, maxBuffer: Math.max(maxOutputBytes, 65536) * 2, env: childEnv },
+    );
     peakRssKb = Math.max(peakRssKb, preRss);
     if (precheck.error?.code === 'ETIMEDOUT' && Date.now() >= deadline) {
       timedOut = true;
     } else if (precheck.status !== 0) {
-      const detail = capText((precheck.stderr || '').trim() || '语法预检失败。', maxOutputBytes);
-      compileError = detail;
+      compileError = capText((precheck.stderr || '').trim() || '语法预检失败。', maxOutputBytes);
       const exitCode = Number.isInteger(precheck.status) ? precheck.status : 1;
       for (const tc of cases) {
-        results.push({ caseId: tc.caseId, status: 'syntax_error', stderr: detail, durationMs: 0, exitCode });
+        results.push({ caseId: tc.caseId, status: 'syntax_error', stderr: compileError, durationMs: 0, exitCode });
       }
     } else {
       const runSpec = harnessInvocation(req, 'run', sourcePath, cpuSec, memoryMb);
@@ -133,37 +143,7 @@ async function main() {
           env: childEnv,
         });
         peakRssKb = Math.max(peakRssKb, rssKb);
-        const durationMs = Math.max(0, Date.now() - started);
-        if (child.error?.code === 'ETIMEDOUT') {
-          results.push({ caseId: tc.caseId, status: 'timeout', durationMs });
-          continue;
-        }
-        if (child.error?.code === 'ENOBUFS') {
-          results.push({ caseId: tc.caseId, status: 'output_limit_exceeded', durationMs });
-          continue;
-        }
-        const stdout = capText(child.stdout ?? '', maxOutputBytes);
-        const stderr = capText(child.stderr ?? '', maxOutputBytes);
-        const exitCode = Number.isInteger(child.status) ? child.status : 1;
-        if (exitCode !== 0) {
-          results.push({
-            caseId: tc.caseId,
-            status: 'runtime_error',
-            actualOutput: stdout,
-            ...(stderr.trim() ? { stderr } : {}),
-            durationMs,
-            exitCode,
-          });
-          continue;
-        }
-        results.push({
-          caseId: tc.caseId,
-          status: 'passed',
-          actualOutput: stdout,
-          ...(stderr.trim() ? { stderr } : {}),
-          durationMs,
-          exitCode: 0,
-        });
+        results.push(toCaseResult(tc.caseId, child, Math.max(0, Date.now() - started), maxOutputBytes));
       }
     }
   } catch (err) {
@@ -173,13 +153,12 @@ async function main() {
   }
 
   const peakMemoryMb = peakRssKb > 0 ? Math.round((peakRssKb / 1024) * 100) / 100 : undefined;
-  const report = {
+  process.stdout.write(JSON.stringify({
     results,
     ...(compileError ? { compileError } : {}),
     ...(timedOut ? { timedOut: true } : {}),
     ...(peakMemoryMb !== undefined ? { peakMemoryMb } : {}),
-  };
-  process.stdout.write(JSON.stringify(report) + '\n');
+  }) + '\n');
 }
 
 main().catch(err => {

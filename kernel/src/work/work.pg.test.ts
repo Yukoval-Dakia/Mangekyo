@@ -280,18 +280,7 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     expect([await db.snapshot({ learner }, tx => readTodo(tx, root.id)), await acknowledgeStartedWork(db, retry.intent_id, route)]).toEqual([expect.objectContaining({ state: 'cancelled' }), null]);
   });
 
-  it('keeps v6 SQL on the same work row, prioritizes admitted todos, and fences handoffs/cancellations', async () => {
-    const id = newUlid(), spec = { ...todoDefaults, dedupKey: 'legacy', sourceFactRev: newTodoSource() };
-    await write(async (tx, tick) => {
-      await tx.insert('working_todos', { learner_id: learner, todo_id: id, dedup_key: spec.dedupKey, spec: JSON.stringify(spec), state: 'pending', chain_id: id, hop_count: 0, registered_tick: tick });
-      await tx.query("UPDATE working_todos SET state='dispatched',revision=revision+1 WHERE todo_id=$1 AND revision=1", [id]);
-      expect((await tx.query("SELECT FROM work WHERE learner_id=$1 AND slot_key=$2 AND state='ready' AND requested_tick=$3 AND deriver=$4", [learner, id, tick, spec.workerProfile])).rowCount).toBe(1);
-    });
-    const ref = await acknowledgeStartedWork(db, (await db.query<{ intent_id: string }>('SELECT intent_id FROM work_outbox')).rows[0]!.intent_id);
-    expect(ref).toBeTruthy();
-    await write(tx => tx.query("UPDATE work SET state='blocked' WHERE learner_id=$1 AND id=$2 AND generation=$3", [learner, ref!.workId, ref!.generation]));
-    expect([(await db.query('SELECT state,revision FROM working_todos WHERE todo_id=$1', [id])).rows, (await db.query("SELECT relkind FROM pg_class WHERE oid='working_todos'::regclass")).rows]).toEqual([[{ state: 'failed', revision: 3 }], [{ relkind: 'v' }]]);
-
+  it('prioritizes admitted todos and fences handoffs/cancellations', async () => {
     const source = newTodoSource(), emit = (dedupKey: string, priority: 0 | 1, budgetCap: number) => submitTodo({ ...todoDefaults, dedupKey, priority, budgetCap, sourceFactRev: source }, async s => s.budgetCap === 0);
     const maintenance = (await emit('warm', 1, 0))!, foreground = (await emit('hot', 0, 0))!;
     expect((await emit('over-budget', 1, 5))?.state).toBe('cancelled');

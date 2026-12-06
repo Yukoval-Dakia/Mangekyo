@@ -1,6 +1,6 @@
 # ADR-0013：模块五构件修正（只读视图 View）与 `runtime/*` 按域分治装配
 
-2026-12-03｜已采用（延伸并落位 ADR-0012，同步修订 `docs/PRD.md §5/§8/§9/§11`、`GLOSSARY.md`、`AGENTS.md` 与 `scripts/check-structure.mjs`）。
+2026-12-03｜已采用（延伸并取代 [ADR-0012](superseded/0012-studio-host-boundary.md)，同步修订 `docs/PRD.md §5/§8/§9/§11`、`GLOSSARY.md`、`AGENTS.md`、`docs/ARCHITECTURE.md` 与 `scripts/check-structure.mjs`）。
 
 ## 背景
 
@@ -14,9 +14,9 @@
 1. **模块正式升级为五构件（四写算画 + 一只读投影）**：
    - 保留 `事实类型 / 命令 / 推导器（含槽位）/ 块`；
    - 正式纳入第 5 种轻构件 **`只读视图（View）`**：纯函数/声明式只读投影，仅消费本模块与其它模块公开的 `./facts/*`、`./slots/*`、`./views/*` 契约，不建表、无副作用、拿不到数据库连接/HTTP/模型 SDK/环境变量，一处定义、界面与 AI 同伴共用。
-2. **`runtime/*` 实行按域分治的薄宿主装配层（单包 ≤ 8,000 行）**：
+2. **`runtime/*` 实行按域分治的薄宿主装配层**：
    - 将多步外部副作用编排（HTTP/SSE、跨命令事务、LLM 流式循环、外部服务适配）合法承接在 `runtime/<package>/` 下按域分治的薄装配包中；
-   - `scripts/check-structure.mjs` 按每个 `runtime/<package>/` 子包独立执行 `MAX_RUNTIME_LINES = 8,000` 门禁（防止单个宿主膨胀，同时解除“为了不超总计 8k 而把宿主倒灌回 `modules/*`”的畸形激励）。
+   - `scripts/check-structure.mjs`（Anti-Goodhart Gate v2）对全部 `runtime/*` 子包实行**合并总行数 Shrink-Only 棘轮封顶**（基线与长期目标见 `scripts/ratchet-baselines.json` 与 [ARCHITECTURE.md §6](../ARCHITECTURE.md#6-工程门禁anti-goodhart-gate-v2与停止信号)），同时防止拆子包绕过与向 `modules/*` 倒灌。
 3. **跨模块导入白名单同步扩展为 `./facts/*`、`./slots/*`、`./views/*`**，继续严格禁止跨模块引用内部实现与任何运行时全局访问。
 
 ## 后果

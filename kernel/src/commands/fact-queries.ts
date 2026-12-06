@@ -141,15 +141,6 @@ export async function readFactCommandBirth(
   return row;
 }
 
-/** Tick the fact was first recorded at the given rev (rev=1 is "birth"). */
-export async function readFactBirthTick(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
-  const { rows: [row] } = await tx.query<{ tick: string | bigint | number }>(
-    `SELECT tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3`,
-    [tx.learner, id, rev],
-  );
-  return row === undefined ? undefined : (String(row.tick) as Tick);
-}
-
 export async function readLearnerClock(tx: ReadTransaction): Promise<Tick> {
   const { rows: [row] } = await tx.query<{ clock: string | bigint | number }>(
     'SELECT clock FROM learners WHERE id=$1', [tx.learner],
@@ -189,35 +180,6 @@ export async function listRevisionProvenance(tx: {
     [tx.learner, refs.map(ref => ref.id), refs.map(ref => String(ref.rev))],
   );
   return rows.map(row => ({ id: row.fact_id, author: row.author, tick: String(row.tick) as Tick }));
-}
-
-export type FactRevisionRow = {
-  readonly factId: FactId; readonly rev: number; readonly kind: string; readonly author: string;
-  readonly commandId: string; readonly tick: Tick;
-};
-
-export type FactRevisionsQuery = {
-  readonly factIds?: readonly FactId[]; readonly types?: readonly string[];
-  readonly sinceTick?: Tick; readonly limit?: number;
-};
-
-/** Enumerate revision rows for the caller's learner, tick-ascending. */
-export async function listFactRevisions(tx: ReadTransaction, q: FactRevisionsQuery) {
-  const { rows } = await tx.query<{
-    fact_id: FactId; rev: number; kind: string; author: string; command_id: string; tick: string | bigint | number;
-  }>(
-    `SELECT r.fact_id, r.rev, r.kind, r.author, r.command_id, r.tick
-     FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-     WHERE r.learner_id=$1
-       AND ($2::text[] IS NULL OR r.fact_id=ANY($2))
-       AND ($3::text[] IS NULL OR f.type=ANY($3))
-       AND ($4::bigint IS NULL OR r.tick>=$4)
-     ORDER BY r.tick, r.fact_id, r.rev LIMIT $5`,
-    [tx.learner, q.factIds ?? null, q.types ?? null, q.sinceTick ?? null, q.limit ?? 100],
-  );
-  return rows.map(({ fact_id, rev, kind, author, command_id, tick }) => ({
-    factId: fact_id, rev, kind, author, commandId: command_id, tick: String(tick) as Tick,
-  }));
 }
 
 export type EffectiveDerivationQuery = {

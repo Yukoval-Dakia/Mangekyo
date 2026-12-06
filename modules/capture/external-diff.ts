@@ -1,9 +1,6 @@
 import { isExternalSourceData, type SourceEnvelope } from './source.ts';
 
-export type ExternalBlockPosition = { readonly id: string; readonly parentId?: string | null };
-export type ExternalHashedBlock = ExternalBlockPosition & { readonly contentHash: string };
-
-export type ExternalBlockDiff = {
+type ExternalBlockDiff = {
   readonly added: readonly string[];
   readonly removed: readonly string[];
   readonly edited: readonly string[];
@@ -30,10 +27,17 @@ function retainedOrder(ids: readonly string[], previousIndex: ReadonlyMap<string
   return retained;
 }
 
-export function diffExternalBlocks(
-  previous: readonly ExternalHashedBlock[],
-  next: readonly ExternalHashedBlock[],
-): ExternalBlockDiff {
+function externalHashedBlocks(source: SourceEnvelope) {
+  if (!isExternalSourceData(source)) throw new Error('外部原件块缺少内容哈希。');
+  return source.unit.blocks.map(({ id, parentId, body }) => {
+    if (!body.contentHash) throw new Error('外部原件块缺少内容哈希。');
+    return { id, parentId, contentHash: body.contentHash };
+  });
+}
+
+export function externalRevisionDiff(previousSource: SourceEnvelope, nextSource: SourceEnvelope): ExternalBlockDiff {
+  const previous = externalHashedBlocks(previousSource);
+  const next = externalHashedBlocks(nextSource);
   const before = new Map(previous.map(block => [block.id, block]));
   const after = new Set(next.map(block => block.id));
   const previousIndex = new Map(previous.map((block, index) => [block.id, index]));
@@ -59,7 +63,9 @@ export function diffExternalBlocks(
   }
   for (const ids of siblings.values()) {
     const retained = retainedOrder(ids, previousIndex);
-    for (const id of ids) if (!retained.has(id)) moved.add(id);
+    for (const id of ids) {
+      if (!retained.has(id)) moved.add(id);
+    }
   }
   return {
     added,
@@ -67,14 +73,6 @@ export function diffExternalBlocks(
     edited,
     moved: next.filter(block => moved.has(block.id)).map(block => block.id),
   };
-}
-
-export function externalRevisionDiff(previous: SourceEnvelope, next: SourceEnvelope): ExternalBlockDiff {
-  const blocks = (source: SourceEnvelope) => source.unit.blocks.map(({ id, parentId, body }) => {
-    if (!isExternalSourceData(source) || !body.contentHash) throw new Error('外部原件块缺少内容哈希。');
-    return { id, parentId, contentHash: body.contentHash };
-  });
-  return diffExternalBlocks(blocks(previous), blocks(next));
 }
 
 export function changedExternalBlocks(diff: ExternalBlockDiff): Set<string> {

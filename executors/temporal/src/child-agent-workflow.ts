@@ -1,24 +1,20 @@
 import { ApplicationFailure, isCancellation, proxyActivities, workflowInfo } from '@temporalio/workflow';
+import { TEMPORAL_LANE_POLICIES } from './lanes.ts';
 import { validateExecutionRef } from './ref.ts';
-
-export const facultyChildAgentWorkflowType = 'facultyChildAgent';
 
 /**
  * Parallel child-agent execution unit spawned by the faculty orchestrator for a
- * `Now` decision branch. The single durable step is the faculty_child durable job,
- * executed in-process with heartbeat + cooperative cancellation. Job identity is
- * the execution reference, so a killed worker resumes without re-dispatching or
- * double-charging (effect identities settle inside the job itself).
+ * `Now` decision branch. Job identity is the execution reference, so a killed worker
+ * resumes without re-dispatching or double-charging.
  */
-const { runFacultyChild } = proxyActivities<{
-  runFacultyChild(executionRef: string): Promise<void>;
-}>({
-  startToCloseTimeout: '30 minutes',
-  heartbeatTimeout: '15 seconds',
+const childPolicy = TEMPORAL_LANE_POLICIES['bg-staff-speculative'];
+const { runFacultyChild } = proxyActivities<{ runFacultyChild(executionRef: string): Promise<void> }>({
+  startToCloseTimeout: childPolicy.startToCloseTimeout,
+  heartbeatTimeout: childPolicy.heartbeatTimeout,
   retry: {
-    initialInterval: '2 seconds',
-    maximumInterval: '2 minutes',
-    maximumAttempts: 3,
+    initialInterval: childPolicy.retryInitialInterval,
+    maximumInterval: childPolicy.retryMaximumInterval,
+    maximumAttempts: childPolicy.maxAttempts,
   },
 });
 const { recordWorkFailure } = proxyActivities<{ recordWorkFailure(executionRef: string): Promise<void> }>({

@@ -1,11 +1,11 @@
 import { onTestFinished, vi } from 'vitest';
-import type { FunctionCall } from '@mangekyo/executor-llm-transport';
+import { teachingProfile, type FunctionCall } from '@mangekyo/executor-llm-transport';
 import type { executeCompanionTurn } from '../skills/companion-skill.ts';
 import type { TeachingDependencies } from '../index.ts';
 import type { ToolArgs, ToolDefinition } from '../learning-tools.ts';
 
-export const model = 'auto/deepseek-v4.1-flash';
-export const providerModel = 'raccoon/sn-deepseek-v4-1-flash-1017';
+export const model = teachingProfile.model;
+export const providerModel = `vendor/${model}-2026-01-01`;
 export const deps = {
   provider: { baseUrl: 'https://example.test/v1' },
   runEffect: (step, invoke) => invoke(String(step.index)),

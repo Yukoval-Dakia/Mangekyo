@@ -1,14 +1,9 @@
 import type { ReadTransaction } from '../db/types.ts';
 import { factId, type FactId, type Revision } from '../declarations/ids.ts';
 import type { FactSnapshot, ReadContext } from '../declarations/types.ts';
-import { isFactNotFound, isFactReadDenied } from './errors.ts';
+import { readAvailable } from './errors.ts';
 
-export async function readable<T>(open: () => Promise<T>) {
-  try { return await open(); } catch (error) {
-    if (isFactNotFound(error) || isFactReadDenied(error)) return undefined;
-    throw error;
-  }
-}
+export { readAvailable as readable };
 
 export async function readFactType(tx: ReadTransaction, id: FactId): Promise<string | null> {
   const { rows: [fact] } = await tx.query<{ type: string }>(
@@ -36,7 +31,7 @@ export async function* readFactCollection(
   );
   for (const row of rows) {
     const id = factId(row.id);
-    const value = await readable(() => options.pinTypes?.includes(row.type)
+    const value = await readAvailable(() => options.pinTypes?.includes(row.type)
       ? read.fact(id, { mode: 'pinned', rev: row.current_rev })
       : read.fact(id, { mode: 'following' }));
     if (value) yield value;
@@ -50,7 +45,7 @@ export async function readValueRevisions(tx: ReadTransaction, read: Pick<ReadCon
   );
   const versions: FactSnapshot[] = [];
   for (const { rev } of rows) {
-    const value = await readable(() => read.fact(id, { mode: 'pinned', rev }));
+    const value = await readAvailable(() => read.fact(id, { mode: 'pinned', rev }));
     if (value) versions.push(value);
   }
   return versions;

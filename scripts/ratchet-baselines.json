@@ -18,7 +18,6 @@
       "llm-transport",
       "memory-engine",
       "python-deriver",
-      "release-updater",
       "teaching",
       "temporal"
     ],
@@ -38,31 +37,30 @@
     ]
   },
   "lineBudgets": {
-    "kernel": 12217,
+    "kernel": 10197,
     "runtimeTotal": 34452,
     "surfacesShared": 1994,
-    "surfacesWeb": 62406,
+    "surfacesWeb": 60999,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
-      "activity": 14740,
-      "capture": 9554,
-      "companion": 9892,
-      "content": 15441,
-      "learner": 13671,
-      "plan": 10411
+      "activity": 11979,
+      "capture": 7946,
+      "companion": 8089,
+      "content": 11887,
+      "learner": 10345,
+      "plan": 6795
     },
     "executors": {
-      "agent-platform": 3044,
-      "code-sandbox": 1029,
-      "connectors": 2124,
-      "document-extraction": 3664,
-      "llm-transport": 3529,
+      "agent-platform": 2667,
+      "code-sandbox": 1009,
+      "connectors": 2024,
+      "document-extraction": 3332,
+      "llm-transport": 3112,
       "memory-engine": 2072,
-      "python-deriver": 1164,
-      "release-updater": 2245,
-      "teaching": 9393,
-      "temporal": 1535
+      "python-deriver": 968,
+      "teaching": 7936,
+      "temporal": 1519
     }
   },
   "lineTargets": {
@@ -71,11 +69,11 @@
     "surfacesWeb": "<= 35000"
   },
   "semanticRatchets": {
-    "fakeModuleExports": 130,
-    "nonKernelRawSqlCalls": 262,
+    "fakeModuleExports": 74,
+    "nonKernelRawSqlCalls": 235,
     "nonKernelCoreDmlWrites": 10,
     "smuggledHostFiles": 8,
-    "modulePortsBags": 52,
+    "modulePortsBags": 45,
     "studioServiceLocatorCalls": 23
   },
   "semanticTargets": {

@@ -139,7 +139,7 @@ def _valid_parameter_bounds(bounds):
     return True
 
 
-def _valid_cognition_v4_semantics(value):
+def _valid_cognition_semantics(value):
     beliefs = value.get("beliefs_v2")
     if not isinstance(beliefs, list) or "prior_bundle" not in value:
         return False
@@ -180,4 +180,4 @@ def _valid_cognition_v4_semantics(value):
 
 
 def is_cognition_result(value):
-    return _matches(DEFINITIONS["output"], value, {}) and _valid_cognition_v4_semantics(value)
+    return _matches(DEFINITIONS["output"], value, {}) and _valid_cognition_semantics(value)

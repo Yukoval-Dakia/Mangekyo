@@ -1,4 +1,23 @@
 import { LlmTransportError, type Completion } from '@mangekyo/executor-llm-transport';
+import { isRecord } from '@mangekyo/kernel';
+
+export { isRecord };
+
+export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+  if (!a.length || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    dot += x * y;
+    normA += x * x;
+    normB += y * y;
+  }
+  return normA > 0 && normB > 0 ? dot / Math.sqrt(normA * normB) : 0;
+}
 
 export type AgentErrorCode =
   | 'model_unavailable'
@@ -38,10 +57,6 @@ export function mapTransportErrorToAgentError(error: unknown, fallbackMessage = 
   return new AgentError('model_failed', error instanceof Error ? error.message : fallbackMessage, { cause: error });
 }
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /** Surrogate-pair safe string slicing so UTF-16 characters are never torn at boundary. */
 export function safeSlice(text: string, maxLength: number): string {
   if (maxLength <= 0 || !text) return '';
@@ -54,14 +69,13 @@ export function safeSlice(text: string, maxLength: number): string {
 
 export function cleanText(value: unknown, maxLength = 4_000): string {
   if (typeof value !== 'string') return '';
-  const collapsed = value.replace(/\p{Cc}|\p{Cf}/gu, ' ').replace(/\s+/g, ' ').trim();
-  return safeSlice(collapsed, maxLength).trimEnd();
+  return safeSlice(value.replace(/\p{Cc}|\p{Cf}/gu, ' ').replace(/\s+/g, ' ').trim(), maxLength).trimEnd();
 }
 
 export function cleanBody(value: unknown, maxLength = 4_000): string {
   if (typeof value !== 'string') return '';
   const body = value.replace(/\r\n?/g, '\n')
-    .replace(/[\p{Cc}\p{Cf}]/gu, c => c === '\n' || c === '\t' ? c : ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, c => (c === '\n' || c === '\t' ? c : ' '))
     .replace(/^(?:[^\S\n]*\n)+/, '');
   return safeSlice(body, maxLength).trimEnd();
 }
@@ -89,15 +103,6 @@ export function stringList(values: unknown, limit = 64, maxItemLength = 500): st
   return out;
 }
 
-export function assertShape<T>(
-  value: unknown,
-  validate: (v: unknown) => v is T,
-  message = '输出结构校验失败。',
-): T {
-  if (!validate(value)) throw new AgentError('model_failed', message);
-  return value;
-}
-
 export type AgentUsage = {
   readonly model: string;
   readonly reportedModel?: string;
@@ -105,46 +110,13 @@ export type AgentUsage = {
   readonly outputTokens?: number;
   readonly cacheReadTokens?: number;
   readonly cacheCreationTokens?: number;
-  /** Cross-vendor normalized total input (OpenAI prompt_tokens include cached bytes; Anthropic input_tokens excludes them and cache tokens are added back). Absent when unreported. */
   readonly normalizedTotalInputTokens?: number;
-  /** cacheReadTokens / normalizedTotalInputTokens; undefined when either is unreported (never coerced). */
   readonly cacheHitRate?: number;
   readonly durationMs: number;
 };
 
-function addOpt(current: number | undefined, next: number | undefined): number | undefined {
-  if (next === undefined) return current;
-  return (current ?? 0) + next;
-}
-
-export function usageFromCompletion(
-  completion: Completion,
-  model: string,
-  startedAtMs: number,
-  nowMs: number = Date.now(),
-): AgentUsage {
-  const reportedModel = typeof completion.model === 'string' && completion.model ? completion.model : undefined;
-  return {
-    model,
-    ...(reportedModel ? { reportedModel } : {}),
-    ...(completion.usage?.prompt_tokens !== undefined ? { inputTokens: completion.usage.prompt_tokens } : {}),
-    ...(completion.usage?.completion_tokens !== undefined ? { outputTokens: completion.usage.completion_tokens } : {}),
-    ...(completion.usage?.cache_read_input_tokens !== undefined
-      ? { cacheReadTokens: completion.usage.cache_read_input_tokens }
-      : {}),
-    ...(completion.usage?.cache_creation_input_tokens !== undefined
-      ? { cacheCreationTokens: completion.usage.cache_creation_input_tokens }
-      : {}),
-    ...(completion.usage?.cache_total_input_tokens !== undefined
-      ? { normalizedTotalInputTokens: completion.usage.cache_total_input_tokens }
-      : {}),
-    ...(completion.usage?.cache_total_input_tokens !== undefined && completion.usage.cache_total_input_tokens > 0 &&
-        completion.usage?.cache_read_input_tokens !== undefined
-      ? { cacheHitRate: completion.usage.cache_read_input_tokens / completion.usage.cache_total_input_tokens }
-      : {}),
-    durationMs: Math.max(0, nowMs - startedAtMs),
-  };
-}
+const addOpt = (current: number | undefined, next: number | undefined): number | undefined =>
+  next === undefined ? current : (current ?? 0) + next;
 
 export class UsageAggregator {
   private inputTokens: number | undefined;
@@ -153,13 +125,8 @@ export class UsageAggregator {
   private cacheCreationTokens: number | undefined;
   private normalizedTotalInputTokens: number | undefined;
   private reportedModel: string | undefined;
-  private readonly startedAtMs: number;
-  private readonly model: string;
 
-  constructor(model: string, startedAtMs: number = Date.now()) {
-    this.model = model;
-    this.startedAtMs = startedAtMs;
-  }
+  constructor(private readonly model: string, private readonly startedAtMs: number = Date.now()) {}
 
   add(completion: Pick<Completion, 'model' | 'usage'>): void {
     if (typeof completion.model === 'string' && completion.model) this.reportedModel = completion.model;
@@ -187,7 +154,7 @@ export class UsageAggregator {
       ...(this.reportedModel ? { reportedModel: this.reportedModel } : {}),
       ...(this.inputTokens !== undefined ? { inputTokens: this.inputTokens } : {}),
       ...(this.outputTokens !== undefined ? { outputTokens: this.outputTokens } : {}),
-      ...(this.cacheReadTokens !== undefined ? { cacheReadTokens: this.cacheReadTokens } : {}),
+      ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
       ...(this.cacheCreationTokens !== undefined ? { cacheCreationTokens: this.cacheCreationTokens } : {}),
       ...(totalInput !== undefined ? { normalizedTotalInputTokens: totalInput } : {}),
       ...(totalInput !== undefined && totalInput > 0 && cacheRead !== undefined ? { cacheHitRate: cacheRead / totalInput } : {}),

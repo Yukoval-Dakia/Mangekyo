@@ -68,25 +68,6 @@ export type InterventionLiftV2Outcome = {
   readonly verificationRefs: readonly WitnessRef[];
 };
 
-export const LIFT_V2_CONSTANTS = {
-  naturalMinDays: 1,
-  naturalMaxDays: 21,
-  explicitMinDays: 3,
-  explicitMaxDays: 14,
-  minEligiblePairs: 8,
-  kappa0: 2.0,
-  episodeVariance: 0.09,
-  halfLifeDays: 45,
-  serialDecay: 0.92,
-  promoteMinNEff: 3,
-  promoteMinDistinctDays: 2,
-  promoteMinMu: 0.12,
-  promoteMinProb: 0.85,
-  negativeResidueStopLoss: -0.15,
-  stopLossStreak: 2,
-  staleDays: 60,
-} as const;
-
 // ---------------------------------------------------------------------------
 // V1 compatibility surface. These symbols keep existing consumers and tests
 // compiling while the production engine is intervention-lift@2. The retired
@@ -129,7 +110,7 @@ export function interventionLiftKey(playbookId: string, version: number) {
 }
 
 const dayMs = 86_400_000;
-const minEligibleV1 = LIFT_V2_CONSTANTS.minEligiblePairs;
+const minEligibleV1 = 8;
 
 function instantOf(value: string) {
   const ms = Date.parse(value);

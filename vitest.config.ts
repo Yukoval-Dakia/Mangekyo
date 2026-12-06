@@ -7,6 +7,7 @@ export default defineConfig({
       'kernel/src/**/*.test.ts',
       'modules/**/*.test.ts',
       'executors/**/*.test.ts',
+      'ops/**/*.test.ts',
       'runtime/**/test/**/*.test.ts',
       'scripts/**/*.test.mjs',
       'surfaces/shared/**/*.test.mjs',

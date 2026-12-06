@@ -1,6 +1,6 @@
 """Deterministic reconciliation of prospectively paired teaching interventions."""
 from datetime import datetime, timezone
-from math import isfinite, log, sqrt
+from math import erf, isfinite, log, sqrt
 import re
 
 METHOD_VERSION = "intervention-lift@1"
@@ -174,53 +174,35 @@ def _probability(value):
     return type(value) in (float, int) and isfinite(value) and 0 <= value <= 1
 
 
-def _witness(value):
-    return _ref(value)
-
-
 def _attempt(value):
     if not _object(value, ("submission", "occurredAt", "score", "pPrior")):
         return False
     _instant(value["occurredAt"])
-    return (_witness(value["submission"]) and _probability(value["score"])
-            and _probability(value["pPrior"]))
+    return _ref(value["submission"]) and _probability(value["score"]) and _probability(value["pPrior"])
 
 
 def _episode(value):
-    if not _object(value, ("exposure", "exposedAt", "feedback", "coExposureCount", "attempts")) \
-            and not _object(value, ("exposure", "exposedAt", "feedback", "coExposureCount", "resistanceCount", "attempts")):
+    base = ("exposure", "exposedAt", "feedback", "coExposureCount", "attempts")
+    if not (_object(value, base) or _object(value, (*base, "resistanceCount"))):
         return False
-    if not _witness(value["exposure"]) or value["feedback"] not in ("used", "negative"):
+    if (not _ref(value["exposure"]) or value["feedback"] not in ("used", "negative")
+            or not _integer(value["coExposureCount"]) or value["coExposureCount"] > 16
+            or ("resistanceCount" in value and (not _integer(value["resistanceCount"] - 1) or value["resistanceCount"] > 64))
+            or not isinstance(value["attempts"], list) or len(value["attempts"]) > 64):
         return False
-    if not _integer(value["coExposureCount"]) or value["coExposureCount"] < 1 or value["coExposureCount"] > 16:
-        return False
-    if "resistanceCount" in value and (not _integer(value["resistanceCount"] - 1) or value["resistanceCount"] < 0 or value["resistanceCount"] > 64):
-        return False
-    try:
-        _instant(value["exposedAt"])
-    except ValueError:
-        return False
-    if not isinstance(value["attempts"], list) or len(value["attempts"]) > 64:
-        return False
-    try:
-        return all(_attempt(item) for item in value["attempts"])
-    except ValueError:
-        return False
+    _instant(value["exposedAt"])
+    return all(_attempt(item) for item in value["attempts"])
 
 
 def _arm(value):
     if value is None:
         return True
     keys = ("submission", "occurredAt", "score", "independent")
-    novelty_keys = keys + ("novelty",)
-    if not (_object(value, keys) or _object(value, novelty_keys)):
+    if not (_object(value, keys) or _object(value, (*keys, "novelty"))):
         return False
-    try:
-        _instant(value["occurredAt"])
-    except ValueError:
-        return False
+    _instant(value["occurredAt"])
     score = value["score"]
-    return (_witness(value["submission"]) and isinstance(value["independent"], bool)
+    return (_ref(value["submission"]) and isinstance(value["independent"], bool)
             and (score is None or _probability(score))
             and ("novelty" not in value or value["novelty"] in ("same", "isomorphic", "transfer")))
 
@@ -228,11 +210,8 @@ def _arm(value):
 def _pair(value):
     if not _object(value, ("intervention", "deliveredAt", "baseline", "posttest")):
         return False
-    try:
-        _instant(value["deliveredAt"])
-    except ValueError:
-        return False
-    return _witness(value["intervention"]) and _arm(value["baseline"]) and _arm(value["posttest"])
+    _instant(value["deliveredAt"])
+    return _ref(value["intervention"]) and _arm(value["baseline"]) and _arm(value["posttest"])
 
 
 def is_lift2_input(value):
@@ -246,43 +225,33 @@ def is_lift2_input(value):
         return False
     try:
         _instant(value["asOf"])
+        return all(_episode(item) for item in value["episodes"]) and all(_pair(item) for item in value["pairs"])
     except ValueError:
         return False
-    return all(_episode(item) for item in value["episodes"]) and all(_pair(item) for item in value["pairs"])
 
 
-def _normal_cdf(x):
-    from math import erf
-    return 0.5 * (1.0 + erf(x / sqrt(2.0)))
+def _normal_posterior(total_w, mean):
+    mu_hat = (total_w * mean) / (_KAPPA0 + total_w)
+    sd = sqrt(_EPISODE_VAR / (_KAPPA0 + total_w))
+    prob = 1.0 - 0.5 * (1.0 + erf((-mu_hat) / (sd * sqrt(2.0)))) if sd > 0 else (1.0 if mu_hat > 0 else 0.0)
+    return mu_hat, prob
 
 
 def _decay_weight(occurred_ms, ref_ms, order_index, total_count):
     age = max(0.0, ref_ms - occurred_ms)
-    time_weight = 2.0 ** (-age / _HALF_LIFE_MS)
-    serial = _SERIAL_DECAY ** (total_count - 1 - order_index)
-    return time_weight * serial
+    return (2.0 ** (-age / _HALF_LIFE_MS)) * (_SERIAL_DECAY ** (total_count - 1 - order_index))
 
 
 def _posterior(weighted):
-    # `weighted` rows are (decayed_weight, residue, attribution_weight). The
-    # effective sample size counts attribution (dilution) only — serial/time
-    # decay already shrinks the mean, and letting it shrink n_eff as well
-    # would make the n_eff >= 3 floor unreachable no matter how fresh and
-    # consistent the evidence is.
+    # `weighted` rows are (decayed_weight, residue, attribution_weight).
+    # Effective sample size counts attribution (dilution) only so serial/time decay
+    # does not make the n_eff >= 3 floor unreachable.
     if not weighted:
         return 0.0, 0.0, 0.5, 0.0
-    weights = [w for w, _r, _a in weighted]
-    attribution = [a for _w, _r, a in weighted]
-    # Unnormalized attribution mass: an episode fully owned counts 1, one
-    # shared with m playbooks counts 1/sqrt(m). Normalizing (Kish) would
-    # cancel uniform dilution and make shared exposures free evidence.
-    n_eff = sum(attribution)
-    total_w = sum(weights)
+    n_eff = sum(a for _w, _r, a in weighted)
+    total_w = sum(w for w, _r, _a in weighted)
     r_bar = sum(w * r for w, r, _a in weighted) / total_w if total_w > 0 else 0.0
-    mu_hat = (_KAPPA0 * 0.0 + total_w * r_bar) / (_KAPPA0 + total_w)
-    var = _EPISODE_VAR / (_KAPPA0 + total_w)
-    sd = sqrt(var)
-    prob = 1.0 - _normal_cdf((0.0 - mu_hat) / sd) if sd > 0 else (1.0 if mu_hat > 0 else 0.0)
+    mu_hat, prob = _normal_posterior(total_w, r_bar)
     return mu_hat, n_eff, prob, total_w
 
 
@@ -398,15 +367,11 @@ def derive2(input, method_version=LIFT2_METHOD_VERSION):
         pair_weighted.append((_decay_weight(at, ref_ms or at, index, len(pair_differences)), diff, 1.0))
     mu_pairs, n_eff_pairs, prob_pairs, _twp = _posterior(pair_weighted)
     closed = eligible + unresolved
-    conservative_mean = None
     if closed > 0:
-        pessimistic_total = sum(diff for _at, diff in pair_differences) - unresolved
-        conservative_mean = pessimistic_total / closed
+        conservative_mean = (sum(diff for _at, diff in pair_differences) - unresolved) / closed
         pair_total_w = sum(w for w, _d, _a in pair_weighted)
         if pair_total_w > 0:
-            mu_pairs = (_KAPPA0 * 0.0 + pair_total_w * conservative_mean) / (_KAPPA0 + pair_total_w)
-            sd = sqrt(_EPISODE_VAR / (_KAPPA0 + pair_total_w))
-            prob_pairs = 1.0 - _normal_cdf((0.0 - mu_pairs) / sd)
+            mu_pairs, prob_pairs = _normal_posterior(pair_total_w, conservative_mean)
 
     # ---- verdict arbitration ----
     last_evidence = max((at for at in (ref_ms, latest_direct_feedback) if at is not None), default=None)

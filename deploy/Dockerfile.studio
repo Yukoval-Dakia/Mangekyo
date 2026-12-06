@@ -10,6 +10,7 @@ WORKDIR /app
 FROM base AS deps
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY kernel/package.json kernel/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
 COPY modules/activity/package.json modules/activity/package.json
 COPY modules/capture/package.json modules/capture/package.json
 COPY modules/companion/package.json modules/companion/package.json
@@ -22,7 +23,7 @@ COPY executors/connectors/package.json executors/connectors/package.json
 COPY executors/document-extraction/package.json executors/document-extraction/package.json
 COPY executors/llm-transport/package.json executors/llm-transport/package.json
 COPY executors/python-deriver/package.json executors/python-deriver/package.json
-COPY executors/release-updater/package.json executors/release-updater/package.json
+COPY ops/release-updater/package.json ops/release-updater/package.json
 COPY executors/teaching/package.json executors/teaching/package.json
 COPY executors/temporal/package.json executors/temporal/package.json
 COPY runtime/classroom-workbook/package.json runtime/classroom-workbook/package.json
@@ -62,4 +63,4 @@ USER node
 ENV MANGEKYO_CONTAINER_SUPERVISOR=1 \
     MANGEKYO_RELEASE_STORE=/data/releases \
     MANGEKYO_BOOTSTRAP_DIR=/app
-CMD ["node", "--import", "/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs", "executors/release-updater/main.ts"]
+CMD ["node", "--import", "/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs", "ops/release-updater/main.ts"]

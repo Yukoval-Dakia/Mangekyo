@@ -1,26 +1,8 @@
-// Public read models and extraction policy. Belief writes belong to companion.
-export * from './belief-primitives.ts';
-export type * from './textbook-mastery.ts';
-export { projectTextbookMastery } from './textbook-mastery.ts';
+// Public policy primitives consumed across modules. Belief writes belong to companion.
 export {
-  projectGraphConceptMastery,
-  type GraphConceptEvidenceRef, type GraphConceptMasteryNode, type GraphConceptMasteryRequest,
-  type GraphConceptMasterySources, type GraphConceptMasteryView, type GraphConceptNodeInput,
-} from './graph-mastery.ts';
-export * from './recurring-error-cluster.ts';
-export { projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead } from './pre-submit-pitfalls.ts';
-export { playbook, readVerifiedPlaybook, playbookType, understandingStatusType, type PlaybookStatus } from './playbook.ts';
-export * from './correction-check.ts';
-export { liftAssessment, reconciledLiftAssessment } from './intervention-lift-evidence.ts';
-export { flashCheckPriority, submissionConfidencePriority, type FlashCheckPriority } from './retention-view.ts';
-export { liftPurpose, runSealedWeeklyLift, weeklyLiftWork, type ReopenLiftCohort } from './weekly-lift.ts';
-export {
-  projectWeaknessAndErrorSummary,
-  type ErrorStage, type PriorityConceptSummary, type TopErrorStageSummary,
-  type WeaknessAndErrorSummaryInput, type WeaknessAndErrorSummaryView,
-  type WeaknessConceptInput, type WeaknessErrorSample, type WeaknessEvidenceRef, type WeaknessNextAction,
-} from './weakness-error-summary.ts';
-export {
-  assertCognitionTristateInvariant, createCognitionHardGateAuditor,
-  type CognitionHardGateDerive, type CognitionHardGateResult, type PriorBundleSummary, type TristateInvariantCheck,
-} from './shadow-calibration-pk.ts';
+  blocksRefusal,
+  effectiveDirective,
+  refusalBoundary,
+  selectUndoReview,
+  type RefusalBoundary,
+} from './belief-primitives.ts';

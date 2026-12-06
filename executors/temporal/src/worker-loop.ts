@@ -34,7 +34,6 @@ export interface WakeSignal {
 export function createWakeSignal(): WakeSignal {
   let pending = false;
   const waiters = new Set<() => void>();
-
   return {
     notify() {
       if (waiters.size > 0) {
@@ -73,14 +72,10 @@ export function createWakeSignal(): WakeSignal {
 
 type WorkerRound = {
   readonly connection: Connection;
-  readonly client: Client;
   readonly relaying: Promise<void>;
   readonly runs: readonly Promise<void>[];
   readonly roundFailed: () => boolean;
-  readonly workers: readonly {
-    worker: { run(): Promise<void>; getState(): string; shutdown(): void };
-    connection: { close(): Promise<void> };
-  }[];
+  readonly workers: readonly Awaited<ReturnType<typeof createWorkWorker>>[];
 };
 
 async function interruptibleDelay(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -150,38 +145,31 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
     const connection = await Connection.connect({ address: workerConfig.address });
     const client = new Client({ connection, namespace: workerConfig.namespace });
     let failed = false;
-    let workers;
+    let workers: Awaited<ReturnType<typeof createWorkWorker>>[];
     try {
-      const settled = await Promise.allSettled(
-        lanes.map(lane => {
-          async function run(id: string, terminal = false, cause?: WorkFailureCause) {
-            const ref = lane.skipWorkRelay ? null : await options.acknowledgeStartedWork(id, lane.route);
-            if (ref) {
-              await lane.run(ref, terminal, cause);
-              return;
-            }
-            if (terminal) {
-              if (lane.failDurableJob) await lane.failDurableJob(id, cause);
-              return;
-            }
-            if (lane.runDurableJob) {
-              await lane.runDurableJob(id, workCancellationSignal());
-            }
+      const settled = await Promise.allSettled(lanes.map(lane => {
+        async function run(id: string, terminal = false, cause?: WorkFailureCause) {
+          const ref = lane.skipWorkRelay ? null : await options.acknowledgeStartedWork(id, lane.route);
+          if (ref) {
+            await lane.run(ref, terminal, cause);
+            return;
           }
-          return createWorkWorker(run, {
-            ...workerConfig,
-            taskQueue: lane.queue,
-            deploymentName: lane.queue,
-            ...(lane.lane ? { lane: lane.lane } : {}),
-            ...(lane.maxConcurrentActivities !== undefined
-              ? { maxConcurrentActivityTaskExecutions: lane.maxConcurrentActivities }
-              : {}),
-            ...(!lane.route && !lane.skipWorkRelay ? { advanceCoordinator: options.advanceCoordinator } : {}),
-            onTerminalFailure: (id, cause) => run(id, true, cause),
-            ...(lane.isRemoteUnavailable ? { isRemoteUnavailable: lane.isRemoteUnavailable } : {}),
-          });
-        }),
-      );
+          if (terminal) await lane.failDurableJob?.(id, cause);
+          else await lane.runDurableJob?.(id, workCancellationSignal());
+        }
+        return createWorkWorker(run, {
+          ...workerConfig,
+          taskQueue: lane.queue,
+          deploymentName: lane.queue,
+          ...(lane.lane ? { lane: lane.lane } : {}),
+          ...(lane.maxConcurrentActivities !== undefined
+            ? { maxConcurrentActivityTaskExecutions: lane.maxConcurrentActivities }
+            : {}),
+          ...(!lane.route && !lane.skipWorkRelay ? { advanceCoordinator: options.advanceCoordinator } : {}),
+          onTerminalFailure: (id, cause) => run(id, true, cause),
+          ...(lane.isRemoteUnavailable ? { isRemoteUnavailable: lane.isRemoteUnavailable } : {}),
+        });
+      }));
       const rejected = settled.find((item): item is PromiseRejectedResult => item.status === 'rejected');
       if (rejected) {
         await Promise.allSettled(
@@ -203,12 +191,10 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
       }
     });
     if (options.activateLocalBuild) {
-      try {
-        await Promise.all(lanes.map(lane => activateLocalDeployment(client, workerConfig, lane.queue)));
-      } catch (error) {
+      await Promise.all(lanes.map(lane => activateLocalDeployment(client, workerConfig, lane.queue))).catch(error => {
         failed = true;
         console.error('构建激活失败，准备重连。', error instanceof Error ? error.name : 'error');
-      }
+      });
     }
     async function relay(lane: ManagedWorkerLane<RefT, RouteT>) {
       const wake = laneWakes.get(lane)!;
@@ -223,9 +209,10 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
             }, lane.route);
           }
           if (lane.lane && lane.runDurableJob && options.relayDurableJobs) {
-            await options.relayDurableJobs(async (executionRef, jobLane) => {
-              await startLaneWork(client, executionRef, jobLane, { taskQueue: lane.queue });
-            }, lane.lane);
+            await options.relayDurableJobs(
+              (executionRef, jobLane) => startLaneWork(client, executionRef, jobLane, { taskQueue: lane.queue }).then(() => {}),
+              lane.lane,
+            );
           }
           warned = false;
         } catch {
@@ -233,14 +220,12 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
           if (!warned) console.error('执行交接暂时不可用，待办已保留。');
           warned = true;
         }
-        const outcome = await wake.wait(warned ? 2_500 : safetySweepMs, signal);
-        if (outcome === 'aborted') break;
+        if ((await wake.wait(warned ? 2_500 : safetySweepMs, signal)) === 'aborted') break;
       }
     }
     notifyAllLanes();
     return {
       connection,
-      client,
       workers,
       runs,
       relaying: Promise.all(lanes.map(relay)).then(() => undefined),
@@ -267,14 +252,8 @@ export async function runManagedTemporalWorkerLoop<RefT, RouteT>(options: {
       attempt = 0;
       offlineLogged = false;
       const outcome = await Promise.race([
-        Promise.all(round.runs).then(
-          () => 'stopped' as const,
-          () => 'failed' as const,
-        ),
-        round.relaying.then(
-          () => 'stopped' as const,
-          () => 'stopped' as const,
-        ),
+        Promise.all(round.runs).then(() => 'stopped' as const, () => 'failed' as const),
+        round.relaying.then(() => 'stopped' as const, () => 'stopped' as const),
         aborted,
       ]);
       const finished = round;

@@ -43,7 +43,7 @@ const MAX_CASE_INPUT_BYTES = 256 * 1024;
 const MAX_CASE_ID_LENGTH = 128;
 const LANGUAGES: readonly CodeLanguageWire[] = ['python', 'javascript', 'typescript'];
 const ENTRYPOINT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-export const IMAGE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
+const IMAGE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
 export const CONTAINER_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const BLOCKED_ENTRYPOINTS = new Set([
   '__proto__', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'eval', 'exec',
@@ -58,9 +58,10 @@ const CASE_KEYS = new Set(['caseId', 'input']);
 export function must(ok: unknown, message: string): asserts ok {
   if (!ok) throw new CodeSandboxInputError(message);
 }
-export function asObject(value: unknown, label: string): Record<string, unknown> {
-  const invalid = typeof value !== 'object' || value === null || Array.isArray(value);
-  if (invalid) throw new CodeSandboxInputError(`${label}必须是对象。`);
+function asObject(value: unknown, label: string): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new CodeSandboxInputError(`${label}必须是对象。`);
+  }
   return value as Record<string, unknown>;
 }
 export function intInRange(value: unknown, min: number, max: number, label: string): number {

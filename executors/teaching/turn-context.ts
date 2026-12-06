@@ -8,7 +8,7 @@ import type { CompanionMessage, TeachingDependencies, TeachingModelStep, Teachin
 import type { TeachingFeedback } from './session-feedback.ts';
 import { learningToolError } from './tool-error.ts';
 import { ChangedEvidence } from './turn-errors.ts';
-import type { TurnFactWitness, TurnManifestInput, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWitness } from './turn-witness.ts';
+import type { TurnFactWitness, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWitness } from './turn-witness.ts';
 
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
 export type GuardableTurn = {
@@ -22,33 +22,24 @@ export type GuardableTurn = {
   readonly agentVersion?: number; readonly allowSearch?: boolean;
 };
 
-export function validateTurnMethodGuards(params: {
-  submission: GuardableTurn; origin: GuardableTurn; deriver: string;
-  methodName: string; learningToolsMethod: string; guarded: boolean;
-}) {
-  const { submission, origin, deriver, methodName, learningToolsMethod, guarded } = params;
-  const learningV1 = submission.learningToolsVersion === 1;
-  if (learningV1 !== (deriver === learningToolsMethod) || (learningV1 && !guarded) || guarded !== (deriver !== methodName) || (guarded && (!origin.accountConfirmation || !submission.accountConfirmation))) throw new ChangedEvidence();
-  return learningV1;
-}
-export function validateAttachmentAccount(submission: GuardableTurn, origin: GuardableTurn) {
-  if (origin.attachment && (!origin.accountRevision || submission.accountRevision !== origin.accountRevision)) throw new TeachingError('provider_configuration', '请重新选择材料并确认发送账户。');
-}
-export function validateTurnRoute(submission: GuardableTurn, settings: ProviderSettings) {
-  if (!sameRoute(submission, settings)) throw new TeachingError('provider_configuration', '本轮绑定的模型配置已变更，请切回原配置或新建对话。');
-}
-export function validateParentRoutes(origin: GuardableTurn, previous: GuardableTurn, settings: ProviderSettings) {
-  if (!sameRoute(origin, settings) || !sameRoute(previous, settings)) throw new TeachingError('provider_configuration', '此对话使用过不同端点，请新建对话。');
-}
-export function validateMcpAccess(grants: readonly McpGrant[], submissionMcpRevision: string | undefined, settings: ProviderSettings) {
+function requireMcpAccess(grants: readonly McpGrant[], submissionMcpRevision: string | undefined, settings: ProviderSettings) {
   const servers = resolveMcpGrants(grants, settings);
-  if (grants.length && submissionMcpRevision !== mcpRevision(grants, settings)) throw new TeachingError('provider_configuration', 'MCP 服务凭证已变更，请重新选择工具并发送。');
+  if (grants.length && submissionMcpRevision !== mcpRevision(grants, settings)) {
+    throw new TeachingError('provider_configuration', 'MCP 服务凭证已变更，请重新选择工具并发送。');
+  }
   return servers;
 }
-export function validateFirstTurnJitConfig<TCounter extends { id: string }>(submission: GuardableTurn, counter: TCounter | undefined, _grants: readonly McpGrant[]): TCounter {
-  if (!counter || counter.id !== submission.jitCounterId || submission.caseId !== 'companion' || submission.parentId || submission.attachment || !submission.workspaceRevision || !submission.accountRevision) throw new TeachingError('provider_configuration', '本轮首轮教学资料的计数配置已变更。');
+
+export function validateFirstTurnJitConfig<TCounter extends { id: string }>(
+  submission: GuardableTurn, counter: TCounter | undefined, _grants: readonly McpGrant[],
+): TCounter {
+  if (!counter || counter.id !== submission.jitCounterId || submission.caseId !== 'companion' || submission.parentId
+      || submission.attachment || !submission.workspaceRevision || !submission.accountRevision) {
+    throw new TeachingError('provider_configuration', '本轮首轮教学资料的计数配置已变更。');
+  }
   return counter;
 }
+
 export function validateStepDispatchRules(params: {
   step: TeachingModelStep; learningV1: boolean; hasRetention: boolean; hasSelected: boolean; selectedUnchanged: boolean;
   settings: ProviderSettings; current: ProviderSettings; submission: GuardableTurn; hasJit: boolean;
@@ -58,25 +49,14 @@ export function validateStepDispatchRules(params: {
   const nonModelStep = step.provider.startsWith('tool:') || step.provider.startsWith('turn:');
   const localStep = (learningV1 && step.provider === 'tool:run_calculation') || step.provider.startsWith('turn:');
   if (hasRetention && (step.model !== settings.model || (!nonModelStep && step.provider !== providerEndpoint(settings)))) throw new ChangedEvidence();
-  if (
-    hasSelected &&
-    ((!localStep && step.provider !== providerEndpoint(settings)) ||
-      step.model !== settings.model ||
-      !selectedUnchanged)
-  ) {
-    throw new ChangedEvidence();
-  }
+  if (hasSelected && ((!localStep && step.provider !== providerEndpoint(settings)) || step.model !== settings.model || !selectedUnchanged)) throw new ChangedEvidence();
   if (!sameRoute(submission, current)) throw new ChangedEvidence();
-  if (step.jitContext && !nonModelStep) {
-    if (!hasJit || jitCounter?.id !== submission.jitCounterId || jitCounter?.endpoint !== step.provider || jitCounter?.model !== step.model) {
-      throw new ChangedEvidence();
-    }
+  if (step.jitContext && !nonModelStep && (!hasJit || jitCounter?.id !== submission.jitCounterId || jitCounter?.endpoint !== step.provider || jitCounter?.model !== step.model)) {
+    throw new ChangedEvidence();
   }
   if (!nonModelStep && current.apiKey !== settings.apiKey) throw new ChangedEvidence();
-  if (step.provider === 'tool:exa_search' && (!current.allowSearch || current.exaApiKey !== settings.exaApiKey)) {
-    throw new ChangedEvidence();
-  }
-  if (grants.length) validateMcpAccess(grants, submission.mcpRevision, current);
+  if (step.provider === 'tool:exa_search' && (!current.allowSearch || current.exaApiKey !== settings.exaApiKey)) throw new ChangedEvidence();
+  if (grants.length) requireMcpAccess(grants, submission.mcpRevision, current);
 }
 
 export function companionForegroundSummary(
@@ -104,9 +84,7 @@ export function composeCompanionMaterial(params: {
   return attachment ? `《${attachment.title}》\n${attachment.text}` : undefined;
 }
 
-export function isMetadataOnlyLearningMemory(bundle: {
-  data: Record<string, unknown>; omitted: readonly { reason: string }[];
-}): boolean {
+export function isMetadataOnlyLearningMemory(bundle: { data: Record<string, unknown>; omitted: readonly { reason: string }[] }): boolean {
   return Object.entries(bundle.data).every(([region, entries]) =>
     region === 'keypoints' && Array.isArray(entries) && entries.every(entry => Array.isArray(entry?.keypoints) && entry.keypoints.length === 0),
   ) && bundle.omitted.every(item => item.reason === 'unknown');
@@ -127,33 +105,11 @@ export function createOpenMemoryRegionHandler<TExpand extends { region: string; 
   };
 }
 
-export function parseClassroomTurnReply<T extends { message: string; steps: readonly string[] }>(
-  classroomMode: string | undefined,
-  message: string,
-  parseReply: (raw: string) => T,
-): T | undefined {
-  if (!classroomMode || classroomMode === 'advance') return undefined;
-  try {
-    const generated = parseReply(message);
-    if (classroomMode === 'start' && generated.steps.length < 2) throw new Error('missing future steps');
-    return generated;
-  } catch {
-    throw new TeachingError('provider_response', '模型返回的课堂编排不完整。');
-  }
-}
-
-export function shouldForwardCompanionProgress(
-  progress: TeachingProgress,
-  suppressedReply: boolean,
-): boolean {
+export function shouldForwardCompanionProgress(progress: TeachingProgress, suppressedReply: boolean): boolean {
   return progress.phase !== 'replying' || !suppressedReply;
 }
 
-export function assembleCompanionFeedback<
-  TResult extends Record<string, unknown>,
-  TWrite,
-  TWitness extends TurnWorkspaceWitness,
->(params: {
+export function assembleCompanionFeedback<TResult extends Record<string, unknown>, TWrite, TWitness extends TurnWorkspaceWitness>(params: {
   result: TResult;
   generated?: { message: string; steps: string[]; handout?: { readonly blocks: readonly unknown[] } } | undefined;
   publishedFormalArtifact: boolean;
@@ -172,27 +128,21 @@ export function assembleCompanionFeedback<
   settings: Pick<ProviderSettings, 'model' | 'reasoningEffort'>;
 }) {
   const {
-    result, generated, publishedFormalArtifact, attachment, historyNotice,
-    learningMemoryDigest, expandedMemoryDigest, writes, memoryManagement,
-    workspaceBasis, workspaceReads, jitAnchor, jitBridge, preference, memoryId, settings,
+    result, generated, publishedFormalArtifact, attachment, historyNotice, learningMemoryDigest,
+    expandedMemoryDigest, writes, memoryManagement, workspaceBasis, workspaceReads,
+    jitAnchor, jitBridge, preference, memoryId, settings,
   } = params;
   return {
     ...result,
-    ...(generated ? {
-      message: generated.message,
-      classroomPlan: generated.steps,
-      ...(generated.handout ? { classroomHandout: generated.handout } : {}),
-    } : {}),
+    ...(generated ? { message: generated.message, classroomPlan: generated.steps, ...(generated.handout ? { classroomHandout: generated.handout } : {}) } : {}),
     ...(publishedFormalArtifact ? { message: '断句题已发放。请先保存预测。', trace: [] } : {}),
     action: 'companion_reply' as const,
     rationale: attachment ? '本次请求随附了你选择的材料片段。' : historyNotice,
-    ...(learningMemoryDigest
-      ? {
-          learningMemoryDigest: expandedMemoryDigest
-            ? createHash('sha256').update(learningMemoryDigest).update(expandedMemoryDigest).digest('hex')
-            : learningMemoryDigest,
-        }
-      : {}),
+    ...(learningMemoryDigest ? {
+      learningMemoryDigest: expandedMemoryDigest
+        ? createHash('sha256').update(learningMemoryDigest).update(expandedMemoryDigest).digest('hex')
+        : learningMemoryDigest,
+    } : {}),
     ...(writes.length ? { writes } : {}),
     ...(memoryManagement ? { memoryManagement: true as const } : {}),
     ...(workspaceBasis?.length ? { workspaceBasis } : {}),
@@ -209,16 +159,8 @@ export function assembleCompanionFeedback<
   };
 }
 
-export async function prepareTeachingTurn<
-  TTurn extends GuardableTurn,
-  TTask,
->(
-  params: {
-    submission: TTurn;
-    deriver: string;
-    methodName: string;
-    learningToolsMethod: string;
-  },
+export async function prepareTeachingTurn<TTurn extends GuardableTurn, TTask>(
+  params: { submission: TTurn; deriver: string; methodName: string; learningToolsMethod: string },
   ports: {
     loadPriorTurn: (id: string) => Promise<{ data: TTurn; teaching: boolean }>;
     requiresAccountConfirmation: (turn: TTurn) => boolean;
@@ -231,26 +173,26 @@ export async function prepareTeachingTurn<
   const { submission, deriver, methodName, learningToolsMethod } = params;
   const original = submission.parentId ? await ports.loadPriorTurn(submission.sessionId) : { data: submission, teaching: true };
   const origin = original.data;
-  const learningV1 = validateTurnMethodGuards({
-    submission,
-    origin,
-    deriver,
-    methodName,
-    learningToolsMethod,
-    guarded: ports.requiresAccountConfirmation(origin) || ports.requiresAccountConfirmation(submission),
-  });
+  const guarded = ports.requiresAccountConfirmation(origin) || ports.requiresAccountConfirmation(submission);
+  const learningV1 = submission.learningToolsVersion === 1;
+  if (learningV1 !== (deriver === learningToolsMethod) || (learningV1 && !guarded) || guarded !== (deriver !== methodName)
+      || (guarded && (!origin.accountConfirmation || !submission.accountConfirmation))) {
+    throw new ChangedEvidence();
+  }
   const task = ports.resolveTask(submission.caseId, origin.attachment?.mode === 'prepare');
   let attachmentOrigin: TTurn | undefined;
   if (origin.attachment) {
-    validateAttachmentAccount(submission, origin);
+    if (!origin.accountRevision || submission.accountRevision !== origin.accountRevision) {
+      throw new TeachingError('provider_configuration', '请重新选择材料并确认发送账户。');
+    }
     attachmentOrigin = origin;
     if (!(await ports.checkAttachmentCurrent(origin))) throw new ChangedEvidence();
   }
   const settings = await ports.loadSettings(task);
-  const checkTurnAccount = submission.accountRevision
-    ? async () => sameRoute(submission, await ports.loadSettings(task))
-    : undefined;
-  validateTurnRoute(submission, settings);
+  if (!sameRoute(submission, settings)) {
+    throw new TeachingError('provider_configuration', '本轮绑定的模型配置已变更，请切回原配置或新建对话。');
+  }
+  const checkTurnAccount = submission.accountRevision ? async () => sameRoute(submission, await ports.loadSettings(task)) : undefined;
   const checkWorkspaceRoute = async (current = settings) => {
     if ((await ports.workspaceRouteRevision(current)) !== submission.workspaceRevision) {
       throw new TeachingError('provider_configuration', '这个模型的学习工作区访问已关闭。请开始新会话。');
@@ -259,34 +201,20 @@ export async function prepareTeachingTurn<
   if (submission.workspaceRevision) await checkWorkspaceRoute();
   const authorizeWorkspace = async () => {
     const current = await ports.loadSettings(task);
-    if (
-      !submission.workspaceRevision ||
-      !sameRoute(submission, current) ||
-      current.apiKey !== settings.apiKey ||
-      (await ports.workspaceRouteRevision(current)) !== submission.workspaceRevision
-    ) {
+    if (!submission.workspaceRevision || !sameRoute(submission, current) || current.apiKey !== settings.apiKey
+        || (await ports.workspaceRouteRevision(current)) !== submission.workspaceRevision) {
       throw new ChangedEvidence();
     }
   };
   const grants = submission.mcpGrants ?? [];
-  const mcpServers = validateMcpAccess(grants, submission.mcpRevision, settings);
+  const mcpServers = requireMcpAccess(grants, submission.mcpRevision, settings);
   if (submission.parentId) {
     const { data: previous } = await ports.loadPriorTurn(submission.parentId);
-    validateParentRoutes(origin, previous, settings);
+    if (!sameRoute(origin, settings) || !sameRoute(previous, settings)) {
+      throw new TeachingError('provider_configuration', '此对话使用过不同端点，请新建对话。');
+    }
   }
-  return {
-    original,
-    origin,
-    learningV1,
-    task,
-    attachmentOrigin,
-    settings,
-    checkTurnAccount,
-    checkWorkspaceRoute,
-    authorizeWorkspace,
-    grants,
-    mcpServers,
-  };
+  return { original, origin, learningV1, task, attachmentOrigin, settings, checkTurnAccount, checkWorkspaceRoute, authorizeWorkspace, grants, mcpServers };
 }
 
 export function createTurnProgressHandler(params: {
@@ -312,31 +240,20 @@ export function createTurnProgressHandler(params: {
 
 export type HistoryReply<TWitness extends TurnWorkspaceWitness> = TurnTrackedReply<TWitness> & {
   value: {
-    action: string;
-    message: string;
-    memoryManagement?: true;
-    carePause?: unknown;
-    learningMemoryDigest?: string;
-    workspaceBasis?: readonly TWitness[];
+    action: string; message: string; memoryManagement?: true; carePause?: unknown;
+    learningMemoryDigest?: string; workspaceBasis?: readonly TWitness[];
     reads: readonly { id: string; text: string }[];
   };
 };
 
 export async function walkCompanionHistory<
-  TTurn extends GuardableTurn,
-  TWitness extends TurnWorkspaceWitness,
-  TAssessment,
-  TRetention,
-  TReply extends HistoryReply<TWitness>,
+  TTurn extends GuardableTurn, TWitness extends TurnWorkspaceWitness,
+  TAssessment, TRetention, TReply extends HistoryReply<TWitness>,
 >(
   params: {
-    submission: TTurn;
-    settings: ProviderSettings;
-    grants: readonly McpGrant[];
-    preference?: string | undefined;
-    memoryId?: string | undefined;
-    learningMemoryDigest?: string | undefined;
-    slotType: string;
+    submission: TTurn; settings: ProviderSettings; grants: readonly McpGrant[];
+    preference?: string | undefined; memoryId?: string | undefined;
+    learningMemoryDigest?: string | undefined; slotType: string;
   },
   ports: {
     readPriorTurn: (id: string) => Promise<{ ref: TurnFactWitness['ref']; accessEpoch: TurnFactWitness['accessEpoch']; data: TTurn } | undefined>;
@@ -356,67 +273,41 @@ export async function walkCompanionHistory<
   },
 ) {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
-  let historyNotice = '';
+  let historyNotice = '', previousId = submission.parentId, historyTokens = 0;
   const priorBasis = new Map<string, TWitness>();
-  const retain: (() => void)[] = [];
-  const messages: CompanionMessage[] = [];
-  const coveredReplies = new Set<string>();
-  let previousId = submission.parentId;
-  let historyTokens = 0;
+  const retain: (() => void)[] = [], messages: CompanionMessage[] = [];
+  const coveredReplies = new Set<string>(), seenTurns = new Set<string>();
   const ctxBudget = computeContextBudget(settings.capabilities);
-  const seenTurns = new Set<string>();
 
   for (let count = 0; previousId && !seenTurns.has(previousId); count++) {
     seenTurns.add(previousId);
     const prior = await ports.readPriorTurn(previousId);
-    if (!prior) {
-      historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
-      break;
-    }
+    if (!prior) { historyNotice = '旧回复的依据已变更，本轮从当前消息继续。'; break; }
     const previous = prior.data;
     const priorRetainIndex = retain.length;
     retain.push(() => ports.trackFact(prior.ref.id, prior));
-    if (
-      previous.sessionId !== submission.sessionId ||
-      previous.caseId !== submission.caseId ||
-      !sameRoute(previous, settings) ||
-      !previous.answer
-    ) {
+    if (previous.sessionId !== submission.sessionId || previous.caseId !== submission.caseId || !sameRoute(previous, settings) || !previous.answer) {
       throw new ChangedEvidence();
     }
-    // Legacy overview replies can lack workspaceBasis. The saved route still bounds their reuse.
     if (previous.workspaceRevision && previous.workspaceRevision !== submission.workspaceRevision) {
       historyNotice = '工作区授权已变更，本轮省略了使用旧授权的对话。';
       break;
     }
-    if (
-      previous.mcpGrants?.length &&
-      (!previous.mcpRevision ||
-        previous.mcpRevision !== submission.mcpRevision ||
-        JSON.stringify(previous.mcpGrants) !== JSON.stringify(grants))
-    ) {
+    if (previous.mcpGrants?.length && (!previous.mcpRevision || previous.mcpRevision !== submission.mcpRevision
+        || JSON.stringify(previous.mcpGrants) !== JSON.stringify(grants))) {
       historyNotice = '本轮的工具授权已变化，旧工具回复已省略。';
       break;
     }
     const reply = await ports.readReply(previousId, previous);
-    if (!reply) {
-      historyNotice = '旧回复的依据已变更，本轮从当前消息继续。';
-      break;
-    }
+    if (!reply) { historyNotice = '旧回复的依据已变更，本轮从当前消息继续。'; break; }
     const { value: response, manifest } = reply;
     if (response.carePause || evaluateCrisisSupport(previous.answer)) {
       retain.splice(priorRetainIndex, 1);
       previousId = previous.parentId;
       continue;
     }
-    if (response.memoryManagement) {
-      historyNotice = '记忆管理已结束，本轮使用当前获准的记忆。';
-      break;
-    }
-    if (response.action === 'memory_claim') {
-      previousId = previous.parentId;
-      continue;
-    }
+    if (response.memoryManagement) { historyNotice = '记忆管理已结束，本轮使用当前获准的记忆。'; break; }
+    if (response.action === 'memory_claim') { previousId = previous.parentId; continue; }
     historyTokens += estimateTokens(previous.answer) + estimateTokens(response.message) + 12;
     if (count > 0 && historyTokens > ctxBudget.historyTokenBudget) {
       if (!historyNotice) historyNotice = '较早的对话已超出当前模型上下文预算，可按需重新检索历史记录。';
@@ -429,12 +320,8 @@ export async function walkCompanionHistory<
       break;
     }
     const previousInputs = manifest.inputs;
-    const assessmentSlots = previousInputs.filter(
-      (input): input is TurnSlotInput => input.kind === 'slot' && ports.isAssessmentSlot(input.slotType),
-    );
-    const retentionSlots = previousInputs.filter(
-      (input): input is TurnSlotInput => input.kind === 'slot' && ports.isRetentionSlot(input.slotType),
-    );
+    const assessmentSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isAssessmentSlot(i.slotType));
+    const retentionSlots = previousInputs.filter((i): i is TurnSlotInput => i.kind === 'slot' && ports.isRetentionSlot(i.slotType));
     const external = await ports.savedExternalWitnesses(reply);
     if (response.workspaceBasis?.length || assessmentSlots.length || retentionSlots.length || external.length) {
       if (!submission.workspaceRevision || previous.workspaceRevision !== submission.workspaceRevision) {
@@ -452,18 +339,15 @@ export async function walkCompanionHistory<
         if (!basis) throw new ChangedEvidence();
         retain.push(() => ports.trackRetention(basis));
       }
-      try {
-        await ports.confirmExternalSend(witnesses);
-      } catch {
+      try { await ports.confirmExternalSend(witnesses); } catch {
         historyNotice = '选源或接收人授权已变化，本轮省略了旧回复。';
         break;
       }
       retain.push(() => witnesses.forEach(ports.trackExternal));
       for (const witness of witnesses) {
-        const normalized =
-          'image' in witness && (witness as { image?: unknown }).image === true
-            ? ({ ...witness, writeBasis: true as const } as TWitness)
-            : witness;
+        const normalized = 'image' in witness && (witness as { image?: unknown }).image === true
+          ? ({ ...witness, writeBasis: true as const } as TWitness)
+          : witness;
         const key = ports.proofKey(normalized);
         const newer = priorBasis.get(key);
         if (!newer || (normalized.jitBasis && !newer.jitBasis) || (normalized.writeBasis && !newer.writeBasis)) {
@@ -471,17 +355,12 @@ export async function walkCompanionHistory<
         }
       }
     }
-    // A reply can reenter history after an intervening turn omitted it.
-    // Its witness is needed unless an admitted reply already tracks it.
     if (!coveredReplies.has(reply.id)) retain.push(() => ports.trackFeedback(prior.ref.id, reply));
     for (const input of previousInputs) {
-      if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') {
-        coveredReplies.add(input.derivationId);
-      }
+      if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
     }
     messages.unshift({ role: 'user', content: previous.answer }, { role: 'assistant', content: response.message });
     previousId = previous.parentId;
   }
-
   return { messages, historyNotice, retain, priorBasis };
 }

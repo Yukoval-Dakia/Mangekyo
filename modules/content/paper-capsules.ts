@@ -1,44 +1,36 @@
-import { FactNotFoundError, type FactId, type LearnerId, type Revision } from '@mangekyo/kernel';
-import { AssetBasisError, assetType, checkTextbookBasis, openAssetReference, questionAsset, type AssetReadContext } from './asset.ts';
+import type { FactId, LearnerId, Revision } from '@mangekyo/kernel';
+import { assetType, checkTextbookBasis, openAssetReference, questionAsset, type AssetReadContext } from './asset.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
-  KnowledgeEdgeBasisError, knowledgeEndpointKind, knowledgeUseKey, readKnowledgeUse, walkKnowledgeEdges, workspaceEntryType,
+  knowledgeEndpointKind, knowledgeUseKey, readKnowledgeUse, walkKnowledgeEdges, workspaceEntryType,
   type KnowledgeEdge, type KnowledgeEndpoint, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
+import { isKnowledgeUnavailable } from './knowledge-reads.ts';
+import { isPlainObject } from './parse.ts';
 
 type FrozenQuestionRef = { readonly id: FactId; readonly rev: Revision };
 type CapsuleKind = 'external-block' | 'archetype';
 type Trail = readonly { readonly edge: KnowledgeSourceUse; readonly endpoint: KnowledgeEndpoint }[];
+
 export type PaperCapsuleBinding = {
-  readonly version: 1;
-  readonly learner: LearnerId;
-  readonly purpose: string;
-  readonly recipient: string;
-  readonly question: KnowledgeSourceUse;
-  readonly kind: CapsuleKind;
-  readonly trail: Trail;
+  readonly version: 1; readonly learner: LearnerId; readonly purpose: string; readonly recipient: string;
+  readonly question: KnowledgeSourceUse; readonly kind: CapsuleKind; readonly trail: Trail;
 };
 
-/** All reads share one authorized snapshot bound to this learner, purpose and actual recipient. */
-export type PaperCapsuleAccess = {
-  readonly learner: LearnerId;
-  readonly purpose: string;
-  readonly recipient: string;
+type PaperCapsuleReadAccess = {
+  readonly learner: LearnerId; readonly purpose: string; readonly recipient: string;
   readonly read: AssetReadContext['read'];
-  // Reopen a legacy frozen question and its full provenance under the same snapshot,
-  // purpose and recipient. Return the authorized pinned witness only on success.
   readonly reopenLegacyQuestion?: (ref: FrozenQuestionRef) => Promise<KnowledgeSourceUse | undefined>;
-  // The host classifies expected authorization and missing-source errors. Other failures remain visible.
   readonly isUnavailable: (error: unknown) => boolean;
-  // Use the host's existing opaque authenticated handles. The token exposes none of the binding.
+};
+
+type PaperCapsuleCodec = {
   readonly seal: (binding: PaperCapsuleBinding) => Promise<string>;
   readonly unseal: (ref: string) => Promise<PaperCapsuleBinding | null>;
 };
 
-function unavailable(access: PaperCapsuleAccess, error: unknown) {
-  return error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError ||
-    error instanceof AssetBasisError || access.isUnavailable(error);
-}
+/** All reads share one authorized snapshot bound to this learner, purpose and actual recipient. */
+export type PaperCapsuleAccess = PaperCapsuleReadAccess & PaperCapsuleCodec;
 
 function acceptedPaperEdge(question: KnowledgeSourceUse, edge: KnowledgeEdge) {
   if (edge.from.blockId !== undefined || edge.to.blockId !== undefined) {
@@ -55,26 +47,21 @@ async function fixedEntity(access: PaperCapsuleAccess, endpoint: KnowledgeEndpoi
   const current = await access.read.fact(use.id, { mode: 'following' });
   if (current.type !== assetType || current.ref.learner !== access.learner ||
       current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) return undefined;
-  // Open the currently authorized pinned identity. A redirect may change which
-  // concept the source explains, so this surface declines to infer a new path.
   const result = await openKnowledgeEntity(access.read, use.id, use.rev);
   return result.entity.kind === endpoint.kind && result.entity.merged_into === null ? result.entity : undefined;
 }
 
 function externalBlock(value: unknown, blockId: string) {
-  if (!value || typeof value !== 'object' || !('unit' in value)) return undefined;
-  const rec = value as Record<string, unknown>;
-  if (rec.kind !== 'external' && typeof rec.sourceSelectionId !== 'string' && typeof rec.connectorId !== 'string') return undefined;
-  const unit = value.unit;
-  if (!unit || typeof unit !== 'object' || !('blocks' in unit) || !Array.isArray(unit.blocks)) return undefined;
-  const block = unit.blocks.find(entry => entry?.id === blockId);
-  const body: { kind?: unknown; layer?: unknown; status?: unknown; text?: unknown } | undefined = block?.body;
+  if (!isPlainObject(value) || !isPlainObject(value.unit) || !Array.isArray(value.unit.blocks)) return undefined;
+  if (value.kind !== 'external' && typeof value.sourceSelectionId !== 'string' && typeof value.connectorId !== 'string') return undefined;
+  const block = value.unit.blocks.find((entry: unknown) => isPlainObject(entry) && entry.id === blockId);
+  const body = isPlainObject(block) && isPlainObject(block.body) ? block.body : undefined;
   return body?.kind === 'capture' && body.layer === 'source' && body.status === 'known' &&
     typeof body.text === 'string' && body.text.trim() ? body.text : undefined;
 }
 
 async function discover(access: PaperCapsuleAccess, sourceQuestionRef: FrozenQuestionRef, edgeIds: readonly FactId[], only?: CapsuleKind) {
-  if (!access.purpose.trim() || !access.recipient.trim() || edgeIds.length === 0) return [];
+  if (!access.purpose.trim() || !access.recipient.trim() || !edgeIds.length) return [];
   try {
     const { id, rev } = sourceQuestionRef;
     const root = await access.read.fact(id, { mode: 'pinned', rev });
@@ -90,39 +77,33 @@ async function discover(access: PaperCapsuleAccess, sourceQuestionRef: FrozenQue
       return [];
     }
     const graph = await walkKnowledgeEdges(access, {
-      root: { kind: 'question', sourceUse: question }, edgeIds, mode: 'pinned', hops: 2,
-      acceptEdge: edge => acceptedPaperEdge(question, edge) && (only === undefined ||
-        (edge.kind === 'instance_of') === (only === 'archetype')), uniquePaths: true,
-      unavailable: error => unavailable(access, error),
+      root: { kind: 'question', sourceUse: question }, edgeIds, mode: 'pinned', hops: 2, uniquePaths: true,
+      acceptEdge: edge => acceptedPaperEdge(question, edge) && (only === undefined || (edge.kind === 'instance_of') === (only === 'archetype')),
+      unavailable: error => isKnowledgeUnavailable(access, error),
     });
     const context = { version: 1 as const, learner: access.learner, purpose: access.purpose, recipient: access.recipient, question };
-    const matches: {
-      binding: PaperCapsuleBinding;
-      content: { kind: 'external-block'; text: string } | { kind: 'archetype'; title: string };
-    }[] = [];
+    const matches: { binding: PaperCapsuleBinding; content: { kind: 'external-block'; text: string } | { kind: 'archetype'; title: string } }[] = [];
     for (const { hop, endpoint, trail } of graph.paths) {
       try {
         if (hop === 1 && endpoint.kind === 'archetype') {
           const entity = await fixedEntity(access, endpoint);
-          if (entity) matches.push({ binding: { ...context, kind: 'archetype', trail },
-            content: { kind: 'archetype', title: entity.canonicalName } });
+          if (entity) matches.push({ binding: { ...context, kind: 'archetype', trail }, content: { kind: 'archetype', title: entity.canonicalName } });
         }
         const bridge = trail[0]?.endpoint;
         const blockId = endpoint.blockId;
-        if (hop !== 2 || !bridge || bridge.kind !== 'concept' || endpoint.kind !== 'note' || !blockId ||
-            !await fixedEntity(access, bridge)) continue;
+        if (hop !== 2 || !bridge || bridge.kind !== 'concept' || endpoint.kind !== 'note' || !blockId || !await fixedEntity(access, bridge)) continue;
         const fact = await readKnowledgeUse(access, endpoint.sourceUse);
         if (fact.type !== 'capture.source') continue;
         await openAssetReference(access.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId } });
         const text = externalBlock(fact.value, blockId);
         if (text) matches.push({ binding: { ...context, kind: 'external-block', trail }, content: { kind: 'external-block', text } });
       } catch (error) {
-        if (!unavailable(access, error)) throw error;
+        if (!isKnowledgeUnavailable(access, error)) throw error;
       }
     }
-    return matches.filter(({ binding }) => matches.filter(match => match.binding.kind === binding.kind).length === 1);
+    return matches.filter(({ binding }) => matches.filter(m => m.binding.kind === binding.kind).length === 1);
   } catch (error) {
-    if (unavailable(access, error)) return [];
+    if (isKnowledgeUnavailable(access, error)) return [];
     throw error;
   }
 }
@@ -134,14 +115,13 @@ export async function listPaperCapsules(access: PaperCapsuleAccess, sourceQuesti
   })));
 }
 
-function sameTrail(left: Trail, right: Trail) {
-  return left.length === right.length && left.every((step, index) => {
-    const other = right[index];
+const sameTrail = (left: Trail, right: Trail) =>
+  left.length === right.length && left.every((step, i) => {
+    const other = right[i];
     return other && knowledgeUseKey(step.edge) === knowledgeUseKey(other.edge) &&
       step.endpoint.kind === other.endpoint.kind && step.endpoint.blockId === other.endpoint.blockId &&
       knowledgeUseKey(step.endpoint.sourceUse) === knowledgeUseKey(other.endpoint.sourceUse);
   });
-}
 
 /** The host reopens the current issuance and supplies its frozen item ref and freshly authorized edge IDs. */
 export async function openPaperCapsule(
@@ -152,7 +132,6 @@ export async function openPaperCapsule(
       binding.purpose !== access.purpose || binding.recipient !== access.recipient ||
       binding.question.id !== expectedQuestionRef.id || binding.question.rev !== expectedQuestionRef.rev) return;
   const matches = await discover(access, binding.question, edgeIds);
-  return matches.find(match => match.binding.kind === binding.kind &&
-    knowledgeUseKey(match.binding.question) === knowledgeUseKey(binding.question) &&
-    sameTrail(match.binding.trail, binding.trail))?.content;
+  return matches.find(m => m.binding.kind === binding.kind &&
+    knowledgeUseKey(m.binding.question) === knowledgeUseKey(binding.question) && sameTrail(m.binding.trail, binding.trail))?.content;
 }

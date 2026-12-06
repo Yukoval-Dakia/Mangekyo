@@ -1,14 +1,13 @@
 import type { CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScore } from './evidence-refs.ts';
-import { nearFlashCrossing } from './retention-view.ts';
+import {
+  classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, toConceptMasteryStatus,
+  type ConceptMasteryStatus,
+} from './views/mastery.ts';
 
-export type ConceptMasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
+export type { ConceptMasteryStatus } from './views/mastery.ts';
 
-export type ConceptMasteryBasisRef = {
-  readonly id: FactId;
-  readonly rev: Revision;
-  readonly type: string;
-};
+export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 
 export type ConceptMasteryView = {
   readonly status: ConceptMasteryStatus;
@@ -63,19 +62,10 @@ export type CalibrationInputRecord = {
   readonly href: string;
 };
 
-export type CalibrationRecord = {
-  readonly id: string;
-  readonly key: string;
-  readonly forecastId: string;
-  readonly itemId: string;
-  readonly status: CalibrationInputRecord['status'];
+export type CalibrationRecord = Omit<CalibrationInputRecord, 'observation'> & {
   readonly outcome: 'confirmed' | 'missed' | 'contaminated' | 'awaiting-independent' | 'observed';
   readonly observedResult: 'correct' | 'incorrect' | 'unknown';
   readonly exposure: 'independent' | 'exposed' | 'unknown';
-  readonly effectiveTick: Tick;
-  readonly method: { readonly id: string; readonly version: string };
-  readonly window: { readonly requestedAt: string; readonly through: string };
-  readonly href: string;
 };
 
 export type CalibrationSummary = {
@@ -86,34 +76,24 @@ export type CalibrationSummary = {
   readonly recent: readonly CalibrationRecord[];
 };
 
-const crossingProbability = 0.60;
-const halfLifeDays = 7;
+const OUTCOME_SEVERITY: Readonly<Record<ConceptAttemptEvidence['outcome'], number>> = { unknown: 0, correct: 1, partial: 2, incorrect: 3 };
 
 function dedupeRefs(refs: readonly ConceptMasteryBasisRef[]): readonly ConceptMasteryBasisRef[] {
-  const seen = new Map<string, ConceptMasteryBasisRef>();
-  for (const ref of refs) seen.set(`${ref.id}:${ref.rev}:${ref.type}`, ref);
-  return [...seen.values()].sort((left, right) => left.id.localeCompare(right.id) || left.rev - right.rev);
+  const seen = new Map(refs.map(ref => [`${ref.id}:${ref.rev}:${ref.type}`, ref] as const));
+  return [...seen.values()].sort((a, b) => a.id.localeCompare(b.id) || a.rev - b.rev);
 }
 
-const outcomeSeverity: Readonly<Record<ConceptAttemptEvidence['outcome'], number>> = { unknown: 0, correct: 1, partial: 2, incorrect: 3 };
-
-function compareAttempts(left: ConceptAttemptEvidence, right: ConceptAttemptEvidence) {
-  const timeDiff = Date.parse(left.occurredAt) - Date.parse(right.occurredAt);
-  if (timeDiff !== 0) return timeDiff;
-  const tickDiff = BigInt(left.recordedTick) - BigInt(right.recordedTick);
+function compareAttempts(a: ConceptAttemptEvidence, b: ConceptAttemptEvidence) {
+  const dt = Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
+  if (dt !== 0) return dt;
+  const tickDiff = BigInt(a.recordedTick) - BigInt(b.recordedTick);
   if (tickDiff !== 0n) return tickDiff > 0n ? 1 : -1;
-  const subDiff = left.submission.id.localeCompare(right.submission.id);
-  if (subDiff !== 0) return subDiff;
-  const sevDiff = outcomeSeverity[left.outcome] - outcomeSeverity[right.outcome];
-  if (sevDiff !== 0) return sevDiff;
-  return (left.itemId ?? left.questionId).localeCompare(right.itemId ?? right.questionId);
+  return a.submission.id.localeCompare(b.submission.id) ||
+    OUTCOME_SEVERITY[a.outcome] - OUTCOME_SEVERITY[b.outcome] ||
+    (a.itemId ?? a.questionId).localeCompare(b.itemId ?? b.questionId);
 }
 
-/** Batch read-time concept mastery projection.
- * Never fabricates mastery or retrievability: returns `unknown` whenever
- * independent scored evidence is missing or coverage is incomplete, and only
- * populates numeric `retrievability` from a current probabilistic forecast.
- */
+/** Batch read-time concept mastery projection backed by the shared mastery classifier. */
 export function projectBatchConceptMastery(input: BatchConceptMasteryInput): ReadonlyMap<FactId, ConceptMasteryView> {
   const now = Date.parse(input.asOf);
   const result = new Map<FactId, ConceptMasteryView>();
@@ -144,7 +124,6 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     }
     const allAttempts = (attemptsByConcept.get(conceptId) ?? [])
       .filter(entry => Number.isFinite(Date.parse(entry.occurredAt)) && Date.parse(entry.occurredAt) <= now);
-
     let incomplete = input.incompleteConceptIds?.has(conceptId) === true;
     const independentByKey = new Map<string, ConceptAttemptEvidence>();
     for (const attempt of allAttempts) {
@@ -159,67 +138,46 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     }
 
     const independent = [...independentByKey.values()].sort(compareAttempts);
-    if (incomplete) {
+    if (incomplete || !independent.length) {
       result.set(conceptId, {
-        status: 'unknown', retrievability: null, independentCount: independent.length,
-        basisRefs: [], reason: 'incomplete-coverage',
-      });
-      continue;
-    }
-    if (!independent.length) {
-      result.set(conceptId, {
-        status: 'unknown', retrievability: null, independentCount: 0,
-        basisRefs: [], reason: 'no-independent-evidence',
+        status: 'unknown',
+        retrievability: null,
+        independentCount: incomplete ? independent.length : 0,
+        basisRefs: [],
+        reason: incomplete ? 'incomplete-coverage' : 'no-independent-evidence',
       });
       continue;
     }
 
     const latest = independent.at(-1)!;
-    const observedThrough = independent.reduce((latestTick, row) =>
-      BigInt(row.recordedTick) > BigInt(latestTick) ? row.recordedTick : latestTick, latest.recordedTick);
+    const observedThrough = independent.reduce((max, row) => (BigInt(row.recordedTick) > BigInt(max) ? row.recordedTick : max), latest.recordedTick);
     const usableForecast = (forecastsByConcept.get(conceptId) ?? [])
-      .filter(signal =>
-        Number.isFinite(signal.probability) && signal.probability >= 0 && signal.probability <= 1 &&
-        BigInt(signal.observedThrough) >= BigInt(observedThrough) &&
-        (signal.crossingAt === undefined || Date.parse(signal.crossingAt) >= now))
-      .sort((left, right) => {
-        const diff = BigInt(right.effectiveTick) - BigInt(left.effectiveTick);
+      .filter(s => Number.isFinite(s.probability) && s.probability >= 0 && s.probability <= 1 &&
+        BigInt(s.observedThrough) >= BigInt(observedThrough) && (s.crossingAt === undefined || Date.parse(s.crossingAt) >= now))
+      .sort((a, b) => {
+        const diff = BigInt(b.effectiveTick) - BigInt(a.effectiveTick);
         return diff === 0n ? 0 : diff > 0n ? 1 : -1;
       })[0];
 
-    const basisRefs = dedupeRefs([
-      ...independent.flatMap(entry => [entry.submission, ...entry.basisRefs]),
-      ...(usableForecast?.basisRefs ?? []),
-    ]);
+    const basisRefs = dedupeRefs([...independent.flatMap(e => [e.submission, ...e.basisRefs]), ...(usableForecast?.basisRefs ?? [])]);
     const retrievability = usableForecast ? Number(usableForecast.probability.toFixed(4)) : null;
-
-    let status: ConceptMasteryStatus;
-    if (eventKcIsWeak(latest, conceptId, crossingProbability) || input.activeMisconceptionConceptIds?.has(conceptId)) {
-      status = 'fragile';
-    } else if (usableForecast) {
-      const decaying = usableForecast.probability <= crossingProbability ||
-        (usableForecast.crossingAt !== undefined && nearFlashCrossing(usableForecast.crossingAt, now));
-      status = decaying ? 'fading' : 'steady';
-    } else {
-      const elapsedDays = Math.max(0, (now - Date.parse(latest.occurredAt)) / 86_400_000);
-      const retentionFactor = 2 ** (-elapsedDays / halfLifeDays);
-      const quality = latest.outcome === 'partial' ? eventKcPartialScore(latest, conceptId) : 1;
-      status = quality * retentionFactor <= crossingProbability ? 'fading' : 'steady';
-    }
-
-    result.set(conceptId, { status, retrievability, independentCount: independent.length, basisRefs });
+    const canonical = classifyMasteryState({
+      isWeak: eventKcIsWeak(latest, conceptId, MASTERY_CROSSING_PROBABILITY) || Boolean(input.activeMisconceptionConceptIds?.has(conceptId)),
+      retrievability: usableForecast?.probability ?? null,
+      crossingAt: usableForecast?.crossingAt,
+      nowMs: now,
+      elapsedDays: Math.max(0, (now - Date.parse(latest.occurredAt)) / DAY_MS),
+      quality: latest.outcome === 'partial' ? eventKcPartialScore(latest, conceptId) : 1,
+    });
+    result.set(conceptId, { status: toConceptMasteryStatus(canonical), retrievability, independentCount: independent.length, basisRefs });
   }
   return result;
 }
 
-export function projectCalibrationSummary(
-  reconciliations: readonly CalibrationInputRecord[],
-  limit = 12,
-): CalibrationSummary {
-  const sorted = [...reconciliations].sort((left, right) => {
-    const diff = BigInt(right.effectiveTick) - BigInt(left.effectiveTick);
-    if (diff !== 0n) return diff > 0n ? 1 : -1;
-    return right.id.localeCompare(left.id);
+export function projectCalibrationSummary(reconciliations: readonly CalibrationInputRecord[], limit = 12): CalibrationSummary {
+  const sorted = [...reconciliations].sort((a, b) => {
+    const diff = BigInt(b.effectiveTick) - BigInt(a.effectiveTick);
+    return diff !== 0n ? (diff > 0n ? 1 : -1) : b.id.localeCompare(a.id);
   });
   let confirmed = 0;
   let missed = 0;
@@ -227,28 +185,15 @@ export function projectCalibrationSummary(
     if (row.status === 'matched') confirmed += 1;
     else if (row.status === 'missed') missed += 1;
   }
-  const recent: CalibrationRecord[] = sorted.slice(0, limit).map(row => ({
-    id: row.id,
-    key: row.key,
-    forecastId: row.forecastId,
-    itemId: row.itemId,
-    status: row.status,
+  const recent: CalibrationRecord[] = sorted.slice(0, limit).map(({ observation, ...row }) => ({
+    ...row,
     outcome: row.status === 'matched' ? 'confirmed' : row.status === 'missed' ? 'missed' : row.status,
-    observedResult: row.observation.result,
-    exposure: row.observation.exposure,
-    effectiveTick: row.effectiveTick,
-    method: row.method,
-    window: row.window,
-    href: row.href,
+    observedResult: observation.result,
+    exposure: observation.exposure,
   }));
-  return {
-    status: confirmed + missed > 0 ? 'available' : 'unknown',
-    totalReconciliations: sorted.length,
-    confirmed,
-    missed,
-    recent,
-  };
+  return { status: confirmed + missed > 0 ? 'available' : 'unknown', totalReconciliations: sorted.length, confirmed, missed, recent };
 }
+
 export function extractConceptForecastSignals(
   forecasts: readonly {
     readonly effectiveTick: Tick;
@@ -266,13 +211,9 @@ export function extractConceptForecastSignals(
   for (const row of forecasts) {
     const targets = new Set<FactId>();
     if (row.kcId) {
-      // An explicit kcId is the precise attribution target: never leak into
-      // unrelated paper concepts when the explicit kcId is outside this view.
       if (conceptIdSet.has(row.kcId)) targets.add(row.kcId as FactId);
     } else {
-      for (const qid of row.paperQuestionIds) {
-        for (const cid of conceptsByQuestion.get(qid) ?? []) targets.add(cid);
-      }
+      for (const qid of row.paperQuestionIds) for (const cid of conceptsByQuestion.get(qid) ?? []) targets.add(cid);
     }
     for (const conceptId of targets) {
       signals.push({

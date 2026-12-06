@@ -385,6 +385,7 @@ suite('P0 data integrity regressions (PG18)', () => {
       await db.query('CREATE TRIGGER p0_no_delete_fact_revs BEFORE DELETE ON fact_revs FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()');
       await db.query('CREATE TRIGGER p0_no_delete_facts BEFORE DELETE ON facts FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()');
       await db.query('CREATE TRIGGER p0_strict_facts_update BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()');
+      try {
 
       let nowMs = Date.parse('2026-11-24T08:00:00+08:00');
       const onboarding = openOnboarding(db, { plan, content, companion, learner }, {
@@ -497,6 +498,12 @@ suite('P0 data integrity regressions (PG18)', () => {
         { rev: 2, kind: 'value', corrects_rev: 1, text: '覆盖偏好' },
         { rev: 3, kind: 'value', corrects_rev: 2, text: '旧偏好' },
       ]);
+      } finally {
+        await db.query('DROP TRIGGER IF EXISTS p0_no_delete_fact_revs ON fact_revs');
+        await db.query('DROP TRIGGER IF EXISTS p0_no_delete_facts ON facts');
+        await db.query('DROP TRIGGER IF EXISTS p0_strict_facts_update ON facts');
+        await db.query('DROP FUNCTION IF EXISTS forbid_append_only_violation()');
+      }
     }, { postgres: true });
   });
 
@@ -513,6 +520,7 @@ suite('P0 data integrity regressions (PG18)', () => {
         END $$
       `);
       await db.query('CREATE TRIGGER p0_immutable_fact_type BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION forbid_fact_type_mutation()');
+      try {
 
       const externalHost = openStudioExternalSourceHost(db, capture);
       const connector = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!;
@@ -567,6 +575,10 @@ suite('P0 data integrity regressions (PG18)', () => {
         [studioLearner, legacySelFactId],
       )).rows[0];
       expect(row).toEqual({ type: legacySelType, current_rev: 2, active: false });
+      } finally {
+        await db.query('DROP TRIGGER IF EXISTS p0_immutable_fact_type ON facts');
+        await db.query('DROP FUNCTION IF EXISTS forbid_fact_type_mutation()');
+      }
     }, { postgres: true });
   });
 });

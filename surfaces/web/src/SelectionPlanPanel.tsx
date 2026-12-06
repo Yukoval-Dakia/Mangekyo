@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Disclosure } from './components/Disclosure';
+import { Disclosure } from './ui/Disclosure';
 import {
   authorIqdbQuestions,
   describeAuthoringError,

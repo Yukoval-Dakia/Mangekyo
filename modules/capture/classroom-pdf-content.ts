@@ -2,30 +2,40 @@ import { isRecord, validateArtifact, type Artifact, type ViewNode } from '@mange
 import type { PdfContent, PdfDiagram, PdfPrintPiece } from './anchored-pdf.ts';
 
 type PrintSnapshot = {
-  readonly classroom: { readonly sessionId: string; readonly topic: string; readonly rev: number; readonly carePause?: true;
+  readonly classroom: {
+    readonly sessionId: string;
+    readonly topic: string;
+    readonly rev: number;
+    readonly carePause?: true;
     readonly handout?: { readonly blocks: readonly unknown[] };
-    readonly steps: readonly { readonly status: string; readonly turnId?: string; readonly id: string; readonly title: string }[] };
+    readonly steps: readonly { readonly status: string; readonly turnId?: string; readonly id: string; readonly title: string }[];
+  };
   readonly session: unknown;
 };
 type Range = Extract<ViewNode, { kind: 'range' }>;
 type Scene = Extract<ViewNode, { kind: 'scene' }>;
 type Mount = { readonly view: Artifact; readonly saved: ReadonlyMap<string, Record<string, unknown>> };
+
 const prose = (text: string): PdfContent => ({ kind: 'text', text });
-const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : [];
+const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
 function linePlot(values: readonly number[], domain: readonly number[]): PdfDiagram {
-  const low = Math.min(...values), high = Math.max(...values);
-  const start = domain[0], end = domain.at(-1);
-  const point = (y: number, index: number) => {
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const start = domain[0];
+  const end = domain.at(-1);
+  const points = values.map((y, index) => {
     const x = domain[index];
     const offset = x !== undefined && start !== undefined && end !== undefined && end !== start ? (x - start) / (end - start) : 0.5;
     return [0.07 + 0.86 * offset, 0.92 - 0.84 * (y - low) / (high - low || 1)] as const;
+  });
+  return {
+    lines: points.flatMap(([x, y], index) => {
+      const next = points[index + 1];
+      return next ? [[x, y, ...next] as const] : [];
+    }),
+    labels: [],
   };
-  const points = values.map(point);
-  return { lines: points.flatMap(([x, y], index) => {
-    const next = points[index + 1];
-    return next ? [[x, y, ...next] as const] : [];
-  }), labels: [] };
 }
 
 function mounts(rows: unknown, sessionId: string, turnId: string) {
@@ -64,40 +74,26 @@ function sceneDiagram(scene: Scene, read: (id: string) => { readonly index: numb
     if (inside({ x, y })) labels.push({ x: x / scene.width, y: y / scene.height, text });
   };
   const position = (value: number | { source: string; values: readonly number[] }) =>
-    typeof value === 'number' ? value : value.values[read(value.source).index] ?? 0;
+    (typeof value === 'number' ? value : value.values[read(value.source).index] ?? 0);
   for (const item of scene.objects) {
-    switch (item.kind) {
-      case 'line':
-        if (item.stroke !== 'none') trace(item.points);
-        break;
-      case 'polygon': {
-        const first = item.points[0];
-        if (first && (item.stroke !== 'none' || item.fill !== 'none')) trace([...item.points, first]);
-        break;
-      }
-      case 'rect': {
-        if (item.stroke === 'none' && item.fill === 'none') break;
-        const x = position(item.x), y = position(item.y), right = x + item.width, bottom = y + position(item.height);
-        trace([{ x, y }, { x: right, y }, { x: right, y: bottom }, { x, y: bottom }, { x, y }]);
-        break;
-      }
-      case 'label':
-        label(item.x, item.y, item.text);
-        break;
-      case 'reading':
-        label(item.x, item.y, read(item.source).text);
-        break;
-      case 'stepTarget':
-        label(item.x, item.y, item.label);
-        break;
-    }
+    if (item.kind === 'line' && item.stroke !== 'none') trace(item.points);
+    else if (item.kind === 'polygon' && item.points[0] && (item.stroke !== 'none' || item.fill !== 'none')) trace([...item.points, item.points[0]]);
+    else if (item.kind === 'rect' && (item.stroke !== 'none' || item.fill !== 'none')) {
+      const x = position(item.x);
+      const y = position(item.y);
+      const right = x + item.width;
+      const bottom = y + position(item.height);
+      trace([{ x, y }, { x: right, y }, { x: right, y: bottom }, { x, y: bottom }, { x, y }]);
+    } else if (item.kind === 'label') label(item.x, item.y, item.text);
+    else if (item.kind === 'reading') label(item.x, item.y, read(item.source).text);
+    else if (item.kind === 'stepTarget') label(item.x, item.y, item.label);
   }
   return { lines, labels };
 }
 
 function printMount({ view, saved }: Mount): PdfContent[] {
   const ranges = new Map(view.sections.flatMap(section => section.nodes.flatMap(node =>
-    node.kind === 'range' ? [[node.id, node] as const] : [])));
+    (node.kind === 'range' ? [[node.id, node] as const] : []))));
   const read = (id: string) => {
     const range: Range | undefined = ranges.get(id);
     if (!range) return { index: 0, text: '' };
@@ -123,8 +119,7 @@ function printMount({ view, saved }: Mount): PdfContent[] {
         const answer = saved.get(node.id);
         return [prose(node.label), ...(answer?.kind === 'text' && typeof answer.text === 'string' ? [prose(answer.text)] : [])];
       }
-      case 'compare': return [prose(node.label)]; // The mounted comparison can still be prediction-gated.
-      case 'asset': case 'listen': case 'shadow': case 'stepControl': return [prose(node.label)];
+      case 'compare': case 'asset': case 'listen': case 'shadow': case 'stepControl': return [prose(node.label)];
       case 'action': return [];
     }
   };
@@ -134,17 +129,21 @@ function printMount({ view, saved }: Mount): PdfContent[] {
 export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
   if (!isRecord(session) || session.id !== classroom.sessionId) return undefined;
   const turns = list(session.turns).filter(isRecord);
-  if (classroom.carePause || turns.some(turn => isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active)))
+  if (classroom.carePause || turns.some(turn => isRecord(turn.carePause) && (turn.carePause.triggered || turn.carePause.active))) {
     return undefined;
+  }
+  const turnMounts = (turnId: string | undefined) => {
+    const turn = turnId ? turns.find(item => item.turnId === turnId) : undefined;
+    const artifacts = turnId
+      ? mounts(session.status === 'pending' && session.currentTurnId === turnId
+        ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts, classroom.sessionId, turnId)
+      : [];
+    return { turn, artifacts };
+  };
   const pieces: PdfPrintPiece[] = [];
-  // MAN-32 seam: Classroom 2.0 live handout blocks are the print source of truth when
-  // present (their ids match step ids, so mounted artifacts still attach through the
-  // legacy step turn lookup below); legacy rooms without a handout fall back to steps.
-  const handoutBlocks = classroom.handout && Array.isArray(classroom.handout.blocks)
-    ? classroom.handout.blocks.filter(isRecord)
+  const printableHandout = classroom.handout && Array.isArray(classroom.handout.blocks)
+    ? classroom.handout.blocks.filter(isRecord).filter(block => block.status === 'presented' || block.status === 'answered')
     : undefined;
-  const printableHandout = handoutBlocks?.filter(block =>
-    block.status === 'presented' || block.status === 'answered');
   if (printableHandout?.length) {
     for (const block of printableHandout) {
       if (typeof block.id !== 'string' || typeof block.title !== 'string') continue;
@@ -163,26 +162,17 @@ export function classroomPdfContent({ classroom, session }: PrintSnapshot) {
           }
         }
       }
-      const turn = step?.turnId ? turns.find(item => item.turnId === step.turnId) : undefined;
+      const { turn, artifacts } = turnMounts(step?.turnId);
       if (!content.length && typeof turn?.message === 'string' && turn.message) content.push(prose(turn.message));
-      if (step?.turnId) {
-        const visible = session.status === 'pending' && session.currentTurnId === step.turnId
-          ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts;
-        content.push(...mounts(visible, classroom.sessionId, step.turnId));
-      }
+      content.push(...artifacts);
       pieces.push({ itemId: block.id, blockId: block.id, text: block.title, pdfContent: content });
     }
     return { rev: classroom.rev, title: classroom.topic, pieces };
   }
   for (const step of classroom.steps) {
     if (step.status !== 'active' && step.status !== 'presented') continue;
-    const turn = turns.find(turn => turn.turnId === step.turnId);
-    const content = typeof turn?.message === 'string' && turn.message ? [prose(turn.message)] : [];
-    if (step.turnId) {
-      const visible = session.status === 'pending' && session.currentTurnId === step.turnId
-        ? [...list(turn?.artifacts), ...list(session.artifacts)] : turn?.artifacts;
-      content.push(...mounts(visible, classroom.sessionId, step.turnId));
-    }
+    const { turn, artifacts } = turnMounts(step.turnId);
+    const content = [...(typeof turn?.message === 'string' && turn.message ? [prose(turn.message)] : []), ...artifacts];
     pieces.push({ itemId: step.id, blockId: step.id, text: step.title, pdfContent: content });
   }
   return { rev: classroom.rev, title: classroom.topic, pieces };

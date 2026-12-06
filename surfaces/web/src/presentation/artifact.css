@@ -1,11 +1,12 @@
-.av-sheet {
+@layer surfaces {
+  .av-sheet {
   --av-liquid: color-mix(in srgb, var(--primary) 42%, var(--secondary-container));
   container-type: inline-size;
   color: var(--ink);
   background: var(--surface-container-low);
   border: 0;
   border-radius: 24px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-1);
   padding: clamp(18px, 3vw, 32px);
   max-width: 56rem;
   min-width: 0;
@@ -141,10 +142,10 @@
   background: var(--surface);
   cursor: pointer;
   transition:
-    border-radius var(--duration-spatial-fast) var(--m3e-spring-spatial-fast),
-    transform var(--duration-spatial-fast) var(--m3e-spring-spatial-fast),
-    background-color var(--duration-short) var(--m3e-spring-effects-fast),
-    color var(--duration-short) var(--m3e-spring-effects-fast);
+    border-radius var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast),
+    transform var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast),
+    background-color var(--dur-effects-fast) var(--motion-effects-fast),
+    color var(--dur-effects-fast) var(--motion-effects-fast);
 }
 .av-passage button:hover:not(:disabled),
 .av-beats button:hover:not(:disabled) {
@@ -220,7 +221,7 @@
   background: var(--surface-container-low);
 }
 .turn-artifact--practice .av-sheet {
-  background: color-mix(in srgb, var(--m3e-amber-container) 24%, var(--surface-container-low));
+  background: color-mix(in srgb, var(--tertiary-container) 24%, var(--surface-container-low));
 }
 @media print {
   .artifact-role-bar {
@@ -314,7 +315,7 @@
   gap: 5px;
   flex-wrap: wrap;
   padding: 4px 10px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--shape-full);
   border: 1px solid var(--line);
   background: var(--surface-container-low);
   color: var(--ink);
@@ -325,15 +326,15 @@
 }
 
 .calc-binding-badge.is-drifted {
-  border-color: var(--m3e-amber);
-  background: var(--m3e-amber-container);
-  color: var(--m3e-on-amber-container);
+  border-color: var(--tertiary);
+  background: var(--tertiary-container);
+  color: var(--on-tertiary-container);
 }
 
 .calc-binding-badge.is-missing {
-  border-color: var(--danger);
-  background: var(--danger-container);
-  color: var(--danger);
+  border-color: var(--error);
+  background: var(--error-container);
+  color: var(--error);
 }
 
 .calc-binding-handle,
@@ -348,11 +349,11 @@
 }
 
 .calc-binding-badge.is-drifted .calc-binding-handle {
-  color: var(--m3e-on-amber-container);
+  color: var(--on-tertiary-container);
 }
 
 .calc-binding-badge.is-missing .calc-binding-handle {
-  color: var(--danger);
+  color: var(--error);
 }
 
 .calc-binding-rev {
@@ -370,89 +371,63 @@
   opacity: 0.85;
 }
 
-.calc-binding-sep {
-  opacity: 0.5;
-}
-
 .calc-binding-kind,
-.calc-binding-series,
-.calc-binding-source {
+.calc-binding-series {
   padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--shape-full);
   background: var(--surface);
-  color: var(--ink);
+  color: var(--on-surface);
   font-size: 11px;
   font-weight: 640;
 }
 
 .calc-binding-state {
   padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--shape-full);
   font-size: 11px;
   font-weight: 700;
 }
 
 .calc-binding-state.is-exact {
-  background: var(--soft-green);
-  color: var(--on-soft-green);
+  background: var(--secondary-container);
+  color: var(--on-secondary-container);
 }
 
 .calc-binding-state.is-drifted {
   background: var(--surface);
-  color: var(--m3e-on-amber-container);
+  color: var(--on-tertiary-container);
 }
 
 .calc-binding-state.is-missing {
   background: var(--surface);
-  color: var(--danger);
-}
-
-.calc-drift-stack {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
+  color: var(--error);
 }
 
 .calc-drift-notice {
   margin: 0;
   padding: 8px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--shape-md);
   font-size: 12.5px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
 .calc-drift-notice.is-drifted {
-  background: var(--m3e-amber-container);
-  border: 1px solid var(--m3e-amber);
-  color: var(--m3e-on-amber-container);
+  background: var(--tertiary-container);
+  border: 1px solid var(--tertiary);
+  color: var(--on-tertiary-container);
 }
 
 .calc-drift-notice.is-missing {
-  background: var(--danger-container);
-  border: 1px solid var(--danger);
-  color: var(--danger);
-}
-
-.calc-drift-detail code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11.5px;
-}
-
-.calc-drift-reason {
-  opacity: 0.9;
-}
-
-.calc-artifact-visuals {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
+  background: var(--error-container);
+  border: 1px solid var(--error);
+  color: var(--error);
 }
 
 .calc-artifact-figure {
   margin: 0;
   padding: 10px;
-  border-radius: var(--radius-md, 14px);
+  border-radius: var(--shape-lg, 14px);
   border: 1px solid var(--line);
   background: var(--surface);
   display: grid;
@@ -498,7 +473,7 @@
 .calc-artifact-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--shape-md, 10px);
   background: var(--surface);
 }
 
@@ -524,7 +499,7 @@
 .calc-artifact-series {
   margin: 0;
   padding: 10px 12px;
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--shape-md, 10px);
   border: 1px solid var(--line);
   background: var(--surface);
   font-size: 12px;
@@ -674,3 +649,4 @@
   background: var(--primary);
 }
 .av-capture-bar { margin-top: 12px; display: flex; justify-content: flex-end; }
+}

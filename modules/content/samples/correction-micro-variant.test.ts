@@ -1,7 +1,7 @@
 import { FactNotFoundError, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { readCorrectionMicroVariant } from '@mangekyo/module-content/facts/correction-micro-variant';
-import { readArchetypeCoverage, readFrozenGradeQuestion } from '@mangekyo/module-content/facts/knowledge-reads';
-import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '@mangekyo/module-content/facts/textbook-mastery-pulse';
+import { readCorrectionMicroVariant } from '../correction-micro-variant.ts';
+import { readArchetypeCoverage, readFrozenGradeQuestion } from '../knowledge-reads.ts';
+import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../textbook-mastery-pulse.ts';
 import { expect, test } from 'vitest';
 import { createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';

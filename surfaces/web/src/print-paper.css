@@ -1,22 +1,26 @@
-.clean-workbook { max-width: 52rem; margin-inline: auto; overflow-wrap: anywhere; }
-.clean-workbook section { margin-block: 2rem; }
-.clean-workbook h2 { font-size: 1.1rem; }
-.clean-workbook :is(h1, h2, h3) { break-after: avoid; }
-.clean-workbook h2 small { font-size: .85rem; font-weight: normal; }
-.clean-workbook img { max-width: 100%; height: auto; }
-@media print {
-  .clean-workbook { page: workbook; font-size: 11pt; line-height: 1.55; }
-  .clean-workbook .formatted-reply pre { white-space: pre-wrap; }
-  .clean-workbook .formatted-reply pre,
-  .clean-workbook .formatted-reply .katex-display { overflow: visible; }
-  .clean-workbook,
-  .clean-workbook section,
-  .clean-workbook .formatted-reply { break-inside: auto; overflow: visible; }
-  .clean-workbook .formatted-reply { font-size: 11pt; }
-  .clean-workbook .print-shared-material p { orphans: 2; widows: 2; }
-  .clean-workbook .answer-lines { break-inside: avoid; }
-  @page workbook {
-    margin: 18mm;
-    @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; }
+@layer surfaces {
+  .clean-workbook { max-width: 52rem; margin-inline: auto; overflow-wrap: anywhere; }
+  .clean-workbook section { margin-block: 2rem; }
+  .clean-workbook h2 { font-size: 1.1rem; }
+  .clean-workbook :is(h1, h2, h3) { break-after: avoid; }
+  .clean-workbook h2 small { font-size: .85rem; font-weight: normal; }
+  .clean-workbook img { max-width: 100%; height: auto; }
+  .answer-lines { height: 70px; background: repeating-linear-gradient(to bottom, transparent 0 22px, var(--outline-variant) 22px 23px); }
+
+  @media print {
+    .clean-workbook { page: workbook; font-size: 11pt; line-height: 1.55; }
+    .clean-workbook .formatted-reply pre { white-space: pre-wrap; }
+    .clean-workbook .formatted-reply pre,
+    .clean-workbook .formatted-reply .katex-display { overflow: visible; }
+    .clean-workbook,
+    .clean-workbook section,
+    .clean-workbook .formatted-reply { break-inside: auto; overflow: visible; }
+    .clean-workbook .formatted-reply { font-size: 11pt; }
+    .clean-workbook .print-shared-material p { orphans: 2; widows: 2; }
+    .clean-workbook .answer-lines { break-inside: avoid; border-bottom: 1px solid #aaa; }
+    @page workbook {
+      margin: 18mm;
+      @bottom-center { content: counter(page) " / " counter(pages); font-size: 9pt; }
+    }
   }
 }

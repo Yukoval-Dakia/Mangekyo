@@ -1,5 +1,3 @@
-import type { Json } from '@mangekyo/kernel';
-
 /** MAN-24 two-strike zero-effect circuit: distinct from the older 3-strike maintenance breaker. */
 export const DREAMING_ZERO_EFFECT_BREAKER_STRIKES = 2;
 export const ZERO_EFFECT_BASE_BACKOFF_MS = 2 * 60 * 60_000;
@@ -7,13 +5,8 @@ export const ZERO_EFFECT_MAX_BACKOFF_MS = 48 * 60 * 60_000;
 
 export type ZeroEffectOutcome = { readonly wroteFactCount: number; readonly atMs: number };
 
-/**
- * A subtask circuit opens after DREAMING_ZERO_EFFECT_BREAKER_STRIKES consecutive
- * runs with zero persisted writes. The backoff doubles per strike past the first.
- */
 export function zeroEffectCircuitState(
-  outcomes: readonly ZeroEffectOutcome[],
-  nowMs: number,
+  outcomes: readonly ZeroEffectOutcome[], nowMs: number,
 ): { readonly open: boolean; readonly strikes: number; readonly cooldownUntilMs: number | null } {
   const ordered = [...outcomes].sort((a, b) => b.atMs - a.atMs);
   let strikes = 0;
@@ -30,65 +23,46 @@ export function zeroEffectCircuitState(
 }
 
 export type DataEntropyDimension =
-  | 'orphan_knowledge_nodes'
-  | 'unverified_questions'
-  | 'unclustered_questions'
-  | 'bloated_textbook_pages'
-  | 'stale_memory_assertions'
-  | 'disputed_playbooks'
-  | 'stale_verified_playbooks'
-  | 'ready_for_lift_recompute'
-  | 'stale_exam_specs'
-  | 'expired_local_overlays';
+  | 'orphan_knowledge_nodes' | 'unverified_questions' | 'unclustered_questions' | 'bloated_textbook_pages'
+  | 'stale_memory_assertions' | 'disputed_playbooks' | 'stale_verified_playbooks'
+  | 'ready_for_lift_recompute' | 'stale_exam_specs' | 'expired_local_overlays';
 
 export type EntropyDebtItem = {
-  readonly dimension: DataEntropyDimension;
-  readonly subjectId: string;
-  readonly detail: string;
-  readonly ageDays: number;
-  readonly weight: number;
+  readonly dimension: DataEntropyDimension; readonly subjectId: string; readonly detail: string;
+  readonly ageDays: number; readonly weight: number;
 };
 
-/** Deterministic per-dimension severity weights; age in days scales linearly up to the cap. */
+const ENTROPY_SPEC: Readonly<Record<DataEntropyDimension, readonly [base: number, divisor?: number]>> = {
+  disputed_playbooks: [6, 10],
+  stale_exam_specs: [5, 10],
+  expired_local_overlays: [4, 12],
+  ready_for_lift_recompute: [4],
+  stale_verified_playbooks: [3, 15],
+  orphan_knowledge_nodes: [3, 20],
+  unverified_questions: [2.5],
+  stale_memory_assertions: [2, 30],
+  bloated_textbook_pages: [2],
+  unclustered_questions: [1.5],
+};
+
 export function entropyWeight(dimension: DataEntropyDimension, ageDays: number): number {
-  const clamped = Math.max(0, Math.min(180, ageDays));
-  switch (dimension) {
-    case 'disputed_playbooks': return 6 + clamped / 10;
-    case 'stale_exam_specs': return 5 + clamped / 10;
-    case 'expired_local_overlays': return 4 + clamped / 12;
-    case 'ready_for_lift_recompute': return 4;
-    case 'stale_verified_playbooks': return 3 + clamped / 15;
-    case 'orphan_knowledge_nodes': return 3 + clamped / 20;
-    case 'unverified_questions': return 2.5;
-    case 'stale_memory_assertions': return 2 + clamped / 30;
-    case 'bloated_textbook_pages': return 2;
-    case 'unclustered_questions': return 1.5;
-  }
+  const [base, divisor] = ENTROPY_SPEC[dimension];
+  return divisor ? base + Math.max(0, Math.min(180, ageDays)) / divisor : base;
 }
 
 export function rankEntropyDebts(items: readonly EntropyDebtItem[], topK: number): readonly EntropyDebtItem[] {
   return [...items].sort((a, b) => b.weight - a.weight).slice(0, Math.max(1, topK));
 }
 
-/** Net-entropy-reduction bookkeeping for one dreaming cycle. */
 export type DreamingNetEntropyStats = {
-  readonly duplicateConceptsBefore: number;
-  readonly duplicateConceptsAfter: number;
-  readonly unverifiedQuestionsBefore: number;
-  readonly unverifiedQuestionsAfter: number;
-  readonly deadCitationCount: number;
-  readonly staleMemoryCleared: number;
+  readonly duplicateConceptsBefore: number; readonly duplicateConceptsAfter: number;
+  readonly unverifiedQuestionsBefore: number; readonly unverifiedQuestionsAfter: number;
+  readonly deadCitationCount: number; readonly staleMemoryCleared: number;
 };
 
 export function netEntropyReduction(stats: DreamingNetEntropyStats): number {
-  return (
-    (stats.duplicateConceptsBefore - stats.duplicateConceptsAfter) * 3
+  return (stats.duplicateConceptsBefore - stats.duplicateConceptsAfter) * 3
     + (stats.unverifiedQuestionsBefore - stats.unverifiedQuestionsAfter) * 2.5
     - stats.deadCitationCount * 4
-    + stats.staleMemoryCleared * 1.5
-  );
-}
-
-export function dreamingStatsJson(stats: DreamingNetEntropyStats): Json {
-  return JSON.parse(JSON.stringify(stats)) as Json;
+    + stats.staleMemoryCleared * 1.5;
 }

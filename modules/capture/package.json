@@ -18,6 +18,8 @@
     "./extraction-pipeline": "./extraction-pipeline.ts",
     "./views/material-projection": "./views/material-projection.ts",
     "./views/vocab-deck-projection": "./views/vocab-deck-projection.ts",
+    "./views/intake-view": "./views/intake-view.ts",
+    "./views/paper-process-assessment-view": "./views/paper-process-assessment-view.ts",
     "./paper": "./paper.ts",
     "./paper-answers": "./paper-answers.ts",
     "./request": "./request.ts",
@@ -28,9 +30,7 @@
     "./facts/intake-question-cards": "./intake-question-cards.ts",
     "./facts/*": "./facts/*.ts",
     "./facts/request": "./request.ts",
-    "./facts/paper-process-assessment": "./paper-process-assessment.ts",
-    "./facts/paper-process-assessment-view": "./paper-process-assessment-view.ts",
-    "./facts/exam-postmortem": "./exam-postmortem.ts"
+    "./facts/paper-process-assessment": "./paper-process-assessment.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

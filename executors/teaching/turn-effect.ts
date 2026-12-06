@@ -1,31 +1,19 @@
 import type { Json, JsonObject } from '@mangekyo/kernel';
-import { teachingEffectStep } from './effect-step.ts';
-import type { TeachingDependencies, TeachingDispatch, TeachingModelStep } from './index.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { ChangedEvidence, UncertainEffect } from './turn-errors.ts';
+import { teachingEffectStep } from './effect-step.ts';
+import type { TeachingDependencies, TeachingDispatch } from './index.ts';
 import { validateStepDispatchRules, type GuardableTurn } from './turn-context.ts';
+import { ChangedEvidence, UncertainEffect } from './turn-errors.ts';
 import type { TurnWitnessLedger } from './turn-witness.ts';
 
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
-
-export type SelectedExternalResource = {
-  selectionId: string;
-  selectionEpoch: string;
-  resourceId: string;
-  watermark: string;
-};
+export type SelectedExternalResource = { selectionId: string; selectionEpoch: string; resourceId: string; watermark: string };
 
 export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TReadTx>(params: {
-  purpose: string;
-  learningV1: boolean;
-  settings: ProviderSettings;
-  submission: GuardableTurn;
+  purpose: string; learningV1: boolean; settings: ProviderSettings; submission: GuardableTurn;
   grants: readonly McpGrant[];
-  ledger: Pick<
-    TurnWitnessLedger,
-    'externalWitnesses' | 'retention' | 'buildMemorySend' | 'buildStepBasis' | 'needsFreshEvidence'
-  >;
+  ledger: Pick<TurnWitnessLedger, 'externalWitnesses' | 'retention' | 'buildMemorySend' | 'buildStepBasis' | 'needsFreshEvidence'>;
   recipientId: () => string | undefined;
   getJit: () => { receipt: Json } | undefined;
   getLearningMemoryContext: () => string | undefined;
@@ -51,38 +39,23 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
     if (params.signal?.aborted) throw new DOMException('已停止生成。', 'AbortError');
     const { ledger } = params;
     const selected = ledger.externalWitnesses.size ? await params.loadSelected() : [];
-    const selectionReceipt = selected.map(({ selectionId, selectionEpoch, resourceId, watermark }) => ({
-      selectionId,
-      generation: selectionEpoch,
-      resourceId,
-      watermark,
-      purpose: params.purpose,
-      recipient: params.recipientId()!,
+    const selectionReceipt = selected.map(({ selectionId, selectionEpoch: generation, resourceId, watermark }) => ({
+      selectionId, generation, resourceId, watermark, purpose: params.purpose, recipient: params.recipientId()!,
     }));
     const memorySend = ledger.buildMemorySend({
-      step,
-      learningMemoryContext: params.getLearningMemoryContext(),
-      purpose: params.purpose,
-      providerId: params.settings.activeProviderId,
-      protocol: params.settings.protocol,
-      workspaceRevision: params.submission.workspaceRevision,
+      step, learningMemoryContext: params.getLearningMemoryContext(), purpose: params.purpose,
+      providerId: params.settings.activeProviderId, protocol: params.settings.protocol, workspaceRevision: params.submission.workspaceRevision,
     });
     const authorize = async (tx: TReadTx, current?: ProviderSettings, use: 'publish' | 'dispatch' = 'publish') => {
       const { manifest, resources, usesRadarTodo } = await params.validWorkInputs(tx, use);
       current ??= await params.loadSettings();
       const jit = params.getJit();
       validateStepDispatchRules({
-        step,
-        learningV1: params.learningV1,
-        hasRetention: ledger.retention.size > 0,
+        step, learningV1: params.learningV1, hasRetention: ledger.retention.size > 0,
         hasSelected: selected.length > 0 || usesRadarTodo === true,
         selectedUnchanged: JSON.stringify(selected) === JSON.stringify(resources),
-        settings: params.settings,
-        current,
-        submission: params.submission,
-        hasJit: Boolean(jit),
-        jitCounter: step.jitContext ? params.jitCounterFor(current) : undefined,
-        grants: params.grants,
+        settings: params.settings, current, submission: params.submission, hasJit: Boolean(jit),
+        jitCounter: step.jitContext ? params.jitCounterFor(current) : undefined, grants: params.grants,
       });
       if (params.submission.workspaceRevision) await params.checkWorkspaceRoute(current);
       return manifest;
@@ -91,52 +64,39 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
     const jit = params.getJit();
     const needsFreshEvidence = ledger.needsFreshEvidence(Boolean(jit), Boolean(memorySend));
     const recorded = teachingEffectStep(
-      step,
-      invoke,
-      ledger.buildStepBasis({
-        step,
-        jitReceipt: jit?.receipt,
-        selectionReceipt,
-        hasMemorySend: Boolean(memorySend),
-      }),
+      step, invoke,
+      ledger.buildStepBasis({ step, jitReceipt: jit?.receipt, selectionReceipt, hasMemorySend: Boolean(memorySend) }),
       memorySend,
     );
-    const effect = await params
-      .runEffect(
-        recorded.request,
-        async (requestId, checkDispatch) => {
-          const dispatch: TeachingDispatch = async send => {
-            if (params.signal?.aborted) throw new DOMException('已停止生成。', 'AbortError');
-            try {
-              if (selected.length) await params.confirmResources(selected);
-              const { response } = await params.runDispatchTx(async tx => {
-                await checkDispatch(tx);
-                const current = params.submission.accountRevision ? await params.checkProviderAccount(tx) : undefined;
-                if (params.submission.accountRevision && !current) throw new ChangedEvidence();
-                await authorize(tx, current, 'dispatch');
-                const response = send();
-                void response.catch(() => {});
-                return { response };
-              });
-              return response;
-            } catch (error) {
-              if (error instanceof ChangedEvidence || error instanceof TeachingError || params.isLifecycleError(error)) {
-                dispatchDenied = error;
-              }
-              throw error;
-            }
-          };
-          return recorded.invoke(requestId, dispatch);
-        },
-        async tx => {
-          const manifest = await authorize(tx);
-          await params.bindSources(tx, manifest);
-        },
-      )
-      .catch(error => {
-        if (params.isLifecycleError(error)) throw new ChangedEvidence();
-        throw error;
-      });
+    const effect = await params.runEffect(
+      recorded.request,
+      async (requestId, checkDispatch) => {
+        const dispatch: TeachingDispatch = async send => {
+          if (params.signal?.aborted) throw new DOMException('已停止生成。', 'AbortError');
+          try {
+            if (selected.length) await params.confirmResources(selected);
+            const { response } = await params.runDispatchTx(async tx => {
+              await checkDispatch(tx);
+              const current = params.submission.accountRevision ? await params.checkProviderAccount(tx) : undefined;
+              if (params.submission.accountRevision && !current) throw new ChangedEvidence();
+              await authorize(tx, current, 'dispatch');
+              const response = send();
+              void response.catch(() => {});
+              return { response };
+            });
+            return response;
+          } catch (error) {
+            if (error instanceof ChangedEvidence || error instanceof TeachingError || params.isLifecycleError(error)) dispatchDenied = error;
+            throw error;
+          }
+        };
+        return recorded.invoke(requestId, dispatch);
+      },
+      async tx => { await params.bindSources(tx, await authorize(tx)); },
+    ).catch(error => {
+      if (params.isLifecycleError(error)) throw new ChangedEvidence();
+      throw error;
+    });
     if (dispatchDenied) throw params.isLifecycleError(dispatchDenied) ? new ChangedEvidence() : dispatchDenied;
     if (selected.length) await params.confirmResources(selected);
     if (needsFreshEvidence) await params.checkFreshEvidence();

@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { requestId } from './api';
-import { Disclosure } from './components/Disclosure';
+import { Disclosure } from './ui/Disclosure';
 import { Icon } from './icons';
 import './recall-cards.css';
 

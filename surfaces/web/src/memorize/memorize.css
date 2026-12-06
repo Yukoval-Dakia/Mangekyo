@@ -1,8 +1,6 @@
 @layer surfaces {
-  .memorize, .recite, .backtrace { max-width: 680px; margin: 0 auto; padding: 16px; }
-  .memorize-block { margin: 16px 0; }
-  .memorize-block h2 { font-size: var(--type-title-md); margin: 0 0 6px; }
-  .memorize-block p { margin: 4px 0 8px; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
+  .recite, .backtrace { max-width: 680px; margin: 0 auto; padding: 16px; }
+  .recite-error-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .memorize-list { list-style: none; padding: 0; margin: 8px 0; }
   .memorize-list li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
   .memorize-list em { font-style: normal; color: var(--on-surface-variant); font-size: var(--type-meta); }
@@ -63,7 +61,7 @@
   .recite-source { margin: 0 0 12px; color: var(--on-surface-variant); font-size: var(--type-meta); }
   .recite-sources h2 { font-size: var(--type-body-sm); margin: 8px 0 6px; }
   .recite-sources ul { list-style: none; padding: 0; margin: 0; }
-  .recite-source-row, .recite-sources .recite-source {
+  .recite-sources .recite-source {
     display: flex; align-items: center; gap: 8px; width: 100%; min-height: 56px;
     padding: 10px 14px; margin: 6px 0; border: 0; border-radius: var(--shape-lg);
     background: var(--surface-container-low); text-align: left; cursor: pointer;
@@ -162,21 +160,16 @@
   }
   .mark-toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 45; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 0 14px; border-radius: var(--shape-full); background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-1); font-size: var(--type-body-sm); white-space: nowrap; }
   .mark-toast button { border: 0; background: transparent; color: var(--primary); font-weight: 600; cursor: pointer; }
-  .mark-layer [data-mark-text] mark[data-hl],
-  [data-ask-scope] mark[data-hl] {
+  .mark-layer [data-mark-text] mark[data-hl] {
     color: inherit;
     border-radius: 3px;
     padding: 0 1px;
     cursor: pointer;
   }
-  .mark-layer [data-mark-text] mark[data-hl="yellow"],
-  [data-ask-scope] mark[data-hl="yellow"] { background: rgba(250, 204, 21, 0.34); }
-  .mark-layer [data-mark-text] mark[data-hl="green"],
-  [data-ask-scope] mark[data-hl="green"] { background: rgba(74, 222, 128, 0.28); }
-  .mark-layer [data-mark-text] mark[data-hl="blue"],
-  [data-ask-scope] mark[data-hl="blue"] { background: rgba(96, 165, 250, 0.30); }
-  .mark-layer [data-mark-text] mark[data-hl="pink"],
-  [data-ask-scope] mark[data-hl="pink"] { background: rgba(244, 114, 182, 0.30); }
+  .mark-layer [data-mark-text] mark[data-hl="yellow"] { background: rgba(250, 204, 21, 0.34); }
+  .mark-layer [data-mark-text] mark[data-hl="green"] { background: rgba(74, 222, 128, 0.28); }
+  .mark-layer [data-mark-text] mark[data-hl="blue"] { background: rgba(96, 165, 250, 0.30); }
+  .mark-layer [data-mark-text] mark[data-hl="pink"] { background: rgba(244, 114, 182, 0.30); }
   .mark-layer [data-mark-text] mark[data-mk] {
     color: inherit;
     text-decoration: underline;

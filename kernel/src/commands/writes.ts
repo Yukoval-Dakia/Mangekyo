@@ -9,7 +9,7 @@ import {
 } from '../declarations/ids.ts';
 import { isJson } from '../declarations/define.ts';
 import { canonicalJsonString } from './canonical.ts';
-import type { FactRef, FactWrite, Json } from '../declarations/types.ts';
+import type { FactWrite, Json } from '../declarations/types.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import type { FactChange, FactWriteTarget, WriteOptions } from './contracts.ts';
 

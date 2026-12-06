@@ -1,16 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { isRecord } from '@mangekyo/kernel';
 
 export type PythonCheckVerifier = (expression: string, signal?: AbortSignal) => Promise<{
-  readonly ran: boolean;
-  readonly passed?: boolean;
-  readonly detail?: string;
+  readonly ran: boolean; readonly passed?: boolean; readonly detail?: string;
 }>;
 
 const runExecFile = promisify(execFile);
-const PYTHON_TIMEOUT_MS = 3_000;
-const PYTHON_MAX_BUFFER = 16 * 1024;
-const PYTHON_MAX_EXPR_LENGTH = 2_000;
+const PYTHON_TIMEOUT_MS = 3_000, PYTHON_MAX_BUFFER = 16 * 1024, PYTHON_MAX_EXPR_LENGTH = 2_000;
 
 const PY_AST_RUNNER = `
 import ast, decimal, fractions, json, math, statistics, sys
@@ -102,17 +99,11 @@ def _safe_perm(n, k=None):
         raise ValueError('perm argument out of range')
     return _check_bits(math.perm(n) if k is None else math.perm(n, k))
 
-def _safe_mean(values):
+def _safe_stat(fn, values):
     items = list(values)
     if len(items) > MAX_RANGE_LENGTH:
         raise ValueError('Sequence too long')
-    return statistics.mean(items)
-
-def _safe_median(values):
-    items = list(values)
-    if len(items) > MAX_RANGE_LENGTH:
-        raise ValueError('Sequence too long')
-    return statistics.median(items)
+    return fn(items)
 
 ALLOWED_NAMES = {
     'abs': abs, 'min': min, 'max': max, 'sum': sum, 'round': round, 'len': len,
@@ -128,7 +119,7 @@ ALLOWED_NAMES = {
     'floor': math.floor, 'ceil': math.ceil, 'gcd': math.gcd, 'lcm': math.lcm,
     'comb': _safe_comb, 'perm': _safe_perm, 'factorial': _safe_factorial,
     'isclose': math.isclose, 'isfinite': math.isfinite,
-    'mean': _safe_mean, 'median': _safe_median,
+    'mean': lambda v: _safe_stat(statistics.mean, v), 'median': lambda v: _safe_stat(statistics.median, v),
     'pi': math.pi, 'e': math.e, 'tau': math.tau, 'inf': math.inf,
 }
 SAFE_ATTRS = {
@@ -282,12 +273,9 @@ export async function runIsolatedPythonCheck(
       ...(signal ? { signal } : {}),
     });
     const parsed: unknown = JSON.parse(stdout.trim());
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { ran: false, detail: 'Python 验算输出格式无效。' };
-    }
-    const record = parsed as Record<string, unknown>;
-    if (record.ran === true && typeof record.passed === 'boolean') return { ran: true, passed: record.passed };
-    return { ran: false, detail: typeof record.detail === 'string' && record.detail.trim() ? record.detail.trim() : 'Python 验算未通过执行。' };
+    if (!isRecord(parsed)) return { ran: false, detail: 'Python 验算输出格式无效。' };
+    if (parsed.ran === true && typeof parsed.passed === 'boolean') return { ran: true, passed: parsed.passed };
+    return { ran: false, detail: typeof parsed.detail === 'string' && parsed.detail.trim() ? parsed.detail.trim() : 'Python 验算未通过执行。' };
   } catch (error) {
     const err = error as { name?: string; killed?: boolean; code?: string | number; message?: string };
     if (err.name === 'AbortError' || signal?.aborted) return { ran: false, detail: 'Python 验算已取消。' };

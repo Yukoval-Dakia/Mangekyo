@@ -1,93 +1,112 @@
-import { isJson, type Asset as KernelAsset, learnerId, parseFactRevisionBasis, type FactRevisionBasis, type FactId, type FactRef, type FactSnapshot, type JsonObject, type ReadContext, type Revision } from '@mangekyo/kernel';
+import {
+  isJson, learnerId, parseFactRevisionBasis, type Asset as KernelAsset, type FactId, type FactRef,
+  type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext, type Revision,
+} from '@mangekyo/kernel';
 import { bindQuestionAssessment } from './assessment-values.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
-import { fields, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { choice, compact, fields, hasPurpose, jsonDeepEqual, key, list, optionalKey, pageId, record, revision, text } from './parse.ts';
+import { publicQuestionBlocks } from './views/asset-display.ts';
 
-import { parseDisciplineContext, type DisciplineContext } from './discipline-context.ts';
-import { parseTextbookPageState, textbookPageStateFields, type TextbookPageState } from './textbook-page-state.ts';
+export { jsonDeepEqual as sameJsonValue } from './parse.ts';
+export * from './views/asset-display.ts';
 
 export const textbookPageType = 'content.textbookPage';
 export const assetType = 'content.asset';
 export class AssetBasisError extends Error {}
+
 type AssetReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
 export type AssetReadContext = { learner: FactRef['learner']; read: AssetReader };
 export type TextbookReadContext = AssetReadContext;
-
 export type AssetAnchor =
   | { readonly kind: 'whole' }
   | { readonly kind: 'block'; readonly blockId: string }
   | { readonly kind: 'path'; readonly path: readonly string[] };
-
-export type AssetReference = {
-  readonly fact: FactRef;
-  readonly type: string;
-  readonly anchor: AssetAnchor;
-};
+export type AssetReference = { readonly fact: FactRef; readonly type: string; readonly anchor: AssetAnchor };
 export type TextbookAnchor = AssetAnchor;
 export type TextbookReference = AssetReference;
-
 export type TextbookBlockBody =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'list'; readonly order: 'bullet' | 'number' }
   | { readonly kind: 'table'; readonly rows: readonly (readonly string[])[] }
   | { readonly kind: 'formula'; readonly latex: string }
   | { readonly kind: 'image'; readonly source: TextbookReference; readonly alt: string }
-  | {
-    readonly kind: 'reference';
-    readonly role: 'question' | 'work' | 'citation';
-    readonly target: TextbookReference;
-    readonly presentation?: 'embed';
-  }
-  | {
-    readonly kind: 'related';
-    readonly target: 'question' | 'work';
-    readonly allOf: readonly {
-      readonly field: 'knowledge' | 'method' | 'condition';
-      readonly id: string;
-    }[];
-  }
+  | { readonly kind: 'reference'; readonly role: 'question' | 'work' | 'citation'; readonly target: TextbookReference; readonly presentation?: 'embed' }
+  | { readonly kind: 'related'; readonly target: 'question' | 'work'; readonly allOf: readonly { readonly field: 'knowledge' | 'method' | 'condition'; readonly id: string }[] }
   | { readonly kind: 'interaction'; readonly view: JsonObject };
-
-export type BlockBody = TextbookBlockBody
-  | { readonly kind: 'sharedMaterial'; readonly source: AssetReference };
-
+export type BlockBody = TextbookBlockBody | { readonly kind: 'sharedMaterial'; readonly source: AssetReference };
 type TypedBody = { readonly kind: string };
-export type Block<Body extends TypedBody = BlockBody> = {
-  readonly id: string;
-  readonly parentId: string | null;
-  readonly body: Body;
-};
+export type Block<Body extends TypedBody = BlockBody> = { readonly id: string; readonly parentId: string | null; readonly body: Body };
 export type TextbookBlock = Block<TextbookBlockBody>;
+export type DisciplineContext = {
+  readonly learningScope: string; readonly mastery: string;
+  readonly assessment: readonly string[]; readonly boundaries: readonly string[];
+};
+export type TextbookPageState = {
+  readonly parentPageId?: FactId; readonly archived?: true; readonly mergedInto?: FactId;
+  readonly mergedFrom?: readonly FactId[]; readonly retiredBlockIds?: readonly string[];
+  readonly movedBlocks?: readonly { readonly blockId: string; readonly pageId: FactId; readonly targetBlockId?: string }[];
+};
+
 const assetKinds = ['capture', 'textbook', 'question', 'concept', 'method', 'archetype', 'discipline'] as const;
+const textbookPageStateFields = ['parentPageId', 'archived', 'mergedInto', 'mergedFrom', 'retiredBlockIds', 'movedBlocks'] as const;
 export type ContentUnit = { readonly title: string; readonly basis?: readonly AssetBasis[] } & (
-  { readonly kind: 'question'; readonly promptBlockId: string; readonly response_schema?: readonly JsonObject[];
-    readonly assessment_contract?: readonly JsonObject[] }
+  | { readonly kind: 'question'; readonly promptBlockId: string; readonly response_schema?: readonly JsonObject[]; readonly assessment_contract?: readonly JsonObject[] }
   | { readonly kind: 'discipline'; readonly tags?: readonly string[]; readonly discipline_context?: DisciplineContext }
-  | { readonly kind: KnowledgeEntityKind; readonly tags?: readonly string[] } &
-    Omit<ReturnType<typeof parseKnowledgeEntity>, 'kind' | 'canonicalName'>
+  | { readonly kind: KnowledgeEntityKind; readonly tags?: readonly string[] } & Omit<ReturnType<typeof parseKnowledgeEntity>, 'kind' | 'canonicalName'>
   | { readonly kind: Exclude<(typeof assetKinds)[number], 'question' | 'discipline' | KnowledgeEntityKind>; readonly tags?: readonly string[] }
 );
 export type Asset = KernelAsset<ContentUnit, Block>;
 export type QuestionAsset = Extract<Asset, { kind: 'question' }>;
-
-export type TextbookPage = TextbookPageState & {
-  readonly title: string;
-  readonly blocks: readonly TextbookBlock[];
-  readonly tags?: readonly string[];
-  readonly basis?: readonly TextbookBasis[];
-  readonly updatedAt?: string;
-  readonly updateSource?: TextbookUpdateSource;
-};
-
 export type TextbookUpdateSource = 'goal' | 'mistakes' | 'material';
-export function textbookUpdateSource(value: unknown): TextbookUpdateSource {
-  if (value === 'goal' || value === 'mistakes' || value === 'material') return value;
-  throw new Error('教材更新来源无效。');
-}
-
 export type AssetBasis = { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly epoch: string; readonly type: string };
 export type TextbookBasis = AssetBasis;
+export type TextbookPage = TextbookPageState & {
+  readonly title: string; readonly blocks: readonly TextbookBlock[];
+  readonly tags?: readonly string[]; readonly basis?: readonly TextbookBasis[];
+  readonly updatedAt?: string; readonly updateSource?: TextbookUpdateSource;
+};
+
 const assetBasisLimit = 128;
+const purposeWideningStepLimit = 16;
+
+export const textbookUpdateSource = (value: unknown): TextbookUpdateSource =>
+  choice(value, ['goal', 'mistakes', 'material'] as const, '教材更新来源');
+
+export function parseDisciplineContext(input: unknown): DisciplineContext {
+  const value = record(input);
+  fields(value, 'learningScope', 'mastery', 'assessment', 'boundaries');
+  const assessment = list(value.assessment).map(rule => text(rule, '评估方式'));
+  const boundaries = list(value.boundaries).map(rule => text(rule, '评估边界'));
+  if (!assessment.length || !boundaries.length) throw new Error('请说明学科评估方式与客观边界。');
+  return { learningScope: text(value.learningScope, '学习范围'), mastery: text(value.mastery, '掌握标准'), assessment, boundaries };
+}
+
+function parseTextbookPageState(value: Record<string, unknown>, blocks: readonly { readonly id: string }[]): TextbookPageState {
+  const retiredBlockIds = value.retiredBlockIds === undefined ? [] : list(value.retiredBlockIds).map(key);
+  const movedBlocks = value.movedBlocks === undefined ? [] : list(value.movedBlocks).map(item => {
+    const move = record(item);
+    fields(move, 'blockId', 'pageId', 'targetBlockId');
+    return {
+      blockId: key(move.blockId), pageId: pageId(move.pageId),
+      ...(move.targetBlockId === undefined ? {} : { targetBlockId: key(move.targetBlockId) }),
+    };
+  });
+  const ids = [...blocks.map(b => b.id), ...retiredBlockIds, ...movedBlocks.map(m => m.blockId)];
+  if (new Set(ids).size !== ids.length) throw new Error('教材块标识已经使用。');
+  const { archived } = value;
+  if (archived !== undefined && archived !== true) throw new Error('教材归档状态无效。');
+  if (value.mergedInto !== undefined && (!archived || blocks.length)) throw new Error('合并页必须归档并移出所有块。');
+  const mergedFrom = value.mergedFrom === undefined ? [] : list(value.mergedFrom).map(pageId);
+  if (new Set(mergedFrom).size !== mergedFrom.length) throw new Error('教材合并来源重复。');
+  return {
+    ...(value.parentPageId === undefined ? {} : { parentPageId: pageId(value.parentPageId) }),
+    ...(archived ? { archived } : {}),
+    ...(value.mergedInto === undefined ? {} : { mergedInto: pageId(value.mergedInto) }),
+    ...(mergedFrom.length ? { mergedFrom } : {}),
+    ...(retiredBlockIds.length ? { retiredBlockIds } : {}),
+    ...(movedBlocks.length ? { movedBlocks } : {}),
+  };
+}
 
 export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
   const basis = list(input).map(item => {
@@ -97,14 +116,15 @@ export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
     if (!/^(0|[1-9][0-9]*)$/.test(epoch)) throw new Error('依据授权版本无效。');
     return { id: pageId(value.id), rev: revision(value.rev), epoch, type: key(value.type) };
   });
-  if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length)
+  if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length) {
     throw new Error('教材依据重复或超过上限。');
+  }
   return basis;
 }
 
 export async function checkTextbookBasis(read: AssetReader, basis: readonly AssetBasis[]) {
-  for (const {id, rev, epoch, type} of basis) {
-    const fact = await read.fact(id, {mode:'pinned', rev});
+  for (const { id, rev, epoch, type } of basis) {
+    const fact = await read.fact(id, { mode: 'pinned', rev });
     if (fact.type !== type || fact.accessEpoch !== epoch) {
       const widened = await isPurposeWidenedContinuation(read, fact, epoch);
       if (!widened || widened.type !== type) throw new AssetBasisError('教材依据已变更。');
@@ -112,63 +132,37 @@ export async function checkTextbookBasis(read: AssetReader, basis: readonly Asse
   }
 }
 
-export function sameJsonValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object' ||
-      Array.isArray(left) !== Array.isArray(right)) return false;
-  const leftKeys = Object.keys(left);
-  return leftKeys.length === Object.keys(right).length &&
-    leftKeys.every(k => Object.hasOwn(right, k) && sameJsonValue(Reflect.get(left, k), Reflect.get(right, k)));
-}
+export const strictlyWidens = (prev: readonly string[], next: readonly string[]): boolean =>
+  prev.every(p => hasPurpose(next, p)) && next.some(p => !hasPurpose(prev, p));
 
-const purposeWideningStepLimit = 16;
-
-export function strictlyWidens(prev: readonly string[], next: readonly string[]): boolean {
-  const covers = (superset: readonly string[], p: string) => superset.includes(p) || superset.includes('all');
-  if (!prev.every(p => covers(next, p))) return false;
-  return next.some(p => !covers(prev, p));
-}
-
-/**
- * A pure `set_purpose` write bumps `current_rev` and `access_epoch` by 1 while
- * keeping the data bytes identical and writing a strictly wider revision
- * purpose. When a basis/use was pinned at (rev, epoch) and the fact has since
- * been widened one or more times, follow the chain rev-by-rev and confirm
- * every hop is a monotone widening (no content edit, no narrowing, no skipped
- * rev). Returns the latest snapshot when the whole chain is a widening; else
- * returns undefined so the caller must reject.
- */
+/** Confirms every revision hop from a pinned witness is a monotone purpose widening with identical data. */
 export async function isPurposeWidenedContinuation(
-  read: AssetReader,
-  pinned: FactSnapshot,
-  expectedEpoch: string,
+  read: AssetReader, pinned: FactSnapshot, expectedEpoch: string,
 ): Promise<FactSnapshot | undefined> {
   const current = await read.fact(pinned.ref.id, { mode: 'following' });
-  if (current.ref.learner !== pinned.ref.learner || current.ref.id !== pinned.ref.id ||
-      current.type !== pinned.type) return undefined;
   const steps = current.ref.rev - pinned.ref.rev;
-  if (steps <= 0 || steps > purposeWideningStepLimit) return undefined;
-  if (BigInt(current.accessEpoch) - BigInt(expectedEpoch) !== BigInt(steps)) return undefined;
-  if (!sameJsonValue(current.value, pinned.value)) return undefined;
+  if (current.ref.learner !== pinned.ref.learner || current.ref.id !== pinned.ref.id || current.type !== pinned.type ||
+      steps <= 0 || steps > purposeWideningStepLimit || BigInt(current.accessEpoch) - BigInt(expectedEpoch) !== BigInt(steps) ||
+      !jsonDeepEqual(current.value, pinned.value)) return undefined;
   let previous = pinned;
   for (let hop = 0; hop < steps; hop++) {
     const next = hop === steps - 1 ? current
       : await read.fact(pinned.ref.id, { mode: 'pinned', rev: (pinned.ref.rev + hop + 1) as FactRef['rev'] });
-    if (next.ref.rev !== pinned.ref.rev + hop + 1 || !sameJsonValue(next.value, previous.value) ||
+    if (next.ref.rev !== pinned.ref.rev + hop + 1 || !jsonDeepEqual(next.value, previous.value) ||
         !strictlyWidens(previous.purpose, next.purpose)) return undefined;
     previous = next;
   }
   return current;
 }
 
-export function mergeTextbookBasis(previous: readonly TextbookBasis[] | undefined, added: readonly TextbookBasis[]) {
-  return parseTextbookBasis([...new Map([...(previous ?? []), ...added].map(source => [`${source.id}:${source.rev}`, source])).values()]);
-}
+export const mergeTextbookBasis = (previous: readonly TextbookBasis[] | undefined, added: readonly TextbookBasis[]) =>
+  parseTextbookBasis([...new Map([...(previous ?? []), ...added].map(s => [`${s.id}:${s.rev}`, s])).values()]);
 
 export function requireTextbookBodyBasis(body: BlockBody, basis: readonly AssetBasis[]) {
   const source = assetBodyReference(body);
-  if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type))
+  if (source && !basis.some(w => w.id === source.fact.id && w.rev === source.fact.rev && w.type === source.type)) {
     throw new Error('请先打开教材块引用的来源版本。');
+  }
 }
 
 function parseAnchor(input: unknown): TextbookAnchor {
@@ -201,11 +195,20 @@ export function parseTextbookReference(input: unknown): TextbookReference {
   if (anchor.kind === 'block' && type !== textbookPageType && type !== assetType && type !== 'capture.source') {
     throw new Error('块锚点必须指向内容资产或教材页。');
   }
-  return {
-    fact: { learner: learnerId(text(fact.learner, '学习者标识')), id: pageId(fact.id), rev: revision(fact.rev) },
-    type,
-    anchor,
-  };
+  return { fact: { learner: learnerId(text(fact.learner, '学习者标识')), id: pageId(fact.id), rev: revision(fact.rev) }, type, anchor };
+}
+
+function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boolean {
+  if (depth > 24 || !value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
+  const rec = value as Record<string, unknown>;
+  return Object.hasOwn(rec, forbidden) || Object.values(rec).some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
+}
+
+function objectData(input: unknown): JsonObject {
+  const value = record(input);
+  if (!isJson(value) || JSON.stringify(value).length > 48_000) throw new Error('块或评估声明载荷无效。');
+  return value;
 }
 
 export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
@@ -216,8 +219,7 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       return { kind: 'text', text: text(value.text, '正文') };
     case 'list':
       fields(value, 'kind', 'order');
-      if (value.order !== 'bullet' && value.order !== 'number') throw new Error('列表类型无效。');
-      return { kind: 'list', order: value.order };
+      return { kind: 'list', order: choice(value.order, ['bullet', 'number'] as const, '列表类型') };
     case 'table': {
       fields(value, 'kind', 'rows');
       const rows = list(value.rows).map(row => list(row).map(cell => text(cell, '表格单元格', true)));
@@ -233,35 +235,26 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       return { kind: 'image', source: parseTextbookReference(value.source), alt: text(value.alt, '图片说明') };
     case 'reference': {
       fields(value, 'kind', 'role', 'target', 'presentation');
-      const { role } = value;
-      if (role !== 'question' && role !== 'work' && role !== 'citation') throw new Error('引用关系无效。');
-      const { presentation } = value;
-      if (presentation !== undefined && presentation !== 'embed') throw new Error('引用展示方式无效。');
-      return { kind: 'reference', role, target: parseTextbookReference(value.target),
-        ...(presentation ? { presentation } : {}) };
+      return compact({
+        kind: 'reference' as const, role: choice(value.role, ['question', 'work', 'citation'] as const, '引用关系'),
+        target: parseTextbookReference(value.target),
+        presentation: value.presentation === undefined ? undefined : choice(value.presentation, ['embed'] as const, '引用展示方式'),
+      });
     }
     case 'related': {
       fields(value, 'kind', 'target', 'allOf');
-      const { target } = value;
-      if (target !== 'question' && target !== 'work') throw new Error('关联视图目标无效。');
-      const allOf = list(value.allOf).map(input => {
-        const criterion = record(input);
-        fields(criterion, 'field', 'id');
-        const { field } = criterion;
-        if (field !== 'knowledge' && field !== 'method' && field !== 'condition') {
-          throw new Error('关联条件字段无效。');
-        }
-        return { field, id: key(criterion.id) } as const;
+      const allOf = list(value.allOf).map(entry => {
+        const c = record(entry);
+        fields(c, 'field', 'id');
+        return { field: choice(c.field, ['knowledge', 'method', 'condition'] as const, '关联条件字段'), id: key(c.id) };
       });
       if (!allOf.length) throw new Error('关联视图必须有结构条件。');
-      return { kind: 'related', target, allOf };
+      return { kind: 'related', target: choice(value.target, ['question', 'work'] as const, '关联视图目标'), allOf };
     }
     case 'interaction': {
       fields(value, 'kind', 'view');
       const view = objectData(value.view);
-      if (containsForbiddenKey(view, 'assessment_contract')) {
-        throw new Error('交互块不得包含服务端评分契约。');
-      }
+      if (containsForbiddenKey(view, 'assessment_contract')) throw new Error('交互块不得包含服务端评分契约。');
       return { kind: 'interaction', view };
     }
     default:
@@ -272,12 +265,10 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
 export function checkTextbookTree(blocks: readonly Pick<Block, 'id' | 'parentId'>[]): void {
   const parents = new Map(blocks.map(block => [block.id, block.parentId]));
   if (parents.size !== blocks.length) throw new Error('教材块标识重复。');
-
   const checked = new Set<string>();
   for (const block of blocks) {
     const path = new Set<string>();
-    let id: string | null = block.id;
-    while (id !== null && !checked.has(id)) {
+    for (let id: string | null = block.id; id !== null && !checked.has(id);) {
       if (path.has(id)) throw new Error('教材块不能嵌套在自身或其后代中。');
       path.add(id);
       const parentId = parents.get(id);
@@ -286,19 +277,6 @@ export function checkTextbookTree(blocks: readonly Pick<Block, 'id' | 'parentId'
     }
     for (const visited of path) checked.add(visited);
   }
-}
-
-function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boolean {
-  if (depth > 24 || !value || typeof value !== 'object') return false;
-  if (Array.isArray(value)) return value.some((entry) => containsForbiddenKey(entry, forbidden, depth + 1));
-  const rec = value as Record<string, unknown>;
-  return Object.hasOwn(rec, forbidden) || Object.values(rec).some((entry) => containsForbiddenKey(entry, forbidden, depth + 1));
-}
-
-function objectData(input: unknown): JsonObject {
-  const value = record(input);
-  if (!isJson(value) || JSON.stringify(value).length > 48_000) throw new Error('块或评估声明载荷无效。');
-  return value;
 }
 
 export function parseBlockBody(input: unknown): BlockBody {
@@ -313,8 +291,8 @@ export function parseBlockBody(input: unknown): BlockBody {
 export function parseAssetBlocks(input: unknown): readonly Block[];
 export function parseAssetBlocks<Body extends TypedBody>(input: unknown, parseBody: (body: unknown) => Body): readonly Block<Body>[];
 export function parseAssetBlocks(input: unknown, parseBody: (value: unknown) => TypedBody = parseBlockBody): readonly Block<TypedBody>[] {
-  const blocks = list(input).map(input => {
-    const block = record(input);
+  const blocks = list(input).map(entry => {
+    const block = record(entry);
     fields(block, 'id', 'parentId', 'body');
     return { id: key(block.id), parentId: optionalKey(block.parentId), body: parseBody(block.body) };
   });
@@ -325,13 +303,14 @@ export function parseAssetBlocks(input: unknown, parseBody: (value: unknown) => 
 function parseUnit(value: Record<string, unknown>) {
   const title = text(value.title, '标题').trim();
   if (title.length > 240) throw new Error('标题超过 240 字。');
-  return { title, ...(value.basis === undefined ? {} : { basis: parseTextbookBasis(value.basis) }) };
+  return compact({ title, basis: value.basis === undefined ? undefined : parseTextbookBasis(value.basis) });
 }
 
 function parseTags(value: Record<string, unknown>) {
   const tags = value.tags === undefined ? undefined : list(value.tags).map(tag => text(tag, '标签').trim());
-  if (tags && (tags.length > 24 || tags.some(tag => tag.length > 120) || new Set(tags).size !== tags.length))
+  if (tags && (tags.length > 24 || tags.some(tag => tag.length > 120) || new Set(tags).size !== tags.length)) {
     throw new Error('教材标签重复或超过上限。');
+  }
   return tags ? { tags } : {};
 }
 
@@ -340,20 +319,26 @@ export function parseTextbookPage(input: unknown): TextbookPage {
   fields(value, 'title', 'blocks', 'tags', 'basis', 'updatedAt', 'updateSource', ...textbookPageStateFields);
   const blocks = parseAssetBlocks(value.blocks, parseTextbookBlockBody);
   const { updatedAt } = value;
-  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) throw new Error('教材更新时间无效。');
-  return { ...parseUnit(value), blocks, ...parseTags(value), ...parseTextbookPageState(value, blocks),
-    ...(updatedAt ? { updatedAt } : {}), ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }) };
+  if (updatedAt !== undefined && (typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)))) {
+    throw new Error('教材更新时间无效。');
+  }
+  return {
+    ...parseUnit(value), blocks, ...parseTags(value), ...parseTextbookPageState(value, blocks),
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(value.updateSource === undefined ? {} : { updateSource: textbookUpdateSource(value.updateSource) }),
+  };
 }
 
 export function parseAsset(input: unknown): Asset {
   const value = record(input);
-  const kind = assetKinds.find(kind => kind === value.kind);
-  if (!kind) throw new Error('内容资产类别无效。');
+  const kind = choice(value.kind, assetKinds, '内容资产类别');
   const common = ['kind', 'title', 'blocks', 'basis'];
   if (kind === 'discipline') {
     fields(value, ...common, 'tags', 'discipline_context');
-    return { kind, ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value),
-      ...(value.discipline_context === undefined ? {} : { discipline_context: parseDisciplineContext(value.discipline_context) }) };
+    return {
+      kind, ...parseUnit(value), blocks: parseAssetBlocks(value.blocks), ...parseTags(value),
+      ...(value.discipline_context === undefined ? {} : { discipline_context: parseDisciplineContext(value.discipline_context) }),
+    };
   }
   if (kind === 'concept' || kind === 'method' || kind === 'archetype') {
     fields(value, ...common, 'tags', 'aliases', 'embedding', 'merged_into', 'mergedInto', 'kliProfile');
@@ -372,16 +357,17 @@ export function parseAsset(input: unknown): Asset {
   fields(value, ...common, 'promptBlockId', 'response_schema', 'assessment_contract');
   const blocks = parseAssetBlocks(value.blocks);
   const promptBlockId = key(value.promptBlockId);
-  if (blocks.length > 128 || !blocks.some(block => block.id === promptBlockId && block.body.kind === 'text'))
-    throw new Error('题目需要一个固定题干块。');
-  function contract(input: unknown) {
-    const rows = list(input);
+  if (blocks.length > 128 || !blocks.some(b => b.id === promptBlockId && b.body.kind === 'text')) throw new Error('题目需要一个固定题干块。');
+  const contract = (raw: unknown) => {
+    const rows = list(raw);
     if (!rows.length || rows.length > 32) throw new Error('题目评估声明需要 1–32 项。');
     return rows.map(objectData);
-  }
-  return { kind, ...parseUnit(value), blocks, promptBlockId,
+  };
+  return {
+    kind, ...parseUnit(value), blocks, promptBlockId,
     ...(value.response_schema === undefined ? {} : { response_schema: contract(value.response_schema) }),
-    ...(value.assessment_contract === undefined ? {} : { assessment_contract: contract(value.assessment_contract) }) };
+    ...(value.assessment_contract === undefined ? {} : { assessment_contract: contract(value.assessment_contract) }),
+  };
 }
 
 export function textbookPageFrom(fact: FactSnapshot): TextbookPage {
@@ -392,9 +378,7 @@ export function textbookPageFrom(fact: FactSnapshot): TextbookPage {
 export function locateTextbookBlock<Body extends BlockBody>(blocks: readonly Block<Body>[], blockId: string) {
   const index = blocks.findIndex(block => block.id === blockId);
   const block = blocks[index];
-  if (!block) return null;
-  const siblingIndex = blocks.slice(0, index).filter(sibling => sibling.parentId === block.parentId).length;
-  return { block, siblingIndex };
+  return block ? { block, siblingIndex: blocks.slice(0, index).filter(s => s.parentId === block.parentId).length } : null;
 }
 
 function blockAt(fact: FactSnapshot, blockId: string) {
@@ -405,18 +389,11 @@ function blockAt(fact: FactSnapshot, blockId: string) {
 
 async function pinnedFact(read: AssetReader, ref: FactRef): Promise<FactSnapshot> {
   const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
-  if (fact.ref.learner !== ref.learner || fact.ref.id !== ref.id || fact.ref.rev !== ref.rev) {
-    throw new Error('引用与打开的事实版本不一致。');
-  }
+  if (fact.ref.learner !== ref.learner || fact.ref.id !== ref.id || fact.ref.rev !== ref.rev) throw new Error('引用与打开的事实版本不一致。');
   return fact;
 }
 
-export async function openTextbookBlock(
-  read: AssetReader,
-  ref: FactRef,
-  blockId: string,
-  mode: 'pinned' | 'following' = 'pinned',
-) {
+export async function openTextbookBlock(read: AssetReader, ref: FactRef, blockId: string, mode: 'pinned' | 'following' = 'pinned') {
   const original = blockAt(await pinnedFact(read, ref), blockId);
   if (mode === 'pinned') return original;
   const seen = new Set<string>();
@@ -437,16 +414,15 @@ export async function openAssetReference(read: AssetReader, reference: AssetRefe
   const fact = await pinnedFact(read, reference.fact);
   if (fact.type !== reference.type) throw new Error('引用的事实类型不符。');
   if (anchor.kind === 'block') {
-    const blocks = fact.type === 'capture.source'
-      ? list(record(record(fact.value).unit).blocks).map(record)
+    const blocks = fact.type === 'capture.source' ? list(record(record(fact.value).unit).blocks).map(record)
       : fact.type === assetType ? parseAsset(fact.value).blocks : textbookPageFrom(fact).blocks;
     if (!blocks.some(block => block.id === anchor.blockId)) throw new AssetBasisError(`内容块不存在：${anchor.blockId}`);
   }
   if (anchor.kind === 'path') {
     let fragment: unknown = fact.value;
     for (const part of anchor.path) {
-      if (typeof fragment !== 'object' || fragment === null
-        || (Array.isArray(fragment) && !/^(0|[1-9][0-9]*)$/.test(part)) || !Object.hasOwn(fragment, part)) {
+      if (typeof fragment !== 'object' || fragment === null ||
+          (Array.isArray(fragment) && !/^(0|[1-9][0-9]*)$/.test(part)) || !Object.hasOwn(fragment, part)) {
         throw new Error('引用的事实片段不存在。');
       }
       fragment = Reflect.get(fragment, part);
@@ -455,9 +431,8 @@ export async function openAssetReference(read: AssetReader, reference: AssetRefe
   return { ref: fact.ref, type: fact.type, anchor, accessEpoch: fact.accessEpoch };
 }
 
-export function assetBodyReference(body: BlockBody) {
-  return body.kind === 'image' || body.kind === 'sharedMaterial' ? body.source : body.kind === 'reference' ? body.target : null;
-}
+export const assetBodyReference = (body: BlockBody) =>
+  body.kind === 'image' || body.kind === 'sharedMaterial' ? body.source : body.kind === 'reference' ? body.target : null;
 
 export async function verifyAssetBlockReference(ctx: AssetReadContext, body: BlockBody) {
   const reference = assetBodyReference(body);
@@ -472,16 +447,12 @@ export function questionAsset(value: unknown): QuestionAsset {
   return asset;
 }
 
-export function freezeQuestionAssessment(asset: QuestionAsset, { id, rev }: Pick<FactRef, 'id' | 'rev'>) {
+export const freezeQuestionAssessment = (asset: QuestionAsset, { id, rev }: Pick<FactRef, 'id' | 'rev'>) => {
   const ref = { id, rev };
-  return { releaseRef: ref, items: [{ itemId: 'question', promptRef: ref,
-    ...bindQuestionAssessment(asset.response_schema, asset.assessment_contract, ref),
-  }] };
-}
+  return { releaseRef: ref, items: [{ itemId: 'question', promptRef: ref, ...bindQuestionAssessment(asset.response_schema, asset.assessment_contract, ref) }] };
+};
 
-type QuestionSource =
-  | ({ readonly mode: 'pinned' } & AssetBasis)
-  | ({ readonly mode: 'following' } & FactRevisionBasis);
+type QuestionSource = ({ readonly mode: 'pinned' } & AssetBasis) | ({ readonly mode: 'following' } & FactRevisionBasis);
 
 /** Frozen bank items expose their licensed question and source versions as Asset witnesses. */
 export function frozenBankQuestionBasis(input: unknown) {
@@ -518,44 +489,43 @@ export async function checkSharedMaterialProvenance(read: AssetReader, witnesses
   const checked = new Set<string>();
   while (pending.length) {
     const witness = pending.pop()!;
-    const key = `${witness.id}:${witness.rev}`;
-    if (checked.has(key)) continue;
+    const k = `${witness.id}:${witness.rev}`;
+    if (checked.has(k)) continue;
     if (checked.size >= assetBasisLimit) throw new AssetBasisError('共享材料来源层级超过上限。');
-    checked.add(key);
-    const current = await read.fact(witness.id, { mode: 'following' });
-    if (current.type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
+    checked.add(k);
+    if ((await read.fact(witness.id, { mode: 'following' })).type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
     await checkTextbookBasis(read, [witness]);
     const pinned = await read.fact(witness.id, { mode: 'pinned', rev: witness.rev });
     let parents: QuestionSource[];
-    try { parents = questionSources(pinned); }
-    catch { throw new AssetBasisError('共享材料上游依据无效。'); }
+    try {
+      parents = questionSources(pinned);
+    } catch {
+      throw new AssetBasisError('共享材料上游依据无效。');
+    }
     for (const parent of parents) {
-      if (parent.mode === 'pinned') {
-        pending.push(parent);
-      } else {
+      if (parent.mode === 'pinned') pending.push(parent);
+      else {
         const opened = await read.fact(parent.id, { mode: 'following' });
-        if (opened.ref.rev !== parent.rev || opened.accessEpoch !== parent.epoch) {
-          throw new AssetBasisError('共享材料上游依据已变更。');
-        }
+        if (opened.ref.rev !== parent.rev || opened.accessEpoch !== parent.epoch) throw new AssetBasisError('共享材料上游依据已变更。');
       }
     }
   }
 }
 
-export async function checkQuestionTeachingSources(read: AssetReader, asset: Pick<QuestionAsset, 'basis'>,
-  grantOnly?: (id: FactId, before: Revision, after: Revision) => Promise<boolean>) {
+export async function checkQuestionTeachingSources(
+  read: AssetReader, asset: Pick<QuestionAsset, 'basis'>,
+  grantOnly?: (id: FactId, before: Revision, after: Revision) => Promise<boolean>,
+) {
   const pending: QuestionSource[] = (asset.basis ?? []).map(source => ({ mode: 'pinned', ...source }));
   const checked = new Map<string, FactSnapshot>();
   const unavailable = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
-
   while (pending.length) {
     let source = pending.pop()!;
-    const key = `${source.mode}:${source.id}:${source.rev}`;
-    const previous = checked.get(key);
+    const k = `${source.mode}:${source.id}:${source.rev}`;
+    const previous = checked.get(k);
     if (!previous && checked.size >= assetBasisLimit) throw unavailable();
     let fact = previous ?? await read.fact(source.id, source.mode === 'pinned'
-      ? { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' }
-      : { mode: 'following' });
+      ? { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' } : { mode: 'following' });
     if (grantOnly && (fact.ref.rev !== source.rev || fact.accessEpoch !== source.epoch)) {
       const current = source.mode === 'following' ? fact : await read.fact(source.id, { mode: 'following' });
       await read.fact(source.id, { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' });
@@ -565,28 +535,26 @@ export async function checkQuestionTeachingSources(read: AssetReader, asset: Pic
       fact = current;
     }
     if (fact.ref.id !== source.id || fact.ref.rev !== source.rev || fact.accessEpoch !== source.epoch ||
-        (source.mode === 'pinned' && fact.type !== source.type) ||
-        (!fact.purpose.includes('teaching') && !fact.purpose.includes('all'))) throw unavailable();
+        (source.mode === 'pinned' && fact.type !== source.type) || !hasPurpose(fact.purpose, 'teaching')) throw unavailable();
     if (previous) continue;
-
-    checked.set(key, fact);
-    try { pending.push(...questionSources(fact)); }
-    catch { throw unavailable(); }
+    checked.set(k, fact);
+    try {
+      pending.push(...questionSources(fact));
+    } catch {
+      throw unavailable();
+    }
   }
 }
 
 export async function refreshPurposeOnlyTeachingSources(
-  read: AssetReader,
-  sources: NonNullable<QuestionAsset['basis']>,
+  read: AssetReader, sources: NonNullable<QuestionAsset['basis']>,
 ): Promise<NonNullable<QuestionAsset['basis']>> {
   return Promise.all(sources.map(async source => {
     const current = await read.fact(source.id, { mode: 'following' });
     if (current.ref.rev === source.rev && current.accessEpoch === source.epoch) return source;
     const prior = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
-    if (current.type !== source.type || current.ref.rev <= source.rev ||
-        BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
-        JSON.stringify(current.value) !== JSON.stringify(prior.value) ||
-        (!current.purpose.includes('teaching') && !current.purpose.includes('all'))) {
+    if (current.type !== source.type || current.ref.rev <= source.rev || BigInt(current.accessEpoch) <= BigInt(source.epoch) ||
+        !jsonDeepEqual(current.value, prior.value) || !hasPurpose(current.purpose, 'teaching')) {
       throw new AssetBasisError('题目来源未授权教学用途或依据已变化。');
     }
     return { ...source, rev: current.ref.rev, epoch: current.accessEpoch };
@@ -599,138 +567,29 @@ export function questionPrompt(asset: QuestionAsset) {
   return body.text;
 }
 
-export function assetSummary(asset: Pick<Asset, 'blocks'>, limit = 200): string | null {
-  const content = asset.blocks
-    .map(block => block.body.kind === 'text' ? block.body.text : block.body.kind === 'formula' ? block.body.latex : '')
-    .filter(Boolean)
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return content ? content.slice(0, limit) : null;
-}
-
-export type QuestionSolutionFields = {
-  readonly answer?: string;
-  readonly rubric?: string;
-};
-
-const answerLabelPattern = /^(?:参考答案|标准答案|答案)\s*[：:]\s*(.*)$/;
-const rubricLabelPattern = /^(?:评分要点|评分标准|解析|解题思路|要点|说明)\s*[：:]\s*(.*)$/;
-
-/** Unclassified sibling text/formulas are legacy grading notes. Author public additions
- * under the designated prompt. Solution markers make the entire branch private. */
-export function publicQuestionBlocks(asset: QuestionAsset): readonly Block[] {
-  const byId = new Map(asset.blocks.map(block => [block.id, block]));
-  function isPublic(block: Block): boolean {
-    if (block.id === asset.promptBlockId) return true;
-    if (/(?:^|[-_.:])(?:ans|answers?|solutions?|rubrics?|explanation|hints?)(?:$|[-_.:\d])/i.test(block.id)) return false;
-    const body = block.body;
-    const texts = body.kind === 'text' ? [body.text] : body.kind === 'formula' ? [body.latex]
-      : body.kind === 'table' ? body.rows.flat() : body.kind === 'image' ? [body.alt] : [];
-    if (texts.some(value => value.split(/\r?\n/).some(line =>
-      answerLabelPattern.test(line.trim()) || rubricLabelPattern.test(line.trim())))) return false;
-    if (block.parentId === null) return body.kind === 'table' || body.kind === 'image' ||
-      body.kind === 'interaction' || body.kind === 'sharedMaterial' || body.kind === 'reference';
-    const parent = byId.get(block.parentId);
-    return !!parent && (parent.id === asset.promptBlockId || (parent.parentId !== null && isPublic(parent)));
-  }
-  return asset.blocks.filter(isPublic);
-}
-
-export function questionSolutionFields(asset: QuestionAsset): QuestionSolutionFields {
-  const answerParts: string[] = [];
-  const rubricParts: string[] = [];
-  const publicIds = new Set(publicQuestionBlocks(asset).map(block => block.id));
-  for (const block of asset.blocks) {
-    if (publicIds.has(block.id)) continue;
-    const raw = block.body.kind === 'text' ? block.body.text : block.body.kind === 'formula' ? block.body.latex : '';
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    let section: 'answer' | 'rubric' | null = null;
-    const blockAnswers: string[] = [];
-    const blockRubrics: string[] = [];
-    for (const line of trimmed.split(/\r?\n/)) {
-      const answerMatch = answerLabelPattern.exec(line.trim());
-      if (answerMatch) {
-        section = 'answer';
-        if (answerMatch[1]?.trim()) blockAnswers.push(answerMatch[1].trim());
-        continue;
-      }
-      const rubricMatch = rubricLabelPattern.exec(line.trim());
-      if (rubricMatch) {
-        section = 'rubric';
-        if (rubricMatch[1]?.trim()) blockRubrics.push(rubricMatch[1].trim());
-        continue;
-      }
-      if (section === 'answer' && line.trim()) blockAnswers.push(line.trim());
-      else if (section === 'rubric' && line.trim()) blockRubrics.push(line.trim());
-    }
-    if (blockAnswers.length || blockRubrics.length) {
-      if (blockAnswers.length) answerParts.push(blockAnswers.join('\n'));
-      if (blockRubrics.length) rubricParts.push(blockRubrics.join('\n'));
-    } else if (block.id === 'answer' || block.id === 'solution') {
-      answerParts.push(trimmed);
-    } else {
-      rubricParts.push(trimmed);
-    }
-  }
-  const answer = answerParts.join('\n').trim().slice(0, 4000);
-  const rubric = rubricParts.join('\n').trim().slice(0, 8000);
-  return { ...(answer ? { answer } : {}), ...(rubric ? { rubric } : {}) };
-}
-
-export type QuickPaperDraftQuestion = {
-  readonly kind: string;
-  readonly prompt: string;
-  readonly rubric?: string | undefined;
-  readonly answers?: readonly string[] | undefined;
-  readonly explanation?: string | null | undefined;
-  readonly sharedMaterials?: readonly JsonObject[] | undefined;
-  readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } | undefined;
-};
-
 export function buildSubQuestionAsset(input: {
   readonly learner: FactRef['learner'];
   readonly parent: { readonly id: FactRef['id']; readonly rev: FactRef['rev']; readonly accessEpoch: string };
-  readonly title: string;
-  readonly prompt: string;
-  readonly answer?: string;
-  readonly rubric?: string;
+  readonly title: string; readonly prompt: string; readonly answer?: string; readonly rubric?: string;
 }): QuestionAsset {
   const answerText = [
     input.answer?.trim() ? `参考答案：${input.answer.trim()}` : '',
     input.rubric?.trim() ? `评分要点：${input.rubric.trim()}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  ].filter(Boolean).join('\n');
   return {
-    kind: 'question',
-    title: input.title,
-    promptBlockId: 'prompt',
+    kind: 'question', title: input.title, promptBlockId: 'prompt',
     basis: [{ id: input.parent.id, rev: input.parent.rev, epoch: input.parent.accessEpoch, type: assetType }],
     blocks: [
-      {
-        id: 'shared-stem',
-        parentId: null,
-        body: {
-          kind: 'sharedMaterial',
-          source: {
-            fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev },
-            type: assetType,
-            anchor: { kind: 'block', blockId: 'prompt' },
-          },
-        },
-      },
+      { id: 'shared-stem', parentId: null, body: { kind: 'sharedMaterial', source: {
+        fact: { learner: input.learner, id: input.parent.id, rev: input.parent.rev }, type: assetType, anchor: { kind: 'block', blockId: 'prompt' },
+      } } },
       { id: 'prompt', parentId: null, body: { kind: 'text', text: input.prompt } },
       ...(answerText ? [{ id: 'answer', parentId: null, body: { kind: 'text' as const, text: answerText } }] : []),
     ],
   };
 }
 
-export async function resolveQuestionSharedMaterials(
-  read: AssetReader,
-  asset: QuestionAsset,
-): Promise<readonly JsonObject[]> {
+export async function resolveQuestionSharedMaterials(read: AssetReader, asset: QuestionAsset): Promise<readonly JsonObject[]> {
   const out: JsonObject[] = [];
   for (const block of publicQuestionBlocks(asset)) {
     if (block.body.kind !== 'sharedMaterial') continue;
@@ -741,129 +600,19 @@ export async function resolveQuestionSharedMaterials(
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
       if (fact.type !== type) continue;
       if (fact.accessEpoch !== basis.epoch && !(await isPurposeWidenedContinuation(read, fact, basis.epoch))) continue;
-      if (fact.type === assetType) {
-        const material = parseAsset(fact.value);
-        if (material.kind === 'question') {
-          if (anchor.kind === 'path' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId)) continue;
-          const textValue = questionPrompt(material);
-          if (textValue.trim()) {
-            out.push({
-              blockId: block.id,
-              title: material.title,
-              source: { id: ref.id, rev: ref.rev, type, epoch: basis.epoch },
-              pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue.trim() }],
-            });
-          }
-        }
+      if (fact.type !== assetType) continue;
+      const material = parseAsset(fact.value);
+      if (material.kind !== 'question' || anchor.kind === 'path' || (anchor.kind === 'block' && anchor.blockId !== material.promptBlockId)) continue;
+      const textValue = questionPrompt(material).trim();
+      if (textValue) {
+        out.push({
+          blockId: block.id, title: material.title, source: { id: ref.id, rev: ref.rev, type, epoch: basis.epoch },
+          pieces: [{ blockId: anchor.kind === 'block' ? anchor.blockId : material.promptBlockId, text: textValue }],
+        });
       }
     } catch {
       // Unreadable or revoked shared material is skipped gracefully.
     }
   }
   return out;
-}
-
-export function formatQuestionPromptWithSharedMaterials(
-  question: { readonly prompt: string; readonly sharedMaterials?: readonly JsonObject[] | undefined },
-): string {
-  const sections: string[] = [];
-  for (const entry of question.sharedMaterials ?? []) {
-    const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : '';
-    const pieces = Array.isArray(entry.pieces)
-      ? entry.pieces
-          .map(p => (p && typeof p === 'object' && !Array.isArray(p) && typeof (p as { text?: unknown }).text === 'string'
-            ? (p as { text: string }).text.trim() : ''))
-          .filter(Boolean)
-      : [];
-    if (pieces.length) sections.push(title ? `【共用材料：${title}】\n${pieces.join('\n')}` : `【共用材料】\n${pieces.join('\n')}`);
-  }
-  return sections.length ? `${sections.join('\n\n')}\n\n【本题设问】\n${question.prompt}` : question.prompt;
-}
-
-export function applyAssetQuestionSolutions<Q extends QuickPaperDraftQuestion>(
-  draft: { readonly title: string; readonly questions: readonly Q[] },
-  solutions: ReadonlyMap<string, QuestionSolutionFields>,
-): { readonly title: string; readonly questions: (Q | QuickPaperDraftQuestion)[] } {
-  return {
-    title: draft.title,
-    questions: draft.questions.map((question): Q | QuickPaperDraftQuestion => {
-      const ref = question.sourceQuestionRef;
-      if (!ref) return question;
-      const solution = solutions.get(ref.id);
-      if (!solution || (!solution.answer && !solution.rubric)) return question;
-      const shared = question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {};
-      if (solution.rubric) {
-        const rubric = solution.answer ? `参考答案：${solution.answer}\n评分要点：${solution.rubric}` : solution.rubric;
-        return { kind: 'rubric', prompt: question.prompt, rubric: rubric.slice(0, 8000), ...(solution.answer ? { explanation: solution.answer } : {}), ...shared, sourceQuestionRef: ref };
-      }
-      return { kind: 'exact', prompt: question.prompt, answers: [solution.answer!], ...shared, sourceQuestionRef: ref };
-    }),
-  };
-}
-
-export type AssetWorkspaceDisplay = {
-  readonly title: string;
-  readonly excerpt: string;
-  readonly text: string;
-  readonly kind?: string;
-  readonly tags?: readonly string[];
-  readonly question?: { prompt: string; answer?: string; rubric?: string };
-};
-
-function cleanDisplayText(raw: string): string {
-  return raw.replace(/\u0000/g, '');
-}
-
-function compactExcerpt(raw: string, limit = 240): string {
-  const compact = cleanDisplayText(raw).replace(/\s+/g, ' ').trim();
-  return compact.length > limit ? compact.slice(0, limit) + '…' : compact;
-}
-
-function renderAssetBlocks(blocks: readonly Block[]): string {
-  return blocks.flatMap(({ body }) => {
-    if (body.kind === 'text') return [body.text];
-    if (body.kind === 'formula') return [body.latex];
-    if (body.kind === 'table') return body.rows.map(row => row.join(' ｜ '));
-    return [];
-  }).filter(Boolean).join('\n\n');
-}
-
-export function assetWorkspaceDisplay(value: unknown): AssetWorkspaceDisplay {
-  const asset = parseAsset(value);
-  if (asset.kind === 'question') {
-    const prompt = questionPrompt(asset);
-    const { answer, rubric } = questionSolutionFields(asset);
-    const text = cleanDisplayText([
-      prompt,
-      answer ? `参考答案\n${answer}` : '',
-      rubric ? `评分要点\n${rubric}` : '',
-    ].filter(Boolean).join('\n\n'));
-    return {
-      title: asset.title, kind: 'question', text, excerpt: compactExcerpt(prompt || asset.title),
-      question: { prompt, ...(answer ? { answer } : {}), ...(rubric ? { rubric } : {}) },
-    };
-  }
-  if (asset.kind === 'discipline') {
-    const ctx = asset.discipline_context;
-    const parts = [
-      ctx?.learningScope ? `学习范围：${ctx.learningScope}` : '',
-      ctx?.mastery ? `掌握标准：${ctx.mastery}` : '',
-      ctx?.assessment?.length ? `评估方式：${ctx.assessment.join('；')}` : '',
-      ctx?.boundaries?.length ? `教学边界：${ctx.boundaries.join('；')}` : '',
-      renderAssetBlocks(asset.blocks),
-    ].filter(Boolean);
-    const text = cleanDisplayText(parts.join('\n\n') || asset.title);
-    return { title: asset.title, kind: 'discipline', text, excerpt: compactExcerpt(text), ...(asset.tags ? { tags: asset.tags } : {}) };
-  }
-  if (asset.kind === 'concept' || asset.kind === 'method' || asset.kind === 'archetype') {
-    const body = renderAssetBlocks(asset.blocks);
-    const aliases = asset.aliases.length ? `别名：${asset.aliases.join('、')}` : '';
-    const text = cleanDisplayText([body, aliases].filter(Boolean).join('\n\n') || asset.title);
-    return { title: asset.title, kind: asset.kind, text, excerpt: compactExcerpt(body || text), ...(asset.tags ? { tags: asset.tags } : {}) };
-  }
-  const body = cleanDisplayText(renderAssetBlocks(asset.blocks) || asset.title);
-  return {
-    title: asset.title, ...(asset.kind === 'textbook' ? { kind: 'page' } : {}),
-    text: body, excerpt: compactExcerpt(body), ...(asset.tags ? { tags: asset.tags } : {}),
-  };
 }

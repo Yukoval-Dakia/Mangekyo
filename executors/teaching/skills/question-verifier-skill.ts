@@ -1,9 +1,6 @@
 import { runDualBlindSolve, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
-import {
-  mapAgentErrorToTeachingError, resolveBackgroundProvider,
-  type BackgroundLlmProvider, type BackgroundLlmTransport,
-} from '../authoring-shared.ts';
+import { mapAgentErrorToTeachingError, resolveBackgroundProvider, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import { answersEquivalent, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 
 export { answersEquivalent, numericAnswerValue, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
@@ -21,10 +18,8 @@ export type QuestionVerificationDraft = {
   readonly title: string; readonly prompt: string; readonly answer: string;
   readonly pythonCheck?: string; readonly partAnswers?: readonly string[]; readonly partPythonChecks?: readonly string[];
 };
-export type QuestionVerificationOptions = {
-  readonly verify?: boolean; readonly provider?: BackgroundLlmProvider | null;
-  readonly requestId?: string; readonly timeoutMs?: number;
-  readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal; readonly pythonVerifier?: PythonCheckVerifier;
+export type QuestionVerificationOptions = Omit<BackgroundSkillOptions, 'maxTokens' | 'now'> & {
+  readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
 };
 
 const SOLVER_MAX_TOKENS = 700;

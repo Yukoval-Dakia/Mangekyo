@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { compileArtifact, type Artifact, type InteractiveArtifact, type ViewNode } from '../../../shared/presentation/index.ts';
 import { isRecord } from '../../../shared/presentation/schema.ts';
-import { Disclosure } from '../components/Disclosure';
+import { Disclosure } from '../ui/Disclosure';
 import MathText from '../math-text';
 import { ArtifactView } from './ArtifactView';
 import './concept-visual-stage.css';

@@ -1,6 +1,4 @@
-import type { Json, JsonObject } from '../declarations/types.ts';
-
-type CanonicalObject = { readonly [key: string]: Json };
+import type { Json } from '../declarations/types.ts';
 
 function plainPrototype(value: object): boolean {
   return Object.getPrototypeOf(value) === Object.prototype;
@@ -55,8 +53,4 @@ export function canonicalizeJson(value: Json, options?: CanonicalJsonOptions): J
 
 export function canonicalJsonString(value: unknown, options?: CanonicalJsonOptions): string {
   return JSON.stringify(canonicalize(value, [], options?.omitUndefined ?? false));
-}
-
-export function jsonEnvelope(value: JsonObject): string {
-  return canonicalJsonString(value);
 }

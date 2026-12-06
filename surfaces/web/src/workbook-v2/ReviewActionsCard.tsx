@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Disclosure } from '../components/Disclosure';
+import { Disclosure } from '../ui/Disclosure';
 import MathText from '../math-text.tsx';
 import { Button, Chip } from '../ui';
 import { reevaluateGradeAppeal, saveSelfEvaluation, submitGradeAppeal } from './api.ts';
@@ -104,12 +104,12 @@ export function ReviewActionsCard({ paperId, attemptId, itemId, self, appeal, su
               {resolution?.score && ` 得分 ${resolution.score.earned} / ${resolution.score.maximum}`}
             </p>
             {resolution ? <MathText text={resolution.rationale} /> : appeal.status === 'pending' && <p>{appeal.message}</p>}
-            <Disclosure variant="inline" summary="查看原判记录">
+            <Disclosure variant="inline" lazy={false} summary="查看原判记录">
               <GradeRecord entry={appeal} />
               <p className="wbv2-feedback-label">申诉理由</p>
               <MathText text={appeal.reason} />
               {appeal.history.map((entry, index) => index === currentHistoryIndex ? null : (
-                <Disclosure variant="inline" key={`${entry.submittedAt}:${index}`}
+                <Disclosure variant="inline" lazy={false} key={`${entry.submittedAt}:${index}`}
                   summary={`此前申诉记录 #${index + 1}`}>
                   <GradeRecord entry={entry} />
                   {entry.status === 'resolved' && <MathText text={outcomeLabels[entry.resolution.outcome] + ' · ' + entry.resolution.rationale} />}

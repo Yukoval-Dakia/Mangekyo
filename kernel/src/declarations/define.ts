@@ -3,15 +3,10 @@ import type { Json, JsonObject, ValueSchema } from './types.ts';
 export type DeclarationKind = 'fact' | 'slot' | 'command' | 'deriver';
 const declarationKind = Symbol.for('@mangekyo/kernel.declaration.v1');
 
-type Declaration<Kind extends DeclarationKind> = {
-  readonly [declarationKind]: Kind;
-};
-
 const typeName = /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/;
 export const slotTypePattern = /^[a-z][a-zA-Z0-9]*(?:_[a-z0-9]+)*(?:\.[a-z][a-zA-Z0-9]*(?:_[a-z0-9]+)*)+$/;
 const moduleName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const deriverName = /^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/;
-const jsonPointer = /^(?:\/(?:[^~/]|~0|~1)*)*$/;
 
 function assertName(value: string, pattern: RegExp, label: string): void {
   if (!pattern.test(value)) {
@@ -146,17 +141,6 @@ export function declarationOf(value: unknown, kind: DeclarationKind | 'module'):
     throw new Error(`Expected a ${kind} declaration`);
   }
   return candidate;
-}
-
-export function validateCorrectableFields<Value>(
-  definition: FactDefinition<Value>,
-  fact: unknown,
-): readonly string[] {
-  const fields = definition.correctableFields?.(definition.schema.parse(fact)) ?? [];
-  for (const field of fields) {
-    if (!jsonPointer.test(field)) throw new Error(`Invalid JSON Pointer: ${field}`);
-  }
-  return fields;
 }
 
 export function isJson(value: unknown): value is Json {

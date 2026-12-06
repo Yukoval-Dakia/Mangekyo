@@ -3,5 +3,6 @@ packages:
   - packages/*
   - modules/*
   - executors/*
+  - ops/*
   - surfaces/*
   - runtime/*

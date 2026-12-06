@@ -1,14 +1,12 @@
 @layer surfaces {
-  .tb-reading-layout,
-  .tb-reader-frame {
+  .tb-reading-layout {
     display: flex;
     align-items: flex-start;
     gap: 16px;
     min-width: 0;
   }
 
-  .tb-reading-layout > main,
-  .tb-reader-frame > main {
+  .tb-reading-layout > main {
     flex: 1 1 0;
     min-width: 0;
   }
@@ -191,15 +189,13 @@
 
   @media (max-width: 959px) {
     .tb-reading-layout,
-    .tb-reader-frame,
     .tb-workspace > div:has(> .ro-rail) {
       flex-direction: column;
       align-items: stretch;
       gap: 12px;
     }
 
-    .tb-reading-layout > main,
-    .tb-reader-frame > main {
+    .tb-reading-layout > main {
       flex: none;
       width: 100%;
     }

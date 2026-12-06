@@ -2,7 +2,7 @@ import { FactNotFoundError, factId, type FactId, type FactSnapshot, type Revisio
 import { assetType, checkTextbookBasis, isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext } from './asset.ts';
 import { pushMapValue } from './content-guard.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
-import { fields, key, list, pageId, record, revision, text } from './parse.ts';
+import { choice, compact, dedupeStrings, fields, hasPurpose, key, list, pageId, record, revision, text, tick, unitInterval } from './parse.ts';
 
 export const knowledgeEdgeType = 'content.knowledgeEdge';
 export const createKnowledgeEdgeCommand = 'content.createKnowledgeEdge';
@@ -11,77 +11,66 @@ export const withdrawKnowledgeEdgeCommand = 'content.withdrawKnowledgeEdge';
 export const knowledgeEdgeEvidenceType = 'content.knowledgeEdgeEvidence';
 export const workspaceEntryType = 'activity.workspaceEntry';
 
-export const knowledgeEdgeKinds = [
-  'prereq_of',
-  'part_of',
-  'contrasts_with',
-  'targets_concept',
-  'variant_of',
-  'derived_from',
-  'explains',
-  'addresses_pitfall',
-  'supersedes',
-  'prerequisite',
-  'successor',
-  'confusable',
-  'transfer',
-  'maps_to_chapter',
-  'instance_of',
-  'references',
-  'supports',
-  'contradicts',
-  'related_to',
-  'encompasses',
-  'shares_motif',
-] as const;
+const canonicalEdgeLabels = {
+  prereq_of: '前置概念', part_of: '组成部分', contrasts_with: '对比', targets_concept: '考查概念',
+  variant_of: '变式', derived_from: '推导自', explains: '讲解', addresses_pitfall: '纠正常见错误',
+  supersedes: '替代', successor: '后续概念', confusable: '容易混淆', transfer: '迁移应用',
+  maps_to_chapter: '对应章节', instance_of: '实例', references: '引用', supports: '支持',
+  contradicts: '矛盾', related_to: '相关', encompasses: '涵盖/包含', shares_motif: '共享母题',
+} as const;
+export const knowledgeEdgeLabels = { ...canonicalEdgeLabels, prerequisite: canonicalEdgeLabels.prereq_of } as const;
+export type KnowledgeEdgeKind = keyof typeof knowledgeEdgeLabels;
+export const knowledgeEdgeKinds = Object.keys(knowledgeEdgeLabels) as readonly KnowledgeEdgeKind[];
 
-export type KnowledgeEdgeKind = (typeof knowledgeEdgeKinds)[number];
-export const knowledgeEdgeLabels: Record<KnowledgeEdgeKind, string> = {
-  prereq_of: '前置概念', prerequisite: '前置概念', part_of: '组成部分', contrasts_with: '对比',
-  targets_concept: '考查概念', variant_of: '变式', derived_from: '推导自', explains: '讲解',
-  addresses_pitfall: '纠正常见错误', supersedes: '替代', successor: '后续概念', confusable: '容易混淆',
-  transfer: '迁移应用', maps_to_chapter: '对应章节', instance_of: '实例', references: '引用',
-  supports: '支持', contradicts: '矛盾', related_to: '相关',
-  encompasses: '涵盖/包含', shares_motif: '共享母题',
-};
 export const prerequisiteDagEdgeKinds = ['prereq_of', 'prerequisite', 'successor', 'part_of'] as const;
 export type PrerequisiteDagEdgeKind = (typeof prerequisiteDagEdgeKinds)[number];
 const prerequisiteDagEdgeKindSet: ReadonlySet<string> = new Set(prerequisiteDagEdgeKinds);
-
-export function isPrerequisiteDagEdgeKind(kind: KnowledgeEdgeKind): kind is PrerequisiteDagEdgeKind {
-  return prerequisiteDagEdgeKindSet.has(kind);
-}
+export const isPrerequisiteDagEdgeKind = (kind: KnowledgeEdgeKind): kind is PrerequisiteDagEdgeKind => prerequisiteDagEdgeKindSet.has(kind);
 
 const knowledgeEndpointKinds = ['concept', 'question', 'method', 'archetype', 'note', 'source', 'chapter', 'work', 'claim'] as const;
 export type KnowledgeEndpointKind = (typeof knowledgeEndpointKinds)[number];
-
-const endpointKindsByFactType: Readonly<Record<string, KnowledgeEndpointKind>> = {
-  'content.textbookPage': 'chapter',
-  'capture.source': 'source',
-  'activity.intakeDocument': 'source',
-  'activity.organizerNote': 'note',
-  'activity.workbookAttempt': 'work',
-  'activity.retentionPosttestSubmission': 'work',
-  'activity.recallSubmission': 'work',
-  'activity.studyRecord': 'work',
-  'companion.claim': 'claim',
-  'companion.memoryAssertion': 'claim',
+export const endpointKindByAssetKind: Readonly<Record<string, KnowledgeEndpointKind>> = {
+  concept: 'concept', question: 'question', method: 'method', archetype: 'archetype',
+  textbook: 'chapter', capture: 'source', discipline: 'source', page: 'note',
 };
+export const endpointKindsByFactType: Readonly<Record<string, KnowledgeEndpointKind>> = {
+  'content.textbookPage': 'chapter', 'capture.source': 'source', 'activity.intakeDocument': 'source',
+  'activity.organizerNote': 'note', 'activity.workbookAttempt': 'work', 'activity.retentionPosttestSubmission': 'work',
+  'activity.recallSubmission': 'work', 'activity.studyRecord': 'work', 'companion.claim': 'claim', 'companion.memoryAssertion': 'claim',
+};
+export const variantRelations = ['same_source', 'translation', 'numbers_only', 'single_condition', 'representation_transfer', 'confusable'] as const;
+export const spoilsNextValues = ['unknown', 'none', 'former', 'latter'] as const;
 
 export class KnowledgeEdgeBasisError extends Error {}
 export class KnowledgeEdgeEvidenceError extends Error {}
 export class KnowledgeEdgeCycleError extends Error {}
 
+export type KnowledgeSourceUse = { readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick };
+export type KnowledgeVariant = {
+  readonly familyId: string; readonly relation?: (typeof variantRelations)[number];
+  readonly preserved: readonly string[]; readonly changed: readonly string[]; readonly spoilsNext: (typeof spoilsNextValues)[number];
+};
+export type KnowledgeMotifBridge = {
+  readonly sharedSkeleton: string; readonly analogyBreakdown: string; readonly disciplines: readonly [string, string, ...string[]];
+};
+export type KnowledgeEndpoint = { readonly kind: KnowledgeEndpointKind; readonly sourceUse: KnowledgeSourceUse; readonly blockId?: string };
+export type KnowledgeEdge = {
+  readonly kind: KnowledgeEdgeKind; readonly from: KnowledgeEndpoint; readonly to: KnowledgeEndpoint;
+  readonly sourceUses: readonly KnowledgeSourceUse[]; readonly scope: string;
+  readonly confidence?: number; readonly weight?: number;
+  readonly variant?: KnowledgeVariant; readonly motifBridge?: KnowledgeMotifBridge; readonly verification?: KnowledgeSourceUse;
+};
+export type PrerequisiteDagEdgeInput =
+  | Pick<KnowledgeEdge, 'kind' | 'from' | 'to'>
+  | { readonly kind: KnowledgeEdgeKind; readonly fromId: FactId; readonly toId: FactId };
+
+export const knowledgeUseKey = (use: KnowledgeSourceUse): string => `${use.id}:${use.rev}:${use.accessEpoch}`;
+const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
+
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
   if (fact.type === workspaceEntryType || fact.type === assetType) {
     const { kind } = record(fact.value);
-    switch (kind) {
-      case 'concept': case 'question': case 'method': case 'archetype': return kind;
-      case 'textbook': return 'chapter';
-      case 'capture': case 'discipline': return 'source';
-      case 'page': return 'note';
-    }
-    return undefined;
+    return typeof kind === 'string' && Object.hasOwn(endpointKindByAssetKind, kind) ? endpointKindByAssetKind[kind] : undefined;
   }
   if (fact.type === 'capture.source') {
     const rec = record(fact.value);
@@ -90,88 +79,34 @@ export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind
   return Object.hasOwn(endpointKindsByFactType, fact.type) ? endpointKindsByFactType[fact.type] : undefined;
 }
 
-export type KnowledgeSourceUse = {
-  readonly id: FactId;
-  readonly rev: Revision;
-  readonly accessEpoch: Tick;
-};
-
-export type KnowledgeVariant = {
-  readonly familyId: string;
-  readonly relation?: (typeof variantRelations)[number];
-  readonly preserved: readonly string[];
-  readonly changed: readonly string[];
-  readonly spoilsNext: 'unknown' | 'none' | 'former' | 'latter';
-};
-
-const variantRelations = ['same_source', 'translation', 'numbers_only', 'single_condition', 'representation_transfer', 'confusable'] as const;
-const spoilsNextValues = ['unknown', 'none', 'former', 'latter'] as const;
-
-export type KnowledgeMotifBridge = {
-  readonly sharedSkeleton: string;
-  readonly analogyBreakdown: string;
-  readonly disciplines: readonly [string, string, ...string[]];
-};
-
-export type KnowledgeEdge = {
-  readonly kind: KnowledgeEdgeKind;
-  readonly from: KnowledgeEndpoint;
-  readonly to: KnowledgeEndpoint;
-  readonly sourceUses: readonly KnowledgeSourceUse[];
-  readonly scope: string;
-  readonly confidence?: number;
-  readonly weight?: number;
-  readonly variant?: KnowledgeVariant;
-  readonly motifBridge?: KnowledgeMotifBridge;
-  readonly verification?: KnowledgeSourceUse;
-};
-
-export type KnowledgeEndpoint = {
-  readonly kind: KnowledgeEndpointKind;
-  readonly sourceUse: KnowledgeSourceUse;
-  readonly blockId?: string;
-};
-
 export function sourceUse(input: unknown): KnowledgeSourceUse {
   const value = record(input);
   fields(value, 'id', 'rev', 'accessEpoch');
-  return {
-    id: factId(text(value.id, '来源标识')),
-    rev: revision(value.rev),
-    accessEpoch: tick(value.accessEpoch),
-  };
+  return { id: factId(text(value.id, '来源标识')), rev: revision(value.rev), accessEpoch: tick(value.accessEpoch) };
 }
 
 function endpointInput(input: unknown): KnowledgeEndpoint {
   const value = record(input);
   fields(value, 'kind', 'sourceUse', 'blockId');
-  const kind = knowledgeEndpointKinds.find(kind => kind === value.kind);
-  if (!kind) throw new Error('知识边端点体裁无效。');
-  return { kind, sourceUse: sourceUse(value.sourceUse),
-    ...(value.blockId === undefined ? {} : { blockId: key(value.blockId) }) };
-
+  return compact({
+    kind: choice(value.kind, knowledgeEndpointKinds, '知识边端点体裁'),
+    sourceUse: sourceUse(value.sourceUse),
+    blockId: value.blockId === undefined ? undefined : key(value.blockId),
+  });
 }
 
 function variant(input: unknown): KnowledgeVariant {
   const value = record(input);
   fields(value, 'familyId', 'relation', 'preserved', 'changed', 'spoilsNext');
-  const words = (items: unknown) => list(items).map(item => text(item, '变式条件'));
-  const preserved = words(value.preserved);
-  const changed = words(value.changed);
-  const overlap = preserved.some(condition => changed.includes(condition));
-  const spoilsNext = spoilsNextValues.find(value_ => value_ === value.spoilsNext);
-  const relation = variantRelations.find(kind => value.relation === kind);
-  if (!preserved.length || !changed.length || overlap || !spoilsNext ||
+  const preserved = list(value.preserved).map(item => text(item, '变式条件'));
+  const changed = list(value.changed).map(item => text(item, '变式条件'));
+  const spoilsNext = spoilsNextValues.find(v => v === value.spoilsNext);
+  const relation = variantRelations.find(k => value.relation === k);
+  if (!preserved.length || !changed.length || preserved.some(c => changed.includes(c)) || !spoilsNext ||
       (value.relation !== undefined && !relation) || (relation === 'single_condition' && changed.length !== 1)) {
     throw new Error('变式条件或 spoilsNext 方向无效。');
   }
-  return {
-    familyId: key(value.familyId),
-    ...(relation ? { relation } : {}),
-    preserved,
-    changed,
-    spoilsNext,
-  };
+  return compact({ familyId: key(value.familyId), relation, preserved, changed, spoilsNext });
 }
 
 export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
@@ -179,38 +114,24 @@ export function parseMotifBridge(input: unknown): KnowledgeMotifBridge {
   fields(value, 'sharedSkeleton', 'analogyBreakdown', 'disciplines');
   const sharedSkeleton = text(value.sharedSkeleton, '共享骨架').trim();
   const analogyBreakdown = text(value.analogyBreakdown, '类比失效断裂点').trim();
-  const rawDisciplines = list(value.disciplines).map(item => text(item, '学科标签').trim()).filter(Boolean);
-  const distinct = [...new Set(rawDisciplines)];
-  if (!sharedSkeleton || sharedSkeleton.length > 1000) {
-    throw new Error('跨域母题边必须提供有效的共享骨架说明。');
-  }
-  if (!analogyBreakdown || analogyBreakdown.length > 1000) {
-    throw new Error('跨域母题边必须提供非空的类比失效断裂点。');
-  }
-  if (distinct.length < 2 || distinct.length > 16) {
-    throw new Error('跨域母题边至少跨越两个不同学科。');
-  }
-  return {
-    sharedSkeleton,
-    analogyBreakdown,
-    disciplines: distinct as [string, string, ...string[]],
-  };
+  const distinct = dedupeStrings(list(value.disciplines).map(item => text(item, '学科标签')));
+  if (!sharedSkeleton || sharedSkeleton.length > 1000) throw new Error('跨域母题边必须提供有效的共享骨架说明。');
+  if (!analogyBreakdown || analogyBreakdown.length > 1000) throw new Error('跨域母题边必须提供非空的类比失效断裂点。');
+  if (distinct.length < 2 || distinct.length > 16) throw new Error('跨域母题边至少跨越两个不同学科。');
+  return { sharedSkeleton, analogyBreakdown, disciplines: distinct as [string, string, ...string[]] };
 }
 
-function unitInterval(value: unknown, label: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new Error(`${label}须在 0–1 之间。`);
-  }
-  return value;
-}
+const ENDPOINT_RULES: Readonly<Partial<Record<KnowledgeEdgeKind, readonly [KnowledgeEndpointKind | null, KnowledgeEndpointKind, string]>>> = {
+  variant_of: ['question', 'question', '变式边需要两道题及变式条件。'],
+  targets_concept: ['question', 'concept', '考查关系由题目指向概念。'],
+  maps_to_chapter: [null, 'chapter', '教材映射须指向固定章节版本。'],
+  instance_of: ['question', 'archetype', '母题边由题目指向母题。'],
+};
 
 export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
   const value = record(input);
   fields(value, 'kind', 'from', 'to', 'sourceUses', 'scope', 'variant', 'motifBridge', 'verification', 'confidence', 'weight');
-  // The relation tool's canonical_archetype name uses the existing question → archetype edge.
-  const kind = value.kind === 'canonical_archetype' ? 'instance_of' : knowledgeEdgeKinds.find(candidate => candidate === value.kind);
-  if (!kind) throw new Error('知识边类型无效。');
+  const kind = value.kind === 'canonical_archetype' ? 'instance_of' : choice(value.kind, knowledgeEdgeKinds, '知识边类型');
   const from = endpointInput(value.from);
   const to = endpointInput(value.to);
   const sourceUses = list(value.sourceUses).map(sourceUse);
@@ -222,118 +143,64 @@ export function parseKnowledgeEdge(input: unknown): KnowledgeEdge {
     throw new KnowledgeEdgeCycleError('知识边不能指向自身：先修有向边禁止自环。');
   }
   if (from.sourceUse.id === to.sourceUse.id && from.blockId === to.blockId) throw new Error('知识边不能指向自身。');
-  if (!seen.has(knowledgeUseKey(from.sourceUse)) || !seen.has(knowledgeUseKey(to.sourceUse))) {
-    throw new Error('每个端点必须来自实际来源使用见证。');
+  if (!seen.has(knowledgeUseKey(from.sourceUse)) || !seen.has(knowledgeUseKey(to.sourceUse))) throw new Error('每个端点必须来自实际来源使用见证。');
+  if ((kind === 'variant_of') !== (value.variant !== undefined)) {
+    throw new Error(kind === 'variant_of' ? '变式边需要两道题及变式条件。' : '只有变式边可以保存变式条件。');
   }
-  if (kind === 'variant_of') {
-    if (from.kind !== 'question' || to.kind !== 'question' || value.variant === undefined) {
-      throw new Error('变式边需要两道题及变式条件。');
-    }
-  } else if (value.variant !== undefined) {
-    throw new Error('只有变式边可以保存变式条件。');
+  if ((kind === 'shares_motif') !== (value.motifBridge !== undefined)) {
+    throw new Error(kind === 'shares_motif' ? '跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。' : '只有跨域母题边可以保存母题桥接信息。');
   }
-  if (kind === 'shares_motif') {
-    if (value.motifBridge === undefined) {
-      throw new Error('跨域母题边必须提供共享骨架、类比失效断裂点与至少两个学科。');
-    }
-  } else if (value.motifBridge !== undefined) {
-    throw new Error('只有跨域母题边可以保存母题桥接信息。');
-  }
-  if (kind === 'targets_concept' && (from.kind !== 'question' || to.kind !== 'concept')) {
-    throw new Error('考查关系由题目指向概念。');
-  }
-  if (kind === 'maps_to_chapter' && to.kind !== 'chapter') throw new Error('教材映射须指向固定章节版本。');
-  if (kind === 'instance_of' && (from.kind !== 'question' || to.kind !== 'archetype')) {
-    throw new Error('母题边由题目指向母题。');
-  }
-  const confidence = unitInterval(value.confidence, '知识边置信度');
-  const weight = unitInterval(value.weight, '知识边权重');
-  return {
-    kind,
-    from,
-    to,
-    sourceUses,
-    scope,
-    ...(confidence === undefined ? {} : { confidence }),
-    ...(weight === undefined ? {} : { weight }),
-    ...(value.variant === undefined ? {} : { variant: variant(value.variant) }),
-    ...(value.motifBridge === undefined ? {} : { motifBridge: parseMotifBridge(value.motifBridge) }),
-    ...(value.verification === undefined ? {} : { verification: sourceUse(value.verification) }),
-  };
+  const epRule = ENDPOINT_RULES[kind];
+  if (epRule && ((epRule[0] !== null && from.kind !== epRule[0]) || to.kind !== epRule[1])) throw new Error(epRule[2]);
+  return compact({
+    kind, from, to, sourceUses, scope,
+    confidence: unitInterval(value.confidence, '知识边置信度'), weight: unitInterval(value.weight, '知识边权重'),
+    variant: value.variant === undefined ? undefined : variant(value.variant),
+    motifBridge: value.motifBridge === undefined ? undefined : parseMotifBridge(value.motifBridge),
+    verification: value.verification === undefined ? undefined : sourceUse(value.verification),
+  });
 }
 
-function tick(value: unknown): Tick {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value) as Tick;
-  if (typeof value === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n) {
-    return value as Tick;
+async function verifyEndpointFact(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot | undefined, errorMsg: string) {
+  if (!fact || knowledgeEndpointKind(fact) !== endpoint.kind) throw new KnowledgeEdgeBasisError(errorMsg);
+  if (fact.type === assetType) await checkTextbookBasis(ctx.read, parseAsset(fact.value).basis ?? []);
+  if (endpoint.blockId !== undefined) {
+    await openAssetReference(ctx.read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId } });
   }
-  throw new Error('来源访问代次无效。');
 }
 
-export async function verifyKnowledgeEdge(
-  ctx: AssetReadContext,
-  edge: KnowledgeEdge,
-): Promise<readonly FactSnapshot[]> {
+export async function verifyKnowledgeEdge(ctx: AssetReadContext, edge: KnowledgeEdge): Promise<readonly FactSnapshot[]> {
   const facts = new Map<string, FactSnapshot>();
-  for (const use of edge.sourceUses) {
-    facts.set(knowledgeUseKey(use), await readKnowledgeUse(ctx, use));
-  }
-  for (const value of [edge.from, edge.to]) {
-    const fact = facts.get(knowledgeUseKey(value.sourceUse));
-    if (!fact || knowledgeEndpointKind(fact) !== value.kind) {
-      throw new KnowledgeEdgeBasisError('关系端点类型不符。');
-    }
-    if (fact.type === assetType) {
-      await checkTextbookBasis(ctx.read, parseAsset(fact.value).basis ?? []);
-    }
-    if (value.blockId !== undefined) {
-      await openAssetReference(ctx.read, {
-        fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: value.blockId },
-      });
-    }
+  for (const use of edge.sourceUses) facts.set(knowledgeUseKey(use), await readKnowledgeUse(ctx, use));
+  for (const endpoint of [edge.from, edge.to]) {
+    await verifyEndpointFact(ctx, endpoint, facts.get(knowledgeUseKey(endpoint.sourceUse)), '关系端点类型不符。');
   }
   return [...facts.values()];
 }
 
-export function knowledgeUseKey(use: KnowledgeSourceUse): string {
-  return `${use.id}:${use.rev}:${use.accessEpoch}`;
-}
-
 export async function verifyKnowledgeEdgeProposal(
-  ctx: AssetReadContext,
-  edge: KnowledgeEdge,
-  purpose: 'storage' | 'teaching',
+  ctx: AssetReadContext, edge: KnowledgeEdge, purpose: 'storage' | 'teaching',
 ): Promise<readonly FactSnapshot[]> {
   const facts = await verifyKnowledgeEdge(ctx, edge);
   for (const use of edge.sourceUses) {
     const current = await ctx.read.fact(use.id, { mode: 'following' });
-    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) {
-      throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
-    }
-    if (purpose === 'teaching' && !current.purpose.includes('teaching') && !current.purpose.includes('all')) {
-      throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
-    }
+    if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
+    if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
   }
   return facts;
 }
 
 export async function readKnowledgeUse(ctx: AssetReadContext, use: KnowledgeSourceUse, requirePurpose?: string): Promise<FactSnapshot> {
-  const fact = await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev,
-    ...(requirePurpose === undefined ? {} : { requirePurpose }) });
+  const fact = await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev, ...(requirePurpose === undefined ? {} : { requirePurpose }) });
   if (fact.ref.learner !== ctx.learner || fact.ref.id !== use.id || fact.ref.rev !== use.rev) {
     throw new KnowledgeEdgeBasisError('来源访问代次已经变化。');
   }
-  if (fact.accessEpoch !== use.accessEpoch) {
-    // A pure monotone purpose widening (set_purpose) bumps rev and accessEpoch
-    // together while keeping the data identical; follow the chain and reopen
-    // the latest revision so downstream projections see the current endpoint.
-    const widened = await isPurposeWidenedContinuation(ctx.read, fact, use.accessEpoch);
-    if (!widened || (requirePurpose !== undefined && !widened.purpose.includes(requirePurpose) && !widened.purpose.includes('all'))) {
-      throw new KnowledgeEdgeBasisError('来源访问代次已经变化。');
-    }
-    return widened;
+  if (fact.accessEpoch === use.accessEpoch) return fact;
+  const widened = await isPurposeWidenedContinuation(ctx.read, fact, use.accessEpoch);
+  if (!widened || (requirePurpose !== undefined && !hasPurpose(widened.purpose, requirePurpose))) {
+    throw new KnowledgeEdgeBasisError('来源访问代次已经变化。');
   }
-  return fact;
+  return widened;
 }
 
 export function parseEdgeClaim(value: unknown): KnowledgeEdge {
@@ -342,15 +209,8 @@ export function parseEdgeClaim(value: unknown): KnowledgeEdge {
   return edge;
 }
 
-export type PrerequisiteDagEdgeInput =
-  | Pick<KnowledgeEdge, 'kind' | 'from' | 'to'>
-  | { readonly kind: KnowledgeEdgeKind; readonly fromId: FactId; readonly toId: FactId };
-
 /** Enforce strict acyclicity (no self-loops or directed cycles) on the prerequisite DAG subgraph. */
-export function assertPrerequisiteDag(
-  edges: readonly PrerequisiteDagEdgeInput[],
-  candidate?: PrerequisiteDagEdgeInput,
-): void {
+export function assertPrerequisiteDag(edges: readonly PrerequisiteDagEdgeInput[], candidate?: PrerequisiteDagEdgeInput): void {
   const adjacency = new Map<FactId, FactId[]>();
   for (const entry of candidate ? [...edges, candidate] : edges) {
     if (!isPrerequisiteDagEdgeKind(entry.kind)) continue;
@@ -367,11 +227,9 @@ export function assertPrerequisiteDag(
     stackPos.set(node, stack.length);
     stack.push(node);
     for (const target of adjacency.get(node) ?? []) {
-      const targetState = state.get(target);
-      if (targetState === 1) {
-        throw new KnowledgeEdgeCycleError(`先修子图存在环路：${[...stack.slice(stackPos.get(target)!), target].join(' -> ')}。`);
-      }
-      if (targetState === undefined) visit(target);
+      const s = state.get(target);
+      if (s === 1) throw new KnowledgeEdgeCycleError(`先修子图存在环路：${[...stack.slice(stackPos.get(target)!), target].join(' -> ')}。`);
+      if (s === undefined) visit(target);
     }
     stack.pop();
     stackPos.delete(node);
@@ -381,7 +239,7 @@ export function assertPrerequisiteDag(
 }
 
 async function canonicalDagNodeId(ctx: AssetReadContext, endpoint: KnowledgeEndpoint): Promise<FactId> {
-  if (endpoint.kind !== 'concept' && endpoint.kind !== 'method' && endpoint.kind !== 'archetype') return endpoint.sourceUse.id;
+  if (!isEntityEndpoint(endpoint.kind)) return endpoint.sourceUse.id;
   try {
     const current = await ctx.read.fact(endpoint.sourceUse.id, { mode: 'following' });
     return current.type === assetType ? (await openKnowledgeEntity(ctx.read, current.ref.id)).snapshot.ref.id : endpoint.sourceUse.id;
@@ -391,7 +249,6 @@ async function canonicalDagNodeId(ctx: AssetReadContext, endpoint: KnowledgeEndp
   }
 }
 
-/** Verify that persisting a prerequisite edge cannot create a direct, redirected, or multi-hop cycle. */
 export async function verifyPrerequisiteEdgeDag(
   ctx: AssetReadContext, candidate: KnowledgeEdge, existingEdgeIds: readonly FactId[] = [],
 ): Promise<void> {
@@ -422,43 +279,46 @@ export async function verifyPrerequisiteEdgeDag(
   assertPrerequisiteDag(existing, projected);
 }
 
-export function parseEdgeWrite(input: unknown): {
-  id: FactId; purpose: 'storage' | 'teaching'; edge: KnowledgeEdge; existingPrerequisiteEdgeIds?: readonly FactId[];
-} {
+export function parseEdgeWrite(input: unknown) {
   const value = record(input);
-  const purpose = value.purpose ?? 'storage';
-  if (purpose !== 'storage' && purpose !== 'teaching') throw new Error('知识边用途无效。');
-  const existingPrerequisiteEdgeIds = value.existingPrerequisiteEdgeIds === undefined
-    ? undefined : list(value.existingPrerequisiteEdgeIds).map(pageId);
+  const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '知识边用途');
+  const existingPrerequisiteEdgeIds = value.existingPrerequisiteEdgeIds === undefined ? undefined : list(value.existingPrerequisiteEdgeIds).map(pageId);
   if (existingPrerequisiteEdgeIds && existingPrerequisiteEdgeIds.length > 128) throw new Error('已有先修边校验集合超过上限。');
-  return {
-    id: pageId(value.id), purpose, edge: parseEdgeClaim(value.edge),
-    ...(existingPrerequisiteEdgeIds === undefined ? {} : { existingPrerequisiteEdgeIds }),
-  };
+  return compact({ id: pageId(value.id), purpose, edge: parseEdgeClaim(value.edge), existingPrerequisiteEdgeIds });
 }
 
 export function parseEdgeEvidence(input: unknown) {
   const value = record(input);
   fields(value, 'method', 'edge');
-  if (value.method !== 'trusted_source' && value.method !== 'independent_check') throw new Error('核验方式无效。');
-  return { method: value.method, edge: parseEdgeClaim(value.edge) };
+  return { method: choice(value.method, ['trusted_source', 'independent_check'] as const, '核验方式'), edge: parseEdgeClaim(value.edge) };
 }
 
 export function matchingKnowledgeEdgeEvidence(proof: FactSnapshot, claim: KnowledgeEdge) {
   if (proof.type !== knowledgeEdgeEvidenceType) return undefined;
   const evidence = parseEdgeEvidence(proof.value);
-  const normalize = (value: KnowledgeEdge) => ({
-    ...value, sourceUses: value.sourceUses.map(knowledgeUseKey).sort(),
-  });
+  const normalize = (v: KnowledgeEdge) => ({ ...v, sourceUses: v.sourceUses.map(knowledgeUseKey).sort() });
   return JSON.stringify(normalize(evidence.edge)) === JSON.stringify(normalize(claim)) ? evidence : undefined;
 }
 
 export function edgePurposes(purpose: 'storage' | 'teaching', sources: readonly FactSnapshot[]): string[] {
   if (purpose === 'storage') return ['storage'];
-  if (!sources.every(source => source.purpose.includes('teaching') || source.purpose.includes('all'))) {
-    throw new Error('知识边的来源未授权教学用途。');
-  }
+  if (!sources.every(s => hasPurpose(s.purpose, 'teaching'))) throw new Error('知识边的来源未授权教学用途。');
   return ['storage', 'teaching'];
+}
+
+export async function writeKnowledgeEdge(
+  ctx: AssetReadContext,
+  input: ReturnType<typeof parseEdgeWrite> & { readonly verification?: KnowledgeSourceUse },
+) {
+  const proof = input.verification ? await readKnowledgeUse(ctx, input.verification) : undefined;
+  if (proof && !matchingKnowledgeEdgeEvidence(proof, input.edge)) throw new KnowledgeEdgeEvidenceError('核验证明与待确认的有向边不符。');
+  const sources = await verifyKnowledgeEdge(ctx, input.edge);
+  await verifyPrerequisiteEdgeDag(ctx, input.edge, input.existingPrerequisiteEdgeIds);
+  return [{
+    kind: 'create' as const, id: input.id, factType: knowledgeEdgeType,
+    data: input.verification ? { ...input.edge, verification: input.verification } : input.edge,
+    purpose: edgePurposes(input.purpose, proof ? [...sources, proof] : sources),
+  }];
 }
 
 async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {
@@ -471,8 +331,7 @@ async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {
 }
 
 async function projectKnowledgeEndpoint(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot) {
-  if (fact.type !== assetType ||
-      (endpoint.kind !== 'concept' && endpoint.kind !== 'method' && endpoint.kind !== 'archetype')) return endpoint;
+  if (fact.type !== assetType || !isEntityEndpoint(endpoint.kind)) return endpoint;
   const { snapshot, entity } = await openKnowledgeEntity(ctx.read, fact.ref.id);
   if (entity.kind !== endpoint.kind || snapshot.ref.learner !== ctx.learner ||
       (endpoint.blockId !== undefined && (snapshot.ref.id !== fact.ref.id || snapshot.ref.rev !== fact.ref.rev))) {
@@ -483,77 +342,62 @@ async function projectKnowledgeEndpoint(ctx: AssetReadContext, endpoint: Knowled
 
 async function projectKnowledgeEdge(ctx: AssetReadContext, edge: KnowledgeEdge, basis: readonly FactSnapshot[]) {
   const project = (endpoint: KnowledgeEndpoint) => projectKnowledgeEndpoint(ctx, endpoint,
-    basis.find(fact => fact.ref.id === endpoint.sourceUse.id && fact.ref.rev === endpoint.sourceUse.rev) ??
-    basis.find(fact => fact.ref.id === endpoint.sourceUse.id && fact.ref.rev > endpoint.sourceUse.rev)!);
+    basis.find(f => f.ref.id === endpoint.sourceUse.id && f.ref.rev === endpoint.sourceUse.rev) ??
+    basis.find(f => f.ref.id === endpoint.sourceUse.id && f.ref.rev > endpoint.sourceUse.rev)!);
   return { ...edge, from: await project(edge.from), to: await project(edge.to) };
 }
 
 export async function openKnowledgeWalkRoot(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, mode: 'following' | 'pinned') {
   const root = await readKnowledgeUse(ctx, endpoint.sourceUse);
-  if (knowledgeEndpointKind(root) !== endpoint.kind) throw new KnowledgeEdgeBasisError('图谱起点类型不符。');
-  if (endpoint.blockId) await openAssetReference(ctx.read, {
-    fact: root.ref, type: root.type, anchor: { kind: 'block', blockId: endpoint.blockId },
-  });
-  if (root.type === assetType) await checkTextbookBasis(ctx.read, parseAsset(root.value).basis ?? []);
+  await verifyEndpointFact(ctx, endpoint, root, '图谱起点类型不符。');
   return mode === 'following' ? projectKnowledgeEndpoint(ctx, endpoint, root) : endpoint;
 }
 
-export async function openKnowledgeWalkEdge(ctx: AssetReadContext, id: FactId, input: {
-  readonly mode: 'following' | 'pinned';
-  readonly acceptEdge?: (edge: KnowledgeEdge) => boolean;
-  readonly classifyMalformed?: boolean;
-}) {
-  const fact = await ctx.read.fact(id, { mode: 'following' });
+async function readEdgeFact(
+  ctx: AssetReadContext, id: FactId, options: Parameters<AssetReadContext['read']['fact']>[1], project: boolean,
+  input?: { readonly acceptEdge?: (edge: KnowledgeEdge) => boolean; readonly classifyMalformed?: boolean },
+) {
+  const fact = await ctx.read.fact(id, options);
   if (fact.type !== knowledgeEdgeType) throw new KnowledgeEdgeBasisError('图谱边类型不符。');
-  let edge;
+  let edge: KnowledgeEdge;
   try {
     edge = parseKnowledgeEdge(fact.value);
   } catch (error) {
-    if (!input.classifyMalformed) throw error;
+    if (!input?.classifyMalformed) throw error;
     throw new KnowledgeEdgeBasisError('候选知识边不符合关系契约。', { cause: error });
   }
-  if (input.acceptEdge && !input.acceptEdge(edge)) return undefined;
+  if (input?.acceptEdge && !input.acceptEdge(edge)) return undefined;
   const basis = await verifiedEdgeBasis(ctx, edge);
-  return { fact, original: edge, projected: input.mode === 'following' ? await projectKnowledgeEdge(ctx, edge, basis) : edge };
+  return { fact, original: edge, projected: project ? await projectKnowledgeEdge(ctx, edge, basis) : edge };
 }
+
+export const openKnowledgeWalkEdge = (ctx: AssetReadContext, id: FactId, input: {
+  readonly mode: 'following' | 'pinned';
+  readonly acceptEdge?: (edge: KnowledgeEdge) => boolean; readonly classifyMalformed?: boolean;
+}) => readEdgeFact(ctx, id, { mode: 'following' }, input.mode === 'following', input);
 
 /** Opens only the edge candidates enumerated by the authorized bus query. */
 export async function walkKnowledgeEdges(ctx: AssetReadContext, input: {
-  readonly root: KnowledgeEndpoint;
-  readonly edgeIds: readonly FactId[];
-  readonly mode: 'following' | 'pinned';
-  readonly hops: 1 | 2;
+  readonly root: KnowledgeEndpoint; readonly edgeIds: readonly FactId[];
+  readonly mode: 'following' | 'pinned'; readonly hops: 1 | 2;
   readonly direction?: 'inbound' | 'outbound' | 'both';
   readonly acceptEdge?: (edge: KnowledgeEdge) => boolean;
-  /** Match an authorized pinned endpoint to the current root after checking continuity. */
-  readonly reopenFollowingRootAlias?: (endpoint: KnowledgeEndpoint) => Promise<boolean>;
-  readonly uniquePaths?: boolean;
-  readonly unavailable?: (error: unknown) => boolean;
+  readonly uniquePaths?: boolean; readonly unavailable?: (error: unknown) => boolean;
 }) {
   if (input.edgeIds.length > 128 || (input.hops !== 1 && input.hops !== 2)) throw new Error('图谱展开超过上限。');
   const projectedRoot = await openKnowledgeWalkRoot(ctx, input.root, input.mode);
-  const following = input.mode === 'following';
-  const nodeKey = (endpoint: KnowledgeEndpoint) => JSON.stringify([endpoint.sourceUse.id, endpoint.sourceUse.rev, endpoint.blockId ?? null]);
-  async function openEdge(id: FactId) {
+  const nodeKey = (ep: KnowledgeEndpoint) => JSON.stringify([ep.sourceUse.id, ep.sourceUse.rev, ep.blockId ?? null]);
+  const rows = [];
+  for (const id of new Set(input.edgeIds)) {
     try {
       const opened = await openKnowledgeWalkEdge(ctx, id, {
         mode: input.mode, classifyMalformed: Boolean(input.unavailable),
         ...(input.acceptEdge ? { acceptEdge: input.acceptEdge } : {}),
       });
-      if (!opened) return undefined;
-      const { fact, original, projected } = opened;
-      const from = following && await input.reopenFollowingRootAlias?.(original.from) ? projectedRoot : projected.from;
-      const to = following && await input.reopenFollowingRootAlias?.(original.to) ? projectedRoot : projected.to;
-      return { ref: fact.ref, accessEpoch: fact.accessEpoch, edge: { ...projected, from, to }, from, to };
+      if (opened) rows.push({ ref: opened.fact.ref, accessEpoch: opened.fact.accessEpoch, edge: opened.projected });
     } catch (error) {
-      if (input.unavailable?.(error)) return undefined;
-      throw error;
+      if (!input.unavailable?.(error)) throw error;
     }
-  }
-  const rows = [];
-  for (const id of new Set(input.edgeIds)) {
-    const row = await openEdge(id);
-    if (row) rows.push(row);
   }
   type Step = {
     endpoint: KnowledgeEndpoint; hop: number; via: FactSnapshot['ref']; edge: KnowledgeEdge;
@@ -565,32 +409,27 @@ export async function walkKnowledgeEdges(ctx: AssetReadContext, input: {
   const paths: Step[] = [];
   for (let hop = 1; hop <= input.hops && frontier.size; hop++) {
     const matches = new Map<string, Step | null>();
-    for (const row of rows) {
-      const forward = input.direction !== 'inbound' ? frontier.get(nodeKey(row.from)) : undefined;
-      const reverse = input.direction !== 'outbound' ? frontier.get(nodeKey(row.to)) : undefined;
-      const edgeUse = { id: row.ref.id, rev: row.ref.rev, accessEpoch: row.accessEpoch };
-      const steps = [
-        ...(forward ? [{ endpoint: row.to, prior: forward }] : []),
-        ...(reverse ? [{ endpoint: row.from, prior: reverse }] : []),
-      ];
+    for (const { ref, accessEpoch, edge } of rows) {
+      const forward = input.direction !== 'inbound' ? frontier.get(nodeKey(edge.from)) : undefined;
+      const reverse = input.direction !== 'outbound' ? frontier.get(nodeKey(edge.to)) : undefined;
+      const edgeUse = { id: ref.id, rev: ref.rev, accessEpoch };
+      const steps = [...(forward ? [{ endpoint: edge.to, prior: forward }] : []), ...(reverse ? [{ endpoint: edge.from, prior: reverse }] : [])];
       for (const { endpoint, prior } of steps) {
-        const key = nodeKey(endpoint);
-        if (visited.has(key)) continue;
-        if (matches.has(key)) {
-          if (input.uniquePaths) matches.set(key, null);
+        const k = nodeKey(endpoint);
+        if (visited.has(k)) continue;
+        if (matches.has(k)) {
+          if (input.uniquePaths) matches.set(k, null);
           continue;
         }
-        matches.set(key, {
-          endpoint, hop, via: row.ref, edge: row.edge, trail: [...prior, { edge: edgeUse, endpoint }],
-        });
+        matches.set(k, { endpoint, hop, via: ref, edge, trail: [...prior, { edge: edgeUse, endpoint }] });
       }
     }
     frontier = new Map();
-    for (const [key, step] of matches) {
-      visited.add(key);
+    for (const [k, step] of matches) {
+      visited.add(k);
       if (!step) continue;
       paths.push(step);
-      frontier.set(key, step.trail);
+      frontier.set(k, step.trail);
     }
   }
   return { root: projectedRoot, paths };
@@ -600,24 +439,21 @@ export async function walkKnowledgeEdges(ctx: AssetReadContext, input: {
 export async function openKnowledgeEdgeRevision(
   ctx: AssetReadContext, id: FactId, options: Parameters<AssetReadContext['read']['fact']>[1],
 ) {
-  const snapshot = await ctx.read.fact(id, options);
-  if (snapshot.type !== knowledgeEdgeType) throw new KnowledgeEdgeBasisError('图谱边类型不符。');
-  const edge = parseKnowledgeEdge(snapshot.value);
-  const basis = await verifiedEdgeBasis(ctx, edge);
-  const projected = options.mode === 'following' ? await projectKnowledgeEdge(ctx, edge, basis) : edge;
-  if (projected.from.sourceUse.id === projected.to.sourceUse.id && projected.from.blockId === projected.to.blockId) {
+  const { fact: snapshot, projected: edge } = (await readEdgeFact(ctx, id, options, options.mode === 'following'))!;
+  if (edge.from.sourceUse.id === edge.to.sourceUse.id && edge.from.blockId === edge.to.blockId) {
     throw new KnowledgeEdgeBasisError('图谱边的两端已合并为同一实体。');
   }
-  return { snapshot, edge: projected };
+  return { snapshot, edge };
 }
 
 /** Direction names refer to the original from/to endpoints. Unknown exposure is ineligible. */
-export function canUseDistinguishingVariant(edge: KnowledgeEdge, previous: FactId, exposure: 'unseen' | 'solution_seen' | 'unknown',
-  requiredRelation: 'single_condition' | 'numbers_only' = 'single_condition') {
-  const relation = edge.variant;
-  if (edge.kind !== 'variant_of' || relation?.relation !== requiredRelation || exposure === 'unknown') return false;
+export function canUseDistinguishingVariant(
+  edge: KnowledgeEdge, previous: FactId, exposure: 'unseen' | 'solution_seen' | 'unknown',
+  requiredRelation: 'single_condition' | 'numbers_only' = 'single_condition',
+) {
+  const rel = edge.variant;
+  if (edge.kind !== 'variant_of' || rel?.relation !== requiredRelation || exposure === 'unknown') return false;
   if (edge.from.sourceUse.id !== previous && edge.to.sourceUse.id !== previous) return false;
   if (exposure === 'unseen') return true;
-  const nextIsFormer = edge.to.sourceUse.id === previous;
-  return relation.spoilsNext === 'none' || (nextIsFormer ? relation.spoilsNext === 'latter' : relation.spoilsNext === 'former');
+  return rel.spoilsNext === 'none' || (edge.to.sourceUse.id === previous ? rel.spoilsNext === 'latter' : rel.spoilsNext === 'former');
 }

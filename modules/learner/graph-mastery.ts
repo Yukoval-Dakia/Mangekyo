@@ -1,21 +1,16 @@
 import type { BusWitness, FactId, Revision } from '@mangekyo/kernel';
 import { evidenceTime } from './memory-evidence.ts';
-import {
-  isLocalMasteryWitness, readConceptMastery, type TextbookMasteryScope, type TextbookMasterySources,
-} from './textbook-mastery.ts';
+import { isLocalMasteryWitness, readConceptMastery, type TextbookMasteryScope, type TextbookMasterySources } from './textbook-mastery.ts';
+import { DECIMAL_TICK_RE, toGraphMasteryStatus, type GraphMasteryStatus } from './views/mastery.ts';
 
 export type GraphConceptNodeInput = {
   readonly conceptId: string;
   readonly witness?: BusWitness;
   readonly basis?: readonly BusWitness[];
-  /** Direct compatibility with Content's KnowledgeGraphNode.proof witnesses. */
   readonly proof?: readonly BusWitness[];
 };
 
-export type GraphConceptMasteryRequest = TextbookMasteryScope & {
-  readonly concepts: readonly GraphConceptNodeInput[];
-};
-
+export type GraphConceptMasteryRequest = TextbookMasteryScope & { readonly concepts: readonly GraphConceptNodeInput[] };
 export type GraphConceptMasterySources = TextbookMasterySources;
 
 export type GraphConceptEvidenceRef = {
@@ -28,20 +23,14 @@ export type GraphConceptEvidenceRef = {
 
 export type GraphConceptMasteryNode = {
   readonly conceptId: string;
-  readonly status: 'solid' | 'fading' | 'weak' | 'unknown';
+  readonly status: GraphMasteryStatus;
   readonly retrievability: number | null;
   readonly independentAttempts: number;
   readonly lastEvidenceAt: string | null;
   readonly recentEvidenceRefs: readonly GraphConceptEvidenceRef[];
 };
 
-export type GraphConceptMasteryView = {
-  readonly asOf: string;
-  readonly concepts: readonly GraphConceptMasteryNode[];
-};
-
-const decimalTick = /^(0|[1-9][0-9]*)$/u;
-const statusByState = { steady: 'solid', decaying: 'fading', fragile: 'weak' } as const;
+export type GraphConceptMasteryView = { readonly asOf: string; readonly concepts: readonly GraphConceptMasteryNode[] };
 
 const emptyNode = (conceptId: string): GraphConceptMasteryNode => ({
   conceptId, status: 'unknown', retrievability: null, independentAttempts: 0, lastEvidenceAt: null, recentEvidenceRefs: [],
@@ -63,32 +52,32 @@ export async function projectGraphConceptMastery(
   const ids = [...nodes.keys()];
   const empty = { asOf: scope.asOf, concepts: ids.map(emptyNode) };
   if (!ids.length || !scope.purpose.trim() || !scope.recipientId.trim() ||
-      !Number.isFinite(evidenceTime(scope.asOf)) || !decimalTick.test(scope.clockWatermark)) return empty;
+      !Number.isFinite(evidenceTime(scope.asOf)) || !DECIMAL_TICK_RE.test(scope.clockWatermark)) return empty;
 
-  const localNodes = new Map([...nodes].map(([conceptId, witnesses]) =>
-    [conceptId, witnesses.every(ref => isLocalMasteryWitness(ref, scope)) ? witnesses : null] as const));
-  const validIds = ids.filter(conceptId => localNodes.get(conceptId) !== null);
+  const localNodes = new Map([...nodes].map(([id, ws]) => [id, ws.every(ref => isLocalMasteryWitness(ref, scope)) ? ws : null] as const));
+  const validIds = ids.filter(id => localNodes.get(id) !== null);
   if (!validIds.length) return empty;
-  const validSet = new Set(validIds);
-  const displayWitnesses = validIds.flatMap(conceptId => localNodes.get(conceptId) ?? []);
-  const read = await readConceptMastery(scope, validSet, displayWitnesses, sources);
-  return { asOf: scope.asOf, concepts: ids.map(conceptId => {
-    const witnesses = localNodes.get(conceptId);
-    if (!witnesses?.every(read.allowed)) return emptyNode(conceptId);
-    const projection = read.concept(conceptId);
-    const detail = read.detail(conceptId);
-    if (projection.state === 'unknown' || !detail) return emptyNode(conceptId);
-    const attempts = [...detail.attempts].sort((left, right) =>
-      evidenceTime(right.event.occurred_at) - evidenceTime(left.event.occurred_at) ||
-      left.event.ref.localeCompare(right.event.ref));
-    return {
-      conceptId, status: statusByState[projection.state], retrievability: detail.retrievability,
-      independentAttempts: attempts.length,
-      lastEvidenceAt: attempts[0]?.event.occurred_at ?? null,
-      recentEvidenceRefs: attempts.slice(0, 3).map(({ event, anchor }) => ({
-        id: anchor.submission.id, rev: anchor.submission.rev, occurredAt: event.occurred_at,
-        itemId: anchor.itemId, href: anchor.href,
-      })),
-    };
-  }) };
+  const read = await readConceptMastery(scope, new Set(validIds), validIds.flatMap(id => localNodes.get(id) ?? []), sources);
+  return {
+    asOf: scope.asOf,
+    concepts: ids.map(conceptId => {
+      const witnesses = localNodes.get(conceptId);
+      if (!witnesses?.every(read.allowed)) return emptyNode(conceptId);
+      const projection = read.concept(conceptId);
+      const detail = read.detail(conceptId);
+      if (projection.state === 'unknown' || !detail) return emptyNode(conceptId);
+      const attempts = [...detail.attempts].sort((a, b) =>
+        evidenceTime(b.event.occurred_at) - evidenceTime(a.event.occurred_at) || a.event.ref.localeCompare(b.event.ref));
+      return {
+        conceptId,
+        status: toGraphMasteryStatus(projection.state),
+        retrievability: detail.retrievability,
+        independentAttempts: attempts.length,
+        lastEvidenceAt: attempts[0]?.event.occurred_at ?? null,
+        recentEvidenceRefs: attempts.slice(0, 3).map(({ event, anchor }) => ({
+          id: anchor.submission.id, rev: anchor.submission.rev, occurredAt: event.occurred_at, itemId: anchor.itemId, href: anchor.href,
+        })),
+      };
+    }),
+  };
 }

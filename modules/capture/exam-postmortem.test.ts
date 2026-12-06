@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { PaperProcessPage } from '@mangekyo/module-capture/facts/intake-document';
+import type { PaperProcessPage } from './paper-process.ts';
 import { examPostmortem } from './exam-postmortem.ts';
 
 type Item = NonNullable<PaperProcessPage['items']>[number];

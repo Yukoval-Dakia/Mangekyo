@@ -1,8 +1,5 @@
-import { cleanText, isRecord, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import {
-  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
-} from '../authoring-shared.ts';
+import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 
 export type SpotTheFlawInput = {
   readonly questionId?: string; readonly title?: string; readonly prompt: string;
@@ -17,11 +14,7 @@ export type MasteryBridgeInput = {
   readonly targetConceptSummary?: string | null; readonly targetSubject?: string | null;
   readonly learnerStickingPoint?: string | null; readonly masteredAnchors: readonly MasteryBridgeAnchor[];
 };
-export type AdversarialActivityOptions = {
-  readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string;
-  readonly maxTokens?: number; readonly timeoutMs?: number; readonly now?: () => Date;
-  readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
-};
+export type AdversarialActivityOptions = BackgroundSkillOptions;
 export type SpotTheFlawStep = { readonly stepNumber: number; readonly statement: string };
 export type SpotTheFlawCheckpoint = { readonly flawedStepNumber: number; readonly divergencePoint: string; readonly hiddenTrapReason: string; readonly correctionDirection: string };
 export type SpotTheFlawActivity = {
@@ -101,7 +94,7 @@ function sanitizeBridge(raw: Record<string, unknown>, input: MasteryBridgeInput,
     if (structuralMappings.length >= 6) break;
   }
   if (structuralMappings.length < 2) fail('模型桥接的有效结构映射不足两组。');
-  const analogyLimits = Array.isArray(raw.analogyLimits) ? [...new Set(raw.analogyLimits.map(l => cleanText(l, 400)).filter(Boolean))].slice(0, 6) : [];
+  const analogyLimits = [...new Set(stringList(raw.analogyLimits, 400, 6))];
   if (!analogyLimits.length) fail('模型桥接缺少类比边界 analogyLimits。');
   const headline = cleanText(raw.headline, 240), bridgeExplanation = cleanText(raw.bridgeExplanation, 4_000), quickCheckPrompt = cleanText(raw.quickCheckPrompt, 600);
   if (!headline || !bridgeExplanation || !quickCheckPrompt) fail('模型桥接的 headline、bridgeExplanation 或 quickCheckPrompt 不完整。');
@@ -126,12 +119,8 @@ export const MasteryBridgeSkill: StructuredSkillSpec<{ readonly input: MasteryBr
 export async function generateSpotTheFlawActivity(input: SpotTheFlawInput, options: AdversarialActivityOptions = {}): Promise<SpotTheFlawResult> {
   const prompt = input.prompt?.trim();
   if (!prompt) throw new AuthoringError('invalid_input', '挑隐藏漏洞活动需要非空原题题干。');
-  try {
-    const { output, usage } = await runBackgroundSkill(SpotTheFlawSkill, { input, prompt }, options);
-    return { activity: output, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: activity, usage } = await runAuthoringSkill(SpotTheFlawSkill, { input, prompt }, options);
+  return { activity, usage };
 }
 
 export async function generateMasteryBridgeAnalogy(input: MasteryBridgeInput, options: AdversarialActivityOptions = {}): Promise<MasteryBridgeResult> {
@@ -139,10 +128,6 @@ export async function generateMasteryBridgeAnalogy(input: MasteryBridgeInput, op
   if (!targetTitle) throw new AuthoringError('invalid_input', '旧稳桥接类比需要非空目标概念标题。');
   const qualified = (Array.isArray(input.masteredAnchors) ? input.masteredAnchors : []).filter(a => Number.isFinite(a.mastery) && a.mastery >= 0.8 && !!a.id?.trim() && !!a.title?.trim());
   if (!qualified.length) throw new AuthoringError('invalid_input', '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。');
-  try {
-    const { output, usage } = await runBackgroundSkill(MasteryBridgeSkill, { input, targetTitle, qualified }, options);
-    return { analogy: output, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: analogy, usage } = await runAuthoringSkill(MasteryBridgeSkill, { input, targetTitle, qualified }, options);
+  return { analogy, usage };
 }

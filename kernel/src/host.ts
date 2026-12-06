@@ -41,14 +41,6 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: { actor?:
       ...(command.deletionWatermark === undefined ? {} : { deletionWatermark: command.deletionWatermark }),
     });
 
-  const runDoneCommand = async (handle: (request: CommandRequest) => Promise<CommandReceipt>, command: HostCommandInput) => {
-    const receipt = await runCommand(handle, command);
-    if (receipt.state !== 'done') throw new Error('Command did not complete');
-    const written = receipt.wrote[0];
-    if (!written) throw new Error('Command returned no fact revision');
-    return { receipt, written };
-  };
-
   const boundHandler = (
     modules: readonly LoadedModule[], hooks: CommandHooks, boundTx?: DbTransaction, extra?: CommandExtraOptions,
   ) => {
@@ -85,16 +77,12 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: { actor?:
     }};
   };
 
-  const readAuthorizedOrNull = (
-    boundTx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean,
-    id: FactId, readOptions: FactReadOptions,
-  ) => readAvailable(() => createAuthorizedFactReader(boundTx, purpose, maySend).fact(id, readOptions));
   const clock = (boundTx: ReadTransaction) => readLearnerClock(boundTx);
 
   return {
     learner, scope, snapshot, tx, lockedTx, boundDb,
-    commandHandler, boundHandler, lockedCommand, startLockedEffect, runCommand, runDoneCommand,
-    read, readOrNull, readAuthorizedOrNull, trackingReader, lockLearner, clock,
+    commandHandler, boundHandler, lockedCommand, startLockedEffect, runCommand,
+    read, readOrNull, trackingReader, lockLearner, clock,
   };
 }
 

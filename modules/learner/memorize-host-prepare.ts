@@ -1,16 +1,18 @@
-import { type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import type { FactId, ReadContext, ReadTransaction } from '@mangekyo/kernel';
 import { catalogRead, prepareMemorizeCompletion, prepareStudyMark, prepareStudyWithdraw, readMemorizeOccurrence } from './memorize-read.ts';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot, type SingleConceptFaultWitness } from './record-flow.ts';
 import type { AnswerReader } from './study-mark-read.ts';
-import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders, type readStudySource } from './study-mark.ts';
+import { openStudyMarkForWrite, StudyMarkUnavailable, type StudyReaders } from './study-mark.ts';
 import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from './vocab-encounter.ts';
+import { arr, rec, str, ULID_RE } from './views/mastery.ts';
 
-/** 宿主的请求准备、错误/状态码映射与日期计算统一在这里，runtime 只做 HTTP 转发（PRD §5）。 */
 export type MemorizeFail = (status: number, message: string) => Error;
+
 export const memorizeUlid = (value: unknown, fail: MemorizeFail, message: string): string => {
-  if (typeof value !== 'string' || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value)) throw fail(400, message);
+  if (typeof value !== 'string' || !ULID_RE.test(value)) throw fail(400, message);
   return value;
 };
+
 function requestId(value: unknown, fail: MemorizeFail): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 64 || /[\u0000-\u001f\u007f]/.test(value)) throw fail(400, '请求编号无效。');
   return value;
@@ -27,9 +29,11 @@ export function prepareMarkPlan(input: Record<string, unknown>, fail: MemorizeFa
   try { return { ...prepareStudyMark(input), requestId: key }; }
   catch (error) { throw fail(400, error instanceof Error ? error.message : '标词记录无效。'); }
 }
+
 export function prepareWithdrawPlan(input: Record<string, unknown>, fail: MemorizeFail) {
   return { ...prepareStudyWithdraw(memorizeUlid(input.id, fail, '标词记录无效。')), requestId: requestId(input.requestId, fail) };
 }
+
 export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, input: Record<string, unknown>, fail: MemorizeFail) {
   const key = requestId(input.requestId, fail);
   const { kind, day } = input;
@@ -50,7 +54,7 @@ export async function prepareCompletePlan(tx: ReadTransaction, readers: StudyRea
   if (plan === null) throw fail(404, '这条原句当前无法回看。');
   return plan && { ...plan, requestId: key };
 }
-/** 标词回执：顶层 {id, rev}，前端 MarkLayer 用 saved.id 渲染「撤销」。 */
+
 export async function memorizeMarkReceipt(receipt: { wrote: readonly { id: FactId; rev: number }[] }, read: ReadContext, planId: FactId) {
   const written = receipt.wrote[0];
   if (written) return { id: written.id, rev: written.rev };
@@ -58,12 +62,13 @@ export async function memorizeMarkReceipt(receipt: { wrote: readonly { id: FactI
   if (!current) throw new Error('找不到标词回执。');
   return { id: current.ref.id, rev: current.ref.rev };
 }
+
 export async function memorizeCard(tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string, fail: MemorizeFail) {
   const found = await readMemorizeOccurrence(tx, readers, answer, id);
   if (!found) throw fail(404, '这处原句当前无法回看。');
   return found;
 }
-/** today 日期由宿主注入（modules/activity 的 today-values 不跨模块导入）。 */
+
 export function memorizeDay(todaySettings: (p: URLSearchParams, now: string) => { dayOf: (now: string) => string }, params: URLSearchParams, fail: MemorizeFail): string {
   const now = new Date().toISOString();
   try { return todaySettings(params, now).dayOf(now); }
@@ -77,7 +82,6 @@ export function memorizeLimit(value: string | null, fallback: number, fail: Memo
   return limit;
 }
 
-/** 记忆行为上报：同一天同一请求幂等；host 把 requestId 放入 requestKey 作为事实身份种子。 */
 export function prepareVocabEncounterPlan(input: Record<string, unknown>, fail: MemorizeFail) {
   const requestIdValue = requestId(input.requestId, fail);
   try {
@@ -88,7 +92,7 @@ export function prepareVocabEncounterPlan(input: Record<string, unknown>, fail: 
   }
 }
 
-/** 从已授权的 record-flow 快照提取近期未纠正单概念错题见证、概念标题表与作答→试卷映射，供背诵会话滴灌。 */
+/** Extract uncorrected single-KC mistake witnesses, concept titles and attempt->paper map for memorize drip. */
 export function extractMemorizeFlowContext(snap: FlowGraphSnapshot): {
   readonly faultWitnesses: readonly SingleConceptFaultWitness[];
   readonly conceptTitles: ReadonlyMap<string, string>;
@@ -98,22 +102,19 @@ export function extractMemorizeFlowContext(snap: FlowGraphSnapshot): {
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
   for (const [id, fact] of snap.factsById) {
-    const data = fact.data && typeof fact.data === 'object' ? fact.data as Record<string, unknown> : undefined;
-    if (!data) continue;
-    const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim()
-      : typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined;
+    const data = rec(fact.data);
+    const title = str(data.title) || str(data.name);
     if (title) conceptTitles.set(id, title);
     if (fact.type !== 'activity.workbookAttempt') continue;
-    const paperId = typeof data.paperId === 'string' && data.paperId.trim() ? data.paperId : undefined;
+    const paperId = str(data.paperId);
     if (paperId) attemptPaperIds.set(id, paperId);
     const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : '';
-    const feedback = Array.isArray(data.feedback) ? data.feedback : [];
-    for (const raw of feedback) {
-      const fb = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
-      const itemId = typeof fb?.questionId === 'string' ? fb.questionId : undefined;
-      const result = typeof fb?.result === 'string' ? fb.result : undefined;
+    for (const raw of arr(data.feedback)) {
+      const fb = rec(raw);
+      const itemId = typeof fb.questionId === 'string' ? fb.questionId : '';
+      const result = typeof fb.result === 'string' ? fb.result : '';
       if (!itemId || !result) continue;
-      const slotKey = `${paperId ?? id}:${itemId}`;
+      const slotKey = `${paperId || id}:${itemId}`;
       const prev = latestByPaperItem.get(slotKey);
       if (!prev || submittedAt >= prev.submittedAt) {
         latestByPaperItem.set(slotKey, { attemptId: id, itemId, submittedAt, pending: result === 'incorrect' || result === 'partial' });
@@ -127,7 +128,6 @@ export function extractMemorizeFlowContext(snap: FlowGraphSnapshot): {
     set.add(entry.itemId);
     pendingByAttempt.set(entry.attemptId, set);
   }
-  const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)]
-    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+  const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)].sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
   return { faultWitnesses, conceptTitles, attemptPaperIds };
 }

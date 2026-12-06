@@ -1,19 +1,22 @@
 import { factId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, freezeQuestionAssessment, parseTextbookBasis,
-  publicQuestionBlocks, questionAsset, sameJsonValue,
-  type QuestionAsset,
+  publicQuestionBlocks, questionAsset, sameJsonValue, type QuestionAsset,
 } from '@mangekyo/module-content/facts/asset-contract';
-import { projectPublicCaptureMaterial, projectQuestionPrompt, readQuestionPartMaterial, publicQuestionImage, questionTopologyInputs } from '@mangekyo/module-content/facts/question-release';
+import {
+  projectPublicCaptureMaterial, projectQuestionPrompt, publicQuestionImage, questionTopologyInputs, readQuestionPartMaterial,
+} from '@mangekyo/module-content/facts/question-release';
 import { anchoredWorkbookSlots, type PdfContent, type PdfCropRef, type PdfDiagram, type PdfPrintPiece } from './anchored-pdf.ts';
 import { captureObject, captureRef, captureText } from './parse.ts';
-
 import { intakeWorkbookDiagram, readIntakeWorkbookDiagram } from './intake-question-cards.ts';
 
 type Projection = Extract<Awaited<ReturnType<typeof projectQuestionPrompt>>, { kind: 'ready' }>['content'];
 type PublicBlock = NonNullable<Projection['blocks']>[number];
 type Material = PdfPrintPiece & { readonly itemId: null };
 type QuestionRef = Pick<FactSnapshot['ref'], 'id' | 'rev'>;
+
+const topologyGrid: PdfDiagram['lines'] = Array.from({ length: 9 }, (_, i) => (i + 1) / 10)
+  .flatMap<readonly [number, number, number, number]>(n => [[n, 0, n, 1], [0, n, 1, n]]);
 
 function printBlocks(blocks: readonly PublicBlock[] | undefined, question: QuestionRef): PdfContent[] {
   return (blocks ?? []).flatMap((block): PdfContent[] => {
@@ -27,13 +30,13 @@ function printBlocks(blocks: readonly PublicBlock[] | undefined, question: Quest
         ...printBlocks([item], question),
       ]);
       case 'reference': return [{ kind: 'text', text: block.role === 'citation' ? '引用' : '参阅作品' }];
-      case 'interaction': return []; // Printed through the frozen response slots.
+      case 'interaction': return [];
     }
   });
 }
 
 function printControls(controls: Projection['controls']): PdfContent[] {
-  return controls.flatMap(projection => 'controls' in projection && Array.isArray(projection.controls) ? projection.controls.flatMap(input => {
+  return controls.flatMap(projection => ('controls' in projection && Array.isArray(projection.controls) ? projection.controls.flatMap(input => {
     const control = captureObject(input);
     if (typeof control.label !== 'string') return [];
     const content: PdfContent[] = [{ kind: 'text', text: control.label }];
@@ -43,11 +46,12 @@ function printControls(controls: Projection['controls']): PdfContent[] {
       content.push({ kind: 'text', text: control.layout === 'passage' ? labels.join('') + tail : labels.join(' · ') + tail });
     }
     return content;
-  }) : []);
+  }) : []));
 }
 
-const topologyGrid: PdfDiagram['lines'] = Array.from({ length: 9 }, (_, i) => (i + 1) / 10)
-  .flatMap<readonly [number, number, number, number]>(n => [[n, 0, n, 1], [0, n, 1, n]]);
+function materialKey(ref: { readonly id: string; readonly rev: number }, pieces: readonly { readonly blockId: string }[]) {
+  return JSON.stringify([ref.id, ref.rev, pieces.map(piece => piece.blockId)]);
+}
 
 async function printMaterial(
   read: ReadContext, question: { readonly ref: QuestionRef; readonly asset: QuestionAsset }, material: Projection['sharedMaterials'][number],
@@ -67,10 +71,6 @@ async function printMaterial(
     content.push(...pieces.map(piece => ({ kind: 'text' as const, text: piece.text })), ...printBlocks(blocks, ref));
   }
   return { blockId: materialKey(ref, pieces), itemId: null, text: pieces.map(piece => piece.text).join('\n'), pdfContent: content };
-}
-
-function materialKey(ref: { readonly id: string; readonly rev: number }, pieces: readonly { readonly blockId: string }[]) {
-  return JSON.stringify([ref.id, ref.rev, pieces.map(piece => piece.blockId)]);
 }
 
 export async function inlinePdfDiagram(read: ReadContext, materialId: unknown, value: unknown) {
@@ -99,8 +99,9 @@ export async function resolvePdfQuestionImage(read: ReadContext, crop: PdfCropRe
   if (crop.materialId === undefined || body?.kind !== 'sharedMaterial' || body.source.type !== 'capture.source') return undefined;
   const { fact: material, anchor } = body.source;
   const pinned = await read.fact(material.id, { mode: 'pinned', rev: material.rev, requirePurpose: 'teaching' });
-  if (pinned.type !== body.source.type || !projectPublicCaptureMaterial(pinned.value, anchor)?.some(piece => piece.blockId === crop.blockId))
+  if (pinned.type !== body.source.type || !projectPublicCaptureMaterial(pinned.value, anchor)?.some(piece => piece.blockId === crop.blockId)) {
     return undefined;
+  }
   return publicQuestionImage(read, question, { ...body.source, anchor: { kind: 'block', blockId: crop.blockId } });
 }
 
@@ -120,35 +121,32 @@ export async function projectPdfQuestion(
       if (!Array.isArray(frozen.materials)) throw new Error('冻结共享材料无效。');
       if (frozen.materials.length && !sharedMaterials.length && frozen.sourceBasis !== undefined) {
         const basis = parseTextbookBasis(frozen.sourceBasis);
-        const edges = basis.filter(source => source.type === 'content.knowledgeEdge');
+        const edges = basis.filter(entry => entry.type === 'content.knowledgeEdge');
         if (edges.length !== 1) throw new Error('冻结题组缺少唯一关系依据。');
         await checkSharedMaterialProvenance(read, basis);
         sharedMaterials.push(await readQuestionPartMaterial(read, ref, edges[0]!));
       }
-      if (frozen.materials.length && frozen.materials.length !== sharedMaterials.length)
-        throw new Error('共享材料与冻结题面不符。');
+      if (frozen.materials.length && frozen.materials.length !== sharedMaterials.length) throw new Error('共享材料与冻结题面不符。');
       const seen = new Set<string>();
       for (const input of frozen.materials) {
-        const { blockId, pieces, source } = captureObject(input);
+        const { blockId, pieces, source: src } = captureObject(input);
         const pinned = sharedMaterials.find(material => material.blockId === blockId);
-        if (!pinned || seen.has(pinned.blockId) || !sameJsonValue(pieces, pinned.pieces))
-          throw new Error('共享材料与冻结题面不符。');
+        if (!pinned || seen.has(pinned.blockId) || !sameJsonValue(pieces, pinned.pieces)) throw new Error('共享材料与冻结题面不符。');
         seen.add(pinned.blockId);
-        if (source === undefined) continue; // Legacy bank rows froze only the block and its text pieces.
-        const saved = captureObject(source);
+        if (src === undefined) continue;
+        const saved = captureObject(src);
         if (saved.id !== pinned.source.id || saved.rev !== pinned.source.rev || saved.type !== pinned.source.type ||
             (saved.epoch !== undefined && saved.epoch !== pinned.source.accessEpoch) ||
-            (saved.accessEpoch !== undefined && saved.accessEpoch !== pinned.source.accessEpoch))
+            (saved.accessEpoch !== undefined && saved.accessEpoch !== pinned.source.accessEpoch)) {
           throw new Error('共享材料来源与冻结题面不符。');
+        }
       }
     }
   }
   const overlay = controls.find(control => control.kind === 'diagram_overlay');
-  const diagrams = new Set(slots && questionTopologyInputs(asset.assessment_contract, slots)
-    .filter(input => input.kind === 'diagram').map(input => input.slotId));
-  const pdfSlots = anchoredWorkbookSlots({ slots }, overlay).map(slot => slot.diagram || diagrams.has(slot.slotId)
-    ? { ...slot, diagram: { lines: [...topologyGrid, ...(slot.diagram?.lines ?? [])], labels: slot.diagram?.labels ?? [] } }
-    : slot);
+  const diagrams = new Set(slots && questionTopologyInputs(asset.assessment_contract, slots).filter(input => input.kind === 'diagram').map(input => input.slotId));
+  const pdfSlots = anchoredWorkbookSlots({ slots }, overlay).map(slot => (slot.diagram || diagrams.has(slot.slotId)
+    ? { ...slot, diagram: { lines: [...topologyGrid, ...(slot.diagram?.lines ?? [])], labels: slot.diagram?.labels ?? [] } } : slot));
   return {
     prompt, content: [...printBlocks(blocks, ref), ...printControls(controls)],
     materials: await Promise.all(sharedMaterials.map(material => printMaterial(read, { asset, ref }, material))),
@@ -156,7 +154,6 @@ export async function projectPdfQuestion(
   };
 }
 
-/** Inline intake questions freeze learner-edited material text with its own source witness. */
 export async function inlinePdfMaterials(read: ReadContext, input: unknown): Promise<readonly Material[]> {
   if (input === undefined) return [];
   if (!Array.isArray(input)) throw new Error('冻结共享材料无效。');
@@ -166,11 +163,10 @@ export async function inlinePdfMaterials(read: ReadContext, input: unknown): Pro
     const witness = basis[0];
     if (!witness || !Array.isArray(pieces)) throw new Error('冻结共享材料无效。');
     await checkSharedMaterialProvenance(read, basis);
-    const checked = pieces.map(value => {
-      const piece = captureObject(value);
+    const checked = pieces.map(entry => {
+      const piece = captureObject(entry);
       return { blockId: captureText(piece.blockId, '共享材料位置', 200), text: captureText(piece.text, '共享材料', 2_000_000) };
     });
-    const text = checked.map(piece => piece.text).join('\n');
-    return { blockId: materialKey(witness, checked), itemId: null, text };
+    return { blockId: materialKey(witness, checked), itemId: null, text: checked.map(piece => piece.text).join('\n') };
   }));
 }

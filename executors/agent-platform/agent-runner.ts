@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
   checkProviderOutcome,
   inferModelCapabilities,
@@ -34,6 +35,7 @@ import {
   executeToolBatch,
   invokeDiscoveredTool,
   type EffectLedgerPort,
+  type ToolContext,
   type ToolExecutionOutput,
   type ToolImage,
   type ToolRegistry,
@@ -64,7 +66,7 @@ type RegisteredTurn = {
   readonly steerQueue: SteeringEntry[];
   readonly followUpQueue: SteeringEntry[];
   readonly seenIds: Set<string>;
-  readonly adapter: SteeringAdapter | undefined;
+  adapter: SteeringAdapter | undefined;
 };
 
 export class TurnSteeringRegistry {
@@ -76,8 +78,7 @@ export class TurnSteeringRegistry {
       entry = { steerQueue: [], followUpQueue: [], seenIds: new Set(), adapter };
       this.turns.set(turnId, entry);
     } else if (adapter && !entry.adapter) {
-      entry = { ...entry, adapter };
-      this.turns.set(turnId, entry);
+      entry.adapter = adapter;
     }
     return this.channelFor(turnId);
   }
@@ -108,8 +109,7 @@ export class TurnSteeringRegistry {
     if (turn.seenIds.has(id)) return { accepted: true, deduplicated: true };
     turn.seenIds.add(id);
     const entry: SteeringEntry = { id, text: clean, kind, createdAt: Date.now() };
-    if (kind === 'steer') turn.steerQueue.push(entry);
-    else turn.followUpQueue.push(entry);
+    (kind === 'steer' ? turn.steerQueue : turn.followUpQueue).push(entry);
     await turn.adapter?.enqueue?.(turnId, entry);
     return { accepted: true };
   }
@@ -125,25 +125,19 @@ export class TurnSteeringRegistry {
   channelFor(turnId: string): SteeringChannel {
     const drain = async (kind: SteeringKind): Promise<readonly SteeringEntry[]> => {
       const turn = this.turns.get(turnId);
-      const out: SteeringEntry[] = [];
-      if (turn) {
-        const queue = kind === 'steer' ? turn.steerQueue : turn.followUpQueue;
-        if (queue.length) out.push(...queue.splice(0, queue.length));
-        if (turn.adapter?.poll) {
-          const external = await turn.adapter.poll(turnId, kind);
-          for (const item of external) {
-            if (turn.seenIds.has(item.id)) continue;
-            turn.seenIds.add(item.id);
-            out.push(item);
-          }
+      if (!turn) return [];
+      const queue = kind === 'steer' ? turn.steerQueue : turn.followUpQueue;
+      const out = queue.splice(0, queue.length);
+      if (turn.adapter?.poll) {
+        for (const item of await turn.adapter.poll(turnId, kind)) {
+          if (turn.seenIds.has(item.id)) continue;
+          turn.seenIds.add(item.id);
+          out.push(item);
         }
       }
       return out;
     };
-    return {
-      pollSteer: () => drain('steer'),
-      pollFollowUp: () => drain('follow_up'),
-    };
+    return { pollSteer: () => drain('steer'), pollFollowUp: () => drain('follow_up') };
   }
 }
 
@@ -189,7 +183,6 @@ export type AgentTurnState = {
 
 export type AgentSpec<TInput, TOutput> = {
   readonly id: string;
-  /** Anthropic prompt-cache TTL for this agent ('1h' for long interactive sessions). */
   readonly cacheTtl?: '5m' | '1h';
   readonly maxRounds?: number;
   readonly toolCallBudget?: number;
@@ -289,8 +282,7 @@ export class ThinkingFlusher {
       this.buffer = '';
       return;
     }
-    const remaining = this.maxTotalChars - this.emitted;
-    const chunk = remaining > 0 ? this.buffer.slice(0, remaining) : '';
+    const chunk = this.buffer.slice(0, Math.max(0, this.maxTotalChars - this.emitted));
     this.buffer = '';
     if (!chunk) return;
     this.emitted += chunk.length;
@@ -303,25 +295,18 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 function wireMessagesFor(messages: readonly AgentTurnMessage[], protocol: 'openai' | 'anthropic'): unknown[] {
   if (protocol === 'anthropic') return [...messages];
-  const hasToolImage = messages.some(m => m.role === 'tool' && m.image);
   const out: unknown[] = [];
   let pendingImages: ChatContentPart[] = [];
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
     if (msg.role === 'system') {
       out.push({ role: 'system', content: msg.content, ...(msg.cache ? { cache: msg.cache } : {}) });
-      continue;
-    }
-    if (msg.role === 'assistant') {
-      const clean: Record<string, unknown> = { role: 'assistant', content: msg.content };
-      if (msg.tool_calls?.length) clean.tool_calls = msg.tool_calls;
-      out.push(clean);
-      continue;
-    }
-    if (msg.role === 'tool') {
+    } else if (msg.role === 'assistant') {
+      out.push({ role: 'assistant', content: msg.content, ...(msg.tool_calls?.length ? { tool_calls: msg.tool_calls } : {}) });
+    } else if (msg.role === 'tool') {
       const { image, ...rest } = msg;
       out.push(rest);
-      if (hasToolImage && image) {
+      if (image) {
         pendingImages.push(
           { type: 'text', text: `工具 ${msg.tool_call_id} 返回的图像结果` },
           { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.data}` } },
@@ -331,9 +316,9 @@ function wireMessagesFor(messages: readonly AgentTurnMessage[], protocol: 'opena
         out.push({ role: 'user', content: pendingImages });
         pendingImages = [];
       }
-      continue;
+    } else {
+      out.push(msg);
     }
-    out.push(msg);
   }
   return out;
 }
@@ -343,12 +328,8 @@ function toolResultStatus(content: string, explicitError?: boolean): 'done' | 'e
   if (!content.trim().startsWith('{')) return 'done';
   try {
     const parsed: unknown = JSON.parse(content);
-    if (isRecord(parsed) && (parsed.ok === false || parsed.state === 'rejected' || typeof parsed.error === 'string')) {
-      return 'error';
-    }
-  } catch {
-    // Plain text output
-  }
+    if (isRecord(parsed) && (parsed.ok === false || parsed.state === 'rejected' || typeof parsed.error === 'string')) return 'error';
+  } catch { /* plain text output */ }
   return 'done';
 }
 
@@ -410,13 +391,7 @@ export async function runAgentStep<TInput, TOutput>(
       };
 
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
-  usage.addRaw({
-    ...(state.reportedModel !== undefined ? { reportedModel: state.reportedModel } : {}),
-    ...(state.inputTokens !== undefined ? { inputTokens: state.inputTokens } : {}),
-    ...(state.outputTokens !== undefined ? { outputTokens: state.outputTokens } : {}),
-    ...(state.cacheReadTokens !== undefined ? { cacheReadTokens: state.cacheReadTokens } : {}),
-    ...(state.cacheCreationTokens !== undefined ? { cacheCreationTokens: state.cacheCreationTokens } : {}),
-  });
+  usage.addRaw(state);
 
   const syncUsageToState = () => {
     const snap = usage.finish(now());
@@ -435,16 +410,27 @@ export async function runAgentStep<TInput, TOutput>(
   const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number): Promise<readonly SteeringEntry[]> => {
     if (!options.effectLedger || (!options.steering && !options.turnId)) return steering.pollSteer();
     const raw = await options.effectLedger.runEffect(
-      {
-        index: roundBase + Math.max(stride - 1, toolCount + 1),
-        provider: 'turn:steer',
-        model: profile.model,
-        requestDigest: hash(JSON.stringify({ round, messages: state.messages.length })),
-      },
+      { index: roundBase + Math.max(stride - 1, toolCount + 1), provider: 'turn:steer', model: profile.model, requestDigest: hash(JSON.stringify({ round, messages: state.messages.length })) },
       async () => JSON.stringify(await steering.pollSteer()),
     );
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as SteeringEntry[]) : [];
+  };
+
+  const runJournaledTool = async (
+    toolName: string,
+    toolArgs: unknown,
+    round: number,
+    stepIndex: number,
+    journaled: boolean,
+    invoke: () => Promise<ToolExecutionOutput>,
+  ): Promise<ToolExecutionOutput> => {
+    if (!options.effectLedger || !journaled) return invoke();
+    const saved = await options.effectLedger.runEffect(
+      { index: stepIndex, provider: `tool:${toolName}`, model: profile.model, requestDigest: hash(JSON.stringify({ name: toolName, args: toolArgs, round })) },
+      async () => JSON.stringify(await invoke()),
+    );
+    return JSON.parse(saved) as ToolExecutionOutput;
   };
 
   const invokeModelRound = async (roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string) => {
@@ -470,9 +456,7 @@ export async function runAgentStep<TInput, TOutput>(
     });
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
-      if (options.requireDispatch && !dispatch) {
-        throw new AgentError('model_unavailable', '学习资料需要宿主复验后才能发送。');
-      }
+      if (options.requireDispatch && !dispatch) throw new AgentError('model_unavailable', '学习资料需要宿主复验后才能发送。');
       const dispatchEachRequest = options.requireDispatch === 'each-request' && !options.transport;
       thinkingFlusher.beginRound();
       let emittedDelta = '';
@@ -496,9 +480,7 @@ export async function runAgentStep<TInput, TOutput>(
             void options.sink?.onModel?.(verified);
           }
         },
-        async thinking(delta) {
-          await thinkingFlusher.push(delta);
-        },
+        thinking: delta => thinkingFlusher.push(delta),
         async toolCallsStart(info) {
           await thinkingFlusher.flush();
           if (!sawTools) {
@@ -515,12 +497,10 @@ export async function runAgentStep<TInput, TOutput>(
           await thinkingFlusher.flush();
           const rawVisible = publicAssistantContent(text).trimStart();
           const visible = spec.transformStreamText ? spec.transformStreamText(rawVisible) : rawVisible;
-          if (options.sink?.onProgress && Date.now() - lastProgressAt >= 80) {
-            if (visible !== lastProgressText && visible.trim() && visible.length <= maxReplyChars) {
-              lastProgressText = visible;
-              lastProgressAt = Date.now();
-              await options.sink.onProgress({ phase: 'replying', message: visible });
-            }
+          if (options.sink?.onProgress && Date.now() - lastProgressAt >= 80 && visible !== lastProgressText && visible.trim() && visible.length <= maxReplyChars) {
+            lastProgressText = visible;
+            lastProgressAt = Date.now();
+            await options.sink.onProgress({ phase: 'replying', message: visible });
           }
           if (options.sink?.onTextDelta && visible.length > emittedDelta.length && visible.length <= maxReplyChars && visible.startsWith(emittedDelta)) {
             const delta = visible.slice(emittedDelta.length);
@@ -538,22 +518,11 @@ export async function runAgentStep<TInput, TOutput>(
           const deadline = AbortSignal.timeout(remaining);
           turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         }
-        return invokeWatchedCompletion(
-          endpoint,
-          body,
-          options.provider,
-          clientRequestId,
-          hooks,
-          options.transport,
-          turnSignal,
-          '智能体模型',
-        );
+        return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, '智能体模型');
       };
       const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
       await thinkingFlusher.flush();
-      if ('rejectedHttpStatus' in rawResult) {
-        return JSON.stringify(rawResult);
-      }
+      if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
       const completion = rawResult as Completion;
       if ('truncated' in completion && completion.truncated) {
         return JSON.stringify({
@@ -563,9 +532,7 @@ export async function runAgentStep<TInput, TOutput>(
         });
       }
       const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
-      const rawContent = 'content' in completion && typeof completion.content === 'string'
-        ? publicAssistantContent(completion.content).trim()
-        : '';
+      const rawContent = 'content' in completion && typeof completion.content === 'string' ? publicAssistantContent(completion.content).trim() : '';
       const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
       if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
         const tail = content.slice(emittedDelta.length);
@@ -582,13 +549,7 @@ export async function runAgentStep<TInput, TOutput>(
 
     const raw = options.effectLedger
       ? await options.effectLedger.runEffect(
-          {
-            index: roundBase,
-            provider: endpoint,
-            model: profile.model,
-            requestDigest: hash(JSON.stringify({ endpoint, body })),
-            ...(options.effectMetadata ?? {}),
-          },
+          { index: roundBase, provider: endpoint, model: profile.model, requestDigest: hash(JSON.stringify({ endpoint, body })), ...(options.effectMetadata ?? {}) },
           executeInvoke,
         )
       : await executeInvoke(`${baseRequestId}-${requestTag}`);
@@ -609,15 +570,11 @@ export async function runAgentStep<TInput, TOutput>(
       try {
         checkProviderOutcome(parsed);
       } catch (outcomeErr) {
-        if (outcomeErr instanceof Error) {
-          (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
-        }
+        if (outcomeErr instanceof Error) (outcomeErr as Error & { httpStatus?: number }).httpStatus = parsed.rejectedHttpStatus;
         throw outcomeErr;
       }
     }
-    if (spec.verifyModelFamily && parsed.reportedModel) {
-      verifyTeachingModel(parsed.reportedModel, options.provider.apiKey, profile.model);
-    }
+    if (spec.verifyModelFamily && parsed.reportedModel) verifyTeachingModel(parsed.reportedModel, options.provider.apiKey, profile.model);
     usage.add({ model: parsed.reportedModel, ...(parsed.usage ? { usage: parsed.usage } : {}) });
     syncUsageToState();
     await spec.onModelAccepted?.(managed, state);
@@ -641,9 +598,10 @@ export async function runAgentStep<TInput, TOutput>(
       if (options.signal?.aborted) throw new AgentError('aborted', '智能体运行已取消。');
       const round = state.round;
       let roundBase = state.effectBase ?? round * stride;
-      const advanceRound = (toolCount: number) => {
+      const stepOrContinue = (toolCount: number): AgentStepResult<TOutput> | null => {
         state.round += 1;
         state.effectBase = roundBase + Math.max(stride, toolCount + 2);
+        return options.stepMode === 'single_step' ? { kind: 'continue', state: cloneState(state) } : null;
       };
       const activeSet = new Set(state.activeDiscoveredTools);
       const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet) : [];
@@ -671,8 +629,8 @@ export async function runAgentStep<TInput, TOutput>(
              (err.code === 'model_unavailable' && !/HTTP 40[01234]\b|余额|额度|权限|鉴权|密钥|无效|未配置/.test(err.message)))) {
           state.midFlowRetries += 1;
           state.messages.push({ role: 'user', content: '上一轮响应未能完整传回，已保存的工具进展保留有效。请继续完成剩余步骤。' });
-          advanceRound(0);
-          if (options.stepMode === 'single_step') return { kind: 'continue', state: cloneState(state) };
+          const next = stepOrContinue(0);
+          if (next) return next;
           continue;
         } else {
           throw err;
@@ -694,14 +652,14 @@ export async function runAgentStep<TInput, TOutput>(
           tool_calls: turn.toolCalls,
           ...(turn.providerTurn ? { providerTurn: turn.providerTurn } : {}),
         });
-
         await options.sink?.onProgress?.({ phase: 'checking' });
 
         const calls = turn.toolCalls.map(call => {
           let args: unknown;
-          try { args = JSON.parse(call.function.arguments); } catch { /* Report malformed arguments as a tool result. */ }
+          try { args = JSON.parse(call.function.arguments); } catch { /* reported as invalid_args */ }
           return { call, parsedArgs: isRecord(args) ? args : null };
         });
+
         const runOneCall = async ({ call, parsedArgs }: typeof calls[number], position: number, priorRead?: Promise<unknown>): Promise<ToolExecutionOutput & { summary: string }> => {
           const name = call.function.name;
           const toolSpec = toolRegistry.get(name);
@@ -711,12 +669,24 @@ export async function runAgentStep<TInput, TOutput>(
           const startedAt = now();
           await options.sink?.onToolStart?.({ id: stepId, name, label, ...(argSummary ? { summary: argSummary } : {}) });
 
+          const makeCtx = (stepIndex: number): ToolContext => ({
+            round,
+            step: stepIndex,
+            callId: call.id,
+            priorRead: priorRead ?? Promise.resolve(),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
+            archive,
+          });
+
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
-            if (!parsedArgs) return {
-              content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'arguments', message: '工具参数必须是合法的 JSON 对象。' }),
-              summary: '工具参数无效',
-              isError: true,
-            };
+            if (!parsedArgs) {
+              return {
+                content: JSON.stringify(createToolError('invalid_args', '工具参数必须是合法的 JSON 对象。', { field: 'arguments' })),
+                summary: '工具参数无效',
+                isError: true,
+              };
+            }
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
               for (const matched of found.matchedNames) {
@@ -724,115 +694,68 @@ export async function runAgentStep<TInput, TOutput>(
               }
               return { content: found.content, summary: found.summary };
             }
+            const stepIndex = roundBase + position + 1;
             if (name === callDiscoveredToolName) {
               const targetName = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '';
               const targetArgs = parsedArgs.arguments;
               const targetSpec = targetName ? toolRegistry.get(targetName) : undefined;
               if (targetSpec?.discoverable && !activeSet.has(targetName)) {
                 return {
-                  content: JSON.stringify({
-                    ok: false,
-                    code: 'tool_unavailable',
-                    message: `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`,
+                  content: JSON.stringify(createToolError('tool_unavailable', `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`, {
                     next: { tool: 'find_tools', args: { query: targetName } },
-                  }),
+                  })),
                   summary: `工具未授权 · ${targetName}`,
                   isError: true,
                 };
               }
-              const stepIndex = roundBase + position + 1;
-              const invokeProxy = async () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, {
+              const out = await runJournaledTool(
+                targetName,
+                targetArgs,
                 round,
-                step: stepIndex,
-                callId: call.id,
-                priorRead: priorRead ?? Promise.resolve(),
-                ...(options.signal ? { signal: options.signal } : {}),
-                ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
-                archive,
-              });
-              let out: ToolExecutionOutput;
-              if (options.effectLedger && targetSpec && targetSpec.journaled !== false) {
-                const digest = hash(JSON.stringify({ name: targetName, args: targetArgs, round }));
-                const saved = await options.effectLedger.runEffect(
-                  { index: stepIndex, provider: `tool:${targetName}`, model: profile.model, requestDigest: digest },
-                  async () => JSON.stringify(await invokeProxy()),
-                );
-                out = JSON.parse(saved) as ToolExecutionOutput;
-              } else {
-                out = await invokeProxy();
-              }
-              const innerSummary = out.summary
+                stepIndex,
+                Boolean(targetSpec && targetSpec.journaled !== false),
+                () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, makeCtx(stepIndex)),
+              );
+              const summary = out.summary
                 ?? (isRecord(targetArgs) ? targetSpec?.summarizeResult?.(targetArgs, out.content) : undefined)
                 ?? `${targetSpec?.label ?? label} · ${safeSlice(out.content, 120)}`;
-              return { ...out, summary: innerSummary };
+              return { ...out, summary };
             }
             if (!toolSpec || (toolSpec.discoverable && !activeSet.has(name))) {
+              const msg = toolSpec?.discoverable
+                ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。`
+                : `当前回合未开放工具 ${name}。`;
               return {
-                content: JSON.stringify({
-                  ok: false,
-                  code: 'tool_unavailable',
-                  message: toolSpec?.discoverable
-                    ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。`
-                    : `当前回合未开放工具 ${name}。`,
-                  next: { tool: 'find_tools', args: { query: name } },
-                }),
+                content: JSON.stringify(createToolError('tool_unavailable', msg, { next: { tool: 'find_tools', args: { query: name } } })),
                 summary: `工具不可用 · ${name}`,
                 isError: true,
               };
             }
-            const stepIndex = roundBase + position + 1;
-            const invokeTool = async () => {
-              const typedArgs = toolSpec.parseArgs ? toolSpec.parseArgs(parsedArgs) : parsedArgs;
-              const rawOut = await toolSpec.execute(typedArgs, {
-                round,
-                step: stepIndex,
-                callId: call.id,
-                priorRead: priorRead ?? Promise.resolve(),
-                ...(options.signal ? { signal: options.signal } : {}),
-                ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
-                archive,
-              });
-              return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
-            };
-
-            let out: ToolExecutionOutput;
-            if (options.effectLedger && name !== 'open_tool_result' && toolSpec.journaled !== false) {
-              const digest = hash(JSON.stringify({ name, args: parsedArgs, round }));
-              const saved = await options.effectLedger.runEffect(
-                { index: stepIndex, provider: `tool:${name}`, model: profile.model, requestDigest: digest },
-                async () => JSON.stringify(await invokeTool()),
-              );
-              out = JSON.parse(saved) as ToolExecutionOutput;
-            } else {
-              out = await invokeTool();
-            }
-
-            const summary = out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content) ?? `${label} · ${safeSlice(out.content, 120)}`;
-            return { ...out, summary };
+            const out = await runJournaledTool(
+              name,
+              parsedArgs,
+              round,
+              stepIndex,
+              name !== 'open_tool_result' && toolSpec.journaled !== false,
+              async () => {
+                const rawOut = await toolSpec.execute(toolSpec.parseArgs ? toolSpec.parseArgs(parsedArgs) : parsedArgs, makeCtx(stepIndex));
+                return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
+              },
+            );
+            return { ...out, summary: out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content) ?? `${label} · ${safeSlice(out.content, 120)}` };
           };
+
+          const emitEnd = (status: 'done' | 'error', summary?: string) =>
+            options.sink?.onToolEnd?.({
+              id: stepId, name, label, ...(summary ? { summary } : {}), status, durationMs: Math.max(0, now() - startedAt),
+            });
 
           try {
             const result = !parsedArgs || name === 'find_tools' || !recovery ? await execInner() : await recovery.run(name, parsedArgs, execInner);
-            const status = toolResultStatus(result.content, result.isError);
-            const doneSummary = argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80);
-            await options.sink?.onToolEnd?.({
-              id: stepId,
-              name,
-              label,
-              ...(doneSummary ? { summary: doneSummary } : {}),
-              status,
-              durationMs: Math.max(0, now() - startedAt),
-            });
+            await emitEnd(toolResultStatus(result.content, result.isError), argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80));
             return result;
           } catch (error) {
-            await options.sink?.onToolEnd?.({
-              id: stepId,
-              name,
-              label,
-              ...(argSummary ? { summary: argSummary } : {}),
-              status: 'error',
-              durationMs: Math.max(0, now() - startedAt),
-            });
+            await emitEnd('error', argSummary || undefined);
             throw error;
           }
         };
@@ -862,25 +785,22 @@ export async function runAgentStep<TInput, TOutput>(
           },
         });
 
-        const steers = await pollSteerWithLedger(roundBase, round, turn.toolCalls.length);
-        for (const steer of steers) {
+        for (const steer of await pollSteerWithLedger(roundBase, round, turn.toolCalls.length)) {
           state.messages.push({ role: 'user', content: steer.text });
         }
-
         await options.onCheckpoint?.(cloneState(state));
         if (spec.isComplete?.(state, input)) return await finishTurn();
-        advanceRound(turn.toolCalls.length);
-        if (options.stepMode === 'single_step') return { kind: 'continue', state: cloneState(state) };
+        const next = stepOrContinue(turn.toolCalls.length);
+        if (next) return next;
         continue;
       }
 
-      // Check mid-turn steer that arrived while generating text before exiting.
       const lateSteers = await pollSteerWithLedger(roundBase, round, 0);
       if (lateSteers.length > 0) {
         if (turn.content.trim()) state.messages.push({ role: 'assistant', content: turn.content });
         for (const steer of lateSteers) state.messages.push({ role: 'user', content: steer.text });
-        advanceRound(0);
-        if (options.stepMode === 'single_step') return { kind: 'continue', state: cloneState(state) };
+        const next = stepOrContinue(0);
+        if (next) return next;
         continue;
       }
 
@@ -889,8 +809,8 @@ export async function runAgentStep<TInput, TOutput>(
         state.nudges += 1;
         if (turn.content.trim()) state.messages.push({ role: 'assistant', content: safeSlice(turn.content, 4_000) });
         state.messages.push({ role: 'user', content: nudge });
-        advanceRound(0);
-        if (options.stepMode === 'single_step') return { kind: 'continue', state: cloneState(state) };
+        const next = stepOrContinue(0);
+        if (next) return next;
         continue;
       }
 
@@ -898,8 +818,8 @@ export async function runAgentStep<TInput, TOutput>(
       if (followUps.length > 0) {
         if (turn.content.trim()) state.messages.push({ role: 'assistant', content: turn.content });
         for (const entry of followUps) state.messages.push({ role: 'user', content: entry.text });
-        advanceRound(0);
-        if (options.stepMode === 'single_step') return { kind: 'continue', state: cloneState(state) };
+        const next = stepOrContinue(0);
+        if (next) return next;
         continue;
       }
 
@@ -908,9 +828,7 @@ export async function runAgentStep<TInput, TOutput>(
 
     return await finishTurn();
   } finally {
-    if (ownsRegistration && (completedTurn || options.stepMode !== 'single_step')) {
-      registry.unregisterTurn(turnId);
-    }
+    if (ownsRegistration && (completedTurn || options.stepMode !== 'single_step')) registry.unregisterTurn(turnId);
   }
 }
 

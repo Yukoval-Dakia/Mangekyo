@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { api, submissionId } from './api';
-import { Disclosure } from './components/Disclosure';
+import { Disclosure } from './ui/Disclosure';
 
 export function SealedPracticeAuthor() {
   const [generated, setGenerated] = useState(false);

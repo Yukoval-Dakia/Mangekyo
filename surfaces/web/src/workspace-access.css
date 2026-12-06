@@ -79,17 +79,7 @@
   }
   .access-pagination { justify-content: space-between; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
   .access-notice { color: var(--primary); }
-  .access-recipients {
-    border-radius: var(--shape-md);
-    background: var(--surface-container-high);
-    padding-inline: 12px;
-  }
-  .access-recipients-count { margin-inline-start: 10px; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
-  .access-recipients ul { padding-bottom: 10px; }
   .access-revoke-error { margin-top: 8px; }
-  .access-recipients li { display: flex; justify-content: space-between; gap: 12px; padding-block: 8px; }
-  .access-recipients strong { overflow-wrap: anywhere; }
-  .access-recipients span { flex: none; color: var(--on-surface-variant); }
 
   @media (max-width: 600px) {
     .access-record-head { flex-direction: column; gap: 6px; }

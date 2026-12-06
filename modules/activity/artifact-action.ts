@@ -1,32 +1,18 @@
-import { factId, isJson } from '@mangekyo/kernel';
+import { factId, isJson, type JsonObject } from '@mangekyo/kernel';
+import { isPositiveRevision, optionalRecord } from './validation.ts';
 
 export function artifactActionRecord(input: unknown) {
-  if (
-    !isJson(input) ||
-    !input ||
-    typeof input !== 'object' ||
-    !('mountId' in input) ||
-    typeof input.mountId !== 'string' ||
-    typeof input.sessionId !== 'string' ||
-    typeof input.turnId !== 'string' ||
-    typeof input.requestId !== 'string' ||
-    typeof input.stateRev !== 'number' ||
-    !Number.isSafeInteger(input.stateRev) ||
-    input.stateRev < 1 ||
-    !input.action ||
-    typeof input.action !== 'object' ||
-    !('intent' in input.action)
-  )
+  const row = isJson(input) ? optionalRecord(input) as JsonObject | undefined : undefined;
+  const action = optionalRecord(row?.action);
+  if (!row || !action || !('intent' in action) || typeof row.mountId !== 'string' || typeof row.sessionId !== 'string' ||
+      typeof row.turnId !== 'string' || typeof row.requestId !== 'string' || !isPositiveRevision(row.stateRev)) {
     throw new Error('作品操作记录无效。');
+  }
   return {
-    ...input,
-    mountId: factId(input.mountId), turnId: factId(input.turnId), sessionId: factId(input.sessionId),
-    ...(input.submission === undefined ? {} : { submission: input.submission }),
+    ...row, mountId: factId(row.mountId), turnId: factId(row.turnId), sessionId: factId(row.sessionId),
+    ...(row.submission === undefined ? {} : { submission: row.submission }),
   };
 }
 
-export function mountPermissionFields(unconfirmed: readonly string[], known: ReadonlySet<string>) {
-  return unconfirmed.length ? {
-    mountPermissionsPartial: true as const, unconfirmedMountIds: unconfirmed.filter(id => known.has(id)),
-  } : {};
-}
+export const mountPermissionFields = (unconfirmed: readonly string[], known: ReadonlySet<string>) =>
+  unconfirmed.length ? { mountPermissionsPartial: true as const, unconfirmedMountIds: unconfirmed.filter(id => known.has(id)) } : {};

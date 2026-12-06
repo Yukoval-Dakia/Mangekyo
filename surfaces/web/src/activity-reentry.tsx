@@ -1,6 +1,6 @@
 import {useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {remember, remembered} from './api';
-import {Disclosure} from './components/Disclosure';
+import { Disclosure } from './ui/Disclosure';
 import {bindDeletionWatermark, latestKey, subscribeDeletionWatermark, validWatermark} from './deletion-watermark';
 
 export function useCurrentDraft(requestId?: string) {

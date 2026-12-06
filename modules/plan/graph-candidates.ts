@@ -15,150 +15,88 @@ export type GraphConceptCandidateSource = {
   readonly goalId?: string;
 };
 
-type ExamScopeInfo = {
-  readonly scopeTerms: readonly string[];
-  readonly weightByTerm: ReadonlyMap<string, number>;
-  readonly currentTopics: ReadonlySet<string>;
-  readonly recovery: boolean;
+const MASTERY_SCORE: Readonly<Record<GraphConceptCandidateSource['masteryLevel'], number>> = {
+  fragile: 90, unknown: 65, developing: 45, solid: 10,
 };
+const norm = (value: string) => value.normalize('NFKC').toLowerCase().trim();
+const matchesAny = (haystacks: readonly string[], term: string) => haystacks.some(h => h.includes(term) || term.includes(h));
 
-function norm(value: string): string {
-  return value.normalize('NFKC').toLowerCase().trim();
-}
-
-function extractRuleSignals(rules: readonly PlanRule[]): ExamScopeInfo {
-  const scopeSet = new Set<string>();
-  const weightByTerm = new Map<string, number>();
-  const currentTopics = new Set<string>();
-  let recovery = false;
-
-  for (const rule of rules) {
-    if (rule.kind === 'exam') {
-      for (const topic of rule.scope) {
-        const key = norm(topic);
-        if (key) scopeSet.add(key);
-      }
-      for (const w of rule.weights) {
-        const key = norm(w.topic);
-        if (key) weightByTerm.set(key, Math.max(weightByTerm.get(key) ?? 0, w.weight));
-      }
-    } else if (rule.kind === 'progress' && rule.stage === 'current') {
-      const key = norm(rule.topic);
-      if (key) currentTopics.add(key);
-    } else if (rule.kind === 'campaign') {
-      recovery = rule.campaign === 'recovery';
-    }
-  }
-  return { scopeTerms: [...scopeSet], weightByTerm, currentTopics, recovery };
-}
-
-function matchExamWeight(source: GraphConceptCandidateSource, info: ExamScopeInfo): { inExam: boolean; weight: number; inProgress: boolean } {
-  const haystacks = [source.title, source.subject ?? ''].map(norm).filter(Boolean);
-  let inExam = false;
-  let weight = 0;
-  for (const term of info.scopeTerms) {
-    if (haystacks.some((h) => h.includes(term) || term.includes(h))) {
-      inExam = true;
-      weight = Math.max(weight, info.weightByTerm.get(term) ?? 10);
-    }
-  }
-  const inProgress = [...info.currentTopics].some((term) => haystacks.some((h) => h.includes(term) || term.includes(h)));
-  return { inExam, weight, inProgress };
-}
-
-function priorityScore(source: GraphConceptCandidateSource, inExam: boolean, examWeight: number, inProgress: boolean): number {
-  let score = 0;
-  if (source.masteryLevel === 'fragile') score += 90;
-  else if (source.masteryLevel === 'unknown') score += 65;
-  else if (source.masteryLevel === 'developing') score += 45;
-  else score += 10;
-  score += Math.min(40, source.errorStageCount * 20);
-  if (inExam) score += 25 + Math.min(35, examWeight);
-  if (inProgress) score += 18;
-  if (source.linkedQuestionCount > 0) score += 15;
-  if (source.retrievability !== null && source.retrievability < 0.65) {
-    score += Math.round((0.65 - source.retrievability) * 40);
-  }
-  return score;
-}
-
-/**
- * Project knowledge-graph concepts, linked bank questions, mastery/error signals,
- * and exam scope rules into real `/today` `PlanCandidate` entries.
- */
+/** Project knowledge-graph concepts, linked bank questions, mastery/error signals, and exam scope rules into `/today` `PlanCandidate` entries. */
 export function projectGraphAndBankCandidates(
   sources: readonly GraphConceptCandidateSource[],
   rules: readonly PlanRule[],
   options?: { readonly limit?: number },
 ): PlanCandidate[] {
-  const limit = options?.limit ?? 6;
-  const info = extractRuleSignals(rules);
+  const scopeSet = new Set<string>();
+  const weightByTerm = new Map<string, number>();
+  const currentTopics = new Set<string>();
+  let recovery = false;
+  for (const rule of rules) {
+    if (rule.kind === 'exam') {
+      for (const topic of rule.scope) if (norm(topic)) scopeSet.add(norm(topic));
+      for (const w of rule.weights) {
+        const key = norm(w.topic);
+        if (key) weightByTerm.set(key, Math.max(weightByTerm.get(key) ?? 0, w.weight));
+      }
+    } else if (rule.kind === 'progress' && rule.stage === 'current') {
+      if (norm(rule.topic)) currentTopics.add(norm(rule.topic));
+    } else if (rule.kind === 'campaign') {
+      recovery = rule.campaign === 'recovery';
+    }
+  }
+  const scopeTerms = [...scopeSet];
+  const currentList = [...currentTopics];
 
   const ranked = sources
-    .filter((s) => s.title.trim().length > 0)
-    .map((source) => {
-      const { inExam, weight, inProgress } = matchExamWeight(source, info);
-      const needsAttention =
-        source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress;
-      return {
-        source,
-        inExam,
-        weight,
-        inProgress,
-        needsAttention,
-        priority: priorityScore(source, inExam, weight, inProgress),
-      };
+    .filter(s => s.title.trim().length > 0)
+    .map(source => {
+      const haystacks = [source.title, source.subject ?? ''].map(norm).filter(Boolean);
+      let inExam = false;
+      let weight = 0;
+      for (const term of scopeTerms) {
+        if (matchesAny(haystacks, term)) {
+          inExam = true;
+          weight = Math.max(weight, weightByTerm.get(term) ?? 10);
+        }
+      }
+      const inProgress = currentList.some(term => matchesAny(haystacks, term));
+      const priority = MASTERY_SCORE[source.masteryLevel]
+        + Math.min(40, source.errorStageCount * 20)
+        + (inExam ? 25 + Math.min(35, weight) : 0)
+        + (inProgress ? 18 : 0)
+        + (source.linkedQuestionCount > 0 ? 15 : 0)
+        + (source.retrievability !== null && source.retrievability < 0.65 ? Math.round((0.65 - source.retrievability) * 40) : 0);
+      return { source, inExam, inProgress, priority };
     })
-    .filter((entry) => entry.needsAttention)
+    .filter(({ source, inExam, inProgress }) => source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress)
     .sort((a, b) => b.priority - a.priority || a.source.id.localeCompare(b.source.id))
-    .slice(0, limit);
+    .slice(0, options?.limit ?? 6);
 
-  return ranked.map(({ source, inExam, weight, inProgress }) => {
+  return ranked.map(({ source, inExam, inProgress }) => {
     const isWeak = source.masteryLevel === 'fragile' || source.errorStageCount > 0;
     const isUnknown = source.masteryLevel === 'unknown';
-    const kind: PlanCandidate['kind'] = info.recovery
-      ? 'recovery'
-      : isWeak
-        ? 'review'
-        : isUnknown
-          ? 'probe'
-          : 'review';
-    const minutes = info.recovery
-      ? 5
-      : source.linkedQuestionCount > 0
-        ? Math.min(12, Math.max(6, source.linkedQuestionCount * 3))
-        : 6;
-
-    const title = source.linkedQuestionCount === 0
-      ? `了解概念：${source.title}`
-      : isWeak
-      ? `巩固薄弱概念：${source.title}`
-      : isUnknown
-        ? `摸底自测：${source.title}（${Math.min(5, source.linkedQuestionCount)} 题）`
-        : `进阶巩固：${source.title}`;
-
-    const reasonBits: string[] = [];
-    if (source.errorStageCount > 0) reasonBits.push(`存在 ${source.errorStageCount} 条未闭环错因`);
-    else if (source.masteryLevel === 'fragile') reasonBits.push('这部分最近容易出错');
-    else if (isUnknown) reasonBits.push('还没摸过底，先测一测更稳妥');
-    if (inExam) reasonBits.push('在考试范围内');
-    if (inProgress) reasonBits.push('属于当前推进主题');
-    if (source.linkedQuestionCount > 0) reasonBits.push(`题库已关联 ${source.linkedQuestionCount} 道题可直接开练`);
-
+    const minutes = recovery ? 5 : source.linkedQuestionCount > 0 ? Math.min(12, Math.max(6, source.linkedQuestionCount * 3)) : 6;
+    const reasonBits = [
+      source.errorStageCount > 0 ? `存在 ${source.errorStageCount} 条未闭环错因`
+        : source.masteryLevel === 'fragile' ? '这部分最近容易出错'
+        : isUnknown ? '还没摸过底，先测一测更稳妥' : '',
+      inExam ? '在考试范围内' : '',
+      inProgress ? '属于当前推进主题' : '',
+      source.linkedQuestionCount > 0 ? `题库已关联 ${source.linkedQuestionCount} 道题可直接开练` : '',
+    ].filter(Boolean);
     const ref = `concept:${source.id}@${source.rev}`;
-    // 诚实标注：没有实测可提取性时不得伪造概率；待摸底的候选不附带虚构的信息增益。
-    const retention = source.retrievability !== null ? source.retrievability : undefined;
-
     return {
       id: ref,
-      title,
+      title: source.linkedQuestionCount === 0 ? `了解概念：${source.title}`
+        : isWeak ? `巩固薄弱概念：${source.title}`
+        : isUnknown ? `摸底自测：${source.title}（${Math.min(5, source.linkedQuestionCount)} 题）`
+        : `进阶巩固：${source.title}`,
       topic: source.subject ? `${source.subject} · ${source.title}` : source.title,
-      kind,
+      kind: recovery ? 'recovery' : isWeak ? 'review' : isUnknown ? 'probe' : 'review',
       minutes,
-      durationBasis:
-        source.linkedQuestionCount > 0
-          ? `关联 ${source.linkedQuestionCount} 道题，按 ${minutes} 分钟集中摸底/巩固估算。`
-          : `按 ${minutes} 分钟梳理这个概念。`,
+      durationBasis: source.linkedQuestionCount > 0
+        ? `关联 ${source.linkedQuestionCount} 道题，按 ${minutes} 分钟集中摸底/巩固估算。`
+        : `按 ${minutes} 分钟梳理这个概念。`,
       input: 'tap',
       open: { kind: 'activity', id: source.id, rev: source.rev },
       reason: reasonBits.join('，') || '来自知识图谱与学习档案的待巩固概念。',
@@ -167,7 +105,7 @@ export function projectGraphAndBankCandidates(
         ? '推迟后该薄弱概念的错因会继续影响后续关联题型与综合卷表现。'
         : '推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。',
       ...(source.goalId ? { goalId: source.goalId } : {}),
-      ...(retention !== undefined ? { retention } : {}),
+      ...(source.retrievability !== null ? { retention: source.retrievability } : {}),
       linkedQuestionCount: Math.max(0, Math.floor(source.linkedQuestionCount)),
     };
   });

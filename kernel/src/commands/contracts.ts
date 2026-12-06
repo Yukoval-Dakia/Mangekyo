@@ -36,4 +36,3 @@ export type CommandRuntimeOptions = {
   readonly crossModuleWrites?: CrossModuleWrites;
 };
 export type CommandHandler = (request: CommandRequest) => Promise<CommandReceipt>;
-export type CommandReaderFactory = (tx: DbTransaction, purpose: string) => ReadContext;

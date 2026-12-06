@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { isRecord, safeSlice } from './sanitize-kit.ts';
+import { createToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/contracts/tool-error';
+import { isRecord, rrfFuse } from '@mangekyo/kernel';
+import { cosineSimilarity, safeSlice } from './sanitize-kit.ts';
 
 export type ToolAccess = 'read' | 'serial' | readonly string[];
 
@@ -66,6 +68,14 @@ export type ToolDefinition = {
   };
 };
 
+function toolErrorOut(
+  code: ToolErrorCode,
+  message: string,
+  options?: { readonly field?: string; readonly next?: ToolNext },
+): ToolExecutionOutput {
+  return { content: JSON.stringify(createToolError(code, message, options)), isError: true };
+}
+
 /** Execute a batch of tool calls with read-parallelism, disjoint write-key barriers, and provider-order output. */
 export async function executeToolBatch<Call, Result>(
   calls: readonly Call[],
@@ -97,10 +107,7 @@ export async function executeToolBatch<Call, Result>(
           const previous = priorRead;
           const run = options.execute(call, index, previous);
           priorRead = options.legacyReadOrder
-            ? run.then(async result => {
-                await previous;
-                return result;
-              })
+            ? run.then(async result => { await previous; return result; })
             : Promise.all([previous, run]);
           void priorRead.catch(() => {});
           return options.legacyReadOrder ? (priorRead as Promise<Result>) : run;
@@ -163,33 +170,21 @@ export function createToolResultArchive() {
     if (splitsSurrogate(output, tailStart)) tailStart++;
     const next = { tool: 'open_tool_result', args: { handle: handleId, start: headEnd } };
     const summary = { ok: true, archived: true, tool, handle: handleId, bytes, next };
-    const content = JSON.stringify({
-      ...summary,
-      preview: { head: output.slice(0, headEnd), tail: output.slice(tailStart) },
-    });
+    const content = JSON.stringify({ ...summary, preview: { head: output.slice(0, headEnd), tail: output.slice(tailStart) } });
     return { content, preview: JSON.stringify(summary) };
   }
 
   function open(args: Record<string, unknown>): ToolExecutionOutput {
     const ref = typeof args.handle === 'string' ? args.handle : '';
     const entry = values.get(ref);
-    if (!entry) {
-      return {
-        content: JSON.stringify({ ok: false, code: 'not_found', field: 'handle', message: '请使用本轮工具结果中提供的句柄。' }),
-        isError: true,
-      };
-    }
+    if (!entry) return toolErrorOut('not_found', '请使用本轮工具结果中提供的句柄。', { field: 'handle' });
     const { value } = entry;
     const start = args.start ?? 0;
     if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start > value.length || splitsSurrogate(value, start)) {
-      return {
-        content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'start', message: '请使用返回的下一段位置。' }),
-        isError: true,
-      };
+      return toolErrorOut('invalid_args', '请使用返回的下一段位置。', { field: 'start' });
     }
     let end = Math.min(start + 2800, value.length);
     if (splitsSurrogate(value, end)) end--;
-    const preview = JSON.stringify({ archived: true, handle: ref, start });
     return {
       content: JSON.stringify({
         handle: ref,
@@ -197,7 +192,7 @@ export function createToolResultArchive() {
         text: value.slice(start, end),
         ...(end < value.length ? { next: { tool: 'open_tool_result', args: { handle: ref, start: end } } } : {}),
       }),
-      preview,
+      preview: JSON.stringify({ archived: true, handle: ref, start }),
       delivery: { step: entry.step, output: value, start, end },
     };
   }
@@ -280,8 +275,8 @@ const words = (text: string) => new Set(
 );
 
 const paramKeys = (schema: unknown): string => {
-  const props = schema && typeof schema === 'object' ? (schema as { properties?: Record<string, unknown> }).properties : undefined;
-  return props && typeof props === 'object' ? Object.keys(props).join(' ') : '';
+  const props = isRecord(schema) && isRecord(schema.properties) ? schema.properties : undefined;
+  return props ? Object.keys(props).join(' ') : '';
 };
 
 function expandTerms(exactQuery: string, rawQuery: string): Map<string, number> {
@@ -290,33 +285,14 @@ function expandTerms(exactQuery: string, rawQuery: string): Map<string, number> 
     weights.set(term, 1);
   }
   for (const term of [...weights.keys()]) {
-    for (const peer of SYNONYM_MAP.get(term) ?? []) {
-      if (!weights.has(peer)) weights.set(peer, 0.65);
-    }
+    for (const peer of SYNONYM_MAP.get(term) ?? []) if (!weights.has(peer)) weights.set(peer, 0.65);
   }
   for (const han of HAN_SYNONYMS) {
     if (!exactQuery.includes(han)) continue;
     if (!weights.has(han)) weights.set(han, 0.9);
-    for (const peer of SYNONYM_MAP.get(han) ?? []) {
-      if (!weights.has(peer)) weights.set(peer, 0.65);
-    }
+    for (const peer of SYNONYM_MAP.get(han) ?? []) if (!weights.has(peer)) weights.set(peer, 0.65);
   }
   return weights;
-}
-
-function cosine(a: readonly number[], b: readonly number[]): number {
-  if (!a.length || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]!;
-    const y = b[i]!;
-    dot += x * y;
-    normA += x * x;
-    normB += y * y;
-  }
-  return normA > 0 && normB > 0 ? dot / Math.sqrt(normA * normB) : 0;
 }
 
 export type McpServerRef = {
@@ -361,20 +337,14 @@ export function createMcpToolSpecs(
         discoverable: options?.discoverable ?? true,
         summarizeResult: (_args, output) => `MCP · ${server.id} / ${tool.name}\n${safeSlice(output, 600)}`,
         async execute(args, ctx) {
-          const runInvoke = () => port.callTool(server, tool.name, args);
-          let value: unknown;
-          if (ctx.effectLedger) {
-            const digest = createHash('sha256').update(JSON.stringify({ wire, args, round: ctx.round })).digest('hex');
-            const raw = await ctx.effectLedger.runEffect(
-              { index: ctx.step, provider: `tool:mcp:${server.id}`, model: options?.model ?? 'mcp', requestDigest: digest },
-              async () => JSON.stringify(await runInvoke()),
-            );
-            value = JSON.parse(raw);
-          } else {
-            value = await runInvoke();
-          }
-          const content = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-          return { content };
+          const invoke = () => port.callTool(server, tool.name, args);
+          const value = ctx.effectLedger
+            ? JSON.parse(await ctx.effectLedger.runEffect(
+                { index: ctx.step, provider: `tool:mcp:${server.id}`, model: options?.model ?? 'mcp', requestDigest: createHash('sha256').update(JSON.stringify({ wire, args, round: ctx.round })).digest('hex') },
+                async () => JSON.stringify(await invoke()),
+              ))
+            : await invoke();
+          return { content: typeof value === 'string' ? value : JSON.stringify(value ?? '') };
         },
       });
     }
@@ -384,10 +354,6 @@ export function createMcpToolSpecs(
 
 export const callDiscoveredToolName = 'call_discovered_tool';
 
-/**
- * Invoke a discoverable tool through the frozen-tools proxy channel (MAN-30).
- * The runner verifies activation using its per-turn discovery ledger.
- */
 export async function invokeDiscoveredTool(
   registry: ToolRegistry,
   targetName: unknown,
@@ -395,54 +361,46 @@ export async function invokeDiscoveredTool(
   ctx: ToolContext,
 ): Promise<ToolExecutionOutput> {
   if (typeof targetName !== 'string' || !targetName.trim()) {
-    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: '请传要调用的工具名。' }), isError: true };
+    return toolErrorOut('invalid_args', '请传要调用的工具名。', { field: 'tool' });
   }
   if (targetName === callDiscoveredToolName || targetName === 'find_tools' || targetName === 'open_tool_result') {
-    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: '该工具不支持代理调用。' }), isError: true };
+    return toolErrorOut('invalid_args', '该工具不支持代理调用。', { field: 'tool' });
   }
   const spec = registry.get(targetName);
   if (!spec) {
-    return { content: JSON.stringify({ ok: false, code: 'not_found', field: 'tool', message: `没有名为 ${targetName} 的工具，请用 find_tools 查询准确名称。` }), isError: true };
+    return toolErrorOut('not_found', `没有名为 ${targetName} 的工具，请用 find_tools 查询准确名称。`, { field: 'tool' });
   }
   if (!spec.discoverable) {
-    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'tool', message: `工具 ${targetName} 是本轮常驻工具，请直接调用。` }), isError: true };
+    return toolErrorOut('invalid_args', `工具 ${targetName} 是本轮常驻工具，请直接调用。`, { field: 'tool' });
   }
-  const args = targetArgs && typeof targetArgs === 'object' && !Array.isArray(targetArgs)
-    ? targetArgs as Record<string, unknown>
-    : targetArgs === undefined ? {} : null;
-  if (args === null) {
-    return { content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'arguments', message: 'arguments 必须是 JSON 对象。' }), isError: true };
-  }
-  const typedArgs = spec.parseArgs ? spec.parseArgs(args) : args;
-  const rawOut = await spec.execute(typedArgs, ctx);
+  const args = isRecord(targetArgs) ? targetArgs : targetArgs === undefined ? {} : null;
+  if (args === null) return toolErrorOut('invalid_args', 'arguments 必须是 JSON 对象。', { field: 'arguments' });
+  const rawOut = await spec.execute(spec.parseArgs ? spec.parseArgs(args) : args, ctx);
   return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
 }
 
-function createCallDiscoveredToolSpec(): ToolSpec {
-  return {
-    name: callDiscoveredToolName,
-    description: '调用经 find_tools 在本轮发现并授权的工具。传入准确工具名与其参数对象。',
-    parameters: {
-      type: 'object',
-      properties: {
-        tool: { type: 'string', minLength: 1, maxLength: 200, description: 'find_tools 返回的工具名' },
-        arguments: { type: 'object', description: '按 find_tools 返回的参数定义填写的 JSON 对象' },
-      },
-      required: ['tool'],
-      additionalProperties: false,
+const callDiscoveredToolSpec: ToolSpec = {
+  name: callDiscoveredToolName,
+  description: '调用经 find_tools 在本轮发现并授权的工具。传入准确工具名与其参数对象。',
+  parameters: {
+    type: 'object',
+    properties: {
+      tool: { type: 'string', minLength: 1, maxLength: 200, description: 'find_tools 返回的工具名' },
+      arguments: { type: 'object', description: '按 find_tools 返回的参数定义填写的 JSON 对象' },
     },
-    access: 'serial',
-    journaled: false,
-    label: '调用已发现工具',
-    async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
-  };
-}
+    required: ['tool'],
+    additionalProperties: false,
+  },
+  access: 'serial',
+  journaled: false,
+  label: '调用已发现工具',
+  async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
+};
 
 export class ToolRegistry {
   private readonly specs = new Map<string, ToolSpec<any>>();
   private readonly embedTexts: EmbedToolTexts | undefined;
   private readonly includeFindTools: boolean;
-  private readonly includeOpenResult: boolean;
   private readonly residentHints: Readonly<Record<string, readonly string[]>> | undefined;
   private readonly maxEmptyFindTools: number | undefined;
   private readonly freezeDiscoveredTools: boolean;
@@ -459,19 +417,12 @@ export class ToolRegistry {
   }) {
     this.embedTexts = options?.embedTexts;
     this.includeFindTools = options?.includeFindTools ?? true;
-    this.includeOpenResult = options?.includeOpenResult ?? true;
     this.residentHints = options?.residentHints;
     this.maxEmptyFindTools = options?.maxEmptyFindTools;
     this.freezeDiscoveredTools = options?.freezeDiscoveredTools === true;
-    if (options?.specs) {
-      for (const spec of options.specs) this.register(spec);
-    }
-    if (this.includeOpenResult && !this.specs.has(openToolResultSpec.name)) {
-      this.register(openToolResultSpec);
-    }
-    if (!this.specs.has(callDiscoveredToolName)) {
-      this.register(createCallDiscoveredToolSpec());
-    }
+    for (const spec of options?.specs ?? []) this.register(spec);
+    if ((options?.includeOpenResult ?? true) && !this.specs.has(openToolResultSpec.name)) this.register(openToolResultSpec);
+    if (!this.specs.has(callDiscoveredToolName)) this.register(callDiscoveredToolSpec);
   }
 
   register<TArgs>(spec: ToolSpec<TArgs>): this {
@@ -490,32 +441,20 @@ export class ToolRegistry {
   accessFor(name: string, rawArgs: Record<string, unknown>): ToolAccess {
     const spec = this.specs.get(name);
     if (!spec) return 'serial';
-    if (typeof spec.access === 'function') return spec.access(rawArgs);
-    return spec.access;
+    return typeof spec.access === 'function' ? spec.access(rawArgs) : spec.access;
   }
 
   discoverableSpecs(): ToolSpec<any>[] {
     return [...this.specs.values()].filter(s => s.discoverable === true);
   }
 
-  /**
-   * Frozen wire tool list (MAN-30): resident tools plus the fixed discovery
-   * pair (`find_tools` + `call_discovered_tool`), name-sorted for deterministic
-   * serialization. Discoverable tools NEVER enter this list — find_tools
-   * returns their schemas inside the tool result and the proxy invokes them —
-   * so `tools[]` bytes stay constant across rounds and cache breakpoints hold.
-   * The legacy `activatedNames` parameter is accepted but intentionally unused.
-   */
   definitions(activatedNames: ReadonlySet<string> = new Set()): ToolDefinition[] {
     const defs: ToolDefinition[] = [];
     const hasDiscoverable = this.discoverableSpecs().length > 0;
     for (const spec of this.specs.values()) {
       if (spec.discoverable && (this.freezeDiscoveredTools || !activatedNames.has(spec.name))) continue;
       if (spec.name === callDiscoveredToolName && (!this.freezeDiscoveredTools || !hasDiscoverable)) continue;
-      defs.push({
-        type: 'function',
-        function: { name: spec.name, description: spec.description, parameters: spec.parameters },
-      });
+      defs.push({ type: 'function', function: { name: spec.name, description: spec.description, parameters: spec.parameters } });
     }
     if (this.freezeDiscoveredTools && hasDiscoverable && this.includeFindTools && !this.specs.has('find_tools')) {
       defs.push({
@@ -535,20 +474,11 @@ export class ToolRegistry {
     return defs;
   }
 
-  async findTools(query: unknown): Promise<{
-    readonly matchedNames: readonly string[];
-    readonly content: string;
-    readonly summary: string;
-  }> {
+  async findTools(query: unknown): Promise<{ readonly matchedNames: readonly string[]; readonly content: string; readonly summary: string }> {
     if (typeof query !== 'string' || query.length > maximumQuery || !query.trim()) {
       return {
         matchedNames: [],
-        content: JSON.stringify({
-          ok: false,
-          code: 'invalid_args',
-          field: 'query',
-          message: '查询需填写任务关键词或准确工具名，最多 500 个字符。',
-        }),
+        content: JSON.stringify(createToolError('invalid_args', '查询需填写任务关键词或准确工具名，最多 500 个字符。', { field: 'query' })),
         summary: '查找工具 · 参数错误',
       };
     }
@@ -569,16 +499,15 @@ export class ToolRegistry {
       ? resident.find(s => this.residentHints![s.name]?.some(h => lowerQuery.includes(h.toLowerCase())))
       : undefined;
 
-    const candidates = this.discoverableSpecs();
-    const catalog = candidates.map(spec => {
+    const catalog = this.discoverableSpecs().map(spec => {
       const declarationVersion = createHash('sha256')
         .update(JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }))
         .digest('hex');
+      const pKeys = paramKeys(spec.parameters);
       const nameWords = words(spec.name);
-      const paramWords = words(paramKeys(spec.parameters));
+      const paramWords = words(pKeys);
       const descriptionWords = words(spec.description);
       const allWords = new Set([...nameWords, ...paramWords, ...descriptionWords]);
-      const pKeys = paramKeys(spec.parameters);
       return {
         spec,
         declarationVersion,
@@ -590,7 +519,7 @@ export class ToolRegistry {
         descriptionText: normalize(spec.description),
         allWords,
         docLen: Math.max(1, allWords.size),
-        embedText: `${spec.name}: ${spec.description}${pKeys ? ' [' + pKeys + ']' : ''}`,
+        embedText: `${spec.name}: ${spec.description}${pKeys ? ` [${pKeys}]` : ''}`,
       };
     });
 
@@ -604,7 +533,7 @@ export class ToolRegistry {
     const avgDl = totalDocLen / docCount || 1;
     const idf = (term: string) => Math.log(1 + (docCount - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
 
-    const exactQuery = normalize(query.trim());
+    const exactQuery = normalize(trimmed);
     const exactWireName = wireName.test(exactQuery);
     const weighted = exactWireName ? new Map<string, number>() : expandTerms(exactQuery, query);
     type Entry = (typeof catalog)[number];
@@ -642,30 +571,26 @@ export class ToolRegistry {
         const missing = catalog.filter(e => !vectorCache.has(e.declarationVersion));
         if (missing.length) {
           const vecs = await this.embedTexts(missing.map(e => e.embedText), 'document');
-          vecs?.forEach((vec, i) => {
-            if (vec?.length) rememberVector(missing[i]!.declarationVersion, vec);
-          });
+          vecs?.forEach((vec, i) => { if (vec?.length) rememberVector(missing[i]!.declarationVersion, vec); });
         }
-        const qVec = (await this.embedTexts([query.trim()], 'query'))?.[0];
+        const qVec = (await this.embedTexts([trimmed], 'query'))?.[0];
         if (qVec?.length) {
           for (const item of ranked) {
             const docVec = vectorCache.get(item.entry.declarationVersion);
-            item.semScore = docVec ? cosine(qVec, docVec) : 0;
+            item.semScore = docVec ? cosineSimilarity(qVec, docVec) : 0;
           }
           const semRanked = ranked
             .filter(m => m.semScore >= minSemanticScore)
             .sort((a, b) => b.semScore - a.semScore || byName(a.entry, b.entry));
           if (semRanked.length) {
-            const lexRank = new Map(lexRanked.map((m, i) => [m.entry.schemaRef, i + 1]));
-            const semRank = new Map(semRanked.map((m, i) => [m.entry.schemaRef, i + 1]));
-            const rrf = (m: Scored) => {
-              const lr = lexRank.get(m.entry.schemaRef);
-              const sr = semRank.get(m.entry.schemaRef);
-              return (lr ? 1 / (rrfK + lr) : 0) + (sr ? 1 / (rrfK + sr) : 0);
-            };
+            const fused = rrfFuse([lexRanked.map(m => m.entry.schemaRef), semRanked.map(m => m.entry.schemaRef)], rrfK);
             finalMatches = ranked
-              .filter(m => lexRank.has(m.entry.schemaRef) || semRank.has(m.entry.schemaRef))
-              .sort((a, b) => rrf(b) - rrf(a) || b.score - a.score || b.semScore - a.semScore || byName(a.entry, b.entry));
+              .filter(m => fused.has(m.entry.schemaRef))
+              .sort((a, b) =>
+                (fused.get(b.entry.schemaRef) ?? 0) - (fused.get(a.entry.schemaRef) ?? 0) ||
+                b.score - a.score ||
+                b.semScore - a.semScore ||
+                byName(a.entry, b.entry));
           }
         }
       } catch {
@@ -677,22 +602,15 @@ export class ToolRegistry {
     if (picked.length === 0) {
       if (looseResident) {
         this.emptyFindToolsCount = 0;
-        return {
-          matchedNames: [],
-          content: JSON.stringify({ ok: true, data: { tool: looseResident.name, available: true } }),
-          summary: '查找工具',
-        };
+        return { matchedNames: [], content: JSON.stringify({ ok: true, data: { tool: looseResident.name, available: true } }), summary: '查找工具' };
       }
       this.emptyFindToolsCount += 1;
       if (this.maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= this.maxEmptyFindTools) {
         return {
           matchedNames: [],
-          content: JSON.stringify({
-            ok: false,
-            code: 'limit_exceeded',
-            message: '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。',
+          content: JSON.stringify(createToolError('limit_exceeded', '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', {
             next: { tool: 'find_tools', args: { query: 'save_belief' } },
-          }),
+          })),
           summary: '查找工具 · 已收敛',
         };
       }
@@ -749,12 +667,7 @@ export function createRecoveryGuard(registry?: ToolRegistry) {
       const retry = !recovery && current === 'retry';
       if ((!recovery && chain && state.has(chain)) || (!recovery && !retry && current)) {
         return {
-          content: JSON.stringify({
-            ok: false,
-            code: 'limit_exceeded',
-            message: '本次恢复机会已用完，请说明仍缺少的依据。',
-            recovery_exhausted: true,
-          }),
+          content: JSON.stringify({ ...createToolError('limit_exceeded', '本次恢复机会已用完，请说明仍缺少的依据。'), recovery_exhausted: true }),
           summary: '工具恢复已用完',
         } as T;
       }
@@ -766,15 +679,12 @@ export function createRecoveryGuard(registry?: ToolRegistry) {
         try {
           const parsed: unknown = JSON.parse(result.content);
           if (isRecord(parsed)) payload = parsed;
-        } catch {
-          // Non-JSON result
-        }
+        } catch { /* non-JSON result */ }
       }
       if (payload?.ok === false && isRecord(payload.next) && typeof payload.next.tool === 'string') {
         const nextArgs = isRecord(payload.next.args) ? payload.next.args : {};
-        const target = `${payload.next.tool}:${targetFor(payload.next.tool, nextArgs)}`;
         const root = recovery && chain ? chain : id;
-        offered.set(target, root);
+        offered.set(`${payload.next.tool}:${targetFor(payload.next.tool, nextArgs)}`, root);
         state.set(root, recovery || retry ? 'finished' : 'offered');
       } else if (recovery && chain && chain !== id) {
         offered.delete(offeredKey);

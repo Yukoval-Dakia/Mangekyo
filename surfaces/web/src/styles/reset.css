@@ -12,8 +12,6 @@ html {
   background: var(--surface);
   color: var(--on-surface);
   font-size: 16px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--on-surface) 18%, transparent) transparent;
 }
 
 body {
@@ -98,7 +96,7 @@ summary::-webkit-details-marker {
 }
 
 :focus-visible {
-  outline: 2.5px solid var(--focus);
+  outline: 2.5px solid var(--primary);
   outline-offset: 2px;
 }
 

@@ -2,7 +2,8 @@ import { createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { assertSafeEndpointUrl, cancelBody, readBoundedText } from '../bounded-http.ts';
+import { isRecord } from '@mangekyo/kernel';
+import { assertSafeEndpointUrl, cancelBody, isLoopbackHost, readBoundedText } from '../bounded-http.ts';
 import { createCredentialVault, withVaultLock, type CredentialVault } from '../credential-vault.ts';
 
 export const officialNotionEndpoint = 'https://mcp.notion.com/mcp';
@@ -32,7 +33,7 @@ const nonce = () => randomBytes(32).toString('base64url');
 const challenge = (value: string) => createHash('sha256').update(value).digest('base64url');
 const text = (value: unknown, max = 4096) =>
   typeof value === 'string' && value.length <= max && !/[\x00-\x1f\x7f]/.test(value) ? value.trim() : '';
-const fields = (value: unknown): Fields => (value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {});
+const fields = (value: unknown): Fields => (isRecord(value) ? value : {});
 const contains = (value: unknown, item: string) => Array.isArray(value) && value.includes(item);
 
 export const testNotionEndpoint = (): string | undefined => {
@@ -140,8 +141,9 @@ function callbackUrl(host: string | undefined, path = '/api/notion/oauth/callbac
   if (!host || !/^(?:[a-z0-9.-]+|\[::1\])(?::\d{1,5})?$/i.test(host)) {
     throw new NotionOAuthError('Notion 回调地址无效。', 400, 'notion_oauth_redirect_invalid');
   }
-  const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
-  return new URL(`${local ? 'http' : 'https'}://${host}${path}`).href;
+  const url = new URL(`https://${host}${path}`);
+  if (isLoopbackHost(url.hostname)) url.protocol = 'http:';
+  return url.href;
 }
 
 function parseTokens(data: Fields, id: string, prior?: Grant): Grant {
@@ -304,10 +306,9 @@ export function getNotionOAuthStatus(vault?: CredentialVault) {
 // Legacy REST OAuth lane backed by CredentialVault with read-only fallback to notion-oauth.json.
 function readRestStore(vault?: CredentialVault): StoredRest {
   const sanitize = (raw: unknown): StoredRest => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const record = raw as Record<string, unknown>;
+    if (!isRecord(raw)) return {};
     return Object.fromEntries(REST_FIELDS.flatMap(field => {
-      const value = text(record[field], field === 'accessToken' ? 4096 : 1024);
+      const value = text(raw[field], field === 'accessToken' ? 4096 : 1024);
       return value ? [[field, value]] : [];
     }));
   };
@@ -336,8 +337,8 @@ export const legacyNotionAccessToken = (vault?: CredentialVault) => readRestStor
 
 function restRedirect(host = '127.0.0.1:4317', callbackPath = '/api/notion/oauth/callback') {
   const clean = text(host, 200) || '127.0.0.1:4317';
-  const protocol = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(clean) ? 'http' : 'https';
-  return `${protocol}://${clean}${callbackPath}`;
+  const hostname = clean.startsWith('[') ? clean.slice(0, clean.indexOf(']') + 1) : clean.split(':')[0] ?? '';
+  return `${isLoopbackHost(hostname) ? 'http' : 'https'}://${clean}${callbackPath}`;
 }
 
 export function legacyNotionStatus(host?: string, vault?: CredentialVault) {

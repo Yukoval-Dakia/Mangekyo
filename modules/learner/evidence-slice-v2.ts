@@ -1,68 +1,49 @@
-/**
- * CanonicalEvidenceSliceV2 construction and zero-drift V1/V2 adaptation
- * (Wave A P0-3/F37). All assembly is deterministic: identical inputs produce
- * byte-identical slices, and the Python `cognition@3` deriver must produce
- * byte-identical results for adapted V1 views of equivalent V2 evidence.
- */
 import type {
   CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, ConceptGraphEdgeV2, ConceptGraphNodeV2,
   CriterionKcLinkV2, CriterionObservationV2, EvidenceCandidateV2, EvidenceEventV1, EvidenceEventV2,
   EvidenceFactRefV2,
 } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from './evidence-refs.ts';
+import { compareId, ERROR_STAGE_ORDER } from './views/mastery.ts';
 
 export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from './evidence-refs.ts';
 
 export type EvidenceSliceAuthorizationV2 = CanonicalEvidenceSliceV2['authorization'];
-
-const compareText = (left: string, right: string): number => left < right ? -1 : left > right ? 1 : 0;
-const validErrorStages = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression']);
-
+export type FormalReleaseCriterionLike = {
+  readonly criterionId: string;
+  readonly maximum: number | null;
+  readonly inputs: readonly { readonly slotId: string; readonly path: string }[];
+  readonly evaluator: { readonly id: string; readonly version: string };
+  readonly kcLinks?: readonly { readonly kcId: string; readonly weight: number; readonly role: CriterionKcLinkV2['role']; readonly source: CriterionKcLinkV2['source'] }[];
+  readonly interaction?: CriterionObservationV2['interaction'];
+};
 export type FormalCriterionOutcomeLike = Pick<FormalReleaseCriterionLike, 'criterionId' | 'kcLinks' | 'interaction'> &
   Partial<Pick<FormalReleaseCriterionLike, 'maximum' | 'evaluator' | 'inputs'>> & {
-    readonly state?: string;
-    readonly outcome?: string;
-    readonly earned?: number | null;
-    readonly errorStage?: string;
+    readonly state?: string; readonly outcome?: string; readonly earned?: number | null; readonly errorStage?: string;
   };
-
 export type FormalItemAssessmentProjection = {
   readonly criteria: readonly CriterionObservationV2[];
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
   readonly scoreNorm: number | null;
   readonly errorStage?: NonNullable<CriterionObservationV2['error_stage']>;
 };
+export type CanonicalEvidenceSliceV2Input = Omit<CanonicalEvidenceSliceV2, 'schema_version'>;
 
-/**
- * Project settled formal-assessment criterion outcomes paired with their
- * frozen `AssessmentRelease` criteria into canonical V2 criterion observations
- * plus item-level outcome, score proportion and error stage.
- */
-export type FormalReleaseCriterionLike = {
-  readonly criterionId: string;
-  readonly maximum: number | null;
-  readonly inputs: readonly { readonly slotId: string; readonly path: string }[];
-  readonly evaluator: { readonly id: string; readonly version: string };
-  readonly kcLinks?: readonly {
-    readonly kcId: string;
-    readonly weight: number;
-    readonly role: CriterionKcLinkV2['role'];
-    readonly source: CriterionKcLinkV2['source'];
-  }[];
-  readonly interaction?: CriterionObservationV2['interaction'];
-};
+const VALID_ERROR_STAGES = new Set<string>(ERROR_STAGE_ORDER);
 
+/** Project formal-assessment criterion outcomes paired with frozen release criteria into canonical V2 observations. */
 export function formalItemCriteriaV2(
   outcomes: readonly FormalCriterionOutcomeLike[],
   releaseCriteria?: readonly FormalReleaseCriterionLike[],
 ): FormalItemAssessmentProjection {
-  const byId = new Map((releaseCriteria ?? []).map(criterion => [criterion.criterionId, criterion]));
+  const byId = new Map((releaseCriteria ?? []).map(c => [c.criterionId, c]));
   const criteria: CriterionObservationV2[] = [];
   const scoredIds = new Set<string>();
+  const stages = new Set<NonNullable<CriterionObservationV2['error_stage']>>();
   let totalEarned = 0;
   let totalMaximum = 0;
   let hasIncompleteOutcome = false;
-  const stages = new Set<NonNullable<CriterionObservationV2['error_stage']>>();
+
   for (const entry of outcomes) {
     if (!entry.criterionId) continue;
     const rel = byId.get(entry.criterionId);
@@ -81,41 +62,31 @@ export function formalItemCriteriaV2(
     } else if (state === 'correct' || state === 'incorrect') {
       critOutcome = state;
     } else if (state !== 'qualitative') {
-      // Unsettled assessment states (including evaluation-state `partial`,
-      // `pending`, `unsubmitted`, `blocked`, `failed`) have no settled score.
       hasIncompleteOutcome = true;
     }
-    const rawLinks = rel?.kcLinks ?? entry.kcLinks ?? [];
-    const kcLinks: CriterionKcLinkV2[] = rawLinks
-      .filter(link => link.kcId && Number.isFinite(link.weight) && link.weight >= 0 && link.weight <= 1)
-      .map(link => ({ kc_id: link.kcId, weight: link.weight, role: link.role, source: link.source }))
-      .sort((left, right) => compareText(left.kc_id, right.kc_id));
-    const inputRefs = (rel?.inputs ?? entry.inputs ?? []).map(input => ({ slot_id: input.slotId, path: input.path }));
-    const evaluator = rel?.evaluator ?? entry.evaluator ?? { id: 'workbook-formal-assessment', version: '1' };
+    const kcLinks: CriterionKcLinkV2[] = (rel?.kcLinks ?? entry.kcLinks ?? [])
+      .filter(l => l.kcId && Number.isFinite(l.weight) && l.weight >= 0 && l.weight <= 1)
+      .map(l => ({ kc_id: l.kcId, weight: l.weight, role: l.role, source: l.source }))
+      .sort((a, b) => compareId(a.kc_id, b.kc_id));
     const interaction = rel?.interaction ?? entry.interaction;
-    const stage = (critOutcome === 'incorrect' || critOutcome === 'partial') &&
-      entry.errorStage && validErrorStages.has(entry.errorStage)
-      ? entry.errorStage as NonNullable<CriterionObservationV2['error_stage']>
-      : undefined;
+    const stage = (critOutcome === 'incorrect' || critOutcome === 'partial') && entry.errorStage && VALID_ERROR_STAGES.has(entry.errorStage)
+      ? (entry.errorStage as NonNullable<CriterionObservationV2['error_stage']>) : undefined;
     if (stage) stages.add(stage);
     criteria.push({
       criterion_id: entry.criterionId,
-      input_refs: inputRefs,
-      earned,
-      maximum,
-      outcome: critOutcome,
+      input_refs: (rel?.inputs ?? entry.inputs ?? []).map(i => ({ slot_id: i.slotId, path: i.path })),
+      earned, maximum, outcome: critOutcome,
       ...(scoreNorm !== undefined ? { score_norm: scoreNorm } : {}),
       ...(interaction === 'conjunctive' || interaction === 'compensatory' ? { interaction } : {}),
       kc_links: kcLinks,
-      evaluator,
+      evaluator: rel?.evaluator ?? entry.evaluator ?? { id: 'workbook-formal-assessment', version: '1' },
       ...(stage ? { error_stage: stage } : {}),
     });
   }
-  const expectedScored = (releaseCriteria ?? []).filter(criterion => criterion.maximum !== null && criterion.maximum > 0);
+
+  const expectedScored = (releaseCriteria ?? []).filter(c => c.maximum !== null && c.maximum > 0);
   const allScoredComplete = !hasIncompleteOutcome && totalMaximum > 0 && (
-    releaseCriteria?.length
-      ? expectedScored.length > 0 && expectedScored.every(criterion => scoredIds.has(criterion.criterionId))
-      : scoredIds.size > 0
+    releaseCriteria?.length ? expectedScored.length > 0 && expectedScored.every(c => scoredIds.has(c.criterionId)) : scoredIds.size > 0
   );
   let outcome: FormalItemAssessmentProjection['outcome'] = 'unknown';
   let scoreNorm: number | null = null;
@@ -126,78 +97,51 @@ export function formalItemCriteriaV2(
     if (criteria.some(c => c.outcome === 'incorrect')) outcome = 'incorrect';
     else if (criteria.some(c => c.outcome === 'correct')) outcome = 'correct';
   }
-  const errorStage = (outcome === 'incorrect' || outcome === 'partial') && stages.size === 1
-    ? [...stages][0]
-    : undefined;
+  const errorStage = (outcome === 'incorrect' || outcome === 'partial') && stages.size === 1 ? [...stages][0] : undefined;
   return { criteria, outcome, scoreNorm, ...(errorStage ? { errorStage } : {}) };
 }
 
-/** The fact reference an event observes: explicit V2 coordinates or the parsed composite key. */
-export function eventFactRef(event: { readonly ref: string; readonly rev: number; readonly fact_ref?: EvidenceFactRefV2 }): EvidenceFactRefV2 {
-  if (event.fact_ref) return event.fact_ref;
-  return { id: parseEventRefKey(event.ref).baseId, rev: event.rev };
-}
+const eventFactRef = (event: { readonly ref: string; readonly rev: number; readonly fact_ref?: EvidenceFactRefV2 }): EvidenceFactRefV2 =>
+  event.fact_ref ?? { id: parseEventRefKey(event.ref).baseId, rev: event.rev };
 
 export function eventAttributionStatus(event: {
   readonly concept_ids: readonly string[];
   readonly criteria?: readonly CriterionObservationV2[];
 }): EvidenceEventV2['attribution_status'] {
   if (eventAttributedKcIds(event) !== null) return 'criterion';
-  if (event.concept_ids.length === 1) return 'single_kc_fallback';
-  if (event.concept_ids.length > 1) return 'question_fallback';
-  return 'unknown';
+  return event.concept_ids.length === 1 ? 'single_kc_fallback' : event.concept_ids.length > 1 ? 'question_fallback' : 'unknown';
 }
-
-export type CanonicalEvidenceSliceV2Input = Omit<CanonicalEvidenceSliceV2, 'schema_version'>;
 
 function compareEventTime(left: EvidenceEventV2, right: EvidenceEventV2): number {
   const lt = Date.parse(left.occurred_at);
   const rt = Date.parse(right.occurred_at);
   if (Number.isFinite(lt) && Number.isFinite(rt) && lt !== rt) return lt - rt;
-  return compareText(left.occurred_at, right.occurred_at) ||
-    compareText(eventSourceKey(left), eventSourceKey(right)) ||
-    compareText(left.ref, right.ref) ||
-    compareText(JSON.stringify(left), JSON.stringify(right));
+  return compareId(left.occurred_at, right.occurred_at) || compareId(eventSourceKey(left), eventSourceKey(right)) ||
+    compareId(left.ref, right.ref) || compareId(JSON.stringify(left), JSON.stringify(right));
 }
 
-function normalizeEvent(event: EvidenceEventV2): EvidenceEventV2 {
-  const factRef = eventFactRef(event);
-  const status = event.attribution_status ?? eventAttributionStatus(event);
-  return { ...event, fact_ref: factRef, attribution_status: status };
-}
+const normalizeEvent = (event: EvidenceEventV2): EvidenceEventV2 => ({
+  ...event,
+  fact_ref: eventFactRef(event),
+  attribution_status: event.attribution_status ?? eventAttributionStatus(event),
+});
 
-function normalizeNode(node: ConceptGraphNodeV2): ConceptGraphNodeV2 {
-  return { ...node };
-}
-
-function compareEdges(left: ConceptGraphEdgeV2, right: ConceptGraphEdgeV2): number {
-  return compareText(left.from_kc_id, right.from_kc_id) || compareText(left.to_kc_id, right.to_kc_id) ||
-    compareText(left.kind, right.kind);
-}
-
-/**
- * Assemble a deterministic `CanonicalEvidenceSliceV2`. Event fact references
- * and attribution statuses are completed when producers leave them implicit;
- * concept-graph nodes and edges are deduplicated and canonically ordered.
- */
+/** Assemble a deterministic CanonicalEvidenceSliceV2 with canonical ordering and deduplicated concept graph. */
 export function buildCanonicalEvidenceSliceV2(input: CanonicalEvidenceSliceV2Input): CanonicalEvidenceSliceV2 {
   const events = input.events.map(normalizeEvent).sort(compareEventTime);
   let conceptGraph: CanonicalEvidenceSliceV2['concept_graph'];
   if (input.concept_graph) {
     const nodesById = new Map<string, ConceptGraphNodeV2>();
-    for (const node of input.concept_graph.nodes) {
-      if (!nodesById.has(node.kc_id)) nodesById.set(node.kc_id, normalizeNode(node));
-    }
+    for (const node of input.concept_graph.nodes) if (!nodesById.has(node.kc_id)) nodesById.set(node.kc_id, { ...node });
     const edgeKeys = new Set<string>();
     const edges: ConceptGraphEdgeV2[] = [];
-    for (const edge of [...input.concept_graph.edges].sort(compareEdges)) {
+    const sortedEdges = [...input.concept_graph.edges].sort((a, b) =>
+      compareId(a.from_kc_id, b.from_kc_id) || compareId(a.to_kc_id, b.to_kc_id) || compareId(a.kind, b.kind));
+    for (const edge of sortedEdges) {
       const key = JSON.stringify([edge.from_kc_id, edge.to_kc_id, edge.kind]);
-      if (edgeKeys.has(key)) continue;
-      edgeKeys.add(key);
-      edges.push(edge);
+      if (!edgeKeys.has(key)) { edgeKeys.add(key); edges.push(edge); }
     }
-    const nodes = [...nodesById.values()].sort((left, right) => compareText(left.kc_id, right.kc_id));
-    conceptGraph = { nodes, edges };
+    conceptGraph = { nodes: [...nodesById.values()].sort((a, b) => compareId(a.kc_id, b.kc_id)), edges };
   }
   return {
     schema_version: 'v2',
@@ -212,58 +156,27 @@ export function buildCanonicalEvidenceSliceV2(input: CanonicalEvidenceSliceV2Inp
   };
 }
 
-/** Strip V2-only fields while keeping the canonical fact/item identity the
- * Python deriver uses for omission shielding and item pairing. */
-function adaptEventV2ToV1(event: EvidenceEventV2): EvidenceEventV1 {
-  const clone: Record<string, unknown> = { ...event };
-  delete clone.attribution_status;
-  delete clone.item_model;
-  return clone as unknown as EvidenceEventV1;
-}
-
-function adaptCandidateV2ToV1(candidate: EvidenceCandidateV2): CanonicalEvidenceSliceV1['candidate_pool'][number] {
-  const clone: Record<string, unknown> = { ...candidate };
-  delete clone.item_model;
-  return clone as unknown as CanonicalEvidenceSliceV1['candidate_pool'][number];
-}
-
-/** F37 adapter: reduce a V2 slice to the V1-shaped payload cognition@3 consumes. */
+/** Reduce a V2 slice to the V1-shaped payload. */
 export function adaptV2SliceToV1(slice: CanonicalEvidenceSliceV2): CanonicalEvidenceSliceV1 {
   const omissions = slice.omissions as readonly SliceOmission[] | undefined;
   return {
     clock_watermark: slice.clock_watermark,
     as_of_at: slice.as_of_at,
-    events: slice.events.map(adaptEventV2ToV1),
+    events: slice.events.map(({ attribution_status: _a, item_model: _m, ...rest }) => rest as unknown as EvidenceEventV1),
     ...(omissions?.length ? { omissions: omissions as unknown as NonNullable<CanonicalEvidenceSliceV1['omissions']> } : {}),
     constraints: slice.constraints,
-    candidate_pool: slice.candidate_pool.map(adaptCandidateV2ToV1),
+    candidate_pool: slice.candidate_pool.map(({ item_model: _m, ...rest }: EvidenceCandidateV2) =>
+      rest as unknown as CanonicalEvidenceSliceV1['candidate_pool'][number]),
   };
 }
 
-function liftEventV1ToV2(event: EvidenceEventV1): EvidenceEventV2 {
-  const clone = { ...(event as EvidenceEventV1 & {
-    readonly fact_ref?: EvidenceFactRefV2;
-    readonly item_id?: string;
-    readonly criteria?: readonly CriterionObservationV2[];
-    readonly attribution_status?: EvidenceEventV2['attribution_status'];
-  }) };
-  const factRef = eventFactRef(clone);
-  const status = clone.attribution_status ?? eventAttributionStatus(clone);
-  return { ...clone, fact_ref: factRef, attribution_status: status } as EvidenceEventV2;
-}
-
-/** Lift a legacy V1 slice into V2 without inventing criteria: attribution
- * statuses stay at their single/question fallback, which cognition@3 reads
- * identically to the legacy path. */
-export function adaptV1SliceToV2(
-  slice: CanonicalEvidenceSliceV1,
-  authorization: EvidenceSliceAuthorizationV2,
-): CanonicalEvidenceSliceV2 {
+/** Lift a legacy V1 slice into V2 without inventing criteria. */
+export function adaptV1SliceToV2(slice: CanonicalEvidenceSliceV1, authorization: EvidenceSliceAuthorizationV2): CanonicalEvidenceSliceV2 {
   return buildCanonicalEvidenceSliceV2({
     clock_watermark: slice.clock_watermark,
     as_of_at: slice.as_of_at,
     authorization,
-    events: slice.events.map(liftEventV1ToV2),
+    events: slice.events.map(event => normalizeEvent(event as unknown as EvidenceEventV2)),
     ...(slice.omissions?.length ? { omissions: slice.omissions as readonly SliceOmission[] } : {}),
     constraints: slice.constraints,
     candidate_pool: slice.candidate_pool,

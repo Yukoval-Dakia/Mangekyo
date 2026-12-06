@@ -1,19 +1,25 @@
-import { isOpaqueUlid } from './ref.ts';
+import { isOpaqueUlid, isUuidV4 } from './ref.ts';
 
 export const facultyOrchestratorWorkflowType = 'facultyOrchestrator';
 export const facultyWakeSignal = 'wakeFacultyOrchestrator';
 export const facultyDispatchSignal = 'dispatchFacultyChild';
 export const FACULTY_CHILD_JOB_KIND = 'faculty_child';
 
-/**
- * Wake classification hint carried alongside the wake reference. Event-driven wakes
- * (standing directive match, connector delta) classify the cruise as a fast beat;
- * cadence timers pass 'medium' or 'slow' explicitly. Absent hint means a plain
- * medium cruise, which keeps the host free of Temporal-side knowledge.
- */
+/** Closed event-kind allowlist preventing arbitrary free text from entering Temporal workflow history. */
+export const FACULTY_WAKE_EVENT_KINDS = ['connector.delta', 'workbook.attempt', 'on_attempt_assessed'] as const;
+export type FacultyWakeEventKind = (typeof FACULTY_WAKE_EVENT_KINDS)[number];
+
+const WAKE_HINT_KEYS = new Set(['beat', 'eventKind', 'directiveIds', 'source']);
+const WAKE_BEATS = new Set(['fast', 'medium', 'slow']);
+const WAKE_SOURCES = new Set(['event', 'timer', 'manual']);
+
+export function isFacultyWakeEventKind(value: unknown): value is FacultyWakeEventKind {
+  return typeof value === 'string' && (FACULTY_WAKE_EVENT_KINDS as readonly string[]).includes(value);
+}
+
 export type FacultyWakeHint = {
   readonly beat?: 'fast' | 'medium' | 'slow';
-  readonly eventKind?: string;
+  readonly eventKind?: FacultyWakeEventKind;
   readonly directiveIds?: readonly string[];
   readonly source?: 'event' | 'timer' | 'manual';
 };
@@ -34,34 +40,42 @@ export type FacultyCruiseDecision =
   | { status: 'waiting'; recheckAtMs?: number; readonly weeklyAuditDeferred?: true }
   | { status: 'disabled' };
 
-export function isFacultyOrchestratorRef(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
-}
+export const isFacultyOrchestratorRef = isUuidV4;
 
 export function isFacultyWakeHint(value: unknown): value is FacultyWakeHint {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const hint = value as Record<string, unknown>;
-  if (hint.beat !== undefined && hint.beat !== 'fast' && hint.beat !== 'medium' && hint.beat !== 'slow') return false;
-  if (hint.eventKind !== undefined && (typeof hint.eventKind !== 'string' || hint.eventKind.length > 120)) return false;
-  return hint.directiveIds === undefined || Array.isArray(hint.directiveIds) && hint.directiveIds.every(isOpaqueUlid);
+  if (!Object.keys(hint).every(key => WAKE_HINT_KEYS.has(key))) return false;
+  if (hint.beat !== undefined && (typeof hint.beat !== 'string' || !WAKE_BEATS.has(hint.beat))) return false;
+  if (hint.source !== undefined && (typeof hint.source !== 'string' || !WAKE_SOURCES.has(hint.source))) return false;
+  if (hint.eventKind !== undefined && !isFacultyWakeEventKind(hint.eventKind)) return false;
+  return hint.directiveIds === undefined || (
+    Array.isArray(hint.directiveIds) && hint.directiveIds.length <= 32 && hint.directiveIds.every(isOpaqueUlid)
+  );
 }
 
 export function isFacultyOrchestratorRequest(request: FacultyOrchestratorRequest): boolean {
   return isFacultyOrchestratorRef(request?.orchestratorRef)
     && (request.wakeRef === undefined || isOpaqueUlid(request.wakeRef))
-    && (request.cruiseAtMs === undefined || Number.isSafeInteger(request.cruiseAtMs) && request.cruiseAtMs > 0)
+    && (request.cruiseAtMs === undefined || (Number.isSafeInteger(request.cruiseAtMs) && request.cruiseAtMs > 0))
     && (request.lastSlowWeek === undefined || Number.isSafeInteger(request.lastSlowWeek))
-    && (request.pendingWakes === undefined || Array.isArray(request.pendingWakes) &&
-      request.pendingWakes.every(wake => wake && isOpaqueUlid(wake.ref) && (wake.hint === undefined || isFacultyWakeHint(wake.hint))))
+    && (request.pendingWakes === undefined || (
+      Array.isArray(request.pendingWakes)
+      && request.pendingWakes.every(wake =>
+        wake && isOpaqueUlid(wake.ref) && (wake.hint === undefined || isFacultyWakeHint(wake.hint)),
+      )
+    ))
     && (request.wakeHint === undefined || isFacultyWakeHint(request.wakeHint));
 }
 
-export function facultyOrchestratorWorkflowId(orchestratorRef: string): string {
-  return `faculty-orchestrator:${orchestratorRef}`;
-}
+export const facultyOrchestratorWorkflowId = (orchestratorRef: string): string =>
+  `faculty-orchestrator:${orchestratorRef}`;
 
 export function facultyOrchestratorRequest(
-  orchestratorRef: string, wakeRef?: string, wakeHint?: FacultyWakeHint, lastSlowWeek?: number,
+  orchestratorRef: string,
+  wakeRef?: string,
+  wakeHint?: FacultyWakeHint,
+  lastSlowWeek?: number,
 ): FacultyOrchestratorRequest {
   return {
     orchestratorRef,

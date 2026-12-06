@@ -98,19 +98,6 @@ async function startPgListenClient(
   };
 }
 
-/** Reconnect the dedicated PostgreSQL LISTEN client and notify consumers of each gap. */
-export function listenForNotifications(
-  createListener: () => Client,
-  channel: string,
-  callbacks: { connected(): void; disconnected(): void; message(payload: string | undefined): void },
-): Promise<() => void> {
-  return startPgListenClient(createListener, () => [channel], {
-    onNotification: (received, payload) => { if (received === channel) callbacks.message(payload); },
-    onConnected: () => callbacks.connected(),
-    onDisconnected: () => callbacks.disconnected(),
-  });
-}
-
 class ManagedNotificationBus implements DbNotificationBus {
   storeId: string | null = null;
   private readonly channels = new Map<string, Set<NotificationListener>>();

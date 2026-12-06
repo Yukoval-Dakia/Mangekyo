@@ -1,5 +1,5 @@
 import { ActivityFailure, ApplicationFailure, isCancellation, proxyActivities, workflowInfo } from '@temporalio/workflow';
-import { isTemporalLane, type TemporalLane } from './lanes.ts';
+import { isTemporalLane, TEMPORAL_LANE_POLICIES, type TemporalLane } from './lanes.ts';
 import { validateExecutionRef } from './ref.ts';
 import { readWorkFailureCause, type WorkFailureCause } from './work-failure.ts';
 
@@ -7,43 +7,32 @@ export { mangekyoCoordinator } from './coordinator-workflow.ts';
 export { facultyOrchestrator } from './faculty-orchestrator-workflow.ts';
 export { facultyChildAgent } from './child-agent-workflow.ts';
 
-const { executeWork } = proxyActivities<{
-  executeWork(executionRef: string): Promise<void>;
-}>({
-  // A teaching turn can make five sequential three-minute calls, including one repair.
-  startToCloseTimeout: '20 minutes',
-  heartbeatTimeout: '10 seconds',
-  retry: {
-    initialInterval: '1 second',
-    maximumInterval: '1 minute',
-    maximumAttempts: 4,
-  },
-});
+function laneActivityOptions(lane: TemporalLane) {
+  const policy = TEMPORAL_LANE_POLICIES[lane];
+  return {
+    startToCloseTimeout: policy.startToCloseTimeout,
+    heartbeatTimeout: policy.heartbeatTimeout,
+    retry: {
+      initialInterval: policy.retryInitialInterval,
+      maximumInterval: policy.retryMaximumInterval,
+      maximumAttempts: policy.maxAttempts,
+    },
+  };
+}
 
-const { executeInteractiveFast } = proxyActivities<{
-  executeInteractiveFast(executionRef: string): Promise<void>;
-}>({
-  startToCloseTimeout: '20 minutes',
-  heartbeatTimeout: '10 seconds',
-  retry: { initialInterval: '1 second', maximumInterval: '1 minute', maximumAttempts: 4 },
-});
-
-const { executeUserAsync } = proxyActivities<{
-  executeUserAsync(executionRef: string): Promise<void>;
-}>({
-  startToCloseTimeout: '30 minutes',
-  heartbeatTimeout: '15 seconds',
-  retry: { initialInterval: '1 second', maximumInterval: '1 minute', maximumAttempts: 5 },
-});
-
-const { executeBgSpeculative } = proxyActivities<{
-  executeBgSpeculative(executionRef: string): Promise<void>;
-}>({
-  startToCloseTimeout: '30 minutes',
-  heartbeatTimeout: '15 seconds',
-  retry: { initialInterval: '2 seconds', maximumInterval: '2 minutes', maximumAttempts: 3 },
-});
-
+// A teaching turn can make sequential multi-minute calls; keep startToClose aligned with lane policies.
+const { executeWork } = proxyActivities<{ executeWork(executionRef: string): Promise<void> }>(
+  laneActivityOptions('interactive-fast'),
+);
+const { executeInteractiveFast } = proxyActivities<{ executeInteractiveFast(executionRef: string): Promise<void> }>(
+  laneActivityOptions('interactive-fast'),
+);
+const { executeUserAsync } = proxyActivities<{ executeUserAsync(executionRef: string): Promise<void> }>(
+  laneActivityOptions('user-async'),
+);
+const { executeBgSpeculative } = proxyActivities<{ executeBgSpeculative(executionRef: string): Promise<void> }>(
+  laneActivityOptions('bg-staff-speculative'),
+);
 const { recordWorkFailure } = proxyActivities<{
   recordWorkFailure(executionRef: string, cause?: WorkFailureCause): Promise<void>;
 }>({

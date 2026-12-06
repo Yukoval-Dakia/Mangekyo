@@ -8,11 +8,11 @@ import { captureSourceType, isExternalSourceData, sourceEnvelope, type SourceEnv
 
 export type ExternalBlockWitness = ReturnType<typeof externalBlockWitness>;
 export type ExternalBlockPurpose = 'learning' | 'teaching' | 'background-research';
-export const externalBlockPurposes: readonly ExternalBlockPurpose[] = ['learning', 'teaching', 'background-research'];
+const externalBlockPurposes: readonly ExternalBlockPurpose[] = ['learning', 'teaching', 'background-research'];
 export class ExternalBlockUnavailable extends Error {}
 
 export function isExternalBlockPurpose(purpose: string): purpose is ExternalBlockPurpose {
-  return purpose === 'learning' || purpose === 'teaching' || purpose === 'background-research';
+  return (externalBlockPurposes as readonly string[]).includes(purpose);
 }
 
 export function externalBlockWitness(input: unknown) {
@@ -39,22 +39,21 @@ export function planExternalBlockWork(
 ): { readonly rebuild: readonly ExternalBlockWitness[]; readonly retire: readonly ExternalBlockWitness[] } {
   if (!isExternalBlockPurpose(purpose)) throw new Error('外部块处理用途无效。');
   if (isRetractedSource(previous)) throw new Error('外部块计划需要同一原件的连续修订。');
+  if (previous && current && (previous.ref.learner !== current.ref.learner ||
+      previous.ref.id !== current.ref.id || current.ref.rev !== previous.ref.rev + 1)) {
+    throw new Error('外部块计划需要同一原件的连续修订。');
+  }
   const before = externalSource(previous);
+  const oldEligible = Boolean(before && previous?.purpose.includes(purpose));
   if (isRetractedSource(current)) {
-    if (previous && (previous.ref.learner !== current!.ref.learner ||
-        previous.ref.id !== current!.ref.id || current!.ref.rev !== previous.ref.rev + 1)) {
-      throw new Error('外部块计划需要同一原件的连续修订。');
-    }
-    const oldEligible = Boolean(before && previous?.purpose.includes(purpose));
     return { rebuild: [], retire: (oldEligible ? before!.unit.blocks : []).map(({ id }) => witness(previous!, id)) };
   }
   const after = externalSource(current);
   if (!before && !after) return { rebuild: [], retire: [] };
-  if (previous && current && (previous.ref.learner !== current.ref.learner ||
-      previous.ref.id !== current.ref.id || current.ref.rev !== previous.ref.rev + 1 ||
-      before?.sourceSelectionId !== after?.sourceSelectionId || before?.sourceSelectionEpoch !== after?.sourceSelectionEpoch ||
-      before?.externalId !== after?.externalId)) throw new Error('外部块计划需要同一原件的连续修订。');
-  const oldEligible = Boolean(before && previous?.purpose.includes(purpose));
+  if (previous && current && (before?.sourceSelectionId !== after?.sourceSelectionId ||
+      before?.sourceSelectionEpoch !== after?.sourceSelectionEpoch || before?.externalId !== after?.externalId)) {
+    throw new Error('外部块计划需要同一原件的连续修订。');
+  }
   const newEligible = Boolean(after && current?.purpose.includes(purpose));
   const beforeBlocks = oldEligible ? before!.unit.blocks : [];
   const afterBlocks = newEligible ? after!.unit.blocks : [];
@@ -84,20 +83,13 @@ export function reconstructExternalFactPair(
   const [prevRow, currRow] = rows as [ExternalFactTransitionRow, ExternalFactTransitionRow];
   const make = (row: ExternalFactTransitionRow, epoch: string): FactSnapshot => ({
     ref: { learner, id, rev: row.rev as Revision },
-    type: row.type,
-    value: row.data as Json,
-    purpose: row.purpose,
-    accessEpoch: epoch as Tick,
+    type: row.type, value: row.data as Json, purpose: row.purpose, accessEpoch: epoch as Tick,
   });
-  const epochBumped = kind === 'set_purpose' || kind === 'retract';
-  const prevEpoch = epochBumped ? String(BigInt(currRow.accessEpoch) - 1n) : currRow.accessEpoch;
+  const prevEpoch = kind === 'set_purpose' || kind === 'retract' ? String(BigInt(currRow.accessEpoch) - 1n) : currRow.accessEpoch;
   return { previous: make(prevRow, prevEpoch), current: make(currRow, currRow.accessEpoch) };
 }
 
-export type PlannedExternalBlockRetirement = {
-  readonly witness: ExternalBlockWitness;
-  readonly purposes: readonly ExternalBlockPurpose[];
-};
+type PlannedExternalBlockRetirement = { readonly witness: ExternalBlockWitness; readonly purposes: readonly ExternalBlockPurpose[] };
 
 export function planExternalBlockRetirements(previous: FactSnapshot | null, current: FactSnapshot | null): {
   readonly retire: readonly PlannedExternalBlockRetirement[];
@@ -132,10 +124,9 @@ export function externalBlockRetirementMatchesSlot(
   retirements: readonly PlannedExternalBlockRetirement[], slotKey: string, purpose?: string,
 ): boolean {
   const parsed = parseExternalBlockSlotKey(slotKey);
-  if (!parsed) return false;
-  return retirements.some(({ witness: target, purposes }) =>
+  return Boolean(parsed && retirements.some(({ witness: target, purposes }) =>
     target.id === parsed.id && target.blockId === parsed.blockId &&
-    parsed.rev <= target.rev && (!purpose || purposes.includes(purpose as ExternalBlockPurpose)));
+    parsed.rev <= target.rev && (!purpose || purposes.includes(purpose as ExternalBlockPurpose))));
 }
 
 function atBlock(source: SourceEnvelope, blockId: string) {
@@ -150,15 +141,13 @@ async function readBlockFact(access: SelectedExternalAccess, ref: ExternalBlockW
   return fact;
 }
 
-export async function openPinnedExternalBlock(access: SelectedExternalAccess, ref: ExternalBlockWitness) {
-  return atBlock(sourceEnvelope((await readBlockFact(access, ref)).value), ref.blockId);
-}
-
 export async function openCurrentExternalBlock(
   access: SelectedExternalAccess, ref: ExternalBlockWitness, check?: (fact: FactSnapshot) => Promise<void>,
 ) {
   const current = await openSelectedExternalSource(access, ref.id, { mode: 'following' });
-  if (current.accessEpoch !== ref.accessEpoch || ref.rev > current.ref.rev) throw new ExternalBlockUnavailable('外部块访问代次或版本已变更。');
+  if (current.accessEpoch !== ref.accessEpoch || ref.rev > current.ref.rev) {
+    throw new ExternalBlockUnavailable('外部块访问代次或版本已变更。');
+  }
   const source = sourceEnvelope(current.value);
   const block = atBlock(source, ref.blockId);
   const stamp = source.externalBlockRevisions?.[ref.blockId] ?? current.ref.rev;
@@ -173,7 +162,9 @@ export async function openCurrentExternalBlock(
     for (let rev = stamp - 1; rev >= ref.rev; rev--) {
       const older = rev === ref.rev ? pinned : sourceEnvelope((await readBlockFact(access, ref, rev as Revision)).value);
       const diff = externalRevisionDiff(older, newer);
-      if (changedExternalBlocks(diff).has(ref.blockId) || diff.removed.includes(ref.blockId)) throw new ExternalBlockUnavailable('外部块已变更。');
+      if (changedExternalBlocks(diff).has(ref.blockId) || diff.removed.includes(ref.blockId)) {
+        throw new ExternalBlockUnavailable('外部块已变更。');
+      }
       newer = older;
     }
   }

@@ -13,7 +13,7 @@ test('domain package has no database execution entrypoint', async () => {
 });
 
 test('missing fact classification survives separate package loads', async () => {
-  const built = await import('./package/dist/index.js');
+  const built = await import('./package/dist/kernel/src/index.js');
   assert.notEqual(built.FactNotFoundError, domain.FactNotFoundError);
   assert.ok(new built.FactNotFoundError() instanceof domain.FactNotFoundError);
   assert.ok(new domain.FactNotFoundError() instanceof built.FactNotFoundError);

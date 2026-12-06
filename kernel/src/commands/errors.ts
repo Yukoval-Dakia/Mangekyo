@@ -68,7 +68,3 @@ export const mapKernelError = <T>(error: unknown, handlers: OptionalKernelErrorH
 export const readAvailable = async <T>(read: () => Promise<T>): Promise<T | undefined> => {
   try { return await read(); } catch (error) { if (isFactUnavailable(error)) return undefined; throw error; }
 };
-
-/** Declarative filter for collection reads where unavailable facts are omitted. */
-export const ignoreUnavailable = <Args extends readonly unknown[], T>(read: (...args: Args) => Promise<T>) =>
-  (...args: Args) => readAvailable(() => read(...args));

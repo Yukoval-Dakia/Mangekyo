@@ -1,36 +1,93 @@
-import { FactNotFoundError, type FactId } from '@mangekyo/kernel';
+import {
+  FactNotFoundError, factId, type BusWitness, type FactId, type FactSnapshot, type Json, type ReadContext, type Tick,
+} from '@mangekyo/kernel';
 import { assessmentRelease, type AssessmentRelease, type AssessmentRevisionRef } from './assessment-values.ts';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, checkTextbookBasis, questionAsset, type AssetReadContext } from './asset.ts';
 import {
   KnowledgeEdgeBasisError, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeEdgeRevision, readKnowledgeUse,
-  walkKnowledgeEdges, workspaceEntryType, type KnowledgeEdge, type KnowledgeEndpoint, type KnowledgeSourceUse,
+  walkKnowledgeEdges, workspaceEntryType, type KnowledgeEdge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
-import { record } from './parse.ts';
+import { hasPurpose, isPlainObject } from './parse.ts';
 import { projectQuestionPrompt } from './question-verification.ts';
 
-/** The host binds read to one snapshot, the actual recipient, and the requested purpose.
- * It reopens transitive provenance and selection permissions before returning a fact.
- */
+/** The host binds read to one snapshot, the actual recipient, and the requested purpose. */
 export type KnowledgeReadAccess = AssetReadContext & {
   readonly purpose: string;
   readonly recipient: string;
-  /** Classify expected denied, missing or stale source reads. Operational errors propagate. */
   readonly isUnavailable: (error: unknown) => boolean;
-  /** Open all of a legacy question's provenance under the same authorization. */
   readonly reopenLegacyQuestion?: (use: KnowledgeSourceUse) => Promise<boolean>;
 };
 
+export type ProofDependencyAccess = {
+  readonly dependenciesFor?: (witness: BusWitness) => readonly BusWitness[];
+};
+
 type CandidateSet = { readonly edgeIds: readonly FactId[]; readonly complete: boolean };
-type Mode = 'following' | 'pinned';
 
-function bound(access: KnowledgeReadAccess) {
-  return Boolean(access.purpose.trim() && access.recipient.trim());
+export const isKnowledgeUnavailable = (access: Pick<KnowledgeReadAccess, 'isUnavailable'>, error: unknown): boolean =>
+  error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError ||
+  error instanceof AssetBasisError || access.isUnavailable(error);
+
+export const validPurposes = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.length > 0 &&
+  value.every(item => typeof item === 'string' && item.isWellFormed() && item.trim().length > 0);
+
+function normalizeWitness(input: unknown): BusWitness | undefined {
+  if (!isPlainObject(input)) return undefined;
+  let id: FactId;
+  try {
+    id = factId(input.id as string);
+  } catch {
+    return undefined;
+  }
+  if (typeof input.learner !== 'string' || !input.learner.trim() ||
+      typeof input.rev !== 'number' || !Number.isSafeInteger(input.rev) || input.rev < 1 ||
+      typeof input.type !== 'string' || !input.type.trim() ||
+      (input.mode !== 'pinned' && input.mode !== 'following') ||
+      typeof input.accessEpoch !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(input.accessEpoch)) return undefined;
+  return {
+    learner: input.learner as BusWitness['learner'], id, rev: input.rev as BusWitness['rev'],
+    type: input.type, mode: input.mode, accessEpoch: input.accessEpoch as Tick,
+  };
 }
 
-function unavailable(access: KnowledgeReadAccess, error: unknown) {
-  return error instanceof FactNotFoundError || error instanceof KnowledgeEdgeBasisError ||
-    error instanceof AssetBasisError || access.isUnavailable(error);
+export function proofReader(access: KnowledgeReadAccess & ProofDependencyAccess, strict = false) {
+  const cache = new Map<string, Promise<{ readonly fact: FactSnapshot; readonly proofs: readonly BusWitness[] }>>();
+  return (witnesses: Map<string, BusWitness>) => ({
+    async fact<Value = Json>(id: FactId, options: Parameters<ReadContext['fact']>[1]): Promise<FactSnapshot<Value>> {
+      const scoped = strict && options.mode === 'pinned'
+        ? { ...options, requirePurpose: options.requirePurpose ?? access.purpose }
+        : options;
+      const key = JSON.stringify([id, scoped.mode, scoped.mode === 'pinned' ? [scoped.rev, scoped.requirePurpose] : null]);
+      let pending = cache.get(key);
+      if (!pending) {
+        pending = access.read.fact(id, scoped).then(fact => {
+          const rawWitness = { ...fact?.ref, type: fact?.type, accessEpoch: fact?.accessEpoch, mode: scoped.mode };
+          if (!strict) {
+            const witness = rawWitness as BusWitness;
+            return { fact, proofs: [witness, ...(access.dependenciesFor?.(witness) ?? [])] };
+          }
+          if (!fact?.ref || fact.ref.learner !== access.learner ||
+              !validPurposes(fact.purpose) || !hasPurpose(fact.purpose, access.purpose)) {
+            throw new KnowledgeEdgeBasisError('事实用途或归属未获授权。');
+          }
+          const witness = normalizeWitness(rawWitness);
+          if (!witness) throw new KnowledgeEdgeBasisError('事实证明字段不完整。');
+          const rawDeps = access.dependenciesFor?.(witness);
+          const deps = Array.isArray(rawDeps) ? rawDeps.map(normalizeWitness).filter((item): item is BusWitness => item !== undefined) : [];
+          return { fact, proofs: [witness, ...deps] };
+        });
+        cache.set(key, pending);
+      }
+      const { fact, proofs } = await pending;
+      for (const proof of proofs) witnesses.set(`${knowledgeUseKey(proof)}:${proof.type}:${proof.mode}`, proof);
+      return fact as FactSnapshot<Value>;
+    },
+  });
 }
+
+const bound = (access: KnowledgeReadAccess) => Boolean(access.purpose.trim() && access.recipient.trim());
+const whole = (edge: KnowledgeEdge) => edge.from.blockId === undefined && edge.to.blockId === undefined;
 
 export async function openKnowledgeQuestion(access: KnowledgeReadAccess, use: KnowledgeSourceUse) {
   const fact = await readKnowledgeUse(access, use);
@@ -39,24 +96,14 @@ export async function openKnowledgeQuestion(access: KnowledgeReadAccess, use: Kn
     await checkTextbookBasis(access.read, questionAsset(fact.value).basis ?? []);
     return fact;
   }
-  if (fact.type === workspaceEntryType && await access.reopenLegacyQuestion?.(use)) return fact;
-  return undefined;
+  return fact.type === workspaceEntryType && await access.reopenLegacyQuestion?.(use) ? fact : undefined;
 }
 
-const whole = (edge: KnowledgeEdge) => edge.from.blockId === undefined && edge.to.blockId === undefined;
-
-/** Pass authorized, witness-tracking reads for the actual recipient in one snapshot.
- * Both candidate sets must be complete for this scope. The origin reader reopens the
- * original paper/item and its provenance, and returns a stable item identity across copies
- * and revisions. Use undefined for an unverifiable origin and non-paper only when proven.
- */
 export async function readArchetypeCoverage(
   access: KnowledgeReadAccess,
   input: {
-    readonly archetype: KnowledgeSourceUse;
-    readonly scope: string;
-    readonly memberships: CandidateSet;
-    readonly variants: CandidateSet;
+    readonly archetype: KnowledgeSourceUse; readonly scope: string;
+    readonly memberships: CandidateSet; readonly variants: CandidateSet;
   },
   readOrigin: (question: KnowledgeSourceUse) =>
     Promise<{ readonly kind: 'original'; readonly key: string } | { readonly kind: 'non-paper' } | undefined>,
@@ -92,89 +139,17 @@ export async function readArchetypeCoverage(
         if (!dimensions.has(name)) dimensions.set(name, { id: snapshot.ref.id, rev: snapshot.ref.rev, accessEpoch: snapshot.accessEpoch });
       }
     }
-    return { archetype: graph.root.sourceUse, coveredQuestionCount: new Set(originals.values()).size,
+    return {
+      archetype: graph.root.sourceUse,
+      coveredQuestionCount: new Set(originals.values()).size,
       variationDimensions: [...dimensions].map(([dimension, evidence]) => ({ dimension, evidence })),
     };
   } catch (error) {
-    if (!unavailable(access, error)) throw error;
+    if (!isKnowledgeUnavailable(access, error)) throw error;
     return undefined;
   }
 }
 
-export type ExternalGraphBlock = KnowledgeSourceUse & { readonly blockId: string };
-type ExternalQuestionRoot =
-  | { readonly kind: 'question'; readonly sourceUse: KnowledgeSourceUse }
-  | { readonly kind: 'note'; readonly sourceUse: KnowledgeSourceUse; readonly blockId: string };
-
-/** The graph stores question → concept and external note block → concept. Read either way
- * by following one edge into the concept and reversing the other edge.
- * The scoped fact reader authorizes every edge basis, including any external sources.
- * Reopen blocks with Capture's selected-source reader for this purpose and recipient.
- */
-export async function readQuestionExternalLinks(
-  access: KnowledgeReadAccess,
-  input: { readonly root: ExternalQuestionRoot; readonly mode: Mode; readonly edgeIds: readonly FactId[] },
-  reopenExternalBlock: (ref: ExternalGraphBlock, mode: Mode) => Promise<{ readonly text: string } | undefined>,
-) {
-  const { root, mode, edgeIds } = input;
-  if (!bound(access) || edgeIds.length > 128) return [];
-  async function reopenFollowingRootAlias(endpoint: KnowledgeEndpoint) {
-    const use = endpoint.sourceUse;
-    if (use.id !== root.sourceUse.id || use.accessEpoch !== root.sourceUse.accessEpoch || use.rev >= root.sourceUse.rev) return false;
-    if (endpoint.kind !== root.kind) return false;
-    if (root.kind === 'note') {
-      if (endpoint.blockId !== root.blockId) return false;
-      // Reopen the edge's original pin against current selection and block history.
-      const block = await reopenExternalBlock({ ...use, blockId: root.blockId }, 'following');
-      return Boolean(block?.text.trim());
-    }
-    if (root.kind === 'question' && endpoint.blockId === undefined) {
-      // A question revision (rev 1 -> 2) leaves edges pinned on the old rev; reverify
-      // that revision under the same authorization snapshot instead of dropping the link.
-      return await openKnowledgeQuestion(access, use) !== undefined;
-    }
-    return false;
-  }
-  try {
-    if (root.kind === 'question') {
-      if (!await openKnowledgeQuestion(access, root.sourceUse)) return [];
-    } else if ((await readKnowledgeUse(access, root.sourceUse)).type !== 'capture.source' ||
-        !(await reopenExternalBlock({ ...root.sourceUse, blockId: root.blockId }, mode))?.text.trim()) return [];
-
-    const { paths } = await walkKnowledgeEdges(access, {
-      root, edgeIds, mode, hops: 2, reopenFollowingRootAlias, unavailable: error => unavailable(access, error),
-      acceptEdge: ({ kind, from, to }) => to.kind === 'concept' && to.blockId === undefined &&
-        ((kind === 'targets_concept' && from.kind === 'question' && from.blockId === undefined) ||
-          (kind === 'explains' && from.kind === 'note' && from.blockId !== undefined)),
-    });
-    const links = [];
-    for (const { endpoint, trail, hop } of paths) {
-      const concept = trail[0]?.endpoint.sourceUse;
-      if (hop !== 2 || !concept || endpoint.kind === root.kind) continue;
-      try {
-        if (endpoint.kind === 'question' && await openKnowledgeQuestion(access, endpoint.sourceUse)) {
-          links.push({ kind: 'question' as const, question: endpoint.sourceUse, concept, trail });
-        } else if (endpoint.kind === 'note' && endpoint.blockId &&
-            (await readKnowledgeUse(access, endpoint.sourceUse)).type === 'capture.source') {
-          const block = { ...endpoint.sourceUse, blockId: endpoint.blockId };
-          const opened = await reopenExternalBlock(block, mode);
-          if (opened?.text.trim()) links.push({ kind: 'external-block' as const, block, text: opened.text, concept, trail });
-        }
-      } catch (error) {
-        if (!unavailable(access, error)) throw error;
-      }
-    }
-    return links;
-  } catch (error) {
-    if (!unavailable(access, error)) throw error;
-    return [];
-  }
-}
-
-/** Only pass the reader authorized to supply frozen rubric data to the actual grader.
- * The host opens the published release by its exact revision and reauthorizes its full
- * rubric provenance. Submission authorization and original answers belong to Activity.
- */
 export async function readFrozenGradeQuestion(
   access: KnowledgeReadAccess,
   input: { readonly question: KnowledgeSourceUse; readonly release: AssessmentRevisionRef; readonly itemId: string },
@@ -196,7 +171,7 @@ export async function readFrozenGradeQuestion(
     if (prompt.kind !== 'ready') return;
     return { question: input.question, prompt: prompt.content, releaseRef, item };
   } catch (error) {
-    if (!unavailable(access, error)) throw error;
+    if (!isKnowledgeUnavailable(access, error)) throw error;
     return undefined;
   }
 }

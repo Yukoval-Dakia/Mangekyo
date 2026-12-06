@@ -1,6 +1,5 @@
 import { AnchoredPdfError, anchoredPdfMaxPages } from './anchored-pdf.ts';
-import { paperInteger } from './paper-anchor.ts';
-import { captureObject } from './parse.ts';
+import { captureInt, captureObject } from './parse.ts';
 
 type Point = { readonly x: number; readonly y: number; readonly t: number; readonly pressure?: number };
 type Interval = { readonly kind: 'erase' | 'pause'; readonly start: number; readonly end: number };
@@ -30,7 +29,7 @@ export function readStrokeTrace(input: unknown): StrokeTrace {
   let totalPoints = 0;
   return { version, pages: pages.map(entry => {
     const { page, strokes, intervals } = captureObject(entry);
-    const no = paperInteger(page, 1, anchoredPdfMaxPages, '轨迹页码');
+    const no = captureInt(page, 1, anchoredPdfMaxPages, '轨迹页码');
     if (seen.has(no) || !Array.isArray(strokes) || strokes.length > 2000 || !Array.isArray(intervals) || intervals.length > 1000)
       throw new AnchoredPdfError('笔迹轨迹页或笔画数无效。');
     seen.add(no);

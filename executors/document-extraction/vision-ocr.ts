@@ -39,43 +39,47 @@ export type VisionOcrErrorCode =
   | 'invalid_config' | 'weak_model_rejected' | 'image_error' | 'network_error' | 'http_error' | 'timeout' | 'invalid_response';
 
 export class VisionOcrError extends Error {
-  readonly code: VisionOcrErrorCode;
-  constructor(code: VisionOcrErrorCode, message: string) { super(message); this.name = 'VisionOcrError'; this.code = code; }
+  constructor(readonly code: VisionOcrErrorCode, message: string) {
+    super(message);
+    this.name = 'VisionOcrError';
+  }
 }
 
 export { isWeakVisionRouteModel as isWeakVisionModel };
 
 export type VisionLlmConfig = {
-  readonly baseUrl: string;
-  readonly apiKey?: string | undefined;
-  readonly protocol?: 'openai' | 'anthropic' | undefined;
-  readonly model: string;
-  readonly capabilities?: ModelCapabilities | undefined;
-  readonly allowWeakModel?: boolean | undefined;
-  readonly timeoutMs?: number | undefined;
-  readonly maxTokens?: number | undefined;
-  readonly temperature?: number | undefined;
+  readonly baseUrl: string; readonly apiKey?: string | undefined; readonly protocol?: 'openai' | 'anthropic' | undefined;
+  readonly model: string; readonly capabilities?: ModelCapabilities | undefined; readonly allowWeakModel?: boolean | undefined;
+  readonly timeoutMs?: number | undefined; readonly maxTokens?: number | undefined; readonly temperature?: number | undefined;
 };
 
-const defaultTimeoutMs = 210_000, defaultMultiPageTimeoutMs = 240_000;
-const defaultMaxTokens = 16_384, maxRetryTokens = 32_768, minRetryBudgetMs = 20_000;
+const defaultTimeoutMs = 210_000;
+const defaultMultiPageTimeoutMs = 240_000;
+const defaultMaxTokens = 16_384;
+const maxRetryTokens = 32_768;
+const minRetryBudgetMs = 20_000;
 
 const clampNumber = (v: number | undefined, fallback: number, min: number, max: number) =>
   v === undefined || !Number.isFinite(v) ? fallback : Math.min(max, Math.max(min, v));
 
+const abortReason = (signal?: AbortSignal) => signal?.reason ?? new DOMException('Aborted', 'AbortError');
+
 export function readVisionLlmConfigFromEnv(env?: Record<string, string | undefined>): VisionLlmConfig | null {
   const source = env ?? process.env;
-  const baseUrl = source.MANGEKYO_VISION_OCR_BASE_URL?.trim(), model = source.MANGEKYO_VISION_OCR_MODEL?.trim();
+  const baseUrl = source.MANGEKYO_VISION_OCR_BASE_URL?.trim();
+  const model = source.MANGEKYO_VISION_OCR_MODEL?.trim();
   if (!baseUrl || !model) return null;
   const apiKey = source.MANGEKYO_VISION_OCR_API_KEY?.trim();
   const proto = source.MANGEKYO_VISION_OCR_PROTOCOL?.trim();
   const protocol = proto === 'anthropic' || proto === 'openai' ? proto : undefined;
-  const parsedTimeout = source.MANGEKYO_VISION_OCR_TIMEOUT_MS?.trim() ? Number(source.MANGEKYO_VISION_OCR_TIMEOUT_MS.trim()) : undefined;
+  const rawTimeout = source.MANGEKYO_VISION_OCR_TIMEOUT_MS?.trim();
+  const parsedTimeout = rawTimeout ? Number(rawTimeout) : undefined;
   return {
     baseUrl, model,
     ...(apiKey ? { apiKey } : {}),
     ...(protocol ? { protocol } : {}),
-    ...(parsedTimeout !== undefined && Number.isFinite(parsedTimeout) ? { timeoutMs: clampNumber(parsedTimeout, defaultTimeoutMs, 1000, 600_000) } : {}),
+    ...(parsedTimeout !== undefined && Number.isFinite(parsedTimeout)
+      ? { timeoutMs: clampNumber(parsedTimeout, defaultTimeoutMs, 1000, 600_000) } : {}),
   };
 }
 
@@ -86,15 +90,11 @@ export type LocalExtractionResult = Awaited<ReturnType<typeof extractLocalDocume
 export type VisionUsageSummary = { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number };
 
 export type PhotoVisionExtractionInput<TParsed = unknown> = {
-  readonly bytes: Buffer;
-  readonly storedPath?: string | undefined;
-  readonly textLimit: number;
+  readonly bytes: Buffer; readonly storedPath?: string | undefined; readonly textLimit: number;
   readonly visionConfig?: VisionLlmConfig | null | undefined;
-  readonly systemPrompt?: string | undefined;
-  readonly userPrompt?: string | undefined;
+  readonly systemPrompt?: string | undefined; readonly userPrompt?: string | undefined;
   readonly imageOptions?: VisionImageNormalizeOptions | undefined;
-  readonly signal?: AbortSignal | undefined;
-  readonly fetch?: typeof fetch | undefined;
+  readonly signal?: AbortSignal | undefined; readonly fetch?: typeof fetch | undefined;
   readonly fallbackExtractLocal?: typeof extractLocalDocument | undefined;
   readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined;
   readonly checkPaperBlur?: boolean;
@@ -102,17 +102,21 @@ export type PhotoVisionExtractionInput<TParsed = unknown> = {
 
 export type PhotoVisionExtractionResult<TParsed = unknown> =
   | { readonly kind: 'vision_llm'; readonly rawText: string; readonly parsed: TParsed; readonly model: string; readonly normalized: NormalizedVisionImage; readonly elapsedMs: number; readonly usage?: VisionUsageSummary }
-  | { readonly kind: 'vision_fallback'; readonly fallbackReason: string; readonly local: LocalExtractionResult; readonly normalized: NormalizedVisionImage | null;
-      readonly blurred?: true };
+  | { readonly kind: 'vision_fallback'; readonly fallbackReason: string; readonly local: LocalExtractionResult; readonly normalized: NormalizedVisionImage | null; readonly blurred?: true };
 
-type VisionSkillInput<TParsed> = { readonly dataUrl: string; readonly annotationUrl?: string; readonly systemPrompt?: string | undefined; readonly userPrompt?: string | undefined; readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined };
+type VisionSkillInput<TParsed> = {
+  readonly dataUrl: string; readonly annotationUrl?: string;
+  readonly systemPrompt?: string | undefined; readonly userPrompt?: string | undefined;
+  readonly parseStructuredOutput?: ((rawText: string) => TParsed) | undefined;
+};
 
 export function createVisionOcrSkill<TParsed = unknown>(): StructuredSkillSpec<VisionSkillInput<TParsed>, TParsed> {
   return {
     id: 'vision-ocr', mode: 'foreground', maxTokens: defaultMaxTokens, maxRetryTokens,
     temperature: 0, retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 0, minRetryBudgetMs,
     buildPrompt(input): readonly AgentTurnMessage[] {
-      const sys = input.systemPrompt ?? defaultVisionSystemPrompt, usr = input.userPrompt ?? defaultVisionUserPrompt;
+      const sys = input.systemPrompt ?? defaultVisionSystemPrompt;
+      const usr = input.userPrompt ?? defaultVisionUserPrompt;
       const urls = input.annotationUrl ? [input.dataUrl, input.annotationUrl] : [input.dataUrl];
       const images = urls.map(url => ({ type: 'image_url' as const, image_url: { url, detail: 'high' as const } }));
       return [
@@ -133,8 +137,8 @@ function fetchToTransport(fetchImpl: typeof fetch): CompletionTransport {
   return async (endpoint, body, apiKey, clientRequestId, hooks, provider, signal) => {
     const isAnthropic = providerProtocol(provider) === 'anthropic';
     const headers = new Headers({
-      'content-type': 'application/json', accept: 'text/event-stream, application/json', 'x-client-request-id': clientRequestId,
-      ...(isAnthropic ? { 'anthropic-version': '2023-06-01' } : {}),
+      'content-type': 'application/json', accept: 'text/event-stream, application/json',
+      'x-client-request-id': clientRequestId, ...(isAnthropic ? { 'anthropic-version': '2023-06-01' } : {}),
     });
     if (apiKey) headers.set(isAnthropic ? 'x-api-key' : 'authorization', isAnthropic ? apiKey : `Bearer ${apiKey}`);
     const payload = isAnthropic ? JSON.stringify(anthropicRequestBody(JSON.parse(body))) : body;
@@ -174,29 +178,48 @@ function toVisionProvider(config: VisionLlmConfig): TeachingProvider {
   }
   const provider: TeachingProvider = {
     baseUrl: config.baseUrl.trim(), model, reasoningEffort: 'default', capabilities: config.capabilities,
-    ...(config.apiKey ? { apiKey: config.apiKey } : {}), ...(config.protocol ? { protocol: config.protocol } : {}),
+    ...(config.apiKey ? { apiKey: config.apiKey } : {}),
+    ...(config.protocol ? { protocol: config.protocol } : {}),
   };
-  try { providerEndpoint(provider); } catch (err) { throw new VisionOcrError('invalid_config', err instanceof Error ? err.message : '强视觉模型配置无效。'); }
+  try { providerEndpoint(provider); }
+  catch (err) { throw new VisionOcrError('invalid_config', err instanceof Error ? err.message : '强视觉模型配置无效。'); }
   return provider;
 }
 
+function buildSkillRunOptions(
+  provider: TeachingProvider, config: VisionLlmConfig,
+  opts: { readonly signal?: AbortSignal | undefined; readonly fetch?: typeof fetch | undefined; readonly forceZeroTemp?: boolean },
+) {
+  return {
+    provider, stream: false as const,
+    timeoutMs: clampNumber(config.timeoutMs, defaultTimeoutMs, 1000, 600_000),
+    maxTokens: clampNumber(config.maxTokens, defaultMaxTokens, 256, 128_000),
+    temperature: opts.forceZeroTemp ? 0 : clampNumber(config.temperature, 0, 0, 2),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.fetch ? { transport: fetchToTransport(opts.fetch) } : {}),
+  };
+}
+
 /** Pass an already prepared image through the vision transport without resampling it. */
-export async function readPreparedVisionImage<T>(image: { readonly mediaType: string; readonly data: string },
-  input: Required<Pick<PhotoVisionExtractionInput<T>, 'systemPrompt' | 'userPrompt' | 'parseStructuredOutput'>> &
-    { readonly visionConfig: VisionLlmConfig; readonly signal?: AbortSignal | undefined; readonly fetch?: typeof fetch | undefined;
-      readonly singleSend?: boolean; readonly annotationUrl?: string },
+export async function readPreparedVisionImage<T>(
+  image: { readonly mediaType: string; readonly data: string },
+  input: Required<Pick<PhotoVisionExtractionInput<T>, 'systemPrompt' | 'userPrompt' | 'parseStructuredOutput'>> & {
+    readonly visionConfig: VisionLlmConfig; readonly signal?: AbortSignal | undefined;
+    readonly fetch?: typeof fetch | undefined; readonly singleSend?: boolean; readonly annotationUrl?: string;
+  },
 ) {
   const skill = createVisionOcrSkill<T>();
-  return runStructuredSkill(input.singleSend ? { ...skill, retryOnEmpty: 0, retryOnTruncated: false } : skill, {
-    dataUrl: `data:${image.mediaType};base64,${image.data}`,
-    ...(input.annotationUrl ? { annotationUrl: input.annotationUrl } : {}),
-    systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, parseStructuredOutput: input.parseStructuredOutput,
-  }, {
-    provider: toVisionProvider(input.visionConfig), stream: false, temperature: 0,
-    timeoutMs: clampNumber(input.visionConfig.timeoutMs, defaultTimeoutMs, 1000, 600_000),
-    maxTokens: clampNumber(input.visionConfig.maxTokens, defaultMaxTokens, 256, 128_000),
-    ...(input.signal ? { signal: input.signal } : {}), ...(input.fetch ? { transport: fetchToTransport(input.fetch) } : {}),
-  });
+  return runStructuredSkill(
+    input.singleSend ? { ...skill, retryOnEmpty: 0, retryOnTruncated: false } : skill,
+    {
+      dataUrl: `data:${image.mediaType};base64,${image.data}`,
+      ...(input.annotationUrl ? { annotationUrl: input.annotationUrl } : {}),
+      systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, parseStructuredOutput: input.parseStructuredOutput,
+    },
+    buildSkillRunOptions(toVisionProvider(input.visionConfig), input.visionConfig, {
+      signal: input.signal, fetch: input.fetch, forceZeroTemp: true,
+    }),
+  );
 }
 
 function fallbackReasonOf(error: unknown): string {
@@ -221,10 +244,15 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
   const runLocal = async () => {
     if (input.storedPath) return localExtract('image', input.storedPath, input.bytes, input.textLimit);
     const dir = await mkdtemp(join(tmpdir(), 'mangekyo-vision-'));
-    try { const p = join(dir, 'page'); await writeFile(p, input.bytes, { mode: 0o600 }); return await localExtract('image', p, input.bytes, input.textLimit); }
-    finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined); }
+    try {
+      const p = join(dir, 'page');
+      await writeFile(p, input.bytes, { mode: 0o600 });
+      return await localExtract('image', p, input.bytes, input.textLimit);
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   };
-  if (input.signal?.aborted) throw input.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  if (input.signal?.aborted) throw abortReason(input.signal);
   if (input.visionConfig == null) {
     return { kind: 'vision_fallback', fallbackReason: '未配置视觉模型，已尝试本地识别。', local: await runLocal(), normalized: null };
   }
@@ -235,24 +263,19 @@ export async function extractPhotoWithVisionOrFallback<TParsed = unknown>(
     catch (err) { throw new VisionOcrError('image_error', `图像预处理失败：${err instanceof Error ? err.message : String(err)}`); }
     if (input.checkPaperBlur && await paperImageIsBlurry(normalized.bytes, {
       width: normalized.originalWidth ?? normalized.width, height: normalized.originalHeight ?? normalized.height,
-    })) return {
-      kind: 'vision_fallback', fallbackReason: '原页过于模糊，建议重新拍摄。', local: await runLocal(), normalized, blurred: true,
-    };
+    })) {
+      return { kind: 'vision_fallback', fallbackReason: '原页过于模糊，建议重新拍摄。', local: await runLocal(), normalized, blurred: true };
+    }
     const res = await runStructuredSkill(
       createVisionOcrSkill<TParsed>(),
       { dataUrl: normalized.dataUrl, systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, parseStructuredOutput: input.parseStructuredOutput },
-      {
-        provider, stream: false,
-        timeoutMs: clampNumber(input.visionConfig.timeoutMs, defaultTimeoutMs, 1000, 600_000),
-        maxTokens: clampNumber(input.visionConfig.maxTokens, defaultMaxTokens, 256, 128_000),
-        temperature: clampNumber(input.visionConfig.temperature, 0, 0, 2),
-        ...(input.signal ? { signal: input.signal } : {}), ...(input.fetch ? { transport: fetchToTransport(input.fetch) } : {}),
-      },
+      buildSkillRunOptions(provider, input.visionConfig, { signal: input.signal, fetch: input.fetch }),
     );
     const usage = mapVisionUsage(res.usage);
     return {
-      kind: 'vision_llm', rawText: res.rawText, parsed: res.output, model: res.usage.reportedModel ?? res.usage.model,
-      normalized, elapsedMs: res.usage.durationMs, ...(usage ? { usage } : {}),
+      kind: 'vision_llm', rawText: res.rawText, parsed: res.output,
+      model: res.usage.reportedModel ?? res.usage.model, normalized, elapsedMs: res.usage.durationMs,
+      ...(usage ? { usage } : {}),
     };
   } catch (error) {
     if (input.signal?.aborted) throw input.signal.reason ?? error;
@@ -270,7 +293,7 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
   input: MultiPageVisionExtractionInput<TParsed>,
 ): Promise<{ readonly pages: readonly MultiPageVisionPageOutcome<TParsed>[]; readonly elapsedMs: number }> {
   if (!Array.isArray(input.pages) || !input.pages.length) throw new VisionOcrError('invalid_config', '多页视觉识别至少需要 1 页图片。');
-  if (input.signal?.aborted) throw input.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  if (input.signal?.aborted) throw abortReason(input.signal);
   const seen = new Set<number>();
   for (const e of input.pages) {
     if (!Number.isSafeInteger(e.page) || e.page < 1 || seen.has(e.page)) throw new VisionOcrError('invalid_config', '多页视觉识别页码无效或重复。');
@@ -282,14 +305,16 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
     ? { ...input.visionConfig, timeoutMs: input.visionConfig.timeoutMs ?? (ordered.length > 1 ? defaultMultiPageTimeoutMs : defaultTimeoutMs) }
     : input.visionConfig;
   const results = new Array<MultiPageVisionPageOutcome<TParsed>>(ordered.length);
-  const startedAt = Date.now(), groupController = new AbortController();
+  const startedAt = Date.now();
+  const groupController = new AbortController();
   let cursor = 0;
   const onExternalAbort = () => groupController.abort(input.signal?.reason);
   input.signal?.addEventListener('abort', onExternalAbort, { once: true });
   const worker = async () => {
     while (cursor < ordered.length) {
-      if (groupController.signal.aborted) throw groupController.signal.reason ?? new DOMException('Aborted', 'AbortError');
-      const index = cursor++, entry = ordered[index]!;
+      if (groupController.signal.aborted) throw abortReason(groupController.signal);
+      const index = cursor++;
+      const entry = ordered[index]!;
       try {
         results[index] = {
           page: entry.page,
@@ -306,7 +331,7 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
   };
   try { await Promise.all(Array.from({ length: concurrency }, () => worker())); }
   finally { input.signal?.removeEventListener('abort', onExternalAbort); }
-  if (input.signal?.aborted) throw input.signal.reason ?? new DOMException('Aborted', 'AbortError');
+  if (input.signal?.aborted) throw abortReason(input.signal);
   return { pages: results, elapsedMs: Date.now() - startedAt };
 }
 
@@ -331,7 +356,8 @@ export function mapVisionPageOutcomes<TParsed>(pages: readonly MultiPageVisionPa
 }
 
 export function visionOcrEffectRecords(
-  ownerId: string, documentRev: number, work: { readonly workId: string; readonly generation: string },
+  ownerId: string, documentRev: number,
+  work: { readonly workId: string; readonly generation: string },
   telemetry: readonly VisionOcrCallTelemetry[],
 ) {
   return telemetry.map(entry => ({

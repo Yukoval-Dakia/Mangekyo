@@ -1,12 +1,10 @@
-import { FactNotFoundError, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
+import { FactNotFoundError, type FactId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
+import { isTick } from './validation.ts';
 import type { WorkspaceFactInput } from './workspace-values.ts';
 
 export type DigestSourceRef = WorkspaceFactInput;
-
-export type ForegroundDigest = {
-  id: string; kind: 'companion_completed'; summary: string; sourceRefs: DigestSourceRef[];
-};
+export type ForegroundDigest = { id: string; kind: 'companion_completed'; summary: string; sourceRefs: DigestSourceRef[] };
 
 export function buildForegroundDigest(
   id: string,
@@ -18,9 +16,7 @@ export function buildForegroundDigest(
     entry.kind === 'fact' && typeof entry.id === 'string' && typeof entry.rev === 'number' &&
     typeof entry.accessEpoch === 'string' && (entry.mode === 'pinned' || entry.mode === 'following') && allowed.has(entry.id));
   return {
-    id,
-    kind: 'companion_completed',
-    summary,
+    id, kind: 'companion_completed', summary,
     sourceRefs: [...new Map(sourceRefs.map(ref => [`${ref.id}:${ref.rev}:${ref.accessEpoch}:${ref.mode}`, ref])).values()],
   };
 }
@@ -33,15 +29,14 @@ export async function readAuthorizedForegroundDigests(
     readonly isUnavailable: (error: unknown) => boolean;
   },
 ) {
-  if (!/^(0|[1-9][0-9]{0,18})$/.test(afterTick) || BigInt(afterTick) > 9223372036854775807n) {
-    throw new Error('Digest 游标无效。');
-  }
+  if (!isTick(afterTick) || BigInt(afterTick) > 9223372036854775807n) throw new Error('Digest 游标无效。');
   await ports.authorize();
   const { rows } = await tx.query<{ digest: ForegroundDigest; manifest: unknown; tick: Tick }>(
     `SELECT d.value->'foregroundDigest' AS digest, d.manifest, d.effective_tick::text AS tick
      FROM slot_state s JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.effective_tick>$3::bigint AND d.value ? 'foregroundDigest'
-     ORDER BY d.effective_tick LIMIT 24`, [tx.learner, slotType, afterTick],
+     ORDER BY d.effective_tick LIMIT 24`,
+    [tx.learner, slotType, afterTick],
   );
   const digests: (ForegroundDigest & { readonly tick: Tick })[] = [];
   for (const row of rows) {
@@ -49,8 +44,7 @@ export async function readAuthorizedForegroundDigests(
     try {
       let visible = true;
       for (const ref of row.digest.sourceRefs) {
-        const fact = await ports.read.fact(ref.id, ref.mode === 'pinned'
-          ? { mode: 'pinned', rev: ref.rev } : { mode: 'following' });
+        const fact = await ports.read.fact(ref.id, ref.mode === 'pinned' ? { mode: 'pinned', rev: ref.rev } : { mode: 'following' });
         if (fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch || !ports.maySend(fact)) {
           visible = false;
           break;

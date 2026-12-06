@@ -1,3 +1,4 @@
+import { pushMapValue } from './content-guard.ts';
 import { fields, list, record } from './parse.ts';
 
 type Point = readonly [number, number];
@@ -9,8 +10,9 @@ type Topology =
 
 function point(value: unknown): Point {
   const [x, y, ...rest] = list(value);
-  if (rest.length || typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y))
+  if (rest.length || typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
     throw new Error('线段端点须为两个有限坐标。');
+  }
   return [x, y];
 }
 
@@ -21,7 +23,8 @@ function segments(value: unknown): readonly Segment[] {
     const line = record(raw);
     fields(line, 'from', 'to', 'style');
     if (line.style !== 'solid' && line.style !== 'dashed') throw new Error('线型须为实线或虚线。');
-    const from = point(line.from), to = point(line.to);
+    const from = point(line.from);
+    const to = point(line.to);
     if (from[0] === to[0] && from[1] === to[1]) throw new Error('线段端点须不同。');
     return { from, to, style: line.style };
   });
@@ -33,16 +36,20 @@ function identifier(value: unknown): string {
 }
 
 function circuitGraph(rawComponents: unknown, rawWires: unknown): readonly CircuitVertex[] {
-  const components = list(rawComponents), wires = list(rawWires);
+  const components = list(rawComponents);
+  const wires = list(rawWires);
   if (components.length > 48 || wires.length > 256) throw new Error('电路规模超出上限。');
   const pins: { readonly component: number; readonly name: string }[] = [];
   const byComponent = new Map<string, Map<string, number>>();
   const vertices = components.map((value, component) => {
     const row = record(value);
     fields(row, 'id', 'type', 'pins');
-    const id = identifier(row.id), type = identifier(row.type), names = list(row.pins).map(identifier).sort();
-    if (byComponent.has(id) || !names.length || names.length > 16 || new Set(names).size !== names.length)
+    const id = identifier(row.id);
+    const type = identifier(row.type);
+    const names = list(row.pins).map(identifier).sort();
+    if (byComponent.has(id) || !names.length || names.length > 16 || new Set(names).size !== names.length) {
       throw new Error('元件与引脚须有不重复的标识。');
+    }
     const byName = new Map<string, number>();
     byComponent.set(id, byName);
     for (const name of names) {
@@ -71,16 +78,15 @@ function circuitGraph(rawComponents: unknown, rawWires: unknown): readonly Circu
     roots[root(endpoint(wire.from))] = root(endpoint(wire.to));
   }
 
-  // Model each connected net as a vertex. Each incident edge keeps all pin names
-  // that connect that component to the net, including multiple shorted pins.
   const nets = new Map<number, Map<number, string[]>>();
   pins.forEach(({ component, name }, index) => {
     const representative = root(index);
     let net = nets.get(representative);
-    if (!net) nets.set(representative, net = new Map());
-    const names = net.get(component);
-    if (names) names.push(name);
-    else net.set(component, [name]);
+    if (!net) {
+      net = new Map();
+      nets.set(representative, net);
+    }
+    pushMapValue(net, component, name);
   });
   for (const net of nets.values()) {
     const vertex = { kind: 'net', neighbours: new Map<number, string>() };
@@ -99,11 +105,11 @@ function parseTopology(value: unknown): Topology {
   const row = record(value);
   if (row.kind === 'diagram') {
     fields(row, 'kind', 'segments');
-    return { kind: row.kind, segments: segments(row.segments) };
+    return { kind: 'diagram', segments: segments(row.segments) };
   }
   if (row.kind === 'circuit') {
     fields(row, 'kind', 'components', 'wires');
-    return { kind: row.kind, vertices: circuitGraph(row.components, row.wires) };
+    return { kind: 'circuit', vertices: circuitGraph(row.components, row.wires) };
   }
   throw new Error('拓扑须为线段图或电路网表。');
 }
@@ -114,7 +120,9 @@ export function topologyRule(value: unknown) {
   const expected = parseTopology(row.expected);
   const tolerance = row.tolerance === undefined ? 0 : row.tolerance;
   if (typeof tolerance !== 'number' || !Number.isFinite(tolerance) || tolerance < 0 ||
-      (expected.kind === 'circuit' && row.tolerance !== undefined)) throw new Error('线段坐标容差无效。');
+      (expected.kind === 'circuit' && row.tolerance !== undefined)) {
+    throw new Error('线段坐标容差无效。');
+  }
   return { expected, tolerance };
 }
 
@@ -122,8 +130,7 @@ function diagramsMatch(left: readonly Segment[], right: readonly Segment[], tole
   if (left.length !== right.length) return false;
   const near = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tolerance;
   const candidates = left.map(a => right.flatMap((b, index) =>
-    a.style === b.style && ((near(a.from, b.from) && near(a.to, b.to)) ||
-      (near(a.from, b.to) && near(a.to, b.from))) ? [index] : []));
+    a.style === b.style && ((near(a.from, b.from) && near(a.to, b.to)) || (near(a.from, b.to) && near(a.to, b.from))) ? [index] : []));
   const matches = new Map<number, number>();
   const augment = (entry: number, seen: Set<number>): boolean => (candidates[entry] ?? []).some(candidate => {
     if (seen.has(candidate)) return false;
@@ -139,21 +146,19 @@ function diagramsMatch(left: readonly Segment[], right: readonly Segment[], tole
 function circuitsMatch(left: readonly CircuitVertex[], right: readonly CircuitVertex[]): boolean {
   if (left.length !== right.length) return false;
   const labels = new Map<string, number>();
-  const labelOf = (signature: string) => {
-    const seen = labels.get(signature);
-    if (seen !== undefined) return seen;
-    const next = labels.size;
-    labels.set(signature, next);
-    return next;
+  const labelOf = (sig: string) => {
+    let id = labels.get(sig);
+    if (id === undefined) {
+      id = labels.size;
+      labels.set(sig, id);
+    }
+    return id;
   };
-  let leftLabels = left.map(vertex => labelOf(vertex.kind)), rightLabels = right.map(vertex => labelOf(vertex.kind));
-  // Refine both graphs against the same signature space. Neighbour colours and
-  // pin labels must agree as multisets at each distance from a vertex.
+  let leftLabels = left.map(v => labelOf(v.kind));
+  let rightLabels = right.map(v => labelOf(v.kind));
   const refine = (graph: readonly CircuitVertex[], previous: readonly number[]) =>
-    graph.map((vertex, i) => labelOf(JSON.stringify([previous[i], [...vertex.neighbours].map(([other, pin]) =>
-      JSON.stringify([pin, previous[other]])).sort()])));
-  let colourCount = labels.size;
-  while (true) {
+    graph.map((vertex, i) => labelOf(JSON.stringify([previous[i], [...vertex.neighbours].map(([other, pin]) => JSON.stringify([pin, previous[other]])).sort()])));
+  for (let colourCount = labels.size;;) {
     labels.clear();
     leftLabels = refine(left, leftLabels);
     rightLabels = refine(right, rightLabels);
@@ -162,21 +167,21 @@ function circuitsMatch(left: readonly CircuitVertex[], right: readonly CircuitVe
   }
   const groups = (colours: readonly number[]) => {
     const byColour = new Map<number, number[]>();
-    colours.forEach((colour, i) => {
-      const group = byColour.get(colour);
-      if (group) group.push(i);
-      else byColour.set(colour, [i]);
-    });
+    colours.forEach((colour, i) => pushMapValue(byColour, colour, i));
     return byColour;
   };
-  const leftGroups = groups(leftLabels), rightGroups = groups(rightLabels);
+  const leftGroups = groups(leftLabels);
+  const rightGroups = groups(rightLabels);
   if ([...leftGroups].some(([colour, group]) => group.length !== rightGroups.get(colour)?.length)) return false;
   const candidates = leftLabels.map(colour => rightGroups.get(colour) ?? []);
-  const mapped = new Map<number, number>(), used = new Set<number>();
+  const mapped = new Map<number, number>();
+  const used = new Set<number>();
   let attempts = 0;
   const search = (): boolean => {
     if (mapped.size === left.length) return true;
-    let from = -1, best: readonly number[] = [], mostMappedNeighbours = -1;
+    let from = -1;
+    let best: readonly number[] = [];
+    let mostMappedNeighbours = -1;
     for (const [i, vertex] of left.entries()) {
       if (mapped.has(i)) continue;
       const frontier = [...vertex.neighbours].filter(([other]) => mapped.has(other));
@@ -214,7 +219,6 @@ export function matchesTopology(rule: ReturnType<typeof topologyRule>, answer: u
     throw error;
   }
   const { expected, tolerance } = rule;
-  if (expected.kind === 'diagram' && given.kind === 'diagram')
-    return diagramsMatch(expected.segments, given.segments, tolerance);
+  if (expected.kind === 'diagram' && given.kind === 'diagram') return diagramsMatch(expected.segments, given.segments, tolerance);
   return expected.kind === 'circuit' && given.kind === 'circuit' && circuitsMatch(expected.vertices, given.vertices);
 }

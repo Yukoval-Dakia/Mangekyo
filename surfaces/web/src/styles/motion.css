@@ -3,22 +3,10 @@
  * GPU compositor-only animations (transform / opacity).
  * ========================================================================== */
 
-:root {
-  --m3e-spring-fast: var(--motion-expressive-spatial-fast);
-  --m3e-spring-default: var(--motion-expressive-spatial-default);
-  --m3e-spring-slow: var(--motion-expressive-spatial-slow);
-  --m3e-dur-spatial-fast: var(--dur-standard-spatial-fast);
-  --m3e-dur-spatial-default: var(--dur-expressive-spatial-default);
-  --m3e-dur-spatial-slow: var(--dur-expressive-spatial-slow);
-  --m3e-dur-effects-fast: var(--dur-effects-fast);
-  --m3e-dur-effects-default: var(--dur-effects-default);
-  --m3e-dur-effects-slow: var(--dur-effects-slow);
-}
-
 @keyframes m3-stage-enter {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -42,10 +30,7 @@
     opacity: 0.65;
     transform: scale(1);
   }
-  70% {
-    opacity: 0;
-    transform: scale(2.4);
-  }
+  70%,
   100% {
     opacity: 0;
     transform: scale(2.4);
@@ -71,16 +56,17 @@
   }
 }
 
-.m3-enter {
-  animation: m3-stage-enter var(--m3e-dur-spatial-fast) var(--m3e-spring-spatial-fast);
+.page-stage {
+  min-width: 0;
+  animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-expressive-spatial-default);
 }
 
 .m3-calm-empty {
-  animation: m3-calm-fade var(--m3e-dur-effects-default) var(--m3e-spring-effects-default);
+  animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default);
 }
 
 .m3-calm-crossfade {
-  transition: opacity var(--m3e-dur-effects-default) var(--m3e-spring-effects-default);
+  transition: opacity var(--dur-effects-default) var(--motion-effects-default);
 }
 
 .m3-breathe {
@@ -99,7 +85,7 @@
   inset: 0;
   border-radius: inherit;
   background: var(--pulse);
-  animation: m3-pulse-ring 2.2s var(--m3e-spring-effects-default) infinite;
+  animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
 }
 
 /* Single global prefers-reduced-motion authority:
@@ -108,41 +94,17 @@
   :root {
     --dur-expressive-spatial-fast: 0ms;
     --dur-expressive-spatial-default: 0ms;
-    --dur-expressive-spatial-slow: 0ms;
     --dur-standard-spatial-fast: 0ms;
     --dur-standard-spatial-default: 0ms;
     --dur-effects-fast: 120ms;
     --dur-effects-default: 120ms;
-    --dur-effects-slow: 120ms;
-    --m3e-dur-spatial-fast: 0ms;
-    --m3e-dur-spatial-default: 0ms;
-    --m3e-dur-spatial-slow: 0ms;
-    --m3e-dur-effects-fast: 120ms;
-    --m3e-dur-effects-default: 120ms;
-    --m3e-dur-effects-slow: 120ms;
     --motion-expressive-spatial-fast: linear;
     --motion-expressive-spatial-default: linear;
-    --motion-expressive-spatial-slow: linear;
     --motion-standard-spatial-fast: linear;
     --motion-standard-spatial-default: linear;
-    --duration-spatial-fast: 0ms;
-    --duration-spatial: 0ms;
-    --duration-spatial-slow: 0ms;
-    --duration-short: 120ms;
-    --duration-medium: 120ms;
-    --m3e-spring-fast: linear;
-    --m3e-spring-default: linear;
-    --m3e-spring-slow: linear;
-    --m3e-spring-spatial-fast: linear;
-    --m3e-spring-spatial-default: linear;
-    --m3e-spring-spatial-slow: linear;
-    --m3e-spring-effects-fast: ease;
-    --m3e-spring-effects-default: ease;
-    --m3e-spring: linear;
-    --ease-standard: ease;
   }
 
-  .m3-enter,
+  .page-stage,
   .m3-calm-empty,
   .m3-breathe::after,
   .m3-loader-shape,
@@ -152,6 +114,7 @@
 
   .m3-btn:active,
   .m3-connected-item:active,
+  dialog.settings-dialog,
   .m3-dialog,
   .m3-dialog--bottom,
   .m3-capture-sheet,
@@ -159,12 +122,27 @@
     transform: none !important;
   }
 
+  .settings-disclosure-button svg {
+    transition: none;
+  }
+
+  dialog.settings-dialog,
+  dialog.settings-dialog::backdrop,
   .m3-sheet,
   .m3-dialog,
   .m3-dialog::backdrop,
   .m3-job-progress-fill,
   .m3-calm-crossfade,
-  .m3-toast {
+  .m3-toast,
+  .m3e-collapse,
+  .m3e-disclosure-trigger,
+  .m3e-disclosure-chevron,
+  .m3e-btn-group > *,
+  .m3e-seg-item,
+  .m3e-tonal-chip,
+  .agent-step,
+  .agent-done-toggle,
+  .agent-done-toggle svg {
     transition: opacity 120ms ease !important;
   }
 }

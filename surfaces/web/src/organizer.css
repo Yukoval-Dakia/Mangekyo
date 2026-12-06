@@ -21,20 +21,8 @@
     min-width: 0;
   }
 
-  .organizer-form {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(165px, 0.38fr) auto;
-    align-items: end;
-    gap: 14px;
-  }
-
-  .organizer-form .field,
   .organizer-editor .field {
     margin-top: 0;
-  }
-
-  .organizer-form .primary-button {
-    min-width: 112px;
   }
 
   .organizer-editor select,
@@ -278,16 +266,6 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-  }
-
-  @media (max-width: 839px) {
-    .organizer-form {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .organizer-form .primary-button {
-      justify-self: start;
-    }
   }
 
   @media (max-width: 599px) {

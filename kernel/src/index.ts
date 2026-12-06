@@ -6,15 +6,6 @@ export * from './learner-context-contract.ts';
 export type * from './faculty-flywheel-contracts.ts';
 export * from './sse-parser.ts';
 export * from './external-source-guard.ts';
-export {
-  captureSpeculativeManifest,
-  computeBasisDigest,
-  revalidateSpeculativeManifest,
-  type SpeculativeManifestRecord,
-  type SpeculativeRevalidationFailureReason,
-  type SpeculativeRevalidationResult,
-  type SpeculativeWitness,
-} from './speculative-manifest.ts';
 export * from './declarations/index.ts';
 export { createHmac, randomInt, stableId, timingSafeEqual } from './declarations/random.ts';
 export { FactNotFoundError } from './declarations/read-errors.ts';
@@ -38,11 +29,9 @@ export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
 export {
   classifyMutationToolError,
-  cosineSimilarity,
   createBusScope,
   createToolError,
   guardAccess,
-  mergeStickyOverlay,
   rrfFuse,
 } from './bus.ts';
 export {
@@ -58,7 +47,6 @@ export {
   isFactReadDenied,
   isFactUnavailable,
   isKernelErrorKind,
-  ignoreUnavailable,
   mapKernelError,
   matchKernelError,
   readAvailable,
@@ -74,7 +62,6 @@ export {
   listEffectLabels,
   listEffectReceipts,
   listFactIds,
-  listFactRevisions,
   readCurrentFactValues,
   listFactsStatus,
   listRevisionProvenance,
@@ -82,7 +69,6 @@ export {
   readDerivationSlot,
   readEffectReceipt,
   readEffectiveDerivation,
-  readFactBirthTick,
   readFactCommandBirth,
   readFactOrigin,
   readLearnerClock,
@@ -99,8 +85,6 @@ export {
   type FactCommandBirthRow,
   type FactIdsQuery,
   type FactRevisionProvenance,
-  type FactRevisionRow,
-  type FactRevisionsQuery,
   type FactStatusRow,
   type SlotFailure,
 } from './commands/fact-queries.ts';

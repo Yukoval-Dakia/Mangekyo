@@ -1,5 +1,5 @@
-import { readSseFrames, SseParseError } from '@mangekyo/kernel';
-import { readBoundedText } from './bounded-response.ts';
+import { readBoundedText } from '@mangekyo/executor-connectors/http';
+import { isRecord, readSseFrames, SseParseError } from '@mangekyo/kernel';
 
 export { readSseFrames, SseParseError };
 
@@ -59,6 +59,14 @@ export const maximumStream = 16 * 1024 * 1024;
  * Read the data payload of each server-sent event. Empty comment and non-data
  * fields are ignored; a payload is delivered only when its event is terminated.
  */
+const sseErrorMessages: Partial<Record<SseParseError['code'], string>> = {
+  missing_body: 'Missing completion stream',
+  stream_too_large: 'Completion stream too large',
+  frame_too_large: 'Completion event too large',
+  line_too_large: 'Completion line too large',
+  incomplete_event: 'Incomplete completion event',
+};
+
 export async function readSseData(
   response: Response,
   onData: (payload: string) => boolean | void | Promise<boolean | void>,
@@ -74,12 +82,8 @@ export async function readSseData(
       ...(onActivity ? { onActivity } : {}),
     });
   } catch (error) {
-    if (error instanceof SseParseError) {
-      if (error.code === 'missing_body') throw new Error('Missing completion stream');
-      if (error.code === 'stream_too_large') throw new Error('Completion stream too large');
-      if (error.code === 'frame_too_large') throw new Error('Completion event too large');
-      if (error.code === 'line_too_large') throw new Error('Completion line too large');
-      if (error.code === 'incomplete_event') throw new Error('Incomplete completion event');
+    if (error instanceof SseParseError && sseErrorMessages[error.code]) {
+      throw new Error(sseErrorMessages[error.code]);
     }
     throw error;
   }
@@ -143,11 +147,10 @@ const usageFields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cach
 
 export function completionUsage(value: unknown): CompletionUsage | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid completion usage');
-  const raw = value as Record<string, unknown>;
+  if (!isRecord(value)) throw new Error('Invalid completion usage');
   const usage: CompletionUsage = {};
   for (const field of usageFields) {
-    const amount = raw[field];
+    const amount = value[field];
     if (amount === undefined) continue;
     if (typeof amount !== 'number' || !Number.isInteger(amount) || !Number.isFinite(amount) || amount < 0) {
       throw new Error('Invalid completion usage');
@@ -155,16 +158,13 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
     usage[field] = amount;
   }
   if (usage.cache_read_input_tokens === undefined) {
-    const details = raw.prompt_tokens_details;
-    const cached = (details && typeof details === 'object' && !Array.isArray(details)
-      ? (details as Record<string, unknown>).cached_tokens : undefined) ?? raw.prompt_cache_hit_tokens;
+    const cached = (isRecord(value.prompt_tokens_details) ? value.prompt_tokens_details.cached_tokens : undefined) ?? value.prompt_cache_hit_tokens;
     if (typeof cached === 'number' && Number.isInteger(cached) && Number.isFinite(cached) && cached >= 0) {
       usage.cache_read_input_tokens = cached;
     }
   }
   if (usage.prompt_tokens !== undefined &&
       (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
-    // OpenAI-compatible prompt_tokens already include cached tokens.
     usage.cache_total_input_tokens = usage.prompt_tokens;
   }
   return Object.keys(usage).length ? usage : undefined;

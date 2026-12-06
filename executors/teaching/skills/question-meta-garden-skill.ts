@@ -1,9 +1,6 @@
 import type { QuestionMetaStickyFieldKeyWire } from '@mangekyo/kernel';
-import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import {
-  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
-} from '../authoring-shared.ts';
+import { cleanText, isRecord, stringList, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 
 export type QuestionMetaStickyFieldKey = QuestionMetaStickyFieldKeyWire;
 export type QuestionMetaGardenGap = 'missing_target_skill' | 'missing_discriminator' | 'missing_hint_ladder' | 'missing_time_calibration';
@@ -20,7 +17,7 @@ export type QuestionMetaGardenTag = { readonly kind: 'target_skill' | 'prerequis
 export type QuestionMetaGardenHintLadder = { readonly l1: string; readonly l2: string; readonly l3: string; readonly worked_example?: string; readonly source_ref: string };
 export type QuestionMetaGardenSolution = { readonly method: string; readonly explanation: string; readonly steps?: readonly string[]; readonly hints?: readonly string[]; readonly discriminator?: string; readonly source_ref: string };
 export type QuestionMetaGardenDraft = { readonly questionId: string; readonly tags: readonly QuestionMetaGardenTag[]; readonly hint_ladder?: QuestionMetaGardenHintLadder; readonly solutions: readonly QuestionMetaGardenSolution[]; readonly estimatedMinutes?: number; readonly rationale: string };
-export type QuestionMetaGardenOptions = { readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string; readonly maxTokens?: number; readonly timeoutMs?: number; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal };
+export type QuestionMetaGardenOptions = BackgroundSkillOptions;
 export type QuestionMetaGardenResult = { readonly draft: QuestionMetaGardenDraft; readonly usage: AuthoringUsage };
 
 const tagKinds = ['target_skill', 'prerequisite', 'optional_method', 'discriminator'] as const;
@@ -95,8 +92,8 @@ function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGa
       const method = cleanText(e.method, 160), explanation = cleanText(e.explanation, 4000);
       if (!method || !explanation || seenSols.has(method.toLocaleLowerCase()) || locked.has(`solution:${solKey({ method })}`)) continue;
       seenSols.add(method.toLocaleLowerCase());
-      const steps = Array.isArray(e.steps) ? e.steps.map(s => cleanText(s, 1600)).filter(Boolean).slice(0, 16) : [];
-      const hints = Array.isArray(e.hints) ? e.hints.map(h => cleanText(h, 1600)).filter(Boolean).slice(0, 3) : [];
+      const steps = stringList(e.steps, 1600, 16);
+      const hints = stringList(e.hints, 1600, 3);
       const discriminator = cleanText(e.discriminator, 4000);
       solutions.push({ method, explanation, ...(steps.length ? { steps } : {}), ...(hints.length ? { hints } : {}), ...(discriminator ? { discriminator } : {}), source_ref: guard(cleanText(e.source_ref, 4096)) });
     }
@@ -126,10 +123,6 @@ export const QuestionMetaGardenSkill: StructuredSkillSpec<QuestionMetaGardenInpu
 export async function gardenQuestionMetadataWithModel(input: QuestionMetaGardenInput, options: QuestionMetaGardenOptions = {}): Promise<QuestionMetaGardenResult> {
   if (!input.questionId?.trim()) throw new AuthoringError('invalid_input', '题目园艺需要非空 questionId。');
   if (!input.prompt?.trim()) throw new AuthoringError('invalid_input', '题目园艺需要非空题干。');
-  try {
-    const { output, usage } = await runBackgroundSkill(QuestionMetaGardenSkill, input, options);
-    return { draft: output, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: draft, usage } = await runAuthoringSkill(QuestionMetaGardenSkill, input, options);
+  return { draft, usage };
 }

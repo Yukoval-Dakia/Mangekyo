@@ -198,3 +198,58 @@ it('fixes all 6 cognition@6.1 math bugs and emits closed-loop control state, pro
   expect(rBefore.state_vector[0]?.state === 'known' ? rBefore.state_vector[0].r_now : null).toBe(bBefore.r_now);
   expect(rBefore.r_now).toBe(bBefore.r_now);
 });
+
+it('isolates single-request timeouts without failing concurrent or queued requests', async ({ onTestFinished }) => {
+  let starts = 0;
+  const hang = 'import sys\nfor _ in sys.stdin: pass';
+  const isolated = createPythonDeriverHost({
+    timeoutMs: 1_200,
+    restartDelayMs: 0,
+    maxWorkers: 2,
+    spawnProcess: (py, args) => spawn(py, ++starts === 1 ? ['-c', hang] : [...args], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }),
+  });
+  onTestFinished(isolated.close);
+  const [r1, r2, r3] = await Promise.all([
+    isolated.derive(cognition, sample),
+    isolated.derive(cognition, sample),
+    isolated.derive(cognition, sample),
+  ]);
+  expect(r1).toEqual({ kind: 'failed', reason: expect.stringContaining('timed out') });
+  expect(r2).toMatchObject({ kind: 'ok', outcome: { kind: 'value' } });
+  expect(r3).toMatchObject({ kind: 'ok', outcome: { kind: 'value' } });
+
+  let singleStarts = 0;
+  const singleSlot = createPythonDeriverHost({
+    timeoutMs: 1_200,
+    restartDelayMs: 0,
+    maxWorkers: 1,
+    spawnProcess: (py, args) => spawn(py, ++singleStarts === 1 ? ['-c', hang] : [...args], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }),
+  });
+  onTestFinished(singleSlot.close);
+  const [s1, s2] = await Promise.all([
+    singleSlot.derive(cognition, sample),
+    singleSlot.derive(cognition, sample),
+  ]);
+  expect(s1).toEqual({ kind: 'failed', reason: expect.stringContaining('timed out') });
+  expect(s2).toMatchObject({ kind: 'ok', outcome: { kind: 'value' } });
+  expect(singleStarts).toBe(2);
+});
+
+it('surfaces structured Python exception type and truncated detail without swallowing errors', async () => {
+  const probe = [
+    'import json, sys',
+    'sys.path.insert(0, ".")',
+    'import cognition_v6, worker',
+    'def boom(*_a, **_kw): raise RuntimeError("synthetic\\nboom " + "x" * 300)',
+    'cognition_v6.derive = boom',
+    'for line in sys.stdin:',
+    '    print(json.dumps(worker.handle(json.loads(line))))',
+  ].join('\n');
+  const [reply] = pythonLines(['-c', probe], [{ id: 'err-1', deriver: cognition, input: sample }]) as [
+    { id: string; error: string; detail: string },
+  ];
+  expect(reply.id).toBe('err-1');
+  expect(reply.error).toBe('RuntimeError');
+  expect(reply.detail).toMatch(/^synthetic boom x+$/);
+  expect(reply.detail.length).toBeLessThanOrEqual(200);
+});

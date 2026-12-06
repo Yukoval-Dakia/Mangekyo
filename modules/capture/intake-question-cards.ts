@@ -1,68 +1,48 @@
 import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
 import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-values.ts';
+import { captureRecord, onlyKeys } from './parse.ts';
 import type {
-  StructuredPaperComplexity,
-  StructuredPaperOption,
-  StructuredPaperQuestionType,
-  StructuredPaperRedInk,
-  StructuredPaperStudentAnswer,
+  StructuredPaperComplexity, StructuredPaperOption, StructuredPaperQuestionType,
+  StructuredPaperRedInk, StructuredPaperStudentAnswer,
 } from './vision-paper-ocr.ts';
 
 export type IntakeQuestionCard = StructuredPaperComplexity & {
-  readonly draftId: string;
-  readonly index: number;
-  readonly number: string;
-  readonly kind: StructuredPaperQuestionType;
-  readonly stem: string;
-  readonly options: readonly StructuredPaperOption[];
-  readonly studentAnswer: StructuredPaperStudentAnswer;
-  readonly redPenMark: StructuredPaperRedInk;
-  readonly isRedPenError: boolean;
+  readonly draftId: string; readonly index: number; readonly number: string;
+  readonly kind: StructuredPaperQuestionType; readonly stem: string;
+  readonly options: readonly StructuredPaperOption[]; readonly studentAnswer: StructuredPaperStudentAnswer;
+  readonly redPenMark: StructuredPaperRedInk; readonly isRedPenError: boolean;
   readonly historicalGrade?: { readonly verdict: 'correct' | 'incorrect'; readonly basis: 'confirmed-reference' | 'verified-question' };
-  readonly referenceRev?: number;
-  readonly unclearNotice: string | null;
-  readonly defaultSelected: boolean;
-  readonly conceptTags: readonly string[];
-  readonly pageNumber?: number;
+  readonly referenceRev?: number; readonly unclearNotice: string | null;
+  readonly defaultSelected: boolean; readonly conceptTags: readonly string[]; readonly pageNumber?: number;
 };
 
-export type IntakeFreshMaterialHints = {
-  readonly questionCount?: number;
-  readonly redPenErrorCount?: number;
+type IntakeWorkbookQuestionOverride = {
+  readonly draftId: string; readonly stem?: string; readonly options?: readonly StructuredPaperOption[];
+  readonly confirmedAnswer?: string | number | null; readonly numericTolerance?: number;
+  readonly numericUnit?: string | null; readonly rubric?: string; readonly explanation?: string | null;
 };
+export type IntakeWorkbookSelection = { readonly title?: string; readonly items: readonly (string | IntakeWorkbookQuestionOverride)[] };
+export type IntakeWorkbookDiagram = { readonly draftId: string; readonly source: FactRevisionBasis; readonly diagramCropRef: DiagramCropRef };
+type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[]; readonly intakeDiagram?: IntakeWorkbookDiagram } & (
+  | { readonly kind: 'numeric'; readonly prompt: string; readonly answer: number; readonly tolerance: number; readonly unit: string | null; readonly explanation: string | null }
+  | { readonly kind: 'exact'; readonly prompt: string; readonly answers: string[]; readonly selfCheck: boolean; readonly explanation: string | null }
+  | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null });
 
-export type IntakeWorkbookQuestionOverride = {
-  readonly draftId: string;
-  readonly stem?: string;
-  readonly options?: readonly StructuredPaperOption[];
-  readonly confirmedAnswer?: string | number | null;
-  readonly numericTolerance?: number;
-  readonly numericUnit?: string | null;
-  readonly rubric?: string;
-  readonly explanation?: string | null;
-};
-
-export type IntakeWorkbookSelection = {
-  readonly title?: string;
-  readonly items: readonly (string | IntakeWorkbookQuestionOverride)[];
-};
-
-export type IntakeWorkbookDiagram = {
-  readonly draftId: string;
-  readonly source: FactRevisionBasis;
-  readonly diagramCropRef: DiagramCropRef;
-};
+const objectiveKinds = new Set<StructuredPaperQuestionType>(['single_choice', 'multiple_choice', 'fill_blank']);
+const overrideKeys = ['draftId', 'stem', 'options', 'confirmedAnswer', 'numericTolerance', 'numericUnit', 'rubric', 'explanation'] as const;
 
 export function intakeWorkbookDiagram(value: unknown): IntakeWorkbookDiagram {
   if (typeof value !== 'object' || value === null || !('draftId' in value) || typeof value.draftId !== 'string' ||
-      !/^[A-Za-z0-9_-]{1,80}$/.test(value.draftId) || !('source' in value) || !('diagramCropRef' in value))
+      !/^[A-Za-z0-9_-]{1,80}$/.test(value.draftId) || !('source' in value) || !('diagramCropRef' in value)) {
     throw new Error('练习题图来源无效。');
+  }
   return { draftId: value.draftId, source: parseFactRevisionBasis(value.source), diagramCropRef: parseDiagramCropRef(value.diagramCropRef) };
 }
 
-export async function readIntakeWorkbookDiagram(read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, materialId: FactId,
-  image: IntakeWorkbookDiagram) {
+export async function readIntakeWorkbookDiagram(
+  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> }, materialId: FactId, image: IntakeWorkbookDiagram,
+) {
   const { source, draftId, diagramCropRef } = image;
   const material = await read.fact(materialId, { mode: 'following', requirePurpose: 'teaching' });
   const fact = await read.fact(source.id, { mode: 'pinned', rev: source.rev, requirePurpose: 'teaching' });
@@ -74,78 +54,48 @@ export async function readIntakeWorkbookDiagram(read: { fact(...args: Parameters
   return undefined;
 }
 
-export type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[]; readonly intakeDiagram?: IntakeWorkbookDiagram } & (
-  | { readonly kind: 'numeric'; readonly prompt: string; readonly answer: number; readonly tolerance: number; readonly unit: string | null; readonly explanation: string | null }
-  | { readonly kind: 'exact'; readonly prompt: string; readonly answers: string[]; readonly selfCheck: boolean; readonly explanation: string | null }
-  | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null });
-
-export type IntakeWorkbookDraft = {
-  readonly title: string;
-  readonly materialId: FactId;
-  readonly sourceIntakeTitle: string;
-  readonly selectedDraftIds: readonly string[];
-  readonly questions: readonly IntakeWorkbookDraftQuestion[];
-};
-
-const objectiveKinds = new Set<StructuredPaperQuestionType>([
-  'single_choice', 'multiple_choice', 'fill_blank',
-]);
-
-function document(input: IntakeDocument | unknown): IntakeDocument {
-  return intakeDocument(input);
-}
-
 export function isRedPenError(redInk: StructuredPaperRedInk): boolean {
   return redInk.verdict === 'wrong' || redInk.verdict === 'partial' || redInk.correction !== null;
 }
 
-function unclearNotice(
-  studentAnswer: StructuredPaperStudentAnswer,
-  redInk: StructuredPaperRedInk,
-  unclearSegments: readonly string[],
-): string | null {
-  const parts: string[] = [];
-  if (studentAnswer.status === 'unclear') {
-    parts.push(`学生作答看不清${studentAnswer.note ? `（${studentAnswer.note}）` : ''}`);
-  }
-  if (redInk.verdict === 'unclear') parts.push('红笔批改看不清');
-  if (unclearSegments.length > 0) parts.push(`模糊位置：${unclearSegments.join('；')}`);
-  return parts.length > 0 ? parts.join('；') : null;
-}
-
-export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
-  return document(intake).extraction.drafts?.questions.map(question => {
-    const error = isRedPenError(question.redInk) ||
-      (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
+function cardsFromDocument(parsed: IntakeDocument): readonly IntakeQuestionCard[] {
+  return parsed.extraction.drafts?.questions.map(question => {
+    const error = isRedPenError(question.redInk) || (question.parts?.some(part => part.redInk && isRedPenError(part.redInk)) ?? false);
+    const notices = [
+      question.studentAnswer.status === 'unclear' ? `学生作答看不清${question.studentAnswer.note ? `（${question.studentAnswer.note}）` : ''}` : null,
+      question.redInk.verdict === 'unclear' ? '红笔批改看不清' : null,
+      question.unclearSegments.length > 0 ? `模糊位置：${question.unclearSegments.join('；')}` : null,
+      ...(question.parts ?? [])
+        .filter(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear')
+        .map(part => `${part.label} 作答或批注待核对`),
+    ].filter(Boolean);
     return {
-      draftId: question.draftId,
-      index: question.index,
-      number: question.questionNumber,
-      kind: question.questionType,
-      stem: question.stem,
-      options: question.options,
-      studentAnswer: question.studentAnswer,
-      redPenMark: question.redInk,
+      draftId: question.draftId, index: question.index, number: question.questionNumber, kind: question.questionType,
+      stem: question.stem, options: question.options, studentAnswer: question.studentAnswer, redPenMark: question.redInk,
       ...(question.sharedMaterial ? { sharedMaterial: question.sharedMaterial } : {}),
       ...(question.parts ? { parts: question.parts } : {}),
       ...(question.diagramCropRef ? { diagramCropRef: question.diagramCropRef } : {}),
       ...(question.diagramDescription ? { diagramDescription: question.diagramDescription } : {}),
-      isRedPenError: error,
-      unclearNotice: [unclearNotice(question.studentAnswer, question.redInk, question.unclearSegments),
-        ...(question.parts ?? []).filter(part => part.studentAnswer?.status === 'unclear' || part.redInk?.verdict === 'unclear')
-          .map(part => `${part.label} 作答或批注待核对`)].filter(Boolean).join('；') || null,
-      defaultSelected: error,
+      isRedPenError: error, unclearNotice: notices.join('；') || null, defaultSelected: error,
       conceptTags: question.conceptTags ? [...question.conceptTags] : [],
       ...(question.pageNumber !== undefined ? { pageNumber: question.pageNumber } : {}),
     };
   }) ?? [];
 }
 
-export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>): IntakeFreshMaterialHints {
-  const questions = document(intake).extraction.drafts?.questions;
-  if (questions === undefined || questions.length === 0) return {};
-  const cards = projectIntakeQuestionCards(intake);
-  return { questionCount: questions.length, redPenErrorCount: cards.filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length };
+export function projectIntakeQuestionCards(intake: IntakeDocument | unknown): readonly IntakeQuestionCard[] {
+  return cardsFromDocument(intakeDocument(intake));
+}
+
+export function extractIntakeFreshMaterialHints(intake: IntakeDocument | unknown, confirmedCorrectDrafts?: ReadonlySet<string>) {
+  const parsed = intakeDocument(intake);
+  const questions = parsed.extraction.drafts?.questions;
+  if (!questions?.length) return {};
+  const cards = cardsFromDocument(parsed);
+  return {
+    questionCount: questions.length,
+    redPenErrorCount: cards.filter(card => card.isRedPenError && !confirmedCorrectDrafts?.has(card.draftId)).length,
+  };
 }
 
 function storedText(value: unknown, label: string, limit: number, allowEmpty = false): string {
@@ -158,54 +108,33 @@ function storedText(value: unknown, label: string, limit: number, allowEmpty = f
 }
 
 function parseOption(value: unknown): StructuredPaperOption {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('题目选项格式无效。');
-  const row = value as Record<string, unknown>;
+  const row = captureRecord(value, '题目选项格式无效。');
   if (Object.keys(row).length !== 2) throw new Error('题目选项字段无效。');
-  return {
-    label: typeof row.label === 'string' ? storedText(row.label, '选项字母', 40, true) : (() => { throw new Error('选项字母必须是文字。'); })(),
-    text: typeof row.text === 'string' ? storedText(row.text, '选项内容', 4_000) : (() => { throw new Error('选项内容必须是文字。'); })(),
-  };
+  return { label: storedText(row.label, '选项字母', 40, true), text: storedText(row.text, '选项内容', 4_000) };
 }
 
 function parseOverride(value: unknown): IntakeWorkbookQuestionOverride {
-  if (typeof value === 'string') {
-    const draftId = storedText(value, '草案标识', 80);
-    return { draftId };
+  if (typeof value === 'string') return { draftId: storedText(value, '草案标识', 80) };
+  const row = captureRecord(value, '微卷选题格式无效。');
+  onlyKeys(row, overrideKeys, '微卷选题包含未知字段。');
+  if (row.numericTolerance !== undefined && (typeof row.numericTolerance !== 'number' || !Number.isFinite(row.numericTolerance) || row.numericTolerance < 0)) {
+    throw new Error('数值容差无效。');
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('微卷选题格式无效。');
-  const row = value as Record<string, unknown>;
-  const allowed = new Set(['draftId', 'stem', 'options', 'confirmedAnswer', 'numericTolerance', 'numericUnit', 'rubric', 'explanation']);
-  if (Object.keys(row).some(key => !allowed.has(key))) throw new Error('微卷选题包含未知字段。');
-  if (row.numericTolerance !== undefined && (typeof row.numericTolerance !== 'number' ||
-      !Number.isFinite(row.numericTolerance) || row.numericTolerance < 0)) throw new Error('数值容差无效。');
-  if (row.numericUnit !== undefined && row.numericUnit !== null && typeof row.numericUnit !== 'string') {
-    throw new Error('数值单位无效。');
-  }
+  if (row.numericUnit !== undefined && row.numericUnit !== null && typeof row.numericUnit !== 'string') throw new Error('数值单位无效。');
+  if (row.options !== undefined && (!Array.isArray(row.options) || row.options.length > 60)) throw new Error('题目选项数量无效。');
   return {
-    draftId: typeof row.draftId === 'string' ? storedText(row.draftId, '草案标识', 80) : (() => { throw new Error('草案标识必须是文字。'); })(),
-    ...(row.stem === undefined ? {} : { stem: typeof row.stem === 'string' ? storedText(row.stem, '题干', 20_000) : (() => { throw new Error('题干必须是文字。'); })() }),
-    ...(row.options === undefined ? {} : {
-      options: Array.isArray(row.options) && row.options.length <= 60
-        ? row.options.map(parseOption)
-        : (() => { throw new Error('题目选项数量无效。'); })(),
-    }),
+    draftId: storedText(row.draftId, '草案标识', 80),
+    ...(row.stem === undefined ? {} : { stem: storedText(row.stem, '题干', 20_000) }),
+    ...(row.options === undefined ? {} : { options: row.options.map(parseOption) }),
     ...(row.confirmedAnswer === undefined ? {} : { confirmedAnswer: row.confirmedAnswer as string | number | null }),
     ...(row.numericTolerance === undefined ? {} : { numericTolerance: row.numericTolerance as number }),
-    ...(row.numericUnit === undefined ? {} : {
-      numericUnit: row.numericUnit === null ? null : storedText(row.numericUnit as string, '数值单位', 40),
-    }),
-    ...(row.rubric === undefined ? {} : {
-      rubric: typeof row.rubric === 'string' ? storedText(row.rubric, '评分标准', 8_000) : (() => { throw new Error('评分标准必须是文字。'); })(),
-    }),
-    ...(row.explanation === undefined ? {} : {
-      explanation: row.explanation === null ? null : storedText(row.explanation as string, '题解', 4_000),
-    }),
+    ...(row.numericUnit === undefined ? {} : { numericUnit: row.numericUnit === null ? null : storedText(row.numericUnit, '数值单位', 40) }),
+    ...(row.rubric === undefined ? {} : { rubric: storedText(row.rubric, '评分标准', 8_000) }),
+    ...(row.explanation === undefined ? {} : { explanation: row.explanation === null ? null : storedText(row.explanation, '题解', 4_000) }),
   };
 }
 
-function optionLines(options: readonly StructuredPaperOption[]): string {
-  return options.map(option => `${option.label || '•'}. ${option.text}`).join('\n');
-}
+const optionLines = (options: readonly StructuredPaperOption[]) => options.map(o => `${o.label || '•'}. ${o.text}`).join('\n');
 
 function prompt(stem: string, options: readonly StructuredPaperOption[]): string {
   const value = options.length > 0 ? `${stem}\n${optionLines(options)}` : stem;
@@ -217,34 +146,28 @@ function prompt(stem: string, options: readonly StructuredPaperOption[]): string
 
 function answerText(value: string, options: readonly StructuredPaperOption[]): string {
   const compact = value.replaceAll(/\s+/g, '').toUpperCase();
-  const labels = options.map(option => option.label.replaceAll(/\s+/g, '').toUpperCase()).filter(label => label);
+  const labels = options.map(option => option.label.replaceAll(/\s+/g, '').toUpperCase()).filter(Boolean);
   const matchingText = options.find(option => option.text === value)?.label;
-  if (matchingText !== undefined && matchingText !== '') return matchingText.toUpperCase();
-  if (labels.length > 0 && [...compact].every(character => labels.some(label => label === character))) return compact;
+  if (matchingText) return matchingText.toUpperCase();
+  if (labels.length > 0 && [...compact].every(ch => labels.includes(ch))) return compact;
   const grouped = value.split(/[,，、\s]+/).filter(Boolean).map(part => part.toUpperCase());
-  if (grouped.length > 1 && grouped.every(part => labels.some(label => label === part))) return grouped.join('');
+  if (grouped.length > 1 && grouped.every(part => labels.includes(part))) return grouped.join('');
   return value.trim();
 }
 
-function sourceExplanation(
-  question: IntakeQuestionCard,
-  override: IntakeWorkbookQuestionOverride,
-  selfCheckCorrection: string | null,
-): string | null {
-  if (override.explanation !== undefined) {
-    return override.explanation === null ? null : storedText(override.explanation, '题解', 4_000);
-  }
+function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride, selfCheckCorrection: string | null): string | null {
+  if (override.explanation !== undefined) return override.explanation;
   const red = question.redPenMark;
+  const answer = question.studentAnswer.status === 'present'
+    ? question.studentAnswer.text ?? '' : question.studentAnswer.status === 'absent' ? '未作答' : '看不清';
   const parts = [
     `${question.pageNumber !== undefined ? `第 ${question.pageNumber} 页 · ` : ''}原卷题号：${question.number}。`,
-    question.studentAnswer.status === 'present'
-      ? `当时作答：${question.studentAnswer.text ?? ''}。`
-      : `当时作答：${question.studentAnswer.status === 'absent' ? '未作答' : '看不清'}。`,
+    `当时作答：${answer}。`,
     red.verdict !== 'none' ? `红笔批改：${red.verdict}${red.score ? `（${red.score}）` : ''}${red.marks.length ? `；标记：${red.marks.join('、')}` : ''}。` : null,
     red.correction !== null ? `红笔订正：${red.correction}。` : null,
     question.unclearNotice !== null ? `模糊提醒：${question.unclearNotice}。` : null,
     selfCheckCorrection !== null ? '参考原卷红笔订正暂填自检答案，请核对标准答案。' : null,
-  ].filter((part): part is string => part !== null);
+  ].filter(Boolean);
   return parts.join('').slice(0, 4_000).toWellFormed() || null;
 }
 
@@ -255,7 +178,7 @@ function defaultRubric(question: IntakeQuestionCard, override: IntakeWorkbookQue
     question.redPenMark.marks.length > 0 ? `红笔批注：${question.redPenMark.marks.join('；')}。` : null,
     question.redPenMark.correction !== null ? `红笔订正：${question.redPenMark.correction}。` : null,
     question.unclearNotice !== null ? `模糊提醒：${question.unclearNotice}。` : null,
-  ].filter((part): part is string => part !== null);
+  ].filter(Boolean);
   return parts.join('').slice(0, 8_000).toWellFormed();
 }
 
@@ -266,48 +189,30 @@ function questionDraft(question: IntakeQuestionCard, override: IntakeWorkbookQue
     if (!Number.isFinite(confirmed)) throw new Error('标准数值答案无效。');
     const tolerance = override.numericTolerance ?? 0;
     if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error('数值容差不能小于零。');
-    const unit = override.numericUnit === undefined || override.numericUnit === null
-      ? null
-      : storedText(override.numericUnit, '数值单位', 40);
     return {
       kind: 'numeric', prompt: fullPrompt, answer: confirmed === 0 ? 0 : confirmed,
-      tolerance, unit, explanation: sourceExplanation(question, override, null),
+      tolerance, unit: override.numericUnit ?? null, explanation: sourceExplanation(question, override, null),
     };
   }
   if (typeof confirmed === 'string') {
     const answer = answerText(storedText(confirmed, '标准答案', 500), override.options ?? question.options);
     if (answer.length === 0 || answer.length > 500) throw new Error('标准答案长度无效。');
-    return {
-      kind: 'exact', prompt: fullPrompt, answers: [answer], selfCheck: false,
-      explanation: sourceExplanation(question, override, null),
-    };
+    return { kind: 'exact', prompt: fullPrompt, answers: [answer], selfCheck: false, explanation: sourceExplanation(question, override, null) };
   }
   if (confirmed !== undefined && confirmed !== null) throw new Error('标准答案格式无效。');
-  const correction = override.rubric === undefined && objectiveKinds.has(question.kind)
-    ? question.redPenMark.correction
-    : null;
-  if (correction !== null && correction.length > 0 && correction.length <= 500) {
-    return {
-      kind: 'exact', prompt: fullPrompt, answers: [correction], selfCheck: true,
-      explanation: sourceExplanation(question, override, correction),
-    };
+  const correction = override.rubric === undefined && objectiveKinds.has(question.kind) ? question.redPenMark.correction : null;
+  if (correction && correction.length <= 500) {
+    return { kind: 'exact', prompt: fullPrompt, answers: [correction], selfCheck: true, explanation: sourceExplanation(question, override, correction) };
   }
-  return {
-    kind: 'rubric', prompt: fullPrompt, rubric: defaultRubric(question, override),
-    rubricVersion: 'rubric-v1', explanation: sourceExplanation(question, override, null),
-  };
+  return { kind: 'rubric', prompt: fullPrompt, rubric: defaultRubric(question, override), rubricVersion: 'rubric-v1', explanation: sourceExplanation(question, override, null) };
 }
 
 function selectedQuestionDrafts(
-  card: IntakeQuestionCard,
-  override: IntakeWorkbookQuestionOverride,
-  source?: JsonObject,
-  intakeDiagram?: IntakeWorkbookDiagram,
+  card: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride, source?: JsonObject, intakeDiagram?: IntakeWorkbookDiagram,
 ): IntakeWorkbookDraftQuestion[] {
   const shared = card.sharedMaterial;
   const parentStem = card.parts?.length
-    ? [override.stem ?? card.stem, optionLines(override.options ?? card.options)].filter(Boolean).join('\n')
-    : undefined;
+    ? [override.stem ?? card.stem, optionLines(override.options ?? card.options)].filter(Boolean).join('\n') : undefined;
   const sharedText = [shared?.text, parentStem].filter(Boolean).join('\n\n');
   const materials = sharedText && source ? [{
     blockId: 'shared-stem', title: shared?.title ?? '共用材料', source,
@@ -321,45 +226,32 @@ function selectedQuestionDrafts(
   if (!card.parts?.length) return [withContext(card, override)];
   if (override.confirmedAnswer != null) throw new Error('组合题的每个小题需要各自的答案。');
   return card.parts.map(part => withContext({
-    ...card,
-    number: `${card.number} ${part.label}`,
-    stem: `${part.label} ${part.prompt}`,
-    options: [],
-    kind: 'short_answer',
+    ...card, number: `${card.number} ${part.label}`, stem: `${part.label} ${part.prompt}`, options: [], kind: 'short_answer',
     studentAnswer: part.studentAnswer ?? { status: 'absent', text: null },
     redPenMark: part.redInk ?? { verdict: 'none', marks: [], correction: null, score: null },
   }, { draftId: card.draftId, ...(override.rubric === undefined ? {} : { rubric: override.rubric }) }));
 }
 
 export function buildWorkbookDraftFromIntakeSelection(
-  intake: IntakeDocument | unknown,
-  selection: IntakeWorkbookSelection,
-  materialWitness?: { readonly rev: number; readonly accessEpoch: string },
-  intakeWitness?: FactRevisionBasis,
-): IntakeWorkbookDraft {
-  const parsed = document(intake);
+  intake: IntakeDocument | unknown, selection: IntakeWorkbookSelection,
+  materialWitness?: { readonly rev: number; readonly accessEpoch: string }, intakeWitness?: FactRevisionBasis,
+) {
+  const parsed = intakeDocument(intake);
   const questions = parsed.extraction.drafts?.questions;
-  if (questions === undefined || questions.length === 0) throw new Error('这份拍卷还没有结构化题目草案。');
-  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw new Error('微卷选题格式无效。');
+  if (!questions?.length) throw new Error('这份拍卷还没有结构化题目草案。');
+  captureRecord(selection, '微卷选题格式无效。');
   const items = selection.items;
   if (!Array.isArray(items) || items.length === 0 || items.length > 100) throw new Error('微卷需要选择 1 到 100 道题。');
   const overrides = items.map(parseOverride);
   const selectedIds = overrides.map(item => item.draftId);
   if (new Set(selectedIds).size !== selectedIds.length) throw new Error('微卷选题不能重复。');
-  const byId = new Map(questions.map(question => [question.draftId, question]));
-  if (selectedIds.some(id => !byId.has(id))) throw new Error('微卷选题包含无效草案标识。');
-  const cards = new Map(projectIntakeQuestionCards(parsed).map(card => [card.draftId, card]));
-  const customTitle = selection.title === undefined
-    ? undefined
-    : storedText(selection.title, '试卷标题', 240);
-  const allSelected = selectedIds.length === questions.length;
+  const cards = new Map(cardsFromDocument(parsed).map(card => [card.draftId, card]));
+  if (selectedIds.some(id => !cards.has(id))) throw new Error('微卷选题包含无效草案标识。');
+  const customTitle = selection.title === undefined ? undefined : storedText(selection.title, '试卷标题', 240);
   const allErrors = overrides.every(item => cards.get(item.draftId)?.isRedPenError === true);
-  const suffix = allSelected && !allErrors ? '（拍卷练习）' : '（错题复盘）';
-  const defaultTitle = `${parsed.title.slice(0, 240 - suffix.length).toWellFormed()}${suffix}`;
-  const title = (customTitle ?? defaultTitle).slice(0, 240).toWellFormed();
-  const source = materialWitness && {
-    id: parsed.materialId, rev: materialWitness.rev, epoch: materialWitness.accessEpoch, type: 'activity.textMaterial',
-  };
+  const suffix = selectedIds.length === questions.length && !allErrors ? '（拍卷练习）' : '（错题复盘）';
+  const title = (customTitle ?? `${parsed.title.slice(0, 240 - suffix.length).toWellFormed()}${suffix}`).slice(0, 240).toWellFormed();
+  const source = materialWitness && { id: parsed.materialId, rev: materialWitness.rev, epoch: materialWitness.accessEpoch, type: 'activity.textMaterial' };
   const drafts = overrides.flatMap(item => {
     const card = cards.get(item.draftId)!;
     const ref = card.diagramCropRef;
@@ -368,11 +260,5 @@ export function buildWorkbookDraftFromIntakeSelection(
     return selectedQuestionDrafts(card, item, source, diagram);
   });
   if (drafts.length > 100) throw new Error('展开小题后，微卷最多包含 100 道题。');
-  return {
-    title,
-    materialId: parsed.materialId,
-    sourceIntakeTitle: parsed.title,
-    selectedDraftIds: selectedIds,
-    questions: drafts,
-  };
+  return { title, materialId: parsed.materialId, sourceIntakeTitle: parsed.title, selectedDraftIds: selectedIds, questions: drafts };
 }

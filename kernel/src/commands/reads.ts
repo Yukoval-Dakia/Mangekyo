@@ -25,7 +25,6 @@ const purposeAll = 'all';
 
 export class InvalidReadRequestError extends Error {}
 export { FactNotFoundError } from '../declarations/read-errors.ts';
-export class UnsupportedReadError extends Error {}
 
 export type FactReadDenial = 'purpose' | 'retracted' | 'recipient' | 'changed';
 export type SlotReadFailure = 'not_found' | 'erased' | 'invalid' | 'denied' | 'learner_mismatch';

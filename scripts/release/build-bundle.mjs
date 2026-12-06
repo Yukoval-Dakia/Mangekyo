@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packRelease } from './pack-release.mjs';
-import { canonicalManifestPayload, generateReleaseKeyPair, keyIdFor, signManifestPayload } from '../../executors/release-updater/bundle.ts';
+import { canonicalManifestPayload, generateReleaseKeyPair, keyIdFor, signManifestPayload } from '../../ops/release-updater/bundle.ts';
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => { const index = args.indexOf(name); return index < 0 ? fallback : args[index + 1]; };
@@ -32,7 +32,7 @@ function normalizePrivateKey(text) {
 async function copyReleaseSource(source, staging) {
   const include = [
     'package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'release-meta.json',
-    'kernel', 'modules', 'executors', 'runtime', 'surfaces/shared', 'surfaces/web/dist', 'surfaces/web/package.json',
+    'kernel', 'packages', 'modules', 'executors', 'ops', 'runtime', 'surfaces/shared', 'surfaces/web/dist', 'surfaces/web/package.json',
   ];
   for (const item of include) {
     const from = path.join(source, item);

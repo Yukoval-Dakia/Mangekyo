@@ -1,6 +1,6 @@
 # ADR-0014：统一内部 AgentPlatform 与 LLM 传输层
 
-2026-12-04｜已采用（取代 [ADR-0009](0009-editable-agent-loop.md) 与 [ADR-0010](0010-pi-agent-sdk.md)）。
+2026-12-04｜已采用（取代 [ADR-0009](superseded/0009-editable-agent-loop.md) 与 [ADR-0010](superseded/0010-pi-agent-sdk.md)）。
 
 ## 背景
 

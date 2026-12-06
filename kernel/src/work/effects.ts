@@ -390,46 +390,6 @@ export async function runEffect(
   }));
 }
 
-/** Discovery may schedule a new request or resume its receipt, but cannot resend a pending request. */
-export async function canProcessPricedEffect(tx: ReadTransaction,
-  { ownerKind, ownerId, stepKey, label }: Omit<EffectRequest, 'learner' | 'input'>) {
-  const identity = [tx.learner, ownerKind, ownerId, stepKey, label] as const;
-  if (await erasedProviderEffect(tx, identity)) return false;
-  const { rowCount } = await tx.query(
-    `SELECT 1 FROM effects WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5
-      AND ((state='started' AND result IS NULL) OR consumed_tick IS NOT NULL OR
-        NOT effect_may_settle(learner_id, owner_id, started_tick, input_basis))`,
-    identity,
-  );
-  return rowCount === 0;
-}
-
-/** Consume a terminal paid receipt and register its business outcome in the same learner transaction. */
-export async function consumePricedEffect(tx: DbTransaction,
-  { ownerKind, ownerId, stepKey, label }: Omit<EffectRequest, 'learner' | 'input'>,
-  consume: ((tick: Tick) => Promise<string | null>) | 'discard') {
-  await lockLearner(tx, tx.learner);
-  const identity = [tx.learner, ownerKind, ownerId, stepKey, label] as const;
-  // A superseded request can retire an already received decision without reading it
-  // or creating work. A reservation with no response must remain in flight.
-  const { rows: [receipt] } = await tx.query<{ state: string }>(`SELECT state FROM effects
-    WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5
-      AND reserved_usd_micros IS NOT NULL AND consumed_tick IS NULL
-      AND (state<>'started' OR ($6 AND result IS NOT NULL))
-      AND effect_may_settle(learner_id, owner_id, started_tick, input_basis)`, [...identity, consume === 'discard']);
-  if (!receipt) return false;
-  await tx.withLearnerWrite(async tick => {
-    if (receipt.state === 'started') await tx.query(
-      `UPDATE effects SET state='done', ended_tick=$6
-       WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`, [...identity, tick]);
-    const todoId = consume === 'discard' ? null : await consume(tick);
-    await tx.query(`UPDATE effects SET consumed_tick=$6, consumer_todo_id=$7
-      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
-    [...identity, tick, todoId]);
-  });
-  return true;
-}
-
 const localReadQueue = new Map<string, Promise<unknown>>();
 
 function serializeLocalRead<T>(key: string, run: () => Promise<T>): Promise<T> {

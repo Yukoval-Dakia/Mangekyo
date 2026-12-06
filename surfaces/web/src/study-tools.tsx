@@ -2,8 +2,6 @@ import { useState } from 'react';
 import { api, requestId, type Turn } from './api';
 import { RecallCards, type RecallTransport } from './recall-cards';
 
-export { AdversarialPracticeCard, requestMasteryBridge, requestSpotTheFlaw } from './adversarial-practice';
-
 type Kit = NonNullable<Turn['recall']>;
 type Discuss = (question: string, answer: string) => void;
 

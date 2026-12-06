@@ -21,7 +21,7 @@ import {
   runWithWatchdog,
   TeachingError,
 } from './index.ts';
-import { prepareOpenAiCacheTopology } from './provider.ts';
+import { prepareOpenAiCacheTopology, resolveModelAliases, verifyTeachingModel } from './provider.ts';
 
 describe('@mangekyo/executor-llm-transport', () => {
   it('leaves the static prefix and cache key stable as turn data changes', () => {
@@ -186,5 +186,14 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(() => checkCompletionRequest(huge, JSON.stringify({ model: huge.model, max_tokens: maxOut, messages: msgs }))).not.toThrow();
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' })).toBe(128_000);
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
+  });
+
+  it('verifies model families and configurable alias maps without hardcoded private vendor aliases', () => {
+    expect(verifyTeachingModel('vendor/default-2026-01-01', undefined, 'default')).toBe('vendor/default-2026-01-01');
+    expect(() => verifyTeachingModel('unrelated-model', undefined, 'default')).toThrow(LlmTransportError);
+    const fromCsv = resolveModelAliases('team/main=gateway/alias-a,gateway/alias-b');
+    expect(verifyTeachingModel('gateway/alias-b', undefined, 'team/main', fromCsv)).toBe('gateway/alias-b');
+    const fromJson = resolveModelAliases(JSON.stringify({ 'gateway/mapped': 'team/main' }));
+    expect(verifyTeachingModel('gateway/mapped', undefined, 'team/main', fromJson)).toBe('gateway/mapped');
   });
 });

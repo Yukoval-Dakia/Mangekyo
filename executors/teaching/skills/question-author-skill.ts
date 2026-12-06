@@ -1,7 +1,7 @@
 import { cleanBody, cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
+  type AuthoringUsage, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/kernel';
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
@@ -29,10 +29,8 @@ export type AuthoredQuestionDraft = {
   readonly response_schema?: readonly Record<string, unknown>[]; readonly assessment_contract?: readonly Record<string, unknown>[];
   readonly parts?: readonly AuthoredQuestionPart[]; readonly verification: AuthoredQuestionVerification;
 };
-export type QuestionAuthorOptions = {
+export type QuestionAuthorOptions = BackgroundSkillOptions & {
   readonly mode: QuestionAuthorMode; readonly count?: number; readonly format?: QuestionAuthorFormat;
-  readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string; readonly maxTokens?: number;
-  readonly timeoutMs?: number; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
   readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
   readonly validateInteraction?: (artifact: unknown) => { readonly ok: true } | { readonly ok: false; readonly error: string };
 };

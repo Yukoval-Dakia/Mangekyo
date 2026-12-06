@@ -20,7 +20,7 @@ export type SpawnSpec = {
 // bytes is a flood attack and is force-killed as an output-limit breach.
 const MAX_META_BYTES = 1024;
 
-export function basePathParts(): readonly string[] {
+function basePathParts(): readonly string[] {
   return [...new Set(['/usr/bin', '/bin', '/usr/local/bin', '/opt/homebrew/bin', path.dirname(process.execPath)])];
 }
 

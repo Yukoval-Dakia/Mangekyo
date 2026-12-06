@@ -1,35 +1,21 @@
 import { FactNotFoundError, factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
-import { fields, list, pageId, record, text } from './parse.ts';
-
 import { AssetBasisError, assetType, checkTextbookBasis, parseAsset, type AssetReadContext } from './asset.ts';
+import { choice, fields, list, pageId, record, text } from './parse.ts';
+
 export const knowledgeNameType = 'content.knowledgeName';
 export const knowledgeEntityKinds = ['concept', 'method', 'archetype'] as const;
 export type KnowledgeEntityKind = (typeof knowledgeEntityKinds)[number];
-export const kliProfiles = [
-  'memory_discrimination', 'procedural_fluency', 'principle_intuition', 'open_construction',
-] as const;
+export const kliProfiles = ['memory_discrimination', 'procedural_fluency', 'principle_intuition', 'open_construction'] as const;
 export type KliProfile = (typeof kliProfiles)[number];
 
-export function parseKliProfile(value: unknown): KliProfile {
-  const profile = kliProfiles.find(candidate => candidate === value);
-  if (!profile) throw new Error('知识点 KLI 形态无效。');
-  return profile;
-}
-
-export function knowledgeEntityKind(value: unknown) {
-  const kind = knowledgeEntityKinds.find(kind => kind === value);
-  if (!kind) throw new Error('规范实体类别无效。');
-  return kind;
-}
+export const parseKliProfile = (value: unknown): KliProfile => choice(value, kliProfiles, '知识点 KLI 形态');
+export const knowledgeEntityKind = (value: unknown): KnowledgeEntityKind => choice(value, knowledgeEntityKinds, '规范实体类别');
+export const normalizeKnowledgeName = (name: string) => name.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
 
 export function knowledgeName(value: unknown) {
   const name = text(value, '实体名称').trim();
   if (!normalizeKnowledgeName(name) || name.length > 240) throw new Error('实体名称无效。');
   return name;
-}
-
-export function normalizeKnowledgeName(name: string) {
-  return name.normalize('NFKC').toLowerCase().trim().replace(/\s+/gu, ' ');
 }
 
 export function parseKnowledgeEntity(input: unknown) {
@@ -41,26 +27,24 @@ export function parseKnowledgeEntity(input: unknown) {
   const redirect = value.merged_into !== undefined ? value.merged_into : value.mergedInto;
   const canonicalName = knowledgeName(value.canonicalName);
   const aliases = list(value.aliases).map(knowledgeName);
-  const names = new Set([canonicalName, ...aliases].map(normalizeKnowledgeName));
-  if (aliases.length > 32 || names.size !== aliases.length + 1) throw new Error('别名重复或过多。');
+  if (aliases.length > 32 || new Set([canonicalName, ...aliases].map(normalizeKnowledgeName)).size !== aliases.length + 1) {
+    throw new Error('别名重复或过多。');
+  }
   const kliProfile = value.kliProfile === undefined ? undefined : parseKliProfile(value.kliProfile);
   let embedding;
   if (value.embedding !== undefined) {
     const data = record(value.embedding);
     fields(data, 'model', 'vector');
-    const vector = list(data.vector).map(component => {
-      if (typeof component !== 'number' || !Number.isFinite(component)) throw new Error('语义向量无效。');
-      return component;
+    const vector = list(data.vector).map(c => {
+      if (typeof c !== 'number' || !Number.isFinite(c)) throw new Error('语义向量无效。');
+      return c;
     });
-    if (!vector.length || vector.length > 4096 || vector.every(component => component === 0)) {
-      throw new Error('语义向量维度或数值无效。');
-    }
+    if (!vector.length || vector.length > 4096 || vector.every(c => c === 0)) throw new Error('语义向量维度或数值无效。');
     embedding = { model: text(data.model, '语义模型版本'), vector };
   }
   return {
     kind: knowledgeEntityKind(value.kind), canonicalName, aliases,
-    ...(embedding ? { embedding } : {}),
-    ...(kliProfile ? { kliProfile } : {}),
+    ...(embedding ? { embedding } : {}), ...(kliProfile ? { kliProfile } : {}),
     merged_into: redirect == null ? null : pageId(redirect),
   };
 }
@@ -88,9 +72,8 @@ export async function contentStableId(namespace: string, ...parts: string[]): Pr
   return factId(encoded);
 }
 
-export function knowledgeNameId(kind: KnowledgeEntityKind, name: string) {
-  return contentStableId(knowledgeNameType, kind, normalizeKnowledgeName(name));
-}
+export const knowledgeNameId = (kind: KnowledgeEntityKind, name: string) =>
+  contentStableId(knowledgeNameType, kind, normalizeKnowledgeName(name));
 
 export async function openKnowledgeEntity(read: AssetReadContext['read'], id: FactId, pinned?: FactSnapshot['ref']['rev']) {
   const redirects: FactSnapshot['ref'][] = [];
@@ -100,16 +83,12 @@ export async function openKnowledgeEntity(read: AssetReadContext['read'], id: Fa
   for (;;) {
     if (snapshot.type !== assetType) throw new AssetBasisError('规范实体类型不符。');
     const asset = parseAsset(snapshot.value);
-    if (asset.kind !== 'concept' && asset.kind !== 'method' && asset.kind !== 'archetype') {
-      throw new AssetBasisError('规范实体类型不符。');
-    }
+    if (asset.kind !== 'concept' && asset.kind !== 'method' && asset.kind !== 'archetype') throw new AssetBasisError('规范实体类型不符。');
     await checkTextbookBasis(read, asset.basis ?? []);
     const { kind: entityKind, title, aliases, embedding, merged_into, kliProfile } = asset;
     const entity = {
       kind: entityKind, canonicalName: title, aliases,
-      ...(embedding ? { embedding } : {}),
-      ...(kliProfile ? { kliProfile } : {}),
-      merged_into,
+      ...(embedding ? { embedding } : {}), ...(kliProfile ? { kliProfile } : {}), merged_into,
     };
     if (kind !== undefined && entity.kind !== kind) throw new AssetBasisError('规范实体重定向类型不符。');
     if (pinned !== undefined || entity.merged_into === null) return { snapshot, entity, redirects };
@@ -131,8 +110,6 @@ export async function openKnowledgeName(read: AssetReadContext['read'], kind: Kn
   }
   if (fact.type !== knowledgeNameType) throw new Error('规范名称索引类型不符。');
   const binding = parseKnowledgeName(fact.value);
-  if (binding.kind !== kind || binding.normalized !== normalizeKnowledgeName(name)) {
-    throw new Error('规范名称索引与请求不符。');
-  }
+  if (binding.kind !== kind || binding.normalized !== normalizeKnowledgeName(name)) throw new Error('规范名称索引与请求不符。');
   return openKnowledgeEntity(read, binding.entityId);
 }

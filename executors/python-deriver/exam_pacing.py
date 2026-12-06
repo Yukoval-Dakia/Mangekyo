@@ -1,6 +1,5 @@
 """Descriptive pacing review over authorized attempts of the same frozen exam."""
 
-import json
 import sys
 from datetime import datetime
 from itertools import combinations
@@ -234,46 +233,6 @@ def _diagnosis(attempts):
     if not comparable:
         return {"kind": "unknown", "reason": "insufficient-comparable-attempts"}
     return {"kind": "observed", "comparisons": comparisons}
-
-
-def is_pacing_result(value, evidence=None):
-    def valid(row):
-        if _record(row, ("id", "kind", "missing")) and row["kind"] == "unknown":
-            missing = row["missing"]
-            return isinstance(missing, list) and bool(missing) and missing == [key for key in CANONICAL_FIELDS if key in missing]
-        return (
-            _record(row, ("id", "kind", *FIELDS, "score_rate"), BASIS)
-            and (all(_key(row.get(field)) for field in BASIS) or all(field not in row for field in BASIS))
-            and row["kind"] == "observed"
-            and _duration(row["effective_duration_ms"])
-            and _score(row["score"])
-            and _number(row["score_rate"], 0, 1)
-            and row["score_rate"] == row["score"]["earned"] / row["score"]["maximum"]
-        )
-
-    if not (
-        _record(value, ("method_version", "attempts", "strategy"), ("within_attempt",))
-        and value["method_version"] == METHOD_VERSION
-        and _attempts(value["attempts"], valid)
-    ):
-        return False
-    if evidence is not None and (not is_pacing_input(evidence) or value["attempts"] != _observations(evidence)):
-        return False
-    within = _within_attempt(evidence) if evidence is not None else None
-    if within is None:
-        if "within_attempt" in value:
-            return False
-    elif json.dumps(value.get("within_attempt"), sort_keys=True) != json.dumps(within, sort_keys=True):
-        return False
-    strategy = value["strategy"]
-    expected = _diagnosis(value["attempts"])
-    return strategy == expected and (
-        expected["kind"] == "unknown"
-        or all(
-            _duration(row["extra_duration_ms"]) and _number(row["score_rate_gap"], 0, 1)
-            for row in strategy["comparisons"]
-        )
-    )
 
 
 def derive(evidence, *, method_version=METHOD_VERSION):

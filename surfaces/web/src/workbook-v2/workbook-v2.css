@@ -10,7 +10,6 @@
     gap: 14px;
     padding-bottom: 12px;
   }
-  .wbv2 .katex-display { overflow-x: auto; overflow-y: hidden; max-width: 100%; padding: 4px 0; }
 
   /* ---------- 1. 顶部试卷头与复盘紧凑摘要（390px ≤220px） ---------- */
   .wbv2-paper-head {
@@ -324,29 +323,6 @@
   }
   .wbv2-consent input { margin-top: 3px; flex: none; accent-color: var(--primary); }
   .wbv2-consent strong { font-weight: 660; }
-  .wbv2-pre-submit-card {
-    display: grid; gap: 12px; margin-bottom: 14px;
-    padding: 16px 18px; border-radius: var(--shape-lg);
-    background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
-    box-shadow: var(--elevation-2);
-  }
-  .wbv2-pre-submit-card header h3 { margin: 0 0 4px; font-size: var(--type-title-md); font-weight: 680; letter-spacing: var(--type-title-md-tracking); }
-  .wbv2-pre-submit-card header p { margin: 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
-  .wbv2-pre-submit-card ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 10px; font-size: var(--type-body); line-height: var(--type-body-leading); }
-  .wbv2-pre-submit-card li p { margin: 0; }
-  .wbv2-pre-submit-anchors { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  .wbv2-pre-submit-anchors button, .wbv2-pre-submit-secondary {
-    border: 1px solid var(--outline-variant); border-radius: var(--shape-full);
-    background: var(--surface-container-low); color: var(--on-surface);
-    min-height: 36px; padding: 0 14px; font-size: var(--type-meta); font-weight: 640; cursor: pointer;
-  }
-  .wbv2-pre-submit-anchors button:hover { background: var(--secondary-container); color: var(--on-secondary-container); }
-  .wbv2-pre-submit-card footer { display: flex; gap: 10px; flex-wrap: wrap; }
-  .wbv2-pre-submit-primary {
-    border: 0; border-radius: var(--shape-full); background: var(--primary); color: var(--on-primary);
-    min-height: 40px; padding: 0 18px; font-size: var(--type-meta); font-weight: 660; cursor: pointer;
-  }
-  .wbv2-pre-submit-primary:hover { background: var(--primary-hover); }
   .wbv2-material-anchors { display: grid; gap: 6px; margin-top: 10px; }
   .wbv2-material-anchors-title { font-size: var(--type-meta); font-weight: 680; color: var(--on-surface-variant); }
   .wbv2-material-anchors ul { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -423,7 +399,6 @@
   .wbv2-answer input[type="text"],
   .wbv2-bank-slot-label textarea,
   .wbv2-bank-slot-label input[type="text"],
-  .wbv2-scratch-body textarea,
   .wbv2-scratch-drawer textarea,
   .wbv2-takeaway textarea,
   .wbv2-review-form input,
@@ -444,7 +419,6 @@
   .wbv2-answer input[type="text"] { min-height: 48px; }
   .wbv2-answer :is(textarea, input):focus,
   .wbv2-bank-slot-label :is(textarea, input):focus,
-  .wbv2-scratch-body textarea:focus,
   .wbv2-scratch-drawer textarea:focus,
   .wbv2-takeaway textarea:focus,
   .wbv2-review-form input:focus,
@@ -643,17 +617,6 @@
   .wbv2-l0-btn:hover:not(:disabled) { background: var(--secondary-container-hover); }
   .wbv2-l0-btn:disabled { opacity: 0.45; }
 
-  .wbv2-scratch { margin-top: 10px; border-radius: var(--shape-lg); background: var(--surface-container); }
-  .wbv2-scratch-badge {
-    margin-inline-start: 8px;
-    padding: 2px 8px;
-    border-radius: var(--shape-full);
-    background: var(--secondary-container);
-    color: var(--on-secondary-container);
-    font-size: 11px;
-    font-weight: 680;
-  }
-  .wbv2-scratch-body { padding: 0 12px 12px; }
   .wbv2-scratch-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
   .wbv2-scratch-hint { font-size: var(--type-meta); color: var(--on-surface-variant); }
   .wbv2-scratch-clear { border: 0; background: transparent; color: var(--primary); font-size: var(--type-meta); font-weight: 640; padding: 4px 6px; cursor: pointer; }

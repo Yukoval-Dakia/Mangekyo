@@ -2,18 +2,23 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Client } from '@temporalio/client';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { Context, heartbeat } from '@temporalio/activity';
-import { ApplicationFailure, CancelledFailure, type VersioningBehavior } from '@temporalio/common';
+import { Context } from '@temporalio/activity';
+import type { VersioningBehavior } from '@temporalio/common';
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
+import {
+  opaqueApplicationFailure,
+  opaqueCancelledFailure,
+  reportActivityProgress,
+  runWithActivityHeartbeat,
+} from './activity-heartbeat.ts';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
 import { createFacultyActivity, createFacultyChildActivity } from './faculty-activity.ts';
-import { lanePolicy, type TemporalLane } from './lanes.ts';
-import { validateExecutionRef } from './ref.ts';
-import { verifyWorkflowReplay } from './replay.ts';
+import { DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS, lanePolicy, type TemporalLane } from './lanes.ts';
+import { isValidTemporalIdentifier, validateExecutionRef } from './ref.ts';
 import { classifiedWorkFailureTypes, type WorkFailureCause } from './work-failure.ts';
 
-export { resolveWorkflowBuildId, verifyWorkflowReplay, workflowBuildId };
+export { reportActivityProgress, resolveWorkflowBuildId, workflowBuildId };
 export type { AdvanceCoordinator } from './coordinator-activity.ts';
 export type { AdvanceFaculty, RunFacultyChild } from './faculty-activity.ts';
 export type { WorkFailureCause } from './work-failure.ts';
@@ -27,35 +32,21 @@ export interface WorkWorkerConfig {
   versioningBehavior?: VersioningBehavior;
   lane?: TemporalLane;
   heartbeatIntervalMs?: number;
+  heartbeatStallTimeoutMs?: number;
   maxConcurrentActivityTaskExecutions?: number;
   onTerminalFailure: (executionRef: string, cause?: WorkFailureCause) => Promise<unknown>;
   isRemoteUnavailable?: (error: unknown) => boolean;
   advanceCoordinator?: AdvanceCoordinator;
 }
 
-/**
- * Unset legacy permanent PinnedVersioningOverride (which otherwise survives
- * ContinueAsNew and blocks InitialVersioningBehavior.AUTO_UPGRADE).
- */
-export async function clearPinnedVersioningOverride(
+export async function activateLocalDeployment(
   client: Client,
-  namespace: string,
-  workflowId: string,
-  runId?: string,
-): Promise<boolean> {
-  const described = await client.workflow.getHandle(workflowId, runId).describe();
-  if (!described.raw.workflowExecutionInfo?.versioningInfo?.versioningOverride?.pinned) return false;
-  await client.workflowService.updateWorkflowExecutionOptions({
-    namespace,
-    workflowExecution: { workflowId, ...(runId ? { runId } : {}) },
-    workflowExecutionOptions: { versioningOverride: null },
-    updateMask: { paths: ['versioning_override'] },
-  });
-  return true;
-}
-
-export async function activateLocalDeployment(client: Client, config: Pick<WorkWorkerConfig, 'address' | 'namespace' | 'buildId'>, deploymentName: string) {
-  if (!/^(localhost|127\.0\.0\.1|\[::1\]|temporal):\d+$/.test(config.address)) throw new Error('自动激活构建仅限本机或单机 Compose 服务');
+  config: Pick<WorkWorkerConfig, 'address' | 'namespace' | 'buildId'>,
+  deploymentName: string,
+) {
+  if (!/^(localhost|127\.0\.0\.1|\[::1\]|temporal):\d+$/.test(config.address)) {
+    throw new Error('自动激活构建仅限本机或单机 Compose 服务');
+  }
   for (let attempt = 0; ; attempt++) {
     try {
       await client.workflowService.setWorkerDeploymentCurrentVersion({
@@ -70,36 +61,33 @@ export async function activateLocalDeployment(client: Client, config: Pick<WorkW
 }
 
 export const workCancellationSignal = () => Context.current().cancellationSignal;
-
 export type ExecuteWork = (executionRef: string) => Promise<unknown>;
 
-async function runOpaqueActivity(execute: ExecuteWork, executionRef: string, type: string,
+async function runOpaqueActivity(
+  execute: ExecuteWork,
+  executionRef: string,
+  type: string,
   isRemoteUnavailable?: WorkWorkerConfig['isRemoteUnavailable'],
 ): Promise<void> {
   try {
     validateExecutionRef(executionRef);
   } catch {
     console.error('[temporal] activity rejected:', 'InvalidExecutionRef');
-    const failure = ApplicationFailure.nonRetryable('Invalid Temporal execution reference', 'InvalidExecutionRef');
-    delete failure.stack;
-    throw failure;
+    throw opaqueApplicationFailure('Invalid Temporal execution reference', 'InvalidExecutionRef', true);
   }
   try {
     await execute(executionRef);
   } catch (error) {
-    if (Context.current().cancellationSignal.aborted) {
-      const cancellation = new CancelledFailure('Work activity cancelled');
-      delete cancellation.stack;
-      throw cancellation;
-    }
+    if (Context.current().cancellationSignal.aborted) throw opaqueCancelledFailure('Work activity cancelled');
     const failureType = isRemoteUnavailable
-      ? classifiedWorkFailureTypes[isRemoteUnavailable(error) ? 'remote-unavailable' : 'execution'] : type;
-    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
-    const errorCode = rawCode && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode) ? rawCode : error instanceof Error ? error.name : 'unknown';
+      ? classifiedWorkFailureTypes[isRemoteUnavailable(error) ? 'remote-unavailable' : 'execution']
+      : type;
+    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+      ? error.code : undefined;
+    const errorCode = rawCode && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode)
+      ? rawCode : error instanceof Error ? error.name : 'unknown';
     console.error('[temporal] activity failed:', failureType, errorCode);
-    const failure = ApplicationFailure.create({ message: 'Work activity failed', type: failureType });
-    delete failure.stack;
-    throw failure;
+    throw opaqueApplicationFailure('Work activity failed', failureType, false);
   }
 }
 
@@ -118,22 +106,21 @@ export async function createWorkWorker(
   config: WorkWorkerConfig,
 ): Promise<{ worker: Worker; connection: NativeConnection }> {
   for (const value of [config.namespace, config.taskQueue, config.deploymentName, config.buildId]) {
-    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(value)) {
+    if (!isValidTemporalIdentifier(value)) {
       throw new TypeError('Invalid Temporal worker configuration');
     }
   }
   const policy = config.lane ? lanePolicy(config.lane) : undefined;
-  const heartbeatIntervalMs = config.heartbeatIntervalMs ?? policy?.heartbeatIntervalMs ?? 3_000;
+  const intervalMs = config.heartbeatIntervalMs ?? policy?.heartbeatIntervalMs ?? 3_000;
+  const stallTimeoutMs = config.heartbeatStallTimeoutMs
+    ?? policy?.heartbeatStallTimeoutMs
+    ?? DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS;
   const maxConcurrent = config.maxConcurrentActivityTaskExecutions ?? policy?.maxConcurrentActivities;
-  const runHeartbeated = async (executionRef: string): Promise<void> => {
-    const timer = setInterval(() => heartbeat(), heartbeatIntervalMs);
-    timer.unref();
-    try {
-      await runOpaqueActivity(executeWork, executionRef, 'WorkExecutionFailed', config.isRemoteUnavailable);
-    } finally {
-      clearInterval(timer);
-    }
-  };
+  const runHeartbeated = (executionRef: string): Promise<void> =>
+    runWithActivityHeartbeat(
+      () => runOpaqueActivity(executeWork, executionRef, 'WorkExecutionFailed', config.isRemoteUnavailable),
+      { intervalMs, stallTimeoutMs, signal: Context.current().cancellationSignal },
+    );
   const connection = await NativeConnection.connect({ address: config.address });
   try {
     const options: WorkerOptions = {
@@ -145,10 +132,7 @@ export async function createWorkWorker(
       ...(maxConcurrent !== undefined ? { maxConcurrentActivityTaskExecutions: maxConcurrent } : {}),
       workerDeploymentOptions: {
         useWorkerVersioning: true,
-        version: {
-          deploymentName: config.deploymentName,
-          buildId: config.buildId,
-        },
+        version: { deploymentName: config.deploymentName, buildId: config.buildId },
         defaultVersioningBehavior: config.versioningBehavior ?? (
           process.env.MANGEKYO_TEMPORAL_VERSIONING_BEHAVIOR === 'AUTO_UPGRADE' ? 'AUTO_UPGRADE' : 'PINNED'
         ),
@@ -159,7 +143,7 @@ export async function createWorkWorker(
         executeUserAsync: runHeartbeated,
         executeBgSpeculative: runHeartbeated,
         recordWorkFailure: (executionRef: string, cause?: WorkFailureCause) =>
-          runOpaqueActivity(id => config.onTerminalFailure(id,cause), executionRef, 'WorkFailureRecordingFailed'),
+          runOpaqueActivity(id => config.onTerminalFailure(id, cause), executionRef, 'WorkFailureRecordingFailed'),
         ...(config.advanceCoordinator === undefined
           ? {}
           : { advanceCoordinator: createCoordinatorActivity(config.advanceCoordinator) }),

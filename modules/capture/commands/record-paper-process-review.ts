@@ -2,8 +2,7 @@ import { defineCommand } from '@mangekyo/kernel';
 import { readPaperProcessRun } from '../paper-answers.ts';
 import { checkPaperReview, paperProcessReviewInput, paperRunReview, recordPaperProcessReview } from '../paper-process-review.ts';
 import { paperRun, paperRunType } from '../paper.ts';
-import { captureObject } from '../parse.ts';
-import { paperInteger } from '../paper-anchor.ts';
+import { captureInt, captureObject } from '../parse.ts';
 
 export default defineCommand({
   type: recordPaperProcessReview,
@@ -11,7 +10,7 @@ export default defineCommand({
   schema: { parse(value: unknown) {
     const row = captureObject(value);
     return { ...paperProcessReviewInput(row), review: paperRunReview(row.review),
-      revision: paperInteger(row.revision, 1, Number.MAX_SAFE_INTEGER, '作答版本') };
+      revision: captureInt(row.revision, 1, Number.MAX_SAFE_INTEGER, '作答版本') };
   } },
   async write(ctx, { review, revision, ...request }) {
     const view = await readPaperProcessRun(ctx.read, request);

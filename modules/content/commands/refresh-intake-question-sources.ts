@@ -5,8 +5,7 @@ import { fields, pageId, record, revision } from '../parse.ts';
 import { parseQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType, supersedePendingMetaDraft } from '../question-state.ts';
 
 export default defineCommand({
-  type: refreshIntakeQuestionSourcesCommand,
-  destructive: true,
+  type: refreshIntakeQuestionSourcesCommand, destructive: true,
   schema: { parse(input: unknown) {
     const value = record(input);
     fields(value, 'id', 'expectedRev');
@@ -20,15 +19,13 @@ export default defineCommand({
     for (const block of asset.blocks) requireTextbookBodyBasis(block.body, asset.basis ?? []);
     await checkQuestionTeachingSources(ctx.read, asset);
     const metadata = await ctx.read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
-    const draft = parseQuestionMetaDraft(metadata.value);
-    if (metadata.type !== questionMetaDraftType || draft.id !== id || draft.expectedRev !== expectedRev)
-      throw new Error('活元信息与题版不匹配。');
+    const draft = metadata.type === questionMetaDraftType ? parseQuestionMetaDraft(metadata.value) : null;
+    if (!draft || draft.id !== id || draft.expectedRev !== expectedRev) throw new Error('活元信息与题版不匹配。');
     const nextRev = revision(expectedRev + 1);
     return [
       { kind: 'correct', id, expectedRev, data: asset },
       ...await supersedePendingMetaDraft(ctx.read, question.ref),
-      { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }), factType: questionMetaDraftType,
-        purpose: metadata.purpose, data: { ...draft, expectedRev: nextRev } },
+      { kind: 'create', id: await questionMetaDraftId({ ...question.ref, rev: nextRev }), factType: questionMetaDraftType, purpose: metadata.purpose, data: { ...draft, expectedRev: nextRev } },
     ];
   },
 });

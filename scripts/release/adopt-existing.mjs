@@ -3,9 +3,9 @@
 import { existsSync } from 'node:fs';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson, isCommitSha, readJson, verifyRelease } from '../../executors/release-updater/manifest.ts';
-import { buildAssetsBridge } from '../../executors/release-updater/assets-bridge.ts';
-import { readRegistry, writeRegistry } from '../../executors/release-updater/state.ts';
+import { atomicWriteJson, isCommitSha, readJson, verifyRelease } from '../../ops/release-updater/manifest.ts';
+import { buildAssetsBridge } from '../../ops/release-updater/assets-bridge.ts';
+import { readRegistry, writeRegistry } from '../../ops/release-updater/state.ts';
 import { packRelease } from './pack-release.mjs';
 
 const args = process.argv.slice(2);

@@ -1,39 +1,17 @@
 import { factId, type CommandContext, type FactId, type FactSnapshot, type LearnerId, type Revision } from '@mangekyo/kernel';
+import { captureEpoch, captureInt } from './parse.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope, type SourceEnvelope } from './source.ts';
 import { externalRevisionDiff } from './external-diff.ts';
 import {
-  externalRecord, externalResourceId, externalSelectionId, externalSourceId, externalSourceProjection,
-  externalTimestamp, type ExternalRoot, type ExternalSelectionWitness,
+  externalRecord, externalResourceId, externalSelectionId, externalSourceId, externalSourceProjection, externalTimestamp,
 } from './external-values.ts';
 import {
   externalRetainedPurposes, externalRoot, externalSelectionWitness, readExternalSelection, selectionAllows,
   type ExternalFactReader, type ExternalReadOptions, type ExternalSelection,
 } from './external-selection.ts';
 
-export {
-  openCurrentExternalBlock, openPinnedExternalBlock, planExternalBlockWork, planExternalBlockRetirements,
-  externalBlockPurposes, externalBlockWitness, parseExternalBlockSlotKey, externalBlockRetirementMatchesSlot,
-  reconstructExternalFactPair, type ExternalBlockWitness, type ExternalBlockPurpose,
-  type PlannedExternalBlockRetirement, type ExternalFactTransitionRow,
-} from './external-blocks.ts';
-export {
-  consumeExternalBlockLink, externalBlockDeriver, externalBlockSlot, externalBlockWorkKey, externalBlockLinkEffect,
-  verifyExternalBlockEdges,
-} from './external-block-work.ts';
-export {
-  buildExternalInvalidationTarget, filterInvalidatedExternalTargets, externalRecordPurpose, externalRetainedPurposes,
-  externalSelectionFromSnapshot, externalSelectionInvalidatesRecipient, externalSelectionInvalidatesSource,
-  planExternalSelectionInvalidation, selectionAllows as externalRecipientAllowed,
-} from './external-selection.ts';
-export type {
-  ExternalInvalidationSourceRow, ExternalInvalidationTarget, ExternalPreset, ExternalRetainedPreset,
-  ExternalSelection, ExternalSelectionInvalidation, ExternalSelectionUseRetraction,
-} from './external-selection.ts';
-export type { ExternalSelectionWitness, ExternalRoot, ExternalCursor } from './external-values.ts';
-export type { ExternalRefreshInput, ExternalRefreshTarget, ExternalObservation } from './external-observation.ts';
-export {
-  prepareExternalRefreshInput, externalResourceObservationId, externalResourceObservationType, UnchangedExternalSourceError,
-} from './external-observation.ts';
+export { prepareExternalRefreshInput, externalResourceObservationType, UnchangedExternalSourceError } from './external-observation.ts';
+export { externalRevisionDiff };
 
 export const refreshExternalSourceCommand = 'capture.refreshExternalSource';
 export const revokeExternalSourceCommand = 'capture.revokeExternalSource';
@@ -42,12 +20,7 @@ export const setExternalPurposeCommand = 'capture.setExternalPurpose';
 export class ExternalSelectionUnavailable extends Error {
   constructor() { super('外部选源不可用。'); }
 }
-
 export class ExternalSourceChanged extends Error {}
-export class ExternalTemporaryFailure extends Error {
-  readonly status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
-}
 export class ExternalSourceUnavailable extends Error {
   readonly status: number;
   readonly invalidated?: ({ readonly kind: 'selection' } | { readonly kind: 'resource'; readonly resourceId: string }) | undefined;
@@ -66,7 +39,7 @@ function matchesRoot(selection: ExternalSelection, source: SourceEnvelope): bool
     (selection.root.kind !== 'page' || source.externalId === selection.root.id);
 }
 
-export function externalSourceRecipient(selection: ExternalSelection | null, purpose: string, recipientId: string) {
+function externalSourceRecipient(selection: ExternalSelection | null, purpose: string, recipientId: string) {
   return (fact: FactSnapshot): boolean => {
     if (!selection || fact.type !== captureSourceType || fact.ref.learner !== selection.learner ||
         !selectionAllows(selection, purpose, recipientId)) return false;
@@ -90,34 +63,20 @@ export type SelectedExternalAccess = {
 
 export async function openSelectedExternalSource(access: SelectedExternalAccess, id: FactId, options: ExternalReadOptions) {
   const requested = await access.sourceRead.fact(id, options);
-  return authorizeExternalRead(access, id, options, requested);
-}
-
-async function authorizeExternalRead(
-  access: SelectedExternalAccess, id: FactId, options: ExternalReadOptions, requested: FactSnapshot,
-) {
   const current = options.mode === 'following' ? requested : await access.sourceRead.fact(id, { mode: 'following' });
-  if (current.type !== captureSourceType || current.ref.learner !== access.learner || current.ref.id !== id)
+  if (current.type !== captureSourceType || current.ref.learner !== access.learner || current.ref.id !== id) {
     throw new ExternalSelectionUnavailable();
+  }
   const source = sourceEnvelope(current.value);
   if (!isExternalSourceData(source) || !source.sourceSelectionId) throw new ExternalSelectionUnavailable();
   const selection = await readExternalSelection(access.selectionRead, access.learner, source.sourceSelectionId, source.connectorId);
   const allowed = externalSourceRecipient(selection, access.purpose, access.recipientId);
   const check = (fact: FactSnapshot) => fact.ref.id === id && fact.purpose.includes(access.purpose) && allowed(fact);
-  if (!selection || !check(current) || (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !check(requested))))
+  if (!selection || !check(current) || (options.mode === 'pinned' && (requested.ref.rev !== options.rev || !check(requested)))) {
     throw new ExternalSelectionUnavailable();
+  }
   await access.checkSelection?.(selection, source);
   return requested;
-}
-
-export function withSelectedExternalSources(access: SelectedExternalAccess): ExternalFactReader {
-  return {
-    async fact(id, options) {
-      const requested = await access.sourceRead.fact(id, options);
-      if (requested.type !== captureSourceType || !isExternalSourceData(sourceEnvelope(requested.value))) return requested;
-      return authorizeExternalRead(access, id, options, requested);
-    },
-  };
 }
 
 export async function checkExternalAdmission(ctx: CommandContext, id: FactId, source: SourceEnvelope, purposes: readonly string[]) {
@@ -139,7 +98,9 @@ export async function prepareExternalRevision(selection: ExternalSelection, reso
     const root = row.root !== undefined ? externalRoot(row.root) : selection.root;
     if (dispatch.learner !== witness.learner || dispatch.selectionId !== witness.selectionId ||
         dispatch.selectionEpoch !== witness.selectionEpoch || root.kind !== selection.root.kind ||
-        root.id !== selection.root.id) throw new Error('外部拉取见证已变更。');
+        root.id !== selection.root.id) {
+      throw new Error('外部拉取见证已变更。');
+    }
   }
   const projection = await externalSourceProjection(resource);
   if (selection.root.kind === 'page' && projection.externalId !== externalResourceId(selection.root.id)) {
@@ -170,9 +131,13 @@ export async function prepareExternalIngest(selection: ExternalSelection, resour
 
 export function externalSourceTarget(input: unknown) {
   const { id, expectedRev, accessEpoch, selectionId } = externalRecord(input);
-  if (typeof id !== 'string' || typeof expectedRev !== 'number' || !Number.isSafeInteger(expectedRev) || expectedRev < 1 ||
-      typeof accessEpoch !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(accessEpoch)) throw new Error('外部原件见证无效。');
-  return { id: factId(id), expectedRev: expectedRev as Revision, accessEpoch, selectionId: externalSelectionId(selectionId) };
+  if (typeof id !== 'string') throw new Error('外部原件见证无效。');
+  return {
+    id: factId(id),
+    expectedRev: captureInt(expectedRev, 1, Number.MAX_SAFE_INTEGER, '', '外部原件见证无效。') as Revision,
+    accessEpoch: captureEpoch(accessEpoch, '外部原件见证无效。'),
+    selectionId: externalSelectionId(selectionId),
+  };
 }
 
 export async function readExternalSourceTarget(ctx: CommandContext, target: ReturnType<typeof externalSourceTarget>) {
@@ -184,8 +149,6 @@ export async function readExternalSourceTarget(ctx: CommandContext, target: Retu
   if (!isExternalSourceData(source) || source.sourceSelectionId !== target.selectionId) throw new Error('外部授权来源已变更。');
   return { current, source };
 }
-
-export { externalRevisionDiff };
 
 export function externalRefreshHasChanges(previous: SourceEnvelope, next: SourceEnvelope): boolean {
   const diff = externalRevisionDiff(previous, next);
@@ -208,7 +171,9 @@ export async function readActiveExternalSelectionSummary(
     [tx.learner, captureSourceType, selection.id, selection.selectionEpoch],
   );
   let sourceCount = 0;
-  for (const row of rows) if (await openSource(factId(row.id))) sourceCount += 1;
+  for (const row of rows) {
+    if (await openSource(factId(row.id))) sourceCount += 1;
+  }
   return {
     title: `外部选源 · ${selection.id}`,
     summary: `已授权 ${sourceCount} 份同步来源（代次 ${selection.selectionEpoch}）`,

@@ -69,11 +69,6 @@
     overflow-wrap: anywhere;
   }
 
-  .sd-row-meta {
-    font-size: var(--type-label-sm, 0.75rem);
-    color: var(--on-surface-variant);
-  }
-
   .sd-stoploss,
   .sd-brief {
     display: grid;

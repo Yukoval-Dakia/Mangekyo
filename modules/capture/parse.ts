@@ -1,8 +1,12 @@
-import { factId, type Revision } from '@mangekyo/kernel';
+import { factId, type FactId, type Revision } from '@mangekyo/kernel';
+
+export function captureRecord(input: unknown, message: string): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(message);
+  return input as Record<string, unknown>;
+}
 
 export function captureObject(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('交入记录格式无效。');
-  return input as Record<string, unknown>;
+  return captureRecord(input, '交入记录格式无效。');
 }
 
 export function captureText(input: unknown, label: string, limit: number, allowEmpty = false): string {
@@ -11,13 +15,67 @@ export function captureText(input: unknown, label: string, limit: number, allowE
   return input;
 }
 
-export function sha256(input: unknown): string {
-  if (typeof input !== 'string' || !/^[0-9a-f]{64}$/.test(input)) throw new Error('原件摘要无效。');
+export function captureInt(value: unknown, min: number, max: number, label: string, message?: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new Error(message ?? `${label}无效。`);
+  }
+  return value;
+}
+
+export function captureEpoch(value: unknown, message = '访问代次无效。'): string {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(value)) throw new Error(message);
+  return value;
+}
+
+export function sha256(input: unknown, message = '原件摘要无效。'): string {
+  if (typeof input !== 'string' || !/^[0-9a-f]{64}$/.test(input)) throw new Error(message);
   return input;
 }
 
 export function captureRef(input: unknown) {
   const row = captureObject(input);
-  if (typeof row.rev !== 'number' || !Number.isSafeInteger(row.rev) || row.rev < 1) throw new Error('原件版本无效。');
-  return { id: factId(captureText(row.id, '原件标识', 26)), rev: row.rev as Revision };
+  return {
+    id: factId(captureText(row.id, '原件标识', 26)),
+    rev: captureInt(row.rev, 1, Number.MAX_SAFE_INTEGER, '原件版本') as Revision,
+  };
+}
+
+export function onlyKeys(row: Record<string, unknown>, allowed: readonly string[], message: string): void {
+  if (Object.keys(row).some(key => !allowed.includes(key))) throw new Error(message);
+}
+
+export function sanitizeText(value: string, limit: number, trim = true): string {
+  const cleaned = value.replaceAll('\0', '');
+  return (trim ? cleaned.trim() : cleaned).slice(0, limit).toWellFormed();
+}
+
+export async function sha256Hex(input: string | Uint8Array): Promise<string> {
+  const bytes = typeof input === 'string'
+    ? new TextEncoder().encode(input)
+    : input.buffer instanceof ArrayBuffer
+      ? input as Uint8Array<ArrayBuffer>
+      : new Uint8Array(input);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function sha256FactId(parts: unknown): Promise<FactId> {
+  return factId((await sha256Hex(JSON.stringify(parts))).slice(0, 26).toUpperCase());
+}
+
+export function paperMarker(input: unknown) {
+  const { issuanceId, page } = captureObject(input);
+  return {
+    issuanceId: factId(captureText(issuanceId, '发卷标识', 26)),
+    page: captureInt(page, 1, 1_000_000, '回收页码'),
+  };
+}
+
+export function paperAssignment(input: unknown) {
+  const row = captureObject(input);
+  return {
+    ...paperMarker(row),
+    original: captureInt(row.original, 0, 1_000_000, '回收图片位置'),
+    ...(row.retryId === undefined ? {} : { retryId: factId(captureText(row.retryId, '再做标识', 26)) }),
+  };
 }

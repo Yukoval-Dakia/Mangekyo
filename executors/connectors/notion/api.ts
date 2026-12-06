@@ -1,4 +1,4 @@
-import { isJson, type Json, type JsonObject, type LearnerId } from '@mangekyo/kernel';
+import { isJson, isRecord, type Json, type JsonObject, type LearnerId } from '@mangekyo/kernel';
 
 export const notionVersion = '2026-03-11';
 export type NotionCursor = { readonly pageId: string; readonly lastEditedTime: string };
@@ -39,8 +39,8 @@ export function notionTimestamp(input: unknown): string {
 }
 
 export function notionRecord(input: unknown): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Notion 记录格式无效。');
-  return input as Record<string, unknown>;
+  if (!isRecord(input)) throw new Error('Notion 记录格式无效。');
+  return input;
 }
 
 async function notionHash(value: string): Promise<string> {

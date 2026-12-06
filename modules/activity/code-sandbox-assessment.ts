@@ -4,24 +4,15 @@ import {
   type CodeLanguage, type CodeSandboxRunReport,
 } from '@mangekyo/module-content/facts/code-sandbox-contract';
 import type { AssessmentCriterion, AssessmentCriterionOutcome, AssessmentRelease, AssessmentSubmission } from './assessment-values.ts';
-import { criterionAnswers, isCodeTestSuiteCriterion } from './question-assessment.ts';
-
-/**
- * Pure glue between frozen `code-test-suite@1` criteria and the injected isolated sandbox runner.
- * Expectations and hidden flags are stripped before execution; hidden-case diagnostics stay generic,
- * qualitative dimensions never count toward mastery, and a missing executor fails closed as ungradable.
- */
+import { isCodeTestSuiteCriterion, resolveCriterionEvidence } from './question-assessment.ts';
+import { isPositiveRevision } from './validation.ts';
 
 export type CodeSandboxRunnerInput = {
-  readonly language: CodeLanguage;
-  readonly sourceCode: string;
+  readonly language: CodeLanguage; readonly sourceCode: string;
   readonly limits: { readonly timeoutMs: number; readonly memoryMb: number; readonly maxOutputBytes: number };
   readonly cases: readonly { readonly caseId: string; readonly input: string }[];
-  readonly entrypoint?: string;
-  readonly mode?: 'process' | 'container';
-  readonly containerImage?: string;
-  readonly totalTimeoutMs?: number;
-  readonly signal?: AbortSignal;
+  readonly entrypoint?: string; readonly mode?: 'process' | 'container';
+  readonly containerImage?: string; readonly totalTimeoutMs?: number; readonly signal?: AbortSignal;
 };
 export type CodeSandboxRunner = (input: CodeSandboxRunnerInput) => Promise<unknown>;
 
@@ -31,8 +22,6 @@ type Suite = ReturnType<typeof parseCodeTestSuiteRule>;
 const traceMarker = '\nMANGEKYO_TRACE_FRAMES_V1=';
 const frameLimit = 64;
 
-// This program runs as student-source input to the existing sandbox in both
-// modes. It parses each slot as an expression and substitutes AST nodes only.
 const templateHarness = String.raw`
 import ast, contextlib, io, json, math, sys
 
@@ -146,11 +135,10 @@ else:
 `.trim();
 
 function buildTemplateSource(template: string, answer: unknown, rule: Suite, trace: boolean): string | null {
-  if (!isRecord(answer) || !isRecord(answer.slotAnswers) || Object.keys(answer).some(key => key !== 'slotAnswers')) return null;
+  if (!isRecord(answer) || !isRecord(answer.slotAnswers) || Object.keys(answer).some(key => key !== 'slotAnswers') || template.includes('__mangekyo_slot_')) return null;
   const slots = answer.slotAnswers;
   const expressions: Record<string, string> = {};
   const names = new Map<string, string>();
-  if (template.includes('__mangekyo_slot_')) return null;
   const substituted = replacePythonTemplateSlots(template, key => {
     let id = names.get(key);
     if (id === undefined) {
@@ -161,28 +149,24 @@ function buildTemplateSource(template: string, answer: unknown, rule: Suite, tra
     }
     return id;
   });
-  if (!names.size || names.size > 20 || Object.keys(expressions).length !== names.size ||
-      Object.keys(slots).length !== names.size) return null;
-  // Encode source and slot inputs as string data. Python never sees learner
-  // characters as harness syntax.
+  if (!names.size || names.size > 20 || Object.keys(expressions).length !== names.size || Object.keys(slots).length !== names.size) return null;
   const data = [substituted, expressions, rule.entrypoint ?? null, trace, rule.limits.maxOutputBytes, frameLimit, traceMarker];
-  const payload = JSON.stringify(JSON.stringify(data)).replace(/[\u2028\u2029]/gu, character =>
-    character === '\u2028' ? '\\u2028' : '\\u2029');
+  const payload = JSON.stringify(JSON.stringify(data)).replace(/[\u2028\u2029]/gu, ch => ch === '\u2028' ? '\\u2028' : '\\u2029');
   return templateHarness.replace('PAYLOAD', () => payload);
 }
 
 function parseTraceFrames(stderr: string, caseId: string) {
   const markerAt = stderr.lastIndexOf(traceMarker);
   if (markerAt < 0) return { stderr, frames: [] };
-  const payload = stderr.slice(markerAt + traceMarker.length);
   const diagnostics = stderr.slice(0, markerAt);
   try {
-    const rows: unknown = JSON.parse(payload);
+    const rows: unknown = JSON.parse(stderr.slice(markerAt + traceMarker.length));
     if (!Array.isArray(rows) || rows.length > frameLimit) return { stderr: diagnostics, frames: [] };
     const frames: Json[] = [];
     for (const row of rows as unknown[]) {
-      if (!isRecord(row) || typeof row.line !== 'number' || !Number.isSafeInteger(row.line) || row.line < 1 ||
-          (row.event !== 'line' && row.event !== 'return') || !isRecord(row.variables)) return { stderr: diagnostics, frames: [] };
+      if (!isRecord(row) || !isPositiveRevision(row.line) || (row.event !== 'line' && row.event !== 'return') || !isRecord(row.variables)) {
+        return { stderr: diagnostics, frames: [] };
+      }
       frames.push({ caseId, line: row.line, event: row.event, variables: row.variables as Json });
     }
     return { stderr: diagnostics, frames };
@@ -194,23 +178,22 @@ function parseTraceFrames(stderr: string, caseId: string) {
 
 async function evaluateTemplate(rule: Suite, template: string, answer: unknown, run: CodeSandboxRunner) {
   const batches = [false, true].flatMap(hidden => {
-    const cases = rule.cases.filter(testCase => (testCase.hidden === true) === hidden)
-      .map(({ caseId, input }) => Object.freeze({ caseId, input }));
+    const cases = rule.cases.filter(c => (c.hidden === true) === hidden).map(({ caseId, input }) => Object.freeze({ caseId, input }));
     return cases.length ? [{ cases, hidden, sourceCode: buildTemplateSource(template, answer, rule, !hidden) }] : [];
   });
-  if (batches.some(batch => batch.sourceCode === null)) return null;
+  if (batches.some(b => b.sourceCode === null)) return null;
   const results: CodeSandboxRunReport['results'][number][] = [];
   const traceFrames: Json[] = [];
   const encoder = new TextEncoder();
   let remainingTraceBytes = 48 * 1024;
-  let compileError: string | undefined, timedOut = false;
+  let compileError: string | undefined;
+  let timedOut = false;
   for (const { cases, hidden, sourceCode } of batches) {
     if (sourceCode === null) return null;
     const raw = await run({ language: rule.language, limits: rule.limits, sourceCode, cases });
     if (!isRecord(raw) || raw.executorKind !== isolatedCodeSandboxExecutorKind || raw.language !== rule.language || !Array.isArray(raw.results) ||
         (raw.timedOut !== undefined && typeof raw.timedOut !== 'boolean') ||
-        (raw.compileError !== undefined && typeof raw.compileError !== 'string'))
-      throw new Error('代码模板沙箱报告不可信。');
+        (raw.compileError !== undefined && typeof raw.compileError !== 'string')) throw new Error('代码模板沙箱报告不可信。');
     const report = raw as CodeSandboxRunReport;
     timedOut ||= report.timedOut === true;
     if (report.compileError !== undefined) compileError = '代码模板无法编译。';
@@ -223,29 +206,27 @@ async function evaluateTemplate(rule: Suite, template: string, answer: unknown, 
       }
       const { frames, stderr } = parseTraceFrames(row.stderr, row.caseId);
       results.push({ ...row, stderr });
-      if (row.status === 'passed') for (const frame of frames) {
-        remainingTraceBytes -= encoder.encode(JSON.stringify(frame)).byteLength;
-        if (traceFrames.length >= 256 || remainingTraceBytes < 0) break;
-        traceFrames.push(frame);
+      if (row.status === 'passed') {
+        for (const frame of frames) {
+          remainingTraceBytes -= encoder.encode(JSON.stringify(frame)).byteLength;
+          if (traceFrames.length >= 256 || remainingTraceBytes < 0) break;
+          traceFrames.push(frame);
+        }
       }
     }
   }
-  return { report: { executorKind: isolatedCodeSandboxExecutorKind, language: rule.language, results, timedOut,
-    ...(compileError ? { compileError } : {}) }, traceFrames };
+  return { report: { executorKind: isolatedCodeSandboxExecutorKind, language: rule.language, results, timedOut, ...(compileError ? { compileError } : {}) }, traceFrames };
 }
 
 const ungradable = (key: { itemId: string; criterionId: string }, reason: string): AssessmentCriterionOutcome =>
   ({ ...key, state: 'ungradable', reason });
 
-/** Evaluate one frozen code-test-suite criterion against the learner's submitted source. */
 export async function evaluateCodeSandboxCriterion(
   item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission, run?: CodeSandboxRunner,
 ): Promise<AssessmentCriterionOutcome> {
-  const key = { itemId: item.itemId, criterionId: criterion.criterionId };
-  const answers = criterionAnswers(item, criterion, submission);
-  const evidence = criterion.inputs.filter((_, index) => answers[index] !== undefined);
-  if (!evidence.length) return { ...key, state: 'unsubmitted', reason: '未交此标准的作答。' };
-  if (evidence.length !== answers.length) return { ...key, state: 'partial', evidence, reason: '此标准仍缺部分作答。' };
+  const resolved = resolveCriterionEvidence(item, criterion, submission);
+  if (!resolved.ready) return resolved.outcome;
+  const { key, answers, evidence } = resolved;
   if (!run) return ungradable(key, '未配置隔离代码沙箱执行器，此项无法客观评分。');
   const rule = parseCodeTestSuiteRule(criterion);
   const answer = answers[0]!;
@@ -258,10 +239,10 @@ export async function evaluateCodeSandboxCriterion(
       projection = projectCodeSandboxOutcome(criterion, template.report);
       traceFrames = template.traceFrames;
     } else {
-      const sourceCode = answer.kind === 'text' ? answer.value
-        : answer.kind === 'structured' ? JSON.stringify(answer.value) : undefined;
+      const sourceCode = answer.kind === 'text' ? answer.value : answer.kind === 'structured' ? JSON.stringify(answer.value) : undefined;
       if (sourceCode === undefined) return ungradable(key, '作答形态无法作为代码执行。');
-      const report = await run({ language: rule.language, sourceCode, limits: rule.limits,
+      const report = await run({
+        language: rule.language, sourceCode, limits: rule.limits,
         cases: rule.cases.map(({ caseId, input }) => Object.freeze({ caseId, input })),
         ...(rule.entrypoint === undefined ? {} : { entrypoint: rule.entrypoint }),
       });
@@ -272,14 +253,11 @@ export async function evaluateCodeSandboxCriterion(
   }
   const sandboxResult = { ...projection, ...(traceFrames === undefined ? {} : { traceFrames }) } as unknown as Json;
   if (projection.state === 'ungradable') return ungradable(key, '沙箱执行未返回任何用例结果，此项无法客观评分。');
-  if (projection.state === 'partial')
-    return { ...key, state: 'partial', evidence, sandboxResult, reason: '沙箱报告缺失部分用例结果，仅能部分评分。' };
-  const passed = projection.passedCount, total = projection.totalCount;
-  return { ...key, state: 'scored', earned: projection.earned, evidence, sandboxResult,
-    feedback: `代码测试通过 ${passed}/${total} 个用例${projection.missingCaseIds.length ? '，另有缺失用例不计入' : ''}。` };
+  if (projection.state === 'partial') return { ...key, state: 'partial', evidence, sandboxResult, reason: '沙箱报告缺失部分用例结果，仅能部分评分。' };
+  return {
+    ...key, state: 'scored', earned: projection.earned, evidence, sandboxResult,
+    feedback: `代码测试通过 ${projection.passedCount}/${projection.totalCount} 个用例${projection.missingCaseIds.length ? '，另有缺失用例不计入' : ''}。`,
+  };
 }
 
-/** Bank-policy dispatch: sandbox criteria evaluate asynchronously, everything else stays synchronous. */
-export function isSandboxBankCriterion(criterion: AssessmentCriterion): boolean {
-  return isCodeTestSuiteCriterion(criterion);
-}
+export const isSandboxBankCriterion = (criterion: AssessmentCriterion): boolean => isCodeTestSuiteCriterion(criterion);

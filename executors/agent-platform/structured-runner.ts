@@ -25,15 +25,7 @@ import {
 
 export type StructuredSkillSpec<TInput, TOutput> = {
   readonly id: string;
-  /**
-   * Execution lane (MAN-30): `foreground` honors the configured effort directly;
-   * `background_light` caps effort at `low` for cheap sentinel/gardening work;
-   * `background_deep` (dual-blind verification, authoring, deep Dreaming) honors
-   * the learner-configured effort up to `high`. Legacy `background` maps to
-   * `background_light` for backward compatibility.
-   */
   readonly mode?: 'foreground' | 'background' | 'background_light' | 'background_deep';
-  /** Anthropic prompt-cache TTL for this skill's batches; foreground classrooms use '1h'. */
   readonly cacheTtl?: '5m' | '1h';
   readonly maxTokens?: number;
   readonly maxRetryTokens?: number;
@@ -72,15 +64,8 @@ export type StructuredRunResult<TOutput> = {
 };
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-
-function cappedBackgroundEffort(effort: string): string {
-  return effort === 'default' || effort === 'low' ? effort : 'low';
-}
-
-/** Deep background lanes honor the learner-configured effort up to 'high'. */
-export function capEffortToHigh(effort: string): string {
-  return effort === 'xhigh' || effort === 'max' ? 'high' : effort;
-}
+const cappedBackgroundEffort = (effort: string) => (effort === 'default' || effort === 'low' ? effort : 'low');
+export const capEffortToHigh = (effort: string) => (effort === 'xhigh' || effort === 'max' ? 'high' : effort);
 
 function defaultRepairPrompt(rawText: string, reason: string): string {
   const snippet = safeSlice(rawText, 12_000);
@@ -104,8 +89,9 @@ export async function runStructuredSkill<TInput, TOutput>(
   const lane = skill.mode === 'background' || skill.mode === 'background_light' ? 'background_light' : skill.mode;
   const reasoningEffort = lane === 'background_light'
     ? cappedBackgroundEffort(profile.reasoningEffort)
-    : lane === 'background_deep' ? capEffortToHigh(profile.reasoningEffort)
-    : profile.reasoningEffort;
+    : lane === 'background_deep'
+      ? capEffortToHigh(profile.reasoningEffort)
+      : profile.reasoningEffort;
 
   const baseRequestId = (options.requestId ?? `${skill.id}-${randomUUID()}`).replace(/[^\x21-\x7e]/g, '').slice(0, 480)
     || `${skill.id}-${randomUUID()}`;
@@ -124,7 +110,6 @@ export async function runStructuredSkill<TInput, TOutput>(
   const maxEmptyRetries = skill.retryOnEmpty ?? 0;
   const stream = options.stream ?? true;
   const temperature = options.temperature ?? skill.temperature;
-
   const usage = new UsageAggregator(profile.model, startedAtMs);
   const initialMessages = skill.buildPrompt(input);
 
@@ -136,13 +121,9 @@ export async function runStructuredSkill<TInput, TOutput>(
     remainingBudgetMs?: number,
   ): Promise<{ readonly text: string; readonly truncated: boolean }> => {
     const wire = messages.map(m => (m.role === 'system' ? { role: 'system', content: m.content, ...(m.cache ? { cache: m.cache } : {}) } : m));
-    const effectiveMaxTokens = resolveModelMaxOutputTokens(options.provider, {
-      explicitCap: maxTokens,
-      messages: wire,
-    });
     const body = JSON.stringify({
       model: profile.model,
-      max_tokens: effectiveMaxTokens,
+      max_tokens: resolveModelMaxOutputTokens(options.provider, { explicitCap: maxTokens, messages: wire }),
       stream,
       ...(stream && protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
@@ -150,26 +131,15 @@ export async function runStructuredSkill<TInput, TOutput>(
       ...(skill.cacheTtl ? { cache_ttl: skill.cacheTtl } : {}),
       messages: wire,
     });
-
     const ttftMs = options.ttftMs ?? (remainingBudgetMs ?? options.timeoutMs);
     const idleMs = options.idleMs ?? (remainingBudgetMs ?? options.timeoutMs);
-
     const runCall = async (clientRequestId: string): Promise<string> => {
       const hooks: ProviderHooks = {
         allowTools: false,
         ...(ttftMs !== undefined ? { ttftMs } : {}),
         ...(idleMs !== undefined ? { idleMs } : {}),
       };
-      const raw = await invokeWatchedCompletion(
-        endpoint,
-        body,
-        options.provider,
-        clientRequestId,
-        hooks,
-        options.transport,
-        options.signal,
-        skill.id,
-      );
+      const raw = await invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, options.signal, skill.id);
       if ('rejectedHttpStatus' in raw) return JSON.stringify(raw);
       const completion = raw as Completion;
       const truncated = 'truncated' in completion && completion.truncated === true;
@@ -208,7 +178,6 @@ export async function runStructuredSkill<TInput, TOutput>(
   let emptyRetries = 0;
   let currentMaxTokens = initialMaxTokens;
   let stepCounter = 0;
-
   const remainingMs = () => (options.timeoutMs !== undefined ? options.timeoutMs - (now() - startedAtMs) : Infinity);
 
   let attempt = await invokeOnce(initialMessages, currentMaxTokens, stepCounter++, 'init', options.timeoutMs);
@@ -231,70 +200,65 @@ export async function runStructuredSkill<TInput, TOutput>(
     return skill.parse(obj, text, input);
   };
 
+  const trySalvage = (primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> | null => {
+    if (!skill.salvageTruncated) return null;
+    const salvagedObj = skill.salvageTruncated(primaryText, input) ?? (fallbackText ? skill.salvageTruncated(fallbackText, input) : null);
+    if (!salvagedObj) return null;
+    return {
+      output: skill.parse(salvagedObj, primaryText, input),
+      rawText: primaryText,
+      truncated: true,
+      salvaged: true,
+      usage: usage.finish(now()),
+    };
+  };
+
   if (attempt.truncated && skill.retryOnTruncated && currentMaxTokens < maxRetryTokens && remainingMs() >= minRetryBudgetMs) {
     const doubled = Math.min(maxRetryTokens, currentMaxTokens * 2);
     try {
       const retryAttempt = await invokeOnce(initialMessages, doubled, stepCounter++, 'trunc-retry', remainingMs());
       if (retryAttempt.text.trim()) {
         try {
-          const output = tryExtractAndParse(retryAttempt.text);
-          return { output, rawText: retryAttempt.text, truncated: retryAttempt.truncated, salvaged: false, usage: usage.finish(now()) };
+          return { output: tryExtractAndParse(retryAttempt.text), rawText: retryAttempt.text, truncated: retryAttempt.truncated, salvaged: false, usage: usage.finish(now()) };
         } catch (retryErr) {
-          if (skill.salvageTruncated) {
-            const salvagedObj = skill.salvageTruncated(retryAttempt.text, input) ?? skill.salvageTruncated(attempt.text, input);
-            if (salvagedObj) {
-              const output = skill.parse(salvagedObj, retryAttempt.text, input);
-              return { output, rawText: retryAttempt.text, truncated: true, salvaged: true, usage: usage.finish(now()) };
-            }
-          }
+          const salvaged = trySalvage(retryAttempt.text, attempt.text);
+          if (salvaged) return salvaged;
           throw retryErr;
         }
       }
     } catch (error) {
-      if (skill.salvageTruncated) {
-        const salvagedObj = skill.salvageTruncated(attempt.text, input);
-        if (salvagedObj) {
-          const output = skill.parse(salvagedObj, attempt.text, input);
-          return { output, rawText: attempt.text, truncated: true, salvaged: true, usage: usage.finish(now()) };
-        }
-      }
+      const salvaged = trySalvage(attempt.text);
+      if (salvaged) return salvaged;
       throw error;
     }
   }
 
   try {
-    const output = tryExtractAndParse(attempt.text);
-    return { output, rawText: attempt.text, truncated: attempt.truncated, salvaged: false, usage: usage.finish(now()) };
+    return { output: tryExtractAndParse(attempt.text), rawText: attempt.text, truncated: attempt.truncated, salvaged: false, usage: usage.finish(now()) };
   } catch (parseErr) {
-    if (attempt.truncated && skill.salvageTruncated) {
-      const salvagedObj = skill.salvageTruncated(attempt.text, input);
-      if (salvagedObj) {
-        const output = skill.parse(salvagedObj, attempt.text, input);
-        return { output, rawText: attempt.text, truncated: true, salvaged: true, usage: usage.finish(now()) };
-      }
+    if (attempt.truncated) {
+      const salvaged = trySalvage(attempt.text);
+      if (salvaged) return salvaged;
+      throw parseErr;
     }
-    if (autoRepairRounds <= 0 || attempt.truncated) throw parseErr;
-
+    if (autoRepairRounds <= 0) throw parseErr;
     const reason = parseErr instanceof Error ? parseErr.message : 'JSON 校验失败';
     const repairMsg = skill.repairPrompt ? skill.repairPrompt(attempt.text, reason, input) : defaultRepairPrompt(attempt.text, reason);
-    const repairMessages: AgentTurnMessage[] = [
-      ...initialMessages,
-      { role: 'assistant', content: safeSlice(attempt.text, 12_000) },
-      { role: 'user', content: repairMsg },
-    ];
-    const repaired = await invokeOnce(repairMessages, currentMaxTokens, stepCounter++, 'repair', remainingMs());
+    const repaired = await invokeOnce(
+      [...initialMessages, { role: 'assistant', content: safeSlice(attempt.text, 12_000) }, { role: 'user', content: repairMsg }],
+      currentMaxTokens,
+      stepCounter++,
+      'repair',
+      remainingMs(),
+    );
     if (repaired.truncated || !repaired.text.trim()) throw parseErr;
-    const output = tryExtractAndParse(repaired.text);
-    return { output, rawText: repaired.text, truncated: false, salvaged: false, usage: usage.finish(now()) };
+    return { output: tryExtractAndParse(repaired.text), rawText: repaired.text, truncated: false, salvaged: false, usage: usage.finish(now()) };
   }
 }
 
 export type DualBlindSolveInput<TDraft, TAnswer> = {
   readonly draft: TDraft;
-  readonly solvers: readonly [
-    StructuredSkillSpec<TDraft, TAnswer>,
-    StructuredSkillSpec<TDraft, TAnswer>,
-  ];
+  readonly solvers: readonly [StructuredSkillSpec<TDraft, TAnswer>, StructuredSkillSpec<TDraft, TAnswer>];
   readonly equivalent: (left: TAnswer, right: TAnswer) => boolean;
 };
 
@@ -309,10 +273,7 @@ export async function runDualBlindSolve<TDraft, TAnswer>(
   options: StructuredRunOptions,
 ): Promise<DualBlindSolveResult<TAnswer>> {
   const now = options.now ?? (() => Date.now());
-  const startedAtMs = now();
-  const profile = profileFor(options.provider);
-  const usage = new UsageAggregator(profile.model, startedAtMs);
-
+  const usage = new UsageAggregator(profileFor(options.provider).model, now());
   const settled = await Promise.allSettled(
     input.solvers.map((solver, idx) =>
       runStructuredSkill(solver, input.draft, {
@@ -321,21 +282,15 @@ export async function runDualBlindSolve<TDraft, TAnswer>(
       }),
     ),
   );
-
-  for (const item of settled) {
-    if (item.status === 'rejected' && item.reason instanceof AgentError && item.reason.code === 'model_unavailable') {
-      throw item.reason;
-    }
-  }
-
   const solverAnswers: TAnswer[] = [];
   for (const item of settled) {
-    if (item.status === 'fulfilled') {
-      solverAnswers.push(item.value.output);
-      usage.addRaw(item.value.usage);
+    if (item.status === 'rejected') {
+      if (item.reason instanceof AgentError && item.reason.code === 'model_unavailable') throw item.reason;
+      continue;
     }
+    solverAnswers.push(item.value.output);
+    usage.addRaw(item.value.usage);
   }
-
   const agreed = solverAnswers.length === 2 && input.equivalent(solverAnswers[0]!, solverAnswers[1]!);
   return { solverAnswers, agreed, usage: usage.finish(now()) };
 }

@@ -1,12 +1,11 @@
 import { factId } from '@mangekyo/kernel';
-import { paperInteger, paperMarker } from './paper-anchor.ts';
 import type { PaperBox } from './paper-process.ts';
-import { captureObject, sha256 } from './parse.ts';
+import { captureInt, captureObject, paperMarker, sha256, sha256Hex } from './parse.ts';
 
 export const anchoredPdfVersion = 'anchored-pdf-v1';
 export const anchoredPdfMaxPages = 16;
-export const markerInset = 10;
-export const markerSize = 64;
+const markerInset = 10;
+const markerSize = 64;
 const pageWidth = 595;
 const margin = 42;
 const fontSize = 11;
@@ -18,12 +17,8 @@ export type PdfDiagram = {
   readonly lines: readonly (readonly [number, number, number, number])[];
   readonly labels: readonly { readonly x: number; readonly y: number; readonly text: string }[];
 };
-export type PdfSlotSpec = { readonly slotId: string; readonly label?: string; readonly diagram?: PdfDiagram };
-export type PdfCropRef = {
-  readonly question: { readonly id: string; readonly rev: number };
-  readonly blockId: string;
-  readonly materialId?: string;
-};
+type PdfSlotSpec = { readonly slotId: string; readonly label?: string; readonly diagram?: PdfDiagram };
+export type PdfCropRef = { readonly question: { readonly id: string; readonly rev: number }; readonly blockId: string; readonly materialId?: string };
 export type PdfContent =
   | { readonly kind: 'text' | 'formula'; readonly text: string }
   | { readonly kind: 'table'; readonly rows: readonly (readonly string[])[] }
@@ -58,17 +53,12 @@ type PdfPageLayout = {
   readonly images?: readonly { readonly bbox: PaperBox; readonly crop: PdfCropRef }[];
   readonly drawings?: readonly { readonly bbox: PaperBox; readonly drawing: PdfDiagram }[];
 };
-export type PageLayoutManifest = {
+type PageLayoutManifest = {
   readonly version: typeof anchoredPdfVersion;
   readonly issuanceId: string;
   readonly paperRev: number;
   readonly pages: readonly PdfPageLayout[];
   readonly layoutHash: string;
-};
-export type AnchoredExamPdf = {
-  readonly bytes: Uint8Array;
-  readonly pageLayoutManifest: PageLayoutManifest;
-  readonly attemptId: string;
 };
 export type PdfAnchor = ReturnType<typeof paperMarker> & {
   readonly attemptId: ReturnType<typeof factId>;
@@ -76,39 +66,43 @@ export type PdfAnchor = ReturnType<typeof paperMarker> & {
   readonly layoutHash: string;
 };
 
-export function encodePdfMarker(anchor: PdfAnchor, corner: number) {
+function encodePdfMarker(anchor: PdfAnchor, corner: number) {
   return ['MK1', anchor.issuanceId, anchor.attemptId, anchor.paperRev, anchor.page, anchor.layoutHash, corner].join('.');
 }
 
 export function decodePdfMarker(value: string) {
   const [version, issuanceId, attemptId, rev, page, layoutHash, corner, ...rest] = value.split('.');
   if (version !== 'MK1' || rest.length || !/^[1-9]\d*$/.test(rev ?? '') ||
-      !/^[1-9]\d*$/.test(page ?? '') || !/^[0-3]$/.test(corner ?? '') || !attemptId)
+      !/^[1-9]\d*$/.test(page ?? '') || !/^[0-3]$/.test(corner ?? '') || !attemptId) {
     throw new AnchoredPdfError('无法识别纸卷定位标记。');
+  }
   return {
-    anchor: { ...paperMarker({ issuanceId, page: Number(page) }), attemptId: factId(attemptId),
-      paperRev: paperInteger(Number(rev), 1, Number.MAX_SAFE_INTEGER, '卷面版本'), layoutHash: sha256(layoutHash?.toLowerCase()) },
+    anchor: {
+      ...paperMarker({ issuanceId, page: Number(page) }),
+      attemptId: factId(attemptId),
+      paperRev: captureInt(Number(rev), 1, Number.MAX_SAFE_INTEGER, '卷面版本'),
+      layoutHash: sha256(layoutHash?.toLowerCase()),
+    },
     corner: Number(corner),
   };
 }
 
-export function markerOrigins({ width, height }: Pick<PdfPageLayout, 'width' | 'height'>) {
-  const start = markerInset;
-  const right = width - markerInset - markerSize;
-  const bottom = height - markerInset - markerSize;
-  return [[start, start], [right, start], [right, bottom], [start, bottom]] as const;
-}
-
-export function pdfPageMarks(manifest: Pick<PageLayoutManifest, 'issuanceId' | 'paperRev' | 'layoutHash'>, attemptId: string,
-  sheet: Pick<PdfPageLayout, 'page' | 'width' | 'height'>) {
-  const { issuanceId, paperRev, layoutHash } = manifest;
-  const anchor = { ...paperMarker({ issuanceId, page: sheet.page }), attemptId: factId(attemptId), paperRev, layoutHash };
-  return markerOrigins(sheet).map(([x, y], corner) => ({ x, y, size: markerSize, text: encodePdfMarker(anchor, corner) }));
+export function pdfPageMarks(
+  manifest: Pick<PageLayoutManifest, 'issuanceId' | 'paperRev' | 'layoutHash'>,
+  attemptId: string,
+  sheet: Pick<PdfPageLayout, 'page' | 'width' | 'height'>,
+) {
+  const anchor = { ...paperMarker({ issuanceId: manifest.issuanceId, page: sheet.page }), attemptId: factId(attemptId), paperRev: manifest.paperRev, layoutHash: manifest.layoutHash };
+  const right = sheet.width - markerInset - markerSize;
+  const bottom = sheet.height - markerInset - markerSize;
+  return ([[markerInset, markerInset], [right, markerInset], [right, bottom], [markerInset, bottom]] as const)
+    .map(([x, y], corner) => ({ x, y, size: markerSize, text: encodePdfMarker(anchor, corner) }));
 }
 
 function wrapped(text: string, width: number, size: number) {
   const rows: string[] = [];
-  let row = '', used = 0;
+  let row = '';
+  let used = 0;
   for (const char of text.replace(/\r/g, '')) {
     const units = /[ -~]/.test(char) ? 0.62 : 1;
     if (char === '\n' || (row && used + units > width / size)) {
@@ -170,50 +164,40 @@ function placePage(sheet: PrintPage, title: string, indices: Map<string, number>
   const addContent = (blocks: readonly PdfContent[], left: number, top: number, span: number) => {
     let y = top;
     for (const block of blocks) {
-      switch (block.kind) {
-        case 'text':
-          y = addText(block.text, left, y, span);
-          break;
-        case 'formula':
-          y = addText(block.text, left + 8, y + 2, span - 8) + 4;
-          break;
-        case 'table':
-          y = addTable(block.rows, left, y, span);
-          break;
-        case 'image': {
-          const height = Math.min(144, span * 0.6);
-          images.push({ bbox: [left, y, left + span, y + height], crop: block.crop });
+      if (block.kind === 'text' || block.kind === 'formula') {
+        y = block.kind === 'text'
+          ? addText(block.text, left, y, span)
+          : addText(block.text, left + 8, y + 2, span - 8) + 4;
+      } else if (block.kind === 'table') y = addTable(block.rows, left, y, span);
+      else {
+        const height = Math.min(144, span * 0.6);
+        const bbox: PaperBox = [left, y, left + span, y + height];
+        if (block.kind === 'image') {
+          images.push({ bbox, crop: block.crop });
           y = addText(block.alt, left, y + height + 4, span, 9);
-          break;
-        }
-        case 'drawing': {
-          const height = Math.min(144, span * 0.6);
-          drawings.push({ bbox: [left, y, left + span, y + height], drawing: block.drawing });
+        } else if (block.kind === 'drawing') {
+          drawings.push({ bbox, drawing: block.drawing });
           y += height + 4;
-          break;
         }
       }
     }
     return y;
   };
   const headingEnd = addText(title, 76, 33, pageWidth - 152, 14);
-  const joinRows = (lines: readonly string[]) => lines.map(line => line.endsWith('\n') ? line : `${line}\n`).join('').trim();
   const start = addText(continuations.join('\n'), margin, Math.max(88, headingEnd + 8), pageWidth - 2 * margin, 10);
   const materialEnd = addContent(material, margin, start, compound ? 242 : width);
   let y = compound ? start : materialEnd;
   for (const [itemId, question] of questions) {
     const index = indices.get(itemId);
     if (index === undefined) throw new AnchoredPdfError('纸卷题位无效。');
-    const prompt = joinRows(question.chunks);
+    const prompt = question.chunks.map(line => (line.endsWith('\n') ? line : `${line}\n`)).join('').trim();
     const part = /^\s*[（(](\d{1,2})[)）]/.exec(prompt)?.[1];
     y = addContent(question.content, x, addText(part ? prompt : `${index}. ${prompt}`, x, y, width), width) + 6;
-    const specs: readonly PdfSlotSpec[] = question.slots.length ? question.slots : [{ slotId: 'answer' }];
-    for (const spec of specs) {
+    for (const spec of question.slots.length ? question.slots : [{ slotId: 'answer' }]) {
       const number = spec.label ? `${index}${spec.label}` : part ? `(${part})` : String(index);
       if (spec.label) y = addText(spec.label, x, y, width);
       const height = spec.diagram ? 132 : 76;
-      const bbox: PaperBox = [x, y, x + width, y + height];
-      const base = { itemId, slotId: spec.slotId, number, index, page, bbox };
+      const base = { itemId, slotId: spec.slotId, number, index, page, bbox: [x, y, x + width, y + height] as PaperBox };
       slots.push(spec.diagram ? { ...base, slotKind: 'diagram_overlay', diagram: spec.diagram } : { ...base, slotKind: 'answer' });
       y += height + 13;
     }
@@ -223,11 +207,14 @@ function placePage(sheet: PrintPage, title: string, indices: Map<string, number>
   if (height > 2400) throw new AnchoredPdfError('这一页内容过多，请减小纸卷每页行数后重新发行。');
   addText('草稿区', margin, scratch, width, 10);
   addText(String(page), pageWidth / 2 - 6, height - 37, 40, 10);
-  return { page, width: pageWidth, height, text, slots, ...(rules.length ? { rules } : {}),
-    ...(images.length ? { images } : {}), ...(drawings.length ? { drawings } : {}) };
+  return {
+    page, width: pageWidth, height, text, slots,
+    ...(rules.length ? { rules } : {}),
+    ...(images.length ? { images } : {}),
+    ...(drawings.length ? { drawings } : {}),
+  };
 }
 
-/** Keep a reading passage next to the first questions that consume it. */
 export function anchoredPdfPages(pieces: readonly PdfPrintPiece[]) {
   const pages: PrintPage[] = [];
   let contents: PdfPrintPiece[] = [];
@@ -254,9 +241,10 @@ export function anchoredPdfPages(pieces: readonly PdfPrintPiece[]) {
         contents.push({ blockId: material.blockId, itemId: null, text: continuation, continuation });
       } else {
         materialPages.set(material.blockId, { page: pages.length + 1, number });
-        contents.push({ ...material, pdfContent: [
-          { kind: 'text', text: `材料 ${number}` }, ...(material.pdfContent ?? [{ kind: 'text', text: material.text }]),
-        ] });
+        contents.push({
+          ...material,
+          pdfContent: [{ kind: 'text', text: `材料 ${number}` }, ...(material.pdfContent ?? [{ kind: 'text', text: material.text }])],
+        });
       }
     }
     contents.push(piece);
@@ -283,16 +271,15 @@ export async function pageLayoutManifest(input: {
   readonly title: string;
   readonly pages: readonly PrintPage[];
 }): Promise<PageLayoutManifest> {
-  if (input.pages.length === 0 || input.pages.length > anchoredPdfMaxPages)
-    throw new AnchoredPdfError('PDF 卷面页数超出支持范围。');
+  if (input.pages.length === 0 || input.pages.length > anchoredPdfMaxPages) throw new AnchoredPdfError('PDF 卷面页数超出支持范围。');
   const indices = new Map<string, number>();
-  const body = { version: anchoredPdfVersion, issuanceId: input.issuanceId, paperRev: input.paperRev,
-    pages: input.pages.map(page => placePage(page, input.title, indices)) } as const;
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(body)));
-  return { ...body, layoutHash: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('') };
+  const body = {
+    version: anchoredPdfVersion, issuanceId: input.issuanceId, paperRev: input.paperRev,
+    pages: input.pages.map(page => placePage(page, input.title, indices)),
+  } as const;
+  return { ...body, layoutHash: await sha256Hex(JSON.stringify(body)) };
 }
 
-/** Project learner-visible workbook response slots. Diagram coordinates are normalized to the slot. */
 export function anchoredWorkbookSlots(item: Record<string, unknown> | undefined, interaction: unknown, diagramOverlay?: unknown): readonly PdfSlotSpec[] {
   const rows = Array.isArray(item?.slots) ? item.slots.map(captureObject) : [];
   const view = interaction === undefined ? undefined : captureObject(interaction);
@@ -302,11 +289,15 @@ export function anchoredWorkbookSlots(item: Record<string, unknown> | undefined,
   const responseSlots = rows.length || !authored ? rows : [{ slotId: 'answer' }];
   const slots = responseSlots.flatMap((row, index): PdfSlotSpec[] => {
     if (typeof row.slotId !== 'string') return [];
-    return [{ slotId: row.slotId, ...(rows.length > 1 ? { label: `(${index + 1})` } : {}),
-      ...(diagram && (target === row.slotId || (target === undefined && index === 0)) ? { diagram } : {}) }];
+    return [{
+      slotId: row.slotId,
+      ...(rows.length > 1 ? { label: `(${index + 1})` } : {}),
+      ...(diagram && (target === row.slotId || (target === undefined && index === 0)) ? { diagram } : {}),
+    }];
   });
-  if (authored && diagram && typeof target === 'string' && !slots.some(slot => slot.slotId === target))
+  if (authored && diagram && typeof target === 'string' && !slots.some(slot => slot.slotId === target)) {
     return [...slots, { slotId: target, diagram }].map((slot, index) => ({ ...slot, label: `(${index + 1})` }));
+  }
   return responseSlots.length ? slots : diagram ? [{ slotId: 'answer', diagram }] : [];
 }
 

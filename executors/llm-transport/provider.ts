@@ -1,30 +1,29 @@
-import { readBoundedText } from './bounded-response.ts';
-import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
+import { createHash } from 'node:crypto';
+import { readBoundedText } from '@mangekyo/executor-connectors/http';
+import { isRecord } from '@mangekyo/kernel';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
 import type { ModelCapabilities } from './model-discovery.ts';
+import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
-import { createHash } from 'node:crypto';
 import {
   classifyFatalProviderError,
   createStreamWatchdog,
+  DEFAULT_IDLE_MS,
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_BASE_MS,
-  normalizeWatchdogMs,
   DEFAULT_TTFT_MS,
-  DEFAULT_IDLE_MS,
+  normalizeWatchdogMs,
   retryBackoffMs,
   runWithWatchdog,
   sleepWithAbort,
+  type StreamWatchdog,
 } from './stream-watchdog.ts';
 
-export const teachingProfile = { model: 'auto/deepseek-v4.1-flash', reasoningEffort: 'high' } as const;
-const teachingModelAliases = new Set([
-  'lobster/deepseek-flash',
-  'loomy/deepseek-v4-flash-1017',
-  'raccoon/sn-deepseek-v4-1-flash-1017',
-]);
-const teachingModelPattern = /(?:^|\/)(?:auto-)?deepseek-v4[.-]1-flash(?:-\d{4}-?\d{2}-?\d{2})?$/i;
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
+const versionSuffix = /^(?:[-@:.](?:latest|\d{4}-?\d{2}-?\d{2}|\d{8}|v\d+(?:\.\d+)*))$/i;
+const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
+const nonRetryableProtocolError =
+  /Unexpected completion channel|Completion (content|event|line|stream) too large|Tool call too large|Invalid (completion usage|tool call|tool argument|tool input|content block)|Tool call after completion|Content after completion|Unusable completion/i;
 
 export type ChatContentPart =
   | { readonly type: 'text'; readonly text: string }
@@ -35,19 +34,14 @@ export type ChatMessageContent = string | readonly ChatContentPart[] | null;
 export type TeachingProvider = {
   baseUrl: string;
   apiKey?: string | undefined;
-  /** Wire protocol. The default remains OpenAI-compatible chat completions. */
   protocol?: 'openai' | 'anthropic' | undefined;
-  /** A custom route's own model. The default is the fixed DeepSeek profile. */
   model?: string | undefined;
-  /** Reasoning level passed through to the selected route; 'default' omits it. */
   reasoningEffort?: string | undefined;
-  /** Model capabilities (context window, max output, vision/reasoning/tools) from discovery or catalog. */
   capabilities?: ModelCapabilities | undefined;
 };
 
-export type LlmProvider = TeachingProvider;
 export type TeachingProfile = { model: string; reasoningEffort: string };
-export type LlmProfile = TeachingProfile;
+export type ModelAliasMap = ReadonlyMap<string, ReadonlySet<string>>;
 
 export type CompletionTransport = (
   endpoint: string,
@@ -84,7 +78,6 @@ export class LlmTransportError extends Error {
 
 export { LlmTransportError as TeachingError };
 
-/** Failure created at the HTTP boundary, including a status carried through the effect ledger. */
 export class ProviderTransportFailure extends LlmTransportError {
   constructor(code: 'provider_unavailable' | 'provider_timeout', message: string, readonly httpStatus?: number) {
     super(code, message);
@@ -104,16 +97,68 @@ export function providerIdentifier(value: unknown, apiKey: string | undefined): 
   return undefined;
 }
 
+export function resolveDefaultTeachingProfile(env: NodeJS.ProcessEnv = process.env): TeachingProfile {
+  const configuredModel = env.MANGEKYO_DEFAULT_MODEL?.trim();
+  const configuredEffort = env.MANGEKYO_DEFAULT_REASONING_EFFORT?.trim();
+  return {
+    model: configuredModel && providerIdentifier(configuredModel, undefined) ? configuredModel : 'default',
+    reasoningEffort: configuredEffort && reasoningEffortPattern.test(configuredEffort) ? configuredEffort : 'high',
+  };
+}
+
+export const teachingProfile: Readonly<TeachingProfile> = resolveDefaultTeachingProfile();
+
+/**
+ * Parse configurable model alias map from `MANGEKYO_MODEL_ALIASES`:
+ * - JSON object: `{"canonical":["alias1","alias2"]}` or `{"alias":"canonical"}`
+ * - Semicolon list: `canonical=alias1,alias2;other=alias3`
+ */
+export function resolveModelAliases(raw: string | undefined = process.env.MANGEKYO_MODEL_ALIASES): ModelAliasMap {
+  const map = new Map<string, Set<string>>();
+  const add = (canonical: string, alias: string) => {
+    const c = canonical.trim();
+    const a = alias.trim();
+    if (!c || !a) return;
+    let set = map.get(c);
+    if (!set) {
+      set = new Set();
+      map.set(c, set);
+    }
+    set.add(a);
+  };
+  const trimmed = raw?.trim();
+  if (!trimmed) return map;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (isRecord(parsed)) {
+        for (const [key, value] of Object.entries(parsed)) {
+          if (typeof value === 'string') add(value, key);
+          else if (Array.isArray(value)) {
+            for (const entry of value) {
+              if (typeof entry === 'string') add(key, entry);
+            }
+          }
+        }
+      }
+    } catch { /* ignore malformed alias map */ }
+    return map;
+  }
+  for (const segment of trimmed.split(';')) {
+    const eq = segment.indexOf('=');
+    if (eq <= 0) continue;
+    const canonical = segment.slice(0, eq).trim();
+    for (const alias of segment.slice(eq + 1).split(',')) add(canonical, alias);
+  }
+  return map;
+}
+
 export function providerProtocol(provider: TeachingProvider): 'openai' | 'anthropic' {
   if (provider.protocol === undefined) return 'openai';
   if (provider.protocol === 'openai' || provider.protocol === 'anthropic') return provider.protocol;
   throw new LlmTransportError('provider_configuration', '教学模型协议无效。');
 }
 
-/**
- * Resolve model and gate `reasoningEffort` against capabilities (`supportsReasoning`
- * and remote/catalog `reasoningLevels`). `'default'` omits `reasoning_effort`.
- */
 export function profileFor(provider: TeachingProvider): TeachingProfile {
   const model = provider.model ?? teachingProfile.model;
   if (!providerIdentifier(model, provider.apiKey)) {
@@ -154,51 +199,42 @@ export function providerEndpoint(provider: TeachingProvider): string {
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。');
   }
-  const suffix = providerProtocol(provider) === 'anthropic' ? '/messages' : '/chat/completions';
+  const protocol = providerProtocol(provider);
+  const suffix = protocol === 'anthropic' ? '/messages' : '/chat/completions';
   const path = url.pathname.replace(/\/+$/, '');
-  const base = path || (providerProtocol(provider) === 'anthropic' ? '/v1' : '');
+  const base = path || (protocol === 'anthropic' ? '/v1' : '');
   url.pathname = path.endsWith(suffix) ? path : `${base}${suffix}`;
   return url.href;
 }
 
-function isDefaultTeachingModel(model: string): boolean {
-  return teachingModelAliases.has(model) || teachingModelPattern.test(model);
-}
-
-const versionSuffix = /^(?:[-@:.](?:latest|\d{4}-?\d{2}-?\d{2}|\d{8}|v\d+(?:\.\d+)*))$/i;
-
 function sameModelFamily(reported: string, requested: string): boolean {
   if (reported === requested) return true;
-  const requestedNamespace = requested.slice(0, requested.lastIndexOf('/') + 1);
-  const reportedNamespace = reported.slice(0, reported.lastIndexOf('/') + 1);
-  if (requestedNamespace && reportedNamespace && reportedNamespace !== requestedNamespace) return false;
-  const name = reported.slice(reportedNamespace.length);
-  const alias = requested.slice(requestedNamespace.length);
+  const requestedNs = requested.slice(0, requested.lastIndexOf('/') + 1);
+  const reportedNs = reported.slice(0, reported.lastIndexOf('/') + 1);
+  if (requestedNs && reportedNs && reportedNs !== requestedNs) return false;
+  const name = reported.slice(reportedNs.length);
+  const alias = requested.slice(requestedNs.length);
   if (name === alias) return true;
   const family = alias.replace(/-latest$/i, '');
   return !/-\d{4}-?\d{2}-?\d{2}$/i.test(alias) && name.startsWith(family) && versionSuffix.test(name.slice(family.length));
 }
 
-export function verifyTeachingModel(model: unknown, apiKey: string | undefined, requestedModel?: string): string {
+export function verifyTeachingModel(
+  model: unknown,
+  apiKey: string | undefined,
+  requestedModel?: string,
+  aliases: ModelAliasMap = resolveModelAliases(),
+): string {
   const reported = providerIdentifier(model, apiKey);
-  const requested = requestedModel === undefined ? undefined : providerIdentifier(requestedModel, apiKey);
-  if (requestedModel !== undefined && !requested) {
+  const requested = providerIdentifier(requestedModel ?? teachingProfile.model, apiKey);
+  if (!requested) {
     throw new LlmTransportError('provider_configuration', '教学模型名称无效。');
   }
-  if (!reported || (requested === undefined || isDefaultTeachingModel(requested)
-    ? !isDefaultTeachingModel(reported)
-    : !sameModelFamily(reported, requested))) {
-    if (requested !== undefined && !isDefaultTeachingModel(requested)) {
-      throw new LlmTransportError('provider_response', `服务返回的模型与请求的 ${requested} 不一致。`);
-    }
-    throw new LlmTransportError('provider_response', '服务返回的模型与固定的 DeepSeek 4.1 Flash 不一致。');
+  if (!reported || (!sameModelFamily(reported, requested) && aliases.get(requested)?.has(reported) !== true)) {
+    throw new LlmTransportError('provider_response', `服务返回的模型与请求的 ${requested} 不一致。`);
   }
   return reported;
 }
-
-const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
-const nonRetryableProtocolError =
-  /Unexpected completion channel|Completion (content|event|line|stream) too large|Tool call too large|Invalid (completion usage|tool call|tool argument|tool input|content block)|Tool call after completion|Content after completion|Unusable completion/i;
 
 class ProviderHookFailure {
   constructor(readonly error: unknown) {}
@@ -213,6 +249,30 @@ function guardHook<Args extends unknown[], Result>(hook: (...args: Args) => Resu
     } catch (error) {
       throw new ProviderHookFailure(error);
     }
+  };
+}
+
+function buildTrackedHooks(hooks: ProviderHooks, watchdog: StreamWatchdog, guarded: boolean): ProviderHooks {
+  if (guarded) {
+    return {
+      ...hooks,
+      onActivity: guardHook(() => {
+        watchdog.touch();
+        hooks.onActivity?.();
+      }),
+      ...(hooks.model ? { model: guardHook(hooks.model) } : {}),
+      ...(hooks.content ? { content: guardHook(hooks.content) } : {}),
+      ...(hooks.thinking ? { thinking: guardHook(hooks.thinking) } : {}),
+      ...(hooks.toolCallsStart ? { toolCallsStart: guardHook(hooks.toolCallsStart) } : {}),
+    };
+  }
+  return {
+    ...hooks,
+    onActivity() { watchdog.touch(); hooks.onActivity?.(); },
+    model(value) { watchdog.touch(); hooks.model?.(value); },
+    async thinking(delta) { watchdog.touch(); await hooks.thinking?.(delta); },
+    async toolCallsStart(call) { watchdog.touch(); await hooks.toolCallsStart?.(call); },
+    async content(text) { watchdog.touch(); await hooks.content?.(text); },
   };
 }
 
@@ -234,14 +294,7 @@ export async function postWatchedCompletion<T>(
 
   for (let attempt = 0; ; attempt++) {
     const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
-    const trackedHooks: ProviderHooks = {
-      ...hooks,
-      onActivity: guardHook(() => { watchdog.touch(); hooks.onActivity?.(); }),
-      ...(hooks.model ? { model: guardHook(hooks.model) } : {}),
-      ...(hooks.content ? { content: guardHook(hooks.content) } : {}),
-      ...(hooks.thinking ? { thinking: guardHook(hooks.thinking) } : {}),
-      ...(hooks.toolCallsStart ? { toolCallsStart: guardHook(hooks.toolCallsStart) } : {}),
-    };
+    const trackedHooks = buildTrackedHooks(hooks, watchdog, true);
     let retryReason: string | undefined;
     let retryAfter: string | null = null;
     let finalOutcome: { kind: 'throw'; error: LlmTransportError } | { kind: 'reject'; status: number } | undefined;
@@ -255,7 +308,6 @@ export async function postWatchedCompletion<T>(
           return {};
         }
       };
-      // A dispatch rejection is an authorization failure, separate from retryable network failures.
       const { response } = await (hooks.dispatchRequest ? hooks.dispatchRequest(send) : send());
       if (!response) {
         if (externalSignal?.aborted) throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));
@@ -264,9 +316,7 @@ export async function postWatchedCompletion<T>(
           : new ProviderTransportFailure('provider_unavailable', '暂时无法连接教学模型。');
         retryReason = err.message;
         finalOutcome = { kind: 'throw', error: err };
-      }
-
-      if (response && !response.ok) {
+      } else if (!response.ok) {
         const snippet = await readBoundedText(response, 4096).catch(() => '');
         const fatal = classifyFatalProviderError(response.status, snippet);
         if (fatal) return { rejectedHttpStatus: response.status, rejectedReason: fatal };
@@ -276,7 +326,7 @@ export async function postWatchedCompletion<T>(
         finalOutcome = response.status === 429
           ? { kind: 'reject', status: 429 }
           : { kind: 'throw', error: new ProviderTransportFailure('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status) };
-      } else if (response) {
+      } else {
         try {
           const readPromise = read(response, trackedHooks);
           return externalSignal?.aborted
@@ -295,8 +345,10 @@ export async function postWatchedCompletion<T>(
             console.error(`[llm-transport] ${logTag}:`, rawMsg);
             throw new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
           }
-          const err = error instanceof LlmTransportError ? error
-            : watchdog.signal.aborted ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
+          const err = error instanceof LlmTransportError
+            ? error
+            : watchdog.signal.aborted
+              ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
               : (console.error(`[llm-transport] ${logTag}:`, rawMsg), new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。'));
           retryReason = err.message;
           finalOutcome = { kind: 'throw', error: err };
@@ -348,52 +400,43 @@ export async function requestCompletion(
 }
 
 /**
- * OpenAI-compatible prefix-cache topology (MAN-30): stable-sort system messages
- * so static constitution bytes always precede dynamic turn-scoped content, strip
- * the internal `cache` wire marker, and attach a deterministic `prompt_cache_key`
- * derived from the static system prefix for router affinity. The key is omitted
- * when capabilities explicitly deny prompt caching; absent capability evidence
- * still sends it because official endpoints ignore unknown top-level fields.
- * Malformed bodies pass through unchanged rather than masking producer errors.
+ * OpenAI-compatible prefix-cache topology (MAN-30): keep static system bytes at head,
+ * fold dynamic system content into the newest user turn, strip internal `cache` marker,
+ * and attach deterministic `prompt_cache_key` when caching is not explicitly denied.
  */
 export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProvider): string {
   let parsed: Record<string, unknown>;
   try {
     const value: unknown = JSON.parse(body);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return body;
-    parsed = value as Record<string, unknown>;
+    if (!isRecord(value)) return body;
+    parsed = value;
   } catch {
     return body;
   }
   if (!Array.isArray(parsed.messages)) return body;
-  type WireMessage = Record<string, unknown>;
-  const messages = parsed.messages.filter(
-    (item): item is WireMessage => Boolean(item && typeof item === 'object' && !Array.isArray(item)),
-  );
+  const messages = parsed.messages.filter(isRecord);
   if (messages.length !== parsed.messages.length) return body;
-  // Automatic prefix caches match byte-for-byte from position zero, so volatile
-  // dynamic system content must move out of the system head into the newest
-  // user-turn tail; otherwise one changing line zeroes the whole cached prefix.
-  const dynamicSystemTexts: string[] = [];
-  const annotated = messages.map(message => {
+
+  const staticSystems: Record<string, unknown>[] = [];
+  const dynamicSystems: Record<string, unknown>[] = [];
+  const conversation: Record<string, unknown>[] = [];
+  for (const message of messages) {
     const dynamic = message.role === 'system' && message.cache === 'dynamic';
-    const { cache: _cache, ...rest } = message;
-    return { wire: rest as WireMessage, dynamic };
-  });
-  const staticSystems = annotated.filter(m => m.wire.role === 'system' && !m.dynamic).map(m => m.wire);
-  const dynamicSystems = annotated.filter(m => m.dynamic);
-  const conversation = annotated.filter(m => m.wire.role !== 'system').map(m => m.wire);
-  for (const entry of dynamicSystems) {
-    if (typeof entry.wire.content === 'string' && entry.wire.content.trim()) dynamicSystemTexts.push(entry.wire.content);
+    const { cache: _cache, ...wire } = message;
+    if (wire.role !== 'system') conversation.push(wire);
+    else if (dynamic) dynamicSystems.push(wire);
+    else staticSystems.push(wire);
   }
-  const ordered: WireMessage[] = [...staticSystems, ...conversation];
-  if (dynamicSystemTexts.length) {
-    const dynamicText = dynamicSystemTexts.join('\n\n');
+  const dynamicTexts = dynamicSystems
+    .map(m => m.content)
+    .filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+  const ordered: Record<string, unknown>[] = [...staticSystems, ...conversation];
+  if (dynamicTexts.length) {
+    const dynamicText = dynamicTexts.join('\n\n');
     const lastUser = conversation.findLast(message => message.role === 'user');
     if (!lastUser) {
-      ordered.splice(staticSystems.length, 0, ...dynamicSystems.map(m => m.wire));
+      ordered.splice(staticSystems.length, 0, ...dynamicSystems);
     } else if (conversation.at(-1)?.role === 'tool') {
-      // Keep the tool response last and preserve its pairing with the assistant call.
       lastUser.content = typeof lastUser.content === 'string'
         ? `${lastUser.content}\n\n${dynamicText}`
         : Array.isArray(lastUser.content)
@@ -404,23 +447,18 @@ export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProv
     }
   }
   const staticPrefix = staticSystems
-    .filter(message => typeof message.content === 'string')
-    .map(message => message.content as string)
+    .map(message => message.content)
+    .filter((c): c is string => typeof c === 'string')
     .join('\n\n');
   const out: Record<string, unknown> = { ...parsed, messages: ordered };
   delete out.cache_ttl;
-  if (
-    out.prompt_cache_key === undefined &&
-    staticPrefix.length >= 256 &&
-    provider?.capabilities?.supportsPromptCaching !== false
-  ) {
+  if (out.prompt_cache_key === undefined && staticPrefix.length >= 256 && provider?.capabilities?.supportsPromptCaching !== false) {
     const digest = createHash('sha256').update(JSON.stringify([parsed.model, parsed.tools, staticPrefix])).digest('hex').slice(0, 24);
     out.prompt_cache_key = `mgy:${digest}`;
   }
   return JSON.stringify(out);
 }
 
-/** Invoke either a custom CompletionTransport under a stream watchdog or the default requestCompletion. */
 export async function invokeWatchedCompletion(
   endpoint: string,
   body: string,
@@ -435,19 +473,13 @@ export async function invokeWatchedCompletion(
     return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   }
   checkCompletionRequest(provider, body);
-  const ttftMs = normalizeWatchdogMs(hooks.ttftMs, DEFAULT_TTFT_MS);
-  const idleMs = normalizeWatchdogMs(hooks.idleMs, DEFAULT_IDLE_MS);
-  const watchdog = createStreamWatchdog({ ttftMs, idleMs, signal: externalSignal });
-  const trackedHooks: ProviderHooks = {
-    ...hooks,
-    onActivity() { watchdog.touch(); hooks.onActivity?.(); },
-    model(v) { watchdog.touch(); hooks.model?.(v); },
-    async thinking(d) { watchdog.touch(); await hooks.thinking?.(d); },
-    async toolCallsStart(c) { watchdog.touch(); await hooks.toolCallsStart?.(c); },
-    async content(t) { watchdog.touch(); await hooks.content?.(t); },
-  };
+  const watchdog = createStreamWatchdog({
+    ttftMs: normalizeWatchdogMs(hooks.ttftMs, DEFAULT_TTFT_MS),
+    idleMs: normalizeWatchdogMs(hooks.idleMs, DEFAULT_IDLE_MS),
+    signal: externalSignal,
+  });
   return runWithWatchdog(
-    transport(endpoint, body, provider.apiKey, clientRequestId, trackedHooks, provider, watchdog.signal),
+    transport(endpoint, body, provider.apiKey, clientRequestId, buildTrackedHooks(hooks, watchdog, false), provider, watchdog.signal),
     watchdog,
     (_, message) => new ProviderTransportFailure('provider_timeout', message),
     subject,

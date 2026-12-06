@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { noop, parseTriageResponse, response, TriageResponseError } from './research-triage-policy.ts';
-import { loadTriageFixtures, scoreTriageFixture, scoreTriageFixtures } from './research-triage-fixtures.ts';
-import { parseTriageSnapshot } from './research-triage-snapshot.ts';
+import { loadTriageFixtures, parseTriageSnapshot, scoreTriageFixture, scoreTriageFixtures } from './fixtures/research-triage-fixtures.ts';
 
-const fixtureUrl = new URL('./research-triage-fixtures.json', import.meta.url);
+const fixtureUrl = new URL('./fixtures/research-triage-fixtures.json', import.meta.url);
 const validResponse = response(noop);
 const firstTodo = '01K7TRJAGE0000000000000001';
 const secondTodo = '01K7TRJAGE0000000000000002';

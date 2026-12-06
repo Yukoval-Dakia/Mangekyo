@@ -57,22 +57,6 @@ export type TodoDeferral = { status: 'not_dispatched'; reason: string; retryAtMs
 type Eligibility = (spec: TodoSpec, route: string | null) => Promise<boolean | TodoDeferral>;
 
 export async function migrateWorkingState(tx: DbQuery) {
-  await tx.query(`CREATE TABLE working_todos (
-    learner_id text NOT NULL REFERENCES learners(id),
-    todo_id text NOT NULL,
-    dedup_key text NOT NULL,
-    spec jsonb NOT NULL,
-    revision integer NOT NULL DEFAULT 1 CHECK (revision > 0),
-    state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','dispatched','completed','cancelled','failed')),
-    chain_id text NOT NULL,
-    hop_count integer NOT NULL CHECK (hop_count BETWEEN 0 AND ${maxTodoHops}),
-    registered_tick bigint NOT NULL,
-    result_id text,
-    PRIMARY KEY (learner_id, todo_id),
-    CHECK ((state = 'completed') = (result_id IS NOT NULL))
-  )`);
-  await tx.query(`CREATE UNIQUE INDEX working_todos_active ON working_todos (learner_id, dedup_key)
-    WHERE state IN ('pending','dispatched')`);
   await tx.query(`CREATE TABLE working_todo_events (
     learner_id text NOT NULL REFERENCES learners(id),
     event_type text NOT NULL,

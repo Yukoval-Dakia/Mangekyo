@@ -88,11 +88,6 @@
     line-height: 1.6;
   }
 
-  .me-v2-alert {
-    font-size: var(--type-body-sm);
-    color: var(--error);
-  }
-
   .me-v2-goal-title-row {
     display: flex;
     align-items: center;
@@ -167,7 +162,6 @@
   }
 
   .me-v2-routes,
-  .me-v2-kv-list,
   .about-updates-history {
     list-style: none;
     margin: 0;
@@ -177,7 +171,6 @@
   }
 
   .me-v2-routes li,
-  .me-v2-kv-list div,
   .about-updates-history li {
     display: flex;
     justify-content: space-between;
@@ -191,15 +184,8 @@
   }
 
   .me-v2-routes span,
-  .me-v2-kv-list dt,
   .about-updates-history small {
     color: var(--on-surface-variant);
-  }
-
-  .me-v2-kv-list dd {
-    margin: 0;
-    font-weight: 620;
-    font-variant-numeric: tabular-nums;
   }
 
   .about-updates-history li[data-active="true"] {

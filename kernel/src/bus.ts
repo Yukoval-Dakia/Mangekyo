@@ -1,3 +1,4 @@
+import { createGuidedToolError } from '../../packages/contracts/tool-error.ts';
 import type { Actor, CommandHandler } from './commands/contracts.ts';
 import { classifyKernelError, isFactUnavailable } from './commands/errors.ts';
 import { listActiveFactsByTypes } from './commands/fact-queries.ts';
@@ -106,34 +107,16 @@ async function incidentEdgeIds(tx: ReadTransaction, type: string, purpose: strin
   return rows.map(row => row.id);
 }
 
-function trimToolMessage(message: string): string {
-  const clean = message.trim() || '请求未能完成。';
-  return [...clean.toWellFormed()].slice(0, 60).join('');
-}
-
 export function createToolError(
   code: ToolErrorCode,
   message: string,
   next: { readonly tool: string; readonly args: JsonObject },
   candidates: readonly string[] = [],
 ): ToolError {
-  const base = { ok: false as const, message: trimToolMessage(message), next };
-  return code === 'not_found'
-    ? { ...base, code, candidates: candidates.slice(0, 8) }
-    : { ...base, code };
+  return createGuidedToolError(code, message, next, candidates);
 }
 
-export function mergeStickyOverlay(
-  overlay: JsonObject | undefined,
-  stickyOverrides: JsonObject | undefined,
-): JsonObject {
-  if (!overlay && !stickyOverrides) return {};
-  if (!overlay) return { ...stickyOverrides };
-  if (!stickyOverrides) return { ...overlay };
-  return { ...overlay, ...stickyOverrides };
-}
-
-export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (a.length === 0 || a.length !== b.length) return 0;
   let dot = 0;
   let normA = 0;
@@ -416,7 +399,7 @@ function readScope<T, Preset extends string>(
           const stickyPart = (opened.snapshot.value && typeof opened.snapshot.value === 'object' && !Array.isArray(opened.snapshot.value))
             ? ((opened.snapshot.value as Record<string, unknown>).stickyOverrides as JsonObject | undefined)
             : undefined;
-          item = { ...(item as Record<string, unknown>), overlay: mergeStickyOverlay(liveOverlay, stickyPart) } as T;
+          item = { ...(item as Record<string, unknown>), overlay: { ...liveOverlay, ...stickyPart } } as T;
         }
       }
       witnesses.push(opened.witness);

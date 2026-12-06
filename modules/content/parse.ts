@@ -1,12 +1,32 @@
-import { factId, type Revision } from '@mangekyo/kernel';
+import { factId, type Revision, type Tick } from '@mangekyo/kernel';
+
+export const ulidPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const isoPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const decimalNumberPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
+const fractionNumberPattern = /^([+-]?\d+)\s*\/\s*(\d+)$/;
+const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
+
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+export const isStrictPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+export const storable = (value: unknown): value is string =>
+  typeof value === 'string' && value.isWellFormed() && !value.includes('\u0000');
+export const optionalKey = (value: unknown): string | null => (value === null ? null : key(value));
+export const pageId = (value: unknown) => factId(text(value, '事实标识'));
+export const hasPurpose = (purposes: readonly string[], purpose: string): boolean =>
+  purposes.includes(purpose) || purposes.includes('all');
+export const normalizeTextKey = (raw: string): string => raw.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+export const safeSlice = (value: string, maxChars: number): string => Array.from(value).slice(0, maxChars).join('');
 
 export function record(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('教材数据必须是对象。');
-  return value as Record<string, unknown>;
+  if (!isPlainObject(value)) throw new Error('教材数据必须是对象。');
+  return value;
 }
 
 export function fields(value: Record<string, unknown>, ...keys: string[]): void {
-  if (Object.keys(value).some(key => !keys.includes(key))) throw new Error('教材数据含有未声明字段。');
+  if (Object.keys(value).some(k => !keys.includes(k))) throw new Error('教材数据含有未声明字段。');
 }
 
 export function list(value: unknown): readonly unknown[] {
@@ -15,9 +35,7 @@ export function list(value: unknown): readonly unknown[] {
 }
 
 export function text(value: unknown, label: string, allowEmpty = false): string {
-  if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\u0000') || (!allowEmpty && !value.trim())) {
-    throw new Error(`${label}无效。`);
-  }
+  if (!storable(value) || (!allowEmpty && !value.trim())) throw new Error(`${label}无效。`);
   return value;
 }
 
@@ -25,10 +43,6 @@ export function key(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(value)) throw new Error('教材标识无效。');
   return value;
 }
-
-export function optionalKey(value: unknown): string | null { return value === null ? null : key(value); }
-
-export function pageId(value: unknown) { return factId(text(value, '事实标识')); }
 
 export function revision(value: unknown): Revision {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 2_147_483_647) throw new Error('教材基版本无效。');
@@ -40,14 +54,80 @@ export function editSequence(value: unknown): number {
   return value;
 }
 
-const isoPattern = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+export function tick(value: unknown): Tick {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value) as Tick;
+  if (typeof value === 'string' && /^(?:0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n) return value as Tick;
+  throw new Error('来源访问代次无效。');
+}
+
+export function finiteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${label}必须是有限数值。`);
+  return value;
+}
+
+export function positiveInt(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`${label}必须是正整数。`);
+  return value;
+}
+
+export function nonNegativeFinite(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`${label}必须是非负有限数值。`);
+  return value;
+}
+
+export function intInRange(value: unknown, min: number, max: number, label: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) throw new Error(`${label}必须是 ${min}..${max} 内的整数。`);
+  return value;
+}
+
+export function unitInterval(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new Error(`${label}须在 0–1 之间。`);
+  return value;
+}
+
+export function uniqueList<T>(values: T[], keyOf: (value: T) => string, label: string): T[] {
+  if (new Set(values.map(keyOf)).size !== values.length) throw new Error(`${label}重复。`);
+  return values;
+}
+
+export function purposeList(value: unknown, label: string): string[] {
+  const purposes = value === undefined ? ['storage'] : list(value).map(entry => text(entry, '用途'));
+  if (!purposes.length || new Set(purposes).size !== purposes.length) throw new Error(`${label}无效。`);
+  return purposes;
+}
+
+export function dedupeStrings(items: readonly string[], caseInsensitive = false): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const clean = raw.trim();
+    const k = caseInsensitive ? clean.toLowerCase() : clean;
+    if (!clean || seen.has(k)) continue;
+    seen.add(k);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function charBigramJaccard(left: string, right: string, normalize = normalizeTextKey): number {
+  const grams = (raw: string) => {
+    const norm = normalize(raw);
+    if (!norm) return new Set<string>();
+    return norm.length <= 2 ? new Set([norm]) : new Set(Array.from({ length: norm.length - 1 }, (_, i) => norm.slice(i, i + 2)));
+  };
+  const a = grams(left);
+  const b = grams(right);
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const token of a) if (b.has(token)) inter += 1;
+  return inter / (a.size + b.size - inter);
+}
 
 export function requireIso(value: unknown, label: string): string {
   const match = typeof value === 'string' ? isoPattern.exec(value) : null;
   if (!match) throw new Error(`${label}不是合法的 ISO 时间戳。`);
-  const [year, month, day, hour, minute, second] = [
-    Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6]),
-  ];
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [number, number, number, number, number, number];
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
   const zone = match[7]!;
@@ -68,19 +148,12 @@ export function jsonDeepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
   if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
-      && left.every((entry, index) => jsonDeepEqual(entry, right[index]));
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((e, i) => jsonDeepEqual(e, right[i]));
   }
   const keys = Object.keys(left);
-  const read = (object: unknown, key: string) => (object as Record<string, unknown>)[key];
-  return keys.length === Object.keys(right).length
-    && keys.every(key => Object.hasOwn(right, key) && jsonDeepEqual(read(left, key), read(right, key)));
+  return keys.length === Object.keys(right).length && keys.every(k => Object.hasOwn(right, k) && jsonDeepEqual(Reflect.get(left, k), Reflect.get(right, k)));
 }
 
-/** Truncates by Unicode code points so surrogate pairs are never split. */
-export function safeSlice(value: string, maxChars: number): string { return Array.from(value).slice(0, maxChars).join(''); }
-
-/** Drops undefined-valued keys, matching the conditional-spread shape without per-key boilerplate. */
 export function compact<T extends Record<string, unknown>>(value: T): { [K in keyof T as undefined extends T[K] ? never : K]: T[K] } & {
   [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined>;
 };
@@ -89,31 +162,12 @@ export function compact(value: Record<string, unknown>) {
 }
 
 export type Rational = { readonly numerator: bigint; readonly denominator: bigint };
-const decimalNumberPattern = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
-const fractionNumberPattern = /^([+-]?\d+)\s*\/\s*(\d+)$/;
-const scientificMultiplier = /\s*(?:×|\*|·|\\times)\s*10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
-const barePower = /^([+-]?)10\s*\^\s*(?:\{\s*([+-]?\d+)\s*\}|([+-]?\d+))$/u;
 
-export function normalizeScientific(value: string): string {
-  return value.normalize('NFKC').trim().replace(/−/gu, '-')
+export const normalizeScientific = (value: string): string =>
+  value.normalize('NFKC').trim().replace(/−/gu, '-')
     .replace(scientificMultiplier, (_, braced: string | undefined, bare: string | undefined) => `e${braced ?? bare}`)
     .replace(barePower, (_, sign: string, braced: string | undefined, bare: string | undefined) => `${sign}1e${braced ?? bare}`);
-}
 
-export function numericAnswerRational(value: number | string): Rational | null {
-  if (typeof value === 'number') return rationalOf(value);
-  if (value.length > 2_000) return null;
-  const normalized = normalizeScientific(value);
-  if (!normalized.includes('/')) return rationalOf(normalized);
-  const [left, right, extra] = normalized.split('/');
-  if (left === undefined || right === undefined || extra !== undefined) return null;
-  const numerator = decimalRational(left), denominator = decimalRational(right);
-  if (!numerator || !denominator || denominator.numerator === 0n) return null;
-  return makeRational(numerator.numerator * denominator.denominator, numerator.denominator * denominator.numerator);
-}
-
-// Rationals are never normalized: exact comparisons and arithmetic stay correct under cross-multiplication,
-// and skipping the gcd keeps parsing linear in digit count. Only the denominator sign is canonicalized.
 function makeRational(numerator: bigint, denominator: bigint): Rational {
   if (denominator === 0n) throw new Error('有理分数的分母不能为 0。');
   return denominator < 0n ? { numerator: -numerator, denominator: -denominator } : { numerator, denominator };
@@ -130,7 +184,6 @@ function decimalRational(raw: string): Rational | null {
   return makeRational(coefficient * 10n ** BigInt(Math.max(0, shift)), 10n ** BigInt(Math.max(0, -shift)));
 }
 
-/** Exact decimal or `a/b` fraction parse; huge magnitudes stay exact instead of overflowing to Infinity. */
 export function rationalOf(value: number | string): Rational | null {
   if (typeof value === 'number') return Number.isFinite(value) ? decimalRational(String(value)) : null;
   const trimmed = value.trim();
@@ -141,23 +194,30 @@ export function rationalOf(value: number | string): Rational | null {
   return denominator === 0n ? null : makeRational(BigInt(fraction[1]!), denominator);
 }
 
-export function compareRationals(left: Rational, right: Rational): number {
+export function numericAnswerRational(value: number | string): Rational | null {
+  if (typeof value === 'number') return rationalOf(value);
+  if (value.length > 2_000) return null;
+  const normalized = normalizeScientific(value);
+  if (!normalized.includes('/')) return rationalOf(normalized);
+  const [left, right, extra] = normalized.split('/');
+  if (left === undefined || right === undefined || extra !== undefined) return null;
+  const numerator = decimalRational(left);
+  const denominator = decimalRational(right);
+  return numerator && denominator && denominator.numerator !== 0n
+    ? makeRational(numerator.numerator * denominator.denominator, numerator.denominator * denominator.numerator)
+    : null;
+}
+
+export const compareRationals = (left: Rational, right: Rational): number => {
   const diff = left.numerator * right.denominator - right.numerator * left.denominator;
   return diff < 0n ? -1 : diff > 0n ? 1 : 0;
-}
-
-export function addRationals(left: Rational, right: Rational): Rational {
-  return makeRational( left.numerator * right.denominator + right.numerator * left.denominator, left.denominator * right.denominator);
-}
-
-export function subtractRationals(left: Rational, right: Rational): Rational {
-  return addRationals(left, { numerator: -right.numerator, denominator: right.denominator });
-}
-
-export function absRational(value: Rational): Rational {
-  return value.numerator < 0n ? { numerator: -value.numerator, denominator: value.denominator } : value;
-}
-
+};
+export const addRationals = (left: Rational, right: Rational): Rational =>
+  makeRational(left.numerator * right.denominator + right.numerator * left.denominator, left.denominator * right.denominator);
+export const subtractRationals = (left: Rational, right: Rational): Rational =>
+  addRationals(left, { numerator: -right.numerator, denominator: right.denominator });
+export const absRational = (value: Rational): Rational =>
+  (value.numerator < 0n ? { numerator: -value.numerator, denominator: value.denominator } : value);
 export function rationalToNumber(value: Rational): number {
   const raw = Number(value.numerator) / Number(value.denominator);
   if (Number.isFinite(raw)) return raw;

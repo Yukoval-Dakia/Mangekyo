@@ -1,7 +1,4 @@
-import type { CommandHandler } from '../commands/contracts.ts';
-import { commandId, type LearnerId } from './ids.ts';
-import { stableId } from './random.ts';
-import type { CommandReceipt, Json, JsonObject, ValueSchema } from './types.ts';
+import type { JsonObject } from './types.ts';
 import type { LoadedModule } from '../loader.ts';
 
 export type DeclaredFactDescriptor = {
@@ -17,13 +14,12 @@ export type DeclaredSlotDescriptor = {
 export type DeclaredCommandDescriptor = {
   readonly module: string;
   readonly type: string;
-  readonly schema?: ValueSchema<unknown>;
 };
 
 export type DeclaredDeriverDescriptor = {
   readonly module: string;
   readonly name: string;
-  readonly version: number;
+  readonly version: string;
   readonly slot: string;
 };
 
@@ -59,14 +55,15 @@ export function deriveDeclarationSurface(modules: readonly LoadedModule[]) {
     for (const [type] of loaded.slots) {
       slots.set(type, { module: moduleName, type });
     }
-    for (const [type, decl] of loaded.commands) {
-      const schema = decl.schema && typeof (decl.schema as ValueSchema<unknown>).parse === 'function'
-        ? (decl.schema as ValueSchema<unknown>)
-        : undefined;
-      commands.set(type, { module: moduleName, type, ...(schema ? { schema } : {}) });
+    for (const [type] of loaded.commands) {
+      commands.set(type, { module: moduleName, type });
     }
     for (const [name, decl] of loaded.derivers) {
-      const version = typeof decl.version === 'number' ? decl.version : 1;
+      const version = typeof decl.version === 'string' && decl.version.length > 0
+        ? decl.version
+        : typeof decl.version === 'number'
+          ? String(decl.version)
+          : '1';
       const slot = typeof decl.slot === 'string' ? decl.slot : '';
       derivers.set(`${name}@${version}`, { module: moduleName, name, version, slot });
     }
@@ -86,13 +83,6 @@ export function deriveDeclarationSurface(modules: readonly LoadedModule[]) {
         .sort((a, b) => a.type.localeCompare(b.type)),
       derivers: [...derivers.values()].sort((a, b) => `${a.name}@${a.version}`.localeCompare(`${b.name}@${b.version}`)),
     };
-  }
-
-  function validateCommandInput(type: string, input: unknown): Json {
-    const command = commands.get(type);
-    if (!command) throw new Error(`Unknown declared command: ${type}`);
-    if (!command.schema) return input as Json;
-    return command.schema.parse(input) as Json;
   }
 
   function toToolCatalog(): readonly DeclarationToolEntry[] {
@@ -115,39 +105,13 @@ export function deriveDeclarationSurface(modules: readonly LoadedModule[]) {
       }));
   }
 
-  async function dispatchDeclaredCommand(
-    handle: CommandHandler,
-    request: {
-      readonly learner: LearnerId;
-      readonly actor: 'learner' | 'companion';
-      readonly purpose: string;
-      readonly type: string;
-      readonly requestId: string;
-      readonly input: unknown;
-      readonly deletionWatermark?: string;
-    },
-  ): Promise<CommandReceipt> {
-    const parsedInput = validateCommandInput(request.type, request.input);
-    return handle({
-      learner: request.learner,
-      actor: request.actor,
-      purpose: request.purpose,
-      type: request.type,
-      id: commandId(stableId('declared-surface', request.type, request.requestId)),
-      input: parsedInput,
-      ...(request.deletionWatermark === undefined ? {} : { deletionWatermark: request.deletionWatermark }),
-    });
-  }
-
   return {
     facts,
     slots,
     commands,
     derivers,
     catalog,
-    validateCommandInput,
     toToolCatalog,
-    dispatchDeclaredCommand,
   };
 }
 

@@ -6,6 +6,7 @@
     ".": "./index.ts"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*"
   }

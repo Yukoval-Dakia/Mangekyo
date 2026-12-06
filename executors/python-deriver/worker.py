@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -8,12 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from schema_validation import DERIVERS, is_cognition_result, is_evidence_slice
 
+_CONTROL_WS = re.compile(r"[\x00-\x1f\x7f]+")
 
-# Local method routes awaiting canonical schema re-signing. The frozen
-# schema.json registry only knows intervention-lift@1; the v2 residue engine
-# ships in this lane and must be registered in the canonical contract before
-# the re-sign lands.
-LOCAL_DERIVERS = {"learner/intervention-lift@2": "intervention-lift@2"}
+
+def _safe_error_detail(exc):
+    return _CONTROL_WS.sub(" ", str(exc)).strip()[:200]
 
 
 def handle(request):
@@ -22,8 +22,6 @@ def handle(request):
     request_id = request["id"]
     deriver = request.get("deriver")
     version = DERIVERS.get(deriver) if isinstance(deriver, str) else None
-    if version is None and isinstance(deriver, str):
-        version = LOCAL_DERIVERS.get(deriver)
     extra_keys = request.keys() - {"id", "deriver", "input"}
     prior_bundle_mode = request.get("priorBundle") if "priorBundle" in extra_keys else None
     if version is None or not {"id", "deriver", "input"}.issubset(request.keys()) or (extra_keys and extra_keys != {"priorBundle"}):
@@ -45,10 +43,7 @@ def handle(request):
             import exam_pacing
             if not exam_pacing.is_pacing_input(evidence):
                 return {"id": request_id, "error": "invalid exam pacing input"}
-            result = exam_pacing.derive(evidence, method_version=version)
-            if not exam_pacing.is_pacing_result(result, evidence):
-                return {"id": request_id, "error": "invalid exam pacing output"}
-            return {"id": request_id, "value": {"kind": "value", "value": result}}
+            return {"id": request_id, "value": {"kind": "value", "value": exam_pacing.derive(evidence, method_version=version)}}
         if version == "plan/exam-pacing@2":
             import exam_pacing
             if not exam_pacing.is_time_value_input(evidence):
@@ -66,8 +61,8 @@ def handle(request):
                 return {"id": request_id, "error": "invalid cognition output"}
             return {"id": request_id, "value": {"kind": "value", "value": result}}
         return {"id": request_id, "error": "unsupported deriver"}
-    except Exception:
-        return {"id": request_id, "error": "deriver computation failed"}
+    except Exception as exc:
+        return {"id": request_id, "error": type(exc).__name__, "detail": _safe_error_detail(exc)}
 
 
 def main():

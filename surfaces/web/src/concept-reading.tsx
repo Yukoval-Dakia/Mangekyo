@@ -1,5 +1,5 @@
 import {useState, type ReactNode} from 'react';
-import {Disclosure} from './components/Disclosure';
+import { Disclosure } from './ui/Disclosure';
 import {Message} from './message';
 import {PageTitle, ReadState, useResource} from './workspace';
 import type { SourceRefV1 } from '../../../modules/activity/source-values';

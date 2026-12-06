@@ -3,50 +3,49 @@
   "$id": "urn:mangekyo:CanonicalEvidenceSlice:v1",
   "x-derivers": {
     "learner/intervention-lift@1": "intervention-lift@1",
+    "learner/intervention-lift@2": "intervention-lift@2",
     "plan/exam-pacing@1": "plan/exam-pacing@1",
     "plan/exam-pacing@2": "plan/exam-pacing@2",
     "learner/cognition@6.1": "cognition@6.1",
-    "learner/cognition@6": "cognition@6",
-    "learner/cognition@4": "cognition@4"
+    "learner/cognition@6": "cognition@6"
   },
   "$defs": {
     "text": { "type": "string", "minLength": 1 },
     "refs": { "type": "array", "items": { "$ref": "#/$defs/text" } },
     "time": { "type": "string", "format": "date-time" },
+    "tick": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$(?![\\s\\S])" },
     "nonnegative": { "type": "number", "minimum": 0 },
+    "positive": { "type": "number", "exclusiveMinimum": 0 },
+    "nonnegInt": { "type": "integer", "minimum": 0 },
     "probability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "probInterval": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/probability" } },
     "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "novelty": { "enum": ["same", "isomorphic", "transfer"] },
+    "outcome": { "enum": ["correct", "incorrect", "partial", "unknown"] },
     "errorStage": { "enum": ["reading", "modeling", "strategy", "execution", "expression"] },
+    "kliProfile": { "enum": ["memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"] },
     "state": { "enum": ["known", "unknown"] },
-    "methodVersion": { "enum": ["cognition@4", "cognition@6", "cognition@6.1"] },
+    "methodVersion": { "enum": ["cognition@6", "cognition@6.1"] },
     "dimension": { "anyOf": [{ "$ref": "#/$defs/text" }, { "type": "null" }] },
     "evidenceRef": {
       "type": "object", "additionalProperties": false, "required": ["ref", "rev"],
       "properties": { "ref": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" } }
     },
     "evidenceRefs": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } },
+    "factRefV2": {
+      "type": "object", "additionalProperties": false, "required": ["id", "rev"],
+      "properties": { "id": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" } }
+    },
+    "factRefs": { "type": "array", "items": { "$ref": "#/$defs/factRefV2" } },
     "examScore": {
       "type": "object", "additionalProperties": false, "required": ["earned", "maximum"],
-      "properties": {
-        "earned": { "$ref": "#/$defs/nonnegative" },
-        "maximum": { "type": "number", "exclusiveMinimum": 0 }
-      }
+      "properties": { "earned": { "$ref": "#/$defs/nonnegative" }, "maximum": { "$ref": "#/$defs/positive" } }
     },
     "omission": {
       "type": "object", "additionalProperties": false, "required": ["ref", "reason"],
       "properties": {
-        "ref": {
-          "type": "object", "additionalProperties": false, "required": ["id", "rev"],
-          "properties": { "id": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" } }
-        },
-        "item_id": { "$ref": "#/$defs/text" },
-        "reason": { "$ref": "#/$defs/text" }
+        "ref": { "$ref": "#/$defs/factRefV2" }, "item_id": { "$ref": "#/$defs/text" }, "reason": { "$ref": "#/$defs/text" }
       }
-    },
-    "factRefV2": {
-      "type": "object", "additionalProperties": false, "required": ["id", "rev"],
-      "properties": { "id": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" } }
     },
     "inputRefV2": {
       "type": "object", "additionalProperties": false, "required": ["slot_id", "path"],
@@ -55,10 +54,8 @@
     "kcLinkV2": {
       "type": "object", "additionalProperties": false, "required": ["kc_id", "weight", "role", "source"],
       "properties": {
-        "kc_id": { "$ref": "#/$defs/text" },
-        "weight": { "$ref": "#/$defs/probability" },
-        "role": { "enum": ["target", "prerequisite"] },
-        "source": { "enum": ["authored", "verified_edge", "question_fallback"] }
+        "kc_id": { "$ref": "#/$defs/text" }, "weight": { "$ref": "#/$defs/probability" },
+        "role": { "enum": ["target", "prerequisite"] }, "source": { "enum": ["authored", "verified_edge", "question_fallback"] }
       }
     },
     "criterionV2": {
@@ -69,7 +66,7 @@
         "input_refs": { "type": "array", "items": { "$ref": "#/$defs/inputRefV2" } },
         "earned": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
         "maximum": { "anyOf": [{ "type": "number" }, { "type": "null" }] },
-        "outcome": { "enum": ["correct", "incorrect", "partial", "unknown"] },
+        "outcome": { "$ref": "#/$defs/outcome" },
         "score_norm": { "$ref": "#/$defs/probability" },
         "interaction": { "enum": ["conjunctive", "compensatory"] },
         "kc_links": { "type": "array", "items": { "$ref": "#/$defs/kcLinkV2" } },
@@ -94,8 +91,7 @@
     "conceptNodeV2": {
       "type": "object", "additionalProperties": false, "required": ["kc_id", "kli_profile"],
       "properties": {
-        "kc_id": { "$ref": "#/$defs/text" },
-        "kli_profile": { "enum": ["memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"] },
+        "kc_id": { "$ref": "#/$defs/text" }, "kli_profile": { "$ref": "#/$defs/kliProfile" },
         "study_stage": { "enum": ["learned", "current", "not_started", "excluded"] },
         "target_level": { "enum": ["school", "exam", "selective", "olympiad"] }
       }
@@ -103,29 +99,23 @@
     "conceptEdgeV2": {
       "type": "object", "additionalProperties": false, "required": ["from_kc_id", "to_kc_id", "kind", "weight", "verified", "ref"],
       "properties": {
-        "from_kc_id": { "$ref": "#/$defs/text" },
-        "to_kc_id": { "$ref": "#/$defs/text" },
+        "from_kc_id": { "$ref": "#/$defs/text" }, "to_kc_id": { "$ref": "#/$defs/text" },
         "kind": { "enum": ["prereq_of", "confuses_with", "contrasts_with", "subskill_of", "encompasses"] },
-        "weight": { "$ref": "#/$defs/probability" },
-        "verified": { "type": "boolean" },
-        "ref": { "$ref": "#/$defs/factRefV2" }
+        "weight": { "$ref": "#/$defs/probability" }, "verified": { "type": "boolean" }, "ref": { "$ref": "#/$defs/factRefV2" }
       }
     },
     "authorizationInputV2": {
       "type": "object", "additionalProperties": false, "required": ["ref", "access_epoch", "mode", "sticky"],
       "properties": {
-        "ref": { "$ref": "#/$defs/factRefV2" },
-        "access_epoch": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$(?![\\s\\S])" },
-        "mode": { "enum": ["pinned", "following", "asof"] },
-        "sticky": { "type": "boolean" }
+        "ref": { "$ref": "#/$defs/factRefV2" }, "access_epoch": { "$ref": "#/$defs/tick" },
+        "mode": { "enum": ["pinned", "following", "asof"] }, "sticky": { "type": "boolean" }
       }
     },
     "itemPacing": {
       "type": "object", "additionalProperties": false,
       "required": ["attempt_ref", "paper_key", "item_id", "position", "item_count"],
       "properties": {
-        "attempt_ref": { "type": "object", "additionalProperties": false, "required": ["id", "rev"],
-          "properties": { "id": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" } } },
+        "attempt_ref": { "$ref": "#/$defs/factRefV2" },
         "paper_key": { "$ref": "#/$defs/text" }, "item_id": { "$ref": "#/$defs/text" },
         "position": { "$ref": "#/$defs/revision" }, "item_count": { "$ref": "#/$defs/revision" },
         "skipped": { "const": true }, "returned": { "const": true },
@@ -133,54 +123,43 @@
         "scale_key": { "$ref": "#/$defs/text" }, "score": { "$ref": "#/$defs/examScore" }
       },
       "not": { "type": "object", "required": ["returned"], "not": { "type": "object", "required": ["skipped"] } },
-      "anyOf": [{ "type": "object", "not": { "anyOf": [{ "type": "object", "required": ["score"] }, { "type": "object", "required": ["scale_key"] }] } },
-                { "type": "object", "required": ["score", "scale_key"] }]
+      "anyOf": [
+        { "type": "object", "not": { "anyOf": [{ "type": "object", "required": ["score"] }, { "type": "object", "required": ["scale_key"] }] } },
+        { "type": "object", "required": ["score", "scale_key"] }
+      ]
     },
     "itemHelp": { "enum": ["independent", "hinted", "hint_l1", "hint_l2", "solution_seen"] },
     "event": {
       "anyOf": [
-        { "type": "object", "properties": { "help_level": { "$ref": "#/$defs/itemHelp" } },
-          "not": { "type": "object", "required": ["exam_pacing_item"] } },
-        { "type": "object", "anyOf": [
-          { "type": "object", "required": ["exam_pacing"] },
-          { "type": "object", "required": ["exam_pacing_item"], "not": { "type": "object", "required": ["score_norm"] }, "properties": { "claim_ids": { "type": "array", "maxItems": 0 } } }
-        ], "not": { "type": "object", "required": ["exam_pacing", "exam_pacing_item"] }, "properties": {
-          "help_level": { "enum": ["unknown"] }, "outcome": { "enum": ["unknown"] },
-          "concept_ids": { "type": "array", "maxItems": 0 }
-        } }
+        { "type": "object", "properties": { "help_level": { "$ref": "#/$defs/itemHelp" } }, "not": { "type": "object", "required": ["exam_pacing_item"] } },
+        {
+          "type": "object",
+          "anyOf": [
+            { "type": "object", "required": ["exam_pacing"] },
+            { "type": "object", "required": ["exam_pacing_item"], "not": { "type": "object", "required": ["score_norm"] }, "properties": { "claim_ids": { "type": "array", "maxItems": 0 } } }
+          ],
+          "not": { "type": "object", "required": ["exam_pacing", "exam_pacing_item"] },
+          "properties": { "help_level": { "enum": ["unknown"] }, "outcome": { "enum": ["unknown"] }, "concept_ids": { "type": "array", "maxItems": 0 } }
+        }
       ],
       "type": "object", "additionalProperties": false,
       "required": ["ref", "rev", "occurred_at", "concept_ids", "item_novelty", "help_level", "outcome", "claim_ids"],
       "properties": {
-        "ref": { "$ref": "#/$defs/text" },
-        "rev": { "$ref": "#/$defs/revision" },
-        "occurred_at": { "$ref": "#/$defs/time" },
-        "concept_ids": { "$ref": "#/$defs/refs" },
-        "item_novelty": { "$ref": "#/$defs/novelty" },
-        "help_level": { "$ref": "#/$defs/text" },
-        "outcome": { "enum": ["correct", "incorrect", "partial", "unknown"] },
-        "score_norm": { "$ref": "#/$defs/probability" },
-        "effective_duration_ms": { "$ref": "#/$defs/nonnegative" },
-        "confidence": { "$ref": "#/$defs/probability" },
-        "error_stage": { "$ref": "#/$defs/errorStage" },
-        "fact_ref": { "$ref": "#/$defs/factRefV2" },
-        "item_id": { "$ref": "#/$defs/text" },
+        "ref": { "$ref": "#/$defs/text" }, "rev": { "$ref": "#/$defs/revision" }, "occurred_at": { "$ref": "#/$defs/time" },
+        "concept_ids": { "$ref": "#/$defs/refs" }, "item_novelty": { "$ref": "#/$defs/novelty" },
+        "help_level": { "$ref": "#/$defs/text" }, "outcome": { "$ref": "#/$defs/outcome" },
+        "score_norm": { "$ref": "#/$defs/probability" }, "effective_duration_ms": { "$ref": "#/$defs/nonnegative" },
+        "confidence": { "$ref": "#/$defs/probability" }, "error_stage": { "$ref": "#/$defs/errorStage" },
+        "fact_ref": { "$ref": "#/$defs/factRefV2" }, "item_id": { "$ref": "#/$defs/text" },
         "criteria": { "type": "array", "items": { "$ref": "#/$defs/criterionV2" } },
         "attribution_status": { "enum": ["criterion", "single_kc_fallback", "question_fallback", "unknown"] },
-        "item_model": { "$ref": "#/$defs/itemModelV2" },
-        "exam_pacing_item": { "$ref": "#/$defs/itemPacing" },
+        "item_model": { "$ref": "#/$defs/itemModelV2" }, "exam_pacing_item": { "$ref": "#/$defs/itemPacing" },
         "exam_pacing": {
           "type": "object", "additionalProperties": false,
-          "properties": {
-            "paper_key": { "$ref": "#/$defs/text" },
-            "scale_key": { "$ref": "#/$defs/text" },
-            "score": { "$ref": "#/$defs/examScore" }
-          }
+          "properties": { "paper_key": { "$ref": "#/$defs/text" }, "scale_key": { "$ref": "#/$defs/text" }, "score": { "$ref": "#/$defs/examScore" } }
         },
         "claim_ids": { "$ref": "#/$defs/refs" },
-        "representation": { "$ref": "#/$defs/text" },
-        "context": { "$ref": "#/$defs/text" },
-        "method": { "$ref": "#/$defs/text" }
+        "representation": { "$ref": "#/$defs/text" }, "context": { "$ref": "#/$defs/text" }, "method": { "$ref": "#/$defs/text" }
       }
     },
     "deadline": {
@@ -191,25 +170,18 @@
       "type": "object", "additionalProperties": false, "required": ["budget_min", "locks", "deadlines"],
       "properties": {
         "budget_min": { "anyOf": [{ "$ref": "#/$defs/nonnegative" }, { "type": "null" }] },
-        "locks": { "$ref": "#/$defs/refs" },
-        "deadlines": { "type": "array", "items": { "$ref": "#/$defs/deadline" } },
+        "locks": { "$ref": "#/$defs/refs" }, "deadlines": { "type": "array", "items": { "$ref": "#/$defs/deadline" } },
         "exam_horizon_days": { "anyOf": [{ "$ref": "#/$defs/nonnegative" }, { "type": "null" }] }
       }
     },
     "candidate": {
-      "type": "object", "additionalProperties": false,
-      "required": ["ref", "concept_ids", "item_novelty", "est_min"],
+      "type": "object", "additionalProperties": false, "required": ["ref", "concept_ids", "item_novelty", "est_min"],
       "properties": {
-        "ref": { "$ref": "#/$defs/text" },
-        "concept_ids": { "$ref": "#/$defs/refs" },
-        "item_novelty": { "$ref": "#/$defs/novelty" },
-        "est_min": { "type": "number", "exclusiveMinimum": 0 },
-        "item_id": { "$ref": "#/$defs/text" },
-        "item_model": { "$ref": "#/$defs/itemModelV2" },
+        "ref": { "$ref": "#/$defs/text" }, "concept_ids": { "$ref": "#/$defs/refs" },
+        "item_novelty": { "$ref": "#/$defs/novelty" }, "est_min": { "$ref": "#/$defs/positive" },
+        "item_id": { "$ref": "#/$defs/text" }, "item_model": { "$ref": "#/$defs/itemModelV2" },
         "criteria": { "type": "array", "items": { "$ref": "#/$defs/kcLinkV2" } },
-        "representation": { "$ref": "#/$defs/text" },
-        "context": { "$ref": "#/$defs/text" },
-        "method": { "$ref": "#/$defs/text" }
+        "representation": { "$ref": "#/$defs/text" }, "context": { "$ref": "#/$defs/text" }, "method": { "$ref": "#/$defs/text" }
       }
     },
     "input": {
@@ -217,13 +189,11 @@
       "required": ["clock_watermark", "as_of_at", "events", "constraints", "candidate_pool"],
       "properties": {
         "schema_version": { "enum": ["v2"] },
-        "clock_watermark": { "type": "string", "pattern": "^(0|[1-9][0-9]*)$(?![\\s\\S])" },
-        "as_of_at": { "$ref": "#/$defs/time" },
+        "clock_watermark": { "$ref": "#/$defs/tick" }, "as_of_at": { "$ref": "#/$defs/time" },
         "authorization": {
           "type": "object", "additionalProperties": false, "required": ["purpose", "recipient_id", "inputs"],
           "properties": {
-            "purpose": { "$ref": "#/$defs/refs" },
-            "recipient_id": { "$ref": "#/$defs/text" },
+            "purpose": { "$ref": "#/$defs/refs" }, "recipient_id": { "$ref": "#/$defs/text" },
             "inputs": { "type": "array", "items": { "$ref": "#/$defs/authorizationInputV2" } }
           }
         },
@@ -242,80 +212,56 @@
     },
     "unknownUncertainty": {
       "type": "object", "additionalProperties": false, "required": ["kind", "reason", "needed"],
-      "properties": {
-        "kind": { "enum": ["unknown"] },
-        "reason": { "$ref": "#/$defs/text" },
-        "needed": { "$ref": "#/$defs/text" }
-      }
+      "properties": { "kind": { "enum": ["unknown"] }, "reason": { "$ref": "#/$defs/text" }, "needed": { "$ref": "#/$defs/text" } }
     },
     "intervalUncertainty": {
       "type": "object", "additionalProperties": false, "required": ["kind", "low", "high"],
-      "properties": {
-        "kind": { "enum": ["interval"] },
-        "low": { "$ref": "#/$defs/probability" },
-        "high": { "$ref": "#/$defs/probability" }
-      }
+      "properties": { "kind": { "enum": ["interval"] }, "low": { "$ref": "#/$defs/probability" }, "high": { "$ref": "#/$defs/probability" } }
     },
     "unknownDimension": {
       "type": "object", "additionalProperties": false,
       "required": ["concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs"],
       "properties": {
-        "concept_id": { "$ref": "#/$defs/text" },
-        "representation": { "$ref": "#/$defs/dimension" },
-        "context": { "$ref": "#/$defs/dimension" },
-        "method": { "$ref": "#/$defs/dimension" },
-        "item_novelty": { "$ref": "#/$defs/novelty" },
-        "state": { "enum": ["unknown"] },
-        "uncertainty": { "$ref": "#/$defs/unknownUncertainty" },
-        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" }
+        "concept_id": { "$ref": "#/$defs/text" }, "representation": { "$ref": "#/$defs/dimension" },
+        "context": { "$ref": "#/$defs/dimension" }, "method": { "$ref": "#/$defs/dimension" },
+        "item_novelty": { "$ref": "#/$defs/novelty" }, "state": { "enum": ["unknown"] },
+        "uncertainty": { "$ref": "#/$defs/unknownUncertainty" }, "evidence_refs": { "$ref": "#/$defs/evidenceRefs" }
       }
     },
     "knownDimension": {
       "type": "object", "additionalProperties": false,
       "required": ["concept_id", "representation", "context", "method", "item_novelty", "state", "uncertainty", "evidence_refs", "mastery_prob", "r_now", "stability_days", "difficulty", "effective_evidence", "interval_days", "last_at"],
       "properties": {
-        "concept_id": { "$ref": "#/$defs/text" },
-        "representation": { "$ref": "#/$defs/dimension" },
-        "context": { "$ref": "#/$defs/dimension" },
-        "method": { "$ref": "#/$defs/dimension" },
-        "item_novelty": { "$ref": "#/$defs/novelty" },
-        "state": { "enum": ["known"] },
-        "uncertainty": { "$ref": "#/$defs/intervalUncertainty" },
-        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" },
-        "mastery_prob": { "$ref": "#/$defs/probability" },
-        "r_now": { "$ref": "#/$defs/probability" },
-        "stability_days": { "type": "number", "exclusiveMinimum": 0 },
-        "difficulty": { "$ref": "#/$defs/probability" },
+        "concept_id": { "$ref": "#/$defs/text" }, "representation": { "$ref": "#/$defs/dimension" },
+        "context": { "$ref": "#/$defs/dimension" }, "method": { "$ref": "#/$defs/dimension" },
+        "item_novelty": { "$ref": "#/$defs/novelty" }, "state": { "enum": ["known"] },
+        "uncertainty": { "$ref": "#/$defs/intervalUncertainty" }, "evidence_refs": { "$ref": "#/$defs/evidenceRefs" },
+        "mastery_prob": { "$ref": "#/$defs/probability" }, "r_now": { "$ref": "#/$defs/probability" },
+        "stability_days": { "$ref": "#/$defs/positive" }, "difficulty": { "$ref": "#/$defs/probability" },
         "effective_evidence": { "$ref": "#/$defs/nonnegative" },
         "interval_days": { "type": "array", "items": { "$ref": "#/$defs/nonnegative" } },
-        "last_at": { "$ref": "#/$defs/time" },
-        "crossing_at": { "$ref": "#/$defs/time" }
+        "last_at": { "$ref": "#/$defs/time" }, "crossing_at": { "$ref": "#/$defs/time" }
       }
     },
     "rankedCandidate": {
       "type": "object", "additionalProperties": false, "required": ["ref", "info_gain", "est_min", "reason_code"],
       "properties": {
-        "ref": { "$ref": "#/$defs/text" },
-        "info_gain": { "$ref": "#/$defs/nonnegative" },
-        "est_min": { "type": "number", "exclusiveMinimum": 0 },
-        "reason_code": { "$ref": "#/$defs/text" },
+        "ref": { "$ref": "#/$defs/text" }, "info_gain": { "$ref": "#/$defs/nonnegative" },
+        "est_min": { "$ref": "#/$defs/positive" }, "reason_code": { "$ref": "#/$defs/text" },
         "evidence_refs": { "$ref": "#/$defs/evidenceRefs" }
       }
     },
     "anomaly": {
       "type": "object", "additionalProperties": false, "required": ["type", "refs"],
       "properties": {
-        "type": { "$ref": "#/$defs/text" },
-        "refs": { "$ref": "#/$defs/refs" },
-        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" },
-        "error_stage": { "$ref": "#/$defs/errorStage" }
+        "type": { "$ref": "#/$defs/text" }, "refs": { "$ref": "#/$defs/refs" },
+        "evidence_refs": { "$ref": "#/$defs/evidenceRefs" }, "error_stage": { "$ref": "#/$defs/errorStage" }
       }
     },
     "jointDiagnosticV2": {
       "type": "object", "additionalProperties": false, "required": ["kc_ids", "status"],
       "properties": {
-        "kc_ids": { "$ref": "#/$defs/refs" },
-        "status": { "enum": ["localized", "unlocalized", "truncated"] },
+        "kc_ids": { "$ref": "#/$defs/refs" }, "status": { "enum": ["localized", "unlocalized", "truncated"] },
         "covariance_ref": { "$ref": "#/$defs/text" }
       }
     },
@@ -328,72 +274,50 @@
       "required": ["fit_status", "effective_evidence", "parameter_bounds", "regularization_strength"],
       "properties": {
         "fit_status": { "enum": ["prior_locked", "intercept_adapted", "regularized_map", "individualized_map", "unknown"] },
-        "effective_evidence": { "$ref": "#/$defs/nonnegative" },
-        "parameter_bounds": { "type": "object" },
+        "effective_evidence": { "$ref": "#/$defs/nonnegative" }, "parameter_bounds": { "type": "object" },
         "regularization_strength": { "$ref": "#/$defs/nonnegative" }
       }
     },
     "envPolicyV2": {
-      "type": "object", "additionalProperties": false,
-      "required": ["knowledge_form", "local_scale", "micro_response"],
+      "type": "object", "additionalProperties": false, "required": ["knowledge_form", "local_scale", "micro_response"],
       "properties": {
         "knowledge_form": { "$ref": "#/$defs/text" },
         "local_scale": { "enum": ["collapsed", "expanded", "blank", "rethickening"] },
         "micro_response": { "enum": ["silent", "hint", "counterexample", "fast_lane"] },
         "explanation_depth": { "enum": ["retrieval_cue", "minimal_contrast", "full_derivation"] },
-        "representation_shift": { "type": "boolean" },
-        "prereq_bridge": { "$ref": "#/$defs/text" },
+        "representation_shift": { "type": "boolean" }, "prereq_bridge": { "$ref": "#/$defs/text" },
         "interleave_mode": { "enum": ["contrast_pair", "neutral"] },
         "action": { "enum": ["silent", "counterexample", "retrieval_cue", "representation_shift", "micro_etude", "neutral_probe"] },
         "etude": {
           "type": "object", "additionalProperties": false, "required": ["criterion_id", "seconds"],
-          "properties": {
-            "criterion_id": { "$ref": "#/$defs/text" },
-            "seconds": { "type": "number", "exclusiveMinimum": 0 }
-          }
+          "properties": { "criterion_id": { "$ref": "#/$defs/text" }, "seconds": { "$ref": "#/$defs/positive" } }
         }
       }
     },
     "attributionEntryV2": {
       "type": "object", "additionalProperties": false, "required": ["criterion_id", "responsibility"],
-      "properties": {
-        "criterion_id": { "$ref": "#/$defs/text" },
-        "responsibility": { "$ref": "#/$defs/probability" }
-      }
+      "properties": { "criterion_id": { "$ref": "#/$defs/text" }, "responsibility": { "$ref": "#/$defs/probability" } }
     },
     "controlStateV6": {
       "type": "object", "additionalProperties": false,
       "required": ["mu", "var", "sigma2", "mu_dot", "s_long", "s_short", "r_long", "r_short", "r_mrr", "i_enc", "i_ret", "n_indep", "max_interval_days", "cramming_risk", "exam_urgency"],
       "properties": {
-        "mu": { "type": "number" },
-        "var": { "$ref": "#/$defs/nonnegative" },
-        "sigma2": { "$ref": "#/$defs/nonnegative" },
-        "mu_dot": { "type": "number" },
-        "s_long": { "type": "number", "exclusiveMinimum": 0 },
-        "s_short": { "type": "number", "exclusiveMinimum": 0 },
-        "r_long": { "$ref": "#/$defs/probability" },
-        "r_short": { "$ref": "#/$defs/probability" },
-        "r_mrr": { "$ref": "#/$defs/probability" },
-        "i_enc": { "$ref": "#/$defs/nonnegative" },
-        "i_ret": { "$ref": "#/$defs/nonnegative" },
-        "n_indep": { "type": "integer", "minimum": 0 },
-        "max_interval_days": { "$ref": "#/$defs/nonnegative" },
-        "cramming_risk": { "type": "boolean" },
-        "exam_urgency": { "type": "number" },
-        "dominant_error_stage": { "$ref": "#/$defs/errorStage" },
-        "crossing_at": { "$ref": "#/$defs/time" }
+        "mu": { "type": "number" }, "var": { "$ref": "#/$defs/nonnegative" }, "sigma2": { "$ref": "#/$defs/nonnegative" },
+        "mu_dot": { "type": "number" }, "s_long": { "$ref": "#/$defs/positive" }, "s_short": { "$ref": "#/$defs/positive" },
+        "r_long": { "$ref": "#/$defs/probability" }, "r_short": { "$ref": "#/$defs/probability" }, "r_mrr": { "$ref": "#/$defs/probability" },
+        "i_enc": { "$ref": "#/$defs/nonnegative" }, "i_ret": { "$ref": "#/$defs/nonnegative" },
+        "n_indep": { "$ref": "#/$defs/nonnegInt" }, "max_interval_days": { "$ref": "#/$defs/nonnegative" },
+        "cramming_risk": { "type": "boolean" }, "exam_urgency": { "type": "number" },
+        "dominant_error_stage": { "$ref": "#/$defs/errorStage" }, "crossing_at": { "$ref": "#/$defs/time" }
       }
     },
     "rankedProbeV6": {
       "type": "object", "additionalProperties": false,
       "required": ["ref", "concept_ids", "mi_bits", "mi_per_min", "est_min", "lane", "reason_code"],
       "properties": {
-        "ref": { "$ref": "#/$defs/text" },
-        "concept_ids": { "$ref": "#/$defs/refs" },
-        "mi_bits": { "$ref": "#/$defs/nonnegative" },
-        "mi_per_min": { "$ref": "#/$defs/nonnegative" },
-        "est_min": { "type": "number", "exclusiveMinimum": 0 },
-        "lane": { "enum": ["due_urgent", "high_uncertainty", "fire_maintenance"] },
+        "ref": { "$ref": "#/$defs/text" }, "concept_ids": { "$ref": "#/$defs/refs" },
+        "mi_bits": { "$ref": "#/$defs/nonnegative" }, "mi_per_min": { "$ref": "#/$defs/nonnegative" },
+        "est_min": { "$ref": "#/$defs/positive" }, "lane": { "enum": ["due_urgent", "high_uncertainty", "fire_maintenance"] },
         "reason_code": { "$ref": "#/$defs/text" }
       }
     },
@@ -401,30 +325,23 @@
       "type": "object", "additionalProperties": false,
       "required": ["stop_recommended", "reason", "due_count", "high_uncertainty_count", "exam_urgent_count"],
       "properties": {
-        "stop_recommended": { "type": "boolean" },
-        "reason": { "$ref": "#/$defs/text" },
-        "due_count": { "type": "integer", "minimum": 0 },
-        "high_uncertainty_count": { "type": "integer", "minimum": 0 },
-        "exam_urgent_count": { "type": "integer", "minimum": 0 }
+        "stop_recommended": { "type": "boolean" }, "reason": { "$ref": "#/$defs/text" },
+        "due_count": { "$ref": "#/$defs/nonnegInt" }, "high_uncertainty_count": { "$ref": "#/$defs/nonnegInt" },
+        "exam_urgent_count": { "$ref": "#/$defs/nonnegInt" }
       }
     },
     "observedBeliefV2": {
       "type": "object", "additionalProperties": false,
       "required": ["kc_id", "kli_profile", "state", "probability", "interval", "stability_days", "r_now", "evidence_refs", "attribution"],
       "properties": {
-        "kc_id": { "$ref": "#/$defs/text" },
-        "kli_profile": { "enum": ["memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"] },
-        "state": { "enum": ["observed"] },
-        "probability": { "$ref": "#/$defs/probability" },
-        "interval": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/probability" } },
-        "stability_days": { "type": "number", "exclusiveMinimum": 0 },
-        "r_now": { "$ref": "#/$defs/probability" },
-        "evidence_refs": { "type": "array", "items": { "$ref": "#/$defs/factRefV2" } },
+        "kc_id": { "$ref": "#/$defs/text" }, "kli_profile": { "$ref": "#/$defs/kliProfile" },
+        "state": { "enum": ["observed"] }, "probability": { "$ref": "#/$defs/probability" },
+        "interval": { "$ref": "#/$defs/probInterval" }, "stability_days": { "$ref": "#/$defs/positive" },
+        "r_now": { "$ref": "#/$defs/probability" }, "evidence_refs": { "$ref": "#/$defs/factRefs" },
         "attribution": { "type": "array", "items": { "$ref": "#/$defs/attributionEntryV2" } },
         "joint_diagnostics": { "type": "array", "items": { "$ref": "#/$defs/jointDiagnosticV2" } },
         "frontier": { "type": "array", "items": { "$ref": "#/$defs/frontierEntryV2" } },
-        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" },
-        "env_policy": { "$ref": "#/$defs/envPolicyV2" },
+        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" }, "env_policy": { "$ref": "#/$defs/envPolicyV2" },
         "control_state": { "$ref": "#/$defs/controlStateV6" }
       }
     },
@@ -432,72 +349,50 @@
       "type": "object", "additionalProperties": false,
       "required": ["kc_id", "kli_profile", "state", "probability", "interval", "basis_refs", "prior_reason"],
       "properties": {
-        "kc_id": { "$ref": "#/$defs/text" },
-        "kli_profile": { "enum": ["memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"] },
-        "state": { "enum": ["prior_belief"] },
-        "probability": { "$ref": "#/$defs/probability" },
-        "interval": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/probability" } },
-        "basis_refs": { "type": "array", "items": { "$ref": "#/$defs/factRefV2" } },
+        "kc_id": { "$ref": "#/$defs/text" }, "kli_profile": { "$ref": "#/$defs/kliProfile" },
+        "state": { "enum": ["prior_belief"] }, "probability": { "$ref": "#/$defs/probability" },
+        "interval": { "$ref": "#/$defs/probInterval" }, "basis_refs": { "$ref": "#/$defs/factRefs" },
         "prior_reason": { "enum": ["graph", "hierarchy", "fire"] },
         "joint_diagnostics": { "type": "array", "items": { "$ref": "#/$defs/jointDiagnosticV2" } },
         "frontier": { "type": "array", "items": { "$ref": "#/$defs/frontierEntryV2" } },
-        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" },
-        "env_policy": { "$ref": "#/$defs/envPolicyV2" }
+        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" }, "env_policy": { "$ref": "#/$defs/envPolicyV2" }
       }
     },
     "unknownBeliefV2": {
       "type": "object", "additionalProperties": false,
       "required": ["kc_id", "kli_profile", "state", "reason", "needed"],
       "properties": {
-        "kc_id": { "$ref": "#/$defs/text" },
-        "kli_profile": { "enum": ["memory_discrimination", "procedural_fluency", "principle_intuition", "open_construction"] },
-        "state": { "enum": ["unknown"] },
-        "reason": { "$ref": "#/$defs/text" },
-        "needed": { "$ref": "#/$defs/refs" },
+        "kc_id": { "$ref": "#/$defs/text" }, "kli_profile": { "$ref": "#/$defs/kliProfile" },
+        "state": { "enum": ["unknown"] }, "reason": { "$ref": "#/$defs/text" }, "needed": { "$ref": "#/$defs/refs" },
         "joint_diagnostics": { "type": "array", "items": { "$ref": "#/$defs/jointDiagnosticV2" } },
         "frontier": { "type": "array", "items": { "$ref": "#/$defs/frontierEntryV2" } },
-        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" },
-        "env_policy": { "$ref": "#/$defs/envPolicyV2" }
+        "parameter_fit": { "$ref": "#/$defs/parameterFitV2" }, "env_policy": { "$ref": "#/$defs/envPolicyV2" }
       }
     },
     "beliefV2": {
-      "anyOf": [
-        { "$ref": "#/$defs/observedBeliefV2" },
-        { "$ref": "#/$defs/priorBeliefV2" },
-        { "$ref": "#/$defs/unknownBeliefV2" }
-      ]
+      "anyOf": [{ "$ref": "#/$defs/observedBeliefV2" }, { "$ref": "#/$defs/priorBeliefV2" }, { "$ref": "#/$defs/unknownBeliefV2" }]
     },
     "priorBundleMeta": {
       "type": "object", "additionalProperties": false, "required": ["version", "status"],
       "properties": {
         "version": { "$ref": "#/$defs/text" },
         "status": { "enum": ["verified_file", "builtin_safe", "fallback_builtin_safe"] },
-        "content_hash": { "$ref": "#/$defs/text" },
-        "fallback_reason": { "$ref": "#/$defs/text" }
+        "content_hash": { "$ref": "#/$defs/text" }, "fallback_reason": { "$ref": "#/$defs/text" }
       }
     },
     "output": {
       "type": "object", "additionalProperties": false,
       "required": ["method_version", "state", "state_vector", "uncertainty", "ranked_candidates", "anomalies"],
       "properties": {
-        "method_version": { "$ref": "#/$defs/methodVersion" },
-        "state": { "$ref": "#/$defs/state" },
-        "state_vector": {
-          "type": "array", "items": {
-            "anyOf": [{ "$ref": "#/$defs/knownDimension" }, { "$ref": "#/$defs/unknownDimension" }]
-          }
-        },
-        "r_now": { "$ref": "#/$defs/probability" },
-        "crossing_at": { "$ref": "#/$defs/time" },
-        "uncertainty": {
-          "anyOf": [{ "$ref": "#/$defs/intervalUncertainty" }, { "$ref": "#/$defs/unknownUncertainty" }]
-        },
+        "method_version": { "$ref": "#/$defs/methodVersion" }, "state": { "$ref": "#/$defs/state" },
+        "state_vector": { "type": "array", "items": { "anyOf": [{ "$ref": "#/$defs/knownDimension" }, { "$ref": "#/$defs/unknownDimension" }] } },
+        "r_now": { "$ref": "#/$defs/probability" }, "crossing_at": { "$ref": "#/$defs/time" },
+        "uncertainty": { "anyOf": [{ "$ref": "#/$defs/intervalUncertainty" }, { "$ref": "#/$defs/unknownUncertainty" }] },
         "ranked_candidates": { "type": "array", "items": { "$ref": "#/$defs/rankedCandidate" } },
         "anomalies": { "type": "array", "items": { "$ref": "#/$defs/anomaly" } },
         "artifacts": { "type": "array", "items": { "type": "string", "pattern": "^@calc_.+$(?![\\s\\S])" } },
         "beliefs_v2": { "type": "array", "items": { "$ref": "#/$defs/beliefV2" } },
-        "prior_bundle": { "$ref": "#/$defs/priorBundleMeta" },
-        "stu_mu": { "type": "number" },
+        "prior_bundle": { "$ref": "#/$defs/priorBundleMeta" }, "stu_mu": { "type": "number" },
         "ranked_probes": { "type": "array", "items": { "$ref": "#/$defs/rankedProbeV6" } },
         "stopping_signal": { "$ref": "#/$defs/stoppingSignalV6" }
       }

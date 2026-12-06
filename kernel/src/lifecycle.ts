@@ -5,20 +5,6 @@ import type { Actor } from './commands/contracts.ts';
 import { erasePayloads } from './work/payload-erasure.ts';
 import type { SessionErasure } from './work/session-erasure.ts';
 
-// A rename preserves the catalog identity and requires every old connection to have left.
-export async function requireLifecycleCutover(tx: DbQuery) {
-  const { rows: [marker] } = await tx.query<{ present: boolean }>(
-    "SELECT to_regclass('kernel_v8_cutover') IS NOT NULL AS present");
-  if (marker?.present) {
-    const { rows } = await tx.query(`SELECT 1 FROM kernel_v8_cutover c JOIN kernel_runtime_identity k USING (store_id)
-      JOIN pg_database d ON d.oid=c.database_oid WHERE d.datname=current_database()
-        AND d.datname='mangekyo_v8_' || lower(k.store_id) AND c.source_name<>d.datname
-        AND NOT EXISTS (SELECT FROM pg_database old WHERE old.datname=c.source_name)`);
-    if (rows.length === 1) return;
-  }
-  throw new Error('Legacy Studio endpoint is not fenced. Follow the offline v8 cutover in executors/temporal/README.md');
-}
-
 export async function migrateLifecycle(tx: DbQuery) {
   await tx.query(`CREATE TABLE tombstones (
     learner_id text NOT NULL REFERENCES learners(id), id text NOT NULL,

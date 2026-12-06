@@ -351,15 +351,16 @@ export async function checkNoOrphanWiring(rootDir) {
   const violations = [];
   const stats = { commands: 0, derivers: 0, tools: 0, routes: 0 };
 
-  const [moduleFiles, executorFiles, runtimeFiles, webFiles, sharedFiles] = await Promise.all([
+  const [moduleFiles, executorFiles, opsFiles, runtimeFiles, webFiles, sharedFiles] = await Promise.all([
     listFiles(path.join(rootDir, 'modules')),
     listFiles(path.join(rootDir, 'executors')),
+    listFiles(path.join(rootDir, 'ops')),
     listFiles(path.join(rootDir, 'runtime')),
     listFiles(path.join(rootDir, 'surfaces', 'web', 'src')),
     listFiles(path.join(rootDir, 'surfaces', 'shared')),
   ]);
 
-  const allProdFiles = [...moduleFiles, ...executorFiles, ...runtimeFiles, ...webFiles, ...sharedFiles];
+  const allProdFiles = [...moduleFiles, ...executorFiles, ...opsFiles, ...runtimeFiles, ...webFiles, ...sharedFiles];
   if (allProdFiles.length === 0) return { violations, stats };
 
   const contentByFile = new Map();
@@ -506,7 +507,7 @@ export async function checkNoOrphanWiring(rootDir) {
     });
 
     const routeFileSet = new Set(parsedRuntime.filter(item => item.routes.length > 0).map(item => item.file));
-    const webAndExecCorpus = [...webFiles, ...executorFiles, ...sharedFiles].map(f => contentByFile.get(f) ?? '').join('\n');
+    const webAndExecCorpus = [...webFiles, ...executorFiles, ...opsFiles, ...sharedFiles].map(f => contentByFile.get(f) ?? '').join('\n');
     const nonRouteRuntimeCorpus = runtimeFiles
       .filter(f => !routeFileSet.has(f))
       .map(f => contentByFile.get(f) ?? '')

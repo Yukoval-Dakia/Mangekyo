@@ -1,9 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { paperInteger } from '../paper-anchor.ts';
 import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '../pdf-diagnostic-target.ts';
 import { pdfProcessDiagnostic, recordPdfProcessDiagnostic } from '../pdf-process-diagnostic.ts';
 import { paperPageItems } from '../paper-process.ts';
-import { captureObject, captureText } from '../parse.ts';
+import { captureInt, captureObject, captureText } from '../parse.ts';
 
 export default defineCommand({
   type: recordPdfProcessDiagnostic,
@@ -11,7 +10,7 @@ export default defineCommand({
   schema: { parse(value: unknown) {
     const row = captureObject(value);
     return { request: pdfDiagnosticRequest(row), diagnostic: row.diagnostic, items: row.items,
-      sourceRev: paperInteger(row.sourceRev, 1, Number.MAX_SAFE_INTEGER, '回收版本'),
+      sourceRev: captureInt(row.sourceRev, 1, Number.MAX_SAFE_INTEGER, '回收版本'),
       sourceEpoch: captureText(row.sourceEpoch, '回收授权版本', 100),
       issuanceEpoch: captureText(row.issuanceEpoch, '发卷授权版本', 100) };
   } },

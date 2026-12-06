@@ -1,8 +1,9 @@
+import { isRecord } from '@mangekyo/kernel';
 import { hasCatalogModel, inferModelCapabilities } from './model-discovery.ts';
 import type { ModelTask } from './model-routes.ts';
 import type { ProviderProfile, StoredSettings } from './provider-settings.ts';
 import {
-  LlmTransportError, ProviderTransportFailure, RouteCapabilityError, providerIdentifier,
+  LlmTransportError, ProviderTransportFailure, RouteCapabilityError,
   teachingProfile, verifyTeachingModel, type TeachingProvider,
 } from './provider.ts';
 
@@ -47,6 +48,8 @@ const strongCompactVisionModelPattern = /(^|[/:_.-])(gemini-?(?:2\.[5-9]|[3-9])(
 const weakVisionModelPattern = /(^|[/:_.-])(flash|mini|nano|lite|haiku|small|tiny|fast|quick|cheap|turbo|instant)(?=$|[/:_.-])/i;
 
 export function isWeakVisionRouteModel(model: string): boolean {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized || normalized === 'default') return true;
   return !strongCompactVisionModelPattern.test(model) && weakVisionModelPattern.test(model);
 }
 
@@ -69,14 +72,13 @@ export function checkRouteCapability(profile: ModelRoute, requirement: RouteRequ
 function estimateWireInputTokens(messages: readonly unknown[], tools?: unknown): number {
   let imageTokens = 0;
   const sanitized = messages.map(raw => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-    const message = raw as { content?: unknown };
-    if (!Array.isArray(message.content)) return message;
+    if (!isRecord(raw) || !Array.isArray(raw.content)) return raw;
     return {
-      ...message,
-      content: message.content.map((part: { type?: string; image_url?: { detail?: string } } | null) => {
-        if (part?.type !== 'image_url') return part;
-        imageTokens += part.image_url?.detail === 'low' ? 256 : 1_024;
+      ...raw,
+      content: raw.content.map(part => {
+        if (!isRecord(part) || part.type !== 'image_url') return part;
+        const detail = isRecord(part.image_url) ? part.image_url.detail : undefined;
+        imageTokens += detail === 'low' ? 256 : 1_024;
         return { type: 'image_url' };
       }),
     };
@@ -215,17 +217,6 @@ export function auditServedModel(reported: unknown, profile: ProviderProfile): s
   return verifyTeachingModel(reported, profile.apiKey || undefined, profile.model);
 }
 
-export function ensureDeterministicFallbackLabel(name: string): string {
-  if (!/^[a-z][a-z0-9._:-]{0,63}$/i.test(name)) throw new LlmTransportError('provider_configuration', '确定性兜底标识无效。');
-  return `deterministic:${name}`;
-}
-
-export function requestedModelOf(profile: ProviderProfile): string {
-  const id = providerIdentifier(profile.model, profile.apiKey || undefined);
-  if (!id) throw new LlmTransportError('provider_configuration', '教学模型名称无效。');
-  return id;
-}
-
 export type RouteProviderInvocation<T> = (active: {
   readonly routeId: string;
   readonly profile: ProviderProfile;
@@ -305,40 +296,24 @@ export async function runWithRouteFallback<T>(
   throw lastError ?? firstDenial ?? new LlmTransportError('provider_unavailable', '模型服务暂不可用。');
 }
 
-/** Serialize the audit into effect-ledger friendly metadata (undefined-safe). */
-export function auditToLedgerMeta(audit: ServedModelAudit): Record<string, unknown> {
-  return {
-    requestedRouteId: audit.requestedRouteId,
-    servedRouteId: audit.servedRouteId,
-    requestedModel: audit.requestedModel,
-    servedModel: audit.servedModel,
-    reasoningEffort: audit.reasoningEffort,
-    fallbackHop: audit.fallbackHop,
-    ...(audit.fallbackReason !== undefined ? { fallbackReason: audit.fallbackReason } : {}),
-    ...(audit.skippedUnauthorizedRoutes?.length ? { skippedUnauthorizedRoutes: [...audit.skippedUnauthorizedRoutes] } : {}),
-    ...(audit.deterministicFallback !== undefined ? { deterministicFallback: audit.deterministicFallback } : {}),
-  };
-}
-
 /** Rehydrate an audit from persisted metadata; returns undefined on shape mismatch. */
 export function auditFromLedgerMeta(value: unknown): ServedModelAudit | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  if (typeof raw.requestedRouteId !== 'string' || typeof raw.servedRouteId !== 'string' ||
-      typeof raw.requestedModel !== 'string' || (raw.servedModel !== null && typeof raw.servedModel !== 'string') ||
-      typeof raw.fallbackHop !== 'number' || !Number.isSafeInteger(raw.fallbackHop)) {
+  if (!isRecord(value)) return undefined;
+  if (typeof value.requestedRouteId !== 'string' || typeof value.servedRouteId !== 'string' ||
+      typeof value.requestedModel !== 'string' || (value.servedModel !== null && typeof value.servedModel !== 'string') ||
+      typeof value.fallbackHop !== 'number' || !Number.isSafeInteger(value.fallbackHop)) {
     return undefined;
   }
   return {
-    requestedRouteId: raw.requestedRouteId,
-    servedRouteId: raw.servedRouteId,
-    requestedModel: raw.requestedModel,
-    servedModel: raw.servedModel,
-    reasoningEffort: typeof raw.reasoningEffort === 'string' ? raw.reasoningEffort : 'default',
-    fallbackHop: raw.fallbackHop,
-    ...(typeof raw.fallbackReason === 'string' ? { fallbackReason: raw.fallbackReason as FallbackReason } : {}),
-    ...(Array.isArray(raw.skippedUnauthorizedRoutes) && raw.skippedUnauthorizedRoutes.every(id => typeof id === 'string')
-      ? { skippedUnauthorizedRoutes: raw.skippedUnauthorizedRoutes as string[] } : {}),
-    ...(typeof raw.deterministicFallback === 'string' ? { deterministicFallback: raw.deterministicFallback } : {}),
+    requestedRouteId: value.requestedRouteId,
+    servedRouteId: value.servedRouteId,
+    requestedModel: value.requestedModel,
+    servedModel: value.servedModel,
+    reasoningEffort: typeof value.reasoningEffort === 'string' ? value.reasoningEffort : 'default',
+    fallbackHop: value.fallbackHop,
+    ...(typeof value.fallbackReason === 'string' ? { fallbackReason: value.fallbackReason as FallbackReason } : {}),
+    ...(Array.isArray(value.skippedUnauthorizedRoutes) && value.skippedUnauthorizedRoutes.every(id => typeof id === 'string')
+      ? { skippedUnauthorizedRoutes: value.skippedUnauthorizedRoutes as string[] } : {}),
+    ...(typeof value.deterministicFallback === 'string' ? { deterministicFallback: value.deterministicFallback } : {}),
   };
 }

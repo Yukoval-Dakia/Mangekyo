@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { expect, it, onTestFinished } from 'vitest';
 import { runCompanionTurn } from './index.ts';
 import { McpTurnConnections, callMcpTool, discoverMcpTools, type McpServer } from './mcp-client.ts';
-import { toolCall } from './test/chat.ts';
+import { providerModel, toolCall } from './test/chat.ts';
 
 const searchTool = { name: 'search', description: 'Search the notes', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } };
 
@@ -41,7 +41,7 @@ it.each([
   const tool = stateful ? { name: 'next', description: '', inputSchema: { type: 'object' } } : searchTool;
   const server = { id: 'library', url: remote?.url ?? 'https://unused.invalid/mcp', allowedTools: [tool.name] } satisfies McpServer;
   const name = `mcp_${tool.name}_${createHash('sha256').update(JSON.stringify([server.id, tool.name])).digest('hex').slice(0, 12)}`;
-  const calls = (...c: ReturnType<typeof toolCall>[]) => JSON.stringify({ reportedModel: 'group/auto-deepseek-v4-1-flash', calls: c });
+  const calls = (...c: ReturnType<typeof toolCall>[]) => JSON.stringify({ reportedModel: providerModel, calls: c });
   const find = toolCall('find', 'find_tools', { query: tool.name }), effectSteps: number[] = [];
   const result = runCompanionTurn('继续', [], undefined, {
     provider: { baseUrl: 'https://unused.invalid' }, tools: { mcpServers: [server] },

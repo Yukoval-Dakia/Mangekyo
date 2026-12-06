@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { AssembledLearnerContext } from '@mangekyo/kernel';
+import { isRecord, type AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   createMcpToolSpecs, formatCurrentDatePrompt, PromptComposer, type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
@@ -26,7 +26,7 @@ import {
   teachCompanionPrompt, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { learningToolError } from './tool-error.ts';
-import type { TurnWitnessLedger, TurnWorkspaceWitness } from './turn-witness.ts';
+import type { TurnWorkspaceWitness } from './turn-witness.ts';
 import {
   editHandoutBlocksTool, memoryToolDefinitions, workspaceDefinitions, type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
@@ -164,6 +164,18 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     hasStatefulSession: s => cfg.connections.hasStatefulSession(s as McpServer),
     callTool: async (s, name, args) => callMcpTool(s as McpServer, name, args, cfg.connections),
   };
+  const publishTool = (
+    ctx: Parameters<ToolSpec['execute']>[1],
+    name: string,
+    content: string,
+    summary: string,
+    extra?: { delivery?: DeliveredToolRange; image?: Parameters<ReceiveStudyImage>[0] },
+  ) => {
+    const pub = ctx.archive.publish(name, ctx.step, content);
+    cfg.onResultMeta(ctx.callId, name, false, pub.content, pub.preview, extra?.delivery);
+    return { ...pub, summary, ...(extra?.image ? { image: extra.image } : {}) };
+  };
+
   const mcpSpecs = createMcpToolSpecs(mcpPort, discoveredByServer, { model, discoverable: Boolean(cfg.learningTools || (tools && cfg.discoverTools)) }).map(s => ({
     ...s,
     journaled: false,
@@ -180,9 +192,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       if (saved.lostSession) throw new TeachingError('provider_unavailable', '本轮有状态 MCP 会话已中断，请重新发送，已完成的工具操作不会重复。');
       const val = typeof saved.output === 'string' && saved.output.startsWith('{') ? (() => { try { return JSON.parse(saved.output); } catch { return saved.output; } })() : saved.output;
       const content = typeof val === 'string' ? val : JSON.stringify(val ?? '');
-      const pub = ctx.archive.publish(s.name, ctx.step, content);
-      cfg.onResultMeta(ctx.callId, s.name, false, pub.content, pub.preview);
-      return { ...pub, summary: `MCP · ${server.id} / ${toolName}\n${content.slice(0, 600)}` };
+      return publishTool(ctx, s.name, content, `MCP · ${server.id} / ${toolName}\n${content.slice(0, 600)}`);
     },
   }));
 
@@ -214,9 +224,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       if (def.name === 'read_file' || def.name === 'write_file') {
         const v = await tools!.execute(def.name, args);
         const content = typeof v === 'string' ? v : JSON.stringify(v);
-        const pub = ctx.archive.publish(def.name, ctx.step, content);
-        cfg.onResultMeta(ctx.callId, def.name, false, pub.content, pub.preview);
-        return { ...pub, summary: summarise(def.name, args, content) };
+        return publishTool(ctx, def.name, content, summarise(def.name, args, content));
       }
       const pythonInputs = def.name === 'python' && args.inputs !== undefined ? (() => {
         if (!Array.isArray(args.inputs) || args.inputs.length > 8 || args.inputs.some(h => typeof h !== 'string')) return { error: JSON.stringify(learningToolError('invalid_args', 'inputs', '请传最多 8 个本轮工具结果句柄。')) };
@@ -226,12 +234,12 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       if (pythonInputs?.error) return { content: pythonInputs.error, summary: 'Python 验算 · 输入不可用', isError: true };
       let attempts: Extract<PreparedPythonAttempts, { ok: true }> | undefined;
       if (def.name === 'python' && args.attempts !== undefined) {
-        if (!workspace?.preparePythonAttempts || workspace.presentationOnly || !args.attempts || typeof args.attempts !== 'object' || Array.isArray(args.attempts)) {
+        if (!workspace?.preparePythonAttempts || workspace.presentationOnly || !isRecord(args.attempts)) {
           return { content: JSON.stringify(learningToolError('invalid_args', 'attempts', '工作区已开放时可选择已提交的作答引用。')), summary: 'Python 验算 · 作答选择不可用', isError: true };
         }
         const err = pythonCodeError(args.code);
         if (err) return { content: JSON.stringify(err), summary: 'Python 验算 · 作答选择不可用', isError: true };
-        const prep = await workspace.preparePythonAttempts(args.attempts as Record<string, unknown>, ctx.step);
+        const prep = await workspace.preparePythonAttempts(args.attempts, ctx.step);
         if (!prep.ok) return { content: JSON.stringify(prep), summary: 'Python 验算 · 作答选择不可用', isError: true };
         attempts = prep;
       }
@@ -245,26 +253,14 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
         text: saved.output, sources: attempts.witnesses.map(({ id, rev }) => ({ id, rev })),
         ...(attempts.issues.length ? { ...learningToolError('partial_success', 'refs', '部分作答未打开，详见逐项结果。'), issues: attempts.issues } : {}),
       }) : saved.output;
-      const pub = ctx.archive.publish(def.name, ctx.step, output);
-      cfg.onResultMeta(ctx.callId, def.name, false, pub.content, pub.preview);
-      return { ...pub, summary: summarise(def.name, args, output) };
+      return publishTool(ctx, def.name, output, summarise(def.name, args, output));
     },
   }));
 
   const handoutSpec: ToolSpec[] = cfg.editHandoutBlocks ? [{
-    name: editHandoutBlocksTool.function.name,
-    description: editHandoutBlocksTool.function.description,
-    parameters: editHandoutBlocksTool.function.parameters,
-    access: 'serial',
-    journaled: false,
-    discoverable: true,
-    label: '调整后续活讲义',
-    async execute(args, ctx) {
-      const output = await cfg.editHandoutBlocks!(args);
-      const pub = ctx.archive.publish('edit_handout_blocks', ctx.step, output);
-      cfg.onResultMeta(ctx.callId, 'edit_handout_blocks', false, pub.content, pub.preview);
-      return { ...pub, summary: '调整未呈现活讲义块' };
-    },
+    name: editHandoutBlocksTool.function.name, description: editHandoutBlocksTool.function.description,
+    parameters: editHandoutBlocksTool.function.parameters, access: 'serial', journaled: false, discoverable: true, label: '调整后续活讲义',
+    async execute(args, ctx) { return publishTool(ctx, 'edit_handout_blocks', await cfg.editHandoutBlocks!(args), '调整未呈现活讲义块'); },
   }] : [];
 
   if (cfg.learningTools) {
@@ -276,7 +272,6 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
 
   const narrowSaves = workspace?.narrowSaves;
   const nativeDefs = workspace ? [...(workspace.presentationOnly ? [] : narrowSaves ? narrowWorkspaceDefinitions : workspaceDefinitions), ...(workspace.presentationTool ? [workspace.presentationTool] : [])] : [];
-  const memDefs = [memoryToolDefinitions[0]!, saveBeliefDefinition];
   const nativeSpecs: ToolSpec[] = nativeDefs.map(d => ({
     name: d.function.name, description: d.function.description, parameters: d.function.parameters, journaled: false,
     access: workspace?.executeRead && parallelReadOnlyWorkspace.has(d.function.name) ? 'read' : 'serial',
@@ -291,31 +286,23 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
         const adapted = adaptWorkspaceResult(output, name, 'workspace-v2');
         if (!adapted.ok || adapted.warnings?.length) output = JSON.stringify(adapted);
       }
-      const pub = ctx.archive.publish(d.function.name, ctx.step, output);
-      cfg.onResultMeta(ctx.callId, d.function.name, false, pub.content, pub.preview);
-      return { ...pub, summary: summarise(d.function.name, args, output), ...(image ? { image } : {}) };
+      return publishTool(ctx, name, output, summarise(name, args, output), image ? { image } : undefined);
     },
   }));
-  const memSpecs: ToolSpec[] = cfg.memoryTools ? memDefs.map(d => ({
+  const memSpecs: ToolSpec[] = cfg.memoryTools ? [memoryToolDefinitions[0]!, saveBeliefDefinition].map(d => ({
     name: d.function.name, description: d.function.description, parameters: d.function.parameters, access: 'serial', journaled: false,
     label: toolDisplayLabel(d.function.name),
     async execute(args, ctx) {
       const output = await cfg.memoryTools!(d.function.name, args, ctx.step);
-      const pub = ctx.archive.publish(d.function.name, ctx.step, output);
-      cfg.onResultMeta(ctx.callId, d.function.name, false, pub.content, pub.preview, d.function.name === 'retrieve_memory' ? { step: ctx.step, output, start: 0, end: output.length } : undefined);
-      return { ...pub, summary: d.function.name === 'save_belief' ? '登记本轮记忆操作' : summarise(d.function.name, args, output) };
+      const delivery = d.function.name === 'retrieve_memory' ? { step: ctx.step, output, start: 0, end: output.length } : undefined;
+      return publishTool(ctx, d.function.name, output, summarise(d.function.name, args, output), delivery ? { delivery } : undefined);
     },
   })) : [];
   const openMemSpec: ToolSpec[] = cfg.openMemoryRegion ? [{
     name: 'open_memory_region', description: '按本轮 ContextBundle.omitted 中的 expand 对象展开一个已授权的区域。', access: 'read', journaled: false,
     label: '展开更多记忆片段',
     parameters: { type: 'object', properties: { region: { type: 'string' }, start: { type: 'integer' }, basisDigest: { type: 'string' } }, required: ['region', 'start', 'basisDigest'], additionalProperties: false },
-    async execute(args, ctx) {
-      const output = await cfg.openMemoryRegion!(args, ctx.step);
-      const pub = ctx.archive.publish('open_memory_region', ctx.step, output);
-      cfg.onResultMeta(ctx.callId, 'open_memory_region', false, pub.content, pub.preview);
-      return { ...pub, summary: '展开记忆区域' };
-    },
+    async execute(args, ctx) { return publishTool(ctx, 'open_memory_region', await cfg.openMemoryRegion!(args, ctx.step), '展开记忆区域'); },
   }] : [];
   return { specs: [...builtinSpecs, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs, ...mcpSpecs], residentHints: undefined };
 }

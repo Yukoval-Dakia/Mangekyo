@@ -2,7 +2,8 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-databas
 import { aroundEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { noteModule } from '../../test/commands/fixture.ts';
-import { createCommandHandler, type CommandHandler, type CommandRequest } from '../commands/index.ts';
+import type { CommandHandler, CommandRequest } from '../commands/contracts.ts';
+import { createCommandHandler } from '../commands/handle.ts';
 import type { Db } from '../db/types.ts';
 import { defineCommand, defineSlot } from '../declarations/define.ts';
 import { commandId, factId, learnerId, type FactId, type Revision } from '../declarations/ids.ts';

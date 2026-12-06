@@ -1,15 +1,13 @@
 import { captureObject, captureText } from './parse.ts';
-import { paperRedLoss as pdfRedLoss, paperProcessQuestion, type PaperProcessPage, type PaperProcessQuestion } from './paper-process.ts';
+import { paperRedLoss, paperProcessQuestion, type PaperProcessPage, type PaperProcessQuestion } from './paper-process.ts';
 
 export const recordPdfProcessDiagnostic = 'capture.recordPdfProcessDiagnostic';
-
-export { pdfRedLoss };
 
 export function pdfProcessDiagnostic(value: unknown, page: PaperProcessPage) {
   if (!Array.isArray(value)) throw new Error('PDF 题位诊断无效。');
   return value.map(entry => {
     const row = captureObject(entry);
-    const observedLoss = pdfRedLoss(row.observedLoss, page.width, page.height);
+    const observedLoss = paperRedLoss(row.observedLoss, page.width, page.height);
     return {
       ...(observedLoss ? { observedLoss } : {}),
       itemId: captureText(row.itemId, '题目标识', 200),

@@ -1,9 +1,6 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import {
-  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
-  type AuthoringUsage, type BackgroundLlmProvider, type BackgroundLlmTransport,
-} from '../authoring-shared.ts';
+import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 
 export type AuthoringConceptSummary = { readonly id: string; readonly rev?: number; readonly title: string; readonly summary?: string | null; readonly subject?: string | null };
 export type AuthoringMasterySummary = { readonly level: string; readonly score?: number | null; readonly retrievability?: number | null; readonly evidenceCount?: number; readonly forgettingTrend?: string | null };
@@ -42,10 +39,7 @@ export type AuthoredTextbookSection = {
   readonly table?: readonly (readonly string[])[]; readonly sourceIds?: readonly string[];
 };
 export type AuthoredTextbookDraft = { readonly mode: TextbookAuthorMode; readonly title: string; readonly summary: string; readonly tags: readonly string[]; readonly sections: readonly AuthoredTextbookSection[]; readonly sourceIds: readonly string[] };
-export type TextbookAuthorOptions = {
-  readonly mode?: TextbookAuthorMode; readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string;
-  readonly maxTokens?: number; readonly timeoutMs?: number; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
-};
+export type TextbookAuthorOptions = BackgroundSkillOptions & { readonly mode?: TextbookAuthorMode };
 export type TextbookAuthorResult = { readonly draft: AuthoredTextbookDraft; readonly usage: AuthoringUsage };
 
 const sectionKinds = new Set(['overview', 'explanation', 'formula', 'pitfall', 'example', 'checklist', 'summary']);
@@ -102,10 +96,6 @@ export const TextbookAuthorSkill: StructuredSkillSpec<{ readonly context: Concep
 export async function authorTextbookWithModel(context: ConceptAuthoringContext, options: TextbookAuthorOptions = {}): Promise<TextbookAuthorResult> {
   if (!context.topic?.trim()) throw new AuthoringError('invalid_input', '教材生成需要非空主题。');
   const mode = options.mode ?? (context.mode === 'cheatsheet' ? 'cheatsheet' : 'full');
-  try {
-    const { output, usage } = await runBackgroundSkill(TextbookAuthorSkill, { context, mode }, options);
-    return { draft: output, usage };
-  } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
-  }
+  const { output: draft, usage } = await runAuthoringSkill(TextbookAuthorSkill, { context, mode }, options);
+  return { draft, usage };
 }
