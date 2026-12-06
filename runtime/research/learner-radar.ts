@@ -6,10 +6,10 @@ import { createLearnerRadarSupport, type Access, type RadarSlot, type RetentionB
 import { readLearningOverview } from '../../modules/activity/learning-overview.ts';
 import { isSourceFactId } from '../../modules/activity/source-values.ts';
 import { radarInventory, radarOverview } from '../../modules/activity/workspace-source-projection.ts';
-import { forecastType, reconciliationType } from '../../modules/learner/retention.ts';
 import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '../../modules/learner/retention-view.ts';
-import { purpose } from '../host-core/identity.ts';
+import { forecastType, reconciliationType } from '../../modules/learner/retention.ts';
 import { checkStudioExternalFact } from '../host-core/external-source-host.ts';
+import { purpose } from '../host-core/identity.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { whenAvailable } from './research-sources.ts';
 import { readRadarTodo } from './research-understanding.ts';
@@ -18,36 +18,16 @@ import { workspaceQuery } from './workspace-read.ts';
 
 export type { Access, RadarSlot, RetentionBasis };
 export const {
-  isRadarRetentionSlot, readRetentionBasis, readMissedPosttest, readRetentionRadar, readAuthorizedRetention,
-  readForgettingRisks, readLearnerRadar,
+  isRadarRetentionSlot, readRetentionBasis, readMissedPosttest, readRetentionRadar,
+  readAuthorizedRetention, readForgettingRisks, readLearnerRadar,
 } = createLearnerRadarSupport({
-  purpose,
-  forecastType,
-  reconciliationType,
-  guardAccess,
-  readCurrentValueDerivations,
-  revalidateManifest,
-  parseManifest,
-  retentionHistoryValid,
-  checkExternalSourceFact: checkStudioExternalFact,
-  whenAvailable,
-  projectRetentionRead,
-  classifyFrozenCrossing,
-  projectForgettingRisks,
-  radarArguments,
-  isSourceFactId,
-  readLearningOverview,
-  radarOverview,
-  radarInventory,
-  workspaceQuery,
-  readRadarTodo,
+  purpose, forecastType, reconciliationType, guardAccess, readCurrentValueDerivations, revalidateManifest,
+  parseManifest, retentionHistoryValid, checkExternalSourceFact: checkStudioExternalFact, whenAvailable: <T>(run: () => Promise<T>) => whenAvailable(run),
+  projectRetentionRead, classifyFrozenCrossing, projectForgettingRisks, radarArguments, isSourceFactId,
+  readLearningOverview, radarOverview, radarInventory, workspaceQuery, readRadarTodo: (...args: Parameters<typeof readRadarTodo>) => readRadarTodo(...args),
 });
 
-export async function verifyRetentionBases(
-  tx: ReadTransaction,
-  bases: Iterable<RetentionBasis>,
-  maySend: WorkspaceSourceRecipient,
-): Promise<boolean> {
+export async function verifyRetentionBases(tx: ReadTransaction, bases: Iterable<RetentionBasis>, maySend: WorkspaceSourceRecipient): Promise<boolean> {
   for (const basis of bases) {
     const actual = await readRetentionBasis(tx, basis.slot, { callerPurpose: purpose, maySend });
     if (!actual || canonicalJsonString(actual) !== canonicalJsonString(basis)) return false;

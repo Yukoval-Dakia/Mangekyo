@@ -13,23 +13,15 @@
 @import "../classroom-print.css" layer(surfaces);
 
 @layer overrides {
-  /* Global KaTeX overflow protection: beats unlayered katex.min.css and prevents horizontal clipping */
   .katex-display {
     max-width: 100% !important;
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
+    overflow: auto hidden !important;
     -webkit-overflow-scrolling: touch;
     padding-block: 0.25em;
   }
 
-  .katex-display > .katex {
-    display: inline-block !important;
-    max-width: none !important;
-  }
-
-  .katex {
-    max-width: 100%;
-  }
+  .katex-display > .katex { display: inline-block !important; max-width: none !important; }
+  .katex { max-width: 100%; }
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) {
     min-width: 0;
@@ -37,14 +29,9 @@
     overflow-wrap: break-word;
   }
 
-  :is(.formatted-reply, .turn-message, .wbv2-prompt) p:has(.katex) {
-    max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
+  :is(.formatted-reply, .turn-message, .wbv2-prompt) p:has(.katex) { max-width: 100%; overflow: auto hidden; }
 
-  /* Global Markdown <pre> and <table> overflow guards for 375px zero-overflow */
-  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) pre {
+  :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) :is(pre, table:not(.md-table)) {
     max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -52,9 +39,6 @@
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) table:not(.md-table) {
     display: block;
-    max-width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
   }
 
   @media print {
@@ -64,19 +48,8 @@
       overflow: visible;
       white-space: pre-wrap;
     }
-    .side-rail,
-    .app-top-bar,
-    .mobile-nav,
-    .skip-content,
-    .print-controls,
-    .visually-hidden {
-      display: none !important;
-    }
-    body,
-    .product-shell,
-    .shell-body,
-    .page-body,
-    .print-paper {
+    .side-rail, .app-top-bar, .mobile-nav, .skip-content, .print-controls, .visually-hidden { display: none !important; }
+    body, .product-shell, .shell-body, .page-body, .print-paper {
       display: block !important;
       background: white !important;
       color: black !important;

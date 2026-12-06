@@ -1,23 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import {
-  createConnectorRegistry,
-  createCredentialVault,
-  registerBuiltinConnectors,
-  type ConnectorFieldSchema,
-  type ConnectorRegistry,
-  type CredentialVault,
-  type SourceConnector,
+  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors,
+  type ConnectorFieldSchema, type ConnectorRegistry, type CredentialVault, type SourceConnector,
 } from '@mangekyo/executor-connectors';
 import type { RoutePack } from './context.ts';
 import { RequestError, requestError, sendJson } from './endpoint-kit.ts';
 import type { ExternalSourceHost } from './external-source-host.ts';
 
-export interface ConnectorRouteDeps {
-  readonly registry: ConnectorRegistry;
-  readonly externalSourceHost?: ExternalSourceHost;
-  /** Mount plugin-declared legacyRoutePrefix aliases dynamically (zero hardcoded connector names). */
-  readonly mountLegacyAliases?: boolean;
-}
+export interface ConnectorRouteDeps { readonly registry: ConnectorRegistry; readonly externalSourceHost?: ExternalSourceHost; readonly mountLegacyAliases?: boolean }
 
 export function createDefaultConnectorRegistry(vault: CredentialVault = createCredentialVault()): ConnectorRegistry {
   const registry = createConnectorRegistry();
@@ -27,28 +18,20 @@ export function createDefaultConnectorRegistry(vault: CredentialVault = createCr
 
 export function connectorOAuthCallbackPaths(registry: ConnectorRegistry): readonly string[] {
   const paths = new Set<string>();
-  for (const connector of registry.list()) {
-    paths.add(`/api/connectors/${connector.descriptor.id}/oauth/callback`);
-    if (connector.descriptor.legacyRoutePrefix) {
-      paths.add(`${connector.descriptor.legacyRoutePrefix.replace(/\/+$/, '')}/oauth/callback`);
-    }
+  for (const c of registry.list()) {
+    paths.add(`/api/connectors/${c.descriptor.id}/oauth/callback`);
+    if (c.descriptor.legacyRoutePrefix) paths.add(`${c.descriptor.legacyRoutePrefix.replace(/\/+$/, '')}/oauth/callback`);
   }
   return [...paths];
 }
 
-function cookieName(connectorId: string): string {
-  return `connector_oauth_${connectorId.replace(/[^a-zA-Z0-9_]/g, '_')}`;
-}
-
-function buildCookie(name: string, path: string, value: string, age: number, secure: boolean): string {
-  return `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
-}
-
-function extractCookie(header: string | undefined, name: string): string {
-  if (!header) return '';
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|;\\s*)${escaped}=([a-f0-9-]+)(?:;|$)`).exec(header)?.[1] ?? '';
-}
+const cookieName = (id: string) => `connector_oauth_${id.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+const buildCookie = (name: string, path: string, value: string, age: number, secure: boolean) =>
+  `${name}=${value}; Path=${path}; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
+const extractCookie = (header: string | undefined, name: string) =>
+  !header ? '' : new RegExp(`(?:^|;\\s*)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([a-f0-9-]+)(?:;|$)`).exec(header)?.[1] ?? '';
+const modeOf = (input: Record<string, unknown>, fallback: string) =>
+  typeof input.mode === 'string' ? input.mode : typeof input.connection === 'string' ? input.connection : fallback;
 
 function validateConfigInput(schema: readonly ConnectorFieldSchema[], input: Record<string, unknown>): void {
   for (const field of schema) {
@@ -59,191 +42,111 @@ function validateConfigInput(schema: readonly ConnectorFieldSchema[], input: Rec
       continue;
     }
     if (typeof value !== 'string') throw new RequestError(400, `配置项 ${field.label} 格式无效。`);
-    if (field.type === 'select' && field.options && value && !field.options.some(o => o.value === value)) {
+    if (field.type === 'select' && field.options && value && !field.options.some(o => o.value === value))
       throw new RequestError(400, `配置项 ${field.label} 选项无效。`);
-    }
   }
 }
 
 function mapConnectorError(error: unknown, fallbackStatus = 400, fallbackMessage = '连接器操作失败。'): RequestError {
   if (error instanceof RequestError) return error;
   if (error instanceof Error) {
-    const rawStatus = Reflect.get(error, 'status');
-    const rawCode = Reflect.get(error, 'code');
-    const status = typeof rawStatus === 'number' ? rawStatus : fallbackStatus;
-    const code = typeof rawCode === 'string' ? rawCode : undefined;
-    return new RequestError(status, error.message || fallbackMessage, code);
+    const status = Reflect.get(error, 'status');
+    const code = Reflect.get(error, 'code');
+    return new RequestError(typeof status === 'number' ? status : fallbackStatus, error.message || fallbackMessage, typeof code === 'string' ? code : undefined);
   }
   return new RequestError(fallbackStatus, fallbackMessage);
 }
 
-export function createConnectorRoutePack(deps: ConnectorRouteDeps): RoutePack {
-  const { registry, externalSourceHost, mountLegacyAliases = false } = deps;
+const sendRedirect = (res: ServerResponse, result: { location: string; clearCookie: string }): void => {
+  res.writeHead(302, { Location: result.location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Set-Cookie': result.clearCookie }).end();
+};
 
-  function requireConnector(id: string): SourceConnector {
+export function createConnectorRoutePack({ registry, externalSourceHost, mountLegacyAliases = false }: ConnectorRouteDeps): RoutePack {
+  const requireConnector = (id: string): SourceConnector => {
     const found = registry.get(id);
     if (!found) throw new RequestError(404, `未找到连接器：${id}。`);
     return found;
-  }
-
-  async function handleSettings(connectorId: string, hostHeader?: string) {
-    const connector = requireConnector(connectorId);
-    if (externalSourceHost) return externalSourceHost.settings(connectorId, hostHeader);
-    const status = await connector.getAuthStatus(hostHeader);
-    return { descriptor: connector.descriptor, status };
-  }
-
-  async function handleSaveConfig(connectorId: string, input: Record<string, unknown>, hostHeader?: string) {
-    const connector = requireConnector(connectorId);
+  };
+  const requireHost = <K extends 'mutate' | 'read' | 'verifyResource'>(key: K, label: string): NonNullable<ExternalSourceHost[K]> => {
+    const fn = externalSourceHost?.[key];
+    if (!fn) throw new RequestError(501, `该连接器未启用${label}。`);
+    return fn as NonNullable<ExternalSourceHost[K]>;
+  };
+  const runConnector = async <T>(run: () => Promise<T>, status: number, message: string): Promise<T> => {
+    try { return await run(); }
+    catch (error) { throw mapConnectorError(error, status, message); }
+  };
+  const handleSettings = async (id: string, hostHeader?: string) => {
+    const connector = requireConnector(id);
+    return externalSourceHost ? externalSourceHost.settings(id, hostHeader) : { descriptor: connector.descriptor, status: await connector.getAuthStatus(hostHeader) };
+  };
+  const handleSaveConfig = (id: string, input: Record<string, unknown>, hostHeader?: string) => {
+    const connector = requireConnector(id);
     if (!connector.saveConfig) throw new RequestError(400, '该连接器不支持配置保存。');
     validateConfigInput(connector.descriptor.configSchema, input);
-    try { return await connector.saveConfig(input, hostHeader); }
-    catch (error) { throw mapConnectorError(error, 400, '连接器配置无效。'); }
-  }
-
-  async function handleStartOAuth(
-    connectorId: string,
-    input: Record<string, unknown>,
-    hostHeader: string | undefined,
-    callbackPath: string,
-    setCookie: (header: string) => void,
-  ) {
-    const connector = requireConnector(connectorId);
+    return runConnector(() => connector.saveConfig!(input, hostHeader), 400, '连接器配置无效。');
+  };
+  const handleStartOAuth = (id: string, input: Record<string, unknown>, hostHeader: string | undefined, callbackPath: string, setCookie: (h: string) => void) => {
+    const connector = requireConnector(id);
     if (!connector.startOAuth) throw new RequestError(400, '该连接器不支持 OAuth 授权。');
-    const mode = typeof input.mode === 'string' ? input.mode : typeof input.connection === 'string' ? input.connection : 'oauth_client';
-    const needsBinder = mode === 'oauth_pkce' || mode === 'mcp';
-    const binder = needsBinder ? randomUUID() : undefined;
-    try {
-      const started = await connector.startOAuth(mode, hostHeader, binder, callbackPath);
-      if (binder) {
-        const cookiePath = (() => { try { return new URL(started.redirectUri).pathname; } catch { return callbackPath; } })();
-        setCookie(buildCookie(cookieName(connectorId), cookiePath, binder, 600, started.redirectUri.startsWith('https:')));
-        return { authorizeUrl: started.authorizeUrl };
-      }
-      return started;
-    } catch (error) {
-      throw mapConnectorError(error, 503, '暂时无法联系外部授权服务。');
-    }
-  }
-
-  async function handleDisconnect(connectorId: string, input: Record<string, unknown>) {
-    const connector = requireConnector(connectorId);
+    const mode = modeOf(input, 'oauth_client');
+    const binder = mode === 'oauth_pkce' || mode === 'mcp' ? randomUUID() : undefined;
+    return runConnector(async () => {
+      const started = await connector.startOAuth!(mode, hostHeader, binder, callbackPath);
+      if (!binder) return started;
+      const cookiePath = URL.canParse(started.redirectUri) ? new URL(started.redirectUri).pathname : callbackPath;
+      setCookie(buildCookie(cookieName(id), cookiePath, binder, 600, started.redirectUri.startsWith('https:')));
+      return { authorizeUrl: started.authorizeUrl };
+    }, 503, '暂时无法联系外部授权服务。');
+  };
+  const handleDisconnect = (id: string, input: Record<string, unknown>) => {
+    const connector = requireConnector(id);
     if (input.confirmed !== true) throw requestError(400, '请确认断开外部连接。');
     if (!connector.disconnect) throw new RequestError(400, '该连接器不支持断开操作。');
-    const mode = typeof input.mode === 'string' ? input.mode : typeof input.connection === 'string' ? input.connection : 'api_key';
-    try {
-      return await connector.disconnect(mode, async activeMode => {
-        await externalSourceHost?.clearConnectorLocal?.(connectorId, activeMode);
-      });
-    } catch (error) {
-      throw mapConnectorError(error, 500, '断开连接失败。');
-    }
-  }
-
-  async function handleCallback(connectorId: string, callbackPath: string, cookieHeader: string | undefined, hostHeader: string | undefined, url: URL) {
-    const connector = requireConnector(connectorId);
-    const binder = extractCookie(cookieHeader, cookieName(connectorId));
+    return runConnector(() => connector.disconnect!(modeOf(input, 'api_key'), async activeMode => { await externalSourceHost?.clearConnectorLocal?.(id, activeMode); }), 500, '断开连接失败。');
+  };
+  const handleCallback = async (id: string, callbackPath: string, cookieHeader: string | undefined, hostHeader: string | undefined, url: URL) => {
+    const connector = requireConnector(id);
+    const binder = extractCookie(cookieHeader, cookieName(id));
     const outcome = connector.completeOAuth
       ? await connector.completeOAuth(url.searchParams, binder, hostHeader, async mode => {
-        await externalSourceHost?.clearConnectorLocal?.(connectorId, mode);
+        await externalSourceHost?.clearConnectorLocal?.(id, mode);
       }, callbackPath).catch(() => ({ ok: false as const, reason: '未能完成外部授权，请重试。' }))
       : { ok: false as const, reason: '该连接器不支持 OAuth 回调。' };
-    const slug = encodeURIComponent(connectorId);
+    const slug = encodeURIComponent(id);
     const location = outcome.ok
       ? `/me?section=privacy&${slug}=${outcome.mode === 'rest' ? 'rest-connected' : 'connected'}&connector=${slug}&status=connected&mode=${encodeURIComponent(outcome.mode)}`
       : `/me?section=privacy&${slug}=error&connector=${slug}&status=error&reason=${encodeURIComponent(outcome.reason)}`;
-    const secure = !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(url.host);
-    return {
-      location,
-      clearCookie: buildCookie(cookieName(connectorId), callbackPath, '', 0, secure),
-    };
-  }
+    return { location, clearCookie: buildCookie(cookieName(id), callbackPath, '', 0, !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(url.host)) };
+  };
 
   return kit => {
     const { raw, get, post, offline } = kit;
+    const mountConnector = (prefix: string, opts: { fixedId?: string; configPath: string; verifyPath: string }) => {
+      const idOf = (p: readonly string[]) => opts.fixedId ?? p[0]!;
+      const shift = opts.fixedId ? 0 : 1;
+      const cbPath = (id: string) => (opts.fixedId ? `${prefix}/oauth/callback` : `/api/connectors/${id}/oauth/callback`);
+      get(`${prefix}/settings`, (p, url) => handleSettings(idOf(p), url.host));
+      post(`${prefix}${opts.configPath}`, (input, p, req) => handleSaveConfig(idOf(p), input, req.headers.host));
+      post(`${prefix}/oauth/start`, (input, p, req, res) => handleStartOAuth(idOf(p), input, req.headers.host, cbPath(idOf(p)), v => res.setHeader('Set-Cookie', v)));
+      post(`${prefix}/oauth/disconnect`, (input, p) => handleDisconnect(idOf(p), input));
+      raw('GET', `${prefix}/oauth/callback`, async (req, res, p, url) => sendRedirect(res, await handleCallback(idOf(p), cbPath(idOf(p)), req.headers.cookie, req.headers.host, url)));
+      offline(`${prefix}/selections/(grant|revoke|sync)`, (input, _wm, p) => requireHost('mutate', '选源管理').call(externalSourceHost, idOf(p), p[shift]!, input));
+      offline(`${prefix}/sources/:ulid/(purpose|retract)`, (input, _wm, p) => requireHost('mutate', '来源管理').call(externalSourceHost, idOf(p), p[shift + 1]!, input, p[shift]!));
+      raw('GET', `${prefix}/sources/:ulid`, async (_req, res, p, url) => requireHost('read', '来源读取').call(externalSourceHost, idOf(p), p[shift]!, url.searchParams.get('view'), data => sendJson(res, 200, data)));
+      offline(`${prefix}${opts.verifyPath}`, (input, _wm, p) => requireHost('verifyResource', '远程核验').call(externalSourceHost, idOf(p), input));
+    };
 
     get('/api/connectors', async (_p, url) => ({
-      connectors: await Promise.all(registry.list().map(async c => ({
-        descriptor: c.descriptor,
-        status: await c.getAuthStatus(url.host),
-      }))),
+      connectors: await Promise.all(registry.list().map(async c => ({ descriptor: c.descriptor, status: await c.getAuthStatus(url.host) }))),
     }));
-
     get('/api/connectors/:slug/status', async ([id], url) => {
-      const connector = requireConnector(id!);
-      return {
-        descriptor: connector.descriptor,
-        connected: connector.hasActiveRemote(),
-        status: await connector.getAuthStatus(url.host),
-      };
+      const c = requireConnector(id!);
+      return { descriptor: c.descriptor, connected: c.hasActiveRemote(), status: await c.getAuthStatus(url.host) };
     });
-    get('/api/connectors/:slug/settings', ([id], url) => handleSettings(id!, url.host));
-    post('/api/connectors/:slug/config', (input, [id], req) => handleSaveConfig(id!, input, req.headers.host));
-    post('/api/connectors/:slug/oauth/start', (input, [id], req, res) =>
-      handleStartOAuth(id!, input, req.headers.host, `/api/connectors/${id!}/oauth/callback`, v => res.setHeader('Set-Cookie', v)));
-    post('/api/connectors/:slug/oauth/disconnect', (input, [id]) => handleDisconnect(id!, input));
-    raw('GET', '/api/connectors/:slug/oauth/callback', async (req, res, [id], url) => {
-      const result = await handleCallback(id!, `/api/connectors/${id!}/oauth/callback`, req.headers.cookie, req.headers.host, url);
-      res.writeHead(302, {
-        Location: result.location,
-        'Cache-Control': 'no-store',
-        'Referrer-Policy': 'no-referrer',
-        'Set-Cookie': result.clearCookie,
-      }).end();
-    });
-
-    offline('/api/connectors/:slug/selections/(grant|revoke|sync)', (input, _wm, [id, action]) => {
-      if (!externalSourceHost?.mutate) throw new RequestError(501, '该连接器未启用选源管理。');
-      return externalSourceHost.mutate(id!, action!, input);
-    });
-    offline('/api/connectors/:slug/sources/:ulid/(purpose|retract)', (input, _wm, [id, sourceId, action]) => {
-      if (!externalSourceHost?.mutate) throw new RequestError(501, '该连接器未启用来源管理。');
-      return externalSourceHost.mutate(id!, action!, input, sourceId!);
-    });
-    raw('GET', '/api/connectors/:slug/sources/:ulid', async (_req, res, [id, sourceId], url) => {
-      if (!externalSourceHost?.read) throw new RequestError(501, '该连接器未启用来源读取。');
-      await externalSourceHost.read(id!, sourceId!, url.searchParams.get('view'), data => sendJson(res, 200, data));
-    });
-    offline('/api/connectors/:slug/verify', (input, _wm, [id]) => {
-      if (!externalSourceHost?.verifyResource) throw new RequestError(501, '该连接器未启用远程核验。');
-      return externalSourceHost.verifyResource(id!, input);
-    });
-
+    mountConnector('/api/connectors/:slug', { configPath: '/config', verifyPath: '/verify' });
     if (mountLegacyAliases) {
-      for (const { prefix, connector } of registry.legacyPrefixOwners()) {
-        const id = connector.descriptor.id;
-        const cbPath = `${prefix}/oauth/callback`;
-        get(`${prefix}/settings`, (_p, url) => handleSettings(id, url.host));
-        post(`${prefix}/oauth/config`, (input, _p, req) => handleSaveConfig(id, input, req.headers.host));
-        post(`${prefix}/oauth/start`, (input, _p, req, res) =>
-          handleStartOAuth(id, input, req.headers.host, cbPath, v => res.setHeader('Set-Cookie', v)));
-        post(`${prefix}/oauth/disconnect`, input => handleDisconnect(id, input));
-        raw('GET', cbPath, async (req, res, _p, url) => {
-          const result = await handleCallback(id, cbPath, req.headers.cookie, req.headers.host, url);
-          res.writeHead(302, {
-            Location: result.location,
-            'Cache-Control': 'no-store',
-            'Referrer-Policy': 'no-referrer',
-            'Set-Cookie': result.clearCookie,
-          }).end();
-        });
-        offline(`${prefix}/selections/(grant|revoke|sync)`, (input, _wm, [action]) => {
-          if (!externalSourceHost?.mutate) throw new RequestError(501, '该连接器未启用选源管理。');
-          return externalSourceHost.mutate(id, action!, input);
-        });
-        offline(`${prefix}/sources/:ulid/(purpose|retract)`, (input, _wm, [sourceId, action]) => {
-          if (!externalSourceHost?.mutate) throw new RequestError(501, '该连接器未启用来源管理。');
-          return externalSourceHost.mutate(id, action!, input, sourceId!);
-        });
-        raw('GET', `${prefix}/sources/:ulid`, async (_req, res, [sourceId], url) => {
-          if (!externalSourceHost?.read) throw new RequestError(501, '该连接器未启用来源读取。');
-          await externalSourceHost.read(id, sourceId!, url.searchParams.get('view'), data => sendJson(res, 200, data));
-        });
-        offline(`${prefix}/mcp/verify`, input => {
-          if (!externalSourceHost?.verifyResource) throw new RequestError(501, '该连接器未启用远程核验。');
-          return externalSourceHost.verifyResource(id, input);
-        });
-      }
+      for (const { prefix, connector } of registry.legacyPrefixOwners()) mountConnector(prefix, { fixedId: connector.descriptor.id, configPath: '/oauth/config', verifyPath: '/mcp/verify' });
     }
   };
 }

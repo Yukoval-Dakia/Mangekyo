@@ -1,30 +1,18 @@
-import { isRecord, readArray, readNumber } from '../shared/safe-values.ts';
+import { isRecord, pickString, readArray, readNumber } from '../shared/safe-values.ts';
+import type { ContrastPairView, MotifCardView, ShellStripView } from './MotifContrastWidgets.tsx';
 import type {
-  KnowledgeGraphEdge,
-  KnowledgeGraphNode,
-  KnowledgeGraphPendingProposal,
-  KnowledgeGraphResponse,
-  MasteryStatus,
+  KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, KnowledgeGraphResponse, MasteryStatus,
 } from './types.ts';
 
-const asString = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.length > 0 ? value : undefined;
-
-const asRefArray = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
+const refs = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
 const MASTERY_MAP: Readonly<Record<string, MasteryStatus>> = {
-  steady: 'steady',
-  solid: 'steady',
-  fading: 'fading',
-  due: 'fading',
-  fragile: 'fragile',
-  weak: 'fragile',
-  unknown: 'unknown',
+  steady: 'steady', solid: 'steady', fading: 'fading', due: 'fading', fragile: 'fragile', weak: 'fragile', unknown: 'unknown',
 };
 
 function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   if (!isRecord(raw)) return null;
-  const id = asString(raw.id);
+  const id = pickString(raw, 'id');
   if (!id) return null;
   const mastery = isRecord(raw.mastery) ? raw.mastery : {};
   const paper = isRecord(mastery.recentPaperReview) ? mastery.recentPaperReview : null;
@@ -32,16 +20,20 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   return {
     id,
     rev: readNumber(raw.rev) ?? 0,
-    title: asString(raw.title) ?? asString(raw.name) ?? '未命名概念',
+    title: pickString(raw, 'title', 'name') ?? '未命名概念',
     kind: 'concept',
     mastery: {
-      status: MASTERY_MAP[asString(mastery.status) ?? ''] ?? 'unknown',
+      status: MASTERY_MAP[pickString(mastery, 'status') ?? ''] ?? 'unknown',
       retrievability: typeof mastery.retrievability === 'number' ? mastery.retrievability : null,
       independentCount: readNumber(mastery.independentCount) ?? 0,
-      basisRefs: asRefArray(mastery.basisRefs ?? mastery.sourceRefs),
-      ...(paper?.independence === 'unknown' ? { recentPaperReview: {
-        correct: readNumber(paper.correct) ?? 0, incorrect: readNumber(paper.incorrect) ?? 0, basisRefs: asRefArray(paper.basisRefs),
-      } } : {}),
+      basisRefs: refs(mastery.basisRefs ?? mastery.sourceRefs),
+      ...(paper?.independence === 'unknown' ? {
+        recentPaperReview: {
+          correct: readNumber(paper.correct) ?? 0,
+          incorrect: readNumber(paper.incorrect) ?? 0,
+          basisRefs: refs(paper.basisRefs),
+        },
+      } : {}),
     },
     counts: {
       questions: readNumber(counts.questions) ?? 0,
@@ -54,51 +46,80 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
 
 function normalizeEdge(raw: unknown): KnowledgeGraphEdge | null {
   if (!isRecord(raw)) return null;
-  const id = asString(raw.id);
-  const from = asString(raw.fromId) ?? asString(raw.from);
-  const to = asString(raw.toId) ?? asString(raw.to);
+  const id = pickString(raw, 'id');
+  const from = pickString(raw, 'fromId', 'from');
+  const to = pickString(raw, 'toId', 'to');
   if (!id || !from || !to) return null;
   return {
-    id,
-    rev: readNumber(raw.rev) ?? 0,
-    kind: asString(raw.kind) ?? 'related_to',
-    from,
-    to,
-    status: 'verified',
-    basisRefs: asRefArray(raw.basisRefs ?? raw.sourceRefs),
+    id, rev: readNumber(raw.rev) ?? 0, kind: pickString(raw, 'kind') ?? 'related_to',
+    from, to, status: 'verified', basisRefs: refs(raw.basisRefs ?? raw.sourceRefs),
   };
 }
 
 function normalizeProposal(raw: unknown): KnowledgeGraphPendingProposal | null {
   if (!isRecord(raw)) return null;
   if (raw.commandType !== 'content.evolveGraph' && raw.commandType !== 'content.mergeKnowledgeEntity') return null;
-  const id = asString(raw.proposalId) ?? asString(raw.id);
+  const id = pickString(raw, 'proposalId', 'id');
   if (!id) return null;
   return {
     id,
-    kind: asString(raw.edgeKind) ?? asString(raw.kind) ?? asString(raw.commandType) ?? 'related_to',
-    from: asString(raw.fromId) ?? asString(raw.from) ?? '',
-    to: asString(raw.toId) ?? asString(raw.to) ?? '',
-    summary: asString(raw.summary) ?? '',
-    basisRefs: asRefArray(raw.basisRefs ?? raw.sourceRefs),
+    kind: pickString(raw, 'edgeKind', 'kind', 'commandType') ?? 'related_to',
+    from: pickString(raw, 'fromId', 'from') ?? '',
+    to: pickString(raw, 'toId', 'to') ?? '',
+    summary: pickString(raw, 'summary') ?? '',
+    basisRefs: refs(raw.basisRefs ?? raw.sourceRefs),
   };
 }
 
 export function normalizeKnowledgeGraphResponse(raw: unknown): KnowledgeGraphResponse {
   const source = isRecord(raw) ? raw : {};
   const nodes = readArray(source.nodes, normalizeNode);
-  const nodeIds = new Set(nodes.map((node) => node.id));
-  const edges = readArray(source.edges, normalizeEdge).filter(
-    (edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to),
-  );
-  const pendingProposals = readArray(source.pendingProposals, normalizeProposal).filter(
-    (proposal) =>
-      proposal.from === '' || proposal.to === '' || nodeIds.has(proposal.from) || nodeIds.has(proposal.to),
-  );
+  const nodeIds = new Set(nodes.map(node => node.id));
   return {
-    asOf: asString(source.asOf) ?? new Date().toISOString(),
+    asOf: pickString(source, 'asOf') ?? new Date().toISOString(),
     nodes,
-    edges,
-    pendingProposals,
+    edges: readArray(source.edges, normalizeEdge).filter(e => nodeIds.has(e.from) && nodeIds.has(e.to)),
+    pendingProposals: readArray(source.pendingProposals, normalizeProposal).filter(
+      p => !p.from || !p.to || nodeIds.has(p.from) || nodeIds.has(p.to),
+    ),
+  };
+}
+
+export type GraphHubKind = 'concept' | 'archetype' | 'method';
+export type GraphMeta = {
+  entityKind?: GraphHubKind;
+  visualRole?: 'active' | 'strategic_blank';
+  stabilityDays?: number | null;
+  shellStrip?: ShellStripView | null;
+};
+export type GraphExtras = {
+  motifs: readonly MotifCardView[];
+  pairs: readonly ContrastPairView[];
+  fireCount: number;
+  calmShield: boolean;
+  shieldNotice: string | null;
+  targetDate: string | undefined;
+  meta: ReadonlyMap<string, GraphMeta>;
+};
+export const EMPTY_EXTRAS: GraphExtras = {
+  motifs: [], pairs: [], fireCount: 0, calmShield: false, shieldNotice: null, targetDate: undefined, meta: new Map(),
+};
+
+export function readGraphExtras(raw: unknown): GraphExtras {
+  const r = isRecord(raw) ? raw : {};
+  const meta = new Map<string, GraphMeta>();
+  if (Array.isArray(r.nodes)) {
+    for (const n of r.nodes) {
+      if (isRecord(n) && typeof n.id === 'string') meta.set(n.id, n as GraphMeta);
+    }
+  }
+  return {
+    motifs: Array.isArray(r.crossDomainMotifs) ? (r.crossDomainMotifs as readonly MotifCardView[]) : [],
+    pairs: Array.isArray(r.contrastPairs) ? (r.contrastPairs as readonly ContrastPairView[]) : [],
+    fireCount: Array.isArray(r.fireEdges) ? r.fireEdges.length : 0,
+    calmShield: Boolean(r.calmShieldActive),
+    shieldNotice: typeof r.calmShieldNotice === 'string' ? r.calmShieldNotice : null,
+    targetDate: typeof r.examTargetDate === 'string' ? r.examTargetDate.slice(0, 10) : undefined,
+    meta,
   };
 }

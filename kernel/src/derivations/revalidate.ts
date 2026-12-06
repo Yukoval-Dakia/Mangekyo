@@ -1,59 +1,48 @@
+import { canonicalJsonString } from '../commands/canonical.ts';
+import { followingRevisionFloor, followingWitnessMatches } from '../commands/purpose-witness.ts';
 import type { ReadTransaction } from '../db/types.ts';
 import { derivationId, type Tick } from '../declarations/ids.ts';
 import type { Outcome, SlotRef } from '../declarations/types.ts';
-import { canonicalJsonString } from '../commands/canonical.ts';
-import { followingRevisionFloor, followingWitnessMatches } from '../commands/purpose-witness.ts';
 import { parseManifest, type Manifest, type ManifestInput, type ManifestVerdict } from './manifest.ts';
 
 type Derivation = {
-  id: string;
-  slot_type: string;
-  slot_key: string;
-  lifecycle: string;
-  invalidated_tick: string | null;
-  effective_tick: string | null;
-  is_shadow: boolean;
-  manifest: unknown;
+  id: string; slot_type: string; slot_key: string; lifecycle: string;
+  invalidated_tick: string | null; effective_tick: string | null; is_shadow: boolean; manifest: unknown;
 };
-type FactInput = Extract<ManifestInput,{kind:'fact'}>;
+type FactInput = Extract<ManifestInput, { kind: 'fact' }>;
+export type CurrentValueDerivation<Value> = {
+  id: string; slot_type: string; slot_key: string; deriver: string;
+  effective_tick: Tick; value: Outcome<Value>; manifest: unknown;
+};
+
 const invalid = (reason: string): ManifestVerdict => ({ kind: 'invalid', reason });
 const valid = (behind = false): ManifestVerdict => ({ kind: 'valid', freshness: behind ? 'behind' : 'current' });
 
-export type CurrentValueDerivation<Value> = {
-  id: string;
-  slot_type: string;
-  slot_key: string;
-  deriver: string;
-  effective_tick: Tick;
-  value: Outcome<Value>;
-  manifest: unknown;
-};
-
-export async function readCurrentValueDerivations<Value>(tx: ReadTransaction, type: string, limit: number, id?: string, key?: string, deriverPrefix?: string) {
-  const {rows} = await tx.query<CurrentValueDerivation<Value>>(
+export async function readCurrentValueDerivations<Value>(
+  tx: ReadTransaction, type: string, limit: number, id?: string, key?: string, deriverPrefix?: string,
+) {
+  return (await tx.query<CurrentValueDerivation<Value>>(
     `SELECT d.id, d.slot_type, d.slot_key, d.deriver, d.effective_tick::text, d.value, d.manifest
-     FROM slot_state s JOIN derivations d
-       ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
+     FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND ($3::text IS NULL OR d.id=$3)
        AND ($5::text IS NULL OR d.slot_key=$5) AND ($6::text IS NULL OR starts_with(d.deriver,$6))
        AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
        AND NOT d.is_shadow AND d.effective_tick >= d.gather_tick AND d.value->>'kind'='value'
-     ORDER BY d.effective_tick DESC, d.id LIMIT $4`, [tx.learner, type, id ?? null, limit, key ?? null, deriverPrefix ?? null]);
-  return rows;
+     ORDER BY d.effective_tick DESC, d.id LIMIT $4`,
+    [tx.learner, type, id ?? null, limit, key ?? null, deriverPrefix ?? null],
+  )).rows;
 }
 
 /** Caller supplies one snapshot or holds the learner write lock for the whole check. */
 export async function revalidateManifest(
-  tx: ReadTransaction,
-  manifest: Manifest,
-  purpose = manifest.purpose,
-  visiting: ReadonlySet<string> = new Set(),
+  tx: ReadTransaction, manifest: Manifest, purpose = manifest.purpose, visiting: ReadonlySet<string> = new Set(),
 ): Promise<ManifestVerdict> {
   if (manifest.learner !== tx.learner) return invalid('Manifest learner does not match transaction');
-  const clock = await tx.query<{clock:string}>('SELECT clock::text FROM learners WHERE id=$1', [tx.learner]);
-  if (!clock.rows[0] || BigInt(manifest.gatherTick) > BigInt(clock.rows[0].clock)) return invalid('Gather tick is ahead of the learner clock');
-  if (manifest.inputs.length > 1 && manifest.inputs.every(input=>input.kind==='fact'))
-    return checkFactManifest(tx,manifest.inputs,manifest.gatherTick,purpose);
+  const { rows: [clock] } = await tx.query<{ clock: string }>('SELECT clock::text FROM learners WHERE id=$1', [tx.learner]);
+  if (!clock || BigInt(manifest.gatherTick) > BigInt(clock.clock)) return invalid('Gather tick is ahead of the learner clock');
+  if (manifest.inputs.length > 1 && manifest.inputs.every(input => input.kind === 'fact')) {
+    return checkFactManifest(tx, manifest.inputs, manifest.gatherTick, purpose);
+  }
   let behind = false;
   for (const input of manifest.inputs) {
     const verdict = await checkInput(tx, input, manifest.gatherTick, purpose, visiting);
@@ -64,9 +53,10 @@ export async function revalidateManifest(
 }
 
 /** Enumerate the fact witnesses of a manifest already revalidated by the caller. */
-export async function manifestFactInputs(tx: ReadTransaction, inputs: Manifest['inputs'],
-  visitSlot?: (slotType: string, slotKey: string) => void) {
-  const facts: Extract<Manifest['inputs'][number], {kind: 'fact'}>[] = [];
+export async function manifestFactInputs(
+  tx: ReadTransaction, inputs: Manifest['inputs'], visitSlot?: (slotType: string, slotKey: string) => void,
+) {
+  const facts: FactInput[] = [];
   const seen = new Set<string>();
   let pending = inputs;
   while (pending.length) {
@@ -81,91 +71,72 @@ export async function manifestFactInputs(tx: ReadTransaction, inputs: Manifest['
     const ids = [...slots].filter(id => !seen.has(id));
     if (!ids.length) break;
     ids.forEach(id => seen.add(id));
-    const {rows} = await tx.query<{manifest: unknown}>(
-      'SELECT manifest FROM derivations WHERE learner_id=$1 AND id=ANY($2::text[])', [tx.learner, ids]);
+    const { rows } = await tx.query<{ manifest: unknown }>('SELECT manifest FROM derivations WHERE learner_id=$1 AND id=ANY($2::text[])', [tx.learner, ids]);
     pending = rows.flatMap(row => parseManifest(row.manifest).inputs);
   }
   return facts;
 }
 
 async function checkDerivation(
-  tx: ReadTransaction,
-  id: string,
-  slotType: string,
-  slotKey: string,
-  at: Tick,
-  purpose: string,
-  visiting: ReadonlySet<string>,
+  tx: ReadTransaction, id: string, slotType: string, slotKey: string, at: Tick, purpose: string, visiting: ReadonlySet<string>,
 ): Promise<Derivation | null> {
   if (visiting.has(id)) throw new Error('Cyclic input manifest');
-  const result = await tx.query<Derivation>(
-    `SELECT id, slot_type, slot_key, lifecycle, invalidated_tick::text,
-            effective_tick::text, is_shadow, manifest
+  const { rows: [row] } = await tx.query<Derivation>(
+    `SELECT id, slot_type, slot_key, lifecycle, invalidated_tick::text, effective_tick::text, is_shadow, manifest
      FROM derivations WHERE learner_id=$1 AND id=$2`, [tx.learner, id],
   );
-  const row = result.rows[0];
-  if (!row || row.slot_type !== slotType || row.slot_key !== slotKey || row.is_shadow
-      || row.invalidated_tick !== null || row.effective_tick === null
-      || !['effective', 'superseded'].includes(row.lifecycle) || BigInt(row.effective_tick) > BigInt(at)) return null;
-  const path = new Set(visiting).add(id);
+  if (!row || row.slot_type !== slotType || row.slot_key !== slotKey || row.is_shadow || row.invalidated_tick !== null ||
+      row.effective_tick === null || !['effective', 'superseded'].includes(row.lifecycle) || BigInt(row.effective_tick) > BigInt(at)) {
+    return null;
+  }
   const manifest = parseManifest(row.manifest);
   if (BigInt(manifest.gatherTick) > BigInt(row.effective_tick)) return null;
-  const nested = await revalidateManifest(tx, manifest, purpose, path);
+  const nested = await revalidateManifest(tx, manifest, purpose, new Set(visiting).add(id));
   return nested.kind === 'valid' ? row : null;
 }
 
 async function checkFactManifest(tx: ReadTransaction, inputs: readonly FactInput[], at: Tick, purpose: string) {
   const matches = followingWitnessMatches('f', followingRevisionFloor('f', '$3::text'), 'q.rev', 'q.epoch');
-  const result = await tx.query<{count:number}>(
-    `SELECT COUNT(*)::integer AS count
-       FROM jsonb_to_recordset($2::jsonb) AS q(id text, rev integer, mode text, epoch text)
-       JOIN facts f ON f.learner_id=$1 AND f.id=q.id
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,q.rev)
-      WHERE r.kind='value' AND f.retracted_rev IS NULL AND r.tick <= $4::bigint
-        AND ($3=ANY(f.purpose) OR 'all'=ANY(f.purpose))
-        AND ($3=ANY(r.purpose) OR 'all'=ANY(r.purpose))
-        AND CASE WHEN q.mode='following' THEN ${matches} ELSE f.access_epoch::text=q.epoch END`,
-    [tx.learner, JSON.stringify(inputs.map(({id,rev,mode,accessEpoch}) => ({id,rev,mode,epoch:accessEpoch}))), purpose, at],
+  const { rows: [row] } = await tx.query<{ count: number }>(
+    `SELECT COUNT(*)::integer AS count FROM jsonb_to_recordset($2::jsonb) AS q(id text, rev integer, mode text, epoch text)
+     JOIN facts f ON f.learner_id=$1 AND f.id=q.id
+     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,q.rev)
+     WHERE r.kind='value' AND f.retracted_rev IS NULL AND r.tick <= $4::bigint
+       AND ($3=ANY(f.purpose) OR 'all'=ANY(f.purpose)) AND ($3=ANY(r.purpose) OR 'all'=ANY(r.purpose))
+       AND CASE WHEN q.mode='following' THEN ${matches} ELSE f.access_epoch::text=q.epoch END`,
+    [tx.learner, JSON.stringify(inputs.map(({ id, rev, mode, accessEpoch }) => ({ id, rev, mode, epoch: accessEpoch }))), purpose, at],
   );
-  return result.rows[0]?.count === inputs.length ? valid() : invalid('Fact input changed or is denied');
+  return row?.count === inputs.length ? valid() : invalid('Fact input changed or is denied');
 }
 
-async function checkInput(
-  tx: ReadTransaction,
-  input: ManifestInput,
-  at: Tick,
-  purpose: string,
-  visiting: ReadonlySet<string>,
-): Promise<ManifestVerdict> {
+async function checkInput(tx: ReadTransaction, input: ManifestInput, at: Tick, purpose: string, visiting: ReadonlySet<string>): Promise<ManifestVerdict> {
   if (input.kind === 'fact') return checkFactManifest(tx, [input], at, purpose);
   if (input.kind === 'slot') {
     const row = await checkDerivation(tx, input.derivationId, input.slotType, input.slotKey, at, purpose, visiting);
     if (!row) return invalid('Derivation input is invalid or denied');
-    const state = await tx.query<{ current_id: string | null }>(
-      'SELECT current_id FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3',
-      [tx.learner, input.slotType, input.slotKey],
+    const { rows: [state] } = await tx.query<{ current_id: string | null }>(
+      'SELECT current_id FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3', [tx.learner, input.slotType, input.slotKey],
     );
-    const current = state.rows[0]?.current_id;
-    if (input.mode === 'following' && current !== input.derivationId) return invalid('Following slot input changed');
+    if (input.mode === 'following' && state?.current_id !== input.derivationId) return invalid('Following slot input changed');
     return valid(input.mode === 'asof' && row.lifecycle === 'superseded');
   }
+  const encodedScope = canonicalJsonString(input.scope);
   const catalog = await tx.query<{ slot_key: string; current_id: string | null; changed_tick: string }>(
     `SELECT slot_key, current_id, changed_tick::text FROM slot_state
      WHERE learner_id=$1 AND slot_type=$2 AND evidence_eligible AND scope_keys @> $3::jsonb`,
-    [tx.learner, input.slotType, canonicalJsonString(input.scope)],
+    [tx.learner, input.slotType, encodedScope],
   );
   const current = new Map(catalog.rows.map(row => [row.slot_key, row.current_id]));
   const recorded = new Set(input.members.map(member => member.slotKey));
   if (catalog.rows.some(row => !recorded.has(row.slot_key) && BigInt(row.changed_tick) <= BigInt(input.watermark))) {
     return invalid('Range omitted a member already eligible at gather');
   }
-  const history = await tx.query<{ changed: boolean }>(
-    `SELECT EXISTS(SELECT 1 FROM derivations
-     WHERE learner_id=$1 AND slot_type=$2 AND NOT is_shadow
+  const { rows: [history] } = await tx.query<{ changed: boolean }>(
+    `SELECT EXISTS(SELECT 1 FROM derivations WHERE learner_id=$1 AND slot_type=$2 AND NOT is_shadow
        AND effective_tick > $3::bigint AND scope_keys @> $4::jsonb) AS changed`,
-    [tx.learner, input.slotType, input.watermark, canonicalJsonString(input.scope)],
+    [tx.learner, input.slotType, input.watermark, encodedScope],
   );
-  let behind = history.rows[0]?.changed === true || catalog.rows.length !== input.members.length;
+  let behind = history?.changed === true || catalog.rows.length !== input.members.length;
   for (const member of input.members) {
     const row = await checkDerivation(tx, member.derivationId, input.slotType, member.slotKey, at, purpose, visiting);
     if (!row || BigInt(row.effective_tick!) > BigInt(input.watermark) || !current.has(member.slotKey)) {
@@ -178,17 +149,14 @@ async function checkInput(
 
 async function effectiveSlotRow<Value>(tx: ReadTransaction, slot: SlotRef, deriver: string, pinnedId?: string, rejectSlotError = false) {
   if (slot.learner !== tx.learner) return undefined;
-  const { rows: [row] } = await tx.query<{ id: string; value: Outcome<Value>; manifest: unknown; gather_tick: string }>(
-    `SELECT d.id,d.value,d.manifest,d.gather_tick::text
-       FROM slot_state s JOIN derivations d USING (learner_id,slot_type,slot_key)
-      WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3 AND d.deriver=$4
-        AND (NOT $6 OR s.last_error IS NULL) AND d.effective_tick>=d.gather_tick AND NOT d.is_shadow AND d.invalidated_tick IS NULL
-        AND (($5::text IS NULL AND d.id=s.current_id AND d.lifecycle='effective'
-              AND d.freshness='current' AND d.selection_ended_tick IS NULL)
-          OR ($5 IS NOT NULL AND d.id=$5 AND d.lifecycle IN ('effective','superseded')))`,
+  return (await tx.query<{ id: string; value: Outcome<Value>; manifest: unknown; gather_tick: string }>(
+    `SELECT d.id,d.value,d.manifest,d.gather_tick::text FROM slot_state s JOIN derivations d USING (learner_id,slot_type,slot_key)
+     WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3 AND d.deriver=$4
+       AND (NOT $6 OR s.last_error IS NULL) AND d.effective_tick>=d.gather_tick AND NOT d.is_shadow AND d.invalidated_tick IS NULL
+       AND (($5::text IS NULL AND d.id=s.current_id AND d.lifecycle='effective' AND d.freshness='current' AND d.selection_ended_tick IS NULL)
+         OR ($5 IS NOT NULL AND d.id=$5 AND d.lifecycle IN ('effective','superseded')))`,
     [slot.learner, slot.type, slot.key, deriver, pinnedId ?? null, rejectSlotError],
-  );
-  return row;
+  )).rows[0];
 }
 
 /** Read the settled outcome of exactly this current, error-free slot and purpose. */
@@ -196,9 +164,8 @@ export async function readCurrentSlotOutcome<Value>(tx: ReadTransaction, slot: S
   const row = await effectiveSlotRow<Value>(tx, slot, deriver, undefined, true);
   if (!row) return undefined;
   const manifest = parseManifest(row.manifest);
-  if (manifest.purpose !== use || manifest.gatherTick !== row.gather_tick ||
-      (await revalidateManifest(tx,manifest)).kind !== 'valid') return undefined;
-  return {id:derivationId(row.id),slot,outcome:row.value};
+  if (manifest.purpose !== use || manifest.gatherTick !== row.gather_tick || (await revalidateManifest(tx, manifest)).kind !== 'valid') return undefined;
+  return { id: derivationId(row.id), slot, outcome: row.value };
 }
 
 export async function readEffectiveSlotVersion<Value>(tx: ReadTransaction, slot: SlotRef, deriver: string, use: string, pinnedId?: string) {

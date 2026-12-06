@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, submissionId } from '../api';
 import { latestKey, synchronizeDeletion } from '../deletion-watermark';
-import { todayParams, type Duration } from './today-types';
-import { submissionId } from '../api';
-import { useVisibleDocument } from '../workbook-presentation';
-import { ReciteCard } from '../memorize/ReciteCard';
 import type { PersonalCard } from '../memorize/api';
+import { ReciteCard } from '../memorize/ReciteCard';
+import { useVisibleDocument } from '../workbook-presentation';
+import { todayParams, type Duration } from './today-types';
 
 type Rehearsal = { word: string; wordIndex: number; sentence: string; title: string; materialId: string; day: string; completed: boolean };
 
@@ -18,27 +17,22 @@ export function VocabRehearsal({ id, rev, mode, duration }: { id: string; rev: n
     let request: AbortController | undefined;
     const refresh = () => {
       request?.abort();
-      const { signal } = request = new AbortController();
+      const { signal } = (request = new AbortController());
       // 重验前清掉旧敏感状态：撤权/删除后不把旧原句或作答留在屏上。
       setView(undefined);
       setMessage('正在核对来源…');
       const query = new URLSearchParams({ kind: 'vocab', id, rev: String(rev), timeZone });
-      void api<Rehearsal>('/today/open?' + query, { signal }).then(value => { if (!signal.aborted) setView(value); },
-        () => { if (!signal.aborted) setMessage('这条原句当前无法回看。'); });
+      void api<Rehearsal>('/today/open?' + query, { signal })
+        .then(value => { if (!signal.aborted) setView(value); }, () => { if (!signal.aborted) setMessage('这条原句当前无法回看。'); });
     };
-    const storage = (event: StorageEvent) => { if (event.key === latestKey) refresh(); };
-    refresh();
-    window.addEventListener('focus', refresh);
-    window.addEventListener(latestKey, refresh);
-    window.addEventListener('storage', storage);
+    const onStorage = (event: StorageEvent) => { if (event.key === latestKey) refresh(); };
     const onPageShow = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
-    window.addEventListener('pageshow', onPageShow);
+    const listeners = [['focus', refresh], [latestKey, refresh], ['storage', onStorage], ['pageshow', onPageShow]] as const;
+    refresh();
+    for (const [type, handler] of listeners) window.addEventListener(type, handler as EventListener);
     return () => {
       request?.abort();
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener(latestKey, refresh);
-      window.removeEventListener('storage', storage);
-      window.removeEventListener('pageshow', onPageShow);
+      for (const [type, handler] of listeners) window.removeEventListener(type, handler as EventListener);
     };
   }, [id, rev, timeZone, foreground]);
   async function complete(day: string) {

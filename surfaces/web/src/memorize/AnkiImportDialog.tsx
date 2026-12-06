@@ -1,23 +1,15 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Disclosure } from '../research';
+import { DialogHost } from '../ui';
+import { showUndoToast } from '../ui/UndoToast';
 import { commitVocabImport, eraseVocabDeck, previewVocabImport, type ImportCommitResult, type ImportPreview } from './api';
 
-const ACCEPT = '.apkg,.tsv,.csv,.txt';
 const STAGE_LINES = ['正在读取文件…', '正在识别牌组与字段…', '正在整理例句与媒体…'];
+type Step = { readonly kind: 'pick' } | { readonly kind: 'preview'; readonly preview: ImportPreview } | { readonly kind: 'done'; readonly result: ImportCommitResult } | { readonly kind: 'revoked' };
 
-type Step =
-  | { readonly kind: 'pick' }
-  | { readonly kind: 'preview'; readonly preview: ImportPreview }
-  | { readonly kind: 'done'; readonly result: ImportCommitResult }
-  | { readonly kind: 'revoked' };
-
-/* 三步导入流：选文件 → 预览/字段映射 → 结果（可撤回）。
-   桌面 560px 居中 dialog，窄屏 bottom sheet；零原生 details。 */
 export function AnkiImportDialog({ onClose, onNavigate, onImported, initialFile }: {
-  readonly onClose: () => void;
-  readonly onNavigate?: ((href: string) => void) | undefined;
-  readonly onImported: () => void;
-  readonly initialFile?: File | undefined;
+  readonly onClose: () => void; readonly onNavigate?: ((href: string) => void) | undefined;
+  readonly onImported: () => void; readonly initialFile?: File | undefined;
 }) {
   const [step, setStep] = useState<Step>({ kind: 'pick' });
   const [file, setFile] = useState<File | null>(null);
@@ -27,175 +19,124 @@ export function AnkiImportDialog({ onClose, onNavigate, onImported, initialFile 
   const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState('');
   const [enabled, setEnabled] = useState(true);
-  const [snack, setSnack] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!busy) return;
-    const timer = window.setInterval(() => setStage(value => Math.min(value + 1, STAGE_LINES.length - 1)), 1400);
+    const timer = window.setInterval(() => setStage(v => Math.min(v + 1, STAGE_LINES.length - 1)), 1400);
     return () => window.clearInterval(timer);
   }, [busy]);
+  useEffect(() => { if (initialFile) { setFile(initialFile); void analyze(initialFile); } }, []);
 
-  useEffect(() => {
-    if (initialFile) { setFile(initialFile); void analyze(initialFile); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (!snack) return;
-    const timer = window.setTimeout(() => setSnack(''), 10000);
-    return () => window.clearTimeout(timer);
-  }, [snack]);
-
-  async function analyze(picked: File) {
-    setError('');
-    setBusy(true);
-    setStage(0);
-    try {
-      const preview = await previewVocabImport(picked);
-      setTitle(preview.deckName);
-      setStep({ kind: 'preview', preview });
-    } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : '暂时无法识别这个文件。');
-    } finally {
-      setBusy(false);
-    }
+  async function runBusy(fn: () => Promise<void>, fallback: string) {
+    setBusy(true); setError('');
+    try { await fn(); }
+    catch (f) { setError(f instanceof Error && f.message ? f.message : fallback); }
+    finally { setBusy(false); }
   }
+
+  const analyze = (picked: File) => {
+    setStage(0);
+    return runBusy(async () => {
+      const preview = await previewVocabImport(picked);
+      setTitle(preview.deckName); setStep({ kind: 'preview', preview });
+    }, '暂时无法识别这个文件。');
+  };
 
   function pick(picked: File | null | undefined) {
     if (!picked) return;
-    if (!/\.(apkg|tsv|csv|txt)$/i.test(picked.name)) {
-      setError('支持 .apkg / .tsv / .csv / .txt 四种格式。');
-      return;
-    }
-    setFile(picked);
-    void analyze(picked);
+    if (!/\.(apkg|tsv|csv|txt)$/i.test(picked.name)) { setError('支持 .apkg / .tsv / .csv / .txt 四种格式。'); return; }
+    setFile(picked); void analyze(picked);
   }
 
-  function onDrop(event: DragEvent) {
-    event.preventDefault();
-    setDragging(false);
-    pick(event.dataTransfer.files?.[0]);
-  }
+  const commit = () => step.kind === 'preview' && !busy && runBusy(async () => {
+    setStep({ kind: 'done', result: await commitVocabImport({ previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled }) });
+    onImported();
+  }, '导入没有完成。请重试。');
 
-  async function commit() {
-    if (step.kind !== 'preview' || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const result = await commitVocabImport({ previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled });
-      setStep({ kind: 'done', result });
-      onImported();
-    } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : '导入没有完成。请重试。');
-    } finally {
-      setBusy(false);
-    }
-  }
+  const revoke = () => step.kind === 'done' && !busy && runBusy(async () => {
+    await eraseVocabDeck(step.result.deckId, { expectedRev: 1 });
+    setStep({ kind: 'revoked' });
+    showUndoToast({ phase: 'success', message: '已撤回本次导入，词书与媒体已整包删除。', durationMs: 6000 });
+    onImported();
+  }, '撤回没有完成。请稍后重试。');
 
-  async function revoke() {
-    if (step.kind !== 'done' || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await eraseVocabDeck(step.result.deckId, { expectedRev: 1 });
-      setStep({ kind: 'revoked' });
-      setSnack('已撤回本次导入，词书与媒体已整包删除。');
-      onImported();
-    } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : '撤回没有完成。请稍后重试。');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function startSession(deckId: string) {
-    const href = `/memorize/session?deck=${encodeURIComponent(deckId)}&from=/materials?tab=memorize`;
-    if (onNavigate) onNavigate(href);
-    else location.href = href;
-    onClose();
-  }
-
-  return <div className="vocab-dialog-scrim" role="presentation" onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div className="vocab-dialog" role="dialog" aria-modal="true" aria-label="导入词书">
-      <header className="vocab-dialog-head">
-        <h2>导入词书</h2>
-        <button type="button" className="text-button" onClick={onClose} disabled={busy} aria-label="关闭">✕</button>
-      </header>
-
-      {step.kind === 'pick' && <>
-        <div className="vocab-drop" data-dragging={dragging}
-          onDragOver={event => { event.preventDefault(); setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          role="button" tabIndex={0}
-          onClick={() => inputRef.current?.click()}
-          onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); inputRef.current?.click(); } }}>
-          <strong>{file ? file.name : '把词书文件拖到这里'}</strong>
-          <span>{file ? '已选择，正在识别' : '或点击选择文件'}</span>
-          <small>支持 Anki 导出的 .apkg，以及 .tsv / .csv / .txt 词表（单文件不超过 50MB）</small>
-          <input ref={inputRef} type="file" accept={ACCEPT} hidden onChange={event => { pick(event.target.files?.[0]); event.target.value = ''; }} />
-        </div>
-        {busy && <p role="status" className="vocab-stage-line">{STAGE_LINES[stage]}</p>}
-        {error && <p role="alert" className="recite-error">{error}</p>}
-        <p className="vocab-fineprint">导入后词只在你这台设备的学习记录里使用；随时可以整包删除，删除后媒体和进度一并清除。</p>
-      </>}
-
-      {step.kind === 'preview' && <>
-        <label className="vocab-field">
-          <span>词书名称</span>
-          <input value={title} onChange={event => setTitle(event.target.value)} maxLength={80} />
-        </label>
-        <div className="vocab-preview-stats" role="note">
-          <span>识别 {step.preview.counts.total} 条</span>
-          <span>保留 {step.preview.counts.kept} 条</span>
-          {step.preview.counts.merged > 0 && <span>合并重复 {step.preview.counts.merged} 条</span>}
-          {step.preview.counts.skipped > 0 && <span>跳过 {step.preview.counts.skipped} 条</span>}
-          <span>{step.preview.lang === 'zh' ? '中文' : '英语'}</span>
-        </div>
-        {step.preview.warnings.length > 0 && <ul className="vocab-warnings">{step.preview.warnings.slice(0, 4).map((warning, at) => <li key={at}>{warning}</li>)}</ul>}
-        <ul className="vocab-sample">
-          {step.preview.sample.map((card, at) => <li key={at}>
-            <strong lang={step.preview.lang}>{card.head}</strong>
-            <span>{card.gloss}</span>
-            {card.example && <small lang={step.preview.lang}>{card.example.slice(0, 80)}</small>}
-            {card.hasAudio && <em>含原声音频</em>}
-          </li>)}
-        </ul>
-        <label className="vocab-switch-row">
-          <span><strong>加入今日任务编排</strong><small>开启后每天自动排入到期的词；关闭则只在词书页手动开始</small></span>
-          <input type="checkbox" role="switch" checked={enabled} onChange={event => setEnabled(event.target.checked)} />
-        </label>
-        {step.preview.mapping && <Disclosure title="查看字段识别结果" description={`当前：词头=${step.preview.mapping.head}，释义=${step.preview.mapping.gloss}`}>
-          <p className="vocab-fineprint">字段映射在识别阶段由牌组模板自动判定：{step.preview.mapping.head} → 词头，{step.preview.mapping.gloss} → 释义{step.preview.mapping.example ? `，${step.preview.mapping.example} → 例句` : ''}{step.preview.mapping.phonetic ? `，${step.preview.mapping.phonetic} → 音标` : ''}。若映射不对，请在 Anki 里调整牌组模板字段名后重新导出导入。</p>
-        </Disclosure>}
-        {error && <p role="alert" className="recite-error">{error}</p>}
-        <footer className="vocab-dialog-foot">
-          <button type="button" className="text-button" disabled={busy} onClick={() => { setStep({ kind: 'pick' }); setFile(null); }}>重新选择</button>
-          <button type="button" className="primary-button" disabled={busy} onClick={() => void commit()}>{busy ? '正在导入…' : `确认导入 ${step.preview.counts.kept} 条`}</button>
-        </footer>
-      </>}
-
-      {step.kind === 'done' && <>
-        <div className="vocab-chips" role="status">
-          <span className="vocab-chip" data-tone="ok">成功导入 {step.result.entryCount} 条</span>
-          {step.result.merged > 0 && <span className="vocab-chip">去重合并 {step.result.merged} 条</span>}
-          {step.result.skipped > 0 && <span className="vocab-chip" data-tone="warn">安全跳过 {step.result.skipped} 条</span>}
-          {step.result.mediaCount > 0 && <span className="vocab-chip">含媒体 {step.result.mediaCount} 个</span>}
-        </div>
-        {error && <p role="alert" className="recite-error">{error}</p>}
-        <footer className="vocab-dialog-foot vocab-dialog-foot--stack">
-          <button type="button" className="primary-button" onClick={() => startSession(step.result.deckId)}>立即试背 5 分钟</button>
-          <button type="button" className="text-button" onClick={onClose}>留在词书页</button>
-          <button type="button" className="vocab-danger-link" disabled={busy} onClick={() => void revoke()}>撤回本次导入</button>
-        </footer>
-      </>}
-
-      {step.kind === 'revoked' && <>
-        <p role="status">已撤回。这本词书没有进入你的学习记录。</p>
-        <footer className="vocab-dialog-foot"><button type="button" className="primary-button" onClick={onClose}>完成</button></footer>
-      </>}
+  const footer = step.kind === 'preview' ? (
+    <>
+      <button type="button" className="text-button" disabled={busy} onClick={() => { setStep({ kind: 'pick' }); setFile(null); }}>重新选择</button>
+      <button type="button" className="primary-button" disabled={busy} onClick={() => void commit()}>{busy ? '正在导入…' : `确认导入 ${step.preview.counts.kept} 条`}</button>
+    </>
+  ) : step.kind === 'done' ? (
+    <div className="vocab-dialog-foot--stack">
+      <button type="button" className="primary-button" onClick={() => {
+        const href = `/memorize/session?deck=${encodeURIComponent(step.result.deckId)}&from=/materials?tab=memorize`;
+        if (onNavigate) onNavigate(href); else location.href = href;
+        onClose();
+      }}>立即试背 5 分钟</button>
+      <button type="button" className="text-button" onClick={onClose}>留在词书页</button>
+      <button type="button" className="vocab-danger-link" disabled={busy} onClick={() => void revoke()}>撤回本次导入</button>
     </div>
-    {snack && <div className="vocab-snackbar" role="status">{snack}</div>}
-  </div>;
+  ) : step.kind === 'revoked' ? <button type="button" className="primary-button" onClick={onClose}>完成</button> : undefined;
+
+  return (
+    <DialogHost open onClose={onClose} dismissible={!busy} title="导入词书" mobileMode="bottom-sheet" footer={footer}>
+      {step.kind === 'pick' && (
+        <>
+          <div className="vocab-drop" data-dragging={dragging} role="button" tabIndex={0}
+            onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)}
+            onDrop={(e: DragEvent) => { e.preventDefault(); setDragging(false); pick(e.dataTransfer.files?.[0]); }}
+            onClick={() => inputRef.current?.click()}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click(); } }}>
+            <strong>{file ? file.name : '把词书文件拖到这里'}</strong>
+            <span>{file ? '已选择，正在识别' : '或点击选择文件'}</span>
+            <small>支持 Anki 导出的 .apkg，以及 .tsv / .csv / .txt 词表（单文件不超过 50MB）</small>
+            <input ref={inputRef} type="file" accept=".apkg,.tsv,.csv,.txt" hidden onChange={e => { pick(e.target.files?.[0]); e.target.value = ''; }} />
+          </div>
+          {busy && <p role="status" className="vocab-stage-line">{STAGE_LINES[stage]}</p>}
+          <p className="vocab-fineprint">导入后词只在你这台设备的学习记录里使用；随时可以整包删除，删除后媒体和进度一并清除。</p>
+        </>
+      )}
+      {step.kind === 'preview' && (
+        <>
+          <label className="field"><span>词书名称</span><input value={title} onChange={e => setTitle(e.target.value)} maxLength={80} /></label>
+          <div className="vocab-chips" role="note">
+            <span className="m3-chip">识别 {step.preview.counts.total} 条</span>
+            <span className="m3-chip">保留 {step.preview.counts.kept} 条</span>
+            {step.preview.counts.merged > 0 && <span className="m3-chip">合并重复 {step.preview.counts.merged} 条</span>}
+            {step.preview.counts.skipped > 0 && <span className="m3-chip">跳过 {step.preview.counts.skipped} 条</span>}
+            <span className="m3-chip">{step.preview.lang === 'zh' ? '中文' : '英语'}</span>
+          </div>
+          {step.preview.warnings.length > 0 && <ul className="vocab-warnings">{step.preview.warnings.slice(0, 4).map((w, at) => <li key={at}>{w}</li>)}</ul>}
+          <ul className="vocab-sample">
+            {step.preview.sample.map((card, at) => (
+              <li key={at} className="m3-card">
+                <strong lang={step.preview.lang}>{card.head}</strong><span>{card.gloss}</span>
+                {card.example && <small lang={step.preview.lang}>{card.example.slice(0, 80)}</small>}
+                {card.hasAudio && <em>含原声音频</em>}
+              </li>
+            ))}
+          </ul>
+          <label className="vocab-switch-row">
+            <span><strong>加入今日任务编排</strong><small>开启后每天自动排入到期的词；关闭则只在词书页手动开始</small></span>
+            <input type="checkbox" role="switch" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
+          </label>
+          {step.preview.mapping && (
+            <Disclosure title="查看字段识别结果" description={`当前：词头=${step.preview.mapping.head}，释义=${step.preview.mapping.gloss}`}>
+              <p className="vocab-fineprint">字段映射由牌组模板自动判定：{step.preview.mapping.head} → 词头，{step.preview.mapping.gloss} → 释义{step.preview.mapping.example ? `，${step.preview.mapping.example} → 例句` : ''}{step.preview.mapping.phonetic ? `，${step.preview.mapping.phonetic} → 音标` : ''}。若映射不对，请在 Anki 里调整牌组模板字段名后重新导出导入。</p>
+            </Disclosure>
+          )}
+        </>
+      )}
+      {step.kind === 'done' && (
+        <div className="vocab-chips" role="status">
+          <span className="m3-chip" data-tone="sage">成功导入 {step.result.entryCount} 条</span>
+          {step.result.merged > 0 && <span className="m3-chip">去重合并 {step.result.merged} 条</span>}
+          {step.result.skipped > 0 && <span className="m3-chip" data-tone="amber">安全跳过 {step.result.skipped} 条</span>}
+          {step.result.mediaCount > 0 && <span className="m3-chip">含媒体 {step.result.mediaCount} 个</span>}
+        </div>
+      )}
+      {step.kind === 'revoked' && <p role="status">已撤回。这本词书没有进入你的学习记录。</p>}
+      {error && <p role="alert" className="recite-error">{error}</p>}
+    </DialogHost>
+  );
 }

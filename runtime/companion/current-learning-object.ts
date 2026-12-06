@@ -6,16 +6,11 @@ import { openWorkbookDiagnosisSource } from '../classroom-workbook/workbook-diag
 
 export { currentObjectAlias, type OpenedCurrentLearningObject } from '../../modules/companion/current-learning-object.ts';
 
-export function readCurrentLearningObject(...args: Parameters<typeof projectCurrentLearningObject> extends [unknown, ...infer Args] ? Args : never) {
-  return projectCurrentLearningObject(
-    {
-      purpose,
-      openAttempt: openWorkbookDiagnosisSource,
-      openPage: (tx, ref, access) => resolveSource(tx, ref, { recipient: 'workspace', ...access }),
-    },
+export const readCurrentLearningObject = (...args: Parameters<typeof projectCurrentLearningObject> extends [unknown, ...infer Args] ? Args : never) =>
+  projectCurrentLearningObject(
+    { purpose, openAttempt: openWorkbookDiagnosisSource, openPage: (tx, ref, access) => resolveSource(tx, ref, { recipient: 'workspace', ...access }) },
     ...args,
   );
-}
 
 registerStudioService('readCurrentLearningObject', (tx, ...args) =>
   readCurrentLearningObject(tx, ...(args as Parameters<typeof readCurrentLearningObject> extends [unknown, ...infer Rest] ? Rest : never)));

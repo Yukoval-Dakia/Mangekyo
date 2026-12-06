@@ -5,14 +5,9 @@ import type { WorkspaceWitness } from '../host-core/context.ts';
 import { toWitness } from '../host-core/identity.ts';
 import { createExternalSourceReader } from '../host-core/external-source-host.ts';
 
-export async function reopenWorkspaceBasis(
-  host: LearnerHost,
-  tx: ReadTransaction,
-  witnesses: readonly WorkspaceWitness[],
-  maySend: ExternalSourceRecipient,
-) {
-  const base = host.trackingReader(tx, 'teaching', maySend);
-  const reader = createExternalSourceReader(tx, { purpose: 'teaching', recipient: maySend, base }), bankWitnesses: WorkspaceWitness[] = [];
+export async function reopenWorkspaceBasis(host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient) {
+  const reader = createExternalSourceReader(tx, { purpose: 'teaching', recipient: maySend, base: host.trackingReader(tx, 'teaching', maySend) });
+  const bankWitnesses: WorkspaceWitness[] = [];
   let derivedSource = false;
   for (const witness of witnesses) {
     const fact = await reader.reopen({ ...workspaceInput(witness), type: witness.type });

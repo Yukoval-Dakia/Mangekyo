@@ -1,124 +1,35 @@
-// 后端枚举 → 学习者可读中文。展示层统一在这里归一化，
-// 未知的纯英文标识符必须落到中文兜底，绝不把后端枚举直接裸露给学习者。
+// 后端枚举 → 学习者可读中文。未知纯英文标识符必须落到中文兜底。
 
 const ERROR_STAGE_LABELS: Record<string, string> = {
-  reading: '审题漏条件',
-  comprehension: '审题漏条件',
-  modeling: '概念与建模',
-  strategy: '思路与策略',
-  execution: '计算与执行',
-  expression: '表达规范',
+  reading: '审题漏条件', comprehension: '审题漏条件', modeling: '概念与建模',
+  strategy: '思路与策略', execution: '计算与执行', expression: '表达规范',
 };
 
 const HYPOTHESIS_STATUS_LABELS: Record<string, string> = {
-  active: '活跃',
-  tentative: '初步观察',
-  observed: '初步观察',
-  supported: '已有依据',
-  disputed: '存在反例',
-  contested: '存在反例',
-  needs_review: '待核对',
-  improving: '正在好转',
-  retired: '已解决',
-  relapsed: '再次出现',
+  active: '活跃', tentative: '初步观察', observed: '初步观察', supported: '已有依据',
+  disputed: '存在反例', contested: '存在反例', needs_review: '待核对',
+  improving: '正在好转', retired: '已解决', relapsed: '再次出现',
 };
 
 const ATTEMPT_VERDICT_LABELS: Record<string, string> = {
-  correct: '答对',
-  incorrect: '答错',
-  partial: '部分正确',
-  pending: '待评阅',
-  unanswered: '未作答',
-  'self-check': '自评',
-  unknown: '已作答',
-  ungraded: '已作答',
-  submitted: '已作答',
+  correct: '答对', incorrect: '答错', partial: '部分正确', pending: '待评阅',
+  unanswered: '未作答', 'self-check': '自评', unknown: '已作答', ungraded: '已作答', submitted: '已作答',
 };
 
 const RECORD_KIND_LABELS: Record<string, string> = {
-  concept: '概念',
-  question: '题目',
-  material: '材料',
-  capture: '交入原件',
-  source: '原件',
-  paper: '试卷',
-  attempt: '作答',
-  textbook: '教材',
-  external: '外部来源',
-  notion: '外部来源',
-  misconception: '错因',
-  discussion: '对话',
-  method: '方法',
-  archetype: '题型',
-  discipline: '学科',
-  onboarding: '冷启动',
-  note: '笔记',
-  page: '笔记',
-  observation: '观察',
-  goal: '目标',
-  task: '任务',
-  record: '记录',
+  concept: '概念', question: '题目', material: '材料', capture: '交入原件', source: '原件',
+  paper: '试卷', attempt: '作答', textbook: '教材', external: '外部来源', notion: '外部来源',
+  misconception: '错因', discussion: '对话', method: '方法', archetype: '题型', discipline: '学科',
+  onboarding: '冷启动', note: '笔记', page: '笔记', observation: '观察', goal: '目标', task: '任务', record: '记录',
 };
 
 const RELATION_LABELS: Record<string, string> = {
-  attempt_of: '对应作答',
-  contains_question: '包含题目',
-  derived_from: '派生自',
-  references: '引用',
-  based_on: '依据',
-  prereq_of: '前置',
-  prerequisite: '前置',
-  successor: '后继',
-  part_of: '包含',
-  contrasts_with: '易混',
-  confusable: '易混',
-  targets_concept: '指向概念',
-  variant_of: '变式',
-  explains: '解释',
-  addresses_pitfall: '针对易错',
-  supersedes: '取代',
-  transfer: '迁移',
-  maps_to_chapter: '章节映射',
-  instance_of: '实例',
-  supports: '支持',
-  contradicts: '冲突',
-  related_to: '相关',
+  attempt_of: '对应作答', contains_question: '包含题目', derived_from: '派生自', references: '引用',
+  based_on: '依据', prereq_of: '前置', prerequisite: '前置', successor: '后继', part_of: '包含',
+  contrasts_with: '易混', confusable: '易混', targets_concept: '指向概念', variant_of: '变式',
+  explains: '解释', addresses_pitfall: '针对易错', supersedes: '取代', transfer: '迁移',
+  maps_to_chapter: '章节映射', instance_of: '实例', supports: '支持', contradicts: '冲突', related_to: '相关',
 };
-
-function containsNonAscii(value: string): boolean {
-  return /[^\x00-\x7F]/.test(value);
-}
-
-function labelFor(
-  value: string | null | undefined,
-  labels: Record<string, string>,
-  fallback: string,
-): string | null {
-  if (!value) return null;
-  const raw = value.trim();
-  if (!raw) return null;
-  return labels[raw.toLowerCase()] ?? (containsNonAscii(raw) ? raw : fallback);
-}
-
-export function errorStageLabel(stage: string | null | undefined): string | null {
-  return labelFor(stage, ERROR_STAGE_LABELS, '其他失分环节');
-}
-
-export function hypothesisStatusLabel(status: string | null | undefined): string {
-  return labelFor(status, HYPOTHESIS_STATUS_LABELS, '观察中') ?? '观察中';
-}
-
-export function attemptVerdictLabel(verdict: string | null | undefined): string {
-  return labelFor(verdict, ATTEMPT_VERDICT_LABELS, '已作答') ?? '已作答';
-}
-
-export function recordKindLabel(kind: string | null | undefined): string | null {
-  return labelFor(kind, RECORD_KIND_LABELS, '记录');
-}
-
-export function relationLabel(relation: string | null | undefined): string | null {
-  return labelFor(relation, RELATION_LABELS, '关联');
-}
 
 const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
   'knowledge-maintenance-call-v1': '正在整理知识库关联',
@@ -144,26 +55,32 @@ const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
   search_workspace: '正在检索学习资料',
 };
 
+const containsNonAscii = (v: string) => /[^\x00-\x7F]/.test(v);
 const ULID_TOKEN_RE = /\b(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const INTERNAL_SLUG_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
 
+function labelFor(value: string | null | undefined, labels: Record<string, string>, fallback: string): string | null {
+  const raw = value?.trim();
+  if (!raw) return null;
+  return labels[raw.toLowerCase()] ?? (containsNonAscii(raw) ? raw : fallback);
+}
+
+export const errorStageLabel = (stage: string | null | undefined) => labelFor(stage, ERROR_STAGE_LABELS, '其他失分环节');
+export const hypothesisStatusLabel = (status: string | null | undefined) => labelFor(status, HYPOTHESIS_STATUS_LABELS, '观察中') ?? '观察中';
+export const attemptVerdictLabel = (verdict: string | null | undefined) => labelFor(verdict, ATTEMPT_VERDICT_LABELS, '已作答') ?? '已作答';
+export const recordKindLabel = (kind: string | null | undefined) => labelFor(kind, RECORD_KIND_LABELS, '记录');
+export const relationLabel = (relation: string | null | undefined) => labelFor(relation, RELATION_LABELS, '关联');
+
 /** 将内部工具 slug、ULID 或 JSON 文本清洗为学习者可读的一句话中文。 */
 export function humanizeAgentStepLabel(raw: string | null | undefined, fallback = '同伴正在处理…'): string {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (!trimmed) return fallback;
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return fallback;
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) return fallback;
   const direct = TOOL_OR_JOB_LABELS[trimmed.toLowerCase()];
   if (direct) return direct;
-  const cleaned = trimmed
-    .replace(ULID_TOKEN_RE, '')
-    .replace(/\s*[·•-]\s*$/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cleaned = trimmed.replace(ULID_TOKEN_RE, '').replace(/\s*[·•-]\s*$/, '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return fallback;
   const mapped = TOOL_OR_JOB_LABELS[cleaned.toLowerCase()];
   if (mapped) return mapped;
-  if (INTERNAL_SLUG_RE.test(cleaned)) return fallback;
-  if (!containsNonAscii(cleaned) && /[a-z]_[a-z]|[a-z]-[a-z]/i.test(cleaned)) return fallback;
+  if (INTERNAL_SLUG_RE.test(cleaned) || (!containsNonAscii(cleaned) && /[a-z]_[a-z]|[a-z]-[a-z]/i.test(cleaned))) return fallback;
   return cleaned;
 }

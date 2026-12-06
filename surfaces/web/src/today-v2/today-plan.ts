@@ -1,0 +1,181 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError, remember, remembered } from '../api';
+import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
+import { fetchMemorize, type Overview } from '../memorize/api';
+import { subscribeSourceRechecks } from '../memorize/source-rechecks';
+import { readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue } from '../offline/client-store';
+import { isRecord, readNumber } from '../shared/safe-values';
+import {
+  todayParams, type ActiveRoom, type Duration, type PlanRulePayload, type TodayMode, type TodayPlanV2,
+} from './today-types';
+
+type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
+
+const isValidTodayPlan = (value: unknown): value is TodayPlanV2 =>
+  isRecord(value) && Array.isArray(value.items) && Array.isArray(value.protectedItems) &&
+  Array.isArray(value.rules) && Array.isArray(value.alternatives) && Number.isFinite(value.totalMinutes);
+
+async function readCachedTodayPlan(): Promise<CachedTodayPlan | null> {
+  try {
+    const saved = await readGuardedValue<unknown>(TODAY_PLAN_CACHE_KEY, observedDeletionWatermark());
+    return isRecord(saved) && typeof saved.savedAt === 'string' && typeof saved.deletionWatermark === 'string' && isValidTodayPlan(saved.plan)
+      ? (saved as CachedTodayPlan)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+const fmtMin = (m: number) => {
+  const c = Math.max(0, Math.min(1440, Math.round(m)));
+  return `${String(Math.floor(c / 60)).padStart(2, '0')}:${String(c % 60).padStart(2, '0')}`;
+};
+
+export function formatExpiredWindowLabel(plan: TodayPlanV2): string | undefined {
+  if (plan.resting || plan.paused || plan.budgetMinutes !== 0 || !plan.goal) return undefined;
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(plan.day) ? new Date(plan.day) : null;
+  const weekday = parsed && Number.isFinite(parsed.getTime()) ? parsed.getUTCDay() : new Date().getDay();
+  const windows = plan.rules
+    .map(r => r.data)
+    .filter((d): d is PlanRulePayload & { start: number; end: number } =>
+      d.kind === 'window' && (d.weekday == null || d.weekday === weekday) && typeof d.start === 'number' && typeof d.end === 'number' && d.end > d.start)
+    .sort((a, b) => a.start - b.start);
+  if (!windows.length) return undefined;
+  const merged: { start: number; end: number }[] = [];
+  for (const w of windows) {
+    const prev = merged.at(-1);
+    if (prev && w.start <= prev.end) prev.end = Math.max(prev.end, w.end);
+    else merged.push({ start: w.start, end: w.end });
+  }
+  return merged.map(w => `${fmtMin(w.start)}–${fmtMin(w.end)}`).join('、');
+}
+
+export function useMemorizeOverview(enabled: boolean): Overview | undefined {
+  const [overview, setOverview] = useState<Overview | undefined>(undefined);
+  useEffect(() => {
+    if (!enabled) {
+      setOverview(undefined);
+      return;
+    }
+    let request: AbortController | undefined;
+    const load = () => {
+      request?.abort();
+      const { signal } = (request = new AbortController());
+      void fetchMemorize('/memorize/overview', signal).then(value => { if (!signal.aborted) setOverview(value); }, () => undefined);
+    };
+    load();
+    const unsubscribe = subscribeSourceRechecks(load);
+    return () => {
+      request?.abort();
+      unsubscribe();
+    };
+  }, [enabled]);
+  return overview;
+}
+
+export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, timeZone: string, probeOptIn: boolean, reducedPressure: boolean) {
+  const [plan, setPlan] = useState<TodayPlanV2 | null>(null);
+  const [error, setError] = useState('');
+  const [offline, setOffline] = useState(false);
+  const [cachedSavedAt, setCachedSavedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [activeRoom, setActiveRoom] = useState<ActiveRoom | null>(null);
+  const lastVisitRef = useRef(remembered('today-last-open'));
+  const reload = () => setReloadTick(c => c + 1);
+
+  useEffect(() => {
+    const refreshOnResume = () => { if (!document.hidden) reload(); };
+    window.addEventListener('online', refreshOnResume);
+    document.addEventListener('visibilitychange', refreshOnResume);
+    const unsub = subscribeDeletionWatermark(() => {
+      void readCachedTodayPlan().then(cached => {
+        if (!cached) {
+          setCachedSavedAt(prev => {
+            if (prev) setPlan(null);
+            return null;
+          });
+        }
+      });
+      reload();
+    });
+    return () => {
+      window.removeEventListener('online', refreshOnResume);
+      document.removeEventListener('visibilitychange', refreshOnResume);
+      unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!navigator.onLine) {
+      setActiveRoom(null);
+      return;
+    }
+    const controller = new AbortController();
+    void api<{ items?: ActiveRoom[] }>('/classrooms?status=active', { signal: controller.signal, cache: 'no-store' })
+      .then(v => { if (!controller.signal.aborted) setActiveRoom(Array.isArray(v?.items) ? v.items.find(i => i?.id) ?? null : null); })
+      .catch(() => { if (!controller.signal.aborted) setActiveRoom(null); });
+    return () => controller.abort();
+  }, [reloadTick]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = todayParams(mode, duration);
+    params.set('timeZone', timeZone);
+    if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
+    if (probeOptIn) params.set('probe', '1');
+    if (reducedPressure) params.set('reducedPressure', '1');
+    if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
+
+    const applyOfflineCache = (cached: CachedTodayPlan | null) => {
+      setPlan(cached?.plan ?? null);
+      setCachedSavedAt(cached?.savedAt ?? null);
+      setOffline(true);
+      setError('');
+    };
+    if (!navigator.onLine) {
+      void readCachedTodayPlan().then(cached => {
+        if (controller.signal.aborted) return;
+        applyOfflineCache(cached);
+        setLoading(false);
+      });
+      return () => controller.abort();
+    }
+    setLoading(true);
+    setError('');
+    void api<TodayPlanV2>('/today?' + params, { signal: controller.signal })
+      .then(value => {
+        if (controller.signal.aborted) return;
+        if (!isValidTodayPlan(value)) throw new Error('今日安排回执不完整。');
+        const normalized: TodayPlanV2 = {
+          ...value,
+          actions: Array.isArray(value.actions) ? value.actions : [],
+          budgetMinutes: readNumber(value.budgetMinutes) ?? 0,
+          budgetBasis: typeof value.budgetBasis === 'string' ? value.budgetBasis : '',
+        };
+        setOffline(false);
+        setCachedSavedAt(null);
+        setPlan(normalized);
+        const watermark = observedDeletionWatermark();
+        void writeGuardedValue<CachedTodayPlan>(TODAY_PLAN_CACHE_KEY, { plan: normalized, savedAt: new Date().toISOString(), deletionWatermark: watermark }, watermark).catch(() => {});
+        if (typeof value.openedAt === 'string') remember('today-last-open', value.openedAt);
+      })
+      .catch(async failure => {
+        if (controller.signal.aborted) return;
+        const cached = !navigator.onLine || !(failure instanceof ApiError) ? await readCachedTodayPlan() : null;
+        if (controller.signal.aborted) return;
+        if (cached) {
+          applyOfflineCache(cached);
+          return;
+        }
+        setPlan(null);
+        setCachedSavedAt(null);
+        setOffline(failure instanceof TypeError || !navigator.onLine);
+        setError(failure instanceof ApiError && failure.status !== 404 ? failure.message : '暂时读不到今天的安排。');
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [mode, duration, probeOptIn, reloadTick, timeZone, reducedPressure]);
+
+  return { plan, error, offline, cachedSavedAt, loading, activeRoom, reload };
+}

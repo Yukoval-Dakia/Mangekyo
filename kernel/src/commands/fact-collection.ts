@@ -6,27 +6,17 @@ import { readAvailable } from './errors.ts';
 export { readAvailable as readable };
 
 export async function readFactType(tx: ReadTransaction, id: FactId): Promise<string | null> {
-  const { rows: [fact] } = await tx.query<{ type: string }>(
-    'SELECT type FROM facts WHERE learner_id=$1 AND id=$2',
-    [tx.learner, id],
-  );
+  const { rows: [fact] } = await tx.query<{ type: string }>('SELECT type FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id]);
   return fact?.type ?? null;
 }
 
-// Enumerate identities in the caller's snapshot. Every returned value goes through
-// the supplied reader so gather records the actual pinned or following dependency.
 export async function* readFactCollection(
-  tx: ReadTransaction,
-  read: Pick<ReadContext, 'fact'>,
-  types: readonly string[],
+  tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, types: readonly string[],
   options: { newestFirst?: boolean; idAscending?: boolean; pinTypes?: readonly string[] } = {},
 ) {
-  const order = options.newestFirst
-    ? options.idAscending ? 'created_tick DESC, id' : 'created_tick DESC, id DESC'
-    : 'created_tick, id';
+  const order = options.newestFirst ? (options.idAscending ? 'created_tick DESC, id' : 'created_tick DESC, id DESC') : 'created_tick, id';
   const { rows } = await tx.query<{ id: string; type: string; current_rev: Revision }>(
-    `SELECT id,type,current_rev FROM facts
-     WHERE learner_id=$1 AND type=ANY($2::text[]) AND retracted_rev IS NULL ORDER BY ${order}`,
+    `SELECT id,type,current_rev FROM facts WHERE learner_id=$1 AND type=ANY($2::text[]) AND retracted_rev IS NULL ORDER BY ${order}`,
     [tx.learner, types],
   );
   for (const row of rows) {
@@ -40,8 +30,7 @@ export async function* readFactCollection(
 
 export async function readValueRevisions(tx: ReadTransaction, read: Pick<ReadContext, 'fact'>, id: FactId) {
   const { rows } = await tx.query<{ rev: Revision }>(
-    "SELECT rev FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND kind='value' ORDER BY rev",
-    [tx.learner, id],
+    "SELECT rev FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND kind='value' ORDER BY rev", [tx.learner, id],
   );
   const versions: FactSnapshot[] = [];
   for (const { rev } of rows) {
@@ -52,7 +41,6 @@ export async function readValueRevisions(tx: ReadTransaction, read: Pick<ReadCon
 }
 
 export async function revisionsOnlyChangeGrants(tx: ReadTransaction, id: FactId, before: Revision, after: Revision) {
-  // Each adjacent revision must be a grant change, including an edit later restored to the same value.
   const { rows: [proof] } = await tx.query<{ unchanged: boolean }>(
     `SELECT count(*) FILTER (WHERE r.kind='value' AND r.data=base.data AND r.corrects_rev=p.rev
         AND r.purpose IS DISTINCT FROM p.purpose)=($4::int-$3::int) AS unchanged

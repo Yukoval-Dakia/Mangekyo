@@ -5,11 +5,9 @@ export function createStudioCommandHooks({
   policies = [],
   afterFactsChanged,
 }: {
-  /** Register policies only for declared slots with a dispatcher in this runtime. */
   readonly policies?: readonly SlotPropagationPolicy[];
   readonly afterFactsChanged?: CommandHooks['onFactsChanged'];
 } = {}): ReturnType<typeof createPropagationHooks> {
-  // Sessions and workbook assessments still schedule through their own paths.
   const propagation = createPropagationHooks(policies);
   return {
     ...propagation,

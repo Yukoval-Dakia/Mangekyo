@@ -7,10 +7,10 @@ import {
   type RetentionComparisonDeps, type RetentionComparisonPlan,
 } from '../../modules/activity/retention-host-support.ts';
 import { retentionTeachingPurpose as retentionPurpose } from '../../modules/activity/retention-posttest.ts';
-import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '../../modules/learner/shadow-calibration-pk.ts';
-import { forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast } from '../../modules/learner/retention.ts';
 import { matchesRetentionComparisonPlan, parseRetentionComparisonStart, projectRetentionComparisonState } from '../../modules/learner/retention-slice.ts';
 import { retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation } from '../../modules/learner/retention-view.ts';
+import { forecastType, readAnyRetentionMethod, reconciliationType, type RetentionForecast } from '../../modules/learner/retention.ts';
+import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '../../modules/learner/shadow-calibration-pk.ts';
 import { clientRequest, RequestError } from '../host-core/endpoint-kit.ts';
 import { stableId, studioHost } from '../host-core/identity.ts';
 import { evaluateStudioRetention, retentionHistoryValid, studioPythonRetentionDerive } from './retention.ts';
@@ -39,10 +39,8 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
   return {
     get,
     async start(input: Record<string, unknown>) {
-      const normalizedInput = typeof input.method === 'string' && input.method.startsWith('cognition@') && !readAnyRetentionMethod(input.method)
-        ? { ...input, method: 'cognition@6' }
-        : input;
-      const parsed = parseRetentionComparisonStart(normalizedInput, m => Boolean(readAnyRetentionMethod(m)));
+      const normalized = typeof input.method === 'string' && input.method.startsWith('cognition@') && !readAnyRetentionMethod(input.method) ? { ...input, method: 'cognition@6' } : input;
+      const parsed = parseRetentionComparisonStart(normalized, m => Boolean(readAnyRetentionMethod(m)));
       if (!parsed) throw new RequestError(400, '请选择已注册的方法和 1–32 条不同的保持对账。');
       const { method, keys } = parsed;
       const key = factId(stableId('retention-comparison', clientRequest(input.requestId)));
@@ -72,18 +70,17 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
         const method = readAnyRetentionMethod(job.plan.method);
         if (!method) throw new Error('Retention comparison method missing');
         const pairs = await Promise.all(job.plan.pairs.map(async pair => ({
-          pair,
-          recorded: await frozenValue<RetentionForecast>(tx, pair.forecastId),
-          outcome: await frozenValue<RetentionReconciliation>(tx, pair.reconciliationId),
+          pair, recorded: await frozenValue<RetentionForecast>(tx, pair.forecastId), outcome: await frozenValue<RetentionReconciliation>(tx, pair.reconciliationId),
         })));
         return { manifest, method, pairs, plan: job.plan };
       });
       if (!frozen) return finishWork(db, ref);
-      const isCognitionV6 = frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1');
-      const auditor = isCognitionV6 ? createCognitionHardGateAuditor(studioPythonRetentionDerive(pythonHost) as CognitionHardGateDerive) : undefined;
+      const auditor = frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1')
+        ? createCognitionHardGateAuditor(studioPythonRetentionDerive(pythonHost) as CognitionHardGateDerive) : undefined;
       const cases = [];
-      for (const { pair, recorded, outcome } of frozen.pairs)
+      for (const { pair, recorded, outcome } of frozen.pairs) {
         cases.push(retentionComparisonCase(pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive), outcome));
+      }
       const report = retentionComparisonReport(frozen.method, cases, auditor && auditor.auditedCalls() > 0 ? auditor.getHardGates() : undefined);
       return finishWork(db, ref, async tx => {
         if (!await validPlan(tx, frozen.plan, frozen.manifest)) return;

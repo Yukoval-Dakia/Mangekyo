@@ -13,58 +13,61 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
   const [confirmDiscard, setConfirmDiscard] = useState<number>();
   const [paperReceipts, setPaperReceipts] = useState<readonly PaperCaptureReceipt[]>([]);
   const running = useRef(false);
+
   const reconcile = useCallback(async (allowLegacyPosition?: number) => {
     if (!navigator.onLine || running.current) return;
     running.current = true;
     setSyncing(true);
     setConfirmDiscard(undefined);
-    try { setSync(await synchronizeQueue(allowLegacyPosition)); }
-    catch { setSync({ sent: 0, removed: 0, reason: '暂时无法确认同步或回执。' }); }
-    finally { running.current = false; setSyncing(false); }
+    try {
+      setSync(await synchronizeQueue(allowLegacyPosition));
+    } catch {
+      setSync({ sent: 0, removed: 0, reason: '暂时无法确认同步或回执。' });
+    } finally {
+      running.current = false;
+      setSyncing(false);
+    }
   }, []);
+
   useEffect(() => {
     let active = true;
     let revision = 0;
-    function refresh() {
+    const refresh = () => {
       const expected = ++revision;
       setOnline(navigator.onLine);
-      void pendingCount().then(n => { if (active && expected === revision) setCount(n); }).catch(() => {});
-    }
-    function reconnect() { refresh(); void reconcile(); }
-    function onVisibility() { if (document.visibilityState === 'visible') reconnect(); }
-    function onQueueChange(event: Event) {
+      void pendingCount().then((n) => { if (active && expected === revision) setCount(n); }).catch(() => {});
+    };
+    const reconnect = () => { refresh(); void reconcile(); };
+    const onVisibility = () => { if (document.visibilityState === 'visible') reconnect(); };
+    const onQueueChange = (event: Event) => {
       refresh();
-      const receipt: PaperCaptureReceipt | null = event instanceof MessageEvent ? event.data
-        : event instanceof CustomEvent ? event.detail : null;
+      const receipt: PaperCaptureReceipt | null = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
       if (receipt?.deletionWatermark === observedDeletionWatermark()) {
-        setPaperReceipts(current => [...current.filter(item => item.id !== receipt.id), receipt]);
+        setPaperReceipts((cur) => [...cur.filter((item) => item.id !== receipt.id), receipt]);
       }
-    }
+    };
     const unsubscribe = subscribeDeletionWatermark(() => {
       const current = observedDeletionWatermark();
-      setPaperReceipts(receipts => receipts.filter(item => item.deletionWatermark === current));
+      setPaperReceipts((receipts) => receipts.filter((item) => item.deletionWatermark === current));
     });
     const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
     channel?.addEventListener('message', onQueueChange);
     reconnect();
-    window.addEventListener('online',reconnect);
-    window.addEventListener('pageshow',reconnect);
-    window.addEventListener('focus',reconnect);
-    window.addEventListener('offline',refresh);
-    window.addEventListener(queueChanged,onQueueChange);
-    document.addEventListener('visibilitychange',onVisibility);
+
+    const winEvents: readonly [string, EventListener][] = [
+      ['online', reconnect], ['pageshow', reconnect], ['focus', reconnect], ['offline', refresh], [queueChanged, onQueueChange],
+    ];
+    for (const [ev, fn] of winEvents) window.addEventListener(ev, fn);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active = false;
       channel?.close();
       unsubscribe();
-      window.removeEventListener('online',reconnect);
-      window.removeEventListener('pageshow',reconnect);
-      window.removeEventListener('offline',refresh);
-      window.removeEventListener('focus',reconnect);
-      window.removeEventListener(queueChanged,onQueueChange);
-      document.removeEventListener('visibilitychange',onVisibility);
+      for (const [ev, fn] of winEvents) window.removeEventListener(ev, fn);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  },[reconcile]);
+  }, [reconcile]);
+
   const sent = (sync?.sent ?? 0) - (sync?.paperCaptures ?? 0);
   const transientReceipt = online && !count && Boolean(sent || sync?.removed);
   useEffect(() => {
@@ -72,33 +75,40 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     const timer = window.setTimeout(() => setSync(undefined), 5000);
     return () => window.clearTimeout(timer);
   }, [transientReceipt, sync]);
+
   if (online && !count && !sent && !sync?.removed && !paperReceipts.length) return null;
-  return <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
-    <span className="offline-status-dot" aria-hidden="true" />
-    <span className="offline-status-copy">
-      {!online && '当前离线。'}
-      {count > 0 && <>本机待发 {count} 项。{online && (syncing ? '正在同步…' : sync?.reason)}</>}
-      {sent > 0 && <> 已收到 {sent} 项服务端回执。</>}
-      {!!sync?.removed && <> 删除状态已变化，已清除 {sync.removed} 项旧提交。需要时请重新明确交入。</>}
-      {!online && !count && '可读内置讲义或交入材料。'}
-    </span>
-    {paperReceipts.map(receipt => {
-      const href = materialPath(receipt.id);
-      return <a key={receipt.id} className="text-button" href={href} onClick={event => handleSpaNavigation(event, href, onOpenMaterial)}>
-        试卷已保存 · {receipt.pageCount} 页 · 查看原件
-      </a>;
-    })}
-    {!online && <a className="text-button" href="/textbooks">离线自习：打开活教材</a>}
-    {count > 0 && online && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>{syncing ? '同步中…' : '重新同步'}</button>}
-    {count > 0 && online && sync?.legacy && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>按旧设备水位核对</button>}
-    {count > 0 && online && sync?.blocked !== undefined && (confirmDiscard === sync.blocked ? (
-      <span className="offline-discard-confirm">确认丢弃这项未同步提交？
-        <button type="button" className="text-button" disabled={syncing} onClick={() => { setConfirmDiscard(undefined); void discardQueued(sync.blocked!).then(() => reconcile()); }}>确认丢弃</button>
-        <button type="button" className="text-button" onClick={() => setConfirmDiscard(undefined)}>取消</button>
+
+  return (
+    <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
+      <span className="offline-status-dot" aria-hidden="true" />
+      <span className="offline-status-copy">
+        {!online && '当前离线。'}
+        {count > 0 && <>本机待发 {count} 项。{online && (syncing ? '正在同步…' : sync?.reason)}</>}
+        {sent > 0 && <> 已收到 {sent} 项服务端回执。</>}
+        {Boolean(sync?.removed) && <> 删除状态已变化，已清除 {sync!.removed} 项旧提交。需要时请重新明确交入。</>}
+        {!online && !count && '可读内置讲义或交入材料。'}
       </span>
-    ) : (
-      <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃受阻项</button>
-    ))}
-    {transientReceipt && <button type="button" className="text-button" onClick={() => setSync(undefined)} aria-label="关闭同步提示">关闭</button>}
-  </div>;
+      {paperReceipts.map((receipt) => {
+        const href = materialPath(receipt.id);
+        return (
+          <a key={receipt.id} className="text-button" href={href} onClick={(e) => handleSpaNavigation(e, href, onOpenMaterial)}>
+            试卷已保存 · {receipt.pageCount} 页 · 查看原件
+          </a>
+        );
+      })}
+      {!online && <a className="text-button" href="/textbooks">离线自习：打开活教材</a>}
+      {count > 0 && online && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>{syncing ? '同步中…' : '重新同步'}</button>}
+      {count > 0 && online && sync?.legacy && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>按旧设备水位核对</button>}
+      {count > 0 && online && sync?.blocked !== undefined && (confirmDiscard === sync.blocked ? (
+        <span className="offline-discard-confirm">
+          确认丢弃这项未同步提交？
+          <button type="button" className="text-button" disabled={syncing} onClick={() => { setConfirmDiscard(undefined); void discardQueued(sync.blocked!).then(() => reconcile()); }}>确认丢弃</button>
+          <button type="button" className="text-button" onClick={() => setConfirmDiscard(undefined)}>取消</button>
+        </span>
+      ) : (
+        <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃受阻项</button>
+      ))}
+      {transientReceipt && <button type="button" className="text-button" onClick={() => setSync(undefined)} aria-label="关闭同步提示">关闭</button>}
+    </div>
+  );
 }

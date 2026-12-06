@@ -1,4 +1,4 @@
-import { useEffect, useState, lazy, Suspense, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
@@ -7,21 +7,30 @@ import {
   Banner, Button, CalmEmptyCard, Chip, DurableJobProgressBar, LoadingIndicator,
   SegmentedItem, SegmentedList, SurfaceCard, type UnifiedCaptureResult,
 } from '../ui';
-
-// 与 AppShell 共享同一个 Vite 懒加载 chunk，避免静态引入把交入表单打进主包。
-const UnifiedCaptureSheet = lazy(() => import('../ui/UnifiedCaptureSheet').then(m => ({ default: m.UnifiedCaptureSheet })));
 import { materialPath, type Resource, type Workspace } from '../workspace';
 import { formatFeedTime, formatFileSize, handleSpaNavigation, isTechnicalIdentifier, MediaPlaceholder } from './shared';
 import './today-v2.css';
 
+// Share the same lazy chunk with AppShell so capture forms stay out of the main bundle.
+const UnifiedCaptureSheet = lazy(() => import('../ui/UnifiedCaptureSheet').then(m => ({ default: m.UnifiedCaptureSheet })));
+
 export type IntakeStatus = 'organizing' | 'indexed' | 'needs-confirm' | 'saved';
 export type { IntakePurpose } from '../intake-purpose';
-
 export type IntakeSurfaceProps = { onNavigate: (href: string) => void; library: Resource<Workspace> };
-type IntakeFeedEntry = { id: string; title: string; preview?: string | undefined; savedAt?: string | undefined;
+
+type IntakeFeedEntry = {
+  id: string; title: string; preview?: string | undefined; savedAt?: string | undefined;
   mediaType?: string | undefined; status?: IntakeStatus | undefined; questionCount?: number | undefined;
   sizeBytes?: number | undefined; pageCount?: number | null | undefined; purpose?: string | undefined;
   canRetryVision?: boolean | undefined;
+};
+
+const PURPOSE_LABELS = { save_only: '仅保存', learning: '学习使用', turn_only: '仅本轮' } as const;
+const STATUS_CHIPS: Readonly<Record<IntakeStatus, { label: string; tone?: 'info' | 'sage' | 'amber' }>> = {
+  organizing: { label: '整理中', tone: 'info' },
+  indexed: { label: '已入库', tone: 'sage' },
+  'needs-confirm': { label: '需核对', tone: 'amber' },
+  saved: { label: '已保存' },
 };
 
 function statusFromMetadata(metadata: IntakeMetadata): IntakeStatus {
@@ -29,13 +38,10 @@ function statusFromMetadata(metadata: IntakeMetadata): IntakeStatus {
   const s = metadata.extraction?.status;
   if (s === 'pending') return 'organizing';
   if (s === 'partial' || s === 'failed') return 'needs-confirm';
-  if (metadata.backgroundResearch === 'private') return 'saved';
-  return s === 'ok' || s === 'corrected' ? 'indexed' : 'saved';
+  return metadata.backgroundResearch !== 'private' && (s === 'ok' || s === 'corrected') ? 'indexed' : 'saved';
 }
 
-const purposeLabels = { save_only: '仅保存', learning: '学习使用', turn_only: '仅本轮' } as const;
-
-function mediaKindLabel(mediaType: string | undefined) {
+function mediaKindLabel(mediaType?: string) {
   if (!mediaType) return undefined;
   if (mediaType === 'text/uri-list') return '公开链接';
   if (mediaType === 'application/pdf') return 'PDF';
@@ -43,17 +49,9 @@ function mediaKindLabel(mediaType: string | undefined) {
   return mediaType === 'text/markdown' ? 'Markdown' : mediaType.startsWith('text/') ? '文字' : '文件';
 }
 
-function renderStatusChip(status: IntakeStatus) {
-  if (status === 'organizing') return <Chip tone="info">整理中</Chip>;
-  if (status === 'indexed') return <Chip tone="sage">已入库</Chip>;
-  if (status === 'needs-confirm') return <Chip tone="amber">需核对</Chip>;
-  return <Chip>已保存</Chip>;
-}
-
 function FeedRow({ entry, onNavigate }: { entry: IntakeFeedEntry; onNavigate: IntakeSurfaceProps['onNavigate'] }) {
   const [thumbFailed, setThumbFailed] = useState(false);
-  const thumbSrc = !thumbFailed && entry.mediaType?.startsWith('image/')
-    ? `/api/materials/${encodeURIComponent(entry.id)}/original` : undefined;
+  const thumbSrc = !thumbFailed && entry.mediaType?.startsWith('image/') ? `/api/materials/${encodeURIComponent(entry.id)}/original` : undefined;
   const baseHref = materialPath(entry.id);
   const href = entry.questionCount ? `${baseHref}#intake-question-cards` : baseHref;
   const metaParts = [
@@ -62,10 +60,11 @@ function FeedRow({ entry, onNavigate }: { entry: IntakeFeedEntry; onNavigate: In
     entry.questionCount ? `已识别 ${entry.questionCount} 题` : undefined,
   ].filter(Boolean);
   const cleanPreview = entry.preview && !isTechnicalIdentifier(entry.preview) ? entry.preview.slice(0, 100) : '';
+  const statusChip = entry.status ? STATUS_CHIPS[entry.status] : undefined;
 
   return (
     <SegmentedItem className="tv2-intake-row">
-      <a className="tv2-intake-link" href={href} onClick={(e) => handleSpaNavigation(e, href, onNavigate)}>
+      <a className="tv2-intake-link" href={href} onClick={e => handleSpaNavigation(e, href, onNavigate)}>
         <span className={'tv2-thumb' + (thumbSrc ? ' tv2-thumb--photo' : '')} aria-hidden="true">
           {thumbSrc ? <img src={thumbSrc} alt="" loading="lazy" decoding="async" width={52} height={52} onError={() => setThumbFailed(true)} />
             : <MediaPlaceholder {...(entry.mediaType ? { mediaType: entry.mediaType } : {})} isLink={entry.mediaType === 'text/uri-list'} />}
@@ -76,7 +75,7 @@ function FeedRow({ entry, onNavigate }: { entry: IntakeFeedEntry; onNavigate: In
           {cleanPreview && <span className="tv2-intake-preview">{cleanPreview}</span>}
         </span>
         <span className="tv2-intake-end">
-          {entry.status && renderStatusChip(entry.status)}
+          {statusChip && <Chip {...(statusChip.tone ? { tone: statusChip.tone } : {})}>{statusChip.label}</Chip>}
           <span className="tv2-intake-chevron" aria-hidden="true"><Icon name="chevron" /></span>
         </span>
       </a>
@@ -94,6 +93,7 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
   const [capture, setCapture] = useState<{ generation: string; metadata: IntakeMetadata }>();
   const receipt = capture?.generation === generation ? capture.metadata : undefined;
   const organizingId = receipt && statusFromMetadata(receipt) === 'organizing' ? receipt.id : undefined;
+
   useEffect(() => {
     if (!organizingId) return;
     const path = `/materials/${encodeURIComponent(organizingId)}`;
@@ -101,9 +101,7 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
     let timer: ReturnType<typeof setTimeout>;
     async function poll(attempts: number) {
       if (!document.hidden) {
-        const next = await api<IntakeMetadata>(path, {
-          signal: controller.signal, cache: 'no-store',
-        }).catch(() => null);
+        const next = await api<IntakeMetadata>(path, { signal: controller.signal, cache: 'no-store' }).catch(() => null);
         if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
         if (next && next.id === organizingId) {
           setCapture({ generation, metadata: next });
@@ -116,17 +114,16 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [generation, organizingId]);
 
-  const materials: IntakeFeedEntry[] = (library.data?.materials ?? []).slice(0, 20).map(material => ({
-    id: material.id, title: material.title, savedAt: material.savedAt,
-    preview: material.text === material.title ? undefined : material.text,
+  const materials: IntakeFeedEntry[] = (library.data?.materials ?? []).slice(0, 20).map(m => ({
+    id: m.id, title: m.title, savedAt: m.savedAt, preview: m.text === m.title ? undefined : m.text,
   }));
   if (receipt) {
     const prior = materials.find(item => item.id === receipt.id);
-    const entry = {
+    const entry: IntakeFeedEntry = {
       id: receipt.id, title: receipt.title, preview: receipt.text, savedAt: prior?.savedAt,
       mediaType: receipt.original.mediaType, questionCount: receipt.questionCards?.length,
       status: statusFromMetadata(receipt), sizeBytes: receipt.original.size, pageCount: receipt.pageCount,
-      purpose: receipt.purposePreset ? purposeLabels[receipt.purposePreset] : undefined,
+      purpose: receipt.purposePreset ? PURPOSE_LABELS[receipt.purposePreset] : undefined,
       canRetryVision: receipt.canRetryVision,
     };
     materials.splice(0, materials.length, entry, ...materials.filter(item => item.id !== receipt.id).slice(0, 19));
@@ -165,14 +162,8 @@ export function IntakeSurface({ onNavigate, library }: IntakeSurfaceProps) {
         </div>
         {library.error ? <Banner tone="amber" action={<Button variant="text" onClick={library.reload}>重试</Button>}>暂时无法读取交入历史。</Banner>
           : !library.data && !materials.length ? <LoadingIndicator label="正在读取交入历史…" />
-          : materials.length === 0 ? <CalmEmptyCard compact title="还没有交入记录" description="课后 60 秒语音、黑板照片、PDF、链接或考后封存盒放进来后会出现在这里。" />
-            : (
-              <SegmentedList ariaLabel="最近交入列表">
-                {materials.map((entry) => (
-                  <FeedRow key={entry.id} entry={entry} onNavigate={onNavigate} />
-                ))}
-              </SegmentedList>
-            )}
+          : !materials.length ? <CalmEmptyCard compact title="还没有交入记录" description="课后 60 秒语音、黑板照片、PDF、链接或考后封存盒放进来后会出现在这里。" />
+          : <SegmentedList ariaLabel="最近交入列表">{materials.map(entry => <FeedRow key={entry.id} entry={entry} onNavigate={onNavigate} />)}</SegmentedList>}
       </section>
     </section>
   );

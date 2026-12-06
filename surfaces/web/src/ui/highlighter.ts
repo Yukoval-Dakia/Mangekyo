@@ -1,3 +1,5 @@
+import { isRecord } from '../shared/safe-values';
+
 export type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 
 export type HighlightSpan = {
@@ -6,10 +8,7 @@ export type HighlightSpan = {
   readonly color: HighlightColor;
 };
 
-export const HIGHLIGHT_COLORS: readonly {
-  readonly color: HighlightColor;
-  readonly label: string;
-}[] = [
+export const HIGHLIGHT_COLORS: readonly { readonly color: HighlightColor; readonly label: string }[] = [
   { color: 'yellow', label: '黄色荧光笔' },
   { color: 'green', label: '绿色荧光笔' },
   { color: 'blue', label: '蓝色荧光笔' },
@@ -20,17 +19,15 @@ export function loadHighlightSpans(storageKey: string): HighlightSpan[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item): item is HighlightSpan =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as HighlightSpan).start === 'number' &&
-        typeof (item as HighlightSpan).end === 'number' &&
-        (item as HighlightSpan).end > (item as HighlightSpan).start &&
-        HIGHLIGHT_COLORS.some((c) => c.color === (item as HighlightSpan).color),
+        isRecord(item) &&
+        typeof item.start === 'number' &&
+        typeof item.end === 'number' &&
+        item.end > item.start &&
+        HIGHLIGHT_COLORS.some((c) => c.color === item.color),
     );
   } catch {
     return [];
@@ -40,7 +37,7 @@ export function loadHighlightSpans(storageKey: string): HighlightSpan[] {
 export function saveHighlightSpans(storageKey: string, spans: readonly HighlightSpan[]): void {
   if (typeof window === 'undefined') return;
   try {
-    if (spans.length === 0) window.localStorage.removeItem(storageKey);
+    if (!spans.length) window.localStorage.removeItem(storageKey);
     else window.localStorage.setItem(storageKey, JSON.stringify(spans));
   } catch {
     // 隐私模式或配额不足时静默降级为仅本次会话内存态。
@@ -48,10 +45,7 @@ export function saveHighlightSpans(storageKey: string, spans: readonly Highlight
 }
 
 /** 写入或替换区间荧光笔，自动切分重叠旧区间并合并相邻同色区间。 */
-export function applyHighlightSpan(
-  existing: readonly HighlightSpan[],
-  next: HighlightSpan,
-): HighlightSpan[] {
+export function applyHighlightSpan(existing: readonly HighlightSpan[], next: HighlightSpan): HighlightSpan[] {
   if (next.end <= next.start) return [...existing];
   const split = eraseHighlightRange(existing, next.start, next.end);
   split.push(next);
@@ -69,11 +63,7 @@ export function applyHighlightSpan(
 }
 
 /** 擦除与 [start, end) 重叠的所有荧光笔区间。 */
-export function eraseHighlightRange(
-  existing: readonly HighlightSpan[],
-  start: number,
-  end: number,
-): HighlightSpan[] {
+export function eraseHighlightRange(existing: readonly HighlightSpan[], start: number, end: number): HighlightSpan[] {
   if (end <= start) return [...existing];
   const result: HighlightSpan[] = [];
   for (const span of existing) {
@@ -87,11 +77,7 @@ export function eraseHighlightRange(
   return result;
 }
 
-export function hasHighlightOverlap(
-  existing: readonly HighlightSpan[],
-  start: number,
-  end: number,
-): boolean {
+export function hasHighlightOverlap(existing: readonly HighlightSpan[], start: number, end: number): boolean {
   return existing.some((span) => span.start < end && span.end > start);
 }
 
@@ -109,15 +95,8 @@ export function wrapTextRangeInContainer(
   while ((node = walker.nextNode())) {
     const len = node.textContent?.length ?? 0;
     const nodeEnd = offset + len;
-    if (len > 0 && nodeEnd > start && offset < end && node instanceof Text) {
-      const parentEl = node.parentElement;
-      if (!parentEl?.closest('.katex-mathml')) {
-        slices.push({
-          node,
-          from: Math.max(0, start - offset),
-          to: Math.min(len, end - offset),
-        });
-      }
+    if (len > 0 && nodeEnd > start && offset < end && node instanceof Text && !node.parentElement?.closest('.katex-mathml')) {
+      slices.push({ node, from: Math.max(0, start - offset), to: Math.min(len, end - offset) });
     }
     offset = nodeEnd;
     if (offset >= end) break;
@@ -141,8 +120,7 @@ export function wrapTextRangeInContainer(
 }
 
 export function unwrapContainerMarks(root: HTMLElement, selector = 'mark[data-mk], mark[data-hl]'): void {
-  const marks = [...root.querySelectorAll(selector)];
-  for (const el of marks) {
+  for (const el of [...root.querySelectorAll(selector)]) {
     const parent = el.parentNode;
     if (!parent) continue;
     while (el.firstChild) parent.insertBefore(el.firstChild, el);
@@ -177,12 +155,9 @@ export function resolveSelectionOffsets(
   }
   if (domStart < 0 || domEnd <= domStart) return null;
 
-  const leadSpaces = raw.length - raw.trimStart().length;
-  const trailSpaces = raw.length - raw.trimEnd().length;
-  const adjStart = domStart + leadSpaces;
-  const adjEnd = domEnd - trailSpaces;
+  const adjStart = domStart + (raw.length - raw.trimStart().length);
+  const adjEnd = domEnd - (raw.length - raw.trimEnd().length);
   if (adjEnd <= adjStart) return null;
-
   if (!sourceText || sourceText.slice(adjStart, adjEnd) === trimmed) {
     return { start: adjStart, end: adjEnd, selected: trimmed };
   }
@@ -190,15 +165,12 @@ export function resolveSelectionOffsets(
   // KaTeX 等富文本渲染时 DOM 文本偏移可能与原文不同，回退到最接近的原文匹配。
   let best = -1;
   let bestDist = Infinity;
-  let cursor = sourceText.indexOf(trimmed);
-  while (cursor !== -1) {
+  for (let cursor = sourceText.indexOf(trimmed); cursor !== -1; cursor = sourceText.indexOf(trimmed, cursor + 1)) {
     const dist = Math.abs(cursor - adjStart);
     if (dist < bestDist) {
       bestDist = dist;
       best = cursor;
     }
-    cursor = sourceText.indexOf(trimmed, cursor + 1);
   }
-  if (best >= 0) return { start: best, end: best + trimmed.length, selected: trimmed };
-  return { start: adjStart, end: adjEnd, selected: trimmed };
+  return best >= 0 ? { start: best, end: best + trimmed.length, selected: trimmed } : { start: adjStart, end: adjEnd, selected: trimmed };
 }

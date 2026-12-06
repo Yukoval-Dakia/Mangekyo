@@ -1,7 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, SurfaceCard } from '../ui';
 import { startWorryDumpSession } from './exam-taper-worry-session';
-import './exam-taper.css';
 
 export function WorryDumpPad({ onFocus }: { readonly onFocus?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -39,7 +38,7 @@ export function WorryDumpPad({ onFocus }: { readonly onFocus?: () => void }) {
       {open && (
         <>
           <label htmlFor={fieldId}>此刻在担心什么？</label>
-          <textarea id={fieldId} ref={field} className="exam-taper-worry-field" rows={4} maxLength={8000}
+          <textarea id={fieldId} ref={field} className="tv2-input exam-taper-worry-field" rows={4} maxLength={8000}
             autoComplete="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
             aria-describedby={`${fieldId}-privacy`}
             onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) finish(false); }} />

@@ -3,10 +3,7 @@ import { assertPublicUrl as assertSafePublicUrl, cancelBody, HttpValidationError
 import { sealCandidate, submitCandidate, type CandidateHooks } from '../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.ts';
-import {
-  commandId, createCommandReadContext, createPropagationHooks, FactNotFoundError, FactReadDeniedError,
-  type Db, type DbTransaction, type EffectReceipt, type LearnerId, type ReadTransaction, type SlotRef,
-} from '../../kernel/src/host-api.ts';
+import { commandId, createCommandReadContext, createPropagationHooks, FactNotFoundError, FactReadDeniedError, type Db, type DbTransaction, type EffectReceipt, type LearnerId, type ReadTransaction, type SlotRef } from '../../kernel/src/host-api.ts';
 import { runEffect } from '../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../kernel/src/work/todos.ts';
 import publicLinkDeriver from '../../modules/capture/derivers/public-link.ts';
@@ -15,22 +12,14 @@ import { captureSourceType, sourceEnvelope } from '../../modules/capture/source.
 import { endpointFactId, endpointRequestId, requestError } from '../host-core/endpoint-kit.ts';
 import { stableId, studioLearner } from '../host-core/identity.ts';
 
-export type PublicLinkRouteDeps = {
-  readonly learner?: LearnerId;
-  readonly transport?: PublicLinkTransport;
-  readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>;
-  readonly hooks?: CandidateHooks;
-};
-
+export type PublicLinkRouteDeps = { readonly learner?: LearnerId; readonly transport?: PublicLinkTransport; readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>; readonly hooks?: CandidateHooks };
 export { isPrivateIp };
 
-async function assertPublicUrl(rawUrl: string, resolve: NonNullable<PublicLinkRouteDeps['lookup']>) {
-  try { await assertSafePublicUrl(rawUrl, resolve); }
-  catch (error) {
+const assertPublicUrl = (rawUrl: string, resolve: NonNullable<PublicLinkRouteDeps['lookup']>) =>
+  assertSafePublicUrl(rawUrl, resolve).catch(error => {
     if (error instanceof HttpValidationError) throw requestError(error.status, error.message);
     throw error;
-  }
-}
+  });
 
 const defaultTransport: PublicLinkTransport = {
   recipient: 'studio:public-link',
@@ -53,18 +42,19 @@ export async function handlePublicLinkRead(db: Db, input: Record<string, unknown
   if (input.purpose !== 'learning' && input.purpose !== 'teaching') throw requestError(input.purpose === 'storage' ? 403 : 400, '仅保存的链接不能抓取正文，请先授权学习用途。');
   const learner = deps.learner ?? studioLearner;
   const purpose = input.purpose;
-  const resolve = deps.lookup ?? (h => dnsLookup(h, { all: true }));
+  const resolve: NonNullable<PublicLinkRouteDeps['lookup']> = deps.lookup ?? (h => dnsLookup(h, { all: true }));
   const transport = deps.transport ?? defaultTransport;
   const sourceId = endpointFactId(typeof input.sourceId === 'string' ? input.sourceId : '', '链接原件标识');
   const requestId = commandId(stableId('public-link', endpointRequestId(input)));
   const fact = await db.snapshot({ learner }, tx => createCommandReadContext(tx, purpose).fact(sourceId, { mode: 'following' }))
-    .catch(e => { throw requestError(e instanceof FactNotFoundError ? 404 : e instanceof FactReadDeniedError ? 403 : 400, '链接原件不存在或未获准读取。'); });
+    .catch(e => {
+      throw requestError(e instanceof FactNotFoundError ? 404 : e instanceof FactReadDeniedError ? 403 : 400, '链接原件不存在或未获准读取。');
+    });
   const source = fact.type === captureSourceType ? sourceEnvelope(fact.value) : null;
   if (source?.kind !== 'url' || !source.url) throw requestError(400, '目标原件不是公开链接。');
   await assertPublicUrl(source.url, resolve);
   const basis: PublicLinkReadRequest = { intent: 'read-link', learner, requestId, target: { id: fact.ref.id, rev: fact.ref.rev }, accessEpoch: fact.accessEpoch, purpose, recipient: transport.recipient };
   const readSource = (tx: ReadTransaction, b: PublicLinkReadRequest) => createCommandReadContext(tx, b.purpose).fact(b.target.id, { mode: 'following' }).catch(() => null);
-  const resolveSource = (b: PublicLinkReadRequest) => db.snapshot({ learner }, tx => readSource(tx, b));
   const open = () => db.snapshot({ learner }, tx => openPublicLink({
     ...createCommandReadContext(tx, purpose),
     slot: async <V>(ref: SlotRef) => (await readCurrentSlotOutcome<V>(tx, ref, publicLinkDeriver.name, purpose)) ?? Promise.reject(new Error('missing')),
@@ -80,7 +70,7 @@ export async function handlePublicLinkRead(db: Db, input: Record<string, unknown
     if (live.ref.rev !== basis.target.rev || live.accessEpoch !== basis.accessEpoch) throw requestError(409, '链接原件版本或授权已变更。');
   };
   const receipts: EffectReceipt[] = (await Promise.all(sealed.plan.effects.map(async effect => {
-    const r = await runEffect(db, { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect }, (_p, check) => consumePublicLink(effect, resolveSource, {
+    const r = await runEffect(db, { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect }, (_p, check) => consumePublicLink(effect, b => db.snapshot({ learner }, tx => readSource(tx, b)), {
       recipient: transport.recipient,
       readPublicText: href => db.tx({ learner }, tx => check(tx).then(() => authorize(tx)))
         .then(() => assertPublicUrl(href, resolve).then(() => transport.readPublicText(href), () => ({ status: 'restricted' as const }))),
@@ -90,5 +80,7 @@ export async function handlePublicLinkRead(db: Db, input: Record<string, unknown
   if ((await submitCandidate(db, work, policy, sealed.id, await publicLinkDeriver.derive({ ...(sealed.plan.data as PublicLinkReadRequest), receipts }), deps.hooks ?? createPropagationHooks([]))).kind !== 'effective') {
     throw requestError(409, '链接原件授权或版本在读取期间已变更。');
   }
-  return open().catch(e => { throw requestError(409, e instanceof Error ? e.message : '链接读取状态已变更。'); });
+  return open().catch(e => {
+    throw requestError(409, e instanceof Error ? e.message : '链接读取状态已变更。');
+  });
 }

@@ -75,7 +75,3 @@ export function IconButton({ label, variant = 'text', size = 'md', className, ty
     </button>
   );
 }
-
-export function SplitButton({ primary, secondary, className }: { primary: ReactNode; secondary: ReactNode; className?: string | undefined }) {
-  return <div className={className ? `m3-split ${className}` : 'm3-split'}>{primary}{secondary}</div>;
-}

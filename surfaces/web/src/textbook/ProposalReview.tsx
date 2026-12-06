@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api, ApiError } from '../api';
 import { Disclosure } from '../ui';
 import { ReadState, useResource } from '../workspace';
@@ -30,33 +30,42 @@ function Version({ title, position }: { title: string; position: Position | null
 type Props = { id: string; rev: number; proposalId: string; onDecision?: () => void };
 function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
   const path = proposalsPath(id) + '/' + encodeURIComponent(proposalId);
-  const [data, show] = useState<Proposal>(); const [selected, select] = useState<string[]>([]);
-  const [version, refresh] = useState(0); const [busy, pending] = useState(false); const [error, report] = useState('');
-  function check(value: Proposal) {
-    if (value.proposalId !== proposalId || value.base.id !== id || value.base.rev !== rev ||
-      !Object.hasOwn(states, value.status) || !Array.isArray(value.items) || !Array.isArray(value.blockIds) ||
-      (value.status === 'applied' && (value.result?.id !== id || !(value.result.rev > rev)))) throw new Error('提议回执与教材版本不符。');
-    return value;
-  }
-  useEffect(() => {
-    const abort = new AbortController(); show(undefined); report('');
-    api<Proposal>(path, { signal: abort.signal }).then(check).then(value => { if (!abort.signal.aborted) show(value); })
-      .catch(() => { if (!abort.signal.aborted) report('无法读取这份教材建议。'); });
-    return () => abort.abort();
-  }, [path, rev, version]);
+  const resource = useResource<Proposal>(path);
+  const [selected, select] = useState<string[]>([]);
+  const [busy, pending] = useState(false);
+  const [error, report] = useState('');
+  const isValid = (v: Proposal) => v.proposalId === proposalId && v.base.id === id && v.base.rev === rev
+    && Object.hasOwn(states, v.status) && Array.isArray(v.items) && Array.isArray(v.blockIds)
+    && (v.status !== 'applied' || (v.result?.id === id && v.result.rev > rev));
+  const data = resource.data && isValid(resource.data) ? resource.data : undefined;
+  const loadError = error || (resource.error || (resource.data && !data) ? '无法读取这份教材建议。' : '');
+
   async function decide() {
-    if (busy || data?.status !== 'proposed') return; pending(true); report('');
-    try { const result = check(await api<Proposal>(path, { method: 'POST', body: { blockIds: selected } })); show(result); onDecision?.();
+    if (busy || data?.status !== 'proposed') return;
+    pending(true);
+    report('');
+    try {
+      const result = await api<Proposal>(path, { method: 'POST', body: { blockIds: selected } });
+      if (!isValid(result)) throw new Error('提议回执与教材版本不符。');
+      resource.replace(result);
+      onDecision?.();
     } catch (cause) {
-      if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) { onDecision?.(); show(undefined); refresh(v => v + 1); }
-      else report(cause instanceof ApiError ? cause.message : '无法确认处理结果，请重新读取。'); } finally { pending(false); }
+      if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) {
+        onDecision?.();
+        resource.reload();
+      } else {
+        report(cause instanceof ApiError ? cause.message : '无法确认处理结果，请重新读取。');
+      }
+    } finally {
+      pending(false);
+    }
   }
-  const final = data?.status === 'applied' || data?.status === 'rejected'; const checked = final ? data.blockIds : selected;
+  const checked = data?.status === 'applied' || data?.status === 'rejected' ? data.blockIds : selected;
   return <section className="proposal-review" aria-label="教材块差异">
-    {error && <p role="alert">{error} <button className="text-button" onClick={() => refresh(v => v + 1)}>重新读取</button></p>}
-    {!data && !error && <p role="status">正在读取建议…</p>}
+    {loadError && <p role="alert">{loadError} <button className="text-button" onClick={() => { report(''); resource.reload(); }}>重新读取</button></p>}
+    {!data && !loadError && <p role="status">正在读取建议…</p>}
     {data && <><div role="status"><strong>{states[data.status]}</strong></div>
-      {data.status === 'conflict' && <p>教材已有更新。 <button type="button" className="text-button" onClick={() => refresh(v => v + 1)}>重读建议</button>{' '}<a href={'/textbooks/page' + link({ id })}>对照当前版</a></p>}
+      {data.status === 'conflict' && <p>教材已有更新。 <button type="button" className="text-button" onClick={resource.reload}>重读建议</button>{' '}<a href={'/textbooks/page' + link({ id })}>对照当前版</a></p>}
       {data.items.map(item => { const key = item.edit.blockId; return <section className="proposal-item" key={key}>
           <label><input type="checkbox" checked={checked.includes(key)} disabled={busy || item.state !== 'ready' || data.status !== 'proposed'}
             onChange={event => select(event.target.checked ? [...selected, key] : selected.filter(id => id !== key))} />

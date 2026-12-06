@@ -86,7 +86,7 @@
   .sop-footer-meta { font-size: var(--type-meta); color: var(--on-surface-variant); }
   .sop-footer-actions { display: inline-flex; align-items: center; gap: 6px; }
 
-  @media (pointer: coarse), (max-width: 767px) {
+  @media (pointer: coarse), (max-width: 839px) {
     .sop-trigger, .sop-tab { min-height: 40px; }
     .sop-search { font-size: 16px; }
   }

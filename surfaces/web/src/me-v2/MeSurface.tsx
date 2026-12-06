@@ -3,32 +3,21 @@ import { Icon, type IconName } from '../icons';
 import { Button, ConnectedGroup, SurfaceCard } from '../ui';
 import { CampaignModeCard } from './CampaignModeCard';
 import { CompanionPersonaCard } from './CompanionPersonaCard';
-import { GoalsPanel } from './GoalsPanel';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
+import { GoalsPanel } from './GoalsPanel';
 import { ME_SECTIONS, sectionFromSearch, type MeSection, type MeSurfaceProps } from './types';
 
 const StrategicDirectorPanel = lazy(() =>
   import('./StrategicDirectorPanel').then(m => ({ default: m.StrategicDirectorPanel })),
 );
-
-const sectionIcons: Record<MeSection, IconName> = {
-  memory: 'book',
-  goals: 'today',
-  privacy: 'lock',
-};
-
-function sectionHref(section: MeSection) {
-  return section === 'memory' ? '/me/memory' : `/me?section=${section}`;
-}
+const SECTION_ICONS: Record<MeSection, IconName> = { memory: 'book', goals: 'today', privacy: 'lock' };
+const sectionHref = (section: MeSection) => (section === 'memory' ? '/me/memory' : `/me?section=${section}`);
 
 export function MeSurface(props: MeSurfaceProps) {
   const [internal, setInternal] = useState<MeSection>(() => sectionFromSearch(location.search));
   const search = typeof location !== 'undefined' ? location.search : '';
 
-  useEffect(() => {
-    setInternal(sectionFromSearch(location.search));
-  }, [search]);
-
+  useEffect(() => { setInternal(sectionFromSearch(location.search)); }, [search]);
   useEffect(() => {
     const sync = () => setInternal(sectionFromSearch(location.search));
     window.addEventListener('popstate', sync);
@@ -38,11 +27,6 @@ export function MeSurface(props: MeSurfaceProps) {
   const section = props.section ?? internal;
   const active = ME_SECTIONS.find(item => item.id === section) ?? ME_SECTIONS[0]!;
 
-  function selectSection(next: MeSection) {
-    setInternal(next);
-    props.onSectionChange?.(next);
-  }
-
   return (
     <div className="me-v2">
       <header className="me-v2-head">
@@ -51,17 +35,11 @@ export function MeSurface(props: MeSurfaceProps) {
           <p className="me-v2-hint">{active.hint}</p>
         </div>
         <ConnectedGroup
-          role="group"
-          fill
-          ariaLabel="个人空间分区"
-          value={section}
-          onChange={selectSection}
+          role="group" fill ariaLabel="个人空间分区" value={section}
+          onChange={next => { setInternal(next); props.onSectionChange?.(next); }}
           onNavigate={props.onSectionChange ? undefined : props.onNavigate}
           options={ME_SECTIONS.map(item => ({
-            value: item.id,
-            label: item.label,
-            icon: <Icon name={sectionIcons[item.id]} />,
-            href: sectionHref(item.id),
+            value: item.id, label: item.label, icon: <Icon name={SECTION_ICONS[item.id]} />, href: sectionHref(item.id),
           }))}
         />
       </header>
@@ -88,10 +66,7 @@ export function MeSurface(props: MeSurfaceProps) {
         {section === 'goals' && (
           <div className="me-v2-stack">
             <GoalsPanel library={props.library} onOpenGoalEditor={props.onOpenGoalEditor} />
-            <CampaignModeCard
-              recommendation={props.campaignRecommendation}
-              onCampaignChange={props.onCampaignChange}
-            />
+            <CampaignModeCard recommendation={props.campaignRecommendation} onCampaignChange={props.onCampaignChange} />
             <Suspense fallback={null}><StrategicDirectorPanel /></Suspense>
             <SurfaceCard as="section" className="me-v2-card">
               <div className="me-v2-card-head">
@@ -99,9 +74,7 @@ export function MeSurface(props: MeSurfaceProps) {
                   <h2>学习背景</h2>
                   <p className="me-v2-card-sub">补充学段、考试日程和已有基础，随时可微调。</p>
                 </div>
-                <Button variant="tonal" href="/onboarding" onNavigate={props.onNavigate}>
-                  更新学习背景
-                </Button>
+                <Button variant="tonal" href="/onboarding" onNavigate={props.onNavigate}>更新学习背景</Button>
               </div>
             </SurfaceCard>
           </div>
@@ -109,11 +82,8 @@ export function MeSurface(props: MeSurfaceProps) {
 
         {section === 'privacy' && (
           <DataSovereigntyPanel
-            settings={props.settings}
-            onOpenSettings={props.onOpenSettings}
-            renderNotionSettings={props.renderNotionSettings}
-            renderErasure={props.renderErasure}
-            onNavigate={props.onNavigate}
+            settings={props.settings} onOpenSettings={props.onOpenSettings}
+            renderNotionSettings={props.renderNotionSettings} renderErasure={props.renderErasure} onNavigate={props.onNavigate}
           />
         )}
       </div>

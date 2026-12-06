@@ -1,33 +1,17 @@
 import type { ReactNode } from 'react';
-import type { QuestionStructureWire } from '../iqdb.tsx';
 import type { ArchetypeClusterProjectionWire } from '@mangekyo/kernel';
+import type { QuestionStructureWire } from '../iqdb.tsx';
 import type { ErrorCluster } from '../recurring-error-strip';
 
 export type MaterialsTabId = 'papers' | 'originals' | 'textbooks' | 'graph' | 'memorize';
-
-export interface MaterialsTabMeta {
-  readonly id: MaterialsTabId;
-  readonly label: string;
-  readonly description: string;
-}
-
+export interface MaterialsTabMeta { readonly id: MaterialsTabId; readonly label: string; readonly description: string }
 export type NormalizedMasteryState = 'steady' | 'due' | 'weak' | 'unknown';
-
 export type BankQuestionStatus =
   | 'draft' | 'needs_verification' | 'waiting' | 'answer_conflict'
   | 'restricted' | 'stopped' | 'withdrawn' | 'release_ready';
 
-export interface QuestionVersionRef {
-  readonly id: string;
-  readonly rev: number;
-}
-
-export interface PracticeHandle {
-  readonly kind: 'activity';
-  readonly id: string;
-  readonly rev: number;
-  readonly [key: string]: unknown;
-}
+export interface QuestionVersionRef { readonly id: string; readonly rev: number }
+export interface PracticeHandle { readonly kind: 'activity'; readonly id: string; readonly rev: number; readonly [key: string]: unknown }
 
 export interface RawBankQuestion {
   readonly id: string;
@@ -42,12 +26,7 @@ export interface RawBankQuestion {
   readonly revoked?: boolean;
   readonly authorized?: boolean;
   readonly teachingAuthorized?: boolean;
-  readonly compound?: {
-    readonly key: string;
-    readonly partCount: number;
-    readonly practiceRefs?: readonly { readonly id: string; readonly rev: number }[];
-    readonly readyCount?: number;
-  } | null;
+  readonly compound?: { readonly key: string; readonly partCount: number; readonly practiceRefs?: readonly QuestionVersionRef[]; readonly readyCount?: number } | null;
   readonly structure?: QuestionStructureWire | null;
   readonly partOf?: { readonly id: string; readonly rev: number; readonly order: number } | null;
 }
@@ -117,12 +96,7 @@ export interface NormalizedArchetypeCluster {
   readonly originalCount: number;
   readonly counts: NormalizedMasteryCounts;
   readonly variationDimensions: readonly string[];
-  readonly members: readonly {
-    readonly id: string;
-    readonly title: string;
-    readonly mastery: NormalizedMasteryState;
-    readonly sourceLabel: string;
-  }[];
+  readonly members: readonly { readonly id: string; readonly title: string; readonly mastery: NormalizedMasteryState; readonly sourceLabel: string }[];
 }
 
 export interface PracticeQuestionPayload {

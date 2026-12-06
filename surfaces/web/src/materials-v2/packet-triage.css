@@ -1,91 +1,58 @@
 @layer surfaces {
-  .pt-root {
-    display: grid;
-    gap: 14px;
-    min-width: 0;
-  }
-
-  .pt-list,
-  .pt-mines,
-  .pt-struck-list,
-  .pt-table {
+  .pt-root,
+  .pt-stack {
     display: grid;
     gap: 10px;
     min-width: 0;
   }
+  .pt-root { gap: 14px; }
 
   .pt-section-title {
     margin: 2px 0 0;
-    font-size: var(--type-title-sm, 0.95rem);
+    font-size: var(--type-title-md);
     font-weight: 600;
-    color: var(--on-surface);
   }
 
-  .pt-card {
-    display: grid;
-    gap: 8px;
-    min-width: 0;
-  }
+  .pt-card { display: grid; gap: 8px; }
+  .pt-card--mine { border: 1px solid color-mix(in srgb, var(--error) 32%, transparent); }
 
-  .pt-card--mine {
-    border-color: var(--danger-border, color-mix(in srgb, var(--error) 32%, transparent));
-  }
-
-  .pt-card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
+  .pt-card-head,
   .pt-chips {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 6px 8px;
     flex-wrap: wrap;
   }
+  .pt-card-head { justify-content: space-between; }
 
   .pt-stem {
     margin: 0;
-    font-size: var(--type-body-sm, 0.92rem);
+    font-size: var(--type-body-sm);
     line-height: 1.5;
-    color: var(--on-surface);
     overflow-wrap: anywhere;
   }
 
-  .pt-reason {
-    margin: 0;
-    font-size: var(--type-label-md, 0.84rem);
-    color: var(--sage-ink, var(--primary));
-  }
-
+  .pt-reason,
   .pt-strike {
     margin: 0;
-    font-size: var(--type-label-md, 0.84rem);
-    color: var(--on-surface-variant);
+    font-size: var(--type-label);
   }
+  .pt-reason { color: var(--primary); }
+  .pt-strike { color: var(--on-surface-variant); }
 
-  .pt-struck-row,
-  .pt-table-row {
+  .pt-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px 10px;
     min-width: 0;
-    max-width: 100%;
     overflow-wrap: anywhere;
     padding: 8px 0;
     border-bottom: 1px solid var(--outline-variant);
-    font-size: var(--type-body-sm, 0.88rem);
+    font-size: var(--type-body-sm);
   }
-
-  .pt-struck-row:last-child,
-  .pt-table-row:last-child {
-    border-bottom: 0;
-    padding-bottom: 0;
-  }
+  .pt-row:last-child { border-bottom: 0; padding-bottom: 0; }
 
   .pt-struck-copy {
     display: grid;
@@ -93,16 +60,5 @@
     min-width: 0;
     color: var(--on-surface-variant);
   }
-
-  .pt-struck-copy strong {
-    color: var(--on-surface);
-  }
-
-  @media (pointer: coarse), (max-width: 767px) {
-    .pt-root button,
-    .pt-chips button,
-    .pt-chips a {
-      min-height: 44px;
-    }
-  }
+  .pt-struck-copy strong { color: var(--on-surface); }
 }

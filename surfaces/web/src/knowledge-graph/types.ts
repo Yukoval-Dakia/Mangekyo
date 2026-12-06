@@ -1,6 +1,7 @@
-import type {Settings} from '../api.ts';
+import type { Settings } from '../api.ts';
 
 export type MasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
+export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
 
 export type KnowledgeGraphNode = {
   id: string;
@@ -42,10 +43,6 @@ export type KnowledgeGraphResponse = {
   edges: readonly KnowledgeGraphEdge[];
   pendingProposals: readonly KnowledgeGraphPendingProposal[];
 };
-
-export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
-
-export type GraphViewMode = 'tree' | 'graph';
 
 export type KnowledgeGraphViewProps = {
   data?: KnowledgeGraphResponse | null;

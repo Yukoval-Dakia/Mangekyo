@@ -8,10 +8,7 @@ import './memory-gateway.ts';
 import './memory-network.ts';
 import './sessions.ts';
 
-/** Ensures Tier 4 companion cross-domain services are bound. */
 export function registerCompanionServices(): void {}
-
-/** Registers all cross-domain runtime services across Tiers 1-4. */
 export function registerAllStudioServices(): void {
   registerKnowledgeServices();
   registerResearchServices();

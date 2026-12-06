@@ -11,36 +11,23 @@ export interface CalmEmptyCardProps {
   className?: string | undefined;
 }
 
-export function CalmEmptyCard({
-  icon, title, description, action, offlineAction, compact = false, className,
-}: CalmEmptyCardProps) {
+export function CalmEmptyCard({ icon, title, description, action, offlineAction, compact = false, className }: CalmEmptyCardProps) {
   const classes = ['m3-state', 'm3-calm-empty', compact ? 'm3-state--compact' : '', className ?? ''].filter(Boolean).join(' ');
   return (
     <div className={classes}>
       {icon}
       <strong className="m3-state-title">{title}</strong>
       {description && <p className="m3-state-desc">{description}</p>}
-      {(action || offlineAction) && (
-        <div className="m3-state-actions">
-          {action}
-          {offlineAction}
-        </div>
-      )}
+      {(action || offlineAction) && <div className="m3-state-actions">{action}{offlineAction}</div>}
     </div>
   );
 }
 
-export function EmptyState({
-  icon, title, description, action, compact = false, className,
-}: {
-  icon?: ReactNode; title: string; description?: ReactNode; action?: ReactNode; compact?: boolean | undefined; className?: string | undefined;
-}) {
-  return <CalmEmptyCard icon={icon} title={title} description={description} action={action} compact={compact} className={className} />;
+export function EmptyState(props: Omit<CalmEmptyCardProps, 'offlineAction'>) {
+  return <CalmEmptyCard {...props} />;
 }
 
-export function Banner({
-  tone = 'info', action, onDismiss, className, children,
-}: {
+export function Banner({ tone = 'info', action, onDismiss, className, children }: {
   tone?: 'info' | 'sage' | 'amber' | 'danger' | undefined;
   action?: ReactNode;
   onDismiss?: (() => void) | undefined;
@@ -64,10 +51,10 @@ export function Banner({
   );
 }
 
-export function LoadingIndicator({
-  label = '正在加载…', inline = false, className,
-}: {
-  label?: string | undefined; inline?: boolean | undefined; className?: string | undefined;
+export function LoadingIndicator({ label = '正在加载…', inline = false, className }: {
+  label?: string | undefined;
+  inline?: boolean | undefined;
+  className?: string | undefined;
 }) {
   return (
     <span className={['m3-loader', inline ? 'm3-loader--inline' : '', className ?? ''].filter(Boolean).join(' ')} role="status" aria-live="polite">

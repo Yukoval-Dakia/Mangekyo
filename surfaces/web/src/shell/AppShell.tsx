@@ -1,21 +1,28 @@
-import type { StudyAttachment } from '../api';
-import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
-import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Icon, Mark, type IconName } from "../icons";
-import { remembered, remember, type Settings } from "../api";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from "react";
+import { remember, remembered, type Settings, type StudyAttachment } from "../api";
 import type { CurrentObject } from "../current-record";
+import { Icon, Mark, type IconName } from "../icons";
+import { readStoredPurpose, type IntakePurpose } from "../intake-purpose";
 import { OfflineStatus } from "../offline-status";
-import type { ChatLink, Material, Resource } from "../workspace";
 import { isSafeInternalHref } from "../shared/safe-navigation";
-import { busy, useUpdates } from "./update-signal";
-import { UpdateReadyBar } from "./UpdateReadyBar";
 import { isImeComposing } from "../ui/ime";
 import { UndoToastHost } from "../ui/UndoToast";
+import type { ChatLink, Material, Resource } from "../workspace";
+import { busy, useUpdates } from "./update-signal";
+import { UpdateReadyBar } from "./UpdateReadyBar";
+
+const lazyNamed = <M extends Record<K, ComponentType<any>>, K extends keyof M>(
+  load: () => Promise<M>,
+  key: K,
+) => lazy(() => load().then((m) => ({ default: m[key] })));
 
 const CommandPalette = lazy(() => import("./CommandPalette"));
-const AiActivityDrawer = lazy(() => import("./AiActivityDrawer").then(m => ({ default: m.AiActivityDrawer })));
-const CompanionDrawer = lazy(() => import("./CompanionDrawer").then(m => ({ default: m.CompanionDrawer })));
-const ReferenceWorkslot = lazy(() => import("./ReferenceWorkslot").then(m => ({ default: m.ReferenceWorkslot })));
+const AiActivityDrawer = lazyNamed(() => import("./AiActivityDrawer"), "AiActivityDrawer");
+const CompanionDrawer = lazyNamed(() => import("./CompanionDrawer"), "CompanionDrawer");
+const ReferenceWorkslot = lazyNamed(() => import("./ReferenceWorkslot"), "ReferenceWorkslot");
+const HelpSheet = lazyNamed(() => import("./HelpSheet"), "HelpSheet");
+const UnifiedCaptureSheet = lazyNamed(() => import("../ui/UnifiedCaptureSheet"), "UnifiedCaptureSheet");
+
 export type ReferenceRequest = {
   readingAid?: import("./ReferenceWorkslot").ReadingAidRequest;
   ref?: string | undefined;
@@ -23,12 +30,22 @@ export type ReferenceRequest = {
   title?: string | undefined;
   returnAnchor?: { route: string; blockId?: string | undefined; scrollY: number } | undefined;
 };
+
+export type CompanionCitationPayload = {
+  title: string; text: string; attachment?: StudyAttachment; topic?: string;
+  currentObject?: CurrentObject | undefined; focusLabel?: string | undefined;
+};
+
 export const OPEN_REFERENCE_EVENT = "mangekyo:open-reference";
+export const CITE_TO_COMPANION_EVENT = "mangekyo:cite-to-companion";
+export const OPEN_HELP_SHEET_EVENT = "mangekyo:open-help";
 export const openReferenceWorkslot = (req: ReferenceRequest) =>
   window.dispatchEvent(new CustomEvent<ReferenceRequest>(OPEN_REFERENCE_EVENT, { detail: req }));
-const HelpSheet = lazy(() => import("./HelpSheet").then(m => ({ default: m.HelpSheet })));
-const UnifiedCaptureSheet = lazy(() => import("../ui/UnifiedCaptureSheet").then(m => ({ default: m.UnifiedCaptureSheet })));
+export const citeToCompanionDrawer = (citation: CompanionCitationPayload) =>
+  window.dispatchEvent(new CustomEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT, { detail: citation }));
+export const openHelpSheet = () => window.dispatchEvent(new CustomEvent(OPEN_HELP_SHEET_EVENT));
 
+// Five canonical top-level tabs (今天 / 课堂 / 同伴 / 材料 / 我) + global 交入 capture.
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/today", text: "今天", icon: "today" },
   { path: "/classroom", text: "课堂", icon: "classroom" },
@@ -36,17 +53,15 @@ export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: "/materials", text: "材料", icon: "book" },
   { path: "/me", text: "我", icon: "person" },
 ];
-export type CompanionCitationPayload = { title: string; text: string; attachment?: StudyAttachment; topic?: string; currentObject?: CurrentObject | undefined; focusLabel?: string | undefined };
-export const CITE_TO_COMPANION_EVENT = "mangekyo:cite-to-companion";
-export const OPEN_HELP_SHEET_EVENT = "mangekyo:open-help";
-export const citeToCompanionDrawer = (citation: CompanionCitationPayload) => window.dispatchEvent(new CustomEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT, { detail: citation }));
-export const openHelpSheet = () => window.dispatchEvent(new CustomEvent(OPEN_HELP_SHEET_EVENT));
 
 function applyThemeToDocument(theme: "light" | "dark") {
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = theme === "dark" ? "#111412" : "#F8F9F5";
 }
+
+const FOCUS_ROUTE_RE =
+  /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/;
 
 export function AppShell({
   route, active, breadcrumb, settings, chats, onNavigate, onOpenSettings, onSavedMaterial,
@@ -70,7 +85,6 @@ export function AppShell({
   const [readingReturn, setReadingReturn] = useState<(() => void) | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
-  const openCapture = () => { setCapturePurpose(readStoredPurpose()); setCaptureOpen(true); };
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState(false);
   const layersRef = useRef({ paletteOpen, help, captureOpen, drawer });
@@ -79,8 +93,14 @@ export function AppShell({
   const [activeCitation, setActiveCitation] = useState<(CompanionCitationPayload & { seq: number }) | undefined>(undefined);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = remembered("theme");
-    return saved === "light" || saved === "dark" ? saved : (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    if (saved === "light" || saved === "dark") return saved;
+    return typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
+
+  const openCapture = () => {
+    setCapturePurpose(readStoredPurpose());
+    setCaptureOpen(true);
+  };
 
   useEffect(() => {
     if (!aiActivityRequest || aiActivityRequest === seqs.current.ai) return;
@@ -117,12 +137,12 @@ export function AppShell({
         setDrawer("none");
         setHelp(false);
         setCaptureOpen(false);
-        setPaletteOpen(open => !open);
+        setPaletteOpen((open) => !open);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === "/" || (!event.shiftKey && event.code === "Slash"))) {
         event.preventDefault();
-        setHelp(open => !open);
+        setHelp((open) => !open);
         return;
       }
       if (event.key === "Escape") {
@@ -137,16 +157,16 @@ export function AppShell({
     };
     const query = window.matchMedia?.("(prefers-color-scheme: dark)");
     const syncTheme = () => { if (query && !remembered("theme")) setTheme(query.matches ? "dark" : "light"); };
-    window.addEventListener(CITE_TO_COMPANION_EVENT, onCite);
-    window.addEventListener(OPEN_HELP_SHEET_EVENT, onOpenHelp);
-    window.addEventListener(OPEN_REFERENCE_EVENT, onOpenReference);
-    window.addEventListener("keydown", shortcut);
+    const entries: readonly [string, EventListener][] = [
+      [CITE_TO_COMPANION_EVENT, onCite],
+      [OPEN_HELP_SHEET_EVENT, onOpenHelp],
+      [OPEN_REFERENCE_EVENT, onOpenReference],
+      ["keydown", shortcut as EventListener],
+    ];
+    for (const [ev, fn] of entries) window.addEventListener(ev, fn);
     query?.addEventListener("change", syncTheme);
     return () => {
-      window.removeEventListener(CITE_TO_COMPANION_EVENT, onCite);
-      window.removeEventListener(OPEN_HELP_SHEET_EVENT, onOpenHelp);
-      window.removeEventListener(OPEN_REFERENCE_EVENT, onOpenReference);
-      window.removeEventListener("keydown", shortcut);
+      for (const [ev, fn] of entries) window.removeEventListener(ev, fn);
       query?.removeEventListener("change", syncTheme);
     };
   }, []);
@@ -171,6 +191,7 @@ export function AppShell({
     if (target.pathname === location.pathname && target.search === location.search) location.hash = target.hash;
     else onNavigate(href);
   };
+
   const openReadingOriginal = (href: string, returnToReading: () => void) => {
     setDrawer("none");
     setReadingReturn(() => returnToReading);
@@ -191,20 +212,20 @@ export function AppShell({
     navigate(href);
   }
 
-  const focusingPaper =
-    /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)|memorize\/session(?:\?|$)|classroom\/(?:session(?:\?|\/|$)|[0-9A-HJKMNP-TV-Z]{26}(?:\?|\/|$)))/.test(route) ||
-    (route.startsWith("/today?") && /[?&]kind=(?:vocab|pack)(?:&|$)/.test(route));
+  const focusingPaper = FOCUS_ROUTE_RE.test(route) || (route.startsWith("/today?") && /[?&]kind=(?:vocab|pack)(?:&|$)/.test(route));
   const updateQuiet = focusingPaper || /^\/classroom(?:\/|$)/.test(route);
-  const updateBadge = !updateQuiet && !!updates.data?.available;
-  const stale = !!updates.boot && !!updates.served && updates.boot !== updates.served;
-  const showMemoryReturn = location.pathname !== "/me/memory" && new URLSearchParams(location.search).get("from") === "/me/memory";
+  const updateBadge = !updateQuiet && Boolean(updates.data?.available);
+  const stale = Boolean(updates.boot && updates.served && updates.boot !== updates.served);
+  const showMemoryReturn =
+    typeof location !== "undefined" && location.pathname !== "/me/memory" && new URLSearchParams(location.search).get("from") === "/me/memory";
   const onCompanionPage = route === "/companion" || route.startsWith("/companion?");
-  const focusBackHref = route.startsWith("/today?") ? "/today" : active === "/materials" ? (route.startsWith("/memorize") ? "/materials?tab=memorize" : "/materials?tab=papers") : active;
+  const focusBackHref = route.startsWith("/today?") ? "/today"
+    : active === "/materials" ? (route.startsWith("/memorize") ? "/materials?tab=memorize" : "/materials?tab=papers") : active;
   const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
 
   const nav = (className: string) => (
     <nav className={className} aria-label="主导航">
-      {destinations.map(d => (
+      {destinations.map((d) => (
         <a key={d.path} href={d.path} aria-current={active === d.path ? "page" : undefined} aria-label={d.path === "/me" && updateBadge ? "我，有新版本可用" : d.text}>
           <span className="rail-nav-pill">
             <Icon name={d.icon} />
@@ -217,7 +238,13 @@ export function AppShell({
   );
 
   return (
-    <div className="product-shell" data-focus={focusingPaper || undefined} data-drawer={drawer} data-workslot-open={drawer === "companion" || drawer === "reference" ? "true" : undefined} onClick={interceptLinks}>
+    <div
+      className="product-shell"
+      data-focus={focusingPaper || undefined}
+      data-drawer={drawer}
+      data-workslot-open={drawer === "companion" || drawer === "reference" ? "true" : undefined}
+      onClick={interceptLinks}
+    >
       <a className="skip-content" href="#main-content">跳到正文</a>
       {!focusingPaper && (
         <aside className="side-rail" aria-label="全局导航">
@@ -239,7 +266,7 @@ export function AppShell({
               {breadcrumb.map((item, index) => (
                 <span key={item + index}>
                   {index > 0 && <i className="breadcrumb-sep" aria-hidden="true">/</i>}
-                  {index === 0 && breadcrumb.length > 1 && destinations.some(d => d.path === active) ? <a href={active}>{item}</a> : item}
+                  {index === 0 && breadcrumb.length > 1 && destinations.some((d) => d.path === active) ? <a href={active}>{item}</a> : item}
                 </span>
               ))}
             </nav>
@@ -273,40 +300,35 @@ export function AppShell({
         <main id="main-content" className="page-body">
           <OfflineStatus onOpenMaterial={onSavedMaterial} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
-          {readingReturn && <button type="button" className="text-button" onClick={() => {
-            setReadingReturn(null);
-            readingReturn();
-          }}>回到原句</button>}
+          {readingReturn && <button type="button" className="text-button" onClick={() => { setReadingReturn(null); readingReturn(); }}>回到原句</button>}
           {showMemoryReturn && <nav aria-label="返回记忆网络"><a className="text-button" href="/me/memory">‹ 返回记忆网络</a></nav>}
           <div key={active} className="page-stage">{children}</div>
         </main>
       </div>
       {!focusingPaper && nav("mobile-nav")}
-      {drawer === "ai" && (
-        <Suspense fallback={null}>
-          <AiActivityDrawer open onClose={() => setDrawer("none")} onNavigate={navigate} />
-        </Suspense>
-      )}
-      {drawer === "companion" && (
-        <Suspense fallback={null}>
+      <Suspense fallback={null}>
+        {drawer === "ai" && <AiActivityDrawer open onClose={() => setDrawer("none")} onNavigate={navigate} />}
+        {drawer === "companion" && (
           <CompanionDrawer
             open route={route} pageLabel={breadcrumb.join(" / ") || "今天"} settings={settings} chats={chats}
-            onClose={() => setDrawer("none")} onOpenCompanion={navigate} onOpenSettings={() => { setDrawer("none"); onOpenSettings(); }} pendingCitation={activeCitation}
+            onClose={() => setDrawer("none")} onOpenCompanion={navigate}
+            onOpenSettings={() => { setDrawer("none"); onOpenSettings(); }} pendingCitation={activeCitation}
           />
-        </Suspense>
-      )}
-      {drawer === "reference" && (
-        <Suspense fallback={null}>
+        )}
+        {drawer === "reference" && (
           <ReferenceWorkslot open request={referenceRequest} onClose={() => setDrawer("none")} onNavigate={navigate} onNavigateOriginal={openReadingOriginal} onReturnNavigate={navigateReference} />
-        </Suspense>
-      )}
-      {captureOpen && (
-        <Suspense fallback={null}>
-          <UnifiedCaptureSheet open={captureOpen} defaultPurpose={capturePurpose} onPurposeChange={setCapturePurpose} onClose={() => setCaptureOpen(false)} onSaved={res => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }} onNavigate={navigate} />
-        </Suspense>
-      )}
-      {paletteOpen && <Suspense fallback={null}><CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} /></Suspense>}
-      {help && <Suspense fallback={null}><HelpSheet onClose={() => setHelp(false)} /></Suspense>}
+        )}
+        {captureOpen && (
+          <UnifiedCaptureSheet
+            open={captureOpen} defaultPurpose={capturePurpose} onPurposeChange={setCapturePurpose}
+            onClose={() => setCaptureOpen(false)}
+            onSaved={(res) => { setCaptureOpen(false); if (res.href) onSavedMaterial(res.href); }}
+            onNavigate={navigate}
+          />
+        )}
+        {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />}
+        {help && <HelpSheet onClose={() => setHelp(false)} />}
+      </Suspense>
       <UndoToastHost />
     </div>
   );

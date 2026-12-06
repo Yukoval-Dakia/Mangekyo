@@ -1,4 +1,4 @@
-import { isRecord } from '../../../shared/presentation/schema.ts';
+import { isRecord } from '@mangekyo/contracts/presentation';
 
 type RevisionRef = { id: string; rev: number };
 export interface ArtifactAssessment {
@@ -10,15 +10,17 @@ export interface ArtifactAssessment {
   outcomes: { state: string; reason?: string }[];
 }
 
-function revisionRef(value: unknown): value is RevisionRef {
-  return isRecord(value) && typeof value.id === 'string' && !!value.id &&
-    typeof value.rev === 'number' && Number.isSafeInteger(value.rev) && value.rev > 0;
+const VALID_STATES = new Set<ArtifactAssessment['state']>(['queued', 'complete', 'incomplete', 'blocked', 'failed']);
+
+function isRevisionRef(v: unknown): v is RevisionRef {
+  return isRecord(v) && typeof v.id === 'string' && Boolean(v.id) &&
+    typeof v.rev === 'number' && Number.isSafeInteger(v.rev) && v.rev > 0;
 }
 
 export function decodeAssessment(raw: unknown): ArtifactAssessment | undefined {
-  if (!isRecord(raw) || !revisionRef(raw.releaseRef) || !revisionRef(raw.submissionRef)) return;
+  if (!isRecord(raw) || !isRevisionRef(raw.releaseRef) || !isRevisionRef(raw.submissionRef)) return;
   const { state, score, result, reason } = raw;
-  if (state !== 'queued' && state !== 'complete' && state !== 'incomplete' && state !== 'blocked' && state !== 'failed') return;
+  if (typeof state !== 'string' || !VALID_STATES.has(state as ArtifactAssessment['state'])) return;
   let points: ArtifactAssessment['score'] = null;
   if (score !== null) {
     if (!isRecord(score) || typeof score.earned !== 'number' || !Number.isFinite(score.earned) ||
@@ -33,9 +35,14 @@ export function decodeAssessment(raw: unknown): ArtifactAssessment | undefined {
       outcomes.push({ state: entry.state, ...(typeof entry.reason === 'string' && { reason: entry.reason }) });
     }
   }
-  return { releaseRef: raw.releaseRef, submissionRef: raw.submissionRef, state, outcomes,
+  return {
+    releaseRef: raw.releaseRef,
+    submissionRef: raw.submissionRef,
+    state: state as ArtifactAssessment['state'],
+    outcomes,
     score: points,
-    ...(typeof reason === 'string' && { reason }) };
+    ...(typeof reason === 'string' && { reason }),
+  };
 }
 
 export function sameAssessment(a: ArtifactAssessment, b: ArtifactAssessment) {
@@ -48,10 +55,10 @@ export function assessmentMessage({ state, score, outcomes, reason }: ArtifactAs
     case 'queued': return '已交卷，等待评分。';
     case 'complete': return score ? `正式得分　${score.earned} / ${score.maximum}` : '评估已完成，无数值成绩。';
     case 'incomplete': {
-      const missing = outcomes.find(outcome => outcome.state === 'unsubmitted');
+      const missing = outcomes.find((o) => o.state === 'unsubmitted');
       return missing ? (missing.reason || '未提交作答。') : '作答证据不足，暂无成绩。';
     }
-    case 'blocked': return '暂时无法评分。' + (reason || '');
-    case 'failed': return '评分失败。' + (reason || outcomes.find(o => o.state === 'failed')?.reason || '');
+    case 'blocked': return `暂时无法评分。${reason || ''}`;
+    case 'failed': return `评分失败。${reason || outcomes.find((o) => o.state === 'failed')?.reason || ''}`;
   }
 }

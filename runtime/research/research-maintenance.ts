@@ -1,19 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '../../executors/teaching/skills/living-mine-skill.ts';
+import { compressChapterEmergencyCard, runRetroactiveReinterpretation, type ChapterEmergencyCardInput, type RetroactiveReinterpretationInput } from '../../executors/teaching/skills/living-mine-skill.ts';
 import { proposeKnowledgeMaintenanceWithAgent } from '../../executors/teaching/skills/maintenance-skill.ts';
 import { gardenQuestionMetadataWithModel } from '../../executors/teaching/skills/question-meta-garden-skill.ts';
 import { verifyAuthoredQuestionDraft } from '../../executors/teaching/skills/question-verifier-skill.ts';
 import { authorTextbookWithModel } from '../../executors/teaching/skills/textbook-author-skill.ts';
+import { applyFactWrites, isUneditedCompanionDraft } from '../../kernel/src/commands/writes.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listFactIds, readLatestCompletedEffect, stableId,
-  type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type JsonObject, type LearnerId,
-  type ReadTransaction, type SlotRef,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction,
 } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect } from '../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../modules/activity/values.ts';
 import { workbookAttemptType } from '../../modules/activity/workbook-values.ts';
+import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
 import { researchPurpose } from '../../modules/companion/research.ts';
 import { checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields } from '../../modules/content/asset.ts';
 import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../modules/content/knowledge-edge.ts';
@@ -34,16 +35,18 @@ import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../host-core/endpoint-kit.ts';
 import { storageRead, studioHost } from '../host-core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
-import { applyFactWrites } from '../../kernel/src/commands/writes.ts';
-import { lockLearner } from '../../kernel/src/db/learner.ts';
-import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
-import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
-import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
+import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
+import { factExists, isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
+import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
 
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
+const UNAVAILABLE_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration']);
+const GATE_MESSAGES: Record<string, string> = {
+  care_paused: '正在安心暂停。', yielded_to_foreground: '正在为前台学习让路。', research_disabled: '后台设置已变更。',
+};
 
 export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
   ran: false as const, reason, proposedEdges: 0, prepNoteId: null, proposedTextbookUpdates: 0,
@@ -54,23 +57,30 @@ export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?:
 
 export function classifyMaintenanceEventFromChanges(changes: readonly { readonly factType: string; readonly kind: string }[]): MaintenanceEventTrigger | null {
   let matched: MaintenanceEventTrigger | null = null;
-  for (const change of changes) {
-    if (change.kind === 'retract') continue;
-    if (change.factType === goalType || change.factType === 'plan.goal') return 'goal_established';
-    if (change.factType === 'capture.source' || change.factType === 'activity.textMaterial') matched ??= 'material_ingested';
-    else if (change.factType === workbookAttemptType) matched ??= 'paper_submitted';
-    else if (change.factType === 'activity.classroom' || change.factType === 'activity.classroomSession') matched ??= 'classroom_ended';
-    else if (change.factType === 'plan.rule') matched ??= 'campaign_shifted';
+  for (const c of changes) {
+    if (c.kind === 'retract') continue;
+    if (c.factType === goalType || c.factType === 'plan.goal') return 'goal_established';
+    if (c.factType === 'capture.source' || c.factType === 'activity.textMaterial') matched ??= 'material_ingested';
+    else if (c.factType === workbookAttemptType) matched ??= 'paper_submitted';
+    else if (c.factType === 'activity.classroom' || c.factType === 'activity.classroomSession') matched ??= 'classroom_ended';
+    else if (c.factType === 'plan.rule') matched ??= 'campaign_shifted';
   }
   return matched;
 }
 
-export type MaintenanceModelOutcome =
-  | { outcome: 'ok'; value: Json }
-  | { outcome: 'unavailable'; code: string; message: string }
-  | { outcome: 'failed'; code: string; message: string };
+export type MaintenanceModelOutcome = { outcome: 'ok'; value: Json } | { outcome: 'unavailable' | 'failed'; code: string; message: string };
+export type MaintenanceCompressionCandidate = Required<Pick<
+  ChapterEmergencyCardInput,
+  'candidateKey' | 'targetKind' | 'targetId' | 'targetTitle' | 'noteCount' | 'noteIds' | 'noteSummaries' | 'recommendedArtifact' | 'hasUserAuthoredPage' | 'sticky'
+>>;
+export type ReinterpretationEvidence = RetroactiveReinterpretationInput;
+export type LivingMineMaintenanceAddons = {
+  readonly compressedEmergencyCards: number; readonly reinterpretedAttempts: number; readonly liveOverlayProposals: readonly Record<string, unknown>[];
+};
+type FlowSnapshotFact = { readonly ref: { readonly id: string; readonly rev: number }; readonly type: string; readonly value: unknown; readonly purpose: readonly string[]; readonly sticky?: boolean };
+type TextbookBuildArg = Parameters<typeof buildAuthoredTextbookCommands>[0];
+type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields>;
 
-/** Foreground teaching/class sessions occupy pending/ready/waiting work rows under teaching slots or activity derivers. */
 export async function scanForegroundActive(tx: ReadTransaction): Promise<boolean> {
   const { rows } = await tx.query(
     `SELECT 1 FROM work WHERE learner_id=$1 AND state IN ('pending','ready','waiting')
@@ -80,260 +90,105 @@ export async function scanForegroundActive(tx: ReadTransaction): Promise<boolean
   return rows.length > 0;
 }
 
-/** Query all active sticky-protected fact ids for the current learner. */
 export async function scanStickyFactIds(tx: ReadTransaction): Promise<Set<string>> {
-  const { rows } = await tx.query<{ id: string }>(
-    'SELECT id FROM facts WHERE learner_id=$1 AND sticky=TRUE AND retracted_rev IS NULL',
-    [tx.learner],
-  );
-  return new Set(rows.map(row => row.id));
+  const { rows } = await tx.query<{ id: string }>('SELECT id FROM facts WHERE learner_id=$1 AND sticky=TRUE AND retracted_rev IS NULL', [tx.learner]);
+  return new Set(rows.map(r => r.id));
 }
 
-export type MaintenanceCompressionCandidate = {
-  readonly candidateKey: string;
-  readonly targetKind: 'chapter' | 'concept';
-  readonly targetId: string;
-  readonly targetTitle: string;
-  readonly noteCount: number;
-  readonly noteIds: readonly string[];
-  readonly noteSummaries: readonly string[];
-  readonly recommendedArtifact: 'emergency_card' | 'decision_tree';
-  readonly hasUserAuthoredPage: boolean;
-  readonly sticky: boolean;
-};
-
-type FlowSnapshotFact = {
-  readonly ref: { readonly id: string; readonly rev: number };
-  readonly type: string;
-  readonly value: unknown;
-  readonly purpose: readonly string[];
-  readonly sticky?: boolean;
-};
-
-/** Gather compression candidates from an authorized flow snapshot with real sticky fact ids. */
 export function gatherCompressionCandidates(
-  snapshots: ReadonlyMap<string, FlowSnapshotFact>,
-  purpose: string,
-  stickyIds: ReadonlySet<string> = new Set(),
-  minNotes = 3,
+  snapshots: ReadonlyMap<string, FlowSnapshotFact>, purpose: string, stickyIds: ReadonlySet<string> = new Set(), minNotes = 3,
 ): MaintenanceCompressionCandidate[] {
-  const notesByTarget = new Map<string, {
-    targetKind: 'chapter' | 'concept';
-    targetId: string;
-    notes: { id: string; summary: string; sticky: boolean }[];
-  }>();
+  const byTarget = new Map<string, { id: string; summary: string; sticky: boolean }[]>();
   for (const fact of snapshots.values()) {
-    if (fact.type !== 'activity.organizerNote' || (!fact.purpose.includes(purpose) && !fact.purpose.includes('all'))) continue;
+    if (fact.type !== 'activity.organizerNote' || !purposeAllows(fact.purpose, purpose)) continue;
     const data = fact.value as Record<string, unknown>;
-    const source = data.source as { id?: string } | null | undefined;
-    if (!source?.id) continue;
-    const target = snapshots.get(source.id);
-    const targetKind: 'chapter' | 'concept' = target?.type === 'content.textbookPage' ? 'chapter' : 'concept';
-    const key = `${targetKind}:${source.id}`;
-    let group = notesByTarget.get(key);
-    if (!group) notesByTarget.set(key, group = { targetKind, targetId: source.id, notes: [] });
-    group.notes.push({
-      id: fact.ref.id,
-      summary: String(data.markdown ?? data.title ?? fact.ref.id).slice(0, 240),
-      sticky: stickyIds.has(fact.ref.id) || fact.sticky === true,
-    });
+    const sourceId = isRecord(data.source) && typeof data.source.id === 'string' ? data.source.id : undefined;
+    if (!sourceId) continue;
+    const notes = byTarget.get(sourceId) ?? [];
+    byTarget.set(sourceId, notes);
+    notes.push({ id: fact.ref.id, summary: String(data.markdown ?? data.title ?? fact.ref.id).slice(0, 240), sticky: stickyIds.has(fact.ref.id) || fact.sticky === true });
   }
-  const candidates: MaintenanceCompressionCandidate[] = [];
-  for (const [candidateKey, group] of notesByTarget) {
-    if (group.notes.length < minNotes) continue;
-    const sorted = [...group.notes].sort((l, r) => (l.id < r.id ? -1 : l.id > r.id ? 1 : 0));
-    const target = snapshots.get(group.targetId);
-    const targetData = (target?.value ?? {}) as Record<string, unknown>;
-    const tags = Array.isArray(targetData.tags) ? targetData.tags : [];
-    const hasUserAuthoredPage =
-      group.targetKind === 'chapter' &&
-      target?.type === 'content.textbookPage' &&
-      !tags.includes('studio:companion-generated');
-    candidates.push({
-      candidateKey,
-      targetKind: group.targetKind,
-      targetId: group.targetId,
-      targetTitle: String(targetData.title ?? group.targetId),
-      noteCount: sorted.length,
-      noteIds: sorted.map(note => note.id),
-      noteSummaries: sorted.map(note => note.summary),
-      recommendedArtifact: group.targetKind === 'concept' && sorted.length >= 5 ? 'decision_tree' : 'emergency_card',
-      hasUserAuthoredPage: hasUserAuthoredPage === true,
-      sticky: stickyIds.has(group.targetId) || target?.sticky === true || sorted.some(note => note.sticky),
-    });
-  }
-  candidates.sort((l, r) => r.noteCount - l.noteCount || (l.candidateKey < r.candidateKey ? -1 : 1));
-  return candidates;
+  return [...byTarget.entries()].filter(([, n]) => n.length >= minNotes).map(([targetId, notes]) => {
+    const sorted = [...notes].sort((l, r) => l.id.localeCompare(r.id));
+    const target = snapshots.get(targetId);
+    const targetKind: 'chapter' | 'concept' = target?.type === textbookPageType ? 'chapter' : 'concept';
+    const data = isRecord(target?.value) ? target.value : {};
+    return {
+      candidateKey: `${targetKind}:${targetId}`, targetKind, targetId, targetTitle: String(data.title ?? targetId),
+      noteCount: sorted.length, noteIds: sorted.map(n => n.id), noteSummaries: sorted.map(n => n.summary),
+      recommendedArtifact: (targetKind === 'concept' && sorted.length >= 5 ? 'decision_tree' : 'emergency_card') as 'decision_tree' | 'emergency_card',
+      hasUserAuthoredPage: targetKind === 'chapter' && target?.type === textbookPageType && !(Array.isArray(data.tags) && data.tags.includes('studio:companion-generated')),
+      sticky: stickyIds.has(targetId) || target?.sticky === true || sorted.some(n => n.sticky),
+    };
+  }).sort((l, r) => r.noteCount - l.noteCount || l.candidateKey.localeCompare(r.candidateKey));
 }
-
-export type ReinterpretationEvidence = {
-  readonly pattern: { readonly id: string; readonly label: string; readonly errorStage: string; readonly errorStageLabel: string };
-  readonly attempts: readonly {
-    readonly attemptId: string;
-    readonly questionId?: string;
-    readonly verdict?: string;
-    readonly errorStage?: string;
-    readonly sticky?: boolean;
-    readonly lockedStickySlots?: readonly string[];
-  }[];
-};
 
 export function gatherReinterpretationEvidence(
-  snapshots: ReadonlyMap<string, FlowSnapshotFact>,
-  purpose: string,
-  stickyIds: ReadonlySet<string> = new Set(),
-  minAttempts = 3,
+  snapshots: ReadonlyMap<string, FlowSnapshotFact>, purpose: string, stickyIds: ReadonlySet<string> = new Set(), minAttempts = 3,
 ): ReinterpretationEvidence | null {
-  const byStage = new Map<string, { attemptId: string; questionId?: string; verdict?: string; errorStage?: string }[]>();
+  const byStage = new Map<string, { attemptId: string; questionId?: string; verdict: string; errorStage: string }[]>();
   for (const fact of snapshots.values()) {
-    if (fact.type !== 'activity.workbookAttempt' || (!fact.purpose.includes(purpose) && !fact.purpose.includes('all'))) continue;
-    if (stickyIds.has(fact.ref.id) || fact.sticky === true) continue;
+    if (fact.type !== workbookAttemptType || !purposeAllows(fact.purpose, purpose) || stickyIds.has(fact.ref.id) || fact.sticky === true) continue;
     const data = fact.value as Record<string, unknown>;
-    const rawFeedback = data.feedback;
-    const feedbackItems = Array.isArray(rawFeedback)
-      ? rawFeedback as Record<string, unknown>[]
-      : rawFeedback && typeof rawFeedback === 'object'
-        ? [rawFeedback as Record<string, unknown>]
-        : [];
-    const wrong = feedbackItems.find(item => item?.result === 'incorrect');
+    const fb = Array.isArray(data.feedback) ? data.feedback : isRecord(data.feedback) ? [data.feedback] : [];
+    const wrong = (fb as Record<string, unknown>[]).find(item => item?.result === 'incorrect');
     if (!wrong) continue;
     const stage = typeof wrong.errorStage === 'string' && wrong.errorStage.trim() ? wrong.errorStage : 'unknown';
-    let list = byStage.get(stage);
-    if (!list) byStage.set(stage, list = []);
+    const list = byStage.get(stage) ?? [];
+    byStage.set(stage, list);
     if (list.length >= 12) continue;
-    const paper = data.paper as Record<string, unknown> | undefined;
-    const firstQuestion = Array.isArray(paper?.questions) ? paper.questions[0] as Record<string, unknown> | undefined : undefined;
-    list.push({
-      attemptId: fact.ref.id,
-      ...(typeof firstQuestion?.sourceQuestionRef === 'object' &&
-        firstQuestion.sourceQuestionRef !== null &&
-        typeof (firstQuestion.sourceQuestionRef as { id?: unknown }).id === 'string'
-        ? { questionId: (firstQuestion.sourceQuestionRef as { id: string }).id }
-        : {}),
-      verdict: 'incorrect',
-      errorStage: stage,
-    });
+    const refId = isRecord(data.paper) && Array.isArray(data.paper.questions)
+      ? (data.paper.questions[0] as { sourceQuestionRef?: { id?: unknown } } | undefined)?.sourceQuestionRef?.id : undefined;
+    list.push({ attemptId: fact.ref.id, ...(typeof refId === 'string' ? { questionId: refId } : {}), verdict: 'incorrect', errorStage: stage });
   }
-  const [stage, attempts] = [...byStage.entries()]
-    .filter(([, list]) => list.length >= minAttempts)
-    .sort((l, r) => r[1].length - l[1].length || (l[0] < r[0] ? -1 : 1))[0] ?? [];
-  if (!stage || !attempts) return null;
-  return {
-    pattern: { id: `error-stage:${stage}`, label: `高频错因阶段：${stage}`, errorStage: stage, errorStageLabel: stage },
-    attempts: attempts.map(attempt => ({ ...attempt, errorStage: stage })),
-  };
+  const best = [...byStage.entries()].filter(([, l]) => l.length >= minAttempts).sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))[0];
+  return best ? { pattern: { id: `error-stage:${best[0]}`, label: `高频错因阶段：${best[0]}`, errorStage: best[0], errorStageLabel: best[0] }, attempts: best[1] } : null;
 }
 
-export function compressionCandidateAllowed(candidate: MaintenanceCompressionCandidate): boolean {
-  return !candidate.sticky && !candidate.hasUserAuthoredPage;
-}
-
-export type LivingMineMaintenanceAddons = {
-  readonly compressedEmergencyCards: number;
-  readonly reinterpretedAttempts: number;
-  readonly liveOverlayProposals: readonly Record<string, unknown>[];
-};
-
-type CompressLike = (
-  input: MaintenanceCompressionCandidate,
-  options: { readonly requestId: string },
-) => Promise<{ readonly draft: unknown; readonly undo_token?: string; readonly usage?: unknown }>;
-
-type ReinterpretLike = (
-  input: ReinterpretationEvidence,
-  options: { readonly requestId: string },
-) => Promise<{
-  readonly proposals: readonly {
-    readonly targetLayer: string;
-    readonly mutatesFrozenAttempt: boolean;
-    readonly preservesSticky: boolean;
-  }[];
-}>;
-
-type PricedInvoke = (
-  step: string,
-  input: Json,
-  invoke: (providerEffectId: string) => Promise<Json>,
-) => Promise<{ readonly outcome: string; readonly value?: Json } | undefined>;
+export const compressionCandidateAllowed = (c: MaintenanceCompressionCandidate): boolean => !c.sticky && !c.hasUserAuthoredPage;
 
 export async function runLivingMineMaintenanceAddons(input: {
-  readonly snapshots: ReadonlyMap<string, FlowSnapshotFact>;
-  readonly stickyIds: ReadonlySet<string>;
-  readonly purpose: string;
-  readonly teachingIds: ReadonlySet<string>;
-  readonly witnesses: (ids: Iterable<string>) => readonly AuthoringWitnessInput[];
+  readonly snapshots: ReadonlyMap<string, FlowSnapshotFact>; readonly stickyIds: ReadonlySet<string>; readonly purpose: string;
+  readonly teachingIds: ReadonlySet<string>; readonly witnesses: (ids: Iterable<string>) => readonly AuthoringWitnessInput[];
   readonly executeCommand: (key: string, type: string, commandInput: Json) => Promise<{ readonly state: string }>;
-  readonly modelCall: PricedInvoke;
-  readonly compress?: CompressLike | undefined;
-  readonly reinterpret?: ReinterpretLike | undefined;
-  readonly nowMs: number;
-  readonly compressionPurpose: 'storage' | 'teaching';
-  readonly buildCommands: (options: {
-    readonly requestId: string;
-    readonly context: Parameters<typeof buildAuthoredTextbookCommands>[0]['context'];
-    readonly draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft'];
-    readonly purpose: 'storage' | 'teaching';
-  }) => Promise<{ readonly commands: readonly { readonly key: string; readonly type: string; readonly input: Json }[] }>;
+  readonly modelCall: (step: string, body: Json, invoke: (id: string) => Promise<Json>) => Promise<{ readonly outcome: string; readonly value?: Json } | undefined>;
+  readonly compress?: (c: MaintenanceCompressionCandidate, opts: { readonly requestId: string }) => Promise<{ readonly draft: unknown }>;
+  readonly reinterpret?: (e: ReinterpretationEvidence, opts: { readonly requestId: string }) => Promise<{ readonly proposals: readonly { readonly targetLayer: string; readonly mutatesFrozenAttempt: boolean; readonly preservesSticky: boolean }[] }>;
+  readonly nowMs: number; readonly compressionPurpose: 'storage' | 'teaching'; readonly buildCommands: typeof buildAuthoredTextbookCommands;
 }): Promise<LivingMineMaintenanceAddons> {
   let compressedEmergencyCards = 0;
   let reinterpretedAttempts = 0;
   const liveOverlayProposals: Record<string, unknown>[] = [];
-  const candidates = gatherCompressionCandidates(input.snapshots, input.purpose, input.stickyIds)
-    .filter(compressionCandidateAllowed)
-    .slice(0, 1);
-  if (input.compress) {
-    for (const candidate of candidates) {
-      try {
-        const key = stableId('knowledge-maintenance-compress', candidate.candidateKey, ...candidate.noteIds);
-        const effect = await input.modelCall(
-          `compress:${key}`,
-          { candidate: candidate.candidateKey },
-          providerEffectId => input.compress!(candidate, { requestId: providerEffectId }) as Promise<Json>,
-        );
-        if (effect?.outcome !== 'ok') continue;
-        const card = effect.value as { draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft'] };
-        const witnesses = input.witnesses([...candidate.noteIds, candidate.targetId]);
-        if (!witnesses.length) continue;
-        const built = await input.buildCommands({
-          requestId: key,
-          context: {
-            hasSufficientBasis: true,
-            topic: candidate.targetTitle,
-            witnesses,
-            ...(candidate.targetKind === 'concept' ? { conceptId: candidate.targetId } : {}),
-          },
-          draft: card.draft,
-          purpose: input.compressionPurpose,
+  const candidate = gatherCompressionCandidates(input.snapshots, input.purpose, input.stickyIds).find(compressionCandidateAllowed);
+  if (candidate && input.compress) {
+    try {
+      const key = stableId('knowledge-maintenance-compress', candidate.candidateKey, ...candidate.noteIds);
+      const effect = await input.modelCall(`compress:${key}`, { candidate: candidate.candidateKey }, id => input.compress!(candidate, { requestId: id }) as Promise<Json>);
+      const witnesses = effect?.outcome === 'ok' ? input.witnesses([...candidate.noteIds, candidate.targetId]) : [];
+      if (effect?.outcome === 'ok' && witnesses.length) {
+        const { commands } = await input.buildCommands({
+          requestId: key, draft: (effect.value as { draft: TextbookBuildArg['draft'] }).draft, purpose: input.compressionPurpose,
+          context: { hasSufficientBasis: true, topic: candidate.targetTitle, witnesses, ...(candidate.targetKind === 'concept' ? { conceptId: candidate.targetId } : {}) },
         });
-        for (const cmd of built.commands) {
-          const result = await input.executeCommand(stableId(key, cmd.key), cmd.type, cmd.input);
-          if (cmd.type === 'content.createTextbookPage' && result.state === 'done') compressedEmergencyCards += 1;
+        for (const cmd of commands) {
+          if ((await input.executeCommand(stableId(key, cmd.key), cmd.type, cmd.input)).state === 'done' && cmd.type === 'content.createTextbookPage') compressedEmergencyCards += 1;
         }
-      } catch {
-        /* Single-card compression failure skips safely: companion pages are append-only drafts. */
       }
-    }
+    } catch { /* append-only draft compression skips safely */ }
   }
   const evidence = gatherReinterpretationEvidence(input.snapshots, input.purpose, input.stickyIds);
   if (evidence && input.reinterpret) {
     try {
       const key = stableId('knowledge-maintenance-reinterpret', evidence.pattern.id, ...evidence.attempts.map(a => a.attemptId).sort());
-      const effect = await input.modelCall(
-        `reinterpret:${key}`,
-        { pattern: evidence.pattern.id },
-        providerEffectId => input.reinterpret!(evidence, { requestId: providerEffectId }) as Promise<Json>,
-      );
+      const effect = await input.modelCall(`reinterpret:${key}`, { pattern: evidence.pattern.id }, id => input.reinterpret!(evidence, { requestId: id }) as Promise<Json>);
       if (effect?.outcome === 'ok') {
-        const retro = effect.value as { proposals: readonly Record<string, unknown>[] };
-        for (const proposal of retro.proposals) {
-          if (proposal.targetLayer !== 'live_overlay' || proposal.mutatesFrozenAttempt !== false || proposal.preservesSticky !== true) continue;
+        for (const p of (effect.value as { proposals: readonly Record<string, unknown>[] }).proposals) {
+          if (p.targetLayer !== 'live_overlay' || p.mutatesFrozenAttempt !== false || p.preservesSticky !== true) continue;
           reinterpretedAttempts += 1;
-          liveOverlayProposals.push(proposal);
+          liveOverlayProposals.push(p);
         }
       }
-    } catch {
-      /* Retroactive reinterpretation failure skips safely: frozen attempts are never touched. */
-    }
+    } catch { /* frozen attempts are never touched */ }
   }
   return { compressedEmergencyCards, reinterpretedAttempts, liveOverlayProposals };
 }
@@ -341,141 +196,100 @@ export async function runLivingMineMaintenanceAddons(input: {
 export function extractAttemptItemDurations(snapshots: Iterable<FactSnapshot>, questionId: FactId): number[] {
   const durations: number[] = [];
   for (const attempt of snapshots) {
-    if (attempt.type !== 'activity.workbookAttempt') continue;
+    if (attempt.type !== workbookAttemptType) continue;
     const data = attempt.value as Record<string, unknown>;
-    const paper = data.paper as Record<string, unknown> | undefined;
-    const paperQuestions = Array.isArray(paper?.questions)
-      ? paper.questions.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      : [];
-    const itemIds = paperQuestions
-      .filter(item => item.sourceQuestionRef && (item.sourceQuestionRef as Record<string, unknown>).id === questionId)
-      .map(item => item.id)
-      .filter((id): id is string => typeof id === 'string');
-    const pacing = data.pacing as Record<string, unknown> | undefined;
-    const items = Array.isArray(pacing?.items) ? (pacing.items as Record<string, unknown>[]) : [];
+    const questions = isRecord(data.paper) && Array.isArray(data.paper.questions) ? data.paper.questions.filter(isRecord) : [];
+    const itemIds = questions.filter(q => isRecord(q.sourceQuestionRef) && q.sourceQuestionRef.id === questionId && typeof q.id === 'string').map(q => q.id as string);
+    const items = isRecord(data.pacing) && Array.isArray(data.pacing.items) ? (data.pacing.items as Record<string, unknown>[]) : [];
     for (const item of items) {
-      if (itemIds.includes(String(item.questionId)) && typeof item.effectiveDurationMs === 'number') {
-        durations.push(item.effectiveDurationMs);
-      }
+      if (itemIds.includes(String(item.questionId)) && typeof item.effectiveDurationMs === 'number') durations.push(item.effectiveDurationMs);
     }
-    if (!items.length && itemIds.length && typeof data.effectiveDurationMs === 'number') {
-      durations.push(data.effectiveDurationMs / Math.max(1, paperQuestions.length));
-    }
+    if (!items.length && itemIds.length && typeof data.effectiveDurationMs === 'number') durations.push(data.effectiveDurationMs / Math.max(1, questions.length));
   }
   return durations;
 }
 
-async function shouldSkipNeedsReview(
-  readVerification: (slot: SlotRef, opts: { mode: 'following' }) => Promise<{ outcome?: unknown } | undefined>,
-  learner: LearnerId,
-  slotType: string,
-  key: string,
-): Promise<boolean> {
-  const verification = await readVerification({ learner, type: slotType, key }, { mode: 'following' }).catch(() => undefined);
-  const outcome = verification?.outcome as { kind?: string; value?: { status?: string } } | undefined;
-  return outcome?.kind === 'value' && outcome.value?.status === 'needs-review';
-}
-
 type MaintenanceDeps = {
-  content: LoadedModule;
-  activity: LoadedModule;
-  learner?: LoadedModule;
+  content: LoadedModule; activity: LoadedModule; learner?: LoadedModule;
   carePause: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> };
   loadProvider?: () => Promise<ProviderSettings>;
-  agent?: typeof proposeKnowledgeMaintenanceWithAgent;
-  verifyQuestion?: typeof verifyAuthoredQuestionDraft;
-  gardenMeta?: typeof gardenQuestionMetadataWithModel;
-  compressEmergencyCard?: typeof compressChapterEmergencyCard;
-  reinterpretAttempts?: typeof runRetroactiveReinterpretation;
-  authorTextbook?: typeof authorTextbookWithModel;
-  silentGardening?: (at: Date) => Promise<unknown>;
-  now?: () => Date;
+  agent?: typeof proposeKnowledgeMaintenanceWithAgent; verifyQuestion?: typeof verifyAuthoredQuestionDraft;
+  gardenMeta?: typeof gardenQuestionMetadataWithModel; compressEmergencyCard?: typeof compressChapterEmergencyCard;
+  reinterpretAttempts?: typeof runRetroactiveReinterpretation; authorTextbook?: typeof authorTextbookWithModel;
+  silentGardening?: (at: Date) => Promise<unknown>; now?: () => Date;
   afterFactsChanged?: CommandHooks['onFactsChanged'] | undefined;
-  scheduleTrigger?: (eventTrigger: MaintenanceEventTrigger) => void;
-  eventDebounceMs?: number;
+  scheduleTrigger?: (eventTrigger: MaintenanceEventTrigger) => void; eventDebounceMs?: number;
   runLift?: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 };
 
 export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const host = studioHost(db);
   const now = deps.now ?? (() => new Date());
-  const agent = deps.agent ?? proposeKnowledgeMaintenanceWithAgent;
-  const verifyQuestion = deps.verifyQuestion ?? verifyAuthoredQuestionDraft;
-  const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
-  const authorTextbook = deps.authorTextbook ?? authorTextbookWithModel;
-  const compressCard = deps.compressEmergencyCard ?? compressChapterEmergencyCard;
-  const reinterpret = deps.reinterpretAttempts ?? runRetroactiveReinterpretation;
   const modules = [deps.content, deps.activity, ...(deps.learner ? [deps.learner] : [])];
   const hooks = createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {});
   const handle = host.boundHandler(modules, hooks);
+  const execCmd = (tx: DbTransaction, type: string, id: ReturnType<typeof commandId>, input: Json, purpose = 'teaching') =>
+    host.boundHandler(modules, hooks, tx)({ actor: 'companion', purpose, type, id, input });
+  const runCmd = (type: string, id: ReturnType<typeof commandId>, input: Json) =>
+    handle({ actor: 'companion', purpose: 'teaching', type, id, input });
+
   let inFlight = false;
   let preparing: TextbookMaintenanceTarget | undefined;
   let providerStamp: string | undefined;
   let pendingTriggerTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTriggerKind: MaintenanceEventTrigger | undefined;
 
+  const clearPendingTrigger = () => {
+    if (pendingTriggerTimer) clearTimeout(pendingTriggerTimer);
+    pendingTriggerTimer = pendingTriggerKind = undefined;
+  };
   const resolve = (force: boolean) => resolveAuthorizedProvider({ task: 'background', background: !force, loadProvider: deps.loadProvider });
-  const stamp = (resolution: Awaited<ReturnType<typeof resolve>>) => resolution && JSON.stringify([
-    resolution.workspaceRevision,
-    resolution.provider.activeProviderId,
-    resolution.provider.baseUrl,
-    resolution.provider.model,
-  ]);
+  const stamp = (r: Awaited<ReturnType<typeof resolve>>) => r && JSON.stringify([r.workspaceRevision, r.provider.activeProviderId, r.provider.baseUrl, r.provider.model]);
 
   const currentGoal = async (tx: ReadTransaction) => {
     const [id] = await listFactIds(tx, { types: [goalType], order: 'created_desc', limit: 1, includeRetracted: true });
     const fact = id && await storageRead(tx).fact(id, { mode: 'following' }).catch(() => undefined);
     const goal = fact && studyGoal(fact.value);
-    return fact && goal && goal.status === 'active' && goal.text ? { id: fact.ref.id, rev: fact.ref.rev, text: goal.text } : undefined;
+    return fact && goal?.status === 'active' && goal.text ? { id: fact.ref.id, rev: fact.ref.rev, text: goal.text } : undefined;
   };
 
-  const live = async (tx: ReadTransaction, force: boolean, at: number, revision?: number) => {
-    if (await deps.carePause.paused(tx, at)) throw new RequestError(409, '正在安心暂停。', 'care_paused');
-    if (force) return;
-    if (await scanForegroundActive(tx)) throw new RequestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
+  async function gateStatus(tx: ReadTransaction, force: boolean, at: number, revision?: number, signal?: AbortSignal) {
+    if (signal?.aborted) return { blocked: 'yielded_to_foreground' as const, settings: null };
+    if (await deps.carePause.paused(tx, at)) return { blocked: 'care_paused' as const, settings: null };
+    if (force) return { blocked: null, settings: null };
+    if (await scanForegroundActive(tx)) return { blocked: 'yielded_to_foreground' as const, settings: null };
     const settings = await currentResearchSettings(tx);
     if (settings?.enabled === false || (revision !== undefined && revision !== (settings?.revision ?? 0))) {
-      throw new RequestError(409, '后台设置已变更。', 'research_disabled');
+      return { blocked: 'research_disabled' as const, settings };
     }
+    return { blocked: null, settings };
+  }
+
+  const live = async (tx: ReadTransaction, force: boolean, at: number, revision?: number, signal?: AbortSignal) => {
+    const { blocked } = await gateStatus(tx, force, at, revision, signal);
+    if (blocked) throw new RequestError(409, GATE_MESSAGES[blocked] ?? '后台状态已变更。', blocked);
   };
 
-  const recheckFacts = async (tx: ReadTransaction, facts: Iterable<FactSnapshot>, maySend: (fact: FactSnapshot) => boolean) => {
-    const read = createAuthorizedFactReader(tx, 'teaching', maySend);
-    for (const original of facts) {
-      const current = await read.fact(original.ref.id, { mode: 'following' });
-      if (current.ref.rev !== original.ref.rev || current.accessEpoch !== original.accessEpoch) {
-        throw new RequestError(409, '学习依据已变更。', 'basis_stale');
-      }
-      if (current.type === 'content.knowledgeEdge') {
-        await verifyKnowledgeEdge({ learner: tx.learner, read }, parseKnowledgeEdge(current.value));
-      } else {
-        await checkQuestionTeachingSources(read, {
-          basis: [{ id: current.ref.id, rev: current.ref.rev, epoch: current.accessEpoch, type: current.type }],
-        });
-      }
-    }
+  const verifyTeachingFact = async (read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) => {
+    if (fact.type === 'content.knowledgeEdge') await verifyKnowledgeEdge({ learner, read }, parseKnowledgeEdge(fact.value));
+    else await checkQuestionTeachingSources(read, { basis: [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }] });
   };
 
-  const run = async (options: {
-    force?: boolean;
-    now?: () => Date;
-    signal?: AbortSignal;
-    eventTrigger?: MaintenanceEventTrigger;
-  } = {}) => {
+  // Wave 0 revocation guard: re-verify every basis fact, edge, and teaching source before external dispatch or write.
+  const recheckFacts = (tx: ReadTransaction, facts: Iterable<FactSnapshot>, maySend: (fact: FactSnapshot) => boolean) =>
+    recheckFactBasis(tx, 'teaching', facts, maySend, { message: '学习依据已变更。', check: (read, cur) => verifyTeachingFact(read, tx.learner, cur) });
+
+  const run = async (options: { force?: boolean; now?: () => Date; signal?: AbortSignal; eventTrigger?: MaintenanceEventTrigger } = {}) => {
     const clock = options.now ?? now;
     const force = options.force === true;
-    const signal = options.signal;
-    const eventTrigger = options.eventTrigger;
+    const { signal, eventTrigger } = options;
     const nowMs = clock().getTime();
     const readPurpose = 'teaching';
-    const currentDate = new Intl.DateTimeFormat('en-CA', {
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-    }).format(new Date(nowMs));
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    const currentDate = new Intl.DateTimeFormat('en-CA', { timeZone }).format(new Date(nowMs));
 
     if (signal?.aborted) return skipMaintenance('yielded_to_foreground');
-    await host.tx(async tx =>
-      expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
-    );
+    await host.tx(async tx => expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays));
     await deps.silentGardening?.(clock());
 
     const resolution = await resolve(force);
@@ -484,105 +298,64 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const { provider, maySend } = resolution;
 
     const prepared = await host.snapshot(async tx => {
-      if (signal?.aborted) return skipMaintenance('yielded_to_foreground');
-      if (await deps.carePause.paused(tx, nowMs)) return skipMaintenance('care_paused');
-      if (!force && await scanForegroundActive(tx)) return skipMaintenance('yielded_to_foreground');
-      const settings = force ? null : await currentResearchSettings(tx);
-      if (settings?.enabled === false) return skipMaintenance('research_disabled');
-      const include = async (txInner: ReadTransaction, fact: FactSnapshot) => {
-        if (!force && (
-          (fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) ||
-          (fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose))
-        )) return false;
-        const read = createAuthorizedFactReader(txInner, 'teaching', maySend);
-        if (fact.type === 'content.knowledgeEdge') {
-          await verifyKnowledgeEdge({ learner: txInner.learner, read }, parseKnowledgeEdge(fact.value));
-        }
-        await checkQuestionTeachingSources(read, {
-          basis: [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }],
-        });
-        return true;
-      };
+      const { blocked, settings } = await gateStatus(tx, force, nowMs, undefined, signal);
+      if (blocked) return skipMaintenance(blocked);
       const [{ snap, snapshots }, stickyIds] = await Promise.all([
-        loadAuthorizedRecordFlowSnapshot(tx, { purpose: readPurpose, maySend, include }),
+        loadAuthorizedRecordFlowSnapshot(tx, {
+          purpose: readPurpose, maySend,
+          include: async (txInner, fact) => {
+            if (!force && ((fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) || (fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)))) return false;
+            await verifyTeachingFact(createAuthorizedFactReader(txInner, 'teaching', maySend), txInner.learner, fact);
+            return true;
+          },
+        }),
         scanStickyFactIds(tx),
       ]);
-      const conceptUses = new Map<string, MaintenanceConceptUse>();
-      const accessEpochs = new Map<string, string>();
-      const teachingIds = new Set<string>();
-      for (const [id, s] of snapshots) {
-        conceptUses.set(id, { id, rev: s.ref.rev, accessEpoch: s.accessEpoch });
-        accessEpochs.set(id, s.accessEpoch);
-        if (s.purpose.includes('teaching') || s.purpose.includes('all')) teachingIds.add(id);
-      }
+      const conceptUses = new Map<string, MaintenanceConceptUse>([...snapshots].map(([id, s]) => [id, { id, rev: s.ref.rev, accessEpoch: s.accessEpoch }]));
+      const teachingIds = new Set<string>([...snapshots].filter(([, s]) => purposeAllows(s.purpose, 'teaching')).map(([id]) => id));
       const last = await readLatestCompletedEffect(tx, MAINTENANCE_LABEL);
       const lastRes = last?.result as { ranAtMs?: number; basisDigest?: string; zeroOutputStreak?: number; failureCodes?: readonly string[] } | undefined;
       const flow = extractMaintenanceInputFromFlow(snap, {
-        currentDate, nowMs, lastRunAtMs: lastRes?.ranAtMs ?? null, lastRunTick: last?.endedTick ?? null, accessEpochs,
+        currentDate, nowMs, lastRunAtMs: lastRes?.ranAtMs ?? null, lastRunTick: last?.endedTick ?? null,
+        accessEpochs: new Map([...snapshots].map(([id, s]) => [id, s.accessEpoch])),
       });
       const goal = await currentGoal(tx);
       const shelfEmpty = !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
       const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal);
       const pace = settings?.pace ?? 'standard';
       const buildInput = {
-        ...flow,
-        ...(textbookTarget ? { textbookTarget } : {}),
-        ...(lastRes?.basisDigest ? { lastBasisDigest: lastRes.basisDigest } : {}),
+        ...flow, ...(textbookTarget ? { textbookTarget } : {}), ...(lastRes?.basisDigest ? { lastBasisDigest: lastRes.basisDigest } : {}),
         ...(typeof lastRes?.zeroOutputStreak === 'number' ? { zeroOutputStreak: lastRes.zeroOutputStreak } : {}),
-        ...(lastRes?.failureCodes?.[0] ? { lastFailureCode: lastRes.failureCodes[0] } : {}),
-        ...(eventTrigger ? { eventTrigger } : {}),
+        ...(lastRes?.failureCodes?.[0] ? { lastFailureCode: lastRes.failureCodes[0] } : {}), ...(eventTrigger ? { eventTrigger } : {}),
       };
       if (!force && isMaintenanceCircuitOpen(buildInput)) {
-        return skipMaintenance('circuit_breaker_open', {
-          ...(lastRes?.basisDigest ? { basisDigest: lastRes.basisDigest } : {}),
-          ...(lastRes?.failureCodes?.length ? { failureCodes: lastRes.failureCodes } : {}),
-        });
+        return skipMaintenance('circuit_breaker_open', { ...(lastRes?.basisDigest ? { basisDigest: lastRes.basisDigest } : {}), ...(lastRes?.failureCodes?.length ? { failureCodes: lastRes.failureCodes } : {}) });
       }
-      const context = buildMaintenanceContext(
-        buildInput,
-        force
-          ? { minIntervalMs: 0, idleCooldownMs: 0, force: true }
-          : {
-              minIntervalMs: DEFAULT_MAINTENANCE_MIN_INTERVAL_MS * (pace === 'gentle' ? 2 : 1),
-              idleCooldownMs: DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS * (pace === 'gentle' ? 2 : pace === 'active' ? 1 / 2 : 1),
-            },
-      );
+      const context = buildMaintenanceContext(buildInput, force
+        ? { minIntervalMs: 0, idleCooldownMs: 0, force: true }
+        : { minIntervalMs: DEFAULT_MAINTENANCE_MIN_INTERVAL_MS * (pace === 'gentle' ? 2 : 1), idleCooldownMs: DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS * (pace === 'gentle' ? 2 : pace === 'active' ? 0.5 : 1) });
       if (!context) return skipMaintenance('no_maintenance_needed');
 
       const teachingRead = createAuthorizedFactReader(tx, readPurpose, maySend);
-      const gardenCandidates: QuestionGardeningCandidate[] = [];
+      const gardenCandidates: GardenCandidateWithSol[] = [];
       const readVer = readCurrentQuestionVerification(tx);
-      for (const question of snapshots.values()) {
-        if (question.type !== 'content.asset' || (force ? !teachingIds.has(question.ref.id) : !question.purpose.includes(readPurpose))) continue;
+      for (const q of snapshots.values()) {
+        if (q.type !== 'content.asset' || (force ? !teachingIds.has(q.ref.id) : !q.purpose.includes(readPurpose))) continue;
         try {
-          const asset = parseAsset(question.value);
+          const asset = parseAsset(q.value);
           if (asset.kind !== 'question' || !questionPrompt(asset).trim()) continue;
-          const { state } = await readQuestionState(teachingRead, question.ref.id);
+          const { state } = await readQuestionState(teachingRead, q.ref.id);
           if (state.restrictions.length > 0 || state.arithmeticPractice) continue;
-          if (await shouldSkipNeedsReview(
-            readVer,
-            tx.learner,
-            questionVerificationType,
-            questionVerificationKey({ id: question.ref.id, rev: question.ref.rev, recheck: state.recheck }),
-          )) continue;
-          const metadata = await teachingRead.fact(await questionMetaDraftId(question.ref), { mode: 'following' })
-            .catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
-          const metaDraft = metadata ? parseQuestionMetaDraft(metadata.value) : undefined;
-          const durations = extractAttemptItemDurations(snapshots.values(), question.ref.id);
+          const ver = await readVer({ learner: tx.learner, type: questionVerificationType, key: questionVerificationKey({ id: q.ref.id, rev: q.ref.rev, recheck: state.recheck }) }, { mode: 'following' }).catch(() => undefined);
+          if ((ver?.outcome as { value?: { status?: string } } | undefined)?.value?.status === 'needs-review') continue;
+          const metadata = await teachingRead.fact(await questionMetaDraftId(q.ref), { mode: 'following' }).catch(err => (isFactNotFound(err) ? undefined : Promise.reject(err)));
+          const durations = extractAttemptItemDurations(snapshots.values(), q.ref.id);
           gardenCandidates.push({
-            id: question.ref.id,
-            rev: question.ref.rev,
-            accessEpoch: question.accessEpoch,
-            purpose: question.purpose,
-            title: asset.title,
-            prompt: questionPrompt(asset),
-            ...(metaDraft ? { metaDraft, metaRev: metadata!.ref.rev } : {}),
-            ...(durations.length ? { attemptDurationsMs: durations } : {}),
-            ...questionSolutionFields(asset),
+            id: q.ref.id, rev: q.ref.rev, accessEpoch: q.accessEpoch, purpose: q.purpose, title: asset.title, prompt: questionPrompt(asset),
+            ...(metadata ? { metaDraft: parseQuestionMetaDraft(metadata.value), metaRev: metadata.ref.rev } : {}),
+            ...(durations.length ? { attemptDurationsMs: durations } : {}), ...questionSolutionFields(asset),
           });
-        } catch {
-          /* skip unreadable question */
-        }
+        } catch { /* skip unreadable question */ }
       }
       return {
         ran: true as const, context, goal, lastBasisDigest: lastRes?.basisDigest ?? null,
@@ -592,64 +365,31 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     });
 
     if (prepared.ran === false) return prepared;
-    const {
-      context, goal, lastBasisDigest, lastZeroOutputStreak,
-      conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision,
-    } = prepared;
+    const { context, goal, lastBasisDigest, lastZeroOutputStreak, conceptUses, teachingIds, snapshots, stickyIds, gardenCandidates, snap, settingsRevision } = prepared;
     const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0 };
     const failureCodes: string[] = [];
     const runKey = `${currentDate}:${nowMs}:${randomUUID()}`;
+    const counts = { proposedEdges: 0, prepNoteId: null as string | null, proposedTextbookUpdates: 0, authoredTextbookPages: 0, authoredQuestions: 0, gardenedQuestionMeta: 0 };
 
-    const modelCall = async (
-      step: string,
-      input: Json,
-      invokeModel: (providerEffectId: string) => Promise<Json>,
-    ): Promise<MaintenanceModelOutcome | undefined> => {
+    const modelCall = async (step: string, input: Json, invokeModel: (id: string) => Promise<Json>): Promise<MaintenanceModelOutcome | undefined> => {
       const authorize = async (tx: ReadTransaction) => {
-        if (signal?.aborted) throw new RequestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
-        await live(tx, force, clock().getTime(), settingsRevision);
-        if (providerStamp !== stamp(await resolve(force))) {
-          throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
-        }
+        await live(tx, force, clock().getTime(), settingsRevision, signal);
+        if (providerStamp !== stamp(await resolve(force))) throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
         await recheckFacts(tx, snapshots.values(), maySend);
       };
       let value: Json | undefined;
       const failure: { current?: EndpointFailure } = {};
       try {
         const ownerId = force ? `maintenance:${runKey}` : `maintenance:idle:${Math.floor(clock().getTime() / 300_000)}`;
-        const target = preparing;
-        const status = target
-          ? {
-              expiresAtMs: Date.now() + 90_000,
-              data: {
-                ...target,
-                title: '',
-                witnesses: authoringWitnesses(snapshots, [...target.conceptIds, ...target.sourceIds]).map(({ id, rev, accessEpoch }) => ({
-                  id,
-                  rev: rev!,
-                  accessEpoch: accessEpoch!,
-                })),
-              },
-            }
-          : undefined;
+        const status = preparing ? { expiresAtMs: Date.now() + 90_000, data: { ...preparing, title: '', witnesses: authoringWitnesses(snapshots, [...preparing.conceptIds, ...preparing.sourceIds]).map(({ id, rev, accessEpoch }) => ({ id, rev: rev!, accessEpoch: accessEpoch! })) } } : undefined;
         const effect = await runEffect(
-          db,
-          { learner: host.learner, ownerKind: 'session', ownerId, stepKey: step, label: MAINTENANCE_CALL_LABEL, input, ...(status ? { status } : {}) },
+          db, { learner: host.learner, ownerKind: 'session', ownerId, stepKey: step, label: MAINTENANCE_CALL_LABEL, input, ...(status ? { status } : {}) },
           async (id, checkDispatch) => {
-            value = await confirmedEndpointCall(
-              db,
-              checkDispatch,
-              snapshots.values(),
-              maySend,
-              () => invokeModel(id),
-              failure,
-              host.learner,
-              readPurpose,
-              authorize,
-            ).catch((error: { responseCode?: string; code?: string }) => {
-              failure.current = { status: 502, message: '后台模型调用未完成。', code: error.responseCode ?? error.code ?? 'model_failed' };
-              return undefined;
-            });
+            value = await confirmedEndpointCall(db, checkDispatch, snapshots.values(), maySend, () => invokeModel(id), failure, host.learner, readPurpose, authorize)
+              .catch((error: { responseCode?: string; code?: string }) => {
+                failure.current = { status: 502, message: '后台模型调用未完成。', code: error.responseCode ?? error.code ?? 'model_failed' };
+                return undefined;
+              });
             return { completed: value !== undefined, code: failure.current?.code ?? null, recordedAtMs: clock().getTime() };
           },
           authorize,
@@ -657,455 +397,238 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         if (effect.kind === 'done' && value !== undefined) return { outcome: 'ok', value };
       } catch (error) {
         if (error instanceof EffectIdentityMismatch) return undefined;
-        failure.current ??= {
-          status: 409,
-          message: '学习依据或后台状态已变更。',
-          code: error instanceof RequestError ? error.responseCode ?? 'basis_stale' : 'basis_stale',
-        };
+        failure.current ??= { status: 409, message: '学习依据或后台状态已变更。', code: error instanceof RequestError ? error.responseCode ?? 'basis_stale' : 'basis_stale' };
       }
       const code = failure.current?.code ?? 'effect_outcome_unknown';
-      return {
-        outcome: ['model_unavailable', 'provider_unavailable', 'provider_configuration'].includes(code) ? 'unavailable' : 'failed',
-        code,
-        message: failure.current?.message ?? '后台模型未给出确定回执。',
-      };
+      return { outcome: UNAVAILABLE_CODES.has(code) ? 'unavailable' : 'failed', code, message: failure.current?.message ?? '后台模型未给出确定回执。' };
     };
 
     if (context.textbookTarget) preparing = context.textbookTarget;
-    const agentEffect = await modelCall(
-      'agent',
-      { trigger: context.trigger, force, currentDate },
-      effectId => agent(context, { provider, requestId: effectId, ...(signal ? { signal } : {}) }) as Promise<Json>,
-    );
+    const runAgent = deps.agent ?? proposeKnowledgeMaintenanceWithAgent;
+    const agentEffect = await modelCall('agent', { trigger: context.trigger, force, currentDate }, id => runAgent(context, { provider, requestId: id, ...(signal ? { signal } : {}) }) as Promise<Json>);
     if (!agentEffect) return skipMaintenance('effect_outcome_unknown');
     if (agentEffect.outcome !== 'ok') {
       if (!force) return skipMaintenance(agentEffect.code);
-      const unavail = agentEffect.outcome === 'unavailable';
-      throw new RequestError(unavail ? 503 : 502, agentEffect.message, unavail ? 'model_unavailable' : agentEffect.code);
+      throw new RequestError(agentEffect.outcome === 'unavailable' ? 503 : 502, agentEffect.message, agentEffect.outcome === 'unavailable' ? 'model_unavailable' : agentEffect.code);
     }
 
-    const result = agentEffect.value as Awaited<ReturnType<typeof agent>>;
-    const plan = planMaintenanceActions(result.proposal, context, {
-      conceptUses,
-      pageUses: conceptUses,
-      purpose: force ? 'teaching' : 'storage',
+    const result = agentEffect.value as Awaited<ReturnType<typeof runAgent>>;
+    const plan = planMaintenanceActions(result.proposal, context, { conceptUses, pageUses: conceptUses, purpose: force ? 'teaching' : 'storage' });
+    const snapshotsForIds = (ids: Iterable<string>) => [...new Set(ids)].map(id => {
+      const found = snapshots.get(id);
+      if (!found) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
+      return found;
     });
-
-    let proposedEdges = 0;
-    let prepNoteId: string | null = null;
-    let proposedTextbookUpdates = 0;
-    let authoredTextbookPages = 0;
-    let authoredQuestions = 0;
-    let gardenedQuestionMeta = 0;
-
-    const snapshotsForIds = (ids: Iterable<string>): FactSnapshot[] => {
-      const selected: FactSnapshot[] = [];
-      const seen = new Set<string>();
-      for (const id of ids) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const found = snapshots.get(id);
-        if (!found) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
-        selected.push(found);
-      }
-      return selected;
-    };
+    const commitWithBasis = (basisFacts: Iterable<FactSnapshot>, type: string, id: ReturnType<typeof commandId>, input: Json) =>
+      host.lockedTx(async tx => {
+        await live(tx, force, clock().getTime(), settingsRevision);
+        await recheckFacts(tx, basisFacts, maySend);
+        return execCmd(tx, type, id, input, readPurpose);
+      });
+    const purposeFor = (ids: readonly string[], requireNonEmpty = false) =>
+      force || ((!requireNonEmpty || ids.length > 0) && ids.every(id => teachingIds.has(id))) ? 'teaching' : 'storage';
 
     for (const edge of plan.edgeProposals) {
-      const edgePurpose = force || (
-        teachingIds.has(edge.fromId) &&
-        teachingIds.has(edge.toId) &&
-        edge.payload.edge.sourceUses.every(u => teachingIds.has(u.id))
-      ) ? 'teaching' : 'storage';
-      try {
-        const edgeSnapshots = snapshotsForIds([
-          edge.fromId,
-          edge.toId,
-          ...edge.payload.edge.sourceUses.map(u => u.id),
-        ]);
-        const saved = await host.lockedTx(async tx => {
-          await live(tx, force, clock().getTime(), settingsRevision);
-          await recheckFacts(tx, edgeSnapshots, maySend);
-          return host.boundHandler(modules, hooks, tx)({
-            actor: 'companion',
-            purpose: readPurpose,
-            type: edge.commandType,
-            id: commandId(stableId('knowledge-maintenance', edge.dedupKey)),
-            input: { id: factId(stableId('knowledge-maintenance-edge', edge.dedupKey)), ...edge.payload, purpose: edgePurpose },
-          });
-        });
-        if (saved.state === 'proposed') proposedEdges += 1;
-      } catch {
-        /* ignore individual edge conflict */
-      }
+      const edgeIds = [edge.fromId, edge.toId, ...edge.payload.edge.sourceUses.map(u => u.id)];
+      const saved = await commitWithBasis(
+        snapshotsForIds(edgeIds), edge.commandType, commandId(stableId('knowledge-maintenance', edge.dedupKey)),
+        { id: factId(stableId('knowledge-maintenance-edge', edge.dedupKey)), ...edge.payload, purpose: purposeFor(edgeIds) },
+      ).catch(() => undefined);
+      if (saved?.state === 'proposed') counts.proposedEdges += 1;
     }
 
     if (plan.prepNote) {
-      const prepNote = plan.prepNote;
-      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prepNote.dedupKey));
-      const prepPurpose = force || prepNote.basis.every(u => teachingIds.has(u.id)) ? 'teaching' : 'storage';
-      try {
-        const prepSnapshots = prepNote.basis.length
-          ? snapshotsForIds(prepNote.basis.map(u => u.id))
-          : [...snapshots.values()];
-        const saved = await host.lockedTx(async tx => {
-          await live(tx, force, clock().getTime(), settingsRevision);
-          await recheckFacts(tx, prepSnapshots, maySend);
-          return host.boundHandler(modules, hooks, tx)({
-            actor: 'companion',
-            purpose: readPurpose,
-            type: 'activity.saveWorkspaceEntry',
-            id: commandId(stableId('knowledge-maintenance-prep-cmd', prepNote.dedupKey)),
-            input: {
-              id: candidatePrepId,
-              purpose: prepPurpose,
-              entry: {
-                kind: 'page',
-                title: prepNote.title,
-                body: `${prepNote.summary}\n\n${prepNote.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(),
-                tags: ['maintenance', 'prep-note'],
-                links: [],
-              },
-              basis: prepNote.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
-            },
-          });
-        });
-        if (saved.state === 'done') prepNoteId = candidatePrepId;
-      } catch {
-        /* ignore duplicate prep note */
-      }
+      const prep = plan.prepNote;
+      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prep.dedupKey));
+      const saved = await commitWithBasis(
+        prep.basis.length ? snapshotsForIds(prep.basis.map(u => u.id)) : [...snapshots.values()],
+        'activity.saveWorkspaceEntry', commandId(stableId('knowledge-maintenance-prep-cmd', prep.dedupKey)),
+        {
+          id: candidatePrepId, purpose: purposeFor(prep.basis.map(u => u.id)),
+          entry: { kind: 'page', title: prep.title, body: `${prep.summary}\n\n${prep.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(), tags: ['maintenance', 'prep-note'], links: [] },
+          basis: prep.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
+        },
+      ).catch(() => undefined);
+      if (saved?.state === 'done') counts.prepNoteId = candidatePrepId;
     }
 
     for (const update of plan.textbookUpdates) {
       if (!force && context.textbookTarget?.pageId !== update.pageId) continue;
-      const state = await host.lockedTx(async tx => {
+      const saved = await host.lockedTx(async tx => {
         const target = context.textbookTarget;
         await live(tx, !target, clock().getTime());
         await recheckFacts(tx, snapshots.values(), () => true);
         const page = snapshots.get(update.pageId);
-        if (!page || page.type !== textbookPageType) return;
-        const protectedPage = !target || (await tx.query(
-          `SELECT 1 FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND (author='learner' OR sticky) LIMIT 1`,
-          [tx.learner, page.ref.id],
-        )).rowCount;
-        const basisIds = target
-          ? [...target.conceptIds, ...target.sourceIds]
-          : update.basis.map(use => use.id).filter(id => id !== update.pageId);
-        const proposal = await buildCompanionTextbookRevisionProposal(
-          { id: page.ref.id, rev: page.ref.rev, ...textbookPageFrom(page) },
-          { ...update, basis: authoringWitnesses(snapshots, basisIds) },
-        );
-        const receipt = await host.boundHandler(modules, hooks, tx)({
-          actor: 'companion',
-          purpose: 'teaching',
-          type: protectedPage ? proposal.type : 'content.reviseTextbookDraft',
-          id: commandId(stableId('knowledge-maintenance-tb', proposal.key)),
-          input: { ...proposal.input, ...(target ? { updateSource: target.reason } : {}) },
-        });
-        return receipt.state === 'done' || receipt.state === 'proposed' ? receipt.state : undefined;
-      }).catch(() => undefined);
-      if (state) proposedTextbookUpdates += 1;
+        if (!page || page.type !== textbookPageType) return false;
+        const protectedPage = !target || !await isUneditedCompanionDraft(tx, page.ref.id);
+        const basisIds = target ? [...target.conceptIds, ...target.sourceIds] : update.basis.map(u => u.id).filter(id => id !== update.pageId);
+        const proposal = await buildCompanionTextbookRevisionProposal({ id: page.ref.id, rev: page.ref.rev, ...textbookPageFrom(page) }, { ...update, basis: authoringWitnesses(snapshots, basisIds) });
+        const receipt = await execCmd(tx, protectedPage ? proposal.type : 'content.reviseTextbookDraft', commandId(stableId('knowledge-maintenance-tb', proposal.key)), { ...proposal.input, ...(target ? { updateSource: target.reason } : {}) });
+        return receipt.state === 'done' || receipt.state === 'proposed';
+      }).catch(() => false);
+      if (saved) counts.proposedTextbookUpdates += 1;
     }
 
     const creation = plan.textbookCreations[0];
     if (creation) {
-      const authorEffect = await modelCall(
-        `author-textbook:${creation.dedupKey}`,
-        { creation: creation.dedupKey, title: creation.title, conceptIds: creation.conceptIds, startedAtMs: nowMs },
-        async effectId => {
-          const conceptId = creation.conceptIds[0];
-          const { heldFactIds, assembledContext } = await host.snapshot(async tx => ({
-            heldFactIds: await listMemoryHolds(tx),
-            assembledContext: await createLearnerContextAssembler(tx).assemble({
-              surface: 'faculty_orchestrator',
-              privacyProfile: 'standard',
-              purposeMask: ['background-research'],
-              query: creation.title,
-              ...(conceptId ? { anchorIds: [conceptId] } : {}),
-              recipientCheck: async () => true,
-              now: new Date(nowMs).toISOString(),
-              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-              blindRehearsal: true,
-            }),
-          }));
-          const goalBasis =
-            context.trigger === 'empty_textbook_bootstrap' && goal
-              ? { id: goal.id, title: creation.title, text: goal.text }
-              : undefined;
-          const authoringCtx = buildConceptAuthoringContext(
-            { topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode },
-            snap,
-            { heldFactIds, assembledContext, ...(goalBasis ? { goalBasis, bootstrapSkeleton: true } : {}) },
-          );
-          if (!authoringCtx.hasSufficientBasis) {
-            failureCodes.push(`author_basis_${authoringCtx.emptyReason ?? 'insufficient'}`);
-            return null;
-          }
-          const authored = await authorTextbook(authoringCtx, {
-            mode: creation.mode,
-            provider,
-            requestId: effectId,
-            ...(signal ? { signal } : {}),
-          });
-          const witnessIds = [...new Set([
-            ...creation.conceptIds,
-            ...creation.target.sourceIds,
-            ...authoringCtx.witnessFactIds,
-            ...authoringCtx.sourceSnippets.map(source => source.id),
-          ])];
-          return { draft: authored.draft as unknown as Json, witnesses: witnessIds };
-        },
-      );
-      if (authorEffect?.outcome !== 'ok') {
-        failureCodes.push(authorEffect?.code ?? 'author_effect_unknown');
-      } else if (!authorEffect.value) {
-        if (!failureCodes.some(code => code.startsWith('author_basis_'))) {
-          failureCodes.push('author_empty_result');
+      const authorEffect = await modelCall(`author-textbook:${creation.dedupKey}`, { creation: creation.dedupKey, title: creation.title, conceptIds: creation.conceptIds, startedAtMs: nowMs }, async effectId => {
+        const conceptId = creation.conceptIds[0];
+        const { heldFactIds, assembledContext } = await host.snapshot(async tx => ({
+          heldFactIds: await listMemoryHolds(tx),
+          assembledContext: await createLearnerContextAssembler(tx).assemble({
+            surface: 'faculty_orchestrator', privacyProfile: 'standard', purposeMask: ['background-research'],
+            query: creation.title, ...(conceptId ? { anchorIds: [conceptId] } : {}),
+            recipientCheck: async () => true, now: new Date(nowMs).toISOString(), timeZone, blindRehearsal: true,
+          }),
+        }));
+        const goalBasis = context.trigger === 'empty_textbook_bootstrap' && goal ? { id: goal.id, title: creation.title, text: goal.text } : undefined;
+        const authoringCtx = buildConceptAuthoringContext(
+          { topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode }, snap,
+          { heldFactIds, assembledContext, ...(goalBasis ? { goalBasis, bootstrapSkeleton: true } : {}) },
+        );
+        if (!authoringCtx.hasSufficientBasis) {
+          failureCodes.push(`author_basis_${authoringCtx.emptyReason ?? 'insufficient'}`);
+          return null;
         }
+        const authored = await (deps.authorTextbook ?? authorTextbookWithModel)(authoringCtx, { mode: creation.mode, provider, requestId: effectId, ...(signal ? { signal } : {}) });
+        return { draft: authored.draft as unknown as Json, witnesses: [...new Set([...creation.conceptIds, ...creation.target.sourceIds, ...authoringCtx.witnessFactIds, ...authoringCtx.sourceSnippets.map(s => s.id)])] };
+      });
+      if (authorEffect?.outcome !== 'ok') failureCodes.push(authorEffect?.code ?? 'author_effect_unknown');
+      else if (!authorEffect.value) {
+        if (!failureCodes.some(c => c.startsWith('author_basis_'))) failureCodes.push('author_empty_result');
       } else {
-        const authored = authorEffect.value as { draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft']; witnesses: readonly string[] };
-        const resolvedWitnesses = authoringWitnesses(snapshots, authored.witnesses);
-        const teachingBasis = resolvedWitnesses.length > 0 && resolvedWitnesses.every(witness => teachingIds.has(witness.id));
+        const authored = authorEffect.value as { draft: TextbookBuildArg['draft']; witnesses: readonly string[] };
+        const witnesses = authoringWitnesses(snapshots, authored.witnesses);
         try {
-          const commands = (await buildAuthoredTextbookCommands({
-            requestId: stableId('background-textbook', creation.dedupKey),
-            draft: authored.draft,
-            purpose: force || teachingBasis ? 'teaching' : 'storage',
-            context: {
-              hasSufficientBasis: true,
-              topic: creation.title,
-              conceptIds: creation.conceptIds,
-              ...(creation.conceptIds[0] ? { conceptId: creation.conceptIds[0] } : {}),
-              witnesses: resolvedWitnesses,
-            },
-          })).commands;
+          const { commands: [create, ...edges] } = await buildAuthoredTextbookCommands({
+            requestId: stableId('background-textbook', creation.dedupKey), draft: authored.draft,
+            purpose: purposeFor(witnesses.map(w => w.id), true),
+            context: { hasSufficientBasis: true, topic: creation.title, conceptIds: creation.conceptIds, ...(creation.conceptIds[0] ? { conceptId: creation.conceptIds[0] } : {}), witnesses },
+          });
           const at = clock().getTime();
-          const publishOutcome = await host.lockedTx(async tx => {
-            if (signal?.aborted) throw new RequestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
-            await live(tx, false, at);
+          const outcome = await host.lockedTx(async tx => {
+            await live(tx, false, at, undefined, signal);
             await recheckFacts(tx, snapshots.values(), () => true);
             const current = creation.target.goalId ? await currentGoal(tx) : undefined;
-            if (creation.target.goalId && (current?.id !== creation.target.goalId || current?.rev !== creation.target.goalRevision)) {
-              return 'goal_changed' as const;
-            }
-            const day = new Date(at);
-            day.setHours(0, 0, 0, 0);
+            if (creation.target.goalId && (current?.id !== creation.target.goalId || current?.rev !== creation.target.goalRevision)) return 'goal_changed' as const;
             const label = 'background-textbook-created-v1';
             const goalKey = stableId('textbook-goal', creation.target.goalId ?? creation.target.conceptIds[0]!);
-            const { rows } = await tx.query<{ goal: string }>(
-              `SELECT result->>'goal' AS goal FROM effects WHERE learner_id=$1 AND label=$2 AND (result->>'at')::bigint >= $3`,
-              [tx.learner, label, day.getTime()],
-            );
-            if (rows.length >= 3 || rows.some(entry => entry.goal === goalKey)) return 'daily_cap_or_duplicate' as const;
-            const [create, ...edges] = commands;
+            const { rows } = await tx.query<{ goal: string }>(`SELECT result->>'goal' AS goal FROM effects WHERE learner_id=$1 AND label=$2 AND (result->>'at')::bigint >= $3`, [tx.learner, label, new Date(at).setHours(0, 0, 0, 0)]);
+            if (rows.length >= 3 || rows.some(e => e.goal === goalKey)) return 'daily_cap_or_duplicate' as const;
             if (!create || create.type !== 'content.createTextbookPage') return 'missing_create_command' as const;
             const { page, ...input } = create.input as JsonObject;
             const id = commandId(stableId('knowledge-maintenance-tbc', creation.dedupKey));
-            const receipt = await host.boundHandler(modules, hooks, tx)({
-              actor: 'companion',
-              purpose: 'teaching',
-              type: create.type,
-              id,
-              input: { ...input, page: { ...(page as JsonObject), updateSource: creation.target.reason }, authoredEdges: edges.map(edge => edge.input) },
-            });
+            const receipt = await execCmd(tx, create.type, id, { ...input, page: { ...(page as JsonObject), updateSource: creation.target.reason }, authoredEdges: edges.map(e => e.input) });
             if (receipt.state !== 'done') return `receipt_${receipt.state}` as const;
-            await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-              ownerKind: 'session',
-              ownerId: id,
-              stepKey: 'create',
-              label,
-              input: {},
-              result: { goal: goalKey, at },
-            }));
+            await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: id, stepKey: 'create', label, input: {}, result: { goal: goalKey, at } }));
             return 'published' as const;
           });
-          if (publishOutcome === 'published') authoredTextbookPages += 1;
-          else failureCodes.push(`textbook_publish_${publishOutcome}`);
+          if (outcome === 'published') counts.authoredTextbookPages += 1;
+          else failureCodes.push(`textbook_publish_${outcome}`);
         } catch (error) {
-          const code = error instanceof RequestError && error.responseCode
-            ? error.responseCode
-            : error instanceof Error
-              ? error.name
-              : 'unknown';
-          failureCodes.push(`textbook_publish_error:${code}`);
+          failureCodes.push(`textbook_publish_error:${error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown'}`);
         }
       }
     }
     preparing = undefined;
 
+    const verifyQuestion = deps.verifyQuestion ?? verifyAuthoredQuestionDraft;
     for (const draft of plan.questionDrafts) {
-      const qPurpose = force ? 'teaching' : readPurpose;
-      if (!authoringWitnesses(snapshots, [draft.conceptId]).length) continue;
-      const verificationEffect = await modelCall(
-        `verify:${draft.dedupKey}`,
-        { draft: draft.dedupKey },
-        effectId => verifyQuestion({ title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer }, { provider, requestId: effectId }) as unknown as Promise<Json>,
-      );
-      if (verificationEffect?.outcome !== 'ok') continue;
-      const verification = verificationEffect.value as Awaited<ReturnType<typeof verifyQuestion>>;
-      if (verification.status !== 'verified') continue;
+      const draftWitnesses = authoringWitnesses(snapshots, [draft.conceptId]);
+      if (!draftWitnesses.length) continue;
+      const verEff = await modelCall(`verify:${draft.dedupKey}`, { draft: draft.dedupKey }, id => verifyQuestion({ title: draft.prompt.slice(0, 80), prompt: draft.prompt, answer: draft.answer }, { provider, requestId: id }) as unknown as Promise<Json>);
+      const verification = verEff?.outcome === 'ok' ? verEff.value as Awaited<ReturnType<typeof verifyQuestion>> : undefined;
+      if (verification?.status !== 'verified') continue;
       try {
-        const commands = (await buildAuthoredQuestionCommands({
-          requestId: draft.dedupKey,
-          mode: 'concept_gap',
-          purpose: force ? 'teaching' : 'storage',
-          drafts: [{ ...draft, conceptIds: [draft.conceptId], variantRationale: draft.rationale, verification }],
-          witnesses: authoringWitnesses(snapshots, [draft.conceptId]),
-          conceptIds: [draft.conceptId],
-        })).commands;
+        const { commands } = await buildAuthoredQuestionCommands({
+          requestId: draft.dedupKey, mode: 'concept_gap', purpose: force ? 'teaching' : 'storage',
+          drafts: [{ ...draft, conceptIds: [draft.conceptId], variantRationale: draft.rationale, verification }], witnesses: draftWitnesses, conceptIds: [draft.conceptId],
+        });
         for (const cmd of commands) {
-          const res = await handle({
-            actor: 'companion',
-            purpose: cmd.type === 'content.saveQuestion' ? readPurpose : qPurpose,
-            id: commandId(stableId('knowledge-maintenance-q', draft.dedupKey, cmd.key)),
-            type: cmd.type,
-            input: cmd.input,
-          });
-          if (cmd.type === 'content.saveQuestion' && res.state === 'done') authoredQuestions += 1;
+          const res = await runCmd(cmd.type, commandId(stableId('knowledge-maintenance-q', draft.dedupKey, cmd.key)), cmd.input);
+          if (cmd.type === 'content.saveQuestion' && res.state === 'done') counts.authoredQuestions += 1;
         }
-      } catch {
-        /* ignore single authored question failure */
-      }
+      } catch { /* ignore single authored question failure */ }
     }
 
-    const addons = authoredTextbookPages || proposedTextbookUpdates || context.textbookTarget
+    const addons = counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
       ? { compressedEmergencyCards: 0, reinterpretedAttempts: 0, liveOverlayProposals: [] }
       : await runLivingMineMaintenanceAddons({
-          snapshots,
-          stickyIds,
-          purpose: readPurpose,
-          teachingIds,
-          nowMs,
-          witnesses: ids => authoringWitnesses(snapshots, ids),
-          modelCall,
-          executeCommand: (key, type, input) => handle({ actor: 'companion', purpose: readPurpose, type, id: commandId(key), input }),
-          compress: (candidate, opts) => compressCard(candidate, { provider, requestId: opts.requestId }),
-          compressionPurpose: force ? 'teaching' : 'storage',
-          reinterpret: (evidence, opts) => reinterpret(evidence, { provider, requestId: opts.requestId }),
+          snapshots, stickyIds, purpose: readPurpose, teachingIds, nowMs, witnesses: ids => authoringWitnesses(snapshots, ids), modelCall,
+          executeCommand: (key, type, input) => runCmd(type, commandId(key), input), compressionPurpose: force ? 'teaching' : 'storage',
+          compress: (c, opts) => (deps.compressEmergencyCard ?? compressChapterEmergencyCard)(c, { provider, requestId: opts.requestId }),
+          reinterpret: (e, opts) => (deps.reinterpretAttempts ?? runRetroactiveReinterpretation)(e, { provider, requestId: opts.requestId }),
           buildCommands: buildAuthoredTextbookCommands,
         });
-
-    if (addons.liveOverlayProposals.length > 0) {
-      await host.tx(async tx => {
-        await lockLearner(tx, tx.learner);
-        await tx.withLearnerWrite(async tick => {
-          for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
-            const propId = factId(stableId('live-overlay-proposal', runKey, String(idx), JSON.stringify(proposal)));
-            const exists = await tx.query<{ id: string }>('SELECT id FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, propId]);
-            if (exists.rows.length) continue;
-            await applyFactWrites(
-              tx,
-              tick,
-              [{
-                kind: 'create',
-                id: propId,
-                factType: 'companion.liveOverlayProposal',
-                data: { ...proposal, runKey, createdAt: new Date(nowMs).toISOString() } as unknown as Json,
-                purpose: ['storage', readPurpose],
-              }],
-              { actor: 'companion', purpose: readPurpose, commandId: commandId(stableId('live-overlay-cmd', runKey, String(idx))) },
-              type => ({ type, schema: { parse: (v: Json) => v } }),
-            );
-          }
-        });
-      }).catch(() => undefined);
+    if (addons.liveOverlayProposals.length) {
+      await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+        for (const [idx, proposal] of addons.liveOverlayProposals.entries()) {
+          const propId = factId(stableId('live-overlay-proposal', runKey, String(idx), JSON.stringify(proposal)));
+          if (await factExists(tx, propId)) continue;
+          await applyFactWrites(
+            tx, tick, [{ kind: 'create', id: propId, factType: 'companion.liveOverlayProposal', data: { ...proposal, runKey, createdAt: new Date(nowMs).toISOString() } as unknown as Json, purpose: ['storage', readPurpose] }],
+            { actor: 'companion', purpose: readPurpose, commandId: commandId(stableId('live-overlay-cmd', runKey, String(idx))) }, type => ({ type, schema: { parse: (v: Json) => v } }),
+          );
+        }
+      })).catch(() => undefined);
     }
-
+    const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
     for (const selected of selectQuestionsForMetaGardening(gardenCandidates, { requireTeaching: force, limit: 2 })) {
-      try {
-        const candidate = selected.candidate;
-        const sourceAsset = parseAsset(snapshots.get(candidate.id)!.value);
-        if (sourceAsset.kind !== 'question') continue;
-        const sol = questionSolutionFields(sourceAsset);
-        const key = stableId('knowledge-maintenance-garden', candidate.id, String(candidate.rev), String(candidate.metaRev ?? 0));
-        const eff = await modelCall(
-          `garden:${key}`,
-          { questionId: candidate.id, rev: candidate.rev, metaRev: candidate.metaRev ?? 0 },
-          requestId => gardenMeta({
-            questionId: candidate.id,
-            title: candidate.title,
-            prompt: candidate.prompt,
-            ...(sol.answer ? { answer: sol.answer } : {}),
-            ...(sol.rubric ? { explanation: sol.rubric } : {}),
-            gaps: selected.gaps,
-            lockedStickyFields: selected.lockedStickyFields,
-            sourceRef: JSON.stringify({ v: 1, fact: { id: candidate.id, rev: candidate.rev, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }),
-          }, { provider, requestId }) as Promise<Json>,
-        );
-        if (eff?.outcome !== 'ok') continue;
-        const suggestion = eff.value as Awaited<ReturnType<typeof gardenMeta>>;
-        const prop = buildQuestionMetaGardeningProposal(
-          candidate,
-          suggestion.draft,
-          ...(candidate.metaRev === undefined ? [] : [{ expectedMetaRev: candidate.metaRev }]),
-        );
-        const res = prop
-          ? await handle({
-              actor: 'companion',
-              purpose: readPurpose,
-              type: 'content.proposeQuestionMeta',
-              id: commandId(stableId(key, prop.key)),
-              input: prop.input,
-            })
-          : undefined;
-        gardenUsage.inputTokens += suggestion.usage.inputTokens ?? 0;
-        gardenUsage.outputTokens += suggestion.usage.outputTokens ?? 0;
-        gardenUsage.durationMs += suggestion.usage.durationMs;
-        if (res?.state === 'proposed') gardenedQuestionMeta += 1;
-      } catch {
-        /* ignore single meta gardening failure */
-      }
+      const candidate = selected.candidate as GardenCandidateWithSol;
+      const key = stableId('knowledge-maintenance-garden', candidate.id, String(candidate.rev), String(candidate.metaRev ?? 0));
+      const eff = await modelCall(`garden:${key}`, { questionId: candidate.id, rev: candidate.rev, metaRev: candidate.metaRev ?? 0 }, requestId => gardenMeta({
+        questionId: candidate.id, title: candidate.title, prompt: candidate.prompt,
+        ...(candidate.answer ? { answer: candidate.answer } : {}), ...(candidate.rubric ? { explanation: candidate.rubric } : {}),
+        gaps: selected.gaps, lockedStickyFields: selected.lockedStickyFields,
+        sourceRef: JSON.stringify({ v: 1, fact: { id: candidate.id, rev: candidate.rev, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }),
+      }, { provider, requestId }) as Promise<Json>).catch(() => undefined);
+      if (eff?.outcome !== 'ok') continue;
+      const suggestion = eff.value as Awaited<ReturnType<typeof gardenMeta>>;
+      const prop = buildQuestionMetaGardeningProposal(candidate, suggestion.draft, ...(candidate.metaRev === undefined ? [] : [{ expectedMetaRev: candidate.metaRev }]));
+      const res = prop && await runCmd('content.proposeQuestionMeta', commandId(stableId(key, prop.key)), prop.input).catch(() => undefined);
+      gardenUsage.inputTokens += suggestion.usage.inputTokens ?? 0;
+      gardenUsage.outputTokens += suggestion.usage.outputTokens ?? 0;
+      gardenUsage.durationMs += suggestion.usage.durationMs;
+      if (res?.state === 'proposed') counts.gardenedQuestionMeta += 1;
     }
 
-    const totalOutputs =
-      proposedEdges + (prepNoteId ? 1 : 0) + proposedTextbookUpdates + authoredTextbookPages +
-      authoredQuestions + gardenedQuestionMeta + addons.compressedEmergencyCards +
-      addons.reinterpretedAttempts + addons.liveOverlayProposals.length;
+    const totalOutputs = counts.proposedEdges + (counts.prepNoteId ? 1 : 0) + counts.proposedTextbookUpdates + counts.authoredTextbookPages +
+      counts.authoredQuestions + counts.gardenedQuestionMeta + addons.compressedEmergencyCards + addons.reinterpretedAttempts + addons.liveOverlayProposals.length;
     const zeroOutputStreak = totalOutputs > 0 ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
     const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
     await host.tx(tx => tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
-      ownerKind: 'session', ownerId: `maintenance:${runKey}`, stepKey: MAINTENANCE_LABEL, label: MAINTENANCE_LABEL,
-      providerEffectId: `maintenance:${runKey}`,
+      ownerKind: 'session', ownerId: `maintenance:${runKey}`, stepKey: MAINTENANCE_LABEL, label: MAINTENANCE_LABEL, providerEffectId: `maintenance:${runKey}`,
       input: { trigger: context.trigger, force, currentDate, ...(eventTrigger ? { eventTrigger } : {}) },
       result: {
         model, ...(reportedModel ? { reportedModel } : {}),
         ...(gardenUsage.inputTokens ? { inputTokens: (inputTokens ?? 0) + gardenUsage.inputTokens } : inputTokens !== undefined ? { inputTokens } : {}),
         ...(gardenUsage.outputTokens ? { outputTokens: (outputTokens ?? 0) + gardenUsage.outputTokens } : outputTokens !== undefined ? { outputTokens } : {}),
-        durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs,
-        basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
-        ...(failureCodes[0] ? { failureReason: failureCodes[0] } : {}), ...(eventTrigger ? { eventTrigger } : {}),
-        proposedEdges, prepNoteId, proposedTextbookUpdates, authoredTextbookPages, authoredQuestions, gardenedQuestionMeta,
-        compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
-        liveOverlayProposals: addons.liveOverlayProposals,
+        durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
+        ...(failureCodes[0] ? { failureReason: failureCodes[0] } : {}), ...(eventTrigger ? { eventTrigger } : {}), ...counts, ...addons,
       } as Json,
     })));
-
     return {
-      ran: true as const, reason: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
-      rationale: plan.rationale, proposedEdges, prepNoteId, proposedTextbookUpdates, authoredTextbookPages, authoredQuestions,
-      gardenedQuestionMeta, compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
+      ran: true as const, reason: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, rationale: plan.rationale,
+      ...counts, compressedEmergencyCards: addons.compressedEmergencyCards, reinterpretedAttempts: addons.reinterpretedAttempts,
     };
   };
 
   const runGuarded = (options?: Parameters<typeof run>[0]) =>
-    inFlight
-      ? Promise.resolve(skipMaintenance('in_progress'))
-      : ((inFlight = true), run(options).finally(() => {
-          inFlight = false;
-          preparing = providerStamp = undefined;
-        }));
+    inFlight ? Promise.resolve(skipMaintenance('in_progress')) : ((inFlight = true), run(options).finally(() => {
+      inFlight = false;
+      preparing = providerStamp = undefined;
+    }));
 
   const triggerForEvent = (eventKind: MaintenanceEventTrigger): void => {
-    if (pendingTriggerKind !== 'goal_established') pendingTriggerKind = eventKind;
-    if (pendingTriggerTimer) clearTimeout(pendingTriggerTimer);
-    const delayMs = deps.eventDebounceMs ?? (pendingTriggerKind === 'goal_established' ? 2_000 : 4_000);
+    const nextKind = pendingTriggerKind === 'goal_established' ? 'goal_established' : eventKind;
+    clearPendingTrigger();
+    pendingTriggerKind = nextKind;
     pendingTriggerTimer = setTimeout(() => {
       const kind = pendingTriggerKind ?? eventKind;
-      pendingTriggerTimer = undefined;
-      pendingTriggerKind = undefined;
+      clearPendingTrigger();
       if (deps.scheduleTrigger) deps.scheduleTrigger(kind);
       else void runGuarded({ force: false, eventTrigger: kind }).catch(() => undefined);
-    }, delayMs);
+    }, deps.eventDebounceMs ?? (nextKind === 'goal_established' ? 2_000 : 4_000));
     pendingTriggerTimer.unref?.();
   };
 
@@ -1114,11 +637,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     async reviewLift(signal: AbortSignal) {
       signal.throwIfAborted();
       const at = now();
-      const allowed = await host.snapshot(async tx =>
-        (await currentResearchSettings(tx))?.enabled === true &&
-        !await deps.carePause.paused(tx, at.getTime()) && !await scanForegroundActive(tx));
-      if (!allowed) return null;
-      const results = (await deps.runLift?.(at.toISOString(), signal)) ?? [];
+      const allowed = await host.snapshot(async tx => {
+        const { blocked, settings } = await gateStatus(tx, false, at.getTime());
+        return !blocked && settings?.enabled === true;
+      });
+      const results = allowed ? (await deps.runLift?.(at.toISOString(), signal)) ?? [] : null;
       return signal.aborted ? null : results;
     },
     triggerForEvent,
@@ -1127,34 +650,20 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (kind) triggerForEvent(kind);
       return kind;
     },
-    dispose: () => {
-      if (pendingTriggerTimer) clearTimeout(pendingTriggerTimer);
-      pendingTriggerTimer = undefined;
-      pendingTriggerKind = undefined;
-    },
+    dispose: clearPendingTrigger,
     shelf: (empty: boolean) => host.snapshot(async tx => {
       const enabled = (await currentResearchSettings(tx))?.enabled ?? true;
       const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching' });
       const flow = extractMaintenanceInputFromFlow(snap, { nowMs: now().getTime(), currentDate: '' });
       const goal = await currentGoal(tx);
       const concepts = textbookMaintenanceTopics(flow, goal);
-      const status = await readActiveEffectStatus(tx, MAINTENANCE_CALL_LABEL, Date.now()) as unknown as
-        | (TextbookMaintenanceTarget & { witnesses: ReturnType<typeof authoringWitnesses> })
-        | undefined;
-      const current = status?.witnesses.every(
-        witness => snapshots.get(witness.id)?.ref.rev === witness.rev && snapshots.get(witness.id)?.accessEpoch === witness.accessEpoch,
-      );
-      const target = current ? status : undefined;
-      const title = target && snap.factsById.get(target.conceptIds[0]!) && concepts.find(concept => concept.id === target.conceptIds[0])?.title;
+      const status = await readActiveEffectStatus(tx, MAINTENANCE_CALL_LABEL, Date.now()) as unknown as (TextbookMaintenanceTarget & { witnesses: ReturnType<typeof authoringWitnesses> }) | undefined;
+      const target = status?.witnesses.every(w => snapshots.get(w.id)?.ref.rev === w.rev && snapshots.get(w.id)?.accessEpoch === w.accessEpoch) ? status : undefined;
+      const title = target && snap.factsById.get(target.conceptIds[0]!) && concepts.find(c => c.id === target.conceptIds[0])?.title;
       const visible = enabled && title && (!target?.goalId || (target.goalId === goal?.id && target.goalRevision === goal?.rev)) && !await deps.carePause.paused(tx);
       return {
         enabled,
-        hasLearningBasis: Boolean(
-          goal ||
-          concepts.length ||
-          snap.factsById.size ||
-          (await listFactIds(tx, { types: ['activity.textMaterial', 'capture.source'], purpose: 'storage', limit: 1 })).length,
-        ),
+        hasLearningBasis: Boolean(goal || concepts.length || snap.factsById.size || (await listFactIds(tx, { types: ['activity.textMaterial', 'capture.source'], purpose: 'storage', limit: 1 })).length),
         recommendedTopics: empty ? concepts.slice(0, 4).map(({ id, title: conceptTitle }) => ({ id, title: conceptTitle })) : [],
         preparing: visible ? { title, reason: target!.reason } : null,
       };

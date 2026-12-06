@@ -10,22 +10,11 @@ const MAX_EXPR_LENGTH = 2048;
 const MAX_PARSE_DEPTH = 64;
 
 const FUNCTIONS: Record<string, (...args: number[]) => number> = Object.assign(Object.create(null), {
-  sin: Math.sin,
-  cos: Math.cos,
-  tan: Math.tan,
-  asin: Math.asin,
-  acos: Math.acos,
-  atan: Math.atan,
-  sqrt: Math.sqrt,
-  abs: Math.abs,
-  exp: Math.exp,
-  ln: Math.log,
-  log: Math.log10,
-  floor: Math.floor,
-  ceil: Math.ceil,
-  min: Math.min,
-  max: Math.max,
-  pow: Math.pow,
+  sin: Math.sin, cos: Math.cos, tan: Math.tan,
+  asin: Math.asin, acos: Math.acos, atan: Math.atan,
+  sqrt: Math.sqrt, abs: Math.abs, exp: Math.exp,
+  ln: Math.log, log: Math.log10, floor: Math.floor, ceil: Math.ceil,
+  min: Math.min, max: Math.max, pow: Math.pow,
 });
 
 function tokenize(expr: string): Token[] | null {
@@ -35,44 +24,43 @@ function tokenize(expr: string): Token[] | null {
     const ch = expr[i]!;
     if (/\s/.test(ch)) {
       i++;
-      continue;
-    }
-    if (/[0-9.]/.test(ch)) {
+    } else if (/[0-9.]/.test(ch)) {
       let end = i;
       while (end < expr.length && /[0-9.]/.test(expr[end]!)) end++;
       const value = Number(expr.slice(i, end));
       if (!Number.isFinite(value)) return null;
       tokens.push({ kind: 'num', value });
       i = end;
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
+    } else if (/[A-Za-z_]/.test(ch)) {
       let end = i;
       while (end < expr.length && /[A-Za-z0-9_]/.test(expr[end]!)) end++;
       tokens.push({ kind: 'id', value: expr.slice(i, end) });
       i = end;
-      continue;
-    }
-    if ('+-*/^(),'.includes(ch)) {
+    } else if ('+-*/^(),'.includes(ch)) {
       tokens.push({ kind: 'op', value: ch });
       i++;
-      continue;
+    } else {
+      return null;
     }
-    return null;
   }
   return tokens;
 }
 
 export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, number>>): number {
-  if (typeof expr !== 'string' || expr.length === 0 || expr.length > MAX_EXPR_LENGTH) return Number.NaN;
+  if (typeof expr !== 'string' || !expr.length || expr.length > MAX_EXPR_LENGTH) return Number.NaN;
   const tokens = tokenize(expr);
-  if (!tokens || tokens.length === 0) return Number.NaN;
+  if (!tokens?.length) return Number.NaN;
   let pos = 0;
   let depth = 0;
   let overflow = false;
 
   const peek = () => tokens[pos];
   const consume = () => tokens[pos++];
+  const matchOp = (...ops: string[]) => {
+    const tok = peek();
+    if (tok?.kind === 'op' && ops.includes(tok.value)) return consume()!.value;
+    return undefined;
+  };
 
   function withDepth(fn: () => number): number {
     if (overflow || depth >= MAX_PARSE_DEPTH) {
@@ -88,8 +76,7 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
   function parseAdd(): number {
     return withDepth(() => {
       let left = parseMul();
-      while (!overflow && peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
-        const op = consume()!.value;
+      for (let op = matchOp('+', '-'); !overflow && op; op = matchOp('+', '-')) {
         const right = parseMul();
         left = op === '+' ? left + right : left - right;
       }
@@ -99,8 +86,7 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
 
   function parseMul(): number {
     let left = parsePow();
-    while (!overflow && peek()?.kind === 'op' && (peek()!.value === '*' || peek()!.value === '/')) {
-      const op = consume()!.value;
+    for (let op = matchOp('*', '/'); !overflow && op; op = matchOp('*', '/')) {
       const right = parsePow();
       left = op === '*' ? left * right : right === 0 ? Number.NaN : left / right;
     }
@@ -109,20 +95,14 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
 
   function parsePow(): number {
     const base = parseUnary();
-    if (!overflow && peek()?.kind === 'op' && peek()!.value === '^') {
-      consume();
-      return Math.pow(base, withDepth(parsePow));
-    }
-    return base;
+    return !overflow && matchOp('^') ? Math.pow(base, withDepth(parsePow)) : base;
   }
 
   function parseUnary(): number {
-    if (peek()?.kind === 'op' && (peek()!.value === '+' || peek()!.value === '-')) {
-      const op = consume()!.value;
-      const val = withDepth(parseUnary);
-      return op === '-' ? -val : val;
-    }
-    return parsePrimary();
+    const op = matchOp('+', '-');
+    if (!op) return parsePrimary();
+    const val = withDepth(parseUnary);
+    return op === '-' ? -val : val;
   }
 
   function parsePrimary(): number {
@@ -136,17 +116,13 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
     if (tok.kind === 'id') {
       consume();
       const name = tok.value;
-      if (peek()?.kind === 'op' && peek()!.value === '(') {
-        consume();
+      if (matchOp('(')) {
         const args: number[] = [];
-        if (!(peek()?.kind === 'op' && peek()!.value === ')')) {
+        if (!matchOp(')')) {
           args.push(parseAdd());
-          while (!overflow && peek()?.kind === 'op' && peek()!.value === ',') {
-            consume();
-            args.push(parseAdd());
-          }
+          while (!overflow && matchOp(',')) args.push(parseAdd());
+          matchOp(')');
         }
-        if (peek()?.kind === 'op' && peek()!.value === ')') consume();
         const key = name.toLowerCase();
         const fn = Object.hasOwn(FUNCTIONS, key) ? FUNCTIONS[key] : undefined;
         return fn ? fn(...args) : Number.NaN;
@@ -155,10 +131,9 @@ export function evaluateMathExpr(expr: string, vars: Readonly<Record<string, num
       if (name === 'e' || name === 'E') return Math.E;
       return Object.hasOwn(vars, name) ? vars[name]! : Number.NaN;
     }
-    if (tok.kind === 'op' && tok.value === '(') {
-      consume();
+    if (matchOp('(')) {
       const val = parseAdd();
-      if (peek()?.kind === 'op' && peek()!.value === ')') consume();
+      matchOp(')');
       return val;
     }
     return Number.NaN;

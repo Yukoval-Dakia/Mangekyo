@@ -1,52 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { Banner, Button, SurfaceCard } from '../ui';
 
-type PersonaTone = 'warm' | 'direct' | 'calm' | 'playful';
-type PersonaStrictness = 'gentle' | 'balanced' | 'rigorous';
-type PersonaHintPacing = 'socratic' | 'gradual' | 'direct';
-
 type CompanionPersona = {
   addressAs: string;
-  tone: PersonaTone;
-  strictness: PersonaStrictness;
-  hintPacing: PersonaHintPacing;
+  tone: 'warm' | 'direct' | 'calm' | 'playful';
+  strictness: 'gentle' | 'balanced' | 'rigorous';
+  hintPacing: 'socratic' | 'gradual' | 'direct';
   note?: string;
 };
+type PersonaResponse = { persona: CompanionPersona; promptPreview: string };
 
-type PersonaResponse = {
-  persona: CompanionPersona;
-  revision: number;
-  promptPreview: string;
-  redlineNote?: string;
-};
-
-const TONE_OPTIONS: { value: PersonaTone; label: string }[] = [
-  { value: 'warm', label: '温暖平等' },
-  { value: 'direct', label: '直截了当' },
-  { value: 'calm', label: '沉稳克制' },
-  { value: 'playful', label: '轻松风趣' },
-];
-const STRICTNESS_OPTIONS: { value: PersonaStrictness; label: string }[] = [
-  { value: 'gentle', label: '温和鼓励' },
-  { value: 'balanced', label: '平衡客观' },
-  { value: 'rigorous', label: '严谨较真' },
-];
-const PACING_OPTIONS: { value: PersonaHintPacing; label: string }[] = [
-  { value: 'socratic', label: '追问引导' },
-  { value: 'gradual', label: '阶梯渐进' },
-  { value: 'direct', label: '精炼直给' },
-];
+const SELECT_FIELDS = [
+  { key: 'tone', label: '语气', options: [['warm', '温暖平等'], ['direct', '直截了当'], ['calm', '沉稳克制'], ['playful', '轻松风趣']] },
+  { key: 'strictness', label: '严格度', options: [['gentle', '温和鼓励'], ['balanced', '平衡客观'], ['rigorous', '严谨较真']] },
+  { key: 'hintPacing', label: '提示节奏', options: [['socratic', '追问引导'], ['gradual', '阶梯渐进'], ['direct', '精炼直给']] },
+] as const;
 
 export function CompanionPersonaCard() {
   const [persona, setPersona] = useState<CompanionPersona>({
     addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual', note: '',
   });
   const [preview, setPreview] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState('');
-  const [error, setError] = useState('');
+  const [status, setStatus] = useState({ loading: true, saving: false, saved: '', error: '' });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,37 +33,33 @@ export function CompanionPersonaCard() {
         setPreview(res.promptPreview);
       })
       .catch(() => {})
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+      .finally(() => { if (!controller.signal.aborted) setStatus(s => ({ ...s, loading: false })); });
     return () => controller.abort();
   }, []);
 
-  async function save(e: React.FormEvent) {
+  async function save(e: FormEvent) {
     e.preventDefault();
-    setSaving(true);
-    setError('');
-    setSavedNotice('');
+    setStatus(s => ({ ...s, saving: true, error: '', saved: '' }));
     try {
-      const payload: Record<string, string> = {
-        addressAs: persona.addressAs.trim() || '你',
-        tone: persona.tone,
-        strictness: persona.strictness,
-        hintPacing: persona.hintPacing,
-      };
-      if (persona.note?.trim()) payload.note = persona.note.trim();
       const res = await api<PersonaResponse>('/me/persona', {
         method: 'PUT',
-        body: payload,
+        body: {
+          addressAs: persona.addressAs.trim() || '你',
+          tone: persona.tone,
+          strictness: persona.strictness,
+          hintPacing: persona.hintPacing,
+          ...(persona.note?.trim() ? { note: persona.note.trim() } : {}),
+        },
       });
       setPersona({ ...res.persona, note: res.persona.note ?? '' });
       setPreview(res.promptPreview);
-      setSavedNotice('同伴表达风格已保存，即时生效于同伴、课堂与活教材。');
+      setStatus({ loading: false, saving: false, saved: '同伴表达风格已保存，即时生效于同伴、课堂与活教材。', error: '' });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '暂时无法保存同伴表达风格。');
-    } finally {
-      setSaving(false);
+      setStatus(s => ({ ...s, saving: false, error: err instanceof ApiError ? err.message : '暂时无法保存同伴表达风格。' }));
     }
   }
 
+  const disabled = status.loading || status.saving;
   return (
     <SurfaceCard as="section" className="me-v2-card" aria-labelledby="persona-card-title">
       <div className="me-v2-card-head">
@@ -96,66 +68,30 @@ export function CompanionPersonaCard() {
           <p className="me-v2-card-sub">自定义称呼、语气、严格度与提示节奏，只调整表达方式，不改变引导原则。</p>
         </div>
       </div>
-      {error && <Banner tone="danger">{error}</Banner>}
-      {savedNotice && <Banner tone="sage">{savedNotice}</Banner>}
+      {status.error && <Banner tone="danger">{status.error}</Banner>}
+      {status.saved && <Banner tone="sage">{status.saved}</Banner>}
       <form className="me-v2-persona-form" onSubmit={save}>
         <div className="me-v2-persona-grid">
           <label className="field">
             <span>称呼</span>
-            <input
-              value={persona.addressAs}
-              maxLength={24}
-              disabled={loading || saving}
-              placeholder="例如：你 / 小林"
-              onChange={e => setPersona(p => ({ ...p, addressAs: e.currentTarget.value }))}
-            />
+            <input value={persona.addressAs} maxLength={24} disabled={disabled} placeholder="例如：你 / 小林" onChange={e => setPersona(p => ({ ...p, addressAs: e.currentTarget.value }))} />
           </label>
-          <label className="field">
-            <span>语气</span>
-            <select
-              value={persona.tone}
-              disabled={loading || saving}
-              onChange={e => setPersona(p => ({ ...p, tone: e.currentTarget.value as PersonaTone }))}
-            >
-              {TONE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            <span>严格度</span>
-            <select
-              value={persona.strictness}
-              disabled={loading || saving}
-              onChange={e => setPersona(p => ({ ...p, strictness: e.currentTarget.value as PersonaStrictness }))}
-            >
-              {STRICTNESS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            <span>提示节奏</span>
-            <select
-              value={persona.hintPacing}
-              disabled={loading || saving}
-              onChange={e => setPersona(p => ({ ...p, hintPacing: e.currentTarget.value as PersonaHintPacing }))}
-            >
-              {PACING_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
+          {SELECT_FIELDS.map(field => (
+            <label key={field.key} className="field">
+              <span>{field.label}</span>
+              <select value={persona[field.key]} disabled={disabled} onChange={e => setPersona(p => ({ ...p, [field.key]: e.currentTarget.value }))}>
+                {field.options.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+              </select>
+            </label>
+          ))}
         </div>
         <label className="field">
           <span>一句补充（可选）</span>
-          <input
-            value={persona.note ?? ''}
-            maxLength={90}
-            disabled={loading || saving}
-            placeholder="例如：先用生活类比开场，少用感叹号"
-            onChange={e => setPersona(p => ({ ...p, note: e.currentTarget.value }))}
-          />
+          <input value={persona.note ?? ''} maxLength={90} disabled={disabled} placeholder="例如：先用生活类比开场，少用感叹号" onChange={e => setPersona(p => ({ ...p, note: e.currentTarget.value }))} />
         </label>
         <div className="me-v2-card-head">
           <p className="me-v2-foot">{preview || '保存后立即生效于同伴、课堂与活教材。'}</p>
-          <Button type="submit" variant="filled" size="sm" disabled={loading || saving}>
-            {saving ? '保存中…' : '保存风格'}
-          </Button>
+          <Button type="submit" variant="filled" size="sm" disabled={disabled}>{status.saving ? '保存中…' : '保存风格'}</Button>
         </div>
       </form>
     </SurfaceCard>

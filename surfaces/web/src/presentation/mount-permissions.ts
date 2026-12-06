@@ -2,14 +2,14 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { mountBatches, unresolved, type PartialMountPermissions } from './mount-coverage.ts';
 
 export type MountPermissions = { sessionId: string; ids: ReadonlySet<string>; connection: symbol };
+const MOUNT_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 
 function readIds(data: string, sessionId: string): (PartialMountPermissions & { authorizedMountIds: string[] }) | undefined {
   try {
-    const message = JSON.parse(data);
-    if (message?.sessionId === sessionId && Array.isArray(message.authorizedMountIds) &&
-        message.authorizedMountIds.every((id: unknown) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)))
-      return message;
-  } catch { /* An unreadable frame cannot confirm any mount. */ }
+    const msg = JSON.parse(data);
+    if (msg?.sessionId === sessionId && Array.isArray(msg.authorizedMountIds) &&
+      msg.authorizedMountIds.every((id: unknown) => typeof id === 'string' && MOUNT_ID_RE.test(id))) return msg;
+  } catch { /* unreadable frame confirms no mounts */ }
   return undefined;
 }
 
@@ -35,16 +35,10 @@ export function useMountPermissionsTracker(
     const grants = ensureHistory(watchedSession);
     const knownIds = new Set([...grants.previous, ...getKnown(watchedSession)]);
     const hints = mountBatches(knownIds)[0] ?? [];
-    const covered = new Set(hints);
-    return { knownIds, hints, covered };
+    return { knownIds, hints, covered: new Set(hints) };
   }, [ensureHistory]);
 
-  const bind = useCallback((
-    stream: EventSource,
-    watchedSession: string,
-    covered: Set<string>,
-    knownIds: Set<string>,
-  ) => {
+  const bind = useCallback((stream: EventSource, watchedSession: string, covered: Set<string>, knownIds: Set<string>) => {
     const grants = ensureHistory(watchedSession);
     let detached = false;
     let connection = Symbol();
@@ -57,15 +51,14 @@ export function useMountPermissionsTracker(
 
     const onMountPermissions = (event: MessageEvent<string>) => {
       if (detached || stream.readyState !== EventSource.OPEN) return;
-      const message = readIds(event.data, watchedSession);
-      if (!message) return unconfirmed();
-      const ids = new Set(message.authorizedMountIds);
+      const msg = readIds(event.data, watchedSession);
+      if (!msg) return unconfirmed();
+      const ids = new Set(msg.authorizedMountIds);
       for (const id of grants.withdrawn) ids.delete(id);
-      const missing = [...knownIds].filter(id => !ids.has(id) && !grants.withdrawn.has(id));
-      const removed = missing.filter(id => !unresolved(message, id, covered));
-      const unknown = missing.filter(id => unresolved(message, id, covered));
-      for (const id of removed) grants.withdrawn.add(id);
-      for (const id of removed) knownIds.delete(id);
+      const missing = [...knownIds].filter((id) => !ids.has(id) && !grants.withdrawn.has(id));
+      const removed = missing.filter((id) => !unresolved(msg, id, covered));
+      const unknown = missing.filter((id) => unresolved(msg, id, covered));
+      for (const id of removed) { grants.withdrawn.add(id); knownIds.delete(id); }
       for (const id of ids) { knownIds.add(id); covered.add(id); }
       frame(watchedSession, removed, unknown, ids);
       grants.previous = knownIds;
@@ -83,11 +76,6 @@ export function useMountPermissionsTracker(
   }, [ensureHistory]);
 
   const clear = useCallback(() => setConfirmed(undefined), []);
-
-  useEffect(() => {
-    if (!active || !sessionId) setConfirmed(undefined);
-  }, [active, sessionId]);
-
-  const permissions = active && confirmed?.sessionId === sessionId ? confirmed : undefined;
-  return { permissions, seedHints, bind, clear };
+  useEffect(() => { if (!active || !sessionId) setConfirmed(undefined); }, [active, sessionId]);
+  return { permissions: active && confirmed?.sessionId === sessionId ? confirmed : undefined, seedHints, bind, clear };
 }

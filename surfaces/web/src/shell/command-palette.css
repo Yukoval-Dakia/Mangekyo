@@ -93,52 +93,16 @@
     font-weight: 600;
   }
 
-  .cmd-palette-copy {
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-  }
+  .cmd-palette-copy { min-width: 0; display: grid; gap: 2px; }
+  .cmd-palette-copy :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cmd-palette-copy strong { font-size: var(--type-body); font-weight: 600; color: var(--on-surface); }
+  .cmd-palette-copy small { font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .cmd-palette-empty { padding: 24px 16px; text-align: center; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
 
-  .cmd-palette-copy strong {
-    font-size: var(--type-body);
-    font-weight: 600;
-    color: var(--on-surface);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .cmd-palette-copy small {
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .cmd-palette-empty {
-    padding: 24px 16px;
-    text-align: center;
-    color: var(--on-surface-variant);
-    font-size: var(--type-body-sm);
-  }
-
-  @media (pointer: coarse), (max-width: 767px) {
-    .cmd-palette-item {
-      min-height: 44px;
-    }
-  }
-
-  @media (max-width: 767px) {
-    .cmd-palette-input {
-      font-size: 16px;
-    }
-  }
-
+  @media (pointer: coarse), (max-width: 839px) { .cmd-palette-item { min-height: 44px; } }
+  @media (max-width: 839px) { .cmd-palette-input { font-size: 16px; } }
   @media (prefers-reduced-motion: reduce) {
     .cmd-palette-input-row,
-    .cmd-palette-item {
-      transition: none;
-    }
+    .cmd-palette-item { transition: none; }
   }
 }

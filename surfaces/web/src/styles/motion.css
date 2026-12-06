@@ -4,70 +4,29 @@
  * ========================================================================== */
 
 @keyframes m3-stage-enter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes m3-calm-fade {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes m3-pulse-ring {
-  0% {
-    opacity: 0.65;
-    transform: scale(1);
-  }
-  70%,
-  100% {
-    opacity: 0;
-    transform: scale(2.4);
-  }
+  0% { opacity: 0.65; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(2.4); }
 }
 
 @keyframes m3-loader-morph {
-  0% {
-    transform: rotate(0deg) scale(0.92);
-    border-radius: 50%;
-  }
-  33% {
-    transform: rotate(120deg) scale(1);
-    border-radius: 32% 68% 42% 58% / 58% 36% 64% 42%;
-  }
-  66% {
-    transform: rotate(240deg) scale(0.96);
-    border-radius: 26%;
-  }
-  100% {
-    transform: rotate(360deg) scale(0.92);
-    border-radius: 50%;
-  }
+  0%, 100% { transform: rotate(0deg) scale(0.92); border-radius: 50%; }
+  33% { transform: rotate(120deg) scale(1); border-radius: 32% 68% 42% 58% / 58% 36% 64% 42%; }
+  66% { transform: rotate(240deg) scale(0.96); border-radius: 26%; }
 }
 
-.page-stage {
-  min-width: 0;
-  animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-expressive-spatial-default);
-}
-
-.m3-calm-empty {
-  animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default);
-}
-
-.m3-calm-crossfade {
-  transition: opacity var(--dur-effects-default) var(--motion-effects-default);
-}
+.page-stage { min-width: 0; animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-expressive-spatial-default); }
+.m3-calm-empty { animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default); }
+.m3-calm-crossfade { transition: opacity var(--dur-effects-default) var(--motion-effects-default); }
 
 .m3-breathe {
   position: relative;
@@ -88,8 +47,6 @@
   animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
 }
 
-/* Single global prefers-reduced-motion authority:
- * Eliminate spatial bounce/translation/keyframes while preserving <=120ms opacity fades. */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-expressive-spatial-fast: 0ms;
@@ -108,9 +65,7 @@
   .m3-calm-empty,
   .m3-breathe::after,
   .m3-loader-shape,
-  .m3-job-progress-fill--indeterminate {
-    animation: none !important;
-  }
+  .m3-job-progress-fill--indeterminate { animation: none !important; }
 
   .m3-btn:active,
   .m3-connected-item:active,
@@ -118,13 +73,9 @@
   .m3-dialog,
   .m3-dialog--bottom,
   .m3-capture-sheet,
-  .m3-toast {
-    transform: none !important;
-  }
+  .m3-toast { transform: none !important; }
 
-  .settings-disclosure-button svg {
-    transition: none;
-  }
+  .settings-disclosure-button svg { transition: none; }
 
   dialog.settings-dialog,
   dialog.settings-dialog::backdrop,
@@ -142,7 +93,5 @@
   .m3e-tonal-chip,
   .agent-step,
   .agent-done-toggle,
-  .agent-done-toggle svg {
-    transition: opacity 120ms ease !important;
-  }
+  .agent-done-toggle svg { transition: opacity 120ms ease !important; }
 }

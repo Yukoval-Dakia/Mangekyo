@@ -1,8 +1,5 @@
 @layer surfaces {
-  .dw-hover-wrap {
-    position: relative;
-    display: inline-block;
-  }
+  .dw-hover-wrap { position: relative; display: inline-block; }
 
   .dw-hover-card {
     position: absolute;
@@ -83,13 +80,7 @@
   }
 
   .dw-ask-bar button:disabled { opacity: 0.5; cursor: default; }
-
-  .dw-hl-dots {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0 6px;
-  }
+  .dw-hl-dots { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; }
 
   .dw-ask-bar .dw-hl-dot {
     width: 18px;
@@ -100,22 +91,12 @@
     transition: transform var(--dur-effects-fast) var(--motion-effects-fast);
   }
 
-  .dw-ask-bar .dw-hl-dot:hover:not(:disabled) {
-    transform: scale(1.14);
-    background: inherit;
-  }
-
+  .dw-ask-bar .dw-hl-dot:hover:not(:disabled) { transform: scale(1.14); background: inherit; }
   .dw-ask-bar .dw-hl-dot[data-hl-dot="yellow"] { background: #facc15; }
   .dw-ask-bar .dw-hl-dot[data-hl-dot="green"] { background: #4ade80; }
   .dw-ask-bar .dw-hl-dot[data-hl-dot="blue"] { background: #60a5fa; }
   .dw-ask-bar .dw-hl-dot[data-hl-dot="pink"] { background: #f472b6; }
-
-  .dw-ask-sep {
-    width: 1px;
-    height: 16px;
-    background: var(--outline-variant);
-    margin: 0 2px;
-  }
+  .dw-ask-sep { width: 1px; height: 16px; background: var(--outline-variant); margin: 0 2px; }
 
   .dw-ask-note input {
     border: 0;
@@ -127,24 +108,23 @@
     outline: none;
   }
 
-  .dw-ask-confirm {
-    padding: 5px 12px;
-    color: var(--on-surface-variant);
-  }
+  .dw-ask-confirm { padding: 5px 12px; color: var(--on-surface-variant); }
 
-  .dw-diff {
+  .dw-diff,
+  .dw-triage {
     display: grid;
-    gap: 8px;
     min-width: 0;
-    padding: 12px 14px;
-    margin: 8px 0;
-    border-radius: var(--shape-lg);
     border: 1px solid var(--outline-variant);
     background: var(--surface-container-low);
   }
 
-  .dw-diff-head {
+  .dw-diff { gap: 8px; padding: 12px 14px; margin: 8px 0; border-radius: var(--shape-lg); }
+  .dw-triage { gap: 12px; padding: 16px; border-radius: var(--shape-xl); }
+
+  .dw-diff-head,
+  .dw-triage-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -152,38 +132,23 @@
     color: var(--on-surface-variant);
   }
 
-  .dw-diff-body {
-    display: grid;
-    gap: 6px;
-    font-size: var(--type-body-sm);
-    line-height: 1.65;
-  }
+  .dw-diff-body { display: grid; gap: 6px; font-size: var(--type-body-sm); line-height: 1.65; }
+  .dw-diff-body :is(del, ins) { display: block; padding: 6px 10px; border-radius: var(--shape-md); }
 
   .dw-diff-body del {
-    display: block;
-    padding: 6px 10px;
-    border-radius: var(--shape-md);
     background: color-mix(in srgb, var(--outline-variant) 34%, transparent);
     color: var(--on-surface-variant);
     text-decoration: line-through;
   }
 
   .dw-diff-body ins {
-    display: block;
-    padding: 6px 10px;
-    border-radius: var(--shape-md);
     background: color-mix(in srgb, var(--secondary-container) 62%, transparent);
     color: var(--on-surface);
     text-decoration: none;
   }
 
   .dw-diff-actions,
-  .dw-triage-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
+  .dw-triage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .dw-diff-actions button,
   .dw-triage-actions button {
@@ -203,32 +168,7 @@
     color: var(--on-primary);
   }
 
-  .dw-triage {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
-    padding: 16px;
-    border-radius: var(--shape-xl);
-    border: 1px solid var(--outline-variant);
-    background: var(--surface-container-low);
-  }
-
-  .dw-triage-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-  }
-
-  .dw-triage-head label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-  }
+  .dw-triage-head label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 
   .dw-triage-card {
     padding: 14px;
@@ -240,13 +180,9 @@
   }
 
   .dw-triage-card p,
-  .dw-triage-empty {
-    margin: 0;
-    color: var(--on-surface-variant);
-    font-size: var(--type-body-sm);
-  }
+  .dw-triage-empty { margin: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
 
-  @media (max-width: 767px) {
+  @media (max-width: 839px) {
     .dw-hover-card {
       position: fixed;
       inset-inline: 16px;
@@ -257,13 +193,11 @@
     }
   }
 
-  @media (pointer: coarse), (max-width: 767px) {
+  @media (pointer: coarse), (max-width: 839px) {
     .dw-ask-bar,
     .dw-diff-actions button,
     .dw-triage-actions button,
-    .dw-triage-head label {
-      min-height: 44px;
-    }
+    .dw-triage-head label { min-height: 44px; }
   }
 
   @media (prefers-reduced-motion: reduce) {

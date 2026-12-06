@@ -1,21 +1,21 @@
-import { memo, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import "../companion.css";
 import { api, sessionPath, type Session, type Settings, type StudyAttachment } from "../api";
-import { teachingPage, type CurrentObject } from "../current-record";
 import { useConversation } from "../conversation";
+import { teachingPage, type CurrentObject } from "../current-record";
 import { Icon } from "../icons";
 import { chatRoute } from "../model-route";
-import type { ChatLink, Resource } from "../workspace";
 import { RecoveryGuide } from "../recovery";
+import { isRecord, isUlid } from "../shared/safe-values";
 import {
   Banner, Button, CalmEmptyCard, DialogHost, extractSingleCurrentObject, formatStudyObjectCompanionContext,
   IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, StudyObjectChips,
   StudyObjectPickerTrigger, studyObjectKey, useAutoScrollFeed, useLiveResource, usePersistentDraft,
   type StudyObjectItem,
 } from "../ui";
+import type { ChatLink, Resource } from "../workspace";
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from "./CompanionThreadParts";
 
-const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
 const PAPER_ROUTE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;
 const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
@@ -24,9 +24,9 @@ export type DrawerFocus = { label: string; currentObject?: CurrentObject };
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
 
 function isValidCurrentObject(value: unknown): value is CurrentObject {
-  if (!value || typeof value !== "object" || Object.keys(value).length !== 3) return false;
-  const c = value as { kind?: unknown; id?: unknown; rev?: unknown };
-  return (c.kind === "attempt" || c.kind === "page") && typeof c.id === "string" && ULID_PATTERN.test(c.id) && typeof c.rev === "number" && Number.isSafeInteger(c.rev) && c.rev > 0;
+  if (!isRecord(value) || Object.keys(value).length !== 3) return false;
+  return (value.kind === "attempt" || value.kind === "page") && isUlid(value.id) &&
+    typeof value.rev === "number" && Number.isSafeInteger(value.rev) && value.rev > 0;
 }
 
 function focusFromRecord(r: FocusableRecord): DrawerFocus {
@@ -46,7 +46,10 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
   const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeRoute = settings ? chatRoute(settings, "companion") : undefined;
-  const permitted = useMemo(() => (settings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })), [settings?.mcpServers]);
+  const permitted = useMemo(
+    () => (settings?.mcpServers ?? []).filter((s) => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })),
+    [settings?.mcpServers],
+  );
   const modelReady = Boolean(activeRoute);
   const turns = chat.session?.turns ?? [];
   const pending = chat.busy || chat.session?.status === "pending";
@@ -62,8 +65,7 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!modelReady || pending) return;
-    const withPicks = formatStudyObjectCompanionContext(pickedItems, input);
-    const composed = [quote, withPicks].filter(Boolean).join("\n\n");
+    const composed = [quote, formatStudyObjectCompanionContext(pickedItems, input)].filter(Boolean).join("\n\n");
     if (!(attachment ? input.trim() : composed)) return;
     pinToBottom();
     const obj = activeFocus?.currentObject ?? extractSingleCurrentObject(pickedItems);
@@ -103,37 +105,27 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
         <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
       </div>
       <footer className="m3-sheet-footer">
-        <form className="companion-drawer-composer" onSubmit={e => void handleSubmit(e)}>
+        <form className="companion-drawer-composer" onSubmit={(e) => void handleSubmit(e)}>
           {(quote || attachment) && (
             <div className="companion-quote-chip">
-              <span>{attachment?.selection?.once ? "仅本轮 · " : ""}{attachment?.text ?? quote}
+              <span>
+                {attachment?.selection?.once ? "仅本轮 · " : ""}{attachment?.text ?? quote}
                 {attachment && activeRoute && <small> · 接收方 {URL.canParse(activeRoute.baseUrl) ? new URL(activeRoute.baseUrl).host : activeRoute.providerId} / {activeRoute.model}</small>}
               </span>
               <IconButton label="移除引用" size="sm" onClick={onClearQuote}><Icon name="close" /></IconButton>
             </div>
           )}
           {pickedItems.length > 0 && (
-            <StudyObjectChips
-              items={pickedItems}
-              disabled={!modelReady || pending}
-              onRemove={item => setPickedItems(prev => prev.filter(p => studyObjectKey(p) !== studyObjectKey(item)))}
-            />
+            <StudyObjectChips items={pickedItems} disabled={!modelReady || pending} onRemove={(item) => setPickedItems((prev) => prev.filter((p) => studyObjectKey(p) !== studyObjectKey(item)))} />
           )}
           <textarea
-            rows={2} value={input} onChange={e => setInput(e.target.value)} disabled={!modelReady || pending}
-            onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }}
+            rows={2} value={input} onChange={(e) => setInput(e.target.value)} disabled={!modelReady || pending}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }}
             placeholder={modelReady ? (pickedItems.length ? "补充一句想问的，或直接发送…" : "写下卡住的那一步…") : "配置模型后即可直接在这里提问"}
           />
           <div className="companion-drawer-actions">
             {!attachment && (
-              <StudyObjectPickerTrigger
-                selected={pickedItems}
-                onChange={setPickedItems}
-                label="选学习项"
-                title="选择要带入对话的学习项"
-                confirmLabel="带入对话"
-                disabled={!modelReady || pending}
-              />
+              <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} label="选学习项" title="选择要带入对话的学习项" confirmLabel="带入对话" disabled={!modelReady || pending} />
             )}
             <span className="drawer-hint companion-kbd-hint">⌘ / Ctrl + Enter 发送</span>
             {pending && chat.sessionId ? (
@@ -157,7 +149,6 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
   const [attachment, setAttachment] = useState<StudyAttachment>();
   const [selectionSeq, setSelectionSeq] = useState(0);
   const [contextTitle, setContextTitle] = useState(pageLabel);
-
   const [activeSession, setActiveSession] = useState<Session | undefined>(undefined);
   const [showHistory, setShowHistory] = useState(false);
   const [loadingSession, setLoadingSession] = useState(false);
@@ -167,20 +158,19 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
   const [dismissedFocusKey, setDismissedFocusKey] = useState("");
 
   useEffect(() => {
-    if (!open) return;
-    setContextTitle(document.querySelector<HTMLHeadingElement>("#main-content h1, #main-content h2")?.textContent?.trim() || pageLabel);
+    if (open) setContextTitle(document.querySelector<HTMLHeadingElement>("#main-content h1, #main-content h2")?.textContent?.trim() || pageLabel);
   }, [open, route, pageLabel]);
 
   useEffect(() => {
     if (!pendingCitation || pendingCitation.seq === lastCitationSeq.current) return;
     lastCitationSeq.current = pendingCitation.seq;
     setAttachment(pendingCitation.attachment);
+    setDismissedFocusKey("");
+    setShowHistory(false);
     if (pendingCitation.attachment) {
       setActiveSession(undefined);
       setSelectionSeq(pendingCitation.seq);
       setCitationFocus({ label: pendingCitation.title });
-      setDismissedFocusKey("");
-      setShowHistory(false);
       setQuote("");
       return;
     }
@@ -189,8 +179,6 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
     const obj = isValidCurrentObject(pendingCitation.currentObject) ? pendingCitation.currentObject : null;
     const label = pendingCitation.focusLabel?.trim() || pendingCitation.title.trim();
     setCitationFocus(obj || label ? { label: label || "这条学习记录", ...(obj ? { currentObject: obj } : {}) } : null);
-    setDismissedFocusKey("");
-    setShowHistory(false);
     setQuote(`【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ""}\n${excerpt.slice(0, 800)}`);
   }, [pendingCitation]);
 
@@ -212,39 +200,49 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
     setSessionError("");
     try {
       const loaded = await api<Session>(sessionPath(chatId));
-      if (loaded.caseId === "companion" || loaded.caseId === "riding") { setAttachment(undefined); setActiveSession(loaded); setShowHistory(false); }
-      else onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
-    } catch { setSessionError("暂时无法读取这段历史对话。"); }
-    finally { setLoadingSession(false); }
+      if (loaded.caseId === "companion" || loaded.caseId === "riding") {
+        setAttachment(undefined);
+        setActiveSession(loaded);
+        setShowHistory(false);
+      } else {
+        onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
+      }
+    } catch {
+      setSessionError("暂时无法读取这段历史对话。");
+    } finally {
+      setLoadingSession(false);
+    }
   }
 
-  const recentChats = useMemo(() => (chats.data ?? []).filter(i => i.caseId === "companion" || i.caseId === "riding").slice(0, 6), [chats.data]);
+  const recentChats = useMemo(() => (chats.data ?? []).filter((i) => i.caseId === "companion" || i.caseId === "riding").slice(0, 6), [chats.data]);
   const focusLabelText = shownFocus ? shownFocus.label : contextTitle;
   const fullHref = activeSession ? `/companion?session=${encodeURIComponent(activeSession.id)}` : "/companion";
 
   return (
     <DialogHost
       open={open} variant="side" dockable onClose={onClose} showScrim={false} className="companion-sheet" title="学习同伴" ariaLabel="学习同伴"
-      headerActions={
+      headerActions={(
         <>
-          {recentChats.length > 0 && <Button variant="text" size="sm" onClick={() => setShowHistory(v => !v)}>{showHistory ? "返回对话" : "历史"}</Button>}
+          {recentChats.length > 0 && <Button variant="text" size="sm" onClick={() => setShowHistory((v) => !v)}>{showHistory ? "返回对话" : "历史"}</Button>}
           {activeSession && !showHistory && <Button variant="text" size="sm" onClick={() => setActiveSession(undefined)}>新对话</Button>}
           <Button variant="text" size="sm" onClick={() => onOpenCompanion(fullHref)}>完整页</Button>
         </>
-      }
-      stickySubbar={
+      )}
+      stickySubbar={(
         <div className="companion-focus-bar">
           <span className={shownFocus?.currentObject ? "drawer-focus-dot drawer-focus-dot--bound" : "drawer-focus-dot"} aria-hidden="true" />
           <span className="companion-focus-bar-label" title={focusLabelText}>{shownFocus ? `聚焦：${focusLabelText}` : `当前：${focusLabelText}`}</span>
-          {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !attachment && <Button variant="tonal" size="sm" onClick={() => {
-            const selection = window.getSelection();
-            if (selection?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
-            setQuote(`【引用当前页面：${pageLabel}】\n${(selection?.toString().trim() || contextTitle || pageLabel).slice(0, 800)}`);
-            setShowHistory(false);
-          }}>引用</Button>}
+          {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !attachment && (
+            <Button variant="tonal" size="sm" onClick={() => {
+              const selection = window.getSelection();
+              if (selection?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
+              setQuote(`【引用当前页面：${pageLabel}】\n${(selection?.toString().trim() || contextTitle || pageLabel).slice(0, 800)}`);
+              setShowHistory(false);
+            }}>引用</Button>
+          )}
           {shownFocus && <IconButton label="取消聚焦" size="sm" onClick={() => setDismissedFocusKey(activeFocusKey)}><Icon name="close" /></IconButton>}
         </div>
-      }
+      )}
     >
       {showHistory ? (
         <div className="companion-sheet-scroll">
@@ -253,16 +251,22 @@ export function CompanionDrawer({ open, route, pageLabel, settings, chats, onClo
           {chats.error && <Banner tone="amber">暂时无法读取最近对话。</Banner>}
           {recentChats.length > 0 ? (
             <SegmentedList ariaLabel="最近对话">
-              {recentChats.map(item => (
+              {recentChats.map((item) => (
                 <SegmentedItem key={item.id}>
-                  <button type="button" className="companion-history-btn" onClick={() => void openHistory(item.id)}><span>{item.title}</span><Icon name="chevron" /></button>
+                  <button type="button" className="companion-history-btn" onClick={() => void openHistory(item.id)}>
+                    <span>{item.title}</span><Icon name="chevron" />
+                  </button>
                 </SegmentedItem>
               ))}
             </SegmentedList>
           ) : !chats.error ? <CalmEmptyCard compact title="还没有历史对话" description="开始提问后，最近的对话会保存在这里。" /> : null}
         </div>
       ) : (
-        <DrawerThread key={activeSession?.id ?? `new:${selectionSeq}`} open={open} initial={activeSession} settings={settings} quote={quote} attachment={attachment} onClearQuote={() => { setQuote(""); setAttachment(undefined); }} onOpenSettings={onOpenSettings} onReloadChats={chats.reload} onOpenFull={onOpenCompanion} activeFocus={shownFocus ?? undefined} />
+        <DrawerThread
+          key={activeSession?.id ?? `new:${selectionSeq}`} open={open} initial={activeSession} settings={settings}
+          quote={quote} attachment={attachment} onClearQuote={() => { setQuote(""); setAttachment(undefined); }}
+          onOpenSettings={onOpenSettings} onReloadChats={chats.reload} onOpenFull={onOpenCompanion} activeFocus={shownFocus ?? undefined}
+        />
       )}
     </DialogHost>
   );

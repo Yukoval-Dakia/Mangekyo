@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CloudAudioPlayer } from '../shared/cloud-tts';
 import { createPortal } from 'react-dom';
+import { CloudAudioPlayer } from '../shared/cloud-tts';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
 import { formatDayLabel } from './today-types';
-import './exam-taper.css';
 
 export type ExamTaperCardData = {
   readonly stage: 'steady' | 'quiet' | 'exam_day';
@@ -15,17 +14,14 @@ export type ExamTaperCardData = {
   readonly reviews: readonly { readonly title: string; readonly href: string }[];
 };
 
-const reminders = [
+const REMINDERS = [
   '出门前确认准考证、证件、文具与到场时间。',
   '开考先扫一遍题量，给检查留出几分钟。',
   '遇到卡题先做标记，完成手边能拿稳的题再回看。',
 ];
-const stages = { steady: '考前稳态收敛', quiet: '考前安静回看', exam_day: '考试日 · 平静锚点' };
+const STAGES = { steady: '考前稳态收敛', quiet: '考前安静回看', exam_day: '考试日 · 平静锚点' };
 
-export function ExamTaperCard({ data, onNavigate }: {
-  readonly data: ExamTaperCardData;
-  readonly onNavigate?: ((href: string) => void) | undefined;
-}) {
+export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCardData; readonly onNavigate?: ((href: string) => void) | undefined }) {
   const [speaking, setSpeaking] = useState(false);
   const [audioStatus, setAudioStatus] = useState('');
   const player = useRef(new CloudAudioPlayer());
@@ -36,14 +32,9 @@ export function ExamTaperCard({ data, onNavigate }: {
     '作图先检查坐标、方向与标号。',
     '留一点时间核对答题位置和结果。',
   ].slice(0, 3);
-  const recap = [
-    ...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`),
-    ...notes,
-  ];
-  useEffect(() => () => {
-    window.clearTimeout(stopTimer.current);
-    player.current.stop();
-  }, []);
+  const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...notes];
+
+  useEffect(() => () => { window.clearTimeout(stopTimer.current); player.current.stop(); }, []);
 
   function stop() {
     window.clearTimeout(stopTimer.current);
@@ -53,62 +44,57 @@ export function ExamTaperCard({ data, onNavigate }: {
 
   function speak() {
     if (speaking) return stop();
-    const current = player.current;
     setAudioStatus('');
     setSpeaking(true);
-    void current.play(recap.join(' '), {
+    void player.current.play(recap.join(' '), {
       speed: 0.8,
       onEnded: completed => {
         window.clearTimeout(stopTimer.current);
         setSpeaking(false);
         if (!completed) setAudioStatus('可以默读上面的文字，按自己的节奏串讲。');
       },
-    }).then(result => {
-      if (!result.ok) {
-        setSpeaking(false);
-        setAudioStatus(result.message);
-      }
-    });
+    }).then(result => { if (!result.ok) { setSpeaking(false); setAudioStatus(result.message); } });
     stopTimer.current = window.setTimeout(stop, 5 * 60_000);
   }
 
   return (
     <>
       <SurfaceCard as="section" tone="low" className="tv2-focus">
-        <h2>{stages[data.stage]}</h2>
+        <h2>{STAGES[data.stage]}</h2>
         <p className="tv2-focus-why">{formatDayLabel(data.date)}{data.title && ` · ${data.title}`}</p>
-        {data.stage === 'exam_day' ? <ol>{reminders.map(text => <li key={text}>{text}</li>)}</ol> : null}
-        {data.stage === 'steady' ? (
-          data.reviews.length ? <ul>{data.reviews.map(review =>
-            <li key={review.href}><a className="tv2-inline-link" href={review.href} onClick={event => handleSpaNavigation(event, review.href, onNavigate)}>{review.title}</a></li>,
-          )}</ul> : <p className="tv2-focus-why">今天没有需要优先回看的旧漏。</p>
-        ) : null}
-        {data.stage === 'quiet' ? (
+        {data.stage === 'exam_day' && <ol>{REMINDERS.map(text => <li key={text}>{text}</li>)}</ol>}
+        {data.stage === 'steady' && (
+          data.reviews.length
+            ? <ul>{data.reviews.map(r => <li key={r.href}><a className="tv2-inline-link" href={r.href} onClick={e => handleSpaNavigation(e, r.href, onNavigate)}>{r.title}</a></li>)}</ul>
+            : <p className="tv2-focus-why">今天没有需要优先回看的旧漏。</p>
+        )}
+        {data.stage === 'quiet' && (
           <>
             <h3>已经掌握的内容</h3>
-            {data.stableTopics.length ? <ul>{data.stableTopics.map(topic => <li key={topic}>{topic}</li>)}</ul>
-              : <p className="tv2-focus-why">可以只回看下面这张卡。</p>}
-            <details><summary>5 分钟口语串讲</summary>
+            {data.stableTopics.length ? <ul>{data.stableTopics.map(t => <li key={t}>{t}</li>)}</ul> : <p className="tv2-focus-why">可以只回看下面这张卡。</p>}
+            <details>
+              <summary>5 分钟口语串讲</summary>
               <p className="tv2-focus-why">听完后用自己的话复述要点，整段留约 5 分钟。</p>
               <ol>{recap.map(text => <li key={text}>{text}</li>)}</ol>
               <Button variant="tonal" onClick={speak}>{speaking ? '停止朗读' : '云端语音朗读'}</Button>
               {audioStatus && <p role="status">{audioStatus}</p>}
             </details>
           </>
-        ) : null}
-      </SurfaceCard>
-      {data.stage !== 'exam_day' && <>
-        <SurfaceCard as="section" tone="lowest" className="tv2-focus">
-          <h2>考前口袋防雷卡</h2>
-          <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
-          <div className="tv2-focus-actions"><Button variant="tonal" onClick={() => window.print()}>打印 A4</Button></div>
-        </SurfaceCard>
-        {typeof document !== 'undefined' && createPortal(
-          <section className="exam-taper-print"><h1>考前口袋防雷卡</h1>
-            <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol></section>,
-          document.body,
         )}
-      </>}
+      </SurfaceCard>
+      {data.stage !== 'exam_day' && (
+        <>
+          <SurfaceCard as="section" tone="lowest" className="tv2-focus">
+            <h2>考前口袋防雷卡</h2>
+            <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
+            <div className="tv2-focus-actions"><Button variant="tonal" onClick={() => window.print()}>打印 A4</Button></div>
+          </SurfaceCard>
+          {typeof document !== 'undefined' && createPortal(
+            <section className="exam-taper-print"><h1>考前口袋防雷卡</h1><ol>{notes.map(text => <li key={text}>{text}</li>)}</ol></section>,
+            document.body,
+          )}
+        </>
+      )}
     </>
   );
 }

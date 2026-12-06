@@ -5,8 +5,11 @@ import { FactReadDeniedError } from './commands/reads.ts';
 import { applyFactWrites } from './commands/writes.ts';
 import { commandId, factId, type Revision, type Tick } from './declarations/ids.ts';
 import type { Json } from './declarations/types.ts';
-import { openDurableJobs } from './durable-jobs.ts';
-import { recordCompletedEffect } from './work/index.ts';
+import {
+  appendDirectFactRevision, blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, openDurableJobs,
+  patchEffectResult, recordCompletedEffect, upsertCompletedEffect,
+} from './host-api.ts';
+import { requestWork } from './work/index.ts';
 import { manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { externalSelectionFactId } from '../../modules/capture/external-selection.ts';
 import { createStudioCommandHooks } from '../../runtime/host-core/command-hooks.ts';
@@ -579,6 +582,42 @@ suite('P0 data integrity regressions (PG18)', () => {
         await db.query('DROP TRIGGER IF EXISTS p0_immutable_fact_type ON facts');
         await db.query('DROP FUNCTION IF EXISTS forbid_fact_type_mutation()');
       }
+    }, { postgres: true });
+  });
+
+  it('exercises host write primitives (effects, slot_state/work, appendDirectFactRevision) safely on PG18', async () => {
+    const [learner] = await loadStudioTestModules('learner');
+    await withLearnerDatabase(studioLearner, async db => {
+      const targetId = factId(stableId('host-prim', 'pref'));
+      const handle = createCommandHandler(db, { modules: [learner], hooks: createStudioCommandHooks() });
+      await handle({
+        learner: studioLearner, actor: 'learner', purpose: 'storage', type: 'learner.declarePreference',
+        id: commandId(stableId('host-prim', 'cmd-1')), input: { id: targetId, data: { text: 'v1', tags: [], scope: {} } },
+      });
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+        await upsertCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: 'sess-1', stepKey: 'title', label: 'session-title', result: { title: 'A', sourceId: targetId } });
+        await upsertCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: 'sess-1', stepKey: 'title', label: 'session-title', result: { title: 'B', sourceId: targetId } });
+        expect(await patchEffectResult(tx, { ownerId: 'sess-1', stepKey: 'title', label: 'session-title' }, { pinned: true })).toBe(1);
+        const eff = (await tx.query<{ result: Record<string, unknown> }>("SELECT result FROM effects WHERE learner_id=$1 AND owner_id='sess-1' AND step_key='title'", [studioLearner])).rows[0];
+        expect(eff?.result).toEqual({ title: 'B', sourceId: targetId, pinned: true });
+        expect(await deleteSessionEffects(tx, { label: 'session-title', sourceIds: [targetId] })).toBe(1);
+
+        expect(await ensureSlotStateRow(tx, tick, 'test.slot', 'k1', { scope: 's1' })).toBe(true);
+        expect(await ensureSlotStateRow(tx, tick, 'test.slot', 'k1', { scope: 's2' })).toBe(false);
+        await requestWork(tx, tick, { slotType: 'test.slot', slotKey: 'k1', deriver: 'test.deriver' });
+        expect(await blockWorkForSlot(tx, tick, 'test.slot', ['k1'], { status: 'failed', message: 'blocked' })).toBe(1);
+        const w = (await tx.query<{ state: string }>("SELECT state FROM work WHERE learner_id=$1 AND slot_type='test.slot' AND slot_key='k1'", [studioLearner])).rows[0];
+        expect(w?.state).toBe('blocked');
+
+        expect(await appendDirectFactRevision(tx, tick, {
+          id: targetId, expectedRev: 99, kind: 'value', data: { text: 'stale', tags: [], scope: {} },
+          purpose: ['storage'], sticky: true, commandId: commandId(stableId('host-prim', 'cmd-stale')),
+        })).toBeNull();
+        expect(await appendDirectFactRevision(tx, tick, {
+          id: targetId, expectedRev: 1, kind: 'value', data: { text: 'restored', tags: [], scope: {} },
+          purpose: ['storage'], sticky: true, commandId: commandId(stableId('host-prim', 'cmd-2')),
+        })).toBe(2);
+      }));
     }, { postgres: true });
   });
 });

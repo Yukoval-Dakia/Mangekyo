@@ -9,6 +9,11 @@ export const PG_NOTIFY_INLINE_LIMIT_BYTES = 6500;
 const CHANNEL_PATTERN = /^[a-z0-9_]{1,63}$/;
 const quoteIdent = (ch: string) => '"' + ch.replaceAll('"', '""') + '"';
 
+function assertChannel(channel: string): string {
+  if (!CHANNEL_PATTERN.test(channel)) throw new TypeError(`Invalid PostgreSQL notification channel: ${channel}`);
+  return channel;
+}
+
 export type NotificationListener = (payload: string | undefined) => void;
 export type NotificationLifecycle = { readonly onConnected?: () => void; readonly onDisconnected?: () => void };
 
@@ -22,20 +27,13 @@ export interface DbNotificationBus {
   close(): void;
 }
 
-export function scopedNotificationChannel(base: string, storeId?: string | null): string {
-  const channel = storeId ? `${base}_${storeId.toLowerCase()}` : base;
-  if (!CHANNEL_PATTERN.test(channel)) throw new TypeError(`Invalid PostgreSQL notification channel: ${channel}`);
-  return channel;
-}
+export const scopedNotificationChannel = (base: string, storeId?: string | null): string =>
+  assertChannel(storeId ? `${base}_${storeId.toLowerCase()}` : base);
 
 export async function resolveOptionalStoreId(db: DbQuery): Promise<string | null> {
-  const { rows: [meta] } = await db.query<{ present: boolean }>(
-    "SELECT to_regclass('kernel_runtime_identity') IS NOT NULL AS present",
-  );
+  const { rows: [meta] } = await db.query<{ present: boolean }>("SELECT to_regclass('kernel_runtime_identity') IS NOT NULL AS present");
   if (!meta?.present) return null;
-  const { rows: [row] } = await db.query<{ store_id: string }>(
-    'SELECT store_id FROM kernel_runtime_identity WHERE singleton',
-  );
+  const { rows: [row] } = await db.query<{ store_id: string }>('SELECT store_id FROM kernel_runtime_identity WHERE singleton');
   return row?.store_id ?? null;
 }
 
@@ -43,11 +41,7 @@ export async function resolveOptionalStoreId(db: DbQuery): Promise<string | null
 async function startPgListenClient(
   createListener: () => Client,
   getChannels: () => Iterable<string>,
-  handlers: {
-    onNotification: (channel: string, payload: string | undefined) => void;
-    onConnected: (client: Client) => void;
-    onDisconnected: () => void;
-  },
+  handlers: { onNotification: (channel: string, payload: string | undefined) => void; onConnected: (client: Client) => void; onDisconnected: () => void },
 ): Promise<() => void> {
   let current: Client | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
@@ -127,30 +121,32 @@ class ManagedNotificationBus implements DbNotificationBus {
     }
   }
 
+  private toggleListen(verb: 'LISTEN' | 'UNLISTEN', channel: string) {
+    if (!this.pinned.has(channel) && this.client && this.pgConnected) {
+      void this.client.query(`${verb} ${quoteIdent(channel)}`).catch(() => {});
+    }
+  }
+
   subscribe(channel: string, listener: NotificationListener, lifecycle?: NotificationLifecycle): () => void {
-    if (!CHANNEL_PATTERN.test(channel)) throw new TypeError(`Invalid PostgreSQL notification channel: ${channel}`);
+    assertChannel(channel);
     let set = this.channels.get(channel);
     const isNew = !set || set.size === 0;
-    if (!set) { set = new Set(); this.channels.set(channel, set); }
+    if (!set) this.channels.set(channel, set = new Set());
     set.add(listener);
     if (lifecycle) this.lifecycles.add(lifecycle);
-    if (isNew && !this.pinned.has(channel) && this.client && this.pgConnected) {
-      void this.client.query(`LISTEN ${quoteIdent(channel)}`).catch(() => {});
-    }
+    if (isNew) this.toggleListen('LISTEN', channel);
     return () => {
       set?.delete(listener);
       if (lifecycle) this.lifecycles.delete(lifecycle);
       if (set && set.size === 0) {
         this.channels.delete(channel);
-        if (!this.pinned.has(channel) && this.client && this.pgConnected) {
-          void this.client.query(`UNLISTEN ${quoteIdent(channel)}`).catch(() => {});
-        }
+        this.toggleListen('UNLISTEN', channel);
       }
     };
   }
 
   async publish(txOrDb: DbQuery, channel: string, payload: string): Promise<void> {
-    if (!CHANNEL_PATTERN.test(channel)) throw new TypeError(`Invalid PostgreSQL notification channel: ${channel}`);
+    assertChannel(channel);
     await txOrDb.query('SELECT pg_notify($1, $2)', [channel, payload]).catch(() => undefined);
     if (!this.pgAttached) queueMicrotask(() => this.dispatch(channel, payload));
   }
@@ -204,17 +200,15 @@ class ManagedNotificationBus implements DbNotificationBus {
 const buses = new WeakMap<Db, ManagedNotificationBus>();
 const ensureBus = (db: Db) => {
   let bus = buses.get(db);
-  if (!bus) { bus = new ManagedNotificationBus(); buses.set(db, bus); }
+  if (!bus) buses.set(db, bus = new ManagedNotificationBus());
   return bus;
 };
 
 export const getDbNotificationBus = (db: Db): DbNotificationBus => ensureBus(db);
 export const hasPgNotificationListener = (db: Db): boolean => buses.get(db)?.isPgAttached === true;
-
 export async function attachPgNotificationListener(
   db: Db, createListener: () => Client, storeId?: string | null, initialBases?: readonly string[],
 ): Promise<() => void> {
   const bus = ensureBus(db);
-  const resolved = storeId !== undefined ? storeId : await resolveOptionalStoreId(db);
-  return bus.attachPg(createListener, resolved, initialBases);
+  return bus.attachPg(createListener, storeId !== undefined ? storeId : await resolveOptionalStoreId(db), initialBases);
 }

@@ -1,6 +1,9 @@
 import type { EnvPolicyV6 } from '@mangekyo/kernel';
+import type { BlockInlineMetadata, DerivationOrigin, ElasticBlockLayer, ElasticBlockProjection, ElasticDepthState, FaultInhibitionAnchor, PhysicalPageRef } from '@mangekyo/contracts/wire';
 import { compact, safeSlice } from '../parse.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../textbook-page.ts';
+
+export type { BlockInlineMetadata, DerivationOrigin, ElasticBlockLayer, ElasticBlockProjection, ElasticDepthState, FaultInhibitionAnchor, PhysicalPageRef };
 
 export const MAX_RETHICKEN_PER_PASS = 2;
 export const THOUGHT_PIN_MAX_CHARS = 60;
@@ -8,15 +11,6 @@ export const MARGIN_ANNOTATION_MAX_CHARS = 25;
 export const RETHICKEN_APPROACH_WINDOW_MS = 48 * 3_600_000;
 export const ELASTIC_INTERACTION_POLICY = { tripwireMasks: 0, popupQuizzes: 0, midParagraphInterruptions: 0 } as const;
 
-export type ElasticBlockLayer = 'skill_scaffold' | 'thought_note';
-export type DerivationOrigin = 'canonical_root' | 'derived_on_fly';
-export type ElasticDepthState = 'collapsed' | 'expanded' | 'rethickening';
-export type FaultInhibitionAnchor = { readonly trigger: string; readonly trap: string; readonly check: string; readonly patternId?: string };
-export type PhysicalPageRef = { readonly bookTitle: string; readonly pageLabel: string; readonly formatted: string };
-export type BlockInlineMetadata = {
-  readonly thoughtPin?: string; readonly faultInhibitionAnchor?: FaultInhibitionAnchor;
-  readonly physicalPageRef?: PhysicalPageRef; readonly marginAnnotation?: string;
-};
 export type ElasticMasteryConceptInput = {
   readonly conceptId: string; readonly state: 'unknown' | 'steady' | 'decaying' | 'fragile';
   readonly envPolicy?: EnvPolicyV6; readonly crossingAt?: string; readonly retrievability?: number;
@@ -34,13 +28,6 @@ export type ElasticProjectionInput = {
   readonly blockMeta?: Readonly<Record<string, ElasticBlockMetadataInput>>;
   readonly expandAllOverride?: boolean; readonly preExamCalmShield?: boolean;
   readonly campaignPhase?: string; readonly maxRethicken?: number;
-};
-export type ElasticBlockProjection = {
-  readonly blockId: string; readonly parentId: string | null; readonly outlineIndex: number;
-  readonly layer: ElasticBlockLayer; readonly depth: ElasticDepthState;
-  readonly collapsedInvariantLine?: string; readonly derivationOrigin?: DerivationOrigin;
-  readonly derivationBadgeLabel?: '母源' | '现场推'; readonly rethickenedByClock: boolean;
-  readonly crossingAt?: string; readonly inlineMeta: BlockInlineMetadata; readonly tripwireMaskCount: 0;
 };
 export type ElasticTextbookProjection = {
   readonly asOf: string; readonly expandAllActive: boolean; readonly preExamCalmShield: boolean;

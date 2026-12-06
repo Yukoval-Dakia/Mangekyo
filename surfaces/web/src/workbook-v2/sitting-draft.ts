@@ -1,7 +1,10 @@
 import { remember, remembered } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
-import { forgetSubmission } from '../workbook-submission';
-import type { Confidence, WorkbookV2Detail } from './types';
+import { enqueue } from '../offline-queue';
+import { isRecord, parseStructuredBankAnswerRows } from '../shared/safe-values.ts';
+import { forgetSubmission, freezeSubmission, readFrozenSubmission } from '../workbook-submission';
+import { ApiError, deletedSubmission, isNotFound, submitAttempt } from './api.ts';
+import type { Confidence, FocusedQuestion, PendingAttachment, QuestionAttachmentsPayload, WorkbookV2Attempt, WorkbookV2Detail } from './types';
 
 export type ItemState = { answer: string; confidence: Confidence | null; scratch?: string };
 export type SittingDraft = {
@@ -14,8 +17,15 @@ export type SittingDraft = {
   frozen: boolean;
   hadAttachments?: boolean;
   consentedIds?: string[];
+  assessmentExcludedIds?: string[];
+};
+export type BankSchemaSlot = {
+  readonly slotId: string;
+  readonly schemaVersion?: string;
+  readonly fields: readonly { readonly path: string; readonly kind: string }[];
 };
 
+const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,100}$/;
 export const emptyItem = (): ItemState => ({ answer: '', confidence: null });
 const draftKey = (paperId: string) => `workbook-v2:${paperId}:draft`;
 export const draftStorageKey = (paperId: string) => 'mangekyo:' + draftKey(paperId);
@@ -31,27 +41,28 @@ export function readDraft(raw: string | null, paper: WorkbookV2Detail): SittingD
   try {
     const ids = new Set(paper.questions.map(question => question.id));
     const draft = JSON.parse(raw) as SittingDraft;
-    if (!draft || typeof draft.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(draft.requestId) ||
-        draft.revision !== (paper.revision ?? null) || !sameGeneration(draft.requestId) ||
-        typeof draft.frozen !== 'boolean' ||
-        (draft.hadAttachments !== undefined && typeof draft.hadAttachments !== 'boolean') ||
-        !Array.isArray(draft.focusIds) || !Array.isArray(draft.flaggedIds) ||
-        (draft.consentedIds !== undefined && (!Array.isArray(draft.consentedIds) || draft.consentedIds.some(id => !ids.has(id)))) ||
-        !draft.items || typeof draft.items !== 'object' || Array.isArray(draft.items)) return null;
-    if (!draft.focusIds.every(id => ids.has(id)) || !draft.flaggedIds.every(id => ids.has(id)) ||
-        (draft.currentId !== null && !ids.has(draft.currentId))) return null;
+    if (
+      !isRecord(draft) || typeof draft.requestId !== 'string' || !REQUEST_ID_RE.test(draft.requestId) ||
+      draft.revision !== (paper.revision ?? null) || !sameGeneration(draft.requestId) ||
+      typeof draft.frozen !== 'boolean' ||
+      (draft.hadAttachments !== undefined && typeof draft.hadAttachments !== 'boolean') ||
+      !Array.isArray(draft.focusIds) || !Array.isArray(draft.flaggedIds) ||
+      (draft.consentedIds !== undefined && (!Array.isArray(draft.consentedIds) || draft.consentedIds.some(id => !ids.has(id)))) ||
+      !isRecord(draft.items) || !draft.focusIds.every(id => ids.has(id)) || !draft.flaggedIds.every(id => ids.has(id)) ||
+      (draft.currentId !== null && !ids.has(draft.currentId))
+    ) return null;
     for (const [id, value] of Object.entries(draft.items)) {
-      if (!ids.has(id) || !value || typeof value.answer !== 'string' ||
-          (value.scratch !== undefined && typeof value.scratch !== 'string') ||
-          (value.confidence !== null && ![1, 2, 3, 4, 5].includes(value.confidence))) return null;
+      if (
+        !ids.has(id) || !isRecord(value) || typeof value.answer !== 'string' ||
+        (value.scratch !== undefined && typeof value.scratch !== 'string') ||
+        (value.confidence !== null && ![1, 2, 3, 4, 5].includes(value.confidence as number))
+      ) return null;
     }
     return draft;
   } catch { return null; }
 }
 
-export function assessmentConsentFor(
-  requiresConsent: readonly string[], consented: ReadonlySet<string>,
-): string[] | undefined {
+export function assessmentConsentFor(requiresConsent: readonly string[], consented: ReadonlySet<string>): string[] | undefined {
   const ids = requiresConsent.filter(id => consented.has(id));
   return ids.length ? ids : undefined;
 }
@@ -77,8 +88,184 @@ export function retireDraft(paperId: string, raw: string, knownId?: string) {
   if (!requestId) {
     try {
       const value = JSON.parse(raw)?.requestId;
-      if (typeof value === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(value)) requestId = value;
+      if (typeof value === 'string' && REQUEST_ID_RE.test(value)) requestId = value;
     } catch { /* A malformed local draft carries no recoverable identity. */ }
   }
   if (requestId) void forgetSubmission(paperId, requestId).catch(() => {});
+}
+
+export function extractBankSchemaSlots(responseSchema: unknown): {
+  readonly rootSchemaVersion?: string;
+  readonly slots: readonly BankSchemaSlot[];
+} {
+  const rawSlots = Array.isArray(responseSchema)
+    ? responseSchema
+    : isRecord(responseSchema)
+      ? (Array.isArray(responseSchema.slots) ? responseSchema.slots : [responseSchema])
+      : [];
+  const slots: BankSchemaSlot[] = [];
+  for (const entry of rawSlots) {
+    if (!isRecord(entry) || typeof entry.slotId !== 'string' || !entry.slotId || !Array.isArray(entry.fields)) continue;
+    const fields = entry.fields.flatMap(field =>
+      isRecord(field) && typeof field.path === 'string' && typeof field.kind === 'string'
+        ? [{ path: field.path, kind: field.kind }]
+        : [],
+    );
+    if (fields.length) {
+      slots.push({
+        slotId: entry.slotId,
+        ...(typeof entry.schemaVersion === 'string' ? { schemaVersion: entry.schemaVersion } : {}),
+        fields,
+      });
+    }
+  }
+  const rootSchemaVersion = isRecord(responseSchema) && typeof responseSchema.schemaVersion === 'string'
+    ? responseSchema.schemaVersion
+    : undefined;
+  return { ...(rootSchemaVersion ? { rootSchemaVersion } : {}), slots };
+}
+
+export function replaceBankAnswerRow(
+  existingRaw: string,
+  slotId: string,
+  path: string,
+  value: Record<string, unknown> | null,
+): string {
+  const kept = (parseStructuredBankAnswerRows(existingRaw, true) ?? [])
+    .filter(row => row.slotId !== slotId || row.path !== path);
+  if (value) kept.push({ slotId, path, value });
+  return kept.length ? JSON.stringify(kept) : '';
+}
+
+export function findIncompleteNumericIndex(questions: readonly FocusedQuestion[], items: Record<string, ItemState>): number {
+  return questions.findIndex(q => q.kind === 'bank' &&
+    parseStructuredBankAnswerRows(items[q.id]?.answer ?? '')?.some(({ value }) =>
+      value.kind === 'numeric' && typeof value.value === 'string' && /(?:[eE]|\^)\s*\{?\s*[+\-−]?\s*$/.test(value.value.normalize('NFKC'))));
+}
+
+export function buildSubmissionBody(
+  paper: WorkbookV2Detail,
+  questions: readonly FocusedQuestion[],
+  active: SittingDraft,
+  itemsByQuestion: Record<string, readonly PendingAttachment[]>,
+  checkSnapshot: ReadonlyMap<string, string> | null,
+  consentedIds: readonly string[],
+) {
+  const answers: Record<string, string | null> = {};
+  const confidence: Record<string, number> = {};
+  const questionAttachments: QuestionAttachmentsPayload = {};
+  for (const question of questions) {
+    const item = active.items[question.id];
+    const raw = item?.answer ?? '';
+    const keepIndent = question.kind === 'bank' || question.kind === 'rubric';
+    answers[question.id] = raw.trim() ? (keepIndent ? raw.replace(/\s+$/, '') : raw.trim()) : null;
+    if (item?.confidence) confidence[question.id] = item.confidence;
+    const done = (itemsByQuestion[question.id] ?? [])
+      .flatMap(entry => (entry.state.phase === 'done' ? [{ originalId: entry.state.originalId, rev: entry.state.rev }] : []));
+    if (done.length) questionAttachments[question.id] = done;
+  }
+  const requiresConsent = questions.filter(q => q.kind === 'bank' && q.requiresAssessmentConsent === true).map(q => q.id);
+  const preSubmitRevisions = checkSnapshot && paper.revision !== undefined
+    ? questions.flatMap(q => {
+        const orig = checkSnapshot.get(q.id);
+        const cur = active.items[q.id]?.answer ?? '';
+        return orig !== undefined && orig.trim() !== cur.trim()
+          ? [{ draftRequestId: active.requestId, paperRev: paper.revision as number, itemId: q.id, originalAnswer: orig || null }]
+          : [];
+      })
+    : [];
+  const assessmentConsent = assessmentConsentFor(requiresConsent, new Set(consentedIds));
+  return {
+    requestId: active.requestId,
+    answers,
+    ...(Object.keys(confidence).length ? { confidence } : {}),
+    ...(Object.keys(questionAttachments).length ? { questionAttachments } : {}),
+    ...(paper.sealedPractice !== true && paper.revision !== undefined ? { paperRev: paper.revision } : {}),
+    ...(preSubmitRevisions.length ? { preSubmitRevisions } : {}),
+    ...(assessmentConsent ? { assessmentConsent } : {}),
+  };
+}
+
+export async function recoverPaperDraft(
+  paperId: string,
+  paper: WorkbookV2Detail,
+  deletionGeneration: string,
+  isActive: () => boolean,
+): Promise<{ recoverable: SittingDraft | null; expectedRaw: string | null; receivedAttempt: NonNullable<WorkbookV2Detail['attempts']>[number] | undefined; invalidNotice: boolean }> {
+  const raw = draftRaw(paperId);
+  const stored = readDraft(raw, paper);
+  const receivedAttempt = paper.attempts?.find(a => a.requestId === stored?.requestId);
+  let recoverable = stored && !receivedAttempt ? stored : null;
+  let expectedRaw = raw;
+  let invalidNotice = false;
+  if (recoverable?.frozen) {
+    const id = recoverable.requestId;
+    const isCurrent = () => isActive() && draftRaw(paperId) === raw && sameGeneration(id);
+    const body = await readFrozenSubmission(paperId, id, isCurrent);
+    if (!isActive()) return { recoverable: null, expectedRaw, receivedAttempt, invalidNotice };
+    if (!isCurrent()) throw new Error('草稿或删除状态已变化。');
+    if (body && (body.requestId !== id || body.deletionWatermark !== deletionGeneration)) throw new Error('无法核对原交卷请求。');
+    if (!body) {
+      recoverable = { ...recoverable, frozen: false };
+      expectedRaw = writeDraft(paperId, raw, recoverable);
+    }
+  } else if (raw && (!stored || receivedAttempt)) {
+    retireDraft(paperId, raw, stored?.requestId);
+    expectedRaw = draftRaw(paperId);
+    if (!stored) invalidNotice = true;
+  }
+  return { recoverable, expectedRaw, receivedAttempt, invalidNotice };
+}
+
+export type SubmitDispatchResult =
+  | { kind: 'ok'; paper: WorkbookV2Detail; attempt: WorkbookV2Attempt }
+  | { kind: 'stale' }
+  | { kind: 'deleted' }
+  | { kind: 'unfreeze'; message: string }
+  | { kind: 'queued' }
+  | { kind: 'error'; message: string; cause?: unknown };
+
+export async function dispatchFrozenAttempt(args: {
+  paperId: string;
+  paper: WorkbookV2Detail;
+  questions: readonly FocusedQuestion[];
+  active: SittingDraft;
+  itemsByQuestion: Readonly<Record<string, readonly PendingAttachment[]>>;
+  checkSnapshot: ReadonlyMap<string, string> | null;
+  consentedIds: readonly string[];
+  frozenRaw: string | null;
+  isCurrentSitting: () => boolean;
+}): Promise<SubmitDispatchResult> {
+  const { paperId, paper, questions, active, itemsByQuestion, checkSnapshot, consentedIds, frozenRaw, isCurrentSitting } = args;
+  let immutablePayload: Awaited<ReturnType<typeof freezeSubmission>> | undefined;
+  try {
+    const body = buildSubmissionBody(paper, questions, active, itemsByQuestion, checkSnapshot, consentedIds);
+    const immutable = active.frozen
+      ? await readFrozenSubmission(paperId, active.requestId, isCurrentSitting)
+      : await freezeSubmission(paperId, active.requestId, isCurrentSitting, () => ({ ...body, deletionWatermark: bindDeletionWatermark(active.requestId) }));
+    immutablePayload = immutable;
+    if (!immutable || !isCurrentSitting()) throw new Error('无法核对原交卷请求，请重新打开试卷。');
+    const next = await submitAttempt(paperId, immutable);
+    const received = next?.attempts?.find(a => a.requestId === active.requestId);
+    if (!received || next.id !== paperId || (immutable.paperRev !== undefined && received.paperRev !== immutable.paperRev)) {
+      throw new Error('尚未收到本次交卷回执，可重试原提交。');
+    }
+    const stillCurrent = isCurrentSitting();
+    if (frozenRaw) retireDraft(paperId, frozenRaw, active.requestId);
+    return stillCurrent ? { kind: 'ok', paper: next, attempt: received } : { kind: 'stale' };
+  } catch (caught: unknown) {
+    if (!isCurrentSitting()) return { kind: 'stale' };
+    if (isNotFound(caught)) return { kind: 'error', message: '当前试卷无法接收作答，请重新打开试卷。' };
+    if (deletedSubmission(caught)) return { kind: 'deleted' };
+    if (caught instanceof ApiError && caught.status === 400 && frozenRaw) return { kind: 'unfreeze', message: caught.message };
+    if ((!navigator.onLine || !(caught instanceof ApiError)) && immutablePayload) {
+      try {
+        await enqueue({ kind: 'paper', id: active.requestId, paperId, submission: immutablePayload });
+        return isCurrentSitting() ? { kind: 'queued' } : { kind: 'stale' };
+      } catch {
+        return isCurrentSitting() ? { kind: 'error', message: '交卷失败，请重试。', cause: caught } : { kind: 'stale' };
+      }
+    }
+    return { kind: 'error', message: '交卷失败，请重试。', cause: caught };
+  }
 }

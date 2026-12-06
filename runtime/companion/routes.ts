@@ -3,6 +3,7 @@ import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, p
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../host-core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
+import { openClaimFact } from './memory-claims.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from './memory-network.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
@@ -17,18 +18,13 @@ function knownMountIds(query: URLSearchParams) {
 }
 
 export type CompanionRouteDeps = {
-  readonly db: Db;
-  readonly studio: Awaited<ReturnType<typeof openStudio>>;
-  readonly workspace: ReturnType<typeof openWorkspaceAccess>;
-  readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
+  readonly db: Db; readonly studio: Awaited<ReturnType<typeof openStudio>>;
+  readonly workspace: ReturnType<typeof openWorkspaceAccess>; readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
   readonly recall: RecallHttp;
 };
 
-export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
-  const { db, studio, workspace, memoryManagement, recall } = deps;
-  return kit => {
-    const { raw, get, post, put, getOne, putOne, postOne } = kit;
-
+export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, recall }: CompanionRouteDeps): RoutePack {
+  return ({ raw, get, post, put, getOne, putOne, postOne }) => {
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
     get('/api/workspace/access/providers', () => workspace.providers());
@@ -36,7 +32,6 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
     putOne('/api/workspace/access/records/:ulid', (id, input) => workspace.setTeaching(id, input));
     postOne('/api/workspace/observations/:ulid/undo', (id, input) => workspace.undoObservation(id, input));
     putOne('/api/workspace/access/providers/:slug', (id, input) => workspace.setProvider(id, input));
-
     get('/api/memory/claims', (_p, url) => memoryManagement.list(url.searchParams.get('before')));
     postOne('/api/memory/claims/sources/:ulid/revoke', (id, input) => memoryManagement.revokeSource(id, input));
     postOne('/api/memory/claims/:ulid', (id, input) => memoryManagement.manage(id, input));
@@ -45,20 +40,17 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
     const memoryNetwork = openMemoryNetwork(db);
     post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));
     postOne('/api/memory/preferences/:ulid', (id, input) => memoryNetwork.mutatePreference(
-      input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise',
-      { ...input, id },
+      input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise', { ...input, id },
     ));
+
     const personaId = factId(stableId('companion-persona', studioLearner));
     const readPersona = () => studioHost(db).snapshot(async tx => {
-      const { rows: [row] } = await tx.query<{ rev: number; data: unknown }>(
-        `SELECT f.current_rev AS rev, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-         WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3 AND f.retracted_rev IS NULL`,
-        [tx.learner, personaId, companionPersonaType],
-      );
-      const persona = normalizeCompanionPersona(row?.data);
-      return { persona, revision: row?.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
+      const fact = await openClaimFact(tx, personaId, 'storage');
+      const row = fact?.type === companionPersonaType ? fact : undefined;
+      const persona = normalizeCompanionPersona(row?.value);
+      return { persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
     });
-    get('/api/me/persona', () => readPersona());
+    get('/api/me/persona', readPersona);
     put('/api/me/persona', async input => {
       let data: ReturnType<typeof parseCompanionPersona>;
       try { data = parseCompanionPersona(input.persona ?? input); }
@@ -72,20 +64,13 @@ export function createCompanionRoutePack(deps: CompanionRouteDeps): RoutePack {
       });
       return { ok: true, ...(await readPersona()) };
     });
+
     get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
-
-    const turnTail = (i: Record<string, unknown>) =>
-      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding] as const;
-    post('/api/sessions', i => studio.start(
-      caseId(i.caseId), turnTail(i)[0], i.question, i.attachment,
-      i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding,
-    ), 202);
+    const turnTail = (i: Record<string, unknown>) => [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding] as const;
+    post('/api/sessions', i => studio.start(caseId(i.caseId), endpointRequestId(i), i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding), 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
-      serveSessionEvents(
-        db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams),
-        { includeMounts: url.searchParams.get('includeMounts') === '1' },
-      ));
+      serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams), { includeMounts: url.searchParams.get('includeMounts') === '1' }));
     get('/api/sessions/:ulid/recall/state', ([id], url) => recall.readState(id!, url.searchParams));
     post('/api/sessions/:ulid/recall/reveal', async (input, [id], _req, res) => {
       const { data, token } = await recall.reveal(id!, input);

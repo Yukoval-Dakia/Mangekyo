@@ -1,6 +1,7 @@
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { join } from 'node:path';
-import { factId, type Db } from '../../kernel/src/host-api.ts';
+import { factId, LifecycleError, listFactsStatus, type Db } from '../../kernel/src/host-api.ts';
+import { assertUnburned } from '../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../kernel/src/schema.ts';
 import { intakeFileLimit, intakeOriginal } from '../../modules/capture/intake-values.ts';
 import { RequestError } from './endpoint-kit.ts';
@@ -15,9 +16,7 @@ export function openIntakeObjects(
   const root = resolveIntakeDataDir();
   const host = studioHost(db);
   return openOwnedOriginalFiles(root, {
-    ephemeral: true,
-    decode: options?.decode ?? intakeOriginal,
-    maximumSize: intakeFileLimit,
+    ephemeral: true, decode: options?.decode ?? intakeOriginal, maximumSize: intakeFileLimit,
     ...(options?.maximumPages === undefined ? {} : { maximumPages: options.maximumPages }),
     unavailable: () => new RequestError(404, '原件暂不可读取。'),
     conflict: () => new RequestError(409, '原件的存储归属或内容不匹配。'),
@@ -28,11 +27,8 @@ export function openIntakeObjects(
       return { owner: `${store}:${id}`, scoped: join(root, `${store}.${id}`), legacy: join(root, id) };
     },
     whenUncommitted: (id, undo) => host.lockedTx(async tx => {
-      const { rowCount } = await tx.query(
-        `SELECT id FROM facts WHERE learner_id=$1 AND id=$2 UNION ALL SELECT id FROM tombstones WHERE learner_id=$1 AND kind='fact' AND id=$2`,
-        [tx.learner, id],
-      );
-      if (!rowCount) await undo();
+      if ((await listFactsStatus(tx, [id])).length) return;
+      if (!await assertUnburned(tx, 'fact', [id]).then(() => false, e => e instanceof LifecycleError ? true : Promise.reject(e))) await undo();
     }),
   });
 }

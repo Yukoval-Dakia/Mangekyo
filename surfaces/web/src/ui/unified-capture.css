@@ -1,9 +1,5 @@
 @layer surfaces {
-  .m3-capture-form {
-    display: grid;
-    gap: 12px;
-    min-width: 0;
-  }
+  .m3-capture-form { display: grid; gap: 12px; min-width: 0; }
 
   .m3-capture-form.is-drag-over {
     outline: 2px dashed var(--primary);
@@ -21,24 +17,11 @@
     border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--outline-variant));
   }
 
-  .m3-capture-slot1-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
+  .m3-capture-slot1-head,
+  .m3-capture-slot1-actions,
+  .m3-capture-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-  .m3-capture-slot1-copy {
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-  }
-
-  .m3-capture-slot1-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
+  .m3-capture-slot1-copy { font-size: var(--type-meta); color: var(--on-surface-variant); }
 
   .m3-capture-title,
   .m3-capture-input {
@@ -52,22 +35,10 @@
     line-height: 1.6;
   }
 
-  .m3-capture-input {
-    min-height: 92px;
-    resize: vertical;
-  }
+  .m3-capture-input { min-height: 92px; resize: vertical; }
 
   .m3-capture-title:focus-visible,
-  .m3-capture-input:focus-visible {
-    outline: 2px solid var(--primary);
-    border-color: var(--primary);
-  }
-
-  .m3-capture-files {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
+  .m3-capture-input:focus-visible { outline: 2px solid var(--primary); border-color: var(--primary); }
 
   .m3-capture-pill {
     display: inline-flex;
@@ -91,11 +62,7 @@
     flex: none;
   }
 
-  .m3-capture-pill span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .m3-capture-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .m3-capture-pill button {
     display: grid;
@@ -116,55 +83,11 @@
   }
 
   .m3-capture-privacy,
-  .m3-capture-hint {
-    margin: 0;
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
-    line-height: 1.5;
-  }
+  .m3-capture-hint { margin: 0; font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.5; }
+  .m3-capture-temp { margin: 0; white-space: pre-wrap; }
 
-  .m3-capture-temp {
-    margin: 0;
-    white-space: pre-wrap;
-  }
-
-  .m3-capture-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .m3-capture-footer-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    margin-inline-start: auto;
-  }
-
-  @media (pointer: coarse), (max-width: 767px) {
-    .m3-capture-pill {
-      min-height: 44px;
-    }
-
-    .m3-capture-pill button {
-      width: 44px;
-      height: 44px;
-    }
-
-    .m3-capture-slot1-actions button,
-    .m3-capture-footer button {
-      min-height: 44px;
-    }
-  }
-
-  @media (max-width: 767px) {
-    .m3-capture-title,
-    .m3-capture-input {
-      font-size: 16px;
-    }
-  }
+  .m3-capture-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .m3-capture-footer-right { display: inline-flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 
   .m3-capture-receipt {
     display: flex;
@@ -178,11 +101,18 @@
 
   .m3-capture-receipt[data-state="synced"] strong { color: var(--primary); }
   .m3-capture-receipt-copy { font-size: 0.875rem; }
-  .m3-capture-receipt-note {
-    font-size: 0.8125rem;
-    opacity: 0.85;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
+  .m3-capture-receipt-note { font-size: 0.8125rem; opacity: 0.85; white-space: pre-wrap; word-break: break-word; }
   .m3-capture-receipt-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+  @media (pointer: coarse), (max-width: 839px) {
+    .m3-capture-pill,
+    .m3-capture-slot1-actions button,
+    .m3-capture-footer button { min-height: 44px; }
+    .m3-capture-pill button { width: 44px; height: 44px; }
+  }
+
+  @media (max-width: 839px) {
+    .m3-capture-title,
+    .m3-capture-input { font-size: 16px; }
+  }
 }

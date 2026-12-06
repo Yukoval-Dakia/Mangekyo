@@ -4,6 +4,7 @@ import {
   validWatermark,
   verifyGenerationReceipt,
 } from '../deletion-watermark';
+import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
 import { notifyQueueChanged, queueChanged, transactStore, withClientLock } from './client-store';
 
@@ -42,11 +43,12 @@ export type PendingCommand =
 
 export type OutboxRow = PendingCommand & { position: number; deletionWatermark?: string };
 export type SyncResult = { sent: number; removed: number; paperCaptures?: number; reason?: string; blocked?: number; legacy?: boolean };
-export type PaperCaptureReceipt = {
-  readonly id: string;
-  readonly pageCount: number;
-  readonly deletionWatermark: string;
-};
+export type PaperCaptureReceipt = { readonly id: string; readonly pageCount: number; readonly deletionWatermark: string };
+
+const jsonPost = (path: string, body: unknown): { path: string; init: RequestInit } => ({
+  path,
+  init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+});
 
 function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingCommand, deletionWatermark: string): boolean {
   if (!existing || existing.kind !== command.kind || existing.deletionWatermark !== deletionWatermark) return false;
@@ -54,53 +56,53 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
     if (!('submission' in command) || existing.kind !== 'paper' || !('submission' in existing)) return false;
     return existing.paperId === command.paperId && JSON.stringify(existing.submission) === JSON.stringify(command.submission);
   }
-  if (isCapture(command) && isCapture(existing) &&
-      ((existing.purposePreset ?? 'save_only') !== (command.purposePreset ?? 'save_only') ||
-        (existing.extraction ?? 'local') !== (command.extraction ?? 'local'))) return false;
+  if (
+    isCapture(command) && isCapture(existing) &&
+    ((existing.purposePreset ?? 'save_only') !== (command.purposePreset ?? 'save_only') ||
+      (existing.extraction ?? 'local') !== (command.extraction ?? 'local'))
+  ) return false;
   if (command.kind === 'file' || command.kind === 'paper-capture') {
-    // File bytes cannot deep-compare; identity of a batch is its ordered page names and sizes.
     const filesOf = (row: PendingCommand): readonly { name: string; size: number }[] =>
       row.kind === 'file' ? [row.file] : row.kind === 'paper-capture' ? row.files : [];
-    const a = filesOf(existing), b = filesOf(command);
-    return a.length === b.length && a.every((f, i) => f.name === b[i]?.name && f.size === b[i]?.size) &&
-      (command.kind !== 'file' || (existing.kind === 'file' && existing.title === command.title &&
-        (existing.learnerNote ?? '') === (command.learnerNote ?? ''))) &&
-      (command.kind !== 'paper-capture' || (existing.kind === 'paper-capture' &&
-        (existing.learnerNote ?? '') === (command.learnerNote ?? '') && (existing.title ?? '') === (command.title ?? '')));
+    const a = filesOf(existing);
+    const b = filesOf(command);
+    return (
+      a.length === b.length &&
+      a.every((f, i) => f.name === b[i]?.name && f.size === b[i]?.size) &&
+      (existing.kind === 'file' || existing.kind === 'paper-capture') &&
+      (existing.learnerNote ?? '') === (command.learnerNote ?? '') &&
+      (existing.title ?? '') === (command.title ?? '')
+    );
   }
   const { position: _pos, deletionWatermark: _wm, ...rest } = existing;
   return JSON.stringify(rest) === JSON.stringify(command);
 }
 
 export async function enqueue(command: PendingCommand): Promise<void> {
-  if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' && command.purposePreset !== 'learning')
+  if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' && command.purposePreset !== 'learning') {
     throw new Error('当前用途不支持本机待发。');
+  }
   const frozen = command.kind === 'paper' && 'submission' in command ? command.submission : undefined;
   const deletionWatermark = bindDeletionWatermark(command.id);
   if (frozen && (frozen.requestId !== command.id || frozen.deletionWatermark !== deletionWatermark)) {
     throw new Error('待发交卷与原提交标识或删除水位不符。');
   }
   try {
-    await transactStore('outbox', 'readwrite', store => store.add({ ...command, deletionWatermark }));
+    await transactStore('outbox', 'readwrite', (store) => store.add({ ...command, deletionWatermark }));
   } catch (error) {
     const isConstraint = (error instanceof DOMException || error instanceof Error) && error.name === 'ConstraintError';
     if (!isConstraint) throw error;
-    const existing = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.index('id').get(command.id));
+    const existing = await transactStore<OutboxRow | undefined>('outbox', 'readonly', (store) => store.index('id').get(command.id));
     if (!isDuplicateMatch(existing, command, deletionWatermark)) throw error;
   }
   notifyQueueChanged();
 }
 
-export function pendingCount(): Promise<number> {
-  return transactStore('outbox', 'readonly', store => store.count());
-}
-
-export async function listPendingCommands(): Promise<OutboxRow[]> {
-  return transactStore<OutboxRow[]>('outbox', 'readonly', store => store.getAll());
-}
+export const pendingCount = (): Promise<number> => transactStore('outbox', 'readonly', (store) => store.count());
+export const listPendingCommands = (): Promise<OutboxRow[]> => transactStore<OutboxRow[]>('outbox', 'readonly', (store) => store.getAll());
 
 export async function discardQueued(position: number, receipt?: PaperCaptureReceipt): Promise<void> {
-  await transactStore('outbox', 'readwrite', store => store.delete(position));
+  await transactStore('outbox', 'readwrite', (store) => store.delete(position));
   notifyQueueChanged(receipt);
 }
 
@@ -108,10 +110,7 @@ function bodyFor(row: OutboxRow): { path: string; init: RequestInit } {
   const deletionWatermark = row.deletionWatermark!;
   const requestId = row.id;
   if (row.kind === 'material' && row.purposePreset === undefined) {
-    return { path: '/api/materials', init: {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requestId, deletionWatermark, title: row.title, text: row.text }),
-    } };
+    return jsonPost('/api/materials', { requestId, deletionWatermark, title: row.title, text: row.text });
   }
   if (isCapture(row)) {
     const form = new FormData();
@@ -129,85 +128,53 @@ function bodyFor(row: OutboxRow): { path: string; init: RequestInit } {
     }
     return { path: '/api/intake', init: { method: 'POST', body: form } };
   }
-  if (row.kind === 'memorize-encounter') {
-    return {
-      path: '/api/memorize/encounter',
-      init: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...row.payload, requestId, deletionWatermark }),
-      },
-    };
-  }
-  if (row.kind === 'today-rule') {
-    return {
-      path: '/api' + row.path,
-      init: {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...row.payload, requestId, deletionWatermark }),
-      },
-    };
-  }
+  if (row.kind === 'memorize-encounter') return jsonPost('/api/memorize/encounter', { ...row.payload, requestId, deletionWatermark });
+  if (row.kind === 'today-rule') return jsonPost(`/api${row.path}`, { ...row.payload, requestId, deletionWatermark });
   const payload = row.kind === 'practice'
     ? { version: row.version, answers: row.answers }
     : 'submission' in row ? row.submission : { answers: row.answers, effectiveDurationMs: row.effectiveDurationMs };
-  const path = row.kind === 'practice'
-    ? '/api/practice/riding' : '/api/papers/' + encodeURIComponent(row.paperId) + '/attempts';
-  return {
-    path,
-    init: {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, requestId, deletionWatermark }),
-    },
-  };
-}
-
-function paperCaptureReceipt(
-  row: Extract<QueuedCapture, { kind: 'paper-capture' }>, receipt: Record<string, unknown> | null, deletionWatermark: string,
-): PaperCaptureReceipt | undefined {
-  const { files } = row;
-  if (!captureReceiptMatches(row, receipt) || typeof receipt?.id !== 'string' ||
-      receipt.pageCount !== files.length ||
-      !Array.isArray(receipt.originals) || receipt.originals.length !== files.length ||
-      !receipt.originals.every((page: unknown, i: number) =>
-        page && typeof page === 'object' && 'page' in page && page.page === i + 1 &&
-        'size' in page && page.size === files[i]?.size)) return undefined;
-  return { id: receipt.id, pageCount: files.length, deletionWatermark };
+  const path = row.kind === 'practice' ? '/api/practice/riding' : `/api/papers/${encodeURIComponent(row.paperId)}/attempts`;
+  return jsonPost(path, { ...payload, requestId, deletionWatermark });
 }
 
 function captureReceiptMatches(row: QueuedCapture, receipt: Record<string, unknown> | null) {
-  return typeof receipt?.id === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(receipt.id) &&
+  return (
+    isUlid(receipt?.id) &&
     receipt.purposePreset === (row.purposePreset ?? 'save_only') &&
-    receipt.requestedExtraction === (row.extraction === 'vision_llm' ? 'vision_llm' : undefined);
+    receipt.requestedExtraction === (row.extraction === 'vision_llm' ? 'vision_llm' : undefined)
+  );
+}
+
+function paperCaptureReceipt(
+  row: Extract<QueuedCapture, { kind: 'paper-capture' }>,
+  receipt: Record<string, unknown> | null,
+  deletionWatermark: string,
+): PaperCaptureReceipt | undefined {
+  const { files } = row;
+  if (
+    !captureReceiptMatches(row, receipt) || typeof receipt?.id !== 'string' ||
+    receipt.pageCount !== files.length || !Array.isArray(receipt.originals) || receipt.originals.length !== files.length ||
+    !receipt.originals.every((page, i) => isRecord(page) && page.page === i + 1 && page.size === files[i]?.size)
+  ) return undefined;
+  return { id: receipt.id, pageCount: files.length, deletionWatermark };
 }
 
 function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, receipt: Record<string, unknown> | null): boolean {
   if (!receipt) return false;
   if (row.kind === 'material' && row.purposePreset === undefined) return typeof receipt.id === 'string';
   if (isCapture(row)) return captureReceiptMatches(row, receipt);
-  if (row.kind === 'today-rule') {
-    return typeof receipt.id === 'string';
-  }
-  if (row.kind === 'memorize-encounter') {
-    return typeof receipt.key === 'string';
-  }
-  if (row.kind === 'practice') {
-    const sub = receipt.submission as { id?: unknown } | undefined;
-    return typeof sub?.id === 'string';
-  }
+  if (row.kind === 'today-rule') return typeof receipt.id === 'string';
+  if (row.kind === 'memorize-encounter') return typeof receipt.key === 'string';
+  if (row.kind === 'practice') return isRecord(receipt.submission) && typeof receipt.submission.id === 'string';
   const attempts = Array.isArray(receipt.attempts) ? (receipt.attempts as PaperReceipt[]) : undefined;
   if ('submission' in row) {
     return receipt.id === row.paperId && Boolean(attempts) &&
-      confirmsPaperSubmission(attempts!.find(a => a.requestId === row.id), row.submission);
+      confirmsPaperSubmission(attempts!.find((a) => a.requestId === row.id), row.submission);
   }
-  return Boolean(attempts?.some(a => a.requestId === row.id));
+  return Boolean(attempts?.some((a) => a.requestId === row.id));
 }
 
 export async function synchronizeQueue(allowLegacyPosition?: number): Promise<SyncResult> {
-  // The server deduplicates after a crash. Use Web Locks when available (HTTPS/localhost),
-  // and degrade to an in-tab FIFO mutex on non-secure LAN HTTP origins.
   return withClientLock('mangekyo-offline-replay', async () => {
     const result: SyncResult = { sent: 0, removed: 0 };
     const initial = await synchronizeDeletionAndPrune();
@@ -215,7 +182,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
     result.removed += initial.pruned.outbox;
 
     while (typeof navigator === 'undefined' || navigator.onLine) {
-      const first = await transactStore<IDBCursorWithValue | null>('outbox', 'readonly', store => store.openCursor());
+      const first = await transactStore<IDBCursorWithValue | null>('outbox', 'readonly', (store) => store.openCursor());
       const row: OutboxRow | undefined = first?.value;
       if (!row) break;
       if (row.deletionWatermark === undefined) {
@@ -224,23 +191,21 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         }
         row.deletionWatermark = '0';
       }
-      if (!validWatermark(row.deletionWatermark)) {
-        return { ...result, reason: '无法确认待发项的原删除水位。' };
-      }
+      if (!validWatermark(row.deletionWatermark)) return { ...result, reason: '无法确认待发项的原删除水位。' };
+
       const original = BigInt(row.deletionWatermark);
       if (original > BigInt(current)) {
         const refreshed = await synchronizeDeletionAndPrune();
         current = refreshed.watermark;
         result.removed += refreshed.pruned.outbox;
-        if (original > BigInt(current)) {
-          return { ...result, reason: '服务端尚未确认待发项的删除水位。' };
-        }
+        if (original > BigInt(current)) return { ...result, reason: '服务端尚未确认待发项的删除水位。' };
       }
       if (original < BigInt(current)) {
         await discardQueued(row.position);
         result.removed++;
         continue;
       }
+
       const { path, init } = bodyFor(row);
       const response = await fetch(path, init);
       if (!response.ok) {
@@ -265,6 +230,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         }
         return { ...result, blocked: row.position, reason: typeof error?.error === 'string' ? error.error : '服务端未接受这项提交。' };
       }
+
       verifyGenerationReceipt(response, row.deletionWatermark);
       const receipt = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       if (row.kind === 'paper-capture') {

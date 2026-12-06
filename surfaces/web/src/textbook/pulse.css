@@ -3,9 +3,11 @@
   .tb-pulse-mark { position: relative; }
   .tb-workspace .tb-pulse-mark > button { background: transparent; border: 0; color: var(--on-surface-variant); font-size: 0.8rem; min-height: 2rem; }
   .tb-pulse-popup {
-    position: absolute; z-index: 2; right: 0; width: max-content; max-width: 80vw; padding: 0.7rem 1rem;
-    display: grid; gap: 0.5rem; background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); border-radius: var(--shape-md);
+    position: absolute;
+    z-index: 2;
+    right: 0;
+    padding: 0.7rem 1rem;
+    display: grid;
+    gap: 0.5rem;
   }
-  .tb-pulse-paper { width: min(38rem, 100vw); }
-  .tb-pulse-paper > section { padding: 1rem; }
 }

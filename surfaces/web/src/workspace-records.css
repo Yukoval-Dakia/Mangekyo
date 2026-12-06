@@ -9,26 +9,9 @@
     margin-inline: auto;
     min-width: 0;
   }
-
-  .record-flow-main,
-  .record-flow-side {
-    display: grid;
-    gap: 14px;
-    min-width: 0;
-  }
-
+  .record-flow-main, .record-flow-side { display: grid; gap: 14px; min-width: 0; }
   .record-mastery-label { justify-self: start; }
-
-  .record-body {
-    display: grid;
-    gap: 12px;
-    padding: 18px;
-    border-radius: var(--shape-lg-inc);
-    background: var(--surface-container-lowest);
-    border: 1px solid var(--outline-variant);
-    min-width: 0;
-  }
-
+  .record-body { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); min-width: 0; }
   .record-body :where(p, ul, ol, pre) { overflow-wrap: anywhere; min-width: 0; }
   .record-body :where(img, table) { max-width: 100%; overflow-x: auto; }
 
@@ -40,45 +23,9 @@
     background: var(--surface-container-low);
     min-width: 0;
   }
-
-  .record-section-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
+  .record-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .record-section-head strong { font-size: var(--type-body-sm); }
   .record-section-head small { color: var(--on-surface-variant); font-size: var(--type-meta); white-space: nowrap; }
-
-  .record-timeline {
-    list-style: none;
-    display: grid;
-    margin: 0;
-    padding: 0 0 0 10px;
-    border-inline-start: 2px solid var(--outline-variant);
-  }
-
-  .record-timeline li {
-    position: relative;
-    padding: 6px 0 6px 12px;
-  }
-
-  .record-timeline li::before {
-    content: '';
-    position: absolute;
-    inset-inline-start: -6px;
-    top: 14px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--surface-container-highest);
-    border: 2px solid var(--outline);
-  }
-
-  .record-timeline li[data-verdict="correct"]::before { background: var(--primary); border-color: var(--primary); }
-  .record-timeline li[data-verdict="incorrect"]::before { background: var(--tertiary); border-color: var(--tertiary); }
-
   .record-prov-section { gap: 12px; }
   .record-prov-band { display: grid; gap: 7px; min-width: 0; }
   .record-prov-label {
@@ -90,33 +37,43 @@
     align-items: center;
     gap: 6px;
   }
-  .record-prov-list { margin: 0; }
-  .record-prov-link { display: grid; gap: 6px; padding: 10px 12px; color: inherit; text-decoration: none; }
-  .record-prov-link:hover .record-prov-title { color: var(--primary); }
-  .record-prov-card-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-  .record-prov-meta, .record-prov-excerpt, .record-prov-empty {
-    color: var(--on-surface-variant);
-    font-size: var(--type-meta);
-    line-height: 1.55;
-    overflow-wrap: anywhere;
-    margin: 0;
-  }
-  .record-prov-title { display: block; font-size: var(--type-body-sm); color: var(--on-surface); overflow-wrap: anywhere; }
 
-  .record-flow-actions { display: flex; flex-direction: column; align-items: stretch; gap: 8px; min-width: 0; }
+  .record-row { display: grid; gap: 5px; padding: 9px 11px; color: inherit; text-decoration: none; }
+  .record-row:hover .record-row-title { color: var(--primary); }
+  .record-row-title { display: block; font-size: var(--type-body-sm); color: var(--on-surface); overflow-wrap: anywhere; }
+  .record-row-text { font-size: var(--type-body-sm); line-height: 1.5; color: var(--on-surface); overflow-wrap: anywhere; }
+  .record-row-link { color: var(--primary); font-size: var(--type-meta); font-weight: 600; }
+  .record-chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .record-meta { color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.5; overflow-wrap: anywhere; margin: 0; }
+  .record-neighbor {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .record-neighbor-body { min-width: 0; flex: 1; }
+
+  .record-timeline { list-style: none; display: grid; margin: 0; padding: 0 0 0 10px; border-inline-start: 2px solid var(--outline-variant); }
+  .record-timeline li { position: relative; padding: 6px 0 6px 12px; }
+  .record-timeline li::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: -6px;
+    top: 14px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--surface-container-highest);
+    border: 2px solid var(--outline);
+  }
+  .record-timeline li[data-verdict="correct"]::before { background: var(--primary); border-color: var(--primary); }
+  .record-timeline li[data-verdict="incorrect"]::before { background: var(--tertiary); border-color: var(--tertiary); }
+  .record-timeline-link { display: grid; gap: 4px; color: inherit; text-decoration: none; }
+
+  .record-flow-actions { display: grid; gap: 8px; min-width: 0; }
   .record-action-bar { display: flex; gap: 8px; flex-wrap: wrap; }
-
-  .record-flow-notice {
-    margin: 0;
-    padding: 8px 14px;
-    border-radius: var(--shape-full);
-    background: var(--secondary-container);
-    color: var(--on-secondary-container);
-    font-size: var(--type-body-sm);
-    max-width: min(100%, 480px);
-    text-align: center;
-  }
-
   .record-related-list { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; }
   .record-related-list a { color: var(--primary); font-weight: 600; }
 

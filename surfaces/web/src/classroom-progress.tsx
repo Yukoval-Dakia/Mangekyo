@@ -13,7 +13,7 @@ const PHASES: { id: ClassroomPhase; label: string }[] = [
 
 export function useElapsedSeconds(active: boolean, resetKey?: string) {
   const [elapsed, setElapsed] = useState(0);
-  const start = useRef<number>(Date.now());
+  const start = useRef(Date.now());
   useEffect(() => {
     start.current = Date.now();
     setElapsed(0);
@@ -26,7 +26,8 @@ export function useElapsedSeconds(active: boolean, resetKey?: string) {
 
 export function formatElapsed(seconds: number) {
   if (seconds < 60) return `已用时 ${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
   return rest ? `已用时 ${minutes} 分 ${rest} 秒` : `已用时 ${minutes} 分钟`;
 }
 
@@ -44,7 +45,10 @@ export function useTeachingActivity(active: boolean, intervalMs = 5000) {
       if (!controller.signal.aborted) timer = setTimeout(read, intervalMs);
     }
     void read();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [active, intervalMs]);
   return activity;
 }
@@ -54,27 +58,23 @@ export function inferPhase(activity: AiActivity | undefined, hasTurns: boolean):
   if (tasks.some(item => item.state === 'blocked')) return { current: 'prepare', detail: '备课已暂停，可打开学习进度查看处理办法。' };
   if ((activity?.recentTools.length ?? 0) > 0 || hasTurns) return { current: 'present', detail: '讲解内容已就绪，正在整理讲义与图解。' };
   if (tasks.length > 0) {
-    const state = tasks[0]!.state === 'running' ? '正在进行' : '排队准备中';
-    return { current: 'prepare', detail: `备课${state}，正在准备讲解例题与直观图解。` };
+    return { current: 'prepare', detail: `备课${tasks[0]!.state === 'running' ? '正在进行' : '排队准备中'}，正在准备讲解例题与直观图解。` };
   }
   return { current: 'understand', detail: '同伴正在阅读你的主题并安排这节课的节奏。' };
-}
-
-function ElapsedBadge({ active, resetKey }: { active: boolean; resetKey?: string | undefined }) {
-  return <span className="classroom-progress-elapsed tnum">{formatElapsed(useElapsedSeconds(active, resetKey))}</span>;
 }
 
 export function ClassroomGenerationProgress({ active, resetKey, hasTurns, onOpenAiActivity }: {
   active: boolean; resetKey?: string; hasTurns?: boolean; onOpenAiActivity?: (() => void) | undefined;
 }) {
   const activity = useTeachingActivity(active);
+  const elapsed = useElapsedSeconds(active, resetKey);
   const { current, detail } = inferPhase(activity, Boolean(hasTurns));
   const currentIndex = PHASES.findIndex(phase => phase.id === current);
   return (
     <SurfaceCard className="classroom-progress" role="status" aria-live="polite">
       <div className="classroom-progress-head">
         <LoadingIndicator inline label="教研团正在备课" />
-        <ElapsedBadge active={active} resetKey={resetKey} />
+        <span className="classroom-progress-elapsed tnum">{formatElapsed(elapsed)}</span>
       </div>
       <ol className="classroom-progress-steps">
         {PHASES.map((phase, index) => (

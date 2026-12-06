@@ -1,18 +1,8 @@
 import type { Json } from '../declarations/types.ts';
 
-function plainPrototype(value: object): boolean {
-  return Object.getPrototypeOf(value) === Object.prototype;
-}
+export type CanonicalJsonOptions = { readonly omitUndefined?: boolean };
 
-export type CanonicalJsonOptions = {
-  readonly omitUndefined?: boolean;
-};
-
-function canonicalize(
-  value: unknown,
-  ancestors: readonly object[],
-  omitUndefined: boolean,
-): Json {
+function canonicalize(value: unknown, ancestors: readonly object[], omitUndefined: boolean): Json {
   if (value === undefined && omitUndefined) return null;
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
@@ -21,36 +11,24 @@ function canonicalize(
   }
   if (typeof value !== 'object') throw new Error('JSON input must not contain undefined or unsupported values');
   if (ancestors.includes(value)) throw new Error('JSON input must not contain cycles');
-
-  const nestedAncestors = [...ancestors, value];
+  const nested = [...ancestors, value];
   if (Array.isArray(value)) {
-    if (value.length > 0 && !Object.prototype.hasOwnProperty.call(value, value.length - 1)) {
-      throw new Error('JSON input must not contain sparse arrays');
-    }
     const items: Json[] = [];
-    for (let index = 0; index < value.length; index += 1) {
-      if (!Object.prototype.hasOwnProperty.call(value, index)) {
-        throw new Error('JSON input must not contain sparse arrays');
-      }
-      items.push(canonicalize(value[index], nestedAncestors, omitUndefined));
+    for (let i = 0; i < value.length; i += 1) {
+      if (!Object.hasOwn(value, i)) throw new Error('JSON input must not contain sparse arrays');
+      items.push(canonicalize(value[i], nested, omitUndefined));
     }
     return items;
   }
-  if (!plainPrototype(value)) {
-    throw new Error('JSON input must contain only plain objects and arrays');
-  }
-
+  if (Object.getPrototypeOf(value) !== Object.prototype) throw new Error('JSON input must contain only plain objects and arrays');
   const entries = Object.entries(value)
     .filter(([, item]) => !omitUndefined || item !== undefined)
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nestedAncestors, omitUndefined)]);
+    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nested, omitUndefined)]);
   return Object.fromEntries(entries);
 }
 
-export function canonicalizeJson(value: Json, options?: CanonicalJsonOptions): Json {
-  return canonicalize(value, [], options?.omitUndefined ?? false);
-}
-
-export function canonicalJsonString(value: unknown, options?: CanonicalJsonOptions): string {
-  return JSON.stringify(canonicalize(value, [], options?.omitUndefined ?? false));
-}
+export const canonicalizeJson = (value: Json, options?: CanonicalJsonOptions): Json =>
+  canonicalize(value, [], options?.omitUndefined ?? false);
+export const canonicalJsonString = (value: unknown, options?: CanonicalJsonOptions): string =>
+  JSON.stringify(canonicalize(value, [], options?.omitUndefined ?? false));

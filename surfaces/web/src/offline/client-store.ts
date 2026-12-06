@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/safe-values';
 import { pruneWorkbookTiming } from '../workbook-pacing';
 
 export const CLIENT_DB_NAME = 'mangekyo-client-v1';
@@ -17,20 +18,11 @@ const WATERMARK_KEY = 'mangekyo:lifecycle-watermark';
 const COMMAND_WATERMARK_PREFIX = 'mangekyo:command-watermark:';
 const WATERMARK_RE = /^(0|[1-9]\d{0,18})$/;
 
-const isWatermark = (value: unknown): value is string => typeof value === 'string' && WATERMARK_RE.test(value);
+const isWatermark = (v: unknown): v is string => typeof v === 'string' && WATERMARK_RE.test(v);
 
-function readObservedWatermark(): string {
+function readStorageWatermark(key: string): string {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(WATERMARK_KEY) : null;
-    return isWatermark(raw) ? raw : '0';
-  } catch {
-    return '0';
-  }
-}
-
-function readBoundWatermark(id: string): string {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(COMMAND_WATERMARK_PREFIX + id) : null;
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
     return isWatermark(raw) ? raw : '0';
   } catch {
     return '0';
@@ -45,11 +37,13 @@ export function notifyQueueChanged(detail: unknown = null) {
     channel.postMessage(detail);
     channel.close();
   } catch {
-    // BroadcastChannel can fail in restricted contexts; same-tab event already dispatched.
+    // Same-tab event already dispatched.
   }
 }
 
-const fallbackLocks = new Map<string, Promise<unknown>>();export function withClientLock<T>(name: string, run: () => Promise<T>): Promise<T> {
+const fallbackLocks = new Map<string, Promise<unknown>>();
+
+export function withClientLock<T>(name: string, run: () => Promise<T>): Promise<T> {
   if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
     return navigator.locks.request(name, run);
   }
@@ -61,6 +55,15 @@ const fallbackLocks = new Map<string, Promise<unknown>>();export function withCl
     if (fallbackLocks.get(name) === settled) fallbackLocks.delete(name);
   });
   return next;
+}
+
+function runTxSoft(db: IDBDatabase, storeName: string, mode: IDBTransactionMode, fn: (store: IDBObjectStore) => void): Promise<boolean> {
+  return new Promise((resolve) => {
+    const tx = db.transaction(storeName, mode);
+    fn(tx.objectStore(storeName));
+    tx.oncomplete = () => resolve(true);
+    tx.onabort = () => resolve(false);
+  });
 }
 
 function openClientDbRaw(): Promise<IDBDatabase> {
@@ -86,15 +89,15 @@ async function openLegacyDbIfPresent(name: string): Promise<IDBDatabase | null> 
   if (typeof indexedDB.databases === 'function') {
     try {
       const existing = await indexedDB.databases();
-      if (!existing.some(entry => entry.name === name)) return null;
+      if (!existing.some((entry) => entry.name === name)) return null;
     } catch {
       // Fall through to guarded open that aborts on oldVersion === 0.
     }
   }
-  return new Promise<IDBDatabase | null>(resolve => {
+  return new Promise<IDBDatabase | null>((resolve) => {
     try {
       const req = indexedDB.open(name, 1);
-      req.onupgradeneeded = event => {
+      req.onupgradeneeded = (event) => {
         if ((event as IDBVersionChangeEvent).oldVersion === 0) req.transaction?.abort();
       };
       req.onsuccess = () => resolve(req.result);
@@ -123,111 +126,75 @@ async function readAllLegacyEntries(db: IDBDatabase, storeName: string): Promise
   });
 }
 
-async function clearLegacyStore(db: IDBDatabase, storeName: string): Promise<void> {
-  if (!db.objectStoreNames.contains(storeName)) return;
-  await new Promise<void>(resolve => {
-    const tx = db.transaction(storeName, 'readwrite');
-    tx.objectStore(storeName).clear();
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => resolve();
-  });
+async function migrateLegacyDb(
+  dbName: string,
+  storeName: string,
+  importRows: (rows: Array<{ key: IDBValidKey; value: unknown }>) => Promise<void>,
+): Promise<void> {
+  const legacy = await openLegacyDbIfPresent(dbName);
+  if (!legacy) return;
+  try {
+    await importRows(await readAllLegacyEntries(legacy, storeName));
+    if (legacy.objectStoreNames.contains(storeName)) await runTxSoft(legacy, storeName, 'readwrite', (s) => s.clear());
+  } finally {
+    legacy.close();
+  }
+  try { indexedDB.deleteDatabase(dbName); } catch { /* best-effort */ }
 }
 
 async function runLegacyMigration(): Promise<void> {
   const clientDb = await openClientDbRaw();
   let migratedOutbox = false;
   try {
-    const legacyOutbox = await openLegacyDbIfPresent(LEGACY_OUTBOX_DB);
-    if (legacyOutbox) {
-      try {
-        const rows = await readAllLegacyEntries(legacyOutbox, 'commands');
-        for (const { value } of rows) {
-          if (!value || typeof value !== 'object') continue;
-          const record = { ...(value as Record<string, unknown>) };
-          delete record.position;
-          await new Promise<void>(resolve => {
-            const tx = clientDb.transaction('outbox', 'readwrite');
-            tx.objectStore('outbox').add(record);
-            tx.oncomplete = () => { migratedOutbox = true; resolve(); };
-            tx.onabort = () => resolve();
-          });
-        }
-        await clearLegacyStore(legacyOutbox, 'commands');
-      } finally {
-        legacyOutbox.close();
+    await migrateLegacyDb(LEGACY_OUTBOX_DB, 'commands', async (rows) => {
+      for (const { value } of rows) {
+        if (!isRecord(value)) continue;
+        const record = { ...value };
+        delete record.position;
+        if (await runTxSoft(clientDb, 'outbox', 'readwrite', (s) => s.add(record))) migratedOutbox = true;
       }
-      try { indexedDB.deleteDatabase(LEGACY_OUTBOX_DB); } catch { /* best-effort */ }
-    }
-    const legacySubmissions = await openLegacyDbIfPresent(LEGACY_SUBMISSIONS_DB);
-    if (legacySubmissions) {
-      try {
-        const rows = await readAllLegacyEntries(legacySubmissions, 'bodies');
-        if (rows.length > 0) {
-          await new Promise<void>(resolve => {
-            const tx = clientDb.transaction('frozen_submissions', 'readwrite');
-            const store = tx.objectStore('frozen_submissions');
-            for (const { key, value } of rows) store.put(value, key);
-            tx.oncomplete = () => resolve();
-            tx.onabort = () => resolve();
-          });
-        }
-        await clearLegacyStore(legacySubmissions, 'bodies');
-      } finally {
-        legacySubmissions.close();
+    });
+    await migrateLegacyDb(LEGACY_SUBMISSIONS_DB, 'bodies', async (rows) => {
+      if (rows.length > 0) {
+        await runTxSoft(clientDb, 'frozen_submissions', 'readwrite', (s) => {
+          for (const { key, value } of rows) s.put(value, key);
+        });
       }
-      try { indexedDB.deleteDatabase(LEGACY_SUBMISSIONS_DB); } catch { /* best-effort */ }
-    }
+    });
 
     if (typeof localStorage !== 'undefined') {
       try {
         const rawRule = localStorage.getItem(LEGACY_PENDING_RULE_KEY);
         if (rawRule) {
-          const parsed = JSON.parse(rawRule) as Record<string, unknown> | null;
+          const parsed: unknown = JSON.parse(rawRule);
           if (
-            parsed &&
+            isRecord(parsed) &&
             (parsed.path === '/today/rules' || parsed.path === '/today/goal') &&
             typeof parsed.requestId === 'string' &&
-            parsed.payload && typeof parsed.payload === 'object' && !Array.isArray(parsed.payload)
+            isRecord(parsed.payload)
           ) {
-            const deletionWatermark = readBoundWatermark(parsed.requestId);
-            await new Promise<void>(resolve => {
-              const tx = clientDb.transaction('outbox', 'readwrite');
-              tx.objectStore('outbox').add({
-                kind: 'today-rule',
-                id: parsed.requestId,
-                path: parsed.path,
-                payload: parsed.payload,
-                deletionWatermark,
-              });
-              tx.oncomplete = () => { migratedOutbox = true; resolve(); };
-              tx.onabort = () => resolve();
-            });
+            const deletionWatermark = readStorageWatermark(COMMAND_WATERMARK_PREFIX + parsed.requestId);
+            const ok = await runTxSoft(clientDb, 'outbox', 'readwrite', (s) =>
+              s.add({ kind: 'today-rule', id: parsed.requestId, path: parsed.path, payload: parsed.payload, deletionWatermark }),
+            );
+            if (ok) migratedOutbox = true;
           }
           localStorage.removeItem(LEGACY_PENDING_RULE_KEY);
         }
-      } catch {
-        // Ignore malformed legacy localStorage entry.
-      }
+      } catch { /* ignore malformed legacy entry */ }
 
       try {
         const rawCache = localStorage.getItem(LEGACY_PLAN_CACHE_KEY);
         if (rawCache) {
-          const parsed = JSON.parse(rawCache) as Record<string, unknown> | null;
-          const observed = readObservedWatermark();
-          if (parsed && isWatermark(parsed.deletionWatermark) && parsed.deletionWatermark === observed) {
-            await new Promise<void>(resolve => {
-              const tx = clientDb.transaction('kv', 'readwrite');
-              const row: KvRow = { key: TODAY_PLAN_CACHE_KEY, value: parsed, deletionWatermark: parsed.deletionWatermark as string, updatedAt: Date.now() };
-              tx.objectStore('kv').put(row);
-              tx.oncomplete = () => resolve();
-              tx.onabort = () => resolve();
-            });
+          const parsed: unknown = JSON.parse(rawCache);
+          const observed = readStorageWatermark(WATERMARK_KEY);
+          if (isRecord(parsed) && isWatermark(parsed.deletionWatermark) && parsed.deletionWatermark === observed) {
+            const row: KvRow = { key: TODAY_PLAN_CACHE_KEY, value: parsed, deletionWatermark: parsed.deletionWatermark, updatedAt: Date.now() };
+            await runTxSoft(clientDb, 'kv', 'readwrite', (s) => s.put(row));
           }
           localStorage.removeItem(LEGACY_PLAN_CACHE_KEY);
         }
-      } catch {
-        // Ignore malformed legacy plan cache.
-      }
+      } catch { /* ignore malformed legacy plan cache */ }
     }
   } finally {
     clientDb.close();
@@ -243,7 +210,7 @@ export function migrateLegacyDatabasesOnce(): Promise<void> {
   if (migratedIdb === indexedDB && migrationPromise) return migrationPromise;
   const currentIdb = indexedDB;
   migratedIdb = currentIdb;
-  migrationPromise = withClientLock('mangekyo-client-migrate', () => runLegacyMigration()).catch(() => {
+  migrationPromise = withClientLock('mangekyo-client-migrate', runLegacyMigration).catch(() => {
     if (migratedIdb === currentIdb) migrationPromise = null;
   });
   return migrationPromise;
@@ -283,15 +250,15 @@ export async function withFrozenSubmissionsStore<T>(
       let result: T;
       tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(tx.error ?? new Error('交卷请求未能固定在本机。'));
-      work(tx.objectStore('frozen_submissions'), value => { result = value; });
+      work(tx.objectStore('frozen_submissions'), (value) => { result = value; });
     });
   } finally {
     db.close();
   }
 }
 
-export async function readGuardedValue<T>(key: string, currentWatermark = readObservedWatermark()): Promise<T | null> {
-  const row = await transactStore<KvRow | undefined>('kv', 'readonly', store => store.get(key));
+export async function readGuardedValue<T>(key: string, currentWatermark = readStorageWatermark(WATERMARK_KEY)): Promise<T | null> {
+  const row = await transactStore<KvRow | undefined>('kv', 'readonly', (store) => store.get(key));
   if (!row) return null;
   if (!isWatermark(row.deletionWatermark) || row.deletionWatermark !== currentWatermark) {
     await deleteGuardedValue(key).catch(() => {});
@@ -300,34 +267,40 @@ export async function readGuardedValue<T>(key: string, currentWatermark = readOb
   return row.value as T;
 }
 
-export async function writeGuardedValue<T>(
-  key: string,
-  value: T,
-  watermark = readObservedWatermark(),
-): Promise<void> {
+export async function writeGuardedValue<T>(key: string, value: T, watermark = readStorageWatermark(WATERMARK_KEY)): Promise<void> {
   if (!isWatermark(watermark)) throw new Error('无法确认缓存的删除水位。');
   const row: KvRow = { key, value, deletionWatermark: watermark, updatedAt: Date.now() };
-  await transactStore('kv', 'readwrite', store => store.put(row));
+  await transactStore('kv', 'readwrite', (store) => store.put(row));
 }
 
 export async function deleteGuardedValue(key: string): Promise<void> {
-  await transactStore('kv', 'readwrite', store => store.delete(key));
+  await transactStore('kv', 'readwrite', (store) => store.delete(key));
 }
 
 export async function clearTodayPlanCache(): Promise<void> {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(LEGACY_PLAN_CACHE_KEY);
-  } catch { /* ignore */ }
-  if (typeof indexedDB !== 'undefined') {
-    await deleteGuardedValue(TODAY_PLAN_CACHE_KEY).catch(() => {});
-  }
+  try { if (typeof localStorage !== 'undefined') localStorage.removeItem(LEGACY_PLAN_CACHE_KEY); } catch { /* ignore */ }
+  if (typeof indexedDB !== 'undefined') await deleteGuardedValue(TODAY_PLAN_CACHE_KEY).catch(() => {});
+}
+
+function pruneValueCursor(store: IDBObjectStore, shouldDelete: (value: unknown) => boolean, onDelete: () => void) {
+  const req = store.openCursor();
+  req.onsuccess = () => {
+    const cursor = req.result;
+    if (!cursor) return;
+    if (shouldDelete(cursor.value)) {
+      cursor.delete();
+      onDelete();
+    }
+    cursor.continue();
+  };
 }
 
 export async function pruneStaleClientStore(
   watermark: string,
   resolveOriginalWatermark: (id: string) => string,
 ): Promise<{ outbox: number; frozen: number; kv: number }> {
-  if (!isWatermark(watermark)) return { outbox: 0, frozen: 0, kv: 0 };
+  const counts = { outbox: 0, frozen: 0, kv: 0 };
+  if (!isWatermark(watermark)) return counts;
   const current = BigInt(watermark);
   const expired = (id: string) => {
     const wm = resolveOriginalWatermark(id);
@@ -351,33 +324,24 @@ export async function pruneStaleClientStore(
         }
       }
     }
-  } catch {
-    // Ignore localStorage failures in restricted environments.
-  }
+  } catch { /* ignore localStorage failures */ }
 
-  if (typeof indexedDB === 'undefined' || current === 0n) {
-    return { outbox: 0, frozen: 0, kv: 0 };
-  }
+  if (typeof indexedDB === 'undefined' || current === 0n) return counts;
 
   const db = await openClientDb();
-  const counts = { outbox: 0, frozen: 0, kv: 0 };
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['outbox', 'frozen_submissions', 'kv'], 'readwrite');
-      const outboxStore = tx.objectStore('outbox');
-      const outboxReq = outboxStore.openCursor();
-      outboxReq.onsuccess = () => {
-        const cursor = outboxReq.result;
-        if (!cursor) return;
-        const row = cursor.value as { id?: unknown; deletionWatermark?: unknown } | undefined;
-        const rowWm = row && isWatermark(row.deletionWatermark) ? row.deletionWatermark
-          : typeof row?.id === 'string' ? resolveOriginalWatermark(row.id) : '0';
-        if (isWatermark(rowWm) && BigInt(rowWm) < current) {
-          cursor.delete();
-          counts.outbox++;
-        }
-        cursor.continue();
-      };
+      pruneValueCursor(
+        tx.objectStore('outbox'),
+        (val) => {
+          const row = isRecord(val) ? val : undefined;
+          const rowWm = row && isWatermark(row.deletionWatermark) ? row.deletionWatermark
+            : typeof row?.id === 'string' ? resolveOriginalWatermark(row.id) : '0';
+          return isWatermark(rowWm) && BigInt(rowWm) < current;
+        },
+        () => { counts.outbox++; },
+      );
 
       const frozenStore = tx.objectStore('frozen_submissions');
       const frozenReq = frozenStore.openKeyCursor();
@@ -392,18 +356,11 @@ export async function pruneStaleClientStore(
         cursor.continue();
       };
 
-      const kvStore = tx.objectStore('kv');
-      const kvReq = kvStore.openCursor();
-      kvReq.onsuccess = () => {
-        const cursor = kvReq.result;
-        if (!cursor) return;
-        const row = cursor.value as Partial<KvRow> | undefined;
-        if (!row || !isWatermark(row.deletionWatermark) || BigInt(row.deletionWatermark) < current) {
-          cursor.delete();
-          counts.kv++;
-        }
-        cursor.continue();
-      };
+      pruneValueCursor(
+        tx.objectStore('kv'),
+        (val) => !isRecord(val) || !isWatermark(val.deletionWatermark) || BigInt(val.deletionWatermark) < current,
+        () => { counts.kv++; },
+      );
 
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);

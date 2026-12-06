@@ -1,74 +1,56 @@
-import { RecordQuestionLink, teachingPage } from './current-record';
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, requestId } from './api';
+import { api, formatLearnerError, requestId } from './api';
+import { RecordQuestionLink, teachingPage } from './current-record';
 import { latestKey } from './deletion-watermark';
-import { handleInternalLinkClick } from './shared/safe-navigation';
 import { Icon } from './icons';
+import { handleInternalLinkClick } from './shared/safe-navigation';
 import './workspace-access.css';
 
 type EntryKind = 'question' | 'page' | 'concept' | 'relation' | 'observation' | 'annotation';
-
 type AccessItem = {
   id: string; rev: number; type: string; category: string; kind?: EntryKind;
   title: string; excerpt: string; author: 'learner' | 'companion' | 'unknown';
   teaching: boolean; eligible: boolean; purposes: string[];
 };
 type AccessDetail = AccessItem & { text: string; offset: number; nextOffset: number | null };
+type AccessPage = { items: AccessItem[]; nextCursor: string | null; categories: { id: string; label: string }[] };
 export type WorkspaceProvider = {
   id: string; label: string; model: string; baseUrl: string; protocol: 'openai' | 'anthropic';
   authorized: boolean; authorizationStale?: boolean;
 };
-type AccessPage = {
-  items: AccessItem[]; nextCursor: string | null; categories: { id: string; label: string }[];
-};
 
-export function loadWorkspaceProviders(signal?: AbortSignal) {
-  return api<{ providers: WorkspaceProvider[] }>('/workspace/access/providers', { cache: 'no-store', ...(signal ? { signal } : {}) });
-}
+export const loadWorkspaceProviders = (signal?: AbortSignal) =>
+  api<{ providers: WorkspaceProvider[] }>('/workspace/access/providers', { cache: 'no-store', ...(signal ? { signal } : {}) });
 
-export function updateWorkspaceProvider(provider: WorkspaceProvider, enabled: boolean) {
-  return api<{ providers: WorkspaceProvider[] }>(
-    '/workspace/access/providers/' + encodeURIComponent(provider.id),
-    { method: 'PUT', body: { enabled, baseUrl: provider.baseUrl, protocol: provider.protocol } },
-  );
-}
+export const updateWorkspaceProvider = (provider: WorkspaceProvider, enabled: boolean) =>
+  api<{ providers: WorkspaceProvider[] }>('/workspace/access/providers/' + encodeURIComponent(provider.id), {
+    method: 'PUT', body: { enabled, baseUrl: provider.baseUrl, protocol: provider.protocol },
+  });
 
-const entryLabels: Record<EntryKind, string> = {
+const ENTRY_LABELS: Record<EntryKind, string> = {
   question: '问题', page: '页面', concept: '概念', relation: '关系', observation: '观察', annotation: '批注',
 };
-const categoryLabels: Record<string, string> = {
+const CATEGORY_LABELS: Record<string, string> = {
   practice: '练习', paper: '试卷', attempt: '作答', note: '笔记', textbook: '个人教材',
   material: '材料', record: '学习记录', entry: '生成条目',
+};
+const AUTHOR_LABELS: Record<AccessItem['author'], string> = {
+  companion: '学习同伴生成', learner: '本人保存', unknown: '来源未标注',
 };
 const RESEARCH_ELIGIBLE_TYPES = new Set([
   'activity.workspaceEntry', 'activity.workbookPaper', 'content.textbookPage', 'learner.preference',
 ]);
 
-function authorLabel(author: AccessItem['author']) {
-  if (author === 'companion') return '学习同伴生成';
-  if (author === 'learner') return '本人保存';
-  return '来源未标注';
-}
-
-function failureMessage(failure: unknown, fallback: string) {
-  return failure instanceof ApiError && failure.message && !failure.message.startsWith('HTTP ')
-    ? failure.message
-    : fallback;
-}
-
-export function TextbookAccessDialog({ onClose, onNavigate }: {
-  onClose: () => void;
-  onNavigate: (href: string) => void;
-}) {
+export function TextbookAccessDialog({ onClose, onNavigate }: { onClose: () => void; onNavigate: (href: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   return (
-    <dialog ref={dialog} className="settings-dialog settings-access-dialog"
-      aria-labelledby="textbook-access-title" onClose={onClose}>
+    <dialog ref={dialog} className="settings-dialog settings-access-dialog" aria-labelledby="textbook-access-title" onClose={onClose}>
       <div className="dialog-heading">
         <h2 id="textbook-access-title">个人教材授权</h2>
-        <button type="button" className="icon-button" aria-label="关闭教材授权"
-          onClick={() => dialog.current?.close()}><Icon name="close" /></button>
+        <button type="button" className="icon-button" aria-label="关闭教材授权" onClick={() => dialog.current?.close()}>
+          <Icon name="close" />
+        </button>
       </div>
       <WorkspaceAccessPanel textbookAccess onNavigate={href => {
         onClose();
@@ -79,122 +61,102 @@ export function TextbookAccessDialog({ onClose, onNavigate }: {
 }
 
 export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
-  textbookAccess?: boolean;
-  onNavigate?: ((href: string) => void) | undefined;
+  textbookAccess?: boolean; onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const [page, setPage] = useState<AccessPage>();
-  const [categories, setCategories] = useState<{ id: string; label: string }[]>([]);
-  const [view, setView] = useState<{ category: string; query: string; cursor: string | undefined }>({
-    category: textbookAccess ? 'textbook' : 'all',
-    query: '',
-    cursor: undefined,
-  });
-  const [stack, setStack] = useState<(string | undefined)[]>([undefined]);
-  const [search, setSearch] = useState('');
-  const [version, setVersion] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [detailBusy, setDetailBusy] = useState<string>();
-  const [openId, setOpenId] = useState<string>();
-  const [details, setDetails] = useState<Record<string, AccessDetail>>({});
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [revoking, setRevoking] = useState(false);
-  const [revokeError, setRevokeError] = useState<{ id: string; message: string }>();
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [nav, setNav] = useState<{
+    category: string; query: string; cursor?: string | undefined; stack: (string | undefined)[]; search: string; version: number;
+  }>({ category: textbookAccess ? 'textbook' : 'all', query: '', stack: [undefined], search: '', version: 0 });
+
+  const [list, setList] = useState<{
+    page?: AccessPage | undefined; categories: { id: string; label: string }[];
+    loading: boolean; loadFailed: boolean; error: string; notice: string;
+  }>({ categories: [], loading: true, loadFailed: false, error: '', notice: '' });
+
+  const [detail, setDetail] = useState<{
+    openId?: string | undefined; busyId?: string | undefined; cache: Record<string, AccessDetail>;
+    revoking: boolean; revokeError?: { id: string; message: string } | undefined;
+  }>({ cache: {}, revoking: false });
 
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true);
-    setLoadFailed(false);
-    setRevokeError(undefined);
+    setList(prev => ({ ...prev, loading: true, loadFailed: false }));
+    setDetail(prev => ({ ...prev, revokeError: undefined }));
     const params = new URLSearchParams();
-    if (view.category !== 'all') params.set('category', view.category);
-    if (view.query) params.set('query', view.query);
-    if (view.cursor) params.set('cursor', view.cursor);
-    api<AccessPage>('/workspace/access' + (params.size ? '?' + params.toString() : ''), {
-      signal: controller.signal,
-    }).then((result) => {
-      if (controller.signal.aborted) return;
-      setPage(result);
-      setCategories(result.categories);
-    }).catch((failure) => {
-      if (controller.signal.aborted) return;
-      setLoadFailed(true);
-      setError(failureMessage(failure, '无法读取学习记录授权。'));
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
+    if (nav.category !== 'all') params.set('category', nav.category);
+    if (nav.query) params.set('query', nav.query);
+    if (nav.cursor) params.set('cursor', nav.cursor);
+    api<AccessPage>('/workspace/access' + (params.size ? '?' + params : ''), { signal: controller.signal })
+      .then(result => {
+        if (!controller.signal.aborted) {
+          setList(prev => ({ ...prev, page: result, categories: result.categories, loading: false }));
+        }
+      })
+      .catch(failure => {
+        if (!controller.signal.aborted) {
+          setList(prev => ({ ...prev, loading: false, loadFailed: true, error: formatLearnerError(failure, '无法读取学习记录授权。') }));
+        }
+      });
     return () => controller.abort();
-  }, [view, version]);
+  }, [nav.category, nav.query, nav.cursor, nav.version]);
 
-  function applyView(category: string, query: string) {
-    setStack([undefined]);
-    setView({ category, query, cursor: undefined });
-    setOpenId(undefined);
-    setNotice('');
-    setError('');
+  function applyView(category: string, query: string, nextSearch = nav.search) {
+    setNav(prev => ({ ...prev, category, query, cursor: undefined, stack: [undefined], search: nextSearch }));
+    setDetail(prev => ({ ...prev, openId: undefined }));
+    setList(prev => ({ ...prev, notice: '', error: '' }));
   }
 
-  function searchRecords() {
-    applyView(view.category, search.trim());
-  }
-
-  function nextPage() {
-    if (!page?.nextCursor || loading) return;
-    setStack((current) => [...current, page.nextCursor!]);
-    setView((current) => ({ ...current, cursor: page.nextCursor! }));
-  }
-
-  function previousPage() {
-    if (loading || stack.length <= 1) return;
-    const next = stack.slice(0, -1);
-    setStack(next);
-    setView((current) => ({ ...current, cursor: next.at(-1) }));
+  function stepPage(delta: 1 | -1) {
+    if (list.loading) return;
+    if (delta === 1 && list.page?.nextCursor) {
+      const nextCursor = list.page.nextCursor;
+      setNav(prev => ({ ...prev, cursor: nextCursor, stack: [...prev.stack, nextCursor] }));
+    } else if (delta === -1 && nav.stack.length > 1) {
+      const nextStack = nav.stack.slice(0, -1);
+      setNav(prev => ({ ...prev, cursor: nextStack.at(-1), stack: nextStack }));
+    }
   }
 
   async function loadDetail(id: string, offset: number) {
-    setDetailBusy(id);
-    setError('');
+    setDetail(prev => ({ ...prev, busyId: id }));
+    setList(prev => ({ ...prev, error: '' }));
     try {
-      const result = await api<AccessDetail>(
-        '/workspace/access/records/' + encodeURIComponent(id) +
-        '?offset=' + String(offset) + '&limit=6000',
-      );
+      const result = await api<AccessDetail>(`/workspace/access/records/${encodeURIComponent(id)}?offset=${offset}&limit=6000`);
       if (offset === 0) {
-        setPage(current => current && { ...current, items: current.items.map(item =>
-          item.id === id && result.rev >= item.rev ? { ...item, rev: result.rev, teaching: result.teaching, purposes: result.purposes } : item) });
+        setList(prev => prev.page ? {
+          ...prev,
+          page: {
+            ...prev.page,
+            items: prev.page.items.map(item =>
+              item.id === id && result.rev >= item.rev ? { ...item, rev: result.rev, teaching: result.teaching, purposes: result.purposes } : item,
+            ),
+          },
+        } : prev);
       }
-      setDetails((current) => {
-        const previous = current[id];
-        if (previous && previous.rev > result.rev) return current;
-        return {
-          ...current,
-          [id]: previous && offset > 0
-            ? { ...result, text: previous.text + result.text }
-            : result,
-        };
+      setDetail(prev => {
+        const prior = prev.cache[id];
+        if (prior && prior.rev > result.rev) return prev;
+        return { ...prev, cache: { ...prev.cache, [id]: prior && offset > 0 ? { ...result, text: prior.text + result.text } : result } };
       });
     } catch (failure) {
-      setError(failureMessage(failure, '无法读取这条学习记录。'));
+      setList(prev => ({ ...prev, error: formatLearnerError(failure, '无法读取这条学习记录。') }));
     } finally {
-      setDetailBusy((current) => current === id ? undefined : current);
+      setDetail(prev => (prev.busyId === id ? { ...prev, busyId: undefined } : prev));
     }
   }
 
   function toggleDetail(item: AccessItem) {
-    if (openId === item.id) {
-      setOpenId(undefined);
+    if (detail.openId === item.id) {
+      setDetail(prev => ({ ...prev, openId: undefined }));
       return;
     }
-    setOpenId(item.id);
-    if (details[item.id]?.rev !== item.rev) void loadDetail(item.id, 0);
+    setDetail(prev => ({ ...prev, openId: item.id }));
+    if (detail.cache[item.id]?.rev !== item.rev) void loadDetail(item.id, 0);
   }
 
   async function toggleRecordUse(item: AccessItem, use: 'teaching' | 'background-research', nextEnabled: boolean) {
-    if (revoking || loading || loadFailed) return;
-    setRevoking(true);
-    setRevokeError(undefined);
-    setNotice('');
+    if (detail.revoking || list.loading || list.loadFailed) return;
+    setDetail(prev => ({ ...prev, revoking: true, revokeError: undefined }));
+    setList(prev => ({ ...prev, notice: '' }));
     try {
       let nextRev: number;
       let nextTeaching: boolean;
@@ -202,13 +164,10 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
       if (item.type === 'learner.preference') {
         const wantTeaching = use === 'teaching' ? nextEnabled : item.teaching;
         const wantResearch = use === 'background-research' ? nextEnabled : item.purposes.includes('background-research');
-        const receipt = await api<{ ref: { id: string; rev: number } }>(
-          '/memory/preferences/' + encodeURIComponent(item.id),
-          { method: 'POST', body: { action: 'purposes', requestId: requestId(), expectedRev: item.rev, teaching: wantTeaching, research: wantResearch } },
-        );
-        if (!receipt.ref || receipt.ref.id !== item.id || !Number.isSafeInteger(receipt.ref.rev)) {
-          throw new Error('无法核对偏好用途回执。');
-        }
+        const receipt = await api<{ ref: { id: string; rev: number } }>('/memory/preferences/' + encodeURIComponent(item.id), {
+          method: 'POST', body: { action: 'purposes', requestId: requestId(), expectedRev: item.rev, teaching: wantTeaching, research: wantResearch },
+        });
+        if (!receipt.ref || receipt.ref.id !== item.id || !Number.isSafeInteger(receipt.ref.rev)) throw new Error('无法核对偏好用途回执。');
         nextRev = receipt.ref.rev;
         nextTeaching = wantTeaching;
         nextPurposes = ['storage', ...(wantTeaching ? ['teaching'] : []), ...(wantResearch ? ['background-research'] : [])];
@@ -218,29 +177,33 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
           { method: 'PUT', body: { expectedRev: item.rev, enabled: nextEnabled, ...(use === 'background-research' ? { purpose: 'background-research' } : {}) } },
         );
         if (receipt.id !== item.id || !Number.isSafeInteger(receipt.rev) ||
-            (use === 'teaching' ? receipt.teaching !== nextEnabled : receipt.research !== nextEnabled)) {
-          throw new Error('无法核对授权回执。');
-        }
+            (use === 'teaching' ? receipt.teaching !== nextEnabled : receipt.research !== nextEnabled)) throw new Error('无法核对授权回执。');
         nextRev = receipt.rev;
         nextTeaching = receipt.teaching;
-        const without = item.purposes.filter(purpose => purpose !== use);
+        const without = item.purposes.filter(p => p !== use);
         nextPurposes = nextEnabled ? [...without, use] : without;
       }
-      const patch = <T extends AccessItem>(record: T): T => ({ ...record, rev: nextRev, teaching: nextTeaching, purposes: nextPurposes });
-      setPage(current => current && { ...current, items: current.items.map(record => record.id === item.id ? patch(record) : record) });
-      setDetails(current => current[item.id] ? { ...current, [item.id]: patch(current[item.id]!) } : current);
+      const patch = <T extends AccessItem>(r: T): T => ({ ...r, rev: nextRev, teaching: nextTeaching, purposes: nextPurposes });
       const label = use === 'teaching' ? '教学授权' : '后台教研授权';
-      setNotice(nextEnabled ? `已开放「${item.title}」的${label}。` : `已撤回「${item.title}」的${label}。`);
+      setList(prev => ({
+        ...prev,
+        page: prev.page && { ...prev.page, items: prev.page.items.map(r => (r.id === item.id ? patch(r) : r)) },
+        notice: nextEnabled ? `已开放「${item.title}」的${label}。` : `已撤回「${item.title}」的${label}。`,
+      }));
+      setDetail(prev => prev.cache[item.id] ? { ...prev, cache: { ...prev.cache, [item.id]: patch(prev.cache[item.id]!) } } : prev);
       window.dispatchEvent(new Event(latestKey));
     } catch (failure) {
-      setRevokeError({ id: item.id, message: failureMessage(failure, '暂时无法确认授权变更结果。') });
+      setDetail(prev => ({ ...prev, revokeError: { id: item.id, message: formatLearnerError(failure, '暂时无法确认授权变更结果。') } }));
     } finally {
-      setRevoking(false);
+      setDetail(prev => ({ ...prev, revoking: false }));
     }
   }
 
-  const categoryOptions = [{ id: 'all', label: '全部记录' }, ...categories];
-  const busy = loading || revoking;
+  const busy = list.loading || detail.revoking;
+  const reload = () => {
+    setList(prev => ({ ...prev, error: '' }));
+    setNav(prev => ({ ...prev, version: prev.version + 1 }));
+  };
 
   return (
     <section className="access-panel" aria-label="学习记录授权">
@@ -251,61 +214,49 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         <label className="access-search">
           <Icon name="search" />
           <input
-            aria-label="搜索学习记录" value={search} maxLength={120} placeholder="搜索标题或正文"
-            onChange={(event) => setSearch(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter') return;
-              event.preventDefault();
-              searchRecords();
+            aria-label="搜索学习记录" value={nav.search} maxLength={120} placeholder="搜索标题或正文"
+            onChange={e => setNav(prev => ({ ...prev, search: e.target.value }))}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                applyView(nav.category, nav.search.trim());
+              }
             }}
           />
         </label>
-        <button type="button" className="tonal-button" disabled={busy} onClick={searchRecords}>搜索</button>
-        {view.query && (
-          <button type="button" className="text-button" disabled={busy} onClick={() => {
-            setSearch('');
-            applyView(view.category, '');
-          }}>
-            清除搜索
-          </button>
-        )}
+        <button type="button" className="tonal-button" disabled={busy} onClick={() => applyView(nav.category, nav.search.trim())}>搜索</button>
+        {nav.query && <button type="button" className="text-button" disabled={busy} onClick={() => applyView(nav.category, '', '')}>清除搜索</button>}
       </div>
       <label className="access-filter">
         <span>类型</span>
-        <select value={view.category} disabled={busy} onChange={event => applyView(event.target.value, view.query)}>
-          {categoryOptions.map(category => <option key={category.id} value={category.id}>{category.label}</option>)}
+        <select value={nav.category} disabled={busy} onChange={e => applyView(e.target.value, nav.query)}>
+          {[{ id: 'all', label: '全部记录' }, ...list.categories].map(c => <option key={c.id} value={c.id}>{c.label}</option>)}
         </select>
       </label>
 
-      {error && <p role="alert" className="error-text">{error}</p>}
-      {loadFailed && (
-        <button type="button" className="text-button" onClick={() => {
-          setError('');
-          setVersion(current => current + 1);
-        }}>
-          重新读取
-        </button>
-      )}
-      {notice && <p role="status" className="access-notice">{notice}</p>}
-      {loading && !page && <p className="settings-empty" role="status">正在读取学习记录…</p>}
-      {!loading && page?.items.length === 0 && (
-        <p className="settings-empty">{view.query ? '没有匹配的学习记录。' : '还没有可在这里管理的学习记录。'}</p>
+      {list.error && <p role="alert" className="error-text">{list.error}</p>}
+      {list.loadFailed && <button type="button" className="text-button" onClick={reload}>重新读取</button>}
+      {list.notice && <p role="status" className="access-notice">{list.notice}</p>}
+      {list.loading && !list.page && <p className="settings-empty" role="status">正在读取学习记录…</p>}
+      {!list.loading && list.page?.items.length === 0 && (
+        <p className="settings-empty">{nav.query ? '没有匹配的学习记录。' : '还没有可在这里管理的学习记录。'}</p>
       )}
 
-      <ul className="m3e-seg-list" aria-busy={loading}>
-        {(loadFailed ? [] : page?.items)?.map((item) => {
-          const cached = details[item.id];
-          const detail = cached?.rev === item.rev ? cached : undefined;
-          const expanded = openId === item.id;
+      <ul className="m3e-seg-list" aria-busy={list.loading}>
+        {(list.loadFailed ? [] : list.page?.items)?.map(item => {
+          const cached = detail.cache[item.id];
+          const itemDetail = cached?.rev === item.rev ? cached : undefined;
+          const expanded = detail.openId === item.id;
           const hasResearch = item.purposes.includes('background-research');
           const recordHref = '/materials/records/' + item.id;
+          const hasErr = detail.revokeError?.id === item.id;
           return (
             <li className="m3e-seg-item access-record" key={item.id}>
               <div className="access-record-head">
                 <div className="access-record-copy">
                   <div className="access-record-labels">
-                    <span className="access-kind">{item.kind ? entryLabels[item.kind] : categoryLabels[item.category] ?? '记录'}</span>
-                    <span>{authorLabel(item.author)}</span>
+                    <span className="access-kind">{item.kind ? ENTRY_LABELS[item.kind] : CATEGORY_LABELS[item.category] ?? '记录'}</span>
+                    <span>{AUTHOR_LABELS[item.author]}</span>
                   </div>
                   <div className="access-record-title-row"><strong>{item.title}</strong></div>
                   <p>{item.excerpt}</p>
@@ -314,46 +265,42 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
                   </small>
                 </div>
                 <div className="access-record-actions">
-                  {item.eligible && <button type="button" className="text-button"
-                    disabled={busy || revokeError?.id === item.id} onClick={() => void toggleRecordUse(item, 'teaching', !item.teaching)}>
-                    {item.teaching ? hasResearch ? '关闭学习使用' : '改为仅自己看' : '改为用于学习'}
-                  </button>}
+                  {item.eligible && (
+                    <button type="button" className="text-button" disabled={busy || hasErr} onClick={() => void toggleRecordUse(item, 'teaching', !item.teaching)}>
+                      {item.teaching ? (hasResearch ? '关闭学习使用' : '改为仅自己看') : '改为用于学习'}
+                    </button>
+                  )}
                   {teachingPage(item) && <RecordQuestionLink kind="page" record={item} />}
-                  <a className="text-button" href={recordHref} onClick={event => handleInternalLinkClick(event, recordHref, onNavigate, false)}>打开记录</a>
-                  <button type="button" className="text-button" aria-expanded={expanded} onClick={() => toggleDetail(item)}>
-                    {expanded ? '收起' : '查看授权'}
-                  </button>
+                  <a className="text-button" href={recordHref} onClick={e => handleInternalLinkClick(e, recordHref, onNavigate, false)}>打开记录</a>
+                  <button type="button" className="text-button" aria-expanded={expanded} onClick={() => toggleDetail(item)}>{expanded ? '收起' : '查看授权'}</button>
                 </div>
               </div>
-              {revokeError?.id === item.id && (
+              {hasErr && (
                 <div className="access-revoke-error">
-                  <p className="error-text" role="alert">{revokeError.message}</p>
-                  <button type="button" className="text-button" disabled={busy}
-                    onClick={() => setVersion(current => current + 1)}>刷新用途</button>
+                  <p className="error-text" role="alert">{detail.revokeError!.message}</p>
+                  <button type="button" className="text-button" disabled={busy} onClick={reload}>刷新用途</button>
                 </div>
               )}
               {expanded && (
                 <div className="access-detail">
-                  {detail ? (
+                  {itemDetail ? (
                     <>
-                      <p className="access-record-text">{detail.text}</p>
-                      {detail.nextOffset !== null && (
-                        <button type="button" className="text-button" disabled={revoking || detailBusy === item.id}
-                          onClick={() => void loadDetail(item.id, detail.nextOffset!)}>
-                          {detailBusy === item.id ? '读取中…' : '继续读取全文'}
+                      <p className="access-record-text">{itemDetail.text}</p>
+                      {itemDetail.nextOffset !== null && (
+                        <button type="button" className="text-button" disabled={detail.revoking || detail.busyId === item.id} onClick={() => void loadDetail(item.id, itemDetail.nextOffset!)}>
+                          {detail.busyId === item.id ? '读取中…' : '继续读取全文'}
                         </button>
                       )}
                     </>
                   ) : (
                     <p className="settings-empty" role="status">
-                      {detailBusy === item.id ? '正在读取全文…' : (
+                      {detail.busyId === item.id ? '正在读取全文…' : (
                         <button type="button" className="text-button" onClick={() => void loadDetail(item.id, 0)}>重试读取全文</button>
                       )}
                     </p>
                   )}
                   {item.eligible && RESEARCH_ELIGIBLE_TYPES.has(item.type) && (
-                    <button type="button" className="text-button" disabled={busy || revokeError?.id === item.id}
-                      aria-pressed={hasResearch} onClick={() => void toggleRecordUse(item, 'background-research', !hasResearch)}>
+                    <button type="button" className="text-button" disabled={busy || hasErr} aria-pressed={hasResearch} onClick={() => void toggleRecordUse(item, 'background-research', !hasResearch)}>
                       {hasResearch ? '关闭后台整理' : '允许后台整理'}
                     </button>
                   )}
@@ -364,11 +311,11 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         })}
       </ul>
 
-      {(stack.length > 1 || page?.nextCursor) && (
+      {(nav.stack.length > 1 || list.page?.nextCursor) && (
         <div className="access-pagination">
-          <button type="button" className="text-button" disabled={busy || stack.length <= 1} onClick={previousPage}>上一页</button>
-          <span>第 {stack.length} 页</span>
-          <button type="button" className="text-button" disabled={busy || !page?.nextCursor} onClick={nextPage}>下一页</button>
+          <button type="button" className="text-button" disabled={busy || nav.stack.length <= 1} onClick={() => stepPage(-1)}>上一页</button>
+          <span>第 {nav.stack.length} 页</span>
+          <button type="button" className="text-button" disabled={busy || !list.page?.nextCursor} onClick={() => stepPage(1)}>下一页</button>
         </div>
       )}
     </section>

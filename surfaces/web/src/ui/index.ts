@@ -11,7 +11,7 @@ export { Disclosure } from './Disclosure';
 export { isImeComposing, usePersistentDraft } from './ime';
 export { runOptimisticUndoAction, showUndoToast } from './UndoToast';
 export { JumpToLatestButton, useAutoScrollFeed } from './useAutoScrollFeed';
-export { useLiveResource } from './useLiveResource';
+export { useLiveResource, type LiveResourceState } from './useLiveResource';
 export type { UnifiedCaptureResult } from './UnifiedCaptureSheet';
 export {
   StudyObjectChips,

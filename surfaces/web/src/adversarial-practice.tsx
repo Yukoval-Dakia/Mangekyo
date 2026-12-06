@@ -1,70 +1,36 @@
 import { useCallback, useRef, useState } from 'react';
-import { requestId, runAdversarialActivity } from './api';
+import { formatLearnerError, requestId, runAdversarialActivity } from './api';
+import { isUlid } from './shared/safe-values';
 
-const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const validUlid = (value: string | undefined): string | undefined =>
-  value && ULID_RE.test(value.trim()) ? value.trim() : undefined;
-
-export type SpotTheFlawResponse = {
-  readonly activity: {
-    readonly kind: 'spot_the_flaw';
-    readonly title: string;
-    readonly prompt: string;
-    readonly flawedSteps: readonly { readonly stepNumber: number; readonly statement: string }[];
-    readonly plausibleConclusion: string;
-    readonly checkpoint: {
-      readonly flawedStepNumber: number;
-      readonly divergencePoint: string;
-      readonly hiddenTrapReason: string;
-      readonly correctionDirection: string;
-    };
+type SpotActivity = {
+  readonly kind: 'spot_the_flaw';
+  readonly title: string;
+  readonly prompt: string;
+  readonly flawedSteps: readonly { readonly stepNumber: number; readonly statement: string }[];
+  readonly plausibleConclusion: string;
+  readonly checkpoint: {
+    readonly flawedStepNumber: number;
+    readonly divergencePoint: string;
+    readonly hiddenTrapReason: string;
+    readonly correctionDirection: string;
   };
 };
 
-export type MasteryBridgeResponse = {
-  readonly analogy: {
-    readonly kind: 'mastery_bridge';
-    readonly targetConceptTitle: string;
-    readonly anchorTitle: string;
-    readonly headline: string;
-    readonly bridgeExplanation: string;
-    readonly structuralMappings: readonly {
-      readonly anchorElement: string;
-      readonly targetElement: string;
-      readonly whyItMaps: string;
-    }[];
-    readonly analogyLimits: readonly string[];
-    readonly quickCheckPrompt: string;
-  };
+type BridgeAnalogy = {
+  readonly kind: 'mastery_bridge';
+  readonly targetConceptTitle: string;
+  readonly anchorTitle: string;
+  readonly headline: string;
+  readonly bridgeExplanation: string;
+  readonly structuralMappings: readonly { readonly anchorElement: string; readonly targetElement: string; readonly whyItMaps: string }[];
+  readonly analogyLimits: readonly string[];
+  readonly quickCheckPrompt: string;
 };
 
-export function requestSpotTheFlaw(input: {
-  readonly questionId?: string;
-  readonly attemptId?: string;
-  readonly conceptId?: string;
-  readonly requestId?: string;
-}) {
-  return runAdversarialActivity<SpotTheFlawResponse>({
-    requestId: input.requestId ?? requestId(),
-    kind: 'spot_the_flaw',
-    ...(input.questionId ? { questionId: input.questionId } : {}),
-    ...(input.attemptId ? { attemptId: input.attemptId } : {}),
-    ...(input.conceptId ? { conceptId: input.conceptId } : {}),
-  });
-}
-
-export function requestMasteryBridge(input: {
-  readonly targetConceptId: string;
-  readonly learnerStickingPoint?: string;
-  readonly requestId?: string;
-}) {
-  return runAdversarialActivity<MasteryBridgeResponse>({
-    requestId: input.requestId ?? requestId(),
-    kind: 'mastery_bridge',
-    targetConceptId: input.targetConceptId,
-    ...(input.learnerStickingPoint ? { learnerStickingPoint: input.learnerStickingPoint } : {}),
-  });
-}
+const validUlid = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
+  return trimmed && isUlid(trimmed) ? trimmed : undefined;
+};
 
 export type AdversarialPracticeProps = {
   readonly itemId?: string | undefined;
@@ -84,14 +50,14 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
   const reqSeqRef = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [spot, setSpot] = useState<SpotTheFlawResponse['activity'] | null>(null);
-  const [bridge, setBridge] = useState<MasteryBridgeResponse['analogy'] | null>(null);
+  const [spot, setSpot] = useState<SpotActivity | null>(null);
+  const [bridge, setBridge] = useState<BridgeAnalogy | null>(null);
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const [rationale, setRationale] = useState('');
   const [revealed, setRevealed] = useState(false);
 
-  const loadSpot = useCallback(async () => {
-    if (busy || !canSpot) return;
+  const loadActivity = useCallback(async (kind: 'spot' | 'bridge') => {
+    if (busy || (kind === 'spot' ? !canSpot : !validConceptId)) return;
     const seq = ++reqSeqRef.current;
     setBusy(true);
     setError(null);
@@ -101,44 +67,30 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
     setRationale('');
     setRevealed(false);
     try {
-      const res = await requestSpotTheFlaw({
-        ...(validQuestionId ? { questionId: validQuestionId } : {}),
-        ...(validAttemptId ? { attemptId: validAttemptId } : {}),
-      });
-      if (reqSeqRef.current !== seq) return;
-      setSelectedStep(null);
-      setRationale('');
-      setRevealed(false);
-      setSpot(res.activity);
+      if (kind === 'spot') {
+        const res = await runAdversarialActivity<{ readonly activity: SpotActivity }>({
+          requestId: requestId(),
+          kind: 'spot_the_flaw',
+          ...(validQuestionId ? { questionId: validQuestionId } : {}),
+          ...(validAttemptId ? { attemptId: validAttemptId } : {}),
+        });
+        if (reqSeqRef.current === seq) setSpot(res.activity);
+      } else {
+        const res = await runAdversarialActivity<{ readonly analogy: BridgeAnalogy }>({
+          requestId: requestId(),
+          kind: 'mastery_bridge',
+          targetConceptId: validConceptId!,
+        });
+        if (reqSeqRef.current === seq) setBridge(res.analogy);
+      }
     } catch (err) {
-      if (reqSeqRef.current !== seq) return;
-      setError(err instanceof Error && err.message ? err.message : '暂时无法生成伪解答挑错练习。');
+      if (reqSeqRef.current === seq) {
+        setError(formatLearnerError(err, kind === 'spot' ? '暂时无法生成伪解答挑错练习。' : '暂时无法生成旧稳概念桥接类比。'));
+      }
     } finally {
       if (reqSeqRef.current === seq) setBusy(false);
     }
-  }, [busy, canSpot, validAttemptId, validQuestionId]);
-
-  const loadBridge = useCallback(async () => {
-    if (busy || !validConceptId) return;
-    const seq = ++reqSeqRef.current;
-    setBusy(true);
-    setError(null);
-    setSpot(null);
-    setBridge(null);
-    setSelectedStep(null);
-    setRationale('');
-    setRevealed(false);
-    try {
-      const res = await requestMasteryBridge({ targetConceptId: validConceptId });
-      if (reqSeqRef.current !== seq) return;
-      setBridge(res.analogy);
-    } catch (err) {
-      if (reqSeqRef.current !== seq) return;
-      setError(err instanceof Error && err.message ? err.message : '暂时无法生成旧稳概念桥接类比。');
-    } finally {
-      if (reqSeqRef.current === seq) setBusy(false);
-    }
-  }, [busy, validConceptId]);
+  }, [busy, canSpot, validAttemptId, validConceptId, validQuestionId]);
 
   if (!canSpot && !canBridge) return null;
 
@@ -146,12 +98,12 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
     <section className="study-cards" aria-label="反向挑错与旧稳桥接练习">
       <div className="study-actions">
         {canSpot && (
-          <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadSpot()}>
+          <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadActivity('spot')}>
             {busy ? '准备中…' : '看一份错解来挑错'}
           </button>
         )}
         {canBridge && (
-          <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadBridge()}>
+          <button type="button" className="tonal-button" disabled={busy} onClick={() => void loadActivity('bridge')}>
             {busy ? '准备中…' : '用学过的概念类比'}
           </button>
         )}
@@ -164,16 +116,11 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
           <h4>{spot.title}</h4>
           <p>{spot.prompt}</p>
           <ol>
-            {spot.flawedSteps.map((step) => (
+            {spot.flawedSteps.map(step => (
               <li key={step.stepNumber}>
                 <label>
-                  <input
-                    type="radio"
-                    name="spot-flaw-step"
-                    checked={selectedStep === step.stepNumber}
-                    disabled={revealed}
-                    onChange={() => setSelectedStep(step.stepNumber)}
-                  />{' '}
+                  <input type="radio" name="spot-flaw-step" checked={selectedStep === step.stepNumber} disabled={revealed}
+                    onChange={() => setSelectedStep(step.stepNumber)} />{' '}
                   第 {step.stepNumber} 步：{step.statement}
                 </label>
               </li>
@@ -182,20 +129,8 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
           <p>伪解答结论：{spot.plausibleConclusion}</p>
           {!revealed ? (
             <div>
-              <textarea
-                rows={2}
-                placeholder="先锁定可疑步骤并写下你的判断依据，再揭晓漏洞…"
-                value={rationale}
-                onChange={(event) => setRationale(event.target.value)}
-              />
-              <button
-                type="button"
-                className="primary-button"
-                disabled={selectedStep === null}
-                onClick={() => setRevealed(true)}
-              >
-                锁定判断并揭晓漏洞
-              </button>
+              <textarea rows={2} placeholder="先锁定可疑步骤并写下你的判断依据，再揭晓漏洞…" value={rationale} onChange={e => setRationale(e.target.value)} />
+              <button type="button" className="primary-button" disabled={selectedStep === null} onClick={() => setRevealed(true)}>锁定判断并揭晓漏洞</button>
             </div>
           ) : (
             <div role="status">
@@ -216,20 +151,14 @@ export function AdversarialPracticeCard({ itemId, questionId, attemptId, concept
 
       {bridge && (
         <div>
-          <h4>
-            {bridge.headline}（借助已稳固概念「{bridge.anchorTitle}」）
-          </h4>
+          <h4>{bridge.headline}（借助已稳固概念「{bridge.anchorTitle}」）</h4>
           <p>{bridge.bridgeExplanation}</p>
           <ul>
             {bridge.structuralMappings.map((item, idx) => (
-              <li key={idx}>
-                {item.anchorElement} → {item.targetElement}（{item.whyItMaps}）
-              </li>
+              <li key={idx}>{item.anchorElement} → {item.targetElement}（{item.whyItMaps}）</li>
             ))}
           </ul>
-          {bridge.analogyLimits.length > 0 && (
-            <p>类比边界：{bridge.analogyLimits.join('；')}</p>
-          )}
+          {bridge.analogyLimits.length > 0 && <p>类比边界：{bridge.analogyLimits.join('；')}</p>}
           <p>自检问题：{bridge.quickCheckPrompt}</p>
         </div>
       )}

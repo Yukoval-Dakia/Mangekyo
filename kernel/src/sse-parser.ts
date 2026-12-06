@@ -8,29 +8,23 @@ export const SSE_RESPONSE_HEADERS = {
 
 export type SseFrame = { readonly event: string; readonly id?: string; readonly retry?: number; readonly data: string };
 export type SseParseErrorCode = 'missing_body' | 'stream_too_large' | 'frame_too_large' | 'line_too_large' | 'incomplete_event' | 'aborted';
-
-export class SseParseError extends Error {
-  readonly code: SseParseErrorCode;
-  constructor(code: SseParseErrorCode, message: string) {
-    super(message);
-    this.name = 'SseParseError';
-    this.code = code;
-  }
-}
-
 export type SseParserOptions = { readonly maxFrameBytes?: number; readonly maxLineBytes?: number; readonly ignoreEmptyData?: boolean };
 export type ReadSseOptions = SseParserOptions & {
-  readonly maxStreamBytes?: number;
-  readonly onActivity?: () => void;
-  readonly signal?: AbortSignal;
-  readonly strictEof?: boolean;
+  readonly maxStreamBytes?: number; readonly onActivity?: () => void; readonly signal?: AbortSignal; readonly strictEof?: boolean;
 };
 export type SseFrameCallback = (frame: SseFrame) => boolean | void | Promise<boolean | void>;
 
-const encoder = new TextEncoder();
-const utf8Bytes = (text: string): number => encoder.encode(text).byteLength;
+export class SseParseError extends Error {
+  constructor(readonly code: SseParseErrorCode, message: string) {
+    super(message);
+    this.name = 'SseParseError';
+  }
+}
 
-export const formatSseComment = (comment = 'keepalive'): string => `: ${comment.replace(/[\r\n]+/g, ' ')}\n\n`;
+const encoder = new TextEncoder();
+const utf8Bytes = (text: string) => encoder.encode(text).byteLength;
+
+export const formatSseComment = (comment = 'keepalive') => `: ${comment.replace(/[\r\n]+/g, ' ')}\n\n`;
 
 export function formatSseFrame(input: { readonly event?: string; readonly id?: string | number; readonly data: unknown; readonly retryMs?: number }): string {
   let out = '';
@@ -62,7 +56,10 @@ function createFieldAccumulator(options: SseParserOptions) {
     frameBytes = 0;
   };
   const takeFrame = (): SseFrame | null => {
-    if (dataLines.length === 0) { reset(); return null; }
+    if (!dataLines.length) {
+      reset();
+      return null;
+    }
     const data = dataLines.join('\n');
     const frame: SseFrame = { event: eventName, data, ...(eventId !== undefined ? { id: eventId } : {}), ...(retry !== undefined ? { retry } : {}) };
     reset();
@@ -90,20 +87,17 @@ function createFieldAccumulator(options: SseParserOptions) {
 export function createSseParser(onFrame: SseFrameCallback, options: SseParserOptions = {}) {
   const maxLineBytes = options.maxLineBytes ?? options.maxFrameBytes ?? Number.POSITIVE_INFINITY;
   const acc = createFieldAccumulator(options);
-  let line = '';
-  let lineBytes = 0;
-  let pendingCr = false;
-  let stopped = false;
+  let line = '', lineBytes = 0, pendingCr = false, stopped = false;
 
   const emitLine = async (completed: string) => {
     const frame = acc.acceptLine(completed);
     if (frame && (await onFrame(frame)) === true) stopped = true;
   };
   const takeLine = () => {
-    const c = line;
+    const completed = line;
     line = '';
     lineBytes = 0;
-    return c;
+    return completed;
   };
   const appendPart = (piece: string) => {
     lineBytes += utf8Bytes(piece);
@@ -119,7 +113,10 @@ export function createSseParser(onFrame: SseFrameCallback, options: SseParserOpt
         pendingCr = false;
         await emitLine(takeLine());
         if (stopped) return true;
-        if (ch === '\n') { segStart = i + 1; continue; }
+        if (ch === '\n') {
+          segStart = i + 1;
+          continue;
+        }
       }
       if (ch === '\r' || ch === '\n') {
         if (i > segStart) appendPart(chunk.slice(segStart, i));
@@ -150,7 +147,6 @@ export function createSseParser(onFrame: SseFrameCallback, options: SseParserOpt
     const trailing = acc.takeFrame();
     if (trailing && (await onFrame(trailing)) === true) stopped = true;
   }
-
   return { feed, flush, isStopped: () => stopped };
 }
 
@@ -176,14 +172,7 @@ export async function readSseFrames(response: Response, onFrame: SseFrameCallbac
   const parser = createSseParser(onFrame, options);
   let totalBytes = 0;
   const onAbort = () => { void reader.cancel().catch(() => undefined); };
-  if (options.signal) {
-    if (options.signal.aborted) {
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-      throw new SseParseError('aborted', 'SSE stream aborted');
-    }
-    options.signal.addEventListener('abort', onAbort, { once: true });
-  }
+  options.signal?.addEventListener('abort', onAbort, { once: true });
   try {
     while (!parser.isStopped()) {
       if (options.signal?.aborted) throw new SseParseError('aborted', 'SSE stream aborted');

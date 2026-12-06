@@ -9,10 +9,8 @@
     "./first-turn-jit": "./first-turn-jit.ts",
     "./http": "./http.ts",
     "./hypothesis-object": "./hypothesis-object.ts",
-    "./intake-image": "./intake-image.ts",
     "./learning-sdk": "./learning-sdk.ts",
     "./learning-tools": "./learning-tools.ts",
-    "./memory": "./memory.ts",
     "./memory-claims": "./memory-claims.ts",
     "./memory-gateway": "./memory-gateway.ts",
     "./memory-management": "./memory-management.ts",
@@ -27,7 +25,6 @@
     "./turn-memory": "./turn-memory.ts",
     "./workspace-access": "./workspace-access.ts",
     "./workspace-agent": "./workspace-agent.ts",
-    "./workspace-open": "./workspace-open.ts",
     "./workspace-receipts": "./workspace-receipts.ts"
   },
   "dependencies": {

@@ -9,9 +9,10 @@ import { assetType } from '../../modules/content/asset.ts';
 import { knowledgeEdgeType, workspaceEntryType } from '../../modules/content/knowledge-edge.ts';
 import { registerStudioService, requireService, type StudioCrossDomainServices } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { openKnowledgeEdge } from '../knowledge/knowledge-graph.ts';
 import { readStudioExternalSource } from '../host-core/external-source-host.ts';
+import { openKnowledgeEdge } from '../knowledge/knowledge-graph.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { isResearchUnavailable } from './research-shared.ts';
 import { readPosttestIssuance, type PosttestFactReader } from './retention-posttest.ts';
 
 export const retentionPurpose = retentionTeachingPurpose;
@@ -45,21 +46,16 @@ export function selectedWorkbookRead(
   };
 }
 
-async function trackSource(
-  tx: ReadTransaction, read: PosttestFactReader, reference: string | SourceRefV1, as: string, maySend: WorkspaceSourceRecipient,
-) {
+async function trackSource(tx: ReadTransaction, read: PosttestFactReader, reference: string | SourceRefV1, as: string, maySend: WorkspaceSourceRecipient) {
   const opened: Parameters<SourceTrack>[] = [];
   const source = await resolveSource(tx, reference, { recipient: 'workspace', purpose: as, maySend, track: (...w) => opened.push(w) });
   if (!source) throw new FactReadDeniedError('changed', '冻结题项的来源当前不可用。');
-  for (const [fact, mode] of opened) {
-    await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
-  }
+  for (const [fact, mode] of opened) await read.fact(fact.ref.id, mode === 'following' ? { mode } : { mode: 'pinned', rev: fact.ref.rev });
   return source;
 }
 
 export function studioWorkbookEvidence(
-  as: string,
-  maySend: WorkspaceSourceRecipient,
+  as: string, maySend: WorkspaceSourceRecipient,
   readIssuance: typeof readPosttestIssuance = (...args) => readPosttestIssuance(...args),
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
   services?: StudioCrossDomainServices,
@@ -69,19 +65,16 @@ export function studioWorkbookEvidence(
     trackSource: (tx, read, ref) => trackSource(tx, read, ref, as, maySend),
     async reopenCapsule(tx, read, basis) {
       const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
-      if (!await reopenControlledHelpBasis(teaching, tx.learner, basis) || !await reopenControlledHelpBasis(read, tx.learner, basis))
+      if (!await reopenControlledHelpBasis(teaching, tx.learner, basis) || !await reopenControlledHelpBasis(read, tx.learner, basis)) {
         throw new FactReadDeniedError('changed', '受控帮助见证已变化。');
+      }
     },
     openEdge: (tx, id) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend }),
     readPosttestIssuance: readIssuance,
-    readFormalAssessment: ((tx, ...args) =>
-      requireService(services, 'readSavedWorkbookAssessment')(tx, ...args)) as FormalReader,
+    readFormalAssessment: ((tx, ...args) => requireService(services, 'readSavedWorkbookAssessment')(tx, ...args)) as FormalReader,
     createRead: tx => createCommandReadContext(tx, as),
-    unavailable: isFactUnavailable,
-    unavailableRelease: error => error instanceof RequestError || isFactUnavailable(error),
-    reject: (status, message) => new RequestError(status, message),
-    edgeType: knowledgeEdgeType,
-    questionType,
+    unavailable: isFactUnavailable, unavailableRelease: isResearchUnavailable,
+    reject: (status, message) => new RequestError(status, message), edgeType: knowledgeEdgeType, questionType,
   });
 }
 

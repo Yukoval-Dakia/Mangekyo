@@ -46,6 +46,7 @@
     "./views/archetype-folding": "./views/archetype-folding.ts"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*"
   }
 }

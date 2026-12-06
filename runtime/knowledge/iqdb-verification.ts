@@ -2,18 +2,12 @@ import { openLocalQuestionVerifiers } from '../../executors/teaching/iqdb-local-
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.ts';
-import {
-  createPropagationHooks, FactNotFoundError, guardAccess, readSlotStatus, revalidateManifest,
-  type Db, type DbTransaction, type ReadContext, type ReadTransaction,
-} from '../../kernel/src/host-api.ts';
+import { createPropagationHooks, FactNotFoundError, guardAccess, readSlotStatus, revalidateManifest, type Db, type DbTransaction, type ReadContext, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../kernel/src/work/index.ts';
 import deriver from '../../modules/content/derivers/question-verification.ts';
 import { bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps } from '../../modules/content/question-effects.ts';
 import { parseQuestionVerificationKey, readQuestionState } from '../../modules/content/question-state.ts';
-import {
-  gather, questionVerificationEffectResult, questionVerificationKey, questionVerificationType, settle,
-  type QuestionVerificationEffectReceipt,
-} from '../../modules/content/question-verification.ts';
+import { gather, questionVerificationEffectResult, questionVerificationKey, questionVerificationType, settle, type QuestionVerificationEffectReceipt } from '../../modules/content/question-verification.ts';
 import { purpose, studioHost } from '../host-core/identity.ts';
 
 const policy: CandidatePolicy = { slot: { type: questionVerificationType }, deriver: deriver.name, purpose };
@@ -23,8 +17,8 @@ type QuestionVersion = NonNullable<ReturnType<typeof parseQuestionVerificationKe
 export async function openLocalQuestionEffects(setting?: string) {
   if (!setting) return undefined;
   try {
-    const targets = await openLocalQuestionVerifiers(setting, verificationSteps.map(step => step.stepKey));
-    if (!independentQuestionExecutions([...targets.values()].map(target => target.execution))) throw new Error('多个核验步骤使用了同一可执行模块。');
+    const targets = await openLocalQuestionVerifiers(setting, verificationSteps.map(s => s.stepKey));
+    if (!independentQuestionExecutions([...targets.values()].map(t => t.execution))) throw new Error('多个核验步骤使用了同一可执行模块。');
     return targets;
   } catch {
     console.error('题库独立核验不可用。请为三次求解和契约验收分别配置本机核验模块。');
@@ -43,28 +37,22 @@ export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContex
 
 export async function enqueueQuestionVerification(tx: DbTransaction, version: QuestionVersion) {
   const slotKey = questionVerificationKey(version);
-  const order = { slotType: questionVerificationType, slotKey, deriver: policy.deriver };
-  if (await readSlotStatus(tx, order.slotType, slotKey)) return;
-  await tx.withLearnerWrite(tick => requestCatalogedWork(tx, tick, order, JSON.stringify(version)));
+  if (await readSlotStatus(tx, questionVerificationType, slotKey)) return;
+  await tx.withLearnerWrite(tick => requestCatalogedWork(tx, tick, { slotType: questionVerificationType, slotKey, deriver: policy.deriver }, JSON.stringify(version)));
 }
 
-export async function executeQuestionVerification(db: Db, ref: WorkRef, host: Awaited<ReturnType<typeof openLocalQuestionEffects>>, terminal = false) {
-  if (!host || terminal) {
-    await failWork(db, ref);
-    return;
-  }
-  const learnerHost = studioHost(db), scope = { learner: learnerHost.learner, purpose };
+export async function executeQuestionVerification(db: Db, ref: WorkRef, host: Awaited<ReturnType<typeof openLocalQuestionEffects>>, terminal = false): Promise<void> {
+  if (!host || terminal) return void (await failWork(db, ref));
+  const learnerHost = studioHost(db);
+  const scope = { learner: learnerHost.learner, purpose };
   const work = await learnerHost.snapshot(tx => readReadyWork(tx, ref));
   if (!work || work.deriver !== policy.deriver || work.slotType !== policy.slot.type) return;
   const version = parseQuestionVerificationKey(work.slotKey);
-  if (!version) {
-    await failWork(db, ref);
-    return;
-  }
+  if (!version) return void (await failWork(db, ref));
   const snapshot = await gatherSnapshot(db, scope, async ctx => {
     if ((await readQuestionState(ctx.read, version.id)).state.recheck !== version.recheck) throw new FactNotFoundError('题目复验代次已变。');
     const plan = await gather(ctx, version);
-    return { ...plan, effects: plan.effects.map(request => bindQuestionExecution(request, host.get(request.stepKey)!.execution)) };
+    return { ...plan, effects: plan.effects.map(req => bindQuestionExecution(req, host.get(req.stepKey)!.execution)) };
   });
   const sealed = await sealCandidate(db, ref, policy, snapshot);
   if (sealed.kind !== 'sealed') return;
@@ -78,7 +66,7 @@ export async function executeQuestionVerification(db: Db, ref: WorkRef, host: Aw
   for (const { request, target } of targets) {
     if (!target) throw new Error('缺少已封存的核验模块。');
     const authorize = async (tx: ReadTransaction) => {
-      if (!await readReadyWork(tx, ref) || (await revalidateManifest(tx, sealed.manifest)).kind !== 'valid') throw new FactNotFoundError('核验依据已变化。');
+      if (!(await readReadyWork(tx, ref)) || (await revalidateManifest(tx, sealed.manifest)).kind !== 'valid') throw new FactNotFoundError('核验依据已变化。');
       for (const input of sealed.manifest.inputs) {
         if (input.kind !== 'fact') throw new Error('核验依据必须是已打开的事实。');
         await guardAccess(tx, input, { purpose, maySend: () => true });

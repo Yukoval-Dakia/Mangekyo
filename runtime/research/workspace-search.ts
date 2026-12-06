@@ -15,16 +15,12 @@ export {
 } from '../../modules/activity/workspace-search.ts';
 
 const shortHash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
+export const workspaceResult = (source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) =>
+  projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);
 
-export function workspaceResult(source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) {
-  return projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);
-}
-
-export function searchWorkspaceRecords(tx: ReadTransaction, criteria: SearchQuery, access: SourceAccess, semantic?: WorkspaceCandidateChannel) {
-  return runWorkspaceSearch(tx, criteria, {
-    purpose: sourcePurpose(access),
-    recipient: access.recipient,
-    syntheticIds: [...syntheticStudyRecords],
+export const searchWorkspaceRecords = (tx: ReadTransaction, criteria: SearchQuery, access: SourceAccess, semantic?: WorkspaceCandidateChannel) =>
+  runWorkspaceSearch(tx, criteria, {
+    purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords],
     async resolve(id) {
       const opened: Parameters<SourceTrack>[] = [];
       const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) });
@@ -32,8 +28,5 @@ export function searchWorkspaceRecords(tx: ReadTransaction, criteria: SearchQuer
       const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
       return { source, ...(fact ? { fact } : {}), opened };
     },
-    track: witness => access.track?.(...witness),
-    excerpt: sourceSearchExcerpt,
-    shortHash,
+    track: witness => access.track?.(...witness), excerpt: sourceSearchExcerpt, shortHash,
   }, semantic);
-}

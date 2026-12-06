@@ -2,14 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { formatSseComment, formatSseFrame, SSE_RESPONSE_HEADERS } from './sse-parser.ts';
 
 export type SseWriterOptions = {
-  readonly keepaliveMs?: number;
-  readonly retryMs?: number;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly keepaliveComment?: string;
-  readonly onKeepalive?: () => void;
-  readonly onClose?: () => void;
+  readonly keepaliveMs?: number; readonly retryMs?: number; readonly headers?: Readonly<Record<string, string>>;
+  readonly keepaliveComment?: string; readonly onKeepalive?: () => void; readonly onClose?: () => void;
 };
-
 export interface SseWriter {
   write(chunk: string): Promise<boolean>;
   writeFrame(input: { readonly event?: string; readonly id?: string | number; readonly data: unknown }): Promise<boolean>;
@@ -18,12 +13,13 @@ export interface SseWriter {
   isClosed(): boolean;
   readonly closed: Promise<void>;
 }
+export type SequencedSseEvent = { readonly seq: number; readonly event: string; readonly data: unknown };
 
 export function createSseWriter(req: IncomingMessage | undefined, res: ServerResponse, options: SseWriterOptions = {}): SseWriter {
-  const keepaliveMs = options.keepaliveMs ?? 15_000;
   let closed = false;
   let resolveClosed!: () => void;
   const closedPromise = new Promise<void>(resolve => { resolveClosed = resolve; });
+  const isClosed = () => closed || res.writableEnded || res.destroyed;
 
   const cleanup = () => {
     if (closed) return;
@@ -46,14 +42,14 @@ export function createSseWriter(req: IncomingMessage | undefined, res: ServerRes
   res.once('close', cleanup);
 
   const keepalive = setInterval(() => {
-    if (closed || res.writableEnded || res.destroyed) return;
+    if (isClosed()) return;
     if (!res.writableNeedDrain) res.write(formatSseComment(options.keepaliveComment ?? 'keepalive'));
     options.onKeepalive?.();
-  }, keepaliveMs);
+  }, options.keepaliveMs ?? 15_000);
   keepalive.unref?.();
 
   async function write(chunk: string): Promise<boolean> {
-    if (closed || res.writableEnded || res.destroyed) return false;
+    if (isClosed()) return false;
     if (res.write(chunk)) return true;
     await new Promise<void>(resolve => {
       const ready = () => {
@@ -63,32 +59,31 @@ export function createSseWriter(req: IncomingMessage | undefined, res: ServerRes
       };
       res.once('drain', ready).once('close', ready);
     });
-    return !closed && !res.writableEnded && !res.destroyed;
+    return !isClosed();
   }
 
   return {
     write,
     writeFrame: input => write(formatSseFrame(input)),
     end(finalChunk?: string) {
-      const canWrite = !closed && !res.writableEnded && !res.destroyed;
+      const canWrite = !isClosed();
       cleanup();
       if (canWrite) {
         if (finalChunk !== undefined) res.end(finalChunk);
         else res.end();
       }
     },
-    destroy() { cleanup(); if (!res.destroyed) res.destroy(); },
-    isClosed: () => closed || res.writableEnded || res.destroyed,
+    destroy() {
+      cleanup();
+      if (!res.destroyed) res.destroy();
+    },
+    isClosed,
     closed: closedPromise,
   };
 }
 
-export type SequencedSseEvent = { readonly seq: number; readonly event: string; readonly data: unknown };
-
 export async function streamSequencedEvents<TEvent extends SequencedSseEvent>(options: {
-  readonly req?: IncomingMessage;
-  readonly res: ServerResponse;
-  readonly afterSeq?: number;
+  readonly req?: IncomingMessage; readonly res: ServerResponse; readonly afterSeq?: number;
   readonly initialFrame?: { readonly event: string; readonly data: unknown; readonly id?: string | number };
   readonly readHistory: (afterSeq: number) => Promise<readonly TEvent[]>;
   readonly subscribeLive: (onEvent: (ev: TEvent) => void, onReconnect?: () => void) => () => void;
@@ -111,27 +106,26 @@ export async function streamSequencedEvents<TEvent extends SequencedSseEvent>(op
     },
   });
 
+  const frameOf = (ev: TEvent) => formatSseFrame({ event: ev.event, data: ev.data, ...(ev.seq > 0 ? { id: ev.seq } : {}) });
   const writeOne = async (item: TEvent) => {
     if (writer.isClosed()) return;
     if (item.seq > 0) {
       if (item.seq <= lastSent) return;
       lastSent = item.seq;
     }
-    const frame = formatSseFrame({ event: item.event, data: item.data, ...(item.seq > 0 ? { id: item.seq } : {}) });
-    if (options.isTerminalEvent(item)) writer.end(frame);
-    else await writer.write(frame);
+    if (options.isTerminalEvent(item)) writer.end(frameOf(item));
+    else await writer.write(frameOf(item));
   };
-
+  const fillGap = async (targetSeq: number) => {
+    if (targetSeq <= lastSent + 1) return;
+    for (const item of await options.readHistory(lastSent)) {
+      if (item.seq < targetSeq) await writeOne(item);
+    }
+  };
   const enqueueEvent = (ev: TEvent) => {
     writeChain = writeChain.then(async () => {
-      if (writer.isClosed()) return;
-      if (ev.seq > 0 && ev.seq <= lastSent) return;
-      if (ev.seq > lastSent + 1) {
-        const missing = await options.readHistory(lastSent);
-        for (const item of missing) {
-          if (item.seq < ev.seq) await writeOne(item);
-        }
-      }
+      if (writer.isClosed() || (ev.seq > 0 && ev.seq <= lastSent)) return;
+      await fillGap(ev.seq);
       await writeOne(ev);
     }).catch(() => undefined);
   };
@@ -140,33 +134,24 @@ export async function streamSequencedEvents<TEvent extends SequencedSseEvent>(op
   if (writer.isClosed()) return;
 
   unsubscribe = options.subscribeLive(
-    ev => { if (!writer.isClosed()) { if (replaying) buffered.push(ev); else enqueueEvent(ev); } },
-    () => {
-      void options.readHistory(lastSent)
-        .then(missed => { for (const ev of missed) enqueueEvent(ev); })
-        .catch(() => undefined);
-    },
+    ev => { if (!writer.isClosed()) (replaying ? buffered.push(ev) : enqueueEvent(ev)); },
+    () => { void options.readHistory(lastSent).then(missed => missed.forEach(enqueueEvent)).catch(() => undefined); },
   );
 
   try {
-    for (const ev of await options.readHistory(lastSent)) enqueueEvent(ev);
+    (await options.readHistory(lastSent)).forEach(enqueueEvent);
     replaying = false;
-    for (const ev of buffered.splice(0)) enqueueEvent(ev);
+    buffered.splice(0).forEach(enqueueEvent);
     await writeChain;
     if (!writer.isClosed() && options.readTerminalFallback) {
       const terminal = await options.readTerminalFallback();
       if (terminal && !writer.isClosed()) {
         writeChain = writeChain.then(async () => {
           if (writer.isClosed()) return;
-          if (terminal.seq > 0 && terminal.seq > lastSent + 1) {
-            const missing = await options.readHistory(lastSent);
-            for (const item of missing) {
-              if (item.seq < terminal.seq) await writeOne(item);
-            }
-          }
+          if (terminal.seq > 0) await fillGap(terminal.seq);
           if (writer.isClosed()) return;
           if (terminal.seq > 0) lastSent = Math.max(lastSent, terminal.seq);
-          writer.end(formatSseFrame({ event: terminal.event, data: terminal.data, ...(terminal.seq > 0 ? { id: terminal.seq } : {}) }));
+          writer.end(frameOf(terminal));
         }).catch(() => undefined);
         await writeChain;
       }

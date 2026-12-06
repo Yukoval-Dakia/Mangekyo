@@ -2,86 +2,32 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, submissionId } from '../api';
 import { deleteGuardedValue, readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { enqueue, pendingCount, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
-import { fetchMemorizeSession, postVocabEncounter, type MemorizeOutcome, type MemorizeStoppingSignal, type SessionCard } from './api';
+import { fetchMemorizeSession, postVocabEncounter, type MemorizeOutcome } from './api';
 import {
   advanceQueue, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey,
-  resolveMemorizeStoppingLine, serializeSessionSnapshot,
-  type CardProgress, type SessionAttemptTelemetry,
+  resolveMemorizeStoppingLine, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
 export type SessionLoad = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready' };
-
-type Internal = {
-  cards: readonly SessionCard[];
-  progress: ReadonlyMap<string, CardProgress>;
-  index: number;
-  done: boolean;
-  recentAttempts: readonly SessionAttemptTelemetry[];
+const EMPTY: DeserializedSession = { cards: [], progress: new Map(), index: 0, done: false, day: '', recentAttempts: [] };
+const withIdb = async <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+  if (typeof indexedDB === 'undefined') return fallback;
+  try { return await fn(); } catch { return fallback; }
 };
 
-async function readSessionSnapshot(key: string) {
-  if (typeof indexedDB === 'undefined') return null;
-  try {
-    const fromIdb = await readGuardedValue(key);
-    return deserializeSessionSnapshot(fromIdb);
-  } catch {
-    return null;
-  }
-}
-
-async function persistSessionSnapshot(key: string, snapshot: ReturnType<typeof serializeSessionSnapshot>) {
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    await writeGuardedValue(key, snapshot);
-  } catch {
-    // Ignore IDB write error in restricted storage contexts.
-  }
-}
-
-async function clearSessionSnapshot(key: string) {
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    await deleteGuardedValue(key);
-  } catch {
-    // Ignore IDB delete error in restricted storage contexts.
-  }
-}
-
-/* 会话状态机：拉队列 → 逐题推进 → 客观作答即上报 encounter（performance.now 实测 latency）；
-   incorrect/revealed 队尾复检一次；离线期间将当前进度快照写入 mangekyo-client-v1 kv + 待发 encounter 写入单一 IndexedDB offline-outbox，
-   离线刷新 0 丢失并保留队列位置，连网监听 online 自动重放并由服务端 cognition@6.1 权威重算。 */
 export function useMemorizeSession(plan: string | undefined, deck: string | undefined) {
   const snapshotKey = memorizeSessionSnapshotKey(plan, deck);
-  const [internal, setInternal] = useState<Internal>({ cards: [], progress: new Map(), index: 0, done: false, recentAttempts: [] });
-  const [day, setDay] = useState('');
-  const [source, setSource] = useState<{ readonly kind: string; readonly label: string }>();
-  const [stoppingSignal, setStoppingSignal] = useState<MemorizeStoppingSignal>();
+  const [state, setState] = useState<DeserializedSession>(EMPTY);
   const [load, setLoad] = useState<SessionLoad>({ state: 'loading' });
   const [reportError, setReportError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
-  const stateRef = useRef(internal);
-  stateRef.current = internal;
-  const dayRef = useRef(day);
-  dayRef.current = day;
-  const sourceRef = useRef(source);
-  sourceRef.current = source;
-  const stoppingRef = useRef(stoppingSignal);
-  stoppingRef.current = stoppingSignal;
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const shownAt = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
-  const saveSnapshot = useCallback((next: Internal, nextDay: string, nextSource?: { readonly kind: string; readonly label: string }, nextStop?: MemorizeStoppingSignal) => {
-    if (!nextDay || next.cards.length === 0) return;
-    void persistSessionSnapshot(snapshotKey, serializeSessionSnapshot({
-      cards: next.cards,
-      progress: next.progress,
-      index: next.index,
-      done: next.done,
-      day: nextDay,
-      ...(nextSource ? { source: nextSource } : {}),
-      ...(nextStop ? { stoppingSignal: nextStop } : {}),
-      recentAttempts: next.recentAttempts,
-    }));
+  const saveSnapshot = useCallback((next: DeserializedSession) => {
+    if (next.day && next.cards.length) void withIdb(() => writeGuardedValue(snapshotKey, serializeSessionSnapshot(next)), undefined);
   }, [snapshotKey]);
 
   const enqueueEncounter = useCallback((payload: VocabEncounterPayload) => {
@@ -92,154 +38,96 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         setReportError('当前离线，本次作答已暂存本机，刷新不会丢失；本地记忆曲线将在连网后自动同步。');
         return;
       }
-      try {
-        await postVocabEncounter(payload, id);
-      } catch (failure) {
-        if (failure instanceof ApiError && failure.status >= 400 && failure.status < 500) {
-          setReportError(failure.message || '这次作答未能记入，请核对最新记录。');
-          return;
-        }
+      try { await postVocabEncounter(payload, id); }
+      catch (f) {
+        if (f instanceof ApiError && f.status >= 400 && f.status < 500) { setReportError(f.message || '这次作答未能记入，请核对最新记录。'); return; }
         await enqueue({ kind: 'memorize-encounter', id, payload });
         setReportError('这次作答已存入本机待发队列，刷新不会丢失；连网后会自动同步，也可点击重试保存。');
       }
-    }).catch(() => {
-      setReportError('这次作答未能暂存，请检查浏览器存储权限后重试。');
-    });
+    }).catch(() => setReportError('这次作答未能暂存，请检查浏览器存储权限后重试。'));
     void chain.current.catch(() => {});
   }, []);
 
-  // Reconnect auto-replay: flush offline-outbox -> authoritative server cognition@6.1 recomputation
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onOnline = () => {
-      void synchronizeQueue().then(result => {
-        if (result.reason) setReportError(result.reason);
-        else if (result.sent > 0) setReportError('');
-      }, () => {});
-    };
+    const onOnline = () => void synchronizeQueue().then(r => { if (r.reason) setReportError(r.reason); else if (r.sent > 0) setReportError(''); }, () => {});
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setLoad({ state: 'loading' });
-    setInternal({ cards: [], progress: new Map(), index: 0, done: false, recentAttempts: [] });
-    setReportError('');
-
-    const hydrateFromSnapshot = async () => {
-      const saved = await readSessionSnapshot(snapshotKey);
-      if (controller.signal.aborted || !saved) return false;
-      setInternal({
-        cards: saved.cards,
-        progress: saved.progress,
-        index: saved.index,
-        done: saved.done,
-        recentAttempts: saved.recentAttempts,
-      });
-      setDay(saved.day);
-      setSource(saved.source);
-      setStoppingSignal(saved.stoppingSignal);
-      setLoad({ state: 'ready' });
-      shownAt.current = performance.now();
+    const ctrl = new AbortController();
+    setLoad({ state: 'loading' }); setState(EMPTY); setReportError('');
+    const apply = (next: DeserializedSession) => { setState(next); setLoad({ state: 'ready' }); shownAt.current = performance.now(); };
+    const hydrate = async () => {
+      const saved = await withIdb(async () => deserializeSessionSnapshot(await readGuardedValue(snapshotKey)), null);
+      if (ctrl.signal.aborted || !saved) return false;
+      apply(saved);
       const queued = await pendingCount().catch(() => 0);
-      if (queued > 0) {
-        setReportError(`已从本机恢复当前进度（${queued} 条作答待连网同步）。`);
-      }
+      if (queued > 0) setReportError(`已从本机恢复当前进度（${queued} 条作答待连网同步）。`);
       return true;
     };
-
-    const boot = async () => {
-      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
-      if (offline) {
-        if (await hydrateFromSnapshot()) return;
-        if (!controller.signal.aborted) setLoad({ state: 'error' });
+    void (async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!(await hydrate()) && !ctrl.signal.aborted) setLoad({ state: 'error' });
         return;
       }
-      // Replay any offline-queued encounters BEFORE fetching the fresh cognition@6.1 session
       await synchronizeQueue().catch(() => {});
       try {
-        const value = await fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, controller.signal);
-        if (controller.signal.aborted) return;
-        const fresh: Internal = { cards: value.cards, progress: new Map(), index: 0, done: value.cards.length === 0, recentAttempts: [] };
-        setInternal(fresh);
-        setDay(value.day);
-        setSource(value.source);
-        setStoppingSignal(value.stoppingSignal);
-        setLoad({ state: 'ready' });
-        shownAt.current = performance.now();
-        saveSnapshot(fresh, value.day, value.source, value.stoppingSignal);
+        const value = await fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        const fresh: DeserializedSession = { cards: value.cards, progress: new Map(), index: 0, done: !value.cards.length, day: value.day, source: value.source, ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}), recentAttempts: [] };
+        apply(fresh); saveSnapshot(fresh);
       } catch {
-        if (controller.signal.aborted) return;
-        if (await hydrateFromSnapshot()) return;
-        setLoad({ state: 'error' });
+        if (!ctrl.signal.aborted && !(await hydrate())) setLoad({ state: 'error' });
       }
-    };
-
-    void boot();
-    return () => controller.abort();
+    })();
+    return () => ctrl.abort();
   }, [plan, deck, reloadTick, snapshotKey, saveSnapshot]);
 
   const settle = useCallback((outcome: MemorizeOutcome) => {
-    const state = stateRef.current;
-    const current = state.cards[state.index];
-    if (!current || state.done) return;
-    const entry = state.progress.get(current.key);
+    const cur = stateRef.current;
+    const current = cur.cards[cur.index];
+    if (!current || cur.done) return;
     const latency = Math.min(30000, Math.round(performance.now() - shownAt.current));
-    const hintUsed = entry?.hintUsed ?? false;
-    const currentDay = dayRef.current;
+    const hintUsed = cur.progress.get(current.key)?.hintUsed ?? false;
     enqueueEncounter({
-      key: current.key, lang: current.lang, day: currentDay, ...(current.deckId ? { deckId: current.deckId } : {}),
+      key: current.key, lang: current.lang, day: cur.day, ...(current.deckId ? { deckId: current.deckId } : {}),
       signal: { outcome, hintUsed, latencyMs: latency, taskMode: current.mode, sourceOrigin: current.origin },
     });
-    const advanced = advanceQueue(state.cards, state.progress, state.index, outcome);
+    const advanced = advanceQueue(cur.cards, cur.progress, cur.index, outcome);
     const merged = new Map(advanced.progress);
     const prior = merged.get(current.key);
     if (prior) merged.set(current.key, { ...prior, hintUsed });
-    const nextAttempts = [...state.recentAttempts, { correct: outcome === 'correct', latencyMs: latency }].slice(-8);
     shownAt.current = performance.now();
-    const nextInternal: Internal = {
-      cards: advanced.cards,
-      progress: merged,
-      index: advanced.next ?? state.index,
-      done: advanced.next === null,
-      recentAttempts: nextAttempts,
+    const next: DeserializedSession = {
+      ...cur, cards: advanced.cards, progress: merged, index: advanced.next ?? cur.index, done: advanced.next === null,
+      recentAttempts: [...cur.recentAttempts, { correct: outcome === 'correct', latencyMs: latency }].slice(-8),
     };
-    setInternal(nextInternal);
-    if (nextInternal.done && (typeof navigator === 'undefined' || navigator.onLine)) {
-      void clearSessionSnapshot(snapshotKey);
-    } else {
-      saveSnapshot(nextInternal, currentDay, sourceRef.current, stoppingRef.current);
-    }
+    setState(next);
+    if (next.done && (typeof navigator === 'undefined' || navigator.onLine)) void withIdb(() => deleteGuardedValue(snapshotKey), undefined);
+    else saveSnapshot(next);
   }, [enqueueEncounter, saveSnapshot, snapshotKey]);
 
   const useHint = useCallback(() => {
-    const state = stateRef.current;
-    const current = state.cards[state.index];
+    const cur = stateRef.current;
+    const current = cur.cards[cur.index];
     if (!current) return;
-    const nextInternal: Internal = { ...state, progress: markHint(state.progress, current) };
-    setInternal(nextInternal);
-    saveSnapshot(nextInternal, dayRef.current, sourceRef.current, stoppingRef.current);
+    const next: DeserializedSession = { ...cur, progress: markHint(cur.progress, current) };
+    setState(next); saveSnapshot(next);
   }, [saveSnapshot]);
 
   const retryReports = useCallback(() => {
     setReportError('');
-    void synchronizeQueue().then(result => {
-      if (result.reason) setReportError(result.reason);
-    }, () => {
-      setReportError('暂时无法同步，作答仍保留在本机待发队列中。');
-    });
+    void synchronizeQueue().then(r => { if (r.reason) setReportError(r.reason); }, () => setReportError('暂时无法同步，作答仍保留在本机待发队列中。'));
   }, []);
-  const reload = useCallback(() => setReloadTick(tick => tick + 1), []);
+  const reload = useCallback(() => setReloadTick(t => t + 1), []);
+  const card = state.cards[state.index];
+  const stoppingLine = useMemo(() => resolveMemorizeStoppingLine(state.stoppingSignal, state.recentAttempts), [state.stoppingSignal, state.recentAttempts]);
 
-  const card = internal.cards[internal.index];
-  const stoppingLine = useMemo(
-    () => resolveMemorizeStoppingLine(stoppingSignal, internal.recentAttempts),
-    [stoppingSignal, internal.recentAttempts],
-  );
   return useMemo(() => ({
-    load, card, cards: internal.cards, index: internal.index, progress: internal.progress, done: internal.done,
-    total: internal.cards.length, day, source, reportError, stoppingLine,
+    load, card, cards: state.cards, index: state.index, progress: state.progress, done: state.done,
+    total: state.cards.length, day: state.day, source: state.source, reportError, stoppingLine,
     settle, useHint, retryReports, reload,
-  }), [load, card, internal, day, source, reportError, stoppingLine, settle, useHint, retryReports, reload]);
+  }), [load, card, state, reportError, stoppingLine, settle, useHint, retryReports, reload]);
 }

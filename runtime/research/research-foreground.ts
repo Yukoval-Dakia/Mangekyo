@@ -6,11 +6,5 @@ import { researchReader, whenAvailable } from './research-sources.ts';
 
 export const companionTeachingMethods = [methodName, confirmedTeachingMethod, learningToolsMethod];
 export const { newResearchWatermark, readResearchForeground } = createResearchForegroundReader({
-  companionTeachingMethods,
-  methodName,
-  purpose,
-  slotType,
-  isDeepStrictEqual,
-  researchReader: tx => researchReader(tx),
-  whenAvailable: run => whenAvailable(run),
+  companionTeachingMethods, methodName, purpose, slotType, isDeepStrictEqual, researchReader, whenAvailable,
 });

@@ -1,19 +1,17 @@
 import { projectArtifactMountTrace } from '../../executors/teaching/artifact-trace.ts';
 import {
-  createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listActiveFactsByTypes,
+  createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds,
   manifestFactInputs, parseManifest, readable, readEffectiveDerivation, readLearnerClock, revalidateManifest,
   snapshotFactReaders, stableId, storeSettledValue,
-  type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type FactId, type FactSnapshot,
-  type LearnerId, type ManifestInput, type ReadTransaction, type Revision, type Tick,
+  type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck,
+  type FactId, type FactSnapshot, type LearnerId, type ManifestInput, type ReadTransaction, type Revision,
 } from '../../kernel/src/host-api.ts';
 import { effectBudgetUsage } from '../../kernel/src/work/effects.ts';
 import { mapConceptForecastInputs, readConceptAttemptEvidence } from '../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery, withCapturedPaperReview } from '../../modules/activity/graph-mastery-evidence.ts';
 import { studyTurn } from '../../modules/activity/values.ts';
-import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
 import { readActiveExternalSelectionSummary } from '../../modules/capture/external-source.ts';
 import { projectRetentionHandoff, readAiActivity } from '../../modules/companion/ai-activity.ts';
-import { openObjectiveCitations } from '../host-core/studio-reads.ts';
 import type { MemoryNetworkView } from '../../modules/companion/memory-network.ts';
 import { authorizeResearchTodoSpec, readActiveMisconceptionConceptIds, readMemoryOverview } from '../../modules/companion/memory-overview.ts';
 import { researchPurpose } from '../../modules/companion/research.ts';
@@ -32,16 +30,18 @@ import { planRule, planRuleType } from '../../modules/plan/rules.ts';
 import { microDrillDayFor } from '../../modules/plan/views/micro-drill.ts';
 import { requireService, type StudioCrossDomainServices } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { claimUndoToken, purpose as teachingPurpose, slotType, studioLearner } from '../host-core/identity.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
-import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
-import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import {
   createExternalSourceReader, externalSourceReadScope, hasRemoteExternalSource, savedExternalSourceWitnesses, verifyExternalSourceFact,
 } from '../host-core/external-source-host.ts';
+import { claimUndoToken, purpose as teachingPurpose, slotType, studioLearner } from '../host-core/identity.ts';
+import { loadAuthorizedRecordFlowSnapshot } from '../host-core/record-flow.ts';
+import { openObjectiveCitations } from '../host-core/studio-reads.ts';
+import { readCurrentQuestionVerification } from '../knowledge/iqdb-verification.ts';
+import { createKnowledgeGraphAccess } from '../knowledge/knowledge-graph.ts';
+import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook-pulse.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
+import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
 import { readWorksheetById, researchReader } from './research-sources.ts';
 import { openUnderstandingCitations } from './research-understanding.ts';
 
@@ -51,129 +51,72 @@ const examForecastMethod = 'plan/weighted-exam-score@1';
 const examHooks = createPropagationHooks([]);
 
 type BasisRef = { id: FactId; rev: Revision; type: string };
-type ExamAttempt = {
-  conceptId: FactId;
-  submission: BasisRef;
-  questionId: FactId;
-  itemId?: string;
-  occurredAt: string;
-  outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-  scoreNorm?: number;
-  exposure: string;
-  criteria?: readonly CriterionObservationV2[];
-  basisRefs: readonly BasisRef[];
-};
-type ExamReconciliation = {
-  view: {
-    id: string;
-    key: string;
-    kind: string;
-    forecastId?: string;
-    status?: string;
-    observation?: { result: string; exposure: string };
-    evidence: readonly { id: string }[];
-  };
-  forecast: {
-    estimate: { kind: string; probability?: number; bucket?: { kcId: string } };
-    input: { target: { itemId: string; dimensions?: { kcId?: string } } };
-    method: { id: string; version: string };
-  };
-  facts: readonly { input: Extract<ManifestInput, { kind: 'fact' }> }[];
-};
 type ExamEvidence = {
   read: Pick<ReturnType<typeof createCommandReadContext>, 'fact'>;
   graph: { nodes: readonly { id: FactId; rev: Revision; factType: string; title: string; aliases: readonly string[] }[] };
-  attempts: readonly ExamAttempt[];
+  attempts: readonly { conceptId: FactId; submission: BasisRef; questionId: FactId; itemId?: string; occurredAt: string; outcome: 'correct' | 'incorrect' | 'partial' | 'unknown'; scoreNorm?: number; exposure: string; criteria?: readonly CriterionObservationV2[]; basisRefs: readonly BasisRef[] }[];
   mastery: ReadonlyMap<FactId, { status: string }>;
-  retention: { reconciliations: readonly ExamReconciliation[] };
+  retention: { reconciliations: readonly { view: { id: string; key: string; kind: string; forecastId?: string; status?: string; observation?: { result: string; exposure: string }; evidence: readonly { id: string }[] }; forecast: { estimate: { kind: string; probability?: number; bucket?: { kcId: string } }; input: { target: { itemId: string; dimensions?: { kcId?: string } } }; method: { id: string; version: string } }; facts: readonly { input: Extract<ManifestInput, { kind: 'fact' }> }[] }[] };
 };
 
 export async function readExamForecastTarget(tx: ReadTransaction, day: string) {
   const read = createCommandReadContext(tx, 'storage');
   const exams = [];
-  let afterId: FactId | undefined;
-  while (true) {
-    const { rows } = await listActiveFactsByTypes(tx, { types: [planRuleType], purpose: 'storage', ...(afterId ? { afterId } : {}) });
-    if (!rows.length) break;
-    afterId = rows.at(-1)!.id;
-    for (const row of rows) {
-      const fact = await readable(() => read.fact(factId(row.id), { mode: 'following' }));
-      if (!fact || fact.type !== planRuleType) continue;
-      const exam = planRule(fact.value);
-      if (exam.kind === 'exam' && exam.date >= day) exams.push({ exam, fact });
-    }
+  for (const id of await listFactIds(tx, { types: [planRuleType], purpose: 'storage' })) {
+    const fact = await readable(() => read.fact(id, { mode: 'following' }));
+    const exam = fact?.type === planRuleType ? planRule(fact.value) : undefined;
+    if (exam?.kind === 'exam' && exam.date >= day) exams.push({ exam, fact: fact! });
   }
   return exams.sort((a, b) => a.exam.date.localeCompare(b.exam.date) || a.fact.ref.id.localeCompare(b.fact.ref.id))[0];
 }
 
 type ExamTarget = NonNullable<Awaited<ReturnType<typeof readExamForecastTarget>>>;
+const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestInput =>
+  ({ kind: 'fact', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode });
 
-const factBasis = (fact: FactSnapshot, mode: 'following' | 'pinned'): ManifestInput => ({
-  kind: 'fact',
-  id: fact.ref.id,
-  rev: fact.ref.rev,
-  accessEpoch: fact.accessEpoch,
-  mode,
-});
+const conceptForecastSignals = (forecasts: unknown, links: Parameters<typeof mapConceptForecastInputs>[1], conceptIds: readonly FactId[]) => {
+  const { rows, conceptsByQuestion } = mapConceptForecastInputs(
+    extractProbabilisticForecastInputs(forecasts as Parameters<typeof extractProbabilisticForecastInputs>[0]) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
+    links,
+  );
+  return extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion);
+};
 
-export async function gatherExamScoreForecast(
-  tx: ReadTransaction,
-  asOf: string,
-  target: ExamTarget | undefined,
-  load: () => Promise<ExamEvidence>,
-) {
-  const empty = { exam: { title: '', scope: [], weights: [] }, mastery: [], calibration: [] };
+export async function gatherExamScoreForecast(tx: ReadTransaction, asOf: string, target: ExamTarget | undefined, load: () => Promise<ExamEvidence>) {
   if (!target) return { forecast: { kind: 'unknown' as const, reason: 'missing_exam_weights' as const, detail: '暂无已配置的待考考试。' } };
-  if (!target.exam.weights.some(row => row.weight > 0)) {
-    return { forecast: estimateCalibratedExamScoreInterval(empty) };
-  }
+  if (!target.exam.weights.some(r => r.weight > 0)) return { forecast: estimateCalibratedExamScoreInterval({ exam: { title: '', scope: [], weights: [] }, mastery: [], calibration: [] }) };
   const { fact, exam } = target;
   const evidence = await load();
   const scope = exam.scope.map(topic => {
-    const exact = evidence.graph.nodes.find(node => node.id === topic);
-    const matches = exact ? [exact] : evidence.graph.nodes.filter(node => node.title === topic || node.aliases.includes(topic));
+    const exact = evidence.graph.nodes.find(n => n.id === topic);
+    const matches = exact ? [exact] : evidence.graph.nodes.filter(n => n.title === topic || n.aliases.includes(topic));
     return { topic, conceptIds: matches.length === 1 ? [matches[0]!.id] : [] };
   });
-  const weightedTopics = new Set(exam.weights.filter(row => row.weight > 0).map(row => row.topic));
-  const conceptIds = new Set(scope.filter(row => weightedTopics.has(row.topic)).flatMap(row => row.conceptIds));
+  const weightedTopics = new Set(exam.weights.filter(r => r.weight > 0).map(r => r.topic));
+  const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
   const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
-  const open = (ref: BasisRef) => evidence.read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
   const mastery: ExamScoreForecastInput['mastery'][number][] = [];
   for (const id of conceptIds) {
     const status = evidence.mastery.get(id)?.status;
     if (!status || status === 'unknown') continue;
-    const node = evidence.graph.nodes.find(row => row.id === id)!;
+    const node = evidence.graph.nodes.find(r => r.id === id)!;
     const concept = await readable(() => evidence.read.fact(id, { mode: 'following' }));
     if (!concept || concept.ref.rev !== node.rev || concept.type !== node.factType) continue;
     const attempts = new Map<string, number>();
     for (const row of evidence.attempts) {
-      if (row.conceptId !== id || row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= Date.parse(asOf))) continue;
-      if (row.outcome === 'unknown') continue;
-      const score = row.outcome === 'correct'
-        ? 1
-        : row.outcome === 'incorrect'
-          ? 0
-          : eventAttributedKcIds(row) === null
-            ? row.scoreNorm
-            : eventKcPartialScore(row, id);
-      if (score === undefined || !Number.isFinite(score) || score < 0 || score > 1) continue;
+      if (row.conceptId !== id || row.exposure !== 'independent' || !(Date.parse(row.occurredAt) <= Date.parse(asOf)) || row.outcome === 'unknown') continue;
+      const score = row.outcome === 'correct' ? 1 : row.outcome === 'incorrect' ? 0 : eventAttributedKcIds(row) === null ? row.scoreNorm : eventKcPartialScore(row, id);
       const key = JSON.stringify([row.submission.id, row.questionId, row.itemId ?? '']);
-      if (attempts.has(key)) continue;
+      if (!finiteProbability(score) || attempts.has(key)) continue;
       const refs = [row.submission, ...row.basisRefs];
-      const opened = await Promise.all(refs.map(ref => readable(() => open(ref))));
-      if (opened.some((source, index) => !source || source.type !== refs[index]?.type)) continue;
+      const opened = await Promise.all(refs.map(ref => readable(() => evidence.read.fact(ref.id, { mode: 'pinned', rev: ref.rev }))));
+      if (opened.some((source, i) => !source || source.type !== refs[i]?.type)) continue;
       attempts.set(key, score);
-      witnesses.push(...opened.flatMap(source => (source ? [factBasis(source, 'pinned')] : [])));
+      witnesses.push(...opened.flatMap(s => (s ? [factBasis(s, 'pinned')] : [])));
     }
     if (!attempts.size) continue;
-    const mean = (1 + [...attempts.values()].reduce((sum, score) => sum + score, 0)) / (attempts.size + 2);
-    mastery.push({
-      conceptId: id,
-      mean,
-      uncertainty: Math.sqrt((mean * (1 - mean)) / (attempts.size + 3)),
-      independentAttemptCount: attempts.size,
-      attemptIds: [...attempts.keys()],
-    });
+    const mean = (1 + [...attempts.values()].reduce((sum, s) => sum + s, 0)) / (attempts.size + 2);
+    mastery.push({ conceptId: id, mean, uncertainty: Math.sqrt((mean * (1 - mean)) / (attempts.size + 3)), independentAttemptCount: attempts.size, attemptIds: [...attempts.keys()] });
     witnesses.push(factBasis(concept, 'following'));
   }
 
@@ -183,55 +126,26 @@ export async function gatherExamScoreForecast(
     const { estimate, input } = forecast;
     const conceptId = input.target.dimensions?.kcId ?? estimate.bucket?.kcId;
     const methodRef = `${forecast.method.id}@${forecast.method.version}`;
-    // The authorized reconciliation projection appends the observed submission after its forecast basis.
     const submission = view.evidence.at(-1)?.id;
-    if (
-      view.kind !== 'reconciliation' ||
-      !view.forecastId ||
-      !submission ||
-      !['matched', 'missed'].includes(view.status ?? '') ||
-      view.observation?.exposure !== 'independent' ||
-      !['correct', 'incorrect'].includes(view.observation.result) ||
-      estimate.kind !== 'probabilistic' ||
-      estimate.probability === undefined ||
-      !conceptIds.has(conceptId as FactId) ||
-      (calibrationMethod !== undefined && calibrationMethod !== methodRef)
-    ) continue;
+    if (view.kind !== 'reconciliation' || !view.forecastId || !submission || !['matched', 'missed'].includes(view.status ?? '') ||
+        view.observation?.exposure !== 'independent' || !['correct', 'incorrect'].includes(view.observation.result) ||
+        estimate.kind !== 'probabilistic' || estimate.probability === undefined || !conceptIds.has(conceptId as FactId) ||
+        (calibrationMethod !== undefined && calibrationMethod !== methodRef)) continue;
     calibrationMethod = methodRef;
-    calibration.push({
-      forecastId: view.forecastId,
-      observationId: JSON.stringify([submission, input.target.itemId]),
-      conceptId: conceptId!,
-      predicted: estimate.probability,
-      observed: view.observation.result === 'correct' ? 1 : 0,
-    });
-    witnesses.push(
-      ...facts.map(({ input: factInput }) => factInput),
-      { kind: 'slot', slotType: examReconciliationSlot, slotKey: view.key, derivationId: derivationId(view.id), mode: 'following' },
-    );
+    calibration.push({ forecastId: view.forecastId, observationId: JSON.stringify([submission, input.target.itemId]), conceptId: conceptId!, predicted: estimate.probability, observed: view.observation.result === 'correct' ? 1 : 0 });
+    witnesses.push(...facts.map(({ input: f }) => f), { kind: 'slot', slotType: examReconciliationSlot, slotKey: view.key, derivationId: derivationId(view.id), mode: 'following' });
   }
   const input: ExamScoreForecastInput = {
-    exam: {
-      title: exam.title ?? `${exam.date} · ${exam.scope.join('、')}`,
-      ...(exam.maximumScore === undefined ? {} : { maximumScore: exam.maximumScore }),
-      scope,
-      weights: exam.weights,
-    },
-    mastery,
-    calibration,
+    exam: { title: exam.title ?? `${exam.date} · ${exam.scope.join('、')}`, ...(exam.maximumScore === undefined ? {} : { maximumScore: exam.maximumScore }), scope, weights: exam.weights },
+    mastery, calibration,
   };
   const forecast = estimateCalibratedExamScoreInterval(input);
   if (forecast.kind !== 'interval') return { forecast };
-  const inputs = [...new Map(witnesses.map(witness => [JSON.stringify(witness), witness])).values()];
-  const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: 'storage', gatherTick: await readLearnerClock(tx), inputs });
+  const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: 'storage', gatherTick: await readLearnerClock(tx), inputs: [...new Map(witnesses.map(w => [JSON.stringify(w), w])).values()] });
   return { forecast, interval: forecast, input, manifest, target, calibrationMethod };
 }
 
-export async function freezeExamScoreForecast(
-  tx: DbTransaction,
-  asOf: string,
-  gathered: Awaited<ReturnType<typeof gatherExamScoreForecast>>,
-) {
+export async function freezeExamScoreForecast(tx: DbTransaction, asOf: string, gathered: Awaited<ReturnType<typeof gatherExamScoreForecast>>) {
   if (!gathered.interval) return gathered.forecast;
   const { manifest, input, interval, target, calibrationMethod } = gathered;
   if ((await revalidateManifest(tx, manifest)).kind !== 'valid') {
@@ -241,50 +155,32 @@ export async function freezeExamScoreForecast(
   const digest = stableId(examForecastMethod, JSON.stringify(input), JSON.stringify(manifest.inputs));
   const current = await readEffectiveDerivation(tx, { slotType: examForecastSlot, slotKey: key, requireCurrent: true });
   if ((current?.value as { value?: { digest?: string } } | undefined)?.value?.digest === digest) return interval;
-  await tx.withLearnerWrite(async tick => {
-    await storeSettledValue(tx, tick, {
-      kind: 'publish',
-      previous: current ? derivationId(current.id) : null,
-      id: derivationId(stableId(key, String(tick))),
-      key,
-      slotType: examForecastSlot,
-      deriver: examForecastMethod,
-      scope: { examRuleId: target.fact.ref.id, examRuleRev: target.fact.ref.rev },
-      value: { kind: 'value', value: { digest, exam: target.exam, frozenAt: asOf, calibrationMethod: calibrationMethod ?? '', input, interval } },
-      manifest,
-    }, examHooks);
-  });
+  await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
+    kind: 'publish', previous: current ? derivationId(current.id) : null, id: derivationId(stableId(key, String(tick))),
+    key, slotType: examForecastSlot, deriver: examForecastMethod,
+    scope: { examRuleId: target.fact.ref.id, examRuleRev: target.fact.ref.rev },
+    value: { kind: 'value', value: { digest, exam: target.exam, frozenAt: asOf, calibrationMethod: calibrationMethod ?? '', input, interval } },
+    manifest,
+  }, examHooks));
   return interval;
 }
 
 export function openTransparency(
-  db: Db,
-  pulseHost?: TextbookPulseHost,
-  learner: LearnerId = studioLearner,
-  extras?: {
-    readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown>;
-    readonly services?: StudioCrossDomainServices;
-  },
+  db: Db, pulseHost?: TextbookPulseHost, learner: LearnerId = studioLearner,
+  extras?: { readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown>; readonly services?: StudioCrossDomainServices },
 ) {
   const settingsId = factId(stableId('research-settings', learner));
-  const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
-    externalSourceReadScope(db, learner, { readOnly: true }).read(run);
-  const readFactsClock = async (tx: ReadTransaction) =>
-    ((await tx.query<{ clock: string | null }>('SELECT max(changed_tick)::text AS clock FROM facts WHERE learner_id=$1', [tx.learner])).rows[0]?.clock ?? '0') as Tick;
+  const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) => externalSourceReadScope(db, learner, { readOnly: true }).read(run);
   const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck) =>
     createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
   const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
-  const hypothesisCheck = (check: ExternalSourceCheck): ExternalSourceCheck => async fact => {
-    if (hasRemoteExternalSource()) await check(fact);
-  };
   const hypothesisReaders = (tx: ReadTransaction, check: ExternalSourceCheck) => ({
     openHypothesisObject: (data: unknown) =>
-      requireService(extras?.services, 'openHypothesisObject')(tx, data, () => true, hypothesisCheck(check)) as Promise<
-        Awaited<ReturnType<Parameters<typeof readMemoryOverview>[2]['openHypothesisObject']>>
-      >,
-    openObjectiveCitations: (refs: Parameters<typeof openObjectiveCitations>[1]) =>
-      openObjectiveCitations(tx, refs, teachingPurpose, () => true),
+      requireService(extras?.services, 'openHypothesisObject')(tx, data, () => true, async (fact: FactSnapshot) => {
+        if (hasRemoteExternalSource()) await check(fact);
+      }) as Promise<Awaited<ReturnType<Parameters<typeof readMemoryOverview>[2]['openHypothesisObject']>>>,
+    openObjectiveCitations: (refs: Parameters<typeof openObjectiveCitations>[1]) => openObjectiveCitations(tx, refs, teachingPurpose, () => true),
   });
   const graphAccess = (tx: ReadTransaction, read: ReturnType<typeof gatedReader>, use: string, check: ExternalSourceCheck) =>
     createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing);
@@ -296,293 +192,130 @@ export function openTransparency(
     const read = gatedReader(tx, readers, use, check);
     const readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
     const graph = await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, read, use, check));
-    const misconceptions = await readActiveMisconceptionConceptIds(tx, {
-      readStorage: read,
-      isUnavailable: isFactUnavailable,
-      ...hypothesisReaders(tx, check),
-    });
+    const misconceptions = await readActiveMisconceptionConceptIds(tx, { readStorage: read, isUnavailable: isFactUnavailable, ...hypothesisReaders(tx, check) });
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
     const retention = await readRetention(tx, check, retentionUse);
-    const conceptIds = graph.nodes.map(node => node.id);
-    let mastery;
-    if (pulseHost) {
-      const reopen = async (refs: readonly BusWitness[]) => {
-        const opened: BusWitness[] = [];
-        for (const ref of refs) {
-          try {
-            const fact = await read.reopen(ref);
-            if (
-              fact.ref.id === ref.id &&
-              fact.ref.rev === ref.rev &&
-              fact.accessEpoch === ref.accessEpoch &&
-              (!ref.type || fact.type === ref.type)
-            ) opened.push(ref);
-          } catch {}
-        }
-        return opened;
-      };
-      const clock = await readFactsClock(tx);
-      mastery = (await projectGraphMastery({
-        tx,
-        links: graph.questionConceptLinks,
-        read,
-        python: pulseHost.python,
-        reopen,
-        isUnavailable: isFactUnavailable,
-        scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: clock },
-        concepts: conceptIds,
-        activeMisconceptionConceptIds: misconceptions,
-      })).mastery;
-    } else {
-      const { rows, conceptsByQuestion } = mapConceptForecastInputs(
-        extractProbabilisticForecastInputs(
-          retention.forecasts as unknown as Parameters<typeof extractProbabilisticForecastInputs>[0],
-        ) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
-        graph.questionConceptLinks,
-      );
-      mastery = projectBatchConceptMastery({
-        asOf,
-        conceptIds,
-        attempts,
-        forecasts: extractConceptForecastSignals(rows, new Set(conceptIds), conceptsByQuestion),
-        incompleteConceptIds,
-        activeMisconceptionConceptIds: misconceptions,
-      });
-    }
-    return {
-      readers,
-      read,
-      readCtx,
-      graph,
-      attempts,
-      retention,
-      mastery: await withCapturedPaperReview(tx, { ...readCtx, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery),
-    };
+    const conceptIds = graph.nodes.map(n => n.id);
+    const mastery = pulseHost
+      ? (await projectGraphMastery({
+          tx, links: graph.questionConceptLinks, read, python: pulseHost.python, isUnavailable: isFactUnavailable,
+          scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
+          concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
+          reopen: async (refs: readonly BusWitness[]) => {
+            const opened: BusWitness[] = [];
+            for (const ref of refs) {
+              const f = await read.reopen(ref).catch(() => undefined);
+              if (f && f.ref.id === ref.id && f.ref.rev === ref.rev && f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) opened.push(ref);
+            }
+            return opened;
+          },
+        })).mastery
+      : projectBatchConceptMastery({
+          asOf, conceptIds, attempts, forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
+          incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
+        });
+    return { readers, read, readCtx, graph, attempts, retention, mastery: await withCapturedPaperReview(tx, { ...readCtx, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery) };
   }
 
   return {
-    masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) =>
-      readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
+    masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) => readMasterySnapshot(tx, 'storage', check, asOf, 'storage'),
 
-    examForecast: () => {
+    examForecast() {
       const asOf = new Date().toISOString();
-      const day = microDrillDayFor(asOf);
       const gather = async (tx: ReadTransaction, check: ExternalSourceCheck) =>
-        gatherExamScoreForecast(tx, asOf, await readExamForecastTarget(tx, day), async () => {
-          const snap = await readMasterySnapshot(tx, 'storage', check, asOf, 'storage');
-          return snap as unknown as ExamEvidence;
-        });
-      return externalSourceReadScope(db, learner).read(
-        gather,
-        async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)),
-      );
+        gatherExamScoreForecast(tx, asOf, await readExamForecastTarget(tx, microDrillDayFor(asOf)), async () => await readMasterySnapshot(tx, 'storage', check, asOf, 'storage') as unknown as ExamEvidence);
+      return externalSourceReadScope(db, learner).read(gather, async (tx, check) => freezeExamScoreForecast(tx, asOf, await gather(tx, check)));
     },
 
     knowledgeGraph(query?: URLSearchParams) {
       const requested = query?.get('purpose');
-      if (requested && requested !== 'storage' && requested !== teachingPurpose) {
-        throw new RequestError(400, '图谱读取用途无效。');
-      }
+      if (requested && requested !== 'storage' && requested !== teachingPurpose) throw new RequestError(400, '图谱读取用途无效。');
       const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
         const { read, graph, attempts, retention, mastery } = await readMasterySnapshot(tx, usePurpose, check, asOf);
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
-        const triageEntries = [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const }));
-        const { rows: forecastRows, conceptsByQuestion } = mapConceptForecastInputs(
-          extractProbabilisticForecastInputs(
-            retention.forecasts as unknown as Parameters<typeof extractProbabilisticForecastInputs>[0],
-          ) as unknown as Parameters<typeof mapConceptForecastInputs>[0],
-          graph.questionConceptLinks,
-        );
-        const forecastSignals = extractConceptForecastSignals(forecastRows, new Set(graph.nodes.map(n => n.id)), conceptsByQuestion);
-        const crossingByConcept = new Map<FactId, string>();
-        for (const signal of forecastSignals) {
-          if (!signal.crossingAt) continue;
-          const prev = crossingByConcept.get(signal.conceptId);
-          if (!prev || signal.crossingAt < prev) crossingByConcept.set(signal.conceptId, signal.crossingAt);
+        const crossing = new Map<FactId, string>();
+        for (const sig of conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, graph.nodes.map(n => n.id))) {
+          if (sig.crossingAt && (!crossing.has(sig.conceptId) || sig.crossingAt < crossing.get(sig.conceptId)!)) crossing.set(sig.conceptId, sig.crossingAt);
         }
         const dimmedNodes = applyStrategicBlankDimming(
-          base.nodes.map(node => ({
-            ...node,
-            crossingAt: crossingByConcept.get(node.id) ?? null,
-            stabilityDays: null as number | null,
-          })),
-          triageEntries,
+          base.nodes.map(n => ({ ...n, crossingAt: crossing.get(n.id) ?? null, stabilityDays: null as number | null })),
+          [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
         );
         const targetExam = await readExamForecastTarget(tx, microDrillDayFor(asOf));
-        const examTargetDate = query?.get('targetDate')
-          ?? (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * 86_400_000).toISOString());
+        const examTargetDate = query?.get('targetDate') ?? (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * MS_PER_DAY).toISOString());
         const examDecay = projectExamDayDecay(
-          dimmedNodes.map(n => ({
-            id: n.id,
-            title: n.title,
-            entityKind: n.entityKind,
-            status: n.mastery.status,
-            retrievability: n.mastery.retrievability,
-            crossingAt: n.crossingAt,
-            stabilityDays: n.stabilityDays,
-            strategicState: n.strategicState,
-          })),
-          examTargetDate,
-          asOf,
+          dimmedNodes.map(n => ({ id: n.id, title: n.title, entityKind: n.entityKind, status: n.mastery.status, retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, stabilityDays: n.stabilityDays, strategicState: n.strategicState })),
+          examTargetDate, asOf,
         );
         const crossDomainMotifs = projectCrossDomainMotifs(
-          dimmedNodes.map(n => ({
-            id: n.id,
-            title: n.title,
-            entityKind: n.entityKind,
-            ...(n.discipline ? { discipline: n.discipline } : {}),
-            notesCount: n.counts.notes,
-            independentCount: n.mastery.independentCount,
-            questionsCount: n.counts.questions,
-          })),
-          base.edges.map(e => ({
-            id: e.id,
-            kind: e.kind,
-            fromId: e.fromId,
-            toId: e.toId,
-            scope: e.scope,
-            verified: e.verified,
-            ...(e.motifBridge ? { motifBridge: e.motifBridge } : {}),
-          })),
+          dimmedNodes.map(n => ({ id: n.id, title: n.title, entityKind: n.entityKind, ...(n.discipline ? { discipline: n.discipline } : {}), notesCount: n.counts.notes, independentCount: n.mastery.independentCount, questionsCount: n.counts.questions })),
+          base.edges,
         ).motifs;
-        const verifiedPrereqEdges: VerifiedPrereqEdge[] = base.edges.map(e => ({
-          edgeId: e.id,
-          fromConceptId: e.fromId,
-          toConceptId: e.toId,
-          kind: e.kind,
-          verified: e.verified,
-        }));
+        const verifiedPrereqEdges: VerifiedPrereqEdge[] = base.edges.map(e => ({ edgeId: e.id, fromConceptId: e.fromId, toConceptId: e.toId, kind: e.kind, verified: e.verified }));
         const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
-        const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => {
-          const rawHelp = String(a.helpLevel);
-          const helpLevel: SynthesisStepEvidence['helpLevel'] = a.exposure === 'independent'
-            ? 'independent'
-            : rawHelp.includes('solution')
-              ? 'solution_seen'
-              : rawHelp.includes('hint')
-                ? 'hinted'
-                : 'unknown';
-          const label = conceptLabels[a.conceptId];
-          return {
-            submissionId: a.submission.id,
-            conceptId: a.conceptId,
-            ...(label ? { conceptLabel: label } : {}),
-            outcome: a.outcome,
-            helpLevel,
-            stepIds: [a.itemId ?? a.questionId],
-            ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),
-          };
-        });
-        const fireSummary = computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels });
-        const fireEdges = projectFireFreshnessEdges(fireSummary, verifiedPrereqEdges);
+        const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => ({
+          submissionId: a.submission.id, conceptId: a.conceptId, ...(conceptLabels[a.conceptId] ? { conceptLabel: conceptLabels[a.conceptId] } : {}),
+          outcome: a.outcome, stepIds: [a.itemId ?? a.questionId], ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),
+          helpLevel: a.exposure === 'independent' ? 'independent' : String(a.helpLevel).includes('solution') ? 'solution_seen' : String(a.helpLevel).includes('hint') ? 'hinted' : 'unknown',
+        }));
         const snapshots = new Map<string, FactSnapshot>();
-        const { rows: contrastRows } = await listActiveFactsByTypes(tx, {
-          types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'],
-          purpose: usePurpose,
-        });
-        for (const row of contrastRows.slice(0, 512)) {
-          const snap = await readable(() => read.fact(factId(row.id), { mode: 'following' }));
+        for (const id of await listFactIds(tx, { types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'], purpose: usePurpose, limit: 512 })) {
+          const snap = await readable(() => read.fact(id, { mode: 'following' }));
           if (snap) snapshots.set(snap.ref.id, snap);
         }
         const pastWorkMap = new Map<string, QuestionPastWorkMetadata>();
         for (const a of attempts) {
-          if (!pastWorkMap.has(a.questionId)) {
-            pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
-          }
+          if (!pastWorkMap.has(a.questionId)) pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
         }
-        const contrastPairs = projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap));
         return {
-          ...base,
-          nodes: dimmedNodes,
-          crossDomainMotifs,
-          fireEdges,
-          contrastPairs,
-          examDecay,
-          examTargetDate: examDecay.targetDateIso,
-          calmShieldActive: examDecay.calmShieldActive,
-          calmShieldNotice: examDecay.calmShieldNotice,
+          ...base, nodes: dimmedNodes, crossDomainMotifs,
+          fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
+          contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap)),
+          examDecay, examTargetDate: examDecay.targetDateIso, calmShieldActive: examDecay.calmShieldActive, calmShieldNotice: examDecay.calmShieldNotice,
         };
       });
     },
 
     memoryOverview: () => readScope(async (tx, check) => {
       const asOf = new Date().toISOString();
-      const { readers, read: readStorage, readCtx: storageCtx, graph, attempts, retention, mastery } =
-        await readMasterySnapshot(tx, 'storage', check, asOf);
+      const { readers, read: readStorage, readCtx: storageCtx, graph, attempts, retention, mastery } = await readMasterySnapshot(tx, 'storage', check, asOf);
       const weaknessSummary = await gatherWeaknessOverview(tx, {
-        asOf,
-        read: storageCtx,
-        attemptEvidence: attempts,
-        nodes: graph.nodes,
-        links: graph.questionConceptLinks,
-        mastery,
-        isUnavailable: isFactUnavailable,
+        asOf, read: storageCtx, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery, isUnavailable: isFactUnavailable,
         formalFor: async (paper, ref) => {
-          const view = await requireService(extras?.services, 'readWorkbookAssessment')(tx, paper.assessmentRelease!, ref, { purpose: 'storage' }) as
-            | { result?: unknown }
-            | Record<string, unknown>;
+          const view = await requireService(extras?.services, 'readWorkbookAssessment')(tx, paper.assessmentRelease!, ref, { purpose: 'storage' }) as { result?: unknown } | Record<string, unknown>;
           return 'result' in view ? (view.result as Awaited<ReturnType<NonNullable<Parameters<typeof gatherWeaknessOverview>[1]['formalFor']>>>) : undefined;
         },
       });
       const overview = await readMemoryOverview(tx, asOf, {
-        readStorage,
-        readTeaching: gatedReader(tx, readers, teachingPurpose, check),
-        isUnavailable: isFactUnavailable,
-        undoTokenFor: claimUndoToken,
+        readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), isUnavailable: isFactUnavailable, undoTokenFor: claimUndoToken,
         ...hypothesisReaders(tx, check),
         openUnderstandingCitations: refs => openUnderstandingCitations(tx, refs, 'storage'),
         checkObjectScopeFact: externalCheck(tx, 'storage', check),
-        isRevocableCompanionTurn: fact =>
-          fact.type === 'activity.studyTurn' && !fact.purpose.includes('all') && studyTurn(fact.value).caseId === 'companion',
-        readCalibration: async () =>
-          projectCalibrationSummary(retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : []))),
+        isRevocableCompanionTurn: fact => fact.type === 'activity.studyTurn' && !fact.purpose.includes('all') && studyTurn(fact.value).caseId === 'companion',
+        readCalibration: async () => projectCalibrationSummary(retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : []))),
       });
-      const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose: 'storage',
-        include: async (_tx: ReadTransaction, fact: FactSnapshot) => externalCheck(tx, 'storage', check)(fact),
-      });
-      const networkHost = requireService(extras?.services, 'openMemoryNetwork')(db) as {
-        readNetwork: (input: Record<string, unknown>) => Promise<MemoryNetworkView>;
-      };
-      const memoryNetwork = await networkHost.readNetwork({
-        tx,
-        snap,
-        mastery,
-        weaknessConceptIds: weaknessSummary.priorityConcepts.map(item => item.conceptId),
-        overview,
-        mayReadForTeaching: async (id: string) =>
-          Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
+      const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact) });
+      const memoryNetwork = await (requireService(extras?.services, 'openMemoryNetwork')(db) as { readNetwork: (i: Record<string, unknown>) => Promise<MemoryNetworkView> }).readNetwork({
+        tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview,
+        mayReadForTeaching: async (id: string) => Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
       });
       return {
-        ...overview,
-        weaknessSummary,
-        ...projectMetacognitivePatterns({ snap, asOfAt: asOf }),
-        memoryNetwork,
+        ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
         ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
       };
     }),
 
     aiActivity: () => readScope(async (tx, check) => {
-      const asOf = new Date().toISOString();
       const readers = snapshotFactReaders(tx);
-      const readResearch = researchReader(tx);
       const readStorage = gatedReader(tx, readers, 'storage', check);
       const readTeaching = gatedReader(tx, readers, teachingPurpose, check);
-      return readAiActivity(tx, asOf, {
-        feedbackSlotType: slotType,
-        readStorage,
-        readTeaching,
-        isUnavailable: isFactUnavailable,
+      return readAiActivity(tx, new Date().toISOString(), {
+        feedbackSlotType: slotType, readStorage, readTeaching, isUnavailable: isFactUnavailable,
         readBankQuestion: { ...createCommandReadContext(tx, teachingPurpose), fact: readTeaching.fact, slot: readCurrentQuestionVerification(tx) },
-        authorizeTodo: rawSpec => authorizeResearchTodoSpec(rawSpec, {
-          settingsId,
-          readResearch,
-          isUnavailable: isFactUnavailable,
-          verifyFact: externalCheck(tx, researchPurpose, check),
-        }),
+        authorizeTodo: rawSpec => authorizeResearchTodoSpec(rawSpec, { settingsId, readResearch: researchReader(tx), isUnavailable: isFactUnavailable, verifyFact: externalCheck(tx, researchPurpose, check) }),
         projectTrace: projectArtifactMountTrace,
         async validateTurnManifest(rawManifest: unknown) {
           const manifest = await readable(async () => parseManifest(rawManifest)).catch(() => undefined);
@@ -593,28 +326,20 @@ export function openTransparency(
           }
           return (await manifestFactInputs(tx, manifest.inputs)).map(input => input.id);
         },
-        async openResearchWorksheet(id: string) {
+        openResearchWorksheet: async (id: string) => {
           const opened = await readWorksheetById(tx, factId(id));
-          return opened
-            ? {
-                title: opened.worksheet.title,
-                summary: opened.worksheet.steps[0] ?? '后台教研复习单已就绪',
-                basisCount: 1,
-                href: opened.source ? `/api/papers/${opened.source.paperId}/attempts/${opened.worksheet.source.attemptId}/research` : null,
-              }
-            : undefined;
+          return opened ? {
+            title: opened.worksheet.title, summary: opened.worksheet.steps[0] ?? '后台教研复习单已就绪', basisCount: 1,
+            href: opened.source ? `/api/papers/${opened.source.paperId}/attempts/${opened.worksheet.source.attemptId}/research` : null,
+          } : undefined;
         },
         readRetentionHandoffs: async () => {
           const { forecasts, reconciliations } = await readRetention(tx, check);
           return [...forecasts, ...reconciliations].map(({ view }) => projectRetentionHandoff(view));
         },
-        openExternalSelection: (selectionId: string) =>
-          readActiveExternalSelectionSummary(
-            tx,
-            createCommandReadContext(tx, 'storage'),
-            id => readable(() => readStorage.fact(id, { mode: 'following' })),
-            selectionId,
-          ),
+        openExternalSelection: (selectionId: string) => readActiveExternalSelectionSummary(
+          tx, createCommandReadContext(tx, 'storage'), id => readable(() => readStorage.fact(id, { mode: 'following' })), selectionId,
+        ),
         readBudgetUsage: () => effectBudgetUsage(tx),
         readGraphProposals: async () => (await readAuthorizedKnowledgeGraph(tx, graphAccess(tx, readStorage, 'storage', check))).pendingProposals,
         openTextbookProposal: (_proposalId: string, input: unknown) => openPendingTextbookProposal(readStorage, input, isFactUnavailable),

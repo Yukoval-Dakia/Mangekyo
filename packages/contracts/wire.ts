@@ -536,3 +536,38 @@ export type LongBreakReentryPlanWire = {
   readonly rawOverdueCount: number;
   readonly suppressedOverdueCount: number;
 };
+
+export type ElasticBlockLayer = 'skill_scaffold' | 'thought_note';
+export type DerivationOrigin = 'canonical_root' | 'derived_on_fly';
+export type ElasticDepthState = 'collapsed' | 'expanded' | 'rethickening';
+export type FaultInhibitionAnchor = {
+  readonly trigger: string;
+  readonly trap: string;
+  readonly check: string;
+  readonly patternId?: string;
+};
+export type PhysicalPageRef = {
+  readonly bookTitle: string;
+  readonly pageLabel: string;
+  readonly formatted: string;
+};
+export type BlockInlineMetadata = {
+  readonly thoughtPin?: string;
+  readonly faultInhibitionAnchor?: FaultInhibitionAnchor;
+  readonly physicalPageRef?: PhysicalPageRef;
+  readonly marginAnnotation?: string;
+};
+export type ElasticBlockProjection = {
+  readonly blockId: string;
+  readonly parentId: string | null;
+  readonly outlineIndex: number;
+  readonly layer: ElasticBlockLayer;
+  readonly depth: ElasticDepthState;
+  readonly collapsedInvariantLine?: string;
+  readonly derivationOrigin?: DerivationOrigin;
+  readonly derivationBadgeLabel?: '母源' | '现场推';
+  readonly rethickenedByClock: boolean;
+  readonly crossingAt?: string;
+  readonly inlineMeta: BlockInlineMetadata;
+  readonly tripwireMaskCount: 0;
+};

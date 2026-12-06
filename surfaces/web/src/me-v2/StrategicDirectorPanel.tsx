@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, formatLearnerError } from '../api';
 import { Banner, Button, Chip, SurfaceCard, showUndoToast } from '../ui';
-import './strategic-director.css';
 
 type ArcPhase = 'sync' | 'integrate' | 'converge' | 'shield' | 'reset';
 type TriageTier = 'core' | 'focus' | 'capped' | 'parked';
@@ -26,16 +25,14 @@ export function StrategicDirectorPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    setData(await api<StrategicAlignmentView>(`/strategic/alignment?timeZone=${encodeURIComponent(tz)}`, { ...(signal ? { signal } : {}), cache: 'no-store' }));
-  }, []);
-
   useEffect(() => {
     const ac = new AbortController();
-    void load(ac.signal).catch(() => {});
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    void api<StrategicAlignmentView>(`/strategic/alignment?timeZone=${encodeURIComponent(tz)}`, { signal: ac.signal, cache: 'no-store' })
+      .then(res => { if (!ac.signal.aborted) setData(res); })
+      .catch(() => {});
     return () => ac.abort();
-  }, [load]);
+  }, []);
 
   async function mutate(path: '/strategic/triage' | '/strategic/campaign', method: 'PUT' | 'POST', body: object, message: string) {
     setBusy(true);
@@ -46,10 +43,7 @@ export function StrategicDirectorPanel() {
       if (next.undoToken) {
         const token = next.undoToken;
         showUndoToast({
-          phase: 'success',
-          message,
-          durationMs: 10_000,
-          undoToken: token,
+          phase: 'success', message, durationMs: 10_000, undoToken: token,
           onUndo: async () => setData(await api<StrategicAlignmentView>('/strategic/campaign', { method: 'POST', body: { action: 'undo', undoToken: token } })),
         });
       }
@@ -63,48 +57,54 @@ export function StrategicDirectorPanel() {
   if (!data) return null;
   const { campaignArc: arc, triagePolicy, capacityLedger: ledger, schoolPulse: pulse, alignmentBrief: brief } = data;
   const pulseNote = [
-    pulse.relievedChapters.length ? `校内高频自动减免 ${pulse.relievedChapters.map((c) => c.label).join('、')}` : '',
-    pulse.lookaheadPaving.length ? `下周先修铺路 ${pulse.lookaheadPaving.map((p) => p.label).join('、')}` : '',
+    pulse.relievedChapters.length ? `校内高频自动减免 ${pulse.relievedChapters.map(c => c.label).join('、')}` : '',
+    pulse.lookaheadPaving.length ? `下周先修铺路 ${pulse.lookaheadPaving.map(p => p.label).join('、')}` : '',
   ].filter(Boolean).join('；');
 
   return (
-    <SurfaceCard as="section" className="sd-panel" aria-label="跨学期战略掌舵">
-      <div className="sd-head">
-        <div><h2>跨学期战略掌舵</h2><p className="sd-sub">{arc.policy.description}</p></div>
+    <SurfaceCard as="section" className="me-v2-card sd-panel" aria-label="跨学期战略掌舵">
+      <div className="me-v2-card-head">
+        <div><h2>跨学期战略掌舵</h2><p className="me-v2-card-sub">{arc.policy.description}</p></div>
         <Chip tone={arc.phase === 'shield' ? 'amber' : 'sage'}>{arc.policy.label}{arc.daysToExam !== null ? ` · D-${arc.daysToExam}` : ''}</Chip>
       </div>
       {error && <Banner tone="danger">{error}</Banner>}
-      <div className="sd-phase-row">
-        {PHASES.map((p) => <Button key={p.id} size="sm" variant={arc.phase === p.id ? 'filled' : 'tonal'} disabled={busy} onClick={() => void mutate('/strategic/campaign', 'POST', { phase: p.id }, `已切换「${p.label}」相位`)}>{p.label}</Button>)}
+      <div className="me-v2-goal-actions">
+        {PHASES.map(p => (
+          <Button key={p.id} size="sm" variant={arc.phase === p.id ? 'filled' : 'tonal'} disabled={busy} onClick={() => void mutate('/strategic/campaign', 'POST', { phase: p.id }, `已切换「${p.label}」相位`)}>{p.label}</Button>
+        ))}
         {arc.activeDormantScopeIds.length > 0 && <Chip tone="neutral">休眠池 {arc.activeDormantScopeIds.length} 章</Chip>}
       </div>
       {ledger.stopLossOrder && (
-        <div className="sd-stoploss" role="status">
+        <div className="sd-callout" role="status">
           <strong>{ledger.stopLossOrder.headline}</strong>
           {ledger.stopLossOrder.lines.map((line, i) => <p key={i}>{line}</p>)}
-          <div className="sd-actions">
-            {[ledger.stopLossOrder.optionA, ledger.stopLossOrder.optionB].map((opt) => (
+          <div className="me-v2-goal-actions">
+            {[ledger.stopLossOrder.optionA, ledger.stopLossOrder.optionB].map(opt => (
               <Button key={opt.label} size="sm" variant="tonal" disabled={busy} onClick={() => void mutate('/strategic/triage', 'PUT', { subjectId: opt.targetSubjectId, posture: opt.suggestedPosture }, `已执行：${opt.label}`)}>{opt.label}</Button>
             ))}
           </div>
         </div>
       )}
       {brief && (
-        <div className="sd-brief">
+        <div className="sd-callout">
           <strong>{brief.headline}</strong>
           <p>{brief.summary}</p>
-          <div className="sd-actions">
-            {brief.actions.map((a) => <Button key={a.id} size="sm" variant="filled" disabled={busy} onClick={() => void mutate('/strategic/campaign', 'POST', { action: 'decide', briefId: brief.id, decision: a.id }, `已拍板：${a.label}`)}>{a.label}</Button>)}
+          <div className="me-v2-goal-actions">
+            {brief.actions.map(a => (
+              <Button key={a.id} size="sm" variant="filled" disabled={busy} onClick={() => void mutate('/strategic/campaign', 'POST', { action: 'decide', briefId: brief.id, decision: a.id }, `已拍板：${a.label}`)}>{a.label}</Button>
+            ))}
           </div>
         </div>
       )}
       {triagePolicy.entries.length > 0 && (
         <div className="sd-section">
           <span className="sd-label">战略取舍</span>
-          {triagePolicy.entries.map((e) => (
+          {triagePolicy.entries.map(e => (
             <div key={e.scopeId} className="sd-row">
               <span className="sd-row-title">{e.label ?? e.scopeId}</span>
-              <div className="sd-chip-row">{TIERS.map((t) => <Button key={t.id} size="sm" variant={e.tier === t.id ? 'filled' : 'text'} disabled={busy} onClick={() => void mutate('/strategic/triage', 'PUT', { scopeId: e.scopeId, label: e.label, tier: t.id }, `已设「${e.label ?? e.scopeId}」为${t.label}`)}>{t.label}</Button>)}</div>
+              <div className="me-v2-goal-actions">
+                {TIERS.map(t => <Button key={t.id} size="sm" variant={e.tier === t.id ? 'filled' : 'text'} disabled={busy} onClick={() => void mutate('/strategic/triage', 'PUT', { scopeId: e.scopeId, label: e.label, tier: t.id }, `已设「${e.label ?? e.scopeId}」为${t.label}`)}>{t.label}</Button>)}
+              </div>
             </div>
           ))}
         </div>
@@ -112,15 +112,17 @@ export function StrategicDirectorPanel() {
       {ledger.subjectSummaries.length > 0 && (
         <div className="sd-section">
           <span className="sd-label">多科姿态</span>
-          {ledger.subjectSummaries.map((s) => (
+          {ledger.subjectSummaries.map(s => (
             <div key={s.subjectId} className="sd-row">
               <span className="sd-row-title">{s.label}</span>
-              <div className="sd-chip-row">{POSTURES.map((po) => <Button key={po.id} size="sm" variant={s.posture === po.id ? 'filled' : 'text'} disabled={busy} onClick={() => void mutate('/strategic/triage', 'PUT', { subjectId: s.subjectId, label: s.label, posture: po.id }, `已切「${s.label}」为${po.label}`)}>{po.label}</Button>)}</div>
+              <div className="me-v2-goal-actions">
+                {POSTURES.map(po => <Button key={po.id} size="sm" variant={s.posture === po.id ? 'filled' : 'text'} disabled={busy} onClick={() => void mutate('/strategic/triage', 'PUT', { subjectId: s.subjectId, label: s.label, posture: po.id }, `已切「${s.label}」为${po.label}`)}>{po.label}</Button>)}
+              </div>
             </div>
           ))}
         </div>
       )}
-      {pulseNote && <p className="sd-pulse-note">校园脉搏：{pulseNote}</p>}
+      {pulseNote && <p className="me-v2-foot">校园脉搏：{pulseNote}</p>}
     </SurfaceCard>
   );
 }

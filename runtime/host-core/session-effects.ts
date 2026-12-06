@@ -1,8 +1,6 @@
-import { markSlotFailed } from '../../kernel/src/commands/fact-queries.ts';
-import type { Db, DbTransaction, ReadTransaction } from '../../kernel/src/db/types.ts';
+import { blockWorkForSlot, markSlotFailed, recordCompletedEffect, type Db, type DbTransaction, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { CommandId, LearnerId, Tick } from '../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../kernel/src/declarations/types.ts';
-import { recordCompletedEffect } from '../../kernel/src/work/effects.ts';
 
 export async function blockUnconfirmedTeachingWork(
   lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>,
@@ -23,23 +21,11 @@ export async function blockUnconfirmedTeachingWork(
     );
     const ids = rows.map(row => row.id);
     if (!ids.length) return;
-    await tx.withLearnerWrite(async tick => {
-      await tx.query(
-        `UPDATE work SET state='blocked',execution_ref=NULL WHERE learner_id=$1 AND slot_type=$2
-         AND slot_key=ANY($3::text[]) AND state='ready'`,
-        [tx.learner, slotType, ids],
-      );
-      await tx.query(
-        `UPDATE slot_state SET pending='none',changed_tick=$4,last_error=$5
-         WHERE learner_id=$1 AND slot_type=$2 AND slot_key=ANY($3::text[])`,
-        [tx.learner, slotType, ids, tick, JSON.stringify({ status: 'failed', message: confirmMessage })],
-      );
-    });
+    await tx.withLearnerWrite(tick => blockWorkForSlot(tx, tick, slotType, ids, { status: 'failed', message: confirmMessage }));
   });
 }
 
 export function bindStudioSessionEffectWriter(tx: DbTransaction, ownerId: string) {
-  // Existing Studio receipts encode absent values as null.
   const asJson = (value: unknown): Json => JSON.parse(JSON.stringify(value, (_key, entry) => entry ?? null));
   return (stepKey: string, label: string, input: unknown, result: unknown) =>
     tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, {
@@ -60,7 +46,6 @@ export async function failTeachingWorkHost<RefT>(
   });
 }
 
-/** Load only the recorded turn for this learner's completed submission. */
 export async function readSubmittedTurnReplay(store: Db, learner: LearnerId, command: CommandId) {
   const { rows: [row] } = await store.query<{ data: unknown }>(
     `SELECT r.data FROM fact_revs r

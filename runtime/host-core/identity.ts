@@ -8,19 +8,17 @@ import {
 import { loadModuleDirectory, type LoadedModule } from '../../kernel/src/loader.ts';
 import { RequestError } from '../../modules/capture/request.ts';
 
-export function stableId(...parts: string[]): string {
-  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
-}
+export const stableId = (...parts: string[]): string =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
 export const studioLearner = learnerId(stableId('studio', 'synthetic-histories-v1'));
 export const researchSettingsId = factId(stableId('research-settings', studioLearner));
-export function claimUndoToken(command: string, id: string) { return stableId('memory-undo-token', command, id); }
+export const claimUndoToken = (command: string, id: string) => stableId('memory-undo-token', command, id);
 export const requestCommand = (request: string) => commandId(stableId('submission', request));
 export const textbookUndoId = (token: string) => commandId(stableId('undo-textbook-write', token));
 export const firstTurn = (request: string) => factId(stableId('session', request));
 export const nextTurn = (session: string, parent: string) => factId(stableId('answer', session, parent));
 export const intakeIdFor = (materialId: FactId) => factId(stableId('intake-document', materialId));
-export const sourceId = (studyCase: string, id: string) =>
-  factId(stableId('learning-history-v1', studyCase, id));
+export const sourceId = (studyCase: string, id: string) => factId(stableId('learning-history-v1', studyCase, id));
 export const syntheticStudyRecords = new Set<string>([
   sourceId('independent', 'work-01'), sourceId('independent', 'work-02'),
   sourceId('workedExample', 'work-01'), sourceId('workedExample', 'work-02'),
@@ -40,12 +38,8 @@ export const teachingRead = (tx: ReadTransaction) => createCommandReadContext(tx
 export const purposeReader = (tx: ReadTransaction, maySend: (fact: FactSnapshot) => boolean) =>
   createAuthorizedFactReader(tx, 'teaching', maySend);
 
-export function toWitness<M extends 'pinned' | 'following'>(
-  fact: FactSnapshot, mode: M,
-): { id: FactId; rev: Revision; epoch: Tick; type: string; mode: M };
-export function toWitness(
-  fact: FactSnapshot, mode?: 'pinned' | 'following',
-): { id: FactId; rev: Revision; epoch: Tick; type: string; mode?: 'pinned' | 'following' };
+export function toWitness<M extends 'pinned' | 'following'>(fact: FactSnapshot, mode: M): { id: FactId; rev: Revision; epoch: Tick; type: string; mode: M };
+export function toWitness(fact: FactSnapshot, mode?: 'pinned' | 'following'): { id: FactId; rev: Revision; epoch: Tick; type: string; mode?: 'pinned' | 'following' };
 export function toWitness(fact: FactSnapshot, mode?: 'pinned' | 'following') {
   return { id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, ...(mode ? { mode } : {}) };
 }
@@ -55,21 +49,16 @@ export function parseRequest<T>(parse: () => T, fallback = '请求格式无效�
   catch (error) { throw new RequestError(400, error instanceof Error ? error.message : fallback); }
 }
 
-export function modelRecipientKey(id: string, endpoint: string, protocol: string, model: string, revision: string) {
-  return 'studio:model:' + stableId(id, endpoint, protocol, model, revision);
-}
-export function modelRecipientId(
+export const modelRecipientKey = (id: string, endpoint: string, protocol: string, model: string, revision: string) =>
+  'studio:model:' + stableId(id, endpoint, protocol, model, revision);
+export const modelRecipientId = (
   route: { providerId?: string | undefined; activeProviderId?: string | undefined; baseUrl: string; protocol?: string | undefined; model: string },
   revision: string,
-) {
-  return modelRecipientKey(route.providerId ?? route.activeProviderId ?? 'default', route.baseUrl, route.protocol ?? '', route.model, revision);
-}
+) => modelRecipientKey(route.providerId ?? route.activeProviderId ?? 'default', route.baseUrl, route.protocol ?? '', route.model, revision);
+
 const loadedModules = new Map<string, Promise<LoadedModule>>();
 export function studioModule(name: string): Promise<LoadedModule> {
   let loaded = loadedModules.get(name);
-  if (!loaded) {
-    loaded = loadModuleDirectory(fileURLToPath(new URL(`../../modules/${name}`, import.meta.url)));
-    loadedModules.set(name, loaded);
-  }
+  if (!loaded) loadedModules.set(name, loaded = loadModuleDirectory(fileURLToPath(new URL(`../../modules/${name}`, import.meta.url))));
   return loaded;
 }

@@ -8,6 +8,7 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "katex": "^0.16.47",
     "react": "^19.2.0",

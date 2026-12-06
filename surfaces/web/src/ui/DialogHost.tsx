@@ -17,9 +17,7 @@ export interface DialogHostProps {
   mobileMode?: 'fullscreen' | 'bottom-sheet' | undefined;
   showScrim?: boolean | undefined;
   dismissible?: boolean | undefined;
-  /** When `variant="side"` and the viewport is a wide desktop (>=1100px), render as a
-   *  non-modal docked workslot: no scrim, no Tab focus trap, `role="complementary"`.
-   *  Narrow viewports keep strict modal sheet semantics regardless of this flag. */
+  /** When `variant="side"` and viewport >= 1200px, render as non-modal docked workslot (`role="complementary"`). */
   dockable?: boolean | undefined;
   ariaLabel?: string | undefined;
   className?: string | undefined;
@@ -27,10 +25,10 @@ export interface DialogHostProps {
 }
 
 const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
-const DESKTOP_QUERY = '(min-width: 1100px)';
+const DESKTOP_QUERY = '(min-width: 1200px)';
 
 function visibleFocusables(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => {
+  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => {
     if (el.closest('[hidden],[inert]')) return false;
     const fn = (el as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean }) => boolean }).checkVisibility;
     return typeof fn === 'function' ? fn.call(el, { visibilityProperty: true }) : true;
@@ -42,7 +40,10 @@ function useDesktopDock(enabled: boolean): boolean {
     Boolean(enabled && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(DESKTOP_QUERY).matches),
   );
   useEffect(() => {
-    if (!enabled || typeof window.matchMedia !== 'function') { setDesktop(false); return; }
+    if (!enabled || typeof window.matchMedia !== 'function') {
+      setDesktop(false);
+      return;
+    }
     const mq = window.matchMedia(DESKTOP_QUERY);
     const sync = () => setDesktop(mq.matches);
     sync();
@@ -66,8 +67,7 @@ export function DialogHost({
   dismissibleRef.current = dismissible;
   const ime = useRef({ composing: false, endedAt: 0 });
   const isSide = variant === 'side';
-  const isDesktop = useDesktopDock(isSide && dockable);
-  const docked = isDesktop;
+  const docked = useDesktopDock(isSide && dockable);
 
   useEffect(() => {
     if (!isSide) {
@@ -78,8 +78,6 @@ export function DialogHost({
     }
     if (!open) return;
     prevFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    // Modal sheet steals focus into the sheet; a docked non-modal workslot leaves focus
-    // where the learner is working so Tab flows freely between main surface and workslot.
     const raf = docked ? 0 : requestAnimationFrame(() => {
       const root = asideRef.current;
       if (root) (visibleFocusables(root)[0] ?? root).focus();
@@ -91,7 +89,6 @@ export function DialogHost({
         onCloseRef.current();
         return;
       }
-      // Focus trap applies ONLY to the strict modal sheet (narrow viewport or non-dockable).
       if (!docked && e.key === 'Tab' && asideRef.current) {
         const root = asideRef.current;
         const nodes = visibleFocusables(root);
@@ -99,9 +96,10 @@ export function DialogHost({
         const first = nodes[0]!;
         const last = nodes[nodes.length - 1]!;
         const active = document.activeElement as HTMLElement | null;
-        if (e.shiftKey) {
-          if (!active || !root.contains(active) || active === root || active === first) { e.preventDefault(); last.focus(); }
-        } else if (!active || !root.contains(active) || active === last) {
+        if (e.shiftKey && (!active || !root.contains(active) || active === root || active === first)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && (!active || !root.contains(active) || active === last)) {
           e.preventDefault();
           first.focus();
         }
@@ -113,7 +111,6 @@ export function DialogHost({
       window.removeEventListener('keydown', onKey);
       const prev = prevFocus.current;
       prevFocus.current = null;
-      // Restore focus to the opener without clobbering main surface scroll/selection.
       if (prev?.isConnected) prev.focus({ preventScroll: true });
     };
   }, [isSide, open, docked]);
@@ -139,29 +136,16 @@ export function DialogHost({
   );
 
   if (isSide) {
-    const cls = [
-      'm3-sheet',
-      mobileMode === 'bottom-sheet' ? 'm3-sheet--bottom' : '',
-      docked ? 'm3-sheet--docked' : '',
-      className ?? '',
-    ].filter(Boolean).join(' ');
-    const effectiveScrim = showScrim || (Boolean(dockable) && !isDesktop);
-    const scrimVisible = effectiveScrim && !docked;
+    const cls = ['m3-sheet', mobileMode === 'bottom-sheet' ? 'm3-sheet--bottom' : '', docked ? 'm3-sheet--docked' : '', className ?? ''].filter(Boolean).join(' ');
+    const scrimVisible = (showScrim || (Boolean(dockable) && !docked)) && !docked;
     return (
       <>
         {scrimVisible && <div className="m3-scrim" data-open={open} onClick={() => dismissible && onClose()} aria-hidden="true" />}
         <aside
-          ref={asideRef}
-          className={cls}
-          role={docked ? 'complementary' : 'dialog'}
-          aria-modal={open ? String(!docked) as 'true' | 'false' : undefined}
-          tabIndex={-1}
-          data-open={open}
-          data-docked={docked || undefined}
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabel ? undefined : headingId}
-          aria-hidden={!open}
-          inert={!open}
+          ref={asideRef} className={cls} role={docked ? 'complementary' : 'dialog'}
+          aria-modal={open ? (String(!docked) as 'true' | 'false') : undefined}
+          tabIndex={-1} data-open={open} data-docked={docked || undefined}
+          aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId} aria-hidden={!open} inert={!open}
         >
           {content}
         </aside>
@@ -173,21 +157,17 @@ export function DialogHost({
   const cls = ['m3-dialog', variant === 'bottom' ? 'm3-dialog--bottom' : '', className ?? ''].filter(Boolean).join(' ');
   return (
     <dialog
-      ref={dialogRef}
-      className={cls}
-      data-variant={variant}
-      aria-label={ariaLabel}
-      aria-labelledby={ariaLabel ? undefined : headingId}
+      ref={dialogRef} className={cls} data-variant={variant} aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId}
       onCompositionStart={() => { ime.current.composing = true; }}
       onCompositionEnd={() => { ime.current = { composing: false, endedAt: performance.now() }; }}
-      onKeyDown={e => {
+      onKeyDown={(e) => {
         if ((e.key === 'Escape' || e.code === 'Escape') && (isImeComposing(e) || inIme() || !dismissible)) {
           e.preventDefault();
           e.stopPropagation();
         }
       }}
-      onCancel={e => { e.preventDefault(); if (dismissible && !inIme()) onClose(); }}
-      onClick={e => { if (dismissible && e.target === dialogRef.current) onClose(); }}
+      onCancel={(e) => { e.preventDefault(); if (dismissible && !inIme()) onClose(); }}
+      onClick={(e) => { if (dismissible && e.target === dialogRef.current) onClose(); }}
     >
       {content}
     </dialog>

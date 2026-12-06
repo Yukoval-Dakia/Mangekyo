@@ -1,9 +1,13 @@
 import { learningPythonReadLabel } from '../../executors/teaching/question-read-receipts.ts';
-import { learnerId } from '../../kernel/src/index.ts';
+import type { DbQuery } from '../../kernel/src/db/types.ts';
+import { deleteSessionEffects, learnerId } from '../../kernel/src/host-api.ts';
 import type { SessionErasure } from '../../kernel/src/work/session-erasure.ts';
 import { calcArtifactFactType } from '../../modules/content/calc-artifact-binding.ts';
 import { slotType } from './identity.ts';
 import { completeTurnStreamState as completeTurnStream } from './stream-kit.ts';
+
+const hasStreamTable = async (tx: DbQuery) =>
+  Boolean((await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present")).rows[0]?.present);
 
 export const teachingErasure: SessionErasure = {
   slotType,
@@ -16,19 +20,18 @@ export const teachingErasure: SessionErasure = {
       SELECT DISTINCT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
       JOIN fact_revs origin ON (origin.learner_id,origin.fact_id,origin.rev)=(r.learner_id,r.data->>'sessionId',1)
       WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND origin.data#>>'{attachment,id}'=ANY($2::text[])`, [learner, roots]);
-    const { rows: [store] } = await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present");
-    const drafts = store?.present ? (await tx.query<{ turn: string; manifest: unknown }>(
-      'SELECT turn_id AS turn,manifest FROM studio_turn_stream WHERE learner_id=$1', [learner])).rows : [];
+    const drafts = (await hasStreamTable(tx))
+      ? (await tx.query<{ turn: string; manifest: unknown }>('SELECT turn_id AS turn,manifest FROM studio_turn_stream WHERE learner_id=$1', [learner])).rows
+      : [];
     return { turns: rows.map(row => row.id), drafts };
   },
   async clearDrafts(tx, learner, turns) {
-    const { rows: [store] } = await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present");
-    if (store?.present) for (const turn of turns) await completeTurnStream({ ...tx, learner: learnerId(learner) }, turn);
+    if (await hasStreamTable(tx)) {
+      for (const turn of turns) await completeTurnStream({ ...tx, learner: learnerId(learner) }, turn);
+    }
   },
-  // Mounted artifacts and calc artifacts are direct command products, not work payloads: register them (and learner observations pinned to them).
   async dependents(tx, learner, _roots, erased, owners) {
-    await tx.query(`DELETE FROM effects WHERE learner_id=$1 AND owner_kind='session' AND label='bus-passage-annotation'
-      AND COALESCE(result->>'sourceId',input->>'sourceId')=ANY($2::text[])`, [learner, erased]);
+    await deleteSessionEffects(tx, { learner, label: 'bus-passage-annotation', sourceIds: erased });
     const ownerAndErased = [...new Set([...erased, ...owners])];
     const { rows } = await tx.query<{ id: string }>(`WITH RECURSIVE
       affected_turns(id) AS (
@@ -51,32 +54,17 @@ export const teachingErasure: SessionErasure = {
         WHERE r.learner_id=$1 AND f.type='activity.shadowObservation' AND r.rev=1
       )
       SELECT id FROM mounts
-      UNION
-      SELECT id FROM affected_turns WHERE id <> ALL($2::text[])
-      UNION
-      SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,1)
-      WHERE f.learner_id=$1 AND f.type='activity.passageAnnotation'
-        AND (r.data->>'sourceId'=ANY($3::text[]) OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])
-        ))
-      UNION
-      SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-      WHERE f.learner_id=$1 AND f.type IN ($4, 'content.calcArtifact')
-        AND (
-          r.data->>'turnId' IN (SELECT id FROM affected_turns)
-          OR r.data->>'sourceId'=ANY($3::text[])
-          OR (jsonb_typeof(r.data->'sourceIds')='array' AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text(r.data->'sourceIds') s(id) WHERE s.id=ANY($3::text[])
-          ))
-          OR (jsonb_typeof(r.data->'basis')='array' AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])
-          ))
-          OR EXISTS (
-            SELECT 1 FROM mounts m
-            JOIN fact_revs mr ON (mr.learner_id,mr.fact_id,mr.rev)=($1,m.id,1)
-            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(mr.data->'calcBindings','[]'::jsonb)) cb
-            WHERE cb->>'artifactId'=f.id
-          )
+      UNION SELECT id FROM affected_turns WHERE id <> ALL($2::text[])
+      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,1)
+        WHERE f.learner_id=$1 AND f.type='activity.passageAnnotation'
+          AND (r.data->>'sourceId'=ANY($3::text[]) OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])))
+      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+        WHERE f.learner_id=$1 AND f.type IN ($4, 'content.calcArtifact') AND (
+          r.data->>'turnId' IN (SELECT id FROM affected_turns) OR r.data->>'sourceId'=ANY($3::text[])
+          OR (jsonb_typeof(r.data->'sourceIds')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.data->'sourceIds') s(id) WHERE s.id=ANY($3::text[])))
+          OR (jsonb_typeof(r.data->'basis')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])))
+          OR EXISTS (SELECT 1 FROM mounts m JOIN fact_revs mr ON (mr.learner_id,mr.fact_id,mr.rev)=($1,m.id,1)
+            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(mr.data->'calcBindings','[]'::jsonb)) cb WHERE cb->>'artifactId'=f.id)
         )`,
       [learner, ownerAndErased, erased, calcArtifactFactType]);
     return rows.map(row => row.id);

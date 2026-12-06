@@ -1,36 +1,30 @@
 import { isDeepStrictEqual } from 'node:util';
 import { manifestFactInputs } from '../../kernel/src/derivations/revalidate.ts';
-import {
-  createCommandReadContext, readAvailable, readFactOrigin, revalidateManifest,
-  type FactSnapshot, type Manifest, type ReadTransaction,
-} from '../../kernel/src/index.ts';
+import { createCommandReadContext, readAvailable, readFactOrigin, revalidateManifest, type FactSnapshot, type Manifest, type ReadTransaction } from '../../kernel/src/index.ts';
 import { readLocalReceiptBases } from '../../kernel/src/work/local-read-basis.ts';
 import type { StudyObjectWitness } from '../../modules/activity/current-object-basis.ts';
 import { saveBeliefCommand, type memoryReceipt } from '../../modules/companion/belief.ts';
 import { claimType, matchesClaimEvidence, type ClaimRef } from '../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { listMemoryHolds } from '../../modules/companion/memory-keypoints.ts';
-import {
-  activeClaimSuccessorSql, checkMemoryClaimsCurrent, parseStoredClaim, queryCurrentMemoryClaims,
-} from '../../modules/companion/memory-overview.ts';
+import { activeClaimSuccessorSql, checkMemoryClaimsCurrent, parseStoredClaim, queryCurrentMemoryClaims } from '../../modules/companion/memory-overview.ts';
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '../../modules/companion/memory-slice.ts';
 import { extractedUnderstanding } from '../../modules/companion/understanding.ts';
 import { registerStudioService } from '../host-core/context.ts';
-import { purpose, slotType, stableId } from '../host-core/identity.ts';
+import { claimUndoToken, purpose, slotType, stableId } from '../host-core/identity.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readRadarTodo } from '../research/research-understanding.ts';
 import { openHypothesisObject } from './hypothesis-object.ts';
 
-export function claimUndoToken(command: string, id: string) { return stableId('memory-undo-token', command, id); }
-export function claimWitness(fact: FactSnapshot): ClaimRef { return { id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }; }
-export function turnMemoryKey(turn: string, belief: boolean) { return stableId(belief ? 'turn-belief-command' : 'turn-memory-command', turn); }
+export { claimUndoToken };
+export const claimWitness = (fact: FactSnapshot): ClaimRef => ({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
+export const turnMemoryKey = (turn: string, belief: boolean) => stableId(belief ? 'turn-belief-command' : 'turn-memory-command', turn);
 export const currentMemoryClaims = queryCurrentMemoryClaims;
 export const areMemoryClaimsCurrent = checkMemoryClaimsCurrent;
 export const readClaimValue = parseStoredClaim;
 
-export function openClaimFact(tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = purpose) {
-  return readAvailable(() => createCommandReadContext(tx, callerPurpose).fact(id, { mode: 'following' }));
-}
+export const openClaimFact = (tx: ReadTransaction, id: ClaimRef['id'], callerPurpose = purpose) =>
+  readAvailable(() => createCommandReadContext(tx, callerPurpose).fact(id, { mode: 'following' }));
 
 export async function openClaimEvidence(tx: ReadTransaction, ref: ClaimRef, excerpt: string, start = 0) {
   const fact = await openClaimFact(tx, ref.id);
@@ -47,15 +41,14 @@ export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnTyp
       if (object?.ref.rev !== ref.rev || object.accessEpoch !== ref.accessEpoch) return 'unavailable';
     }
   }
-  for (const ref of claim.evidence_refs) {
-    if (!await openClaimEvidence(tx, ref, ref.excerpt, ref.start)) return 'unavailable';
-  }
+  for (const ref of claim.evidence_refs) if (!(await openClaimEvidence(tx, ref, ref.excerpt, ref.start))) return 'unavailable';
   return claim.evidence_refs.length ? 'current' : 'unknown';
 }
 
 export async function teachingMemoryBasis(tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true) {
   if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
-  const turns = new Set([turn]), facts = await manifestFactInputs(tx, manifest.inputs, (type, key) => { if (type === slotType) turns.add(key); });
+  const turns = new Set([turn]);
+  const facts = await manifestFactInputs(tx, manifest.inputs, (type, key) => { if (type === slotType) turns.add(key); });
   const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
   const held = auto.some(Array.isArray) && await listMemoryHolds(tx);
   if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
@@ -97,5 +90,4 @@ export async function recoverTurnMemoryReceipts(tx: ReadTransaction, turns: stri
   return groupRecoveredTurnReceipts(rows, claimUndoToken);
 }
 
-registerStudioService('teachingMemoryBasis', (tx, manifest, turnId, recipient) =>
-  teachingMemoryBasis(tx, manifest, turnId, recipient));
+registerStudioService('teachingMemoryBasis', (tx, manifest, turnId, recipient) => teachingMemoryBasis(tx, manifest, turnId, recipient));

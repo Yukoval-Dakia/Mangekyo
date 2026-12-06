@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { artifactRequiresSubmission, drawingStroke } from '../../../shared/presentation/index.ts';
+import { drawingStroke } from '@mangekyo/contracts/presentation';
+import { artifactRequiresSubmission } from '../../../shared/presentation/index.ts';
 import { ApiError } from '../api';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { assessmentMessage } from './artifact-assessment';
@@ -11,7 +12,11 @@ import { StrokeFigure, type MountedStroke } from './graphics';
 
 export type ApplySnapshot = (sent: ArtifactSnapshotV1, input: unknown) => void;
 
-export function TurnArtifacts({ mounts, apply, live }: { mounts: ArtifactSnapshotV1[]; apply?: ApplySnapshot | undefined; live: boolean }) {
+export function TurnArtifacts({ mounts, apply, live }: {
+  mounts: ArtifactSnapshotV1[];
+  apply?: ApplySnapshot | undefined;
+  live: boolean;
+}) {
   let announcement = '';
   const drawings = new Map<string, MountedStroke[]>();
   const works: (ArtifactSnapshotV1 | { key: string; strokes: MountedStroke[] })[] = [];
@@ -32,17 +37,14 @@ export function TurnArtifacts({ mounts, apply, live }: { mounts: ArtifactSnapsho
     strokes.push({ ...stroke, mountId: mount.mountId, title: view.title });
     announcement = `${view.title}，已画 ${strokes.length} 笔。${stroke.scene.description}`;
   }
-  return <>
-    {live && <span role="status" className="visually-hidden">{announcement}</span>}
-    {works.map(work => 'strokes' in work
-      ? <StrokeFigure key={work.key} strokes={work.strokes} />
-      : <TurnArtifact key={JSON.stringify([work.sessionId, work.turnId, work.mountId])} snapshot={work} apply={apply} />)}
-  </>;
-}
-
-function isGradedPractice(snapshot: ArtifactSnapshotV1): boolean {
-  if (snapshot.assessment || snapshot.predicting || snapshot.prediction) return true;
-  return artifactRequiresSubmission(snapshot.view);
+  return (
+    <>
+      {live && <span role="status" className="visually-hidden">{announcement}</span>}
+      {works.map((work) => ('strokes' in work
+        ? <StrokeFigure key={work.key} strokes={work.strokes} />
+        : <TurnArtifact key={JSON.stringify([work.sessionId, work.turnId, work.mountId])} snapshot={work} apply={apply} />))}
+    </>
+  );
 }
 
 export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1; apply?: ApplySnapshot | undefined }) {
@@ -51,7 +53,7 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
   const [receipt, setReceipt] = useState('');
   const sending = useRef(false);
   const retry = useRef<ArtifactIntentV1 | undefined>(undefined);
-  const practice = isGradedPractice(snapshot);
+  const practice = Boolean(snapshot.assessment || snapshot.predicting || snapshot.prediction || artifactRequiresSubmission(snapshot.view));
 
   async function dispatch(intent: ArtifactIntentV1) {
     if (!apply || sending.current || snapshot.submitted) return;
@@ -65,16 +67,20 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
       retry.current = undefined;
       apply(snapshot, result.snapshot);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 503) apply(snapshot, null);
-      if (error instanceof ApiError && [401, 403, 404, 409].includes(error.status))
-        apply(snapshot, undefined);
-      if (error instanceof ApiError && error.status < 500) retry.current = undefined;
-      setProblem(error instanceof ApiError ? error.message : '尚未收到回执，可重发原请求。');
+      if (error instanceof ApiError) {
+        if (error.status === 503) apply(snapshot, null);
+        else if ([401, 403, 404, 409].includes(error.status)) apply(snapshot, undefined);
+        if (error.status < 500) retry.current = undefined;
+        setProblem(error.message);
+      } else {
+        setProblem('尚未收到回执，可重发原请求。');
+      }
     } finally {
       sending.current = false;
       setPending(false);
     }
   }
+
   return (
     <div className={`turn-artifact ${practice ? 'turn-artifact--practice' : 'turn-artifact--demo'}`}>
       {practice && (
@@ -104,11 +110,7 @@ export function TurnArtifact({ snapshot, apply }: { snapshot: ArtifactSnapshotV1
         </ErrorBoundary>
       </fieldset>
       {snapshot.prediction && <p>当时的预测 · {snapshot.prediction.answer.text}</p>}
-      {snapshot.commandId && (
-        <p>
-          {snapshot.submitted ? '已提交' : '已保存'}
-        </p>
-      )}
+      {snapshot.commandId && <p>{snapshot.submitted ? '已提交' : '已保存'}</p>}
       {problem && retry.current && <button onClick={() => dispatch(retry.current!)}>重发原请求</button>}
       <div className="artifact-status" role="status">
         {snapshot.assessment && <p><strong>{assessmentMessage(snapshot.assessment)}</strong></p>}

@@ -7,26 +7,9 @@ import type { DbTransaction, ReadTransaction, SqlValue } from '../db/types.ts';
  * bypass `guardAccess` for content reads; callers still project via readers.
  */
 
-export type ActiveFactsQuery = {
-  readonly types: readonly string[];
-  readonly purpose: string;
-  readonly afterId?: FactId;
-  readonly limit?: number;
-};
-
-/** Page through non-retracted facts the given purpose may read, ordered by id. */
-export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) =>
-  tx.query<{ id: FactId }>(
-    `SELECT f.id FROM facts f
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
-       AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
-       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
-       AND ($4::text IS NULL OR f.id>$4)
-     ORDER BY f.id LIMIT $5`,
-    [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
-  );
-
+const FACT_REV_JOIN = 'FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)';
+const NOT_TOMBSTONED = "NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)";
+const BY_EFFECT_OWNER = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3';
 const factOrderSql = {
   id: 'f.id',
   created_desc: 'f.created_tick DESC, f.id',
@@ -34,25 +17,44 @@ const factOrderSql = {
   changed_desc: 'f.changed_tick DESC, f.id',
 } as const;
 
+const queryOne = async <Row>(tx: ReadTransaction, sql: string, params: readonly SqlValue[]) => (await tx.query<Row>(sql, params)).rows[0];
+const queryRows = async <Row>(tx: ReadTransaction, sql: string, params: readonly SqlValue[]) => (await tx.query<Row>(sql, params)).rows;
+
+export type ActiveFactsQuery = { readonly types: readonly string[]; readonly purpose: string; readonly afterId?: FactId; readonly limit?: number };
 export type FactIdsQuery = {
-  readonly types: readonly string[];
-  readonly purpose?: string;
-  readonly includeRetracted?: boolean;
-  readonly jsonField?: readonly [string, string];
-  readonly matchHistoricalRevisions?: boolean;
-  readonly order?: keyof typeof factOrderSql;
-  readonly limit?: number;
+  readonly types: readonly string[]; readonly purpose?: string; readonly includeRetracted?: boolean;
+  readonly jsonField?: readonly [string, string]; readonly matchHistoricalRevisions?: boolean;
+  readonly order?: keyof typeof factOrderSql; readonly limit?: number;
 };
+export type FactStatusRow = { readonly id: FactId; readonly type: string; readonly currentRev: number; readonly retractedRev: number | null; readonly accessEpoch: Tick };
+export type FactCommandBirthQuery = { readonly rev?: number; readonly factType?: string; readonly commandId?: CommandId; readonly commandTypes?: readonly string[]; readonly author?: string };
+export type FactCommandBirthRow = { readonly rev: number; readonly priorRev: number | null; readonly author: string; readonly data: unknown; readonly commandId: CommandId; readonly commandType: string; readonly commandInput: unknown };
+export type FactRevisionProvenance = { readonly id: FactId; readonly author: string; readonly tick: Tick };
+export type EffectiveDerivationQuery = { readonly slotType: string; readonly slotKey: string; readonly id?: string; readonly requireCurrent?: boolean };
+export type EffectiveDerivationRow = { readonly id: string; readonly value: unknown; readonly manifest: unknown };
+export type CompletedEffectsQuery = { readonly ownerKind: string; readonly ownerId: string; readonly label: string };
+export type SlotFailure = { readonly status: 'blocked' | 'failed' | 'unknown'; readonly message?: string; readonly reason?: string };
+export type CurrentSlotQuery = { readonly factType: string; readonly slotType: string; readonly keyField?: string; readonly keyValue?: string; readonly newestFirst?: boolean; readonly limit?: number };
+export type CurrentSlotFactRow = { readonly id: FactId; readonly value: unknown; readonly derivationId: string | null; readonly manifest: unknown; readonly settled: boolean; readonly error: { readonly status: 'failed' | 'unknown'; readonly message: string } | null };
+
+/** Page through non-retracted facts the given purpose may read, ordered by id. */
+export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) =>
+  tx.query<{ id: FactId }>(
+    `SELECT f.id ${FACT_REV_JOIN}
+     WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
+       AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
+       AND ${NOT_TOMBSTONED} AND ($4::text IS NULL OR f.id>$4)
+     ORDER BY f.id LIMIT $5`,
+    [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
+  );
 
 /** 列出事实当前修订的 JSON；仅内核表读取，供需要按数组或嵌套字段溯源的调用方使用。 */
 export async function readCurrentFactValues(tx: ReadTransaction, ids: readonly FactId[]): Promise<readonly { readonly id: FactId; readonly value: unknown }[]> {
   if (!ids.length) return [];
-  const { rows } = await tx.query<{ id: FactId; data: unknown }>(
-    `SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-     WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`,
-    [tx.learner, ids],
+  const rows = await queryRows<{ id: FactId; value: unknown }>(
+    tx, `SELECT f.id, r.data AS value ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.id=ANY($2::text[])`, [tx.learner, ids],
   );
-  return rows.map(row => ({ id: row.id, value: row.data }));
+  return rows;
 }
 
 /** Enumerate matching fact ids for a learner using kernel tables only. */
@@ -66,7 +68,7 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
     ...(q.purpose ? [
       `f.purpose && ARRAY[$3,'all']::text[]`,
       `EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) ${q.includeRetracted ? '' : "AND r.kind='value' "}AND r.purpose && ARRAY[$3,'all']::text[])`,
-      `NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+      NOT_TOMBSTONED,
     ] : []),
     ...(q.jsonField ? [`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id)
       ${q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev'} ${q.purpose ? `AND r.purpose && ARRAY[$3,'all']::text[] ` : ''}AND ${fieldMatch})`] : []),
@@ -75,58 +77,22 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
   if (q.purpose) params.push(q.purpose);
   if (q.jsonField) params.push(q.jsonField[0], q.jsonField[1]);
   const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(q.limit)}`;
-  const { rows } = await tx.query<{ id: FactId }>(
-    `SELECT f.id FROM facts f WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`,
-    params,
-  );
-  return rows.map(row => row.id);
+  return (await queryRows<{ id: FactId }>(tx, `SELECT f.id FROM facts f WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`, params)).map(row => row.id);
 }
 
-export type FactStatusRow = {
-  readonly id: FactId;
-  readonly type: string;
-  readonly currentRev: number;
-  readonly retractedRev: number | null;
-  readonly accessEpoch: Tick;
-};
-
-export async function listFactsStatus(tx: ReadTransaction, ids: readonly string[], type?: string): Promise<readonly FactStatusRow[]> {
-  if (!ids.length) return [];
-  const { rows } = await tx.query<FactStatusRow>(
+export const listFactsStatus = (tx: ReadTransaction, ids: readonly string[], type?: string): Promise<readonly FactStatusRow[]> =>
+  ids.length ? queryRows<FactStatusRow>(
+    tx,
     `SELECT id, type, current_rev AS "currentRev", retracted_rev AS "retractedRev", access_epoch::text AS "accessEpoch"
      FROM facts WHERE learner_id=$1 AND id=ANY($2::text[]) AND ($3::text IS NULL OR type=$3)`,
     [tx.learner, ids, type ?? null],
-  );
-  return rows;
-}
-
-export type FactCommandBirthQuery = {
-  readonly rev?: number;
-  readonly factType?: string;
-  readonly commandId?: CommandId;
-  readonly commandTypes?: readonly string[];
-  readonly author?: string;
-};
-
-export type FactCommandBirthRow = {
-  readonly rev: number;
-  readonly priorRev: number | null;
-  readonly author: string;
-  readonly data: unknown;
-  readonly commandId: CommandId;
-  readonly commandType: string;
-  readonly commandInput: unknown;
-};
+  ) : Promise.resolve([]);
 
 /** Inspect the committed command and revision metadata that produced a fact revision. */
-export async function readFactCommandBirth(
-  tx: ReadTransaction,
-  id: FactId,
-  q: FactCommandBirthQuery = {},
-): Promise<FactCommandBirthRow | undefined> {
-  const { rows: [row] } = await tx.query<FactCommandBirthRow>(
-    `SELECT r.rev, r.corrects_rev AS "priorRev", r.author, r.data,
-       c.id AS "commandId", c.type AS "commandType", c.input AS "commandInput"
+export async function readFactCommandBirth(tx: ReadTransaction, id: FactId, q: FactCommandBirthQuery = {}): Promise<FactCommandBirthRow | undefined> {
+  const row = await queryOne<FactCommandBirthRow>(
+    tx,
+    `SELECT r.rev, r.corrects_rev AS "priorRev", r.author, r.data, c.id AS "commandId", c.type AS "commandType", c.input AS "commandInput"
      FROM fact_revs r
      JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
      JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
@@ -137,40 +103,34 @@ export async function readFactCommandBirth(
      ORDER BY r.rev LIMIT 1`,
     [tx.learner, id, q.rev ?? null, q.factType ?? null, q.commandId ?? null, q.commandTypes ?? null, q.author ?? null],
   );
-  if (row && typeof row.commandInput === 'string') return { ...row, commandInput: JSON.parse(row.commandInput) };
-  return row;
+  return row && typeof row.commandInput === 'string' ? { ...row, commandInput: JSON.parse(row.commandInput) } : row;
 }
 
 export async function readLearnerClock(tx: ReadTransaction): Promise<Tick> {
-  const { rows: [row] } = await tx.query<{ clock: string | bigint | number }>(
-    'SELECT clock FROM learners WHERE id=$1', [tx.learner],
-  );
+  const row = await queryOne<{ clock: string | bigint | number }>(tx, 'SELECT clock FROM learners WHERE id=$1', [tx.learner]);
   if (!row) throw new Error('Learner clock missing');
   return String(row.clock) as Tick;
 }
 
 /** Read authorship and recording time at a revision (defaults to rev 1 birth). */
 export async function readFactOrigin(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
-  const { rows: [row] } = await tx.query<{ tick: string | bigint | number; author: string }>(
-    'SELECT tick,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
+  const row = await queryOne<{ tick: string | bigint | number; author: string }>(
+    tx, 'SELECT tick,author FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
   );
   return row && { author: row.author, tick: String(row.tick) as Tick };
 }
 
 export async function readRevisionManifestTick(tx: ReadTransaction, id: FactId, rev: Revision = 1 as Revision) {
-  const { rows: [row] } = await tx.query<{ tick: string | null }>(
-    "SELECT data->'manifest'->>'gatherTick' AS tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3",
-    [tx.learner, id, rev],
+  const row = await queryOne<{ tick: string | null }>(
+    tx, "SELECT data->'manifest'->>'gatherTick' AS tick FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3", [tx.learner, id, rev],
   );
   return row?.tick ?? undefined;
 }
 
-export type FactRevisionProvenance = { readonly id: FactId; readonly author: string; readonly tick: Tick };
-
-export async function listRevisionProvenance(tx: {
-  learner: ReadTransaction['learner'];
-  query<Row>(sql: string, params: readonly (string | readonly string[])[]): Promise<{ rows: readonly Row[] }>;
-}, refs: readonly { id: FactId; rev: Revision }[]) {
+export async function listRevisionProvenance(
+  tx: { learner: ReadTransaction['learner']; query<Row>(sql: string, params: readonly (string | readonly string[])[]): Promise<{ rows: readonly Row[] }> },
+  refs: readonly { id: FactId; rev: Revision }[],
+) {
   if (!refs.length) return [] as FactRevisionProvenance[];
   const { rows } = await tx.query<{ fact_id: FactId; author: string; tick: string | bigint | number }>(
     `SELECT original.fact_id,original.author,source.tick FROM fact_revs source
@@ -182,138 +142,75 @@ export async function listRevisionProvenance(tx: {
   return rows.map(row => ({ id: row.fact_id, author: row.author, tick: String(row.tick) as Tick }));
 }
 
-export type EffectiveDerivationQuery = {
-  readonly slotType: string; readonly slotKey: string; readonly id?: string;
-  /** When true, the slot's current pointer must still reference this derivation. */
-  readonly requireCurrent?: boolean;
-};
-
-export type EffectiveDerivationRow = { readonly id: string; readonly value: unknown; readonly manifest: unknown };
-
-export async function readSlotStatus<Scope = unknown>(tx: ReadTransaction, slotType: string, slotKey: string) {
-  const { rows: [row] } = await tx.query<{
-    lastId: string | null; lastError: { status?: string } | null; scopeKeys: Scope;
-  }>(
-    `SELECT last_id AS "lastId", last_error AS "lastError", scope_keys AS "scopeKeys"
-     FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
+export const readSlotStatus = <Scope = unknown>(tx: ReadTransaction, slotType: string, slotKey: string) =>
+  queryOne<{ lastId: string | null; lastError: { status?: string } | null; scopeKeys: Scope }>(
+    tx, `SELECT last_id AS "lastId", last_error AS "lastError", scope_keys AS "scopeKeys" FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
     [tx.learner, slotType, slotKey],
   );
-  return row;
-}
 
-export async function readDerivationSlot(tx: ReadTransaction, id: string) {
-  const { rows: [row] } = await tx.query<{ slotType: string; slotKey: string }>(
-    'SELECT slot_type AS "slotType", slot_key AS "slotKey" FROM derivations WHERE learner_id=$1 AND id=$2',
-    [tx.learner, id],
+export const readDerivationSlot = (tx: ReadTransaction, id: string) =>
+  queryOne<{ slotType: string; slotKey: string }>(
+    tx, 'SELECT slot_type AS "slotType", slot_key AS "slotKey" FROM derivations WHERE learner_id=$1 AND id=$2', [tx.learner, id],
   );
-  return row;
-}
 
 /** Read a settled derivation row that is still effective (or superseded). */
-export async function readEffectiveDerivation(tx: ReadTransaction, q: EffectiveDerivationQuery) {
-  const { rows: [row] } = await tx.query<EffectiveDerivationRow>(
+export const readEffectiveDerivation = (tx: ReadTransaction, q: EffectiveDerivationQuery) =>
+  queryOne<EffectiveDerivationRow>(
+    tx,
     `SELECT d.id, d.value, d.manifest FROM derivations d
      WHERE d.learner_id=$1 AND d.slot_type=$2 AND d.slot_key=$3 AND ($4::text IS NULL OR d.id=$4)
        AND NOT d.is_shadow AND d.invalidated_tick IS NULL AND d.effective_tick IS NOT NULL
        AND d.lifecycle IN ('effective','superseded')
        AND (NOT $5::boolean OR (d.lifecycle='effective' AND EXISTS (
-         SELECT 1 FROM slot_state s WHERE s.learner_id=d.learner_id
-           AND s.slot_type=d.slot_type AND s.slot_key=d.slot_key
-           AND s.current_id=d.id AND s.last_error IS NULL)))`,
+         SELECT 1 FROM slot_state s WHERE s.learner_id=d.learner_id AND s.slot_type=d.slot_type
+           AND s.slot_key=d.slot_key AND s.current_id=d.id AND s.last_error IS NULL)))`,
     [tx.learner, q.slotType, q.slotKey, q.id ?? null, q.requireCurrent ?? false],
   );
-  return row;
-}
-
-export type CompletedEffectsQuery = { readonly ownerKind: string; readonly ownerId: string; readonly label: string };
 
 /** Completed effect rows for one (owner,label) pair, for audit reads. */
 export const listCompletedEffects = (tx: ReadTransaction, q: CompletedEffectsQuery) =>
   tx.query<{ result: unknown }>(
-    `SELECT result FROM effects
-     WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND label=$4 AND state='done'`,
-    [tx.learner, q.ownerKind, q.ownerId, q.label],
+    `SELECT result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=$4 AND state='done'`, [tx.learner, q.ownerKind, q.ownerId, q.label],
   );
 
-export async function listEffectReceipts(
-  tx: ReadTransaction,
-  scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] },
-) {
-  const { rows } = await tx.query<{ step_key: string; label: string; state: string; result: unknown }>(
-    `SELECT step_key, label, state, result FROM effects
-      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3
-        AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
+export const listEffectReceipts = (tx: ReadTransaction, scope: Pick<CompletedEffectsQuery, 'ownerKind' | 'ownerId'> & { readonly labels: readonly string[] }) =>
+  queryRows<{ step_key: string; label: string; state: string; result: unknown }>(
+    tx, `SELECT step_key, label, state, result FROM effects WHERE ${BY_EFFECT_OWNER} AND label=ANY($4::text[]) ORDER BY ended_tick DESC, step_key DESC`,
     [tx.learner, scope.ownerKind, scope.ownerId, scope.labels],
   );
-  return rows;
-}
 
-export async function readEffectReceipt(tx: ReadTransaction, scope: CompletedEffectsQuery & { readonly stepKey: string }) {
-  const { rows: [row] } = await tx.query<{ state: string; result: unknown; input_digest: string }>(
-    `SELECT state, result, input_digest FROM effects
-      WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5`,
+export const readEffectReceipt = (tx: ReadTransaction, scope: CompletedEffectsQuery & { readonly stepKey: string }) =>
+  queryOne<{ state: string; result: unknown; input_digest: string }>(
+    tx, `SELECT state, result, input_digest FROM effects WHERE ${BY_EFFECT_OWNER} AND step_key=$4 AND label=$5`,
     [tx.learner, scope.ownerKind, scope.ownerId, scope.stepKey, scope.label],
   );
-  return row;
-}
-
-export type SlotFailure = { readonly status: 'blocked' | 'failed' | 'unknown'; readonly message?: string; readonly reason?: string };
 
 export async function markSlotFailed(tx: DbTransaction, slotType: string, slotKey: string, failure: SlotFailure, tick?: Tick) {
   await tx.query(
-    `UPDATE slot_state SET last_error=$4${tick === undefined ? '' : ',changed_tick=$5'}
-     WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
-    tick === undefined
-      ? [tx.learner, slotType, slotKey, JSON.stringify(failure)]
-      : [tx.learner, slotType, slotKey, JSON.stringify(failure), tick],
+    `UPDATE slot_state SET last_error=$4${tick === undefined ? '' : ',changed_tick=$5'} WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
+    tick === undefined ? [tx.learner, slotType, slotKey, JSON.stringify(failure)] : [tx.learner, slotType, slotKey, JSON.stringify(failure), tick],
   );
 }
 
-export async function readLatestCompletedEffect(tx: ReadTransaction, label: string) {
-  const { rows: [row] } = await tx.query<{ endedTick: string; result: unknown }>(
-    `SELECT ended_tick::text AS "endedTick",result FROM effects
-     WHERE learner_id=$1 AND label=$2 AND state='done' ORDER BY ended_tick DESC LIMIT 1`,
+export const readLatestCompletedEffect = (tx: ReadTransaction, label: string) =>
+  queryOne<{ endedTick: string; result: unknown }>(
+    tx, `SELECT ended_tick::text AS "endedTick",result FROM effects WHERE learner_id=$1 AND label=$2 AND state='done' ORDER BY ended_tick DESC LIMIT 1`,
     [tx.learner, label],
   );
-  return row;
-}
 
 export async function listEffectLabels(tx: ReadTransaction, ownerKind: string, ownerId: string): Promise<Set<string>> {
-  const { rows } = await tx.query<{ label: string }>(
-    'SELECT DISTINCT label FROM effects WHERE learner_id=$1 AND owner_kind=$2 AND owner_id=$3',
-    [tx.learner, ownerKind, ownerId],
-  );
+  const rows = await queryRows<{ label: string }>(tx, `SELECT DISTINCT label FROM effects WHERE ${BY_EFFECT_OWNER}`, [tx.learner, ownerKind, ownerId]);
   return new Set(rows.map(row => row.label));
 }
 
-export type CurrentSlotQuery = {
-  readonly factType: string;
-  readonly slotType: string;
-  readonly keyField?: string;
-  readonly keyValue?: string;
-  readonly newestFirst?: boolean;
-  readonly limit?: number;
-};
-
-export type CurrentSlotFactRow = {
-  readonly id: FactId;
-  readonly value: unknown;
-  readonly derivationId: string | null;
-  readonly manifest: unknown;
-  readonly settled: boolean;
-  readonly error: { readonly status: 'failed' | 'unknown'; readonly message: string } | null;
-};
-
-export async function listCurrentSlotFacts(tx: ReadTransaction, query: CurrentSlotQuery): Promise<readonly CurrentSlotFactRow[]> {
-  const { rows } = await tx.query<CurrentSlotFactRow>(
-    `SELECT f.id, d.value, d.id AS "derivationId", d.manifest,
-       (s.last_id IS NOT NULL OR s.last_error IS NOT NULL) AS settled, s.last_error AS error
-     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+export const listCurrentSlotFacts = (tx: ReadTransaction, query: CurrentSlotQuery): Promise<readonly CurrentSlotFactRow[]> =>
+  queryRows<CurrentSlotFactRow>(
+    tx,
+    `SELECT f.id, d.value, d.id AS "derivationId", d.manifest, (s.last_id IS NOT NULL OR s.last_error IS NOT NULL) AS settled, s.last_error AS error
+     ${FACT_REV_JOIN}
      LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$3,f.id)
      LEFT JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
      WHERE f.learner_id=$1 AND f.type=$2 AND ($4::text IS NULL OR r.data->>$4=$5)
      ORDER BY f.created_tick${query.newestFirst ? ' DESC' : ''} LIMIT $6`,
     [tx.learner, query.factType, query.slotType, query.keyField ?? null, query.keyValue ?? null, query.limit ?? 100],
   );
-  return rows;
-}

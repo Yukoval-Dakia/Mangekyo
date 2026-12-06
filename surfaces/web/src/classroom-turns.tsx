@@ -9,26 +9,12 @@ import { TurnArtifacts } from './presentation/TurnArtifact';
 import { CarePauseNotice } from './shell/CarePauseNotice';
 import { Banner, Button, Chip } from './ui';
 
-const statusLabels: Record<ClassroomStep['status'], string> = {
-  pending: '待学习',
-  active: '当前步骤',
-  presented: '已学完',
-  skipped: '已跳过',
+const STATUS_LABELS: Record<ClassroomStep['status'], string> = {
+  pending: '待学习', active: '当前步骤', presented: '已学完', skipped: '已跳过',
 };
 
-/**
- * Legacy v1 classroom read-only fallback (for historical archived pre-2.0 classrooms).
- * Handout 2.0 classrooms render exclusively via ClassroomHandoutPane + ClassroomCopilotPane.
- */
-export function ClassroomLesson({
-  room,
-  visible,
-  onOpenAiActivity,
-  onAdvance,
-  actionDisabled,
-}: {
-  room: Classroom;
-  visible: boolean;
+export function ClassroomLesson({ room, visible, onOpenAiActivity, onAdvance, actionDisabled }: {
+  room: Classroom; visible: boolean;
   onOpenAiActivity?: (() => void) | undefined;
   onAdvance?: (() => void) | undefined;
   actionDisabled?: boolean | undefined;
@@ -46,16 +32,11 @@ export function ClassroomLesson({
           setError('');
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setError('暂时无法读取历史课堂内容。');
-      });
+      .catch(() => { if (!controller.signal.aborted) setError('暂时无法读取历史课堂内容。'); });
     return () => controller.abort();
   }, [room.sessionId, room.rev, visible]);
 
-  const turnsById = useMemo(
-    () => new Map((session?.turns ?? []).map(t => [t.turnId, t])),
-    [session],
-  );
+  const turnsById = useMemo(() => new Map((session?.turns ?? []).map(t => [t.turnId, t])), [session]);
 
   if (room.generation === 'pending' && !room.steps.length) {
     return <ClassroomGenerationProgress active resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />;
@@ -77,7 +58,7 @@ export function ClassroomLesson({
               <li key={step.id} className="classroom-legacy-card" data-status={step.status}>
                 <header className="classroom-legacy-head">
                   <strong>{idx + 1}. {step.title}</strong>
-                  <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{statusLabels[step.status]}</Chip>
+                  <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{STATUS_LABELS[step.status]}</Chip>
                 </header>
                 {isCare && <CarePauseNotice />}
                 {turn?.message && (
@@ -89,9 +70,7 @@ export function ClassroomLesson({
                 {mounts.length > 0 && <TurnArtifacts mounts={mounts} live={false} />}
                 {step.status === 'active' && onAdvance && room.status === 'active' && (
                   <div className="classroom-legacy-foot">
-                    <Button variant="filled" size="sm" disabled={actionDisabled} onClick={onAdvance}>
-                      继续下一步
-                    </Button>
+                    <Button variant="filled" size="sm" disabled={actionDisabled} onClick={onAdvance}>继续下一步</Button>
                   </div>
                 )}
               </li>

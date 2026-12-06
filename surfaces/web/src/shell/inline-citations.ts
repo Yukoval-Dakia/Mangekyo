@@ -1,6 +1,6 @@
 import type { Turn, TurnWorkspaceWitness } from '../api';
+import { isUlid } from '../shared/safe-values';
 
-const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const CITE_PATTERN = /\[\[cite:([0-9A-HJKMNP-TV-Z]{26})\]\]/g;
 const CODE_SPLIT_PATTERN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
 const PENDING_CITE_TAIL = /\[\[?\s*(?:c(?:i(?:t(?:e(?::[0-9A-HJKMNP-TV-Z]{0,26}\]?)?)?)?)?)?$/;
@@ -29,7 +29,7 @@ const witnessBadge = (w: TurnWorkspaceWitness) => (w.kind?.trim() && WITNESS_KIN
 function witnessHref(w: TurnWorkspaceWitness): string | null {
   if (w.type === 'companion.memoryAssertion' || w.type === 'companion.claim' || w.type === 'learner.belief') return '/me?section=memory';
   if (w.type === 'plan.goal') return '/me?section=goals';
-  if (!ULID_PATTERN.test(w.id)) return null;
+  if (!isUlid(w.id)) return null;
   const encoded = encodeURIComponent(w.id);
   if (w.type === 'activity.textMaterial') return `/materials/saved/${encoded}`;
   if (w.type === 'activity.workbookPaper') return `/papers/${encoded}`;
@@ -61,6 +61,7 @@ function collectBasisChips(turn: Turn): TurnBasisChip[] {
     if (item.title?.trim() && !titles.has(item.id)) titles.set(item.id, item.title.trim());
   }
   const seen = new Set<string>();
+  const coveredIds = new Set<string>();
   const chips: TurnBasisChip[] = [];
 
   for (const w of turn.workspaceBasis ?? []) {
@@ -68,29 +69,14 @@ function collectBasisChips(turn: Turn): TurnBasisChip[] {
     const key = `${w.id}:${w.rev ?? 0}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    chips.push({
-      key,
-      id: w.id,
-      badge: witnessBadge(w),
-      label: w.title?.trim() || titles.get(w.id) || typeLabel(w.type),
-      href: witnessHref(w),
-    });
+    coveredIds.add(w.id);
+    chips.push({ key, id: w.id, badge: witnessBadge(w), label: w.title?.trim() || titles.get(w.id) || typeLabel(w.type), href: witnessHref(w) });
   }
 
   for (const item of turn.reads) {
-    if (!item.id || !item.title?.trim() || !ULID_PATTERN.test(item.id)) continue;
-    const key = `read:${item.id}`;
-    if (seen.has(key)) continue;
-    let covered = false;
-    for (const existing of seen) {
-      if (existing.startsWith(`${item.id}:`)) {
-        covered = true;
-        break;
-      }
-    }
-    if (covered) continue;
-    seen.add(key);
-    chips.push({ key, id: item.id, badge: '读取', label: item.title.trim(), href: `/materials/records/${encodeURIComponent(item.id)}` });
+    if (!item.title?.trim() || !isUlid(item.id) || coveredIds.has(item.id)) continue;
+    coveredIds.add(item.id);
+    chips.push({ key: `read:${item.id}`, id: item.id, badge: '读取', label: item.title.trim(), href: `/materials/records/${encodeURIComponent(item.id)}` });
   }
   return chips;
 }
@@ -110,8 +96,7 @@ export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
     if (!segment) continue;
     for (const match of segment.matchAll(CITE_PATTERN)) {
       const id = match[1]!;
-      if (citedIds.has(id)) continue;
-      const chip = whitelist.get(id);
+      const chip = !citedIds.has(id) ? whitelist.get(id) : undefined;
       if (!chip) continue;
       const indexed: IndexedCitation = { ...chip, index: cited.length + 1 };
       byId.set(id, indexed);
@@ -119,8 +104,7 @@ export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
       citedIds.add(id);
     }
   }
-
-  return { byId, cited, background: all.filter(chip => !citedIds.has(chip.id)), all };
+  return { byId, cited, background: all.filter((chip) => !citedIds.has(chip.id)), all };
 }
 
 function mapOutsideCode(text: string, transform: (part: string) => string): string {
@@ -129,13 +113,13 @@ function mapOutsideCode(text: string, transform: (part: string) => string): stri
 }
 
 export const stripPendingCiteTail = (text: string): string =>
-  mapOutsideCode(text, part => part.replace(PENDING_CITE_TAIL, ''));
+  mapOutsideCode(text, (part) => part.replace(PENDING_CITE_TAIL, ''));
 
 export const stripCitationsText = (text: string): string =>
-  mapOutsideCode(text, part => part.replace(CITE_PATTERN, '').replace(PENDING_CITE_TAIL, ''));
+  mapOutsideCode(text, (part) => part.replace(CITE_PATTERN, '').replace(PENDING_CITE_TAIL, ''));
 
 export function transformCitationsToMarkdown(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
-  return mapOutsideCode(text, part =>
+  return mapOutsideCode(text, (part) =>
     part.replace(PENDING_CITE_TAIL, '').replace(CITE_PATTERN, (_whole, id: string) => {
       const entry = citations?.get(id);
       return entry ? `[${entry.index}](#mk-cite-${id})` : '';

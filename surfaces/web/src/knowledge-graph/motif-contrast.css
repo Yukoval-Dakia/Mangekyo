@@ -1,50 +1,37 @@
 @layer surfaces {
-  .mc-contrast-list,
-  .mc-motif-grid {
+  .mc-stack {
     display: grid;
     gap: 12px;
     min-width: 0;
   }
 
-  .mc-contrast-item,
-  .mc-shell-card,
-  .mc-motif-card,
-  .mc-decay-bar,
-  .mc-empty {
+  .mc-card {
     display: grid;
     gap: 10px;
-    min-width: 0;
-    padding: 12px 14px;
-    border-radius: var(--shape-lg);
-    background: var(--surface-container-low);
     border: 1px solid var(--outline-variant);
   }
 
-  .mc-row-head {
+  .mc-row-head,
+  .mc-chip-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 6px 8px;
   }
 
-  .mc-chip-row,
-  .mc-link-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
+  .mc-row-head {
+    justify-content: space-between;
   }
 
   .mc-label {
-    font-size: var(--type-label-sm, 12px);
+    font-size: var(--type-meta);
     font-weight: 600;
     color: var(--on-surface-variant);
   }
 
   .mc-muted {
     margin: 0;
-    font-size: var(--type-body-sm, 13px);
+    font-size: var(--type-body-sm);
     color: var(--on-surface-variant);
   }
 
@@ -55,8 +42,7 @@
     min-width: 0;
   }
 
-  .mc-work-box,
-  .mc-motif-col {
+  .mc-box {
     display: grid;
     gap: 4px;
     min-width: 0;
@@ -66,41 +52,20 @@
     border: 1px solid var(--outline-variant);
   }
 
-  .mc-motif-col h4 {
+  .mc-box h4 {
     margin: 0;
-    font-size: var(--type-label-md, 13px);
+    font-size: var(--type-label);
     color: var(--on-surface);
   }
 
-  .mc-motif-col p,
-  .mc-conclusion,
-  .mc-split-note,
-  .mc-stem {
+  .mc-box--bone { border-inline-start: 3px solid var(--primary); }
+  .mc-box--break { border-inline-start: 3px solid var(--tertiary); }
+
+  .mc-text {
     margin: 0;
-    font-size: var(--type-body-sm, 14px);
+    font-size: var(--type-body-sm);
     line-height: 1.65;
     color: var(--on-surface);
-  }
-
-  .mc-motif-col--bone {
-    border-inline-start: 3px solid var(--primary);
-  }
-
-  .mc-motif-col--break {
-    border-inline-start: 3px solid var(--tertiary, var(--outline));
-  }
-
-  .mc-link-btn,
-  .mc-toggle-btn,
-  .mc-trace-link {
-    border: 1px solid var(--outline-variant);
-    border-radius: var(--shape-full);
-    background: var(--surface-container-lowest);
-    color: var(--on-surface);
-    padding: 4px 10px;
-    font-size: var(--type-label-sm, 12px);
-    cursor: pointer;
-    text-align: left;
   }
 
   .mc-link-btn {
@@ -108,13 +73,10 @@
     padding: 0;
     background: transparent;
     color: var(--primary);
+    font-size: var(--type-meta);
     font-weight: 600;
-  }
-
-  .mc-toggle-btn[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--primary) 14%, var(--surface-container-lowest));
-    border-color: var(--primary);
-    color: var(--primary);
+    text-align: start;
+    cursor: pointer;
   }
 
   .mc-shell-card.is-stripped .mc-seg--surface_shell {
@@ -122,12 +84,12 @@
     color: var(--on-surface-variant);
     text-decoration: line-through;
     text-decoration-color: color-mix(in srgb, var(--on-surface-variant) 45%, transparent);
-    transition: opacity 180ms ease;
+    transition: opacity var(--dur-effects-default) ease;
   }
 
   .mc-shell-card.is-stripped .mc-seg--core_skeleton {
     background: color-mix(in srgb, var(--primary) 14%, transparent);
-    border-radius: 4px;
+    border-radius: var(--shape-xs);
     padding: 0 3px;
     font-weight: 600;
   }
@@ -159,7 +121,7 @@
     display: grid;
     gap: 4px;
     flex: 1 1 240px;
-    font-size: var(--type-label-md, 13px);
+    font-size: var(--type-label);
     color: var(--on-surface);
   }
 
@@ -168,7 +130,7 @@
     accent-color: var(--primary);
   }
 
-  .mc-decay-bar.is-calm-shield {
+  .mc-decay-calm {
     background: color-mix(in srgb, var(--surface-container-low) 92%, var(--primary) 8%);
   }
 
@@ -177,24 +139,7 @@
     filter: saturate(0.25);
   }
 
-  @media (pointer: coarse), (max-width: 767px) {
-    .mc-link-btn,
-    .mc-toggle-btn,
-    .mc-trace-link {
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-      padding-inline: 12px;
-    }
-
-    .mc-link-btn {
-      padding-inline: 4px;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .mc-shell-card.is-stripped .mc-seg--surface_shell {
-      transition: none;
-    }
+    .mc-shell-card.is-stripped .mc-seg--surface_shell { transition: none; }
   }
 }

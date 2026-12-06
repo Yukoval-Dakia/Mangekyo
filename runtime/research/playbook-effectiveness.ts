@@ -1,44 +1,31 @@
 import {
-  factId, isFactUnavailable, readAvailable, type Db, type FactId, type FactReadOptions,
+  isFactUnavailable, listFactIds, readAvailable, type Db, type FactId, type FactReadOptions,
   type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '../../kernel/src/host-api.ts';
-import { readPlaybookEvidence } from '../knowledge/playbook-recall.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { openWitness } from '../../modules/learner/memory-evidence.ts';
-import {
-  governPlaybookCommand, openReflection, playbook, statusFromLift,
-  playbookType, playbookValidUntil, retirePlaybookCommand,
-} from '../../modules/learner/playbook.ts';
+import { governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift } from '../../modules/learner/playbook.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { createExternalSourceGuard } from '../host-core/context.ts';
 import { clientRequest, requestError } from '../host-core/endpoint-kit.ts';
 import { studioHost, studioLearner } from '../host-core/identity.ts';
+import { readPlaybookEvidence } from '../knowledge/playbook-recall.ts';
 
 const purpose = 'background-research';
-
-export async function listPlaybookIds(tx: ReadTransaction, limit = 100) {
-  const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM facts
-       WHERE learner_id=$1 AND type=$2 AND retracted_rev IS NULL
-       ORDER BY changed_tick DESC, id LIMIT $3`, [tx.learner, playbookType, limit],
-  );
-  return rows.map(({ id }) => factId(id));
-}
+export const listPlaybookIds = (tx: ReadTransaction, limit = 100) => listFactIds(tx, { types: [playbookType], order: 'changed_desc', limit });
 
 export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
   const host = studioHost(db);
   const command = host.boundHandler([learner], createStudioCommandHooks());
-
   return {
-    read() {
+    read: () => {
       const guard = createExternalSourceGuard(db);
       return guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
         const first = host.read(tx, 'storage');
         const authorized: ReadContext = {
           ...first,
-          async fact<Value = Json>(id: FactId, options: FactReadOptions) {
-            return await guard.verifyFact(tx, await first.fact(id, options), purpose, check, false, 'learner') as FactSnapshot<Value>;
-          },
+          fact: async <Value = Json>(id: FactId, options: FactReadOptions) =>
+            await guard.verifyFact(tx, await first.fact(id, options), purpose, check, false, 'learner') as FactSnapshot<Value>,
         };
         const entries = [];
         const now = Date.now();
@@ -69,9 +56,9 @@ export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
     },
     write(input: Record<string, unknown>, deletionWatermark: string) {
       if (typeof input.id !== 'string') throw requestError(400, '经验标识无效。');
-      const type = input.action === 'delete' ? retirePlaybookCommand : governPlaybookCommand;
       return command({
-        actor: 'learner', purpose: 'storage', type, deletionWatermark, requestId: clientRequest(input.requestId),
+        actor: 'learner', purpose: 'storage', deletionWatermark, requestId: clientRequest(input.requestId),
+        type: input.action === 'delete' ? retirePlaybookCommand : governPlaybookCommand,
         input: { id: input.id, expectedRev: input.expectedRev ?? null, ...(input.action !== 'delete' ? { action: input } : {}) } as Json,
       });
     },

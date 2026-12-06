@@ -2,24 +2,20 @@ import type { ArchetypeClusterProjectionWire } from '@mangekyo/kernel';
 import { paperPracticePath } from '../builtin-packs';
 import { formatIsoDate } from '../shared/format-time';
 import { isQuestionStructure } from '../iqdb.tsx';
-import { isRecord, isUlid, readSafeInt, readTrimmed } from '../shared/safe-values';
+import { isRecord, isUlid, readArray, readSafeInt, readTrimmed } from '../shared/safe-values';
+import type { ChipTone } from '../ui';
 import type {
-  BankQuestionStatus,
-  NormalizedArchetypeCluster,
-  NormalizedBankQuestion,
-  NormalizedMasteryState,
-  NormalizedMistakeItem,
-  RawBankQuestion,
-  RawMistakeEntry,
+  BankQuestionStatus, NormalizedArchetypeCluster, NormalizedBankQuestion,
+  NormalizedMasteryState, NormalizedMistakeItem, QuestionVersionRef, RawBankQuestion, RawMistakeEntry,
 } from './types';
 
 export const MASTERY_META: Readonly<
-  Record<NormalizedMasteryState, { readonly label: string; readonly tone: NormalizedMasteryState }>
+  Record<NormalizedMasteryState, { readonly label: string; readonly tone: NormalizedMasteryState; readonly chipTone: ChipTone }>
 > = {
-  steady: { label: '已稳', tone: 'steady' },
-  due: { label: '待固', tone: 'due' },
-  weak: { label: '未稳', tone: 'weak' },
-  unknown: { label: '尚待核对', tone: 'unknown' },
+  steady: { label: '已稳', tone: 'steady', chipTone: 'sage' },
+  due: { label: '待固', tone: 'due', chipTone: 'amber' },
+  weak: { label: '未稳', tone: 'weak', chipTone: 'danger' },
+  unknown: { label: '尚待核对', tone: 'unknown', chipTone: 'neutral' },
 };
 
 export const BANK_STATUS_LABELS: Readonly<Record<BankQuestionStatus, string>> = {
@@ -33,142 +29,117 @@ export const BANK_STATUS_LABELS: Readonly<Record<BankQuestionStatus, string>> = 
   release_ready: '可开练',
 };
 
-function cleanHumanText(value: unknown): string | null {
+const humanText = (value: unknown): string | null => {
   const trimmed = readTrimmed(value);
   return trimmed && !isUlid(trimmed) ? trimmed : null;
-}
+};
 
-function isRevokedRecord(record: {
-  readonly revoked?: boolean;
-  readonly authorized?: boolean;
-  readonly withdrawn?: boolean;
-}): boolean {
-  return record.revoked === true || record.authorized === false || record.withdrawn === true;
-}
+const isRevoked = (r: { readonly revoked?: unknown; readonly authorized?: unknown; readonly withdrawn?: unknown }) =>
+  r.revoked === true || r.authorized === false || r.withdrawn === true;
 
-const VALID_BANK_STATUSES = new Set<BankQuestionStatus>([
-  'draft',
-  'needs_verification',
-  'waiting',
-  'answer_conflict',
-  'restricted',
-  'stopped',
-  'withdrawn',
-  'release_ready',
-]);
+const toMastery = (value: unknown): NormalizedMasteryState =>
+  value === 'steady' || value === 'due' || value === 'weak' ? value : 'unknown';
 
-function normalizeStatus(rawStatus: string): BankQuestionStatus {
-  return VALID_BANK_STATUSES.has(rawStatus as BankQuestionStatus)
-    ? (rawStatus as BankQuestionStatus)
-    : 'needs_verification';
-}
-
-function practiceRefsOf(refs: readonly { readonly id: string; readonly rev: number }[] | undefined): readonly { readonly id: string; readonly rev: number }[] {
-  return (refs ?? []).filter((ref): ref is { readonly id: string; readonly rev: number } => typeof ref?.id === 'string' && readSafeInt(ref.rev, 1) !== undefined);
-}
-
-export function normalizeBankQuestions(
-  rawQuestions: readonly RawBankQuestion[] | undefined,
-): NormalizedBankQuestion[] {
-  if (!Array.isArray(rawQuestions)) return [];
-  const results: NormalizedBankQuestion[] = [];
-  for (const item of rawQuestions) {
-    const id = readTrimmed(item?.id);
-    if (!id || isRevokedRecord(item)) continue;
-    const status = normalizeStatus(item.status);
-    const rev = readSafeInt(item.rev, 1);
-    if (rev === undefined) continue;
-    const dateLabel = formatIsoDate(item.date);
-    const sourceLabel = cleanHumanText(item.sourceLabel);
-    const hasExplicitMastery = typeof item.mastery === 'string';
-    results.push({
-      key: `${item.id}:${rev}`,
+export function normalizeBankQuestions(rawQuestions: readonly RawBankQuestion[] | undefined): NormalizedBankQuestion[] {
+  return readArray(rawQuestions, item => {
+    if (!isRecord(item) || isRevoked(item)) return null;
+    const q = item as unknown as RawBankQuestion;
+    const id = readTrimmed(q.id);
+    const rev = readSafeInt(q.rev, 1);
+    if (!id || rev === undefined) return null;
+    const status: BankQuestionStatus = q.status in BANK_STATUS_LABELS ? (q.status as BankQuestionStatus) : 'needs_verification';
+    const dateLabel = formatIsoDate(q.date);
+    const sourceLabel = humanText(q.sourceLabel);
+    const refs = readArray(q.compound?.practiceRefs, ref =>
+      isRecord(ref) && typeof ref.id === 'string' && readSafeInt(ref.rev, 1) !== undefined
+        ? (ref as unknown as QuestionVersionRef)
+        : null,
+    );
+    return {
+      key: `${id}:${rev}`,
       sourceRef: { id, rev },
-      title: cleanHumanText(item.title) ?? '未命名题目',
-      prompt: typeof item.prompt === 'string' ? item.prompt.trim() : '',
+      title: humanText(q.title) ?? '未命名题目',
+      prompt: typeof q.prompt === 'string' ? q.prompt.trim() : '',
       status,
       statusLabel: BANK_STATUS_LABELS[status],
       canPractice: status === 'release_ready',
-      teachingAuthorized: item.teachingAuthorized !== false,
-      ...(hasExplicitMastery ? { mastery: normalizeMastery(item.mastery) } : {}),
+      teachingAuthorized: q.teachingAuthorized !== false,
+      ...(typeof q.mastery === 'string' ? { mastery: toMastery(q.mastery) } : {}),
       ...(sourceLabel ? { sourceLabel } : {}),
       ...(dateLabel ? { dateLabel } : {}),
-      ...(item.compound && item.compound.partCount > 0 ? { compound: {
-        key: item.compound.key, partCount: item.compound.partCount,
-        practiceRefs: practiceRefsOf(item.compound.practiceRefs),
-        readyCount: typeof item.compound.readyCount === 'number' ? item.compound.readyCount : 0,
-      } } : {}),
-      ...(isQuestionStructure(item.structure) ? { structure: item.structure, summary: item.structure.summary } : {}),
-    });
-  }
-  return results;
+      ...(q.compound && q.compound.partCount > 0 ? {
+        compound: {
+          key: q.compound.key,
+          partCount: q.compound.partCount,
+          practiceRefs: refs,
+          readyCount: typeof q.compound.readyCount === 'number' ? q.compound.readyCount : 0,
+        },
+      } : {}),
+      ...(isQuestionStructure(q.structure) ? { structure: q.structure, summary: q.structure.summary } : {}),
+    };
+  });
 }
 
-export function normalizeMistakeItems(
-  rawMistakes: readonly RawMistakeEntry[] | undefined,
-): NormalizedMistakeItem[] {
-  if (!Array.isArray(rawMistakes)) return [];
-  const results: NormalizedMistakeItem[] = [];
-  for (const entry of rawMistakes) {
-    const paperId = readTrimmed(entry?.paperId);
-    const questionId = readTrimmed(entry?.questionId);
-    if (!paperId || !questionId) continue;
+export function normalizeMistakeItems(rawMistakes: readonly RawMistakeEntry[] | undefined): NormalizedMistakeItem[] {
+  return readArray(rawMistakes, raw => {
+    if (!isRecord(raw)) return null;
+    const entry = raw as unknown as RawMistakeEntry;
+    const paperId = readTrimmed(entry.paperId);
+    const questionId = readTrimmed(entry.questionId);
+    if (!paperId || !questionId) return null;
     const cluster = entry.recurringErrorCluster;
-    const recurringCount = readSafeInt(cluster?.count, 2) ?? null;
-    results.push({
+    return {
       key: `${paperId}:${questionId}`,
       paperId,
       questionId,
-      title: cleanHumanText(entry.title) ?? '原卷错题',
+      title: humanText(entry.title) ?? '原卷错题',
       prompt: readTrimmed(entry.prompt) ?? '',
       answer: readTrimmed(entry.answer) ?? '',
       expected: readTrimmed(entry.expected) ?? '',
       explanation: readTrimmed(entry.explanation) ?? null,
       occurredAt: formatIsoDate(entry.occurredAt),
-      recurringCount,
+      recurringCount: readSafeInt(cluster?.count, 2) ?? null,
       ...(cluster ? { recurringErrorCluster: cluster } : {}),
       ...(entry.sourceRef ? { sourceRef: entry.sourceRef } : {}),
       retryHref: paperPracticePath(paperId),
-    });
-  }
-  return results;
-}
-
-function normalizeMastery(value: unknown): NormalizedMasteryState {
-  return value === 'steady' || value === 'due' || value === 'weak' ? value : 'unknown';
+    };
+  });
 }
 
 export function normalizeArchetypeFolding(payload: ArchetypeClusterProjectionWire | undefined) {
-  const clusters: NormalizedArchetypeCluster[] = [];
-  for (const card of Array.isArray(payload?.cards) ? payload.cards : []) {
-    if (!card?.archetypeId || !Array.isArray(card.coveredQuestions)) continue;
+  const clusters = readArray(payload?.cards, card => {
+    if (!isRecord(card) || typeof card.archetypeId !== 'string' || !Array.isArray(card.coveredQuestions)) return null;
     const counts = { steady: 0, due: 0, weak: 0, unknown: 0, unsteady: 0 };
     let originalCount = 0;
-    const members: NormalizedArchetypeCluster['members'][number][] = [];
-    for (const member of card.coveredQuestions) {
-      if (!isRecord(member) || typeof member.id !== 'string' || member.revoked === true || member.authorized === false || member.withdrawn === true) continue;
-      const mastery = normalizeMastery(member.mastery);
-      const original = typeof member.sourcePaperId === 'string';
-      if (original) originalCount++;
-      counts[mastery]++;
-      members.push({
-        id: member.id, mastery,
-        title: cleanHumanText(member.title) ?? '未命名题目',
-        sourceLabel: cleanHumanText(member.sourcePaperTitle) ?? (original ? '原卷题目' : '题库单题'),
-      });
-    }
-    if (!members.length) continue;
-    counts.unsteady = counts.due + counts.weak;
-    clusters.push({
-      key: card.archetypeId, title: cleanHumanText(card.title) ?? '未命名母题',
-      originalCount, counts, members,
-      variationDimensions: Array.isArray(card.variationDimensions)
-        ? card.variationDimensions.filter((dimension: unknown): dimension is string => cleanHumanText(dimension) !== null) : [],
+    const members = readArray(card.coveredQuestions, m => {
+      if (!isRecord(m) || typeof m.id !== 'string' || isRevoked(m)) return null;
+      const mastery = toMastery(m.mastery);
+      const original = typeof m.sourcePaperId === 'string';
+      if (original) originalCount += 1;
+      counts[mastery] += 1;
+      return {
+        id: m.id,
+        mastery,
+        title: humanText(m.title) ?? '未命名题目',
+        sourceLabel: humanText(m.sourcePaperTitle) ?? (original ? '原卷题目' : '题库单题'),
+      };
     });
-  }
-  return { clusters, standaloneQuestionIds: new Set(Array.isArray(payload?.standaloneQuestionIds) ? payload.standaloneQuestionIds : []) };
+    if (!members.length) return null;
+    counts.unsteady = counts.due + counts.weak;
+    return {
+      key: card.archetypeId,
+      title: humanText(card.title) ?? '未命名母题',
+      originalCount,
+      counts,
+      members,
+      variationDimensions: readArray(card.variationDimensions, d => humanText(d)),
+    } satisfies NormalizedArchetypeCluster;
+  });
+  return {
+    clusters,
+    standaloneQuestionIds: new Set(Array.isArray(payload?.standaloneQuestionIds) ? payload.standaloneQuestionIds : []),
+  };
 }
 
-export function formatMasterySummary(cluster: NormalizedArchetypeCluster) {
-  return `涵盖 ${cluster.members.length} 题 · 已稳 ${cluster.counts.steady} / 待固 ${cluster.counts.unsteady}`;
-}
+export const formatMasterySummary = (cluster: NormalizedArchetypeCluster): string =>
+  `涵盖 ${cluster.members.length} 题 · 已稳 ${cluster.counts.steady} / 待固 ${cluster.counts.unsteady}`;

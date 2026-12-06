@@ -42,30 +42,22 @@ type GardeningPlanResponse = {
   readonly green?: readonly CalmGardeningGreenAction[];
 };
 
-const YELLOW_KIND_META: Record<CalmGardeningYellowKind, { readonly label: string; readonly hint: string }> = {
-  merge_duplicate_concepts: { label: '重复概念合并', hint: '将名称相近的重复概念收敛为同一条目' },
-  propose_emergency_card: { label: '应急速查卡', hint: '将反复出现的错题笔记整理为考前速查卡' },
-  cleanup_dangling_reference: { label: '断链引用清理', hint: '清理已失效或指向已删除内容的悬空引用' },
-  propose_split_coarse_concept: { label: '粗粒度概念拆分', hint: '将关联题目过多的宽泛概念拆分为更清晰的子概念' },
-  retire_playbook: { label: '策略卡退场', hint: '将不再适用的旧策略卡归档' },
+const YELLOW_LABELS: Record<CalmGardeningYellowKind, string> = {
+  merge_duplicate_concepts: '重复概念合并',
+  propose_emergency_card: '应急速查卡',
+  cleanup_dangling_reference: '断链引用清理',
+  propose_split_coarse_concept: '粗粒度概念拆分',
+  retire_playbook: '策略卡退场',
 };
 
-const ALL_CORE_YELLOW_KINDS: readonly CalmGardeningYellowKind[] = [
+const CORE_KINDS: readonly CalmGardeningYellowKind[] = [
   'merge_duplicate_concepts',
   'propose_emergency_card',
   'cleanup_dangling_reference',
   'propose_split_coarse_concept',
 ];
 
-/**
- * Calm, zero-red-dot knowledge-base gardening panel displaying all 4 yellow-light proposal types
- * from GET /api/kb/gardening with explicit approve / dismiss / undo controls.
- */
-export function CalmGardeningPanel({
-  onChanged,
-}: {
-  readonly onChanged?: (() => void) | undefined;
-}) {
+export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => void) | undefined }) {
   const [plan, setPlan] = useState<GardeningPlanResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -78,10 +70,8 @@ export function CalmGardeningPanel({
     try {
       const next = await api<GardeningPlanResponse>('/kb/gardening', signal ? { signal, cache: 'no-store' } : { cache: 'no-store' });
       if (!signal?.aborted) setPlan(next);
-    } catch (failure) {
-      if (!signal?.aborted) {
-        setError(failure instanceof ApiError ? failure.message : '暂时无法读取知识库整理建议。');
-      }
+    } catch (err) {
+      if (!signal?.aborted) setError(err instanceof ApiError ? err.message : '暂时无法读取知识库整理建议。');
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -93,71 +83,57 @@ export function CalmGardeningPanel({
     return () => controller.abort();
   }, [load]);
 
-  async function decide(proposal: CalmGardeningYellowProposal, action: 'accept' | 'dismiss') {
+  async function runAction(id: string, path: string, body: Record<string, unknown>, okMsg: string, errMsg: string) {
     if (busyId) return;
-    setBusyId(proposal.proposalId);
+    setBusyId(id);
     setError('');
     setNotice('');
     try {
-      await api('/kb/gardening/actions', {
-        method: 'POST',
-        body: {
-          requestId: requestId(),
-          action,
-          proposalId: proposal.proposalId,
-          proposalKind: proposal.proposalKind,
-          suggestedCommand: proposal.suggestedCommand,
-          targetIds: proposal.targetIds,
-          ...(proposal.targetRevisions ? { targetRevisions: proposal.targetRevisions } : {}),
-        },
-      });
-      setNotice(action === 'accept' ? `已确认执行「${proposal.title}」。` : `已暂不处理「${proposal.title}」。`);
+      await api(path, { method: 'POST', body: { requestId: requestId(), ...body } });
+      setNotice(okMsg);
       await load();
       onChanged?.();
-    } catch (failure) {
-      setError(failure instanceof ApiError ? failure.message : '整理建议操作未能完成，请重试。');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : errMsg);
     } finally {
       setBusyId(null);
     }
   }
 
-  async function undoGreen(actionItem: CalmGardeningGreenAction) {
-    if (busyId || !actionItem.undo_token) return;
-    setBusyId(actionItem.actionId);
-    setError('');
-    setNotice('');
-    try {
-      await api('/kb/gardening/undo', {
-        method: 'POST',
-        body: {
-          requestId: requestId(),
-          actionId: actionItem.actionId,
-          undo_token: actionItem.undo_token,
-        },
-      });
-      setNotice(`已撤回自动整理「${actionItem.title}」。`);
-      await load();
-      onChanged?.();
-    } catch (failure) {
-      setError(failure instanceof ApiError ? failure.message : '暂时无法撤回该整理操作。');
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const decide = (p: CalmGardeningYellowProposal, action: 'accept' | 'dismiss') =>
+    runAction(
+      p.proposalId,
+      '/kb/gardening/actions',
+      {
+        action,
+        proposalId: p.proposalId,
+        proposalKind: p.proposalKind,
+        suggestedCommand: p.suggestedCommand,
+        targetIds: p.targetIds,
+        ...(p.targetRevisions ? { targetRevisions: p.targetRevisions } : {}),
+      },
+      action === 'accept' ? `已确认执行「${p.title}」。` : `已暂不处理「${p.title}」。`,
+      '整理建议操作未能完成，请重试。',
+    );
+
+  const undoGreen = (item: CalmGardeningGreenAction) => {
+    if (!item.undo_token) return;
+    void runAction(
+      item.actionId,
+      '/kb/gardening/undo',
+      { actionId: item.actionId, undo_token: item.undo_token },
+      `已撤回自动整理「${item.title}」。`,
+      '暂时无法撤回该整理操作。',
+    );
+  };
 
   const yellow = plan?.yellow ?? [];
-  const green = (plan?.green ?? []).filter((item) => Boolean(item.undo_token));
+  const green = (plan?.green ?? []).filter(item => Boolean(item.undo_token));
   const calmBadge = formatCalmBadgeCount(yellow.length);
   const triageItems: readonly TriageItem[] = yellow.map(p => ({ id: p.proposalId, title: p.title, detail: p.summary }));
-  const onTriageDecision = (item: TriageItem, action: TriageAction) => {
-    const target = yellow.find(p => p.proposalId === item.id);
-    if (!target || action === 'defer') return;
-    void decide(target, action === 'keep' ? 'accept' : 'dismiss');
-  };
   const countsByKind = new Map<CalmGardeningYellowKind, number>();
-  for (const item of yellow) {
-    countsByKind.set(item.proposalKind, (countsByKind.get(item.proposalKind) ?? 0) + 1);
-  }
+  for (const item of yellow) countsByKind.set(item.proposalKind, (countsByKind.get(item.proposalKind) ?? 0) + 1);
+  const visibleKinds = (countsByKind.get('retire_playbook') ?? 0) > 0 ? [...CORE_KINDS, 'retire_playbook' as const] : CORE_KINDS;
 
   return (
     <SurfaceCard as="section" tone="low" pad="compact" className="calm-gardening-panel" aria-label="知识库整理建议">
@@ -166,74 +142,48 @@ export function CalmGardeningPanel({
           <h3>知识库整理建议{calmBadge > 0 ? ` · ${calmBadge}` : ''}</h3>
           <p className="field-help">所有黄灯整理均需你主动确认，不会打扰学习节奏或自动删除你的原创内容。</p>
         </div>
-        <Button variant="text" size="sm" disabled={loading} onClick={() => void load()}>
-          刷新
-        </Button>
+        <Button variant="text" size="sm" disabled={loading} onClick={() => void load()}>刷新</Button>
       </div>
 
       <div className="calm-gardening-kinds" role="list" aria-label="四类黄灯整理覆盖状态">
-        {ALL_CORE_YELLOW_KINDS.map((kind) => {
-          const meta = YELLOW_KIND_META[kind];
+        {visibleKinds.map(kind => {
           const count = countsByKind.get(kind) ?? 0;
-          return (
-            <Chip key={kind} tone={count > 0 ? 'amber' : 'sage'}>
-              {meta.label} · {count > 0 ? `${count} 项待确认` : '已清爽'}
-            </Chip>
-          );
+          return <Chip key={kind} tone={count > 0 ? 'amber' : 'sage'}>{YELLOW_LABELS[kind]} · {count > 0 ? `${count} 项待确认` : '已清爽'}</Chip>;
         })}
-        {(countsByKind.get('retire_playbook') ?? 0) > 0 && (
-          <Chip tone="amber">
-            {YELLOW_KIND_META.retire_playbook.label} · {countsByKind.get('retire_playbook')} 项待确认
-          </Chip>
-        )}
       </div>
 
       {notice && <Banner tone="sage">{notice}</Banner>}
       {error && <Banner tone="danger">{error}</Banner>}
       {loading && !plan && <p className="field-help" role="status">正在整理知识库建议…</p>}
-
       {!loading && yellow.length === 0 && (
         <p className="field-help">当前没有需要确认的整理建议，重复概念、速查卡、断链与概念拆分均处于清爽状态。</p>
       )}
 
       {yellow.length > 0 && (
         <>
-          <TriageFlow items={triageItems} onDecision={onTriageDecision} />
+          <TriageFlow
+            items={triageItems}
+            onDecision={(item: TriageItem, action: TriageAction) => {
+              const target = yellow.find(p => p.proposalId === item.id);
+              if (target && action !== 'defer') void decide(target, action === 'keep' ? 'accept' : 'dismiss');
+            }}
+          />
           <ul className="calm-gardening-list">
-          {yellow.map((proposal) => {
-            const meta = YELLOW_KIND_META[proposal.proposalKind] ?? { label: '整理建议', hint: '' };
-            const isBusy = busyId === proposal.proposalId;
-            return (
+            {yellow.map(proposal => (
               <li key={proposal.proposalId} className="calm-gardening-item">
                 <div className="calm-gardening-item-copy">
                   <div className="calm-gardening-item-head">
-                    <Chip tone="amber">{meta.label}</Chip>
+                    <Chip tone="amber">{YELLOW_LABELS[proposal.proposalKind] ?? '整理建议'}</Chip>
                     <strong>{proposal.title}</strong>
                   </div>
                   <p>{proposal.summary}</p>
                 </div>
                 <div className="calm-gardening-item-actions">
-                  <Button
-                    variant="tonal"
-                    size="sm"
-                    disabled={busyId !== null}
-                    loading={isBusy}
-                    onClick={() => void decide(proposal, 'accept')}
-                  >
-                    确认整理
-                  </Button>
-                  <Button
-                    variant="text"
-                    size="sm"
-                    disabled={busyId !== null}
-                    onClick={() => void decide(proposal, 'dismiss')}
-                  >
-                    暂不处理
-                  </Button>
+                  <Button variant="tonal" size="sm" disabled={busyId !== null} loading={busyId === proposal.proposalId} onClick={() => void decide(proposal, 'accept')}>确认整理</Button>
+                  <Button variant="text" size="sm" disabled={busyId !== null} onClick={() => void decide(proposal, 'dismiss')}>暂不处理</Button>
                 </div>
               </li>
-            );
-          })}
+            ))}
           </ul>
         </>
       )}
@@ -242,17 +192,10 @@ export function CalmGardeningPanel({
         <div className="calm-gardening-green">
           <h4>近期可撤回的自动整理</h4>
           <ul>
-            {green.slice(0, 6).map((item) => (
+            {green.slice(0, 6).map(item => (
               <li key={item.actionId} className="calm-gardening-green-item">
                 <span>{item.title} · {item.reason}</span>
-                <Button
-                  variant="text"
-                  size="sm"
-                  disabled={busyId !== null}
-                  onClick={() => void undoGreen(item)}
-                >
-                  撤回
-                </Button>
+                <Button variant="text" size="sm" disabled={busyId !== null} onClick={() => undoGreen(item)}>撤回</Button>
               </li>
             ))}
           </ul>

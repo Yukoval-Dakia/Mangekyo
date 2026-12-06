@@ -5,7 +5,7 @@ import {
 } from '../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
-import { cancelWork, finishWork, readReadyWork, requestWork, type WorkRef } from '../../kernel/src/work/index.ts';
+import { cancelWork, finishWork, readReadyWork, requestCatalogedWork, type WorkRef } from '../../kernel/src/work/index.ts';
 import { isExpectedCloudCompletion, parseIntakeErasureRequest, planIntakeErasureTarget } from '../../modules/capture/intake-operations.ts';
 import { intakeDocument, intakeFactType, intakePurpose, materialType, type IntakeExtraction, type IntakeRequestedExtraction } from '../../modules/capture/intake-values.ts';
 import { RequestError } from '../../modules/capture/request.ts';
@@ -21,21 +21,19 @@ export { intakeIdFor };
 type IntakeWorkPair = { readonly document: FactSnapshot; readonly material: FactSnapshot };
 export class StoppedIntakeWork extends Error {}
 
-export async function enqueueIntakeWork(tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) {
-  await tx.query(
-    `INSERT INTO slot_state (learner_id,slot_type,slot_key,scope_keys,changed_tick) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
-    [tx.learner, slotType, intakeId, '{}', tick],
-  );
-  await requestWork(tx, tick, { slotType, slotKey: intakeId, deriver }, 'routed_pending');
-}
+const plainFactErasureTypes = new Set([
+  'activity.studyTurn', 'content.textbookPage', 'activity.workbookPaper', 'activity.workbookAttempt', 'activity.organizerNote',
+]);
+const allowsLearning = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
+
+export const enqueueIntakeWork = (tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) =>
+  requestCatalogedWork(tx, tick, { slotType, slotKey: intakeId, deriver }, '{}', { reuseSlot: true, pendingState: 'routed_pending' });
 
 export async function readPendingIntakeWork(
-  tx: ReadTransaction, ref: WorkRef, slotType: string, deriver: string,
-  requested: IntakeRequestedExtraction, acceptMedia?: (mediaType: string) => boolean,
+  tx: ReadTransaction, ref: WorkRef, slotType: string, deriver: string, requested: IntakeRequestedExtraction, acceptMedia?: (mediaType: string) => boolean,
 ) {
   const work = await readReadyWork(tx, ref);
   if (!work || work.slotType !== slotType || work.deriver !== deriver) return null;
-  const allowsLearning = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
   const read = createCommandReadContext(tx, intakePurpose);
   const document = await read.fact(factId(work.slotKey), { mode: 'following' });
   if (document.type !== intakeFactType || !allowsLearning(document.purpose)) return null;
@@ -74,70 +72,33 @@ export async function runPendingIntakeWork<T>(
 export async function completeIntakeWorkCommand(
   db: Db, runtime: { modules: LoadedModule[]; crossModuleWrites: CrossModuleWrites }, hooks: CommandHooks,
   ref: WorkRef, { document, material }: IntakeWorkPair, extraction: IntakeExtraction,
-  opts: { slotType: string; commandType: string; stableTag: string; authorize?: (tx: DbTransaction) => Promise<void>;
-    afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> },
+  opts: { slotType: string; commandType: string; stableTag: string; authorize?: (tx: DbTransaction) => Promise<void>; afterChanged?: (tx: DbTransaction, tick: Tick) => Promise<void> },
 ) {
   const host = studioHost(db);
   const commit = (bound?: DbTransaction) => host.boundHandler(runtime.modules, {
     ...hooks,
     async onFactsChanged(tx, tick, changes) {
-      if (!isExpectedCloudCompletion(await readReadyWork(tx, ref), opts.slotType, document.ref, material.ref, changes))
-        throw new RequestError(409, '交入工作已更改。');
+      if (!isExpectedCloudCompletion(await readReadyWork(tx, ref), opts.slotType, document.ref, material.ref, changes)) throw new RequestError(409, '交入工作已更改。');
       await hooks.onFactsChanged(tx, tick, changes);
       await opts.afterChanged?.(tx, tick);
     },
   }, bound, { crossModuleWrites: runtime.crossModuleWrites })({
-    purpose: intakePurpose,
-    type: opts.commandType,
-    id: commandId(stableId(opts.stableTag, ref.workId, ref.generation)),
+    purpose: intakePurpose, type: opts.commandType, id: commandId(stableId(opts.stableTag, ref.workId, ref.generation)),
     input: { intakeId: document.ref.id, expectedRev: document.ref.rev, expectedMaterialRev: material.ref.rev, extraction },
   });
   if (opts.authorize) {
-    const authorize = opts.authorize;
     await host.lockedTx(async tx => {
-      await authorize(tx);
+      await opts.authorize!(tx);
       await commit(tx);
     });
   } else await commit();
 }
 
-export async function listErasureRequests(db: Db): Promise<{
-  readonly items: readonly {
-    readonly requestId: string;
-    readonly rootId: string;
-    readonly expectedRev: number;
-    readonly generation: string;
-    readonly objectRemoved: boolean;
-    readonly status: 'completed' | 'removing_object';
-  }[];
-}> {
-  const rows = await db.snapshot({ learner: studioLearner }, async tx => {
-    const { rows } = await tx.query<{
-      request_id: string;
-      root_id: string;
-      expected_rev: number;
-      generation: string;
-      object_removed: boolean;
-    }>(
-      `SELECT request_id, root_id, expected_rev, generation::text AS generation, object_removed
-       FROM erasure_requests
-       WHERE learner_id=$1
-       ORDER BY generation DESC
-       LIMIT 100`,
-      [studioLearner],
-    );
-    return rows;
-  });
-  return {
-    items: rows.map(row => ({
-      requestId: row.request_id,
-      rootId: row.root_id,
-      expectedRev: row.expected_rev,
-      generation: row.generation,
-      objectRemoved: Boolean(row.object_removed),
-      status: row.object_removed ? 'completed' : 'removing_object',
-    })),
-  };
+export async function listErasureRequests(db: Db) {
+  const { rows } = await db.snapshot({ learner: studioLearner }, tx => tx.query<{
+    requestId: string; rootId: string; expectedRev: number; generation: string; objectRemoved: boolean;
+  }>(`SELECT request_id AS "requestId", root_id AS "rootId", expected_rev AS "expectedRev", generation::text AS generation, object_removed AS "objectRemoved" FROM erasure_requests WHERE learner_id=$1 ORDER BY generation DESC LIMIT 100`, [studioLearner]));
+  return { items: rows.map(r => ({ ...r, objectRemoved: Boolean(r.objectRemoved), status: (r.objectRemoved ? 'completed' : 'removing_object') as 'completed' | 'removing_object' })) };
 }
 
 export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promise<void>) {
@@ -153,16 +114,7 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
       return eraseOriginal(db, host.scope, { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-intake', requestKey)), root, expectedRev: rev }, async tx => {
         const read = host.read(tx, intakePurpose);
         const material = await read.fact(root, { mode: 'following' });
-        const doc = material.type === captureSourceType
-          ? undefined
-          : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
-        const plainFactErasureTypes = new Set([
-          'activity.studyTurn',
-          'content.textbookPage',
-          'activity.workbookPaper',
-          'activity.workbookAttempt',
-          'activity.organizerNote',
-        ]);
+        const doc = material.type === captureSourceType ? undefined : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
         if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
           if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
           return { ids: [root], commandTypes: [] };
@@ -170,8 +122,7 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
         const sourcePlan = planIntakeErasureTarget(root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
           doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value });
         if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
-        const bankPlan = await planIntakeBankErasure(tx, root, sourcePlan);
-        const memorizePlan = await memorizeErasurePlan(tx, root);
+        const [bankPlan, memorizePlan] = await Promise.all([planIntakeBankErasure(tx, root, sourcePlan), memorizeErasurePlan(tx, root)]);
         return { ids: [...bankPlan.ids, ...memorizePlan.ids], commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes] };
       }, async () => {
         await removeObject(root);

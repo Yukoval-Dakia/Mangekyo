@@ -1,11 +1,6 @@
-import { readWorkspaceAccessRow, type WorkspaceAccessRow } from '../host-core/studio-reads.ts';
 import { randomUUID } from 'node:crypto';
 import { providerIdentifier, providerViews, type StoredRoute } from '../../executors/teaching/workspace-provider-grants.ts';
-import {
-  commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied,
-  isFactUnavailable, mapKernelError, readFactCommandBirth, stableId,
-  type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type ReadTransaction,
-  } from '../../kernel/src/host-api.ts';
+import { commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, mapKernelError, readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../kernel/src/loader.ts';
 import { carryRubricAssessments } from '../../modules/activity/learning-attempt-read.ts';
 import { materialType } from '../../modules/activity/library-values.ts';
@@ -14,25 +9,15 @@ import { studyRecordType } from '../../modules/activity/values.ts';
 import { readFrozenWorkbookRecord } from '../../modules/activity/workbook-bank.ts';
 import { workbookPresentationType } from '../../modules/activity/workbook-presentation.ts';
 import { WorkbookSourceMismatch } from '../../modules/activity/workbook-values.ts';
-import {
-  allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage,
-  workspaceCatalogQuery, WorkspaceCatalogInputError, workspaceRecordPage,
-} from '../../modules/activity/workspace-catalog.ts';
+import { allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery, WorkspaceCatalogInputError, workspaceRecordPage } from '../../modules/activity/workspace-catalog.ts';
 import { activityQuestions } from '../../modules/activity/workspace-projection.ts';
 import { displayOf } from '../../modules/activity/workspace-source-projection.ts';
-import {
-  setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType,
-  WorkspaceInputError, workspaceTeachingUse,
-} from '../../modules/activity/workspace-values.ts';
+import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../modules/capture/intake-values.ts';
 import { assetType, parseAsset } from '../../modules/content/asset.ts';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '../../modules/content/knowledge-edge.ts';
 import { textbookPageType } from '../../modules/content/textbook-page.ts';
-import {
-  buildUpdatedRouteEntry, buildWorkspaceTeachingCommand, isPlainObject, lookupTeachingFailure,
-  parseAdvancedWorkspaceListParams, projectWorkspacePreview, ulidFactPattern,
-  validateRouteGrantInput, type TeachingFailureReason,
-} from '../../modules/content/workspace-slice.ts';
+import { buildUpdatedRouteEntry, buildWorkspaceTeachingCommand, isPlainObject, lookupTeachingFailure, parseAdvancedWorkspaceListParams, projectWorkspacePreview, ulidFactPattern, validateRouteGrantInput, type TeachingFailureReason } from '../../modules/content/workspace-slice.ts';
 import { summarizeRecordFlowForList } from '../../modules/learner/record-flow.ts';
 import { conceptVisualEnhancementFor } from '../../modules/plan/concept-visual.ts';
 import { goalType } from '../../modules/plan/goal-values.ts';
@@ -40,14 +25,13 @@ import { organizerTaskType } from '../../modules/plan/organizer-task-values.ts';
 import { compileArtifact } from '../../surfaces/shared/presentation/index.ts';
 import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { isRequestError, requestError } from '../host-core/endpoint-kit.ts';
+import { confirmExternalSourceRead } from '../host-core/external-source-host.ts';
 import { modelRecipientId, studioHost, studioLearner, syntheticStudyRecords, ulidExact } from '../host-core/identity.ts';
 import { materialIntakeLink } from '../host-core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../host-core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../host-core/settings.ts';
-import { bindWorkspaceAccessCatalog } from '../host-core/studio-reads.ts';
+import { bindWorkspaceAccessCatalog, readWorkspaceAccessRow, type WorkspaceAccessRow } from '../host-core/studio-reads.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence } from '../knowledge/knowledge-graph.ts';
-import type { ExternalSourceCheck } from '../../kernel/src/host-api.ts';
-import { confirmExternalSourceRead } from '../host-core/external-source-host.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { workspaceQuery } from '../research/workspace-read.ts';
 import { lexicalWorkspaceSql, trigramFunction } from '../research/workspace-search.ts';
@@ -58,16 +42,18 @@ export { syntheticStudyRecords } from '../host-core/identity.ts';
 
 const listCatalogRows = bindWorkspaceAccessCatalog(lexicalWorkspaceSql);
 
-export async function loadWorkspaceAccessRoutes(): Promise<Readonly<Record<string, StoredRoute>>> {
-  return (await readWorkspaceAccess()).routes;
+export const loadWorkspaceAccessRoutes = async (): Promise<Readonly<Record<string, StoredRoute>>> => (await readWorkspaceAccess()).routes;
+
+async function loadProviderViews() {
+  const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
+  return { settings, stored, providers: providerViews(settings, stored) };
 }
 
 export async function externalTeachingRecipients() {
-  const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
-  return providerViews(settings, stored).filter(view => view.authorized).map(p => ({
+  const { stored, providers } = await loadProviderViews();
+  return providers.filter(v => v.authorized).map(p => ({
     id: modelRecipientId({ providerId: p.id, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model }, stored.routes[p.id]!.revision),
-    purpose: 'teaching',
-    label: `${p.label} · ${p.model} · ${p.baseUrl}`,
+    purpose: 'teaching', label: `${p.label} · ${p.model} · ${p.baseUrl}`,
   }));
 }
 
@@ -87,24 +73,17 @@ async function resolveLearnerSources(tx: ReadTransaction, target: unknown, check
 
 function enhanceRecordPage(page: ReturnType<typeof workspaceRecordPage>, fact: FactSnapshot) {
   const objectRef = { id: fact.ref.id, rev: fact.ref.rev };
-  const embedded = fact.type === assetType ? parseAsset(fact.value).blocks.find(block => block.body.kind === 'interaction')?.body : undefined;
+  const embedded = fact.type === assetType ? parseAsset(fact.value).blocks.find(b => b.body.kind === 'interaction')?.body : undefined;
   const artifact = embedded?.kind === 'interaction' ? compileArtifact(embedded.view) : undefined;
-  if (artifact?.ok && (artifact.view.version === 2 || (!artifact.view.interaction && artifact.view.sections.every(section => section.nodes.every(node =>
-    node.kind === 'text' || node.kind === 'range' || node.kind === 'curve' ||
-    (node.kind === 'scene' && node.objects.every(object => object.kind !== 'stepTarget'))
-  ))))) {
-    return { ...page, conceptVisual: { source: 'embedded-artifact', objectRef, artifact: artifact.view } };
-  }
+  const staticV1 = artifact?.ok && !artifact.view.interaction && artifact.view.sections.every(s => s.nodes.every(n =>
+    n.kind === 'text' || n.kind === 'range' || n.kind === 'curve' || (n.kind === 'scene' && n.objects.every(o => o.kind !== 'stepTarget'))));
+  if (artifact?.ok && (artifact.view.version === 2 || staticV1)) return { ...page, conceptVisual: { source: 'embedded-artifact', objectRef, artifact: artifact.view } };
   const conceptVisual = conceptVisualEnhancementFor({ ...objectRef, title: String(page.title), text: String(page.text) });
   return conceptVisual ? { ...page, conceptVisual } : page;
 }
 
 export function openWorkspaceAccess(
-  db: Db,
-  activity: LoadedModule,
-  content: LoadedModule,
-  capture: LoadedModule,
-  plan: LoadedModule,
+  db: Db, activity: LoadedModule, content: LoadedModule, capture: LoadedModule, plan: LoadedModule,
   onResearchChanged?: CommandHooks['onFactsChanged'],
 ) {
   const host = studioHost(db);
@@ -120,10 +99,7 @@ export function openWorkspaceAccess(
     if (!ulidExact.test(raw)) throw requestError(400, '学习记录标识无效。');
     return factId(raw);
   };
-  const teachingFailure = (reason: TeachingFailureReason) => {
-    const [status, message] = lookupTeachingFailure(reason);
-    return requestError(status, message);
-  };
+  const teachingFailure = (reason: TeachingFailureReason) => requestError(...lookupTeachingFailure(reason));
   const catalogInput = <T>(parse: (params: URLSearchParams) => T, params: URLSearchParams): T => {
     try { return parse(params); }
     catch (error) {
@@ -131,20 +107,18 @@ export function openWorkspaceAccess(
       throw error;
     }
   };
+  const currentRow = async (tx: ReadTransaction, id: FactId): Promise<WorkspaceAccessRow | null> => (await readWorkspaceAccessRow(tx, id)).rows[0] ?? null;
 
   async function readDisplay(tx: ReadTransaction, row: WorkspaceAccessRow, check: ExternalSourceCheck) {
     const purposes = purposesOf(row.purpose);
-    const purpose = purposes[0];
-    if (!purpose) return null;
+    if (!purposes[0]) return null;
     try {
-      const read = createCommandReadContext(tx, purpose);
+      const read = createCommandReadContext(tx, purposes[0]);
       const snapshot = await read.fact(factId(row.id), { mode: 'following' });
       const inputs: FactSnapshot[] = [];
       await readFrozenWorkbookRecord(read, snapshot, fact => inputs.push(fact));
       for (const input of inputs) await resolveLearnerSources(tx, input.ref.id, check);
-      if ((row.type === workspaceEntryType || row.type === textbookPageType) && !(await resolveLearnerSources(tx, snapshot.ref.id, check))) {
-        return null;
-      }
+      if ((row.type === workspaceEntryType || row.type === textbookPageType) && !(await resolveLearnerSources(tx, snapshot.ref.id, check))) return null;
       return { display: displayOf(row.type, snapshot.value), purposes, fact: snapshot };
     } catch (error) {
       if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) return null;
@@ -152,62 +126,45 @@ export function openWorkspaceAccess(
     }
   }
 
-  async function currentRow(tx: ReadTransaction, id: FactId): Promise<WorkspaceAccessRow | null> {
-    const { rows: [row] } = await readWorkspaceAccessRow(tx, id);
-    return row ?? null;
-  }
-
-  function translate(error: unknown): Error {
-    if (isRequestError(error)) return error;
-    if (isFactNotFound(error)) return requestError(404, '找不到这条学习记录。');
-    if (isFactReadDenied(error)) return requestError(403, '这条学习记录当前不可读取。');
-    return mapKernelError<Error>(error, {
-      unknown_command: () => requestError(503, '当前服务还不支持开放学习记录。'),
-      duplicate_command: () => requestError(409, '同一个请求已经用于不同内容。'),
-      revision_conflict: () => requestError(409, '这条记录已在别处更新。请刷新后再试。'),
-      not_found: () => requestError(404, '找不到这条学习记录。'),
-      retracted: () => requestError(409, '这条记录已经撤回。'),
-      otherwise: () => requestError(400, '学习记录设置未能完成。'),
-    });
-  }
+  const isVisibleRow = (row: WorkspaceAccessRow | null): row is WorkspaceAccessRow =>
+    Boolean(row && allowedTypes.has(row.type) && !(row.type === studyRecordType && syntheticStudyRecords.has(row.id)));
+  const translate = (error: unknown): Error => isRequestError(error) ? error
+    : isFactNotFound(error) ? requestError(404, '找不到这条学习记录。')
+    : isFactReadDenied(error) ? requestError(403, '这条学习记录当前不可读取。')
+    : mapKernelError<Error>(error, {
+        unknown_command: () => requestError(503, '当前服务还不支持开放学习记录。'),
+        duplicate_command: () => requestError(409, '同一个请求已经用于不同内容。'),
+        revision_conflict: () => requestError(409, '这条记录已在别处更新。请刷新后再试。'),
+        not_found: () => requestError(404, '找不到这条学习记录。'),
+        retracted: () => requestError(409, '这条记录已经撤回。'),
+        otherwise: () => requestError(400, '学习记录设置未能完成。'),
+      });
 
   const providerList = async () => {
-    const [settings, stored] = await Promise.all([loadSettings(), readWorkspaceAccess()]);
-    return { activeProviderId: settings.activeProviderId, providers: providerViews(settings, stored) };
+    const { settings, providers } = await loadProviderViews();
+    return { activeProviderId: settings.activeProviderId, providers };
   };
 
   return {
     categories: categoryViews,
     providers: providerList,
-    undoObservation: async (id: string, input: Record<string, unknown>) => {
+    async undoObservation(id: string, input: Record<string, unknown>) {
       const token = input.undo_token;
       if (typeof token !== 'string' || !ulidFactPattern.test(token)) throw requestError(400, '撤回凭据无效。');
       const born = ulidExact.test(id) && (await host.snapshot(tx => readFactCommandBirth(tx, factId(id), {
-        rev: 1,
-        commandId: commandId(token),
-        commandTypes: ['activity.saveWorkspaceEntry'],
-        author: 'companion',
+        rev: 1, commandId: commandId(token), commandTypes: ['activity.saveWorkspaceEntry'], author: 'companion',
       })));
-      if (!born || (born.data as { kind?: unknown })?.kind !== 'observation') {
-        throw requestError(404, '找不到可撤回的观察。');
-      }
+      if (!born || (born.data as { kind?: unknown })?.kind !== 'observation') throw requestError(404, '找不到可撤回的观察。');
       try {
-        const ref = (await handle({
-          purpose: 'storage',
-          id: commandId(stableId('withdraw-workspace-observation', token)),
-          type: 'activity.withdrawWorkspaceObservation',
-          input: { id },
-        })).wrote[0];
+        const ref = (await handle({ purpose: 'storage', id: commandId(stableId('withdraw-workspace-observation', token)), type: 'activity.withdrawWorkspaceObservation', input: { id } })).wrote[0];
         if (!ref) throw requestError(500, '撤回命令没有返回修订。');
         return { status: 'withdrawn', ref: { id: ref.id, rev: ref.rev } };
       } catch (error) {
-        if (error instanceof WorkspaceInputError || isFactReadDenied(error)) {
-          throw requestError(409, '观察版本已变化。');
-        }
+        if (error instanceof WorkspaceInputError || isFactReadDenied(error)) throw requestError(409, '观察版本已变化。');
         throw error;
       }
     },
-    list: async (params: URLSearchParams) => {
+    async list(params: URLSearchParams) {
       const advancedArgs = parseAdvancedWorkspaceListParams(params);
       if (advancedArgs) {
         const result = await host.snapshot(tx => workspaceQuery(tx, advancedArgs, { recipient: 'learner' }));
@@ -219,25 +176,14 @@ export function openWorkspaceAccess(
       const [result, providers] = await Promise.all([
         confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
           const trigram = query ? await trigramFunction(tx) : undefined;
-          const rows = await listCatalogRows(tx, {
-            types, kind, query, cursor, limit, assetType, studyRecordType,
-            workspaceEntryType, syntheticRecords: [...syntheticStudyRecords],
-          }, trigram);
+          const rows = await listCatalogRows(tx, { types, kind, query, cursor, limit, assetType, studyRecordType, workspaceEntryType, syntheticRecords: [...syntheticStudyRecords] }, trigram);
           const visible: { row: WorkspaceAccessRow; read: NonNullable<Awaited<ReturnType<typeof readDisplay>>> }[] = [];
           for (const row of rows.slice(0, limit)) {
             const read = await readDisplay(tx, row, check);
             if (read) visible.push({ row, read });
           }
-          const flowSummaries = visible.length
-            ? summarizeRecordFlowForList(visible.map(v => v.row.id), await loadRecordFlowSnapshot(tx, syntheticStudyRecords))
-            : {};
-          return {
-            rows: visible,
-            flowSummaries,
-            last: rows.slice(0, limit).at(-1),
-            hasMore: rows.length > limit,
-            trigramUnavailable: Boolean(query && !trigram),
-          };
+          const flowSummaries = visible.length ? summarizeRecordFlowForList(visible.map(v => v.row.id), await loadRecordFlowSnapshot(tx, syntheticStudyRecords)) : {};
+          return { rows: visible, flowSummaries, last: rows.slice(0, limit).at(-1), hasMore: rows.length > limit, trigramUnavailable: Boolean(query && !trigram) };
         }),
         providerList(),
       ]);
@@ -246,64 +192,51 @@ export function openWorkspaceAccess(
         unappliedFilters: [],
         ...(result.trigramUnavailable ? { retrievalWarnings: ['pg_trgm_unavailable'] } : {}),
         nextCursor: result.hasMore && result.last ? encodeCursor(result.last) : null,
-        categories: categoryViews,
-        ...providers,
+        categories: categoryViews, ...providers,
       };
     },
-    flow: async (id: string) => {
+    async flow(id: string) {
       const flow = await host.snapshot(tx => readWorkspaceRecordFlow(tx, requireFactId(id), syntheticStudyRecords));
       if (!flow) throw requestError(404, '找不到这条学习记录。');
       return flow;
     },
-    record: async (id: string, params: URLSearchParams) => {
+    async record(id: string, params: URLSearchParams) {
       const itemId = requireFactId(id);
       const rawRef = params.get('ref');
       if (rawRef !== null) {
-        let input: unknown;
-        try { input = JSON.parse(rawRef); }
-        catch { throw requestError(400, '工作区版本引用无效。'); }
-        const ref = sourceRefV1(input);
+        let ref: ReturnType<typeof sourceRefV1>;
+        try { ref = sourceRefV1(JSON.parse(rawRef)); } catch { throw requestError(400, '工作区版本引用无效。'); }
         if (ref?.fact.id !== itemId) throw requestError(400, '工作区版本引用无效。');
         const record = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
           if (ref.fact.type === knowledgeEdgeType) return (await openKnowledgeEdge(tx, ref, { recipient: 'learner' }))?.value;
           if (ref.fact.type === knowledgeEdgeEvidenceType) return openKnowledgeEdgeEvidence(tx, ref, { recipient: 'learner' });
           let root: FactSnapshot | undefined;
-          const source = await resolveLearnerSources(tx, ref, check, fact => {
-            if (fact.ref.id === ref.fact.id && fact.ref.rev === ref.fact.rev) root = fact;
-          });
-          if (!source) return undefined;
-          if (params.get('view') !== 'preview') return source;
+          const source = await resolveLearnerSources(tx, ref, check, fact => { if (fact.ref.id === ref.fact.id && fact.ref.rev === ref.fact.rev) root = fact; });
+          if (!source || params.get('view') !== 'preview') return source;
           const prompt = root && ref.anchor.kind === 'whole' ? activityQuestions(root)?.map(({ prompt: p }) => p).join('\n\n') : undefined;
           return projectWorkspacePreview(source, ref.anchor.kind, prompt);
-        }).catch(error => {
-          if (!isFactReadDenied(error)) throw error;
-          return undefined;
-        });
+        }).catch(error => (isFactReadDenied(error) ? undefined : Promise.reject(error)));
         if (!record) throw requestError(404, '找不到可读取的版本。');
         return record;
       }
       const { offset, limit } = catalogInput(workspaceCatalogPage, params);
       return confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
         const row = await currentRow(tx, itemId);
-        if (!row || !allowedTypes.has(row.type) || (row.type === studyRecordType && syntheticStudyRecords.has(row.id))) {
-          throw requestError(404, '找不到这条学习记录。');
-        }
+        if (!isVisibleRow(row)) throw requestError(404, '找不到这条学习记录。');
         const read = await readDisplay(tx, row, check);
         if (!read) throw requestError(403, '这条学习记录当前不可读取。');
         const page = workspaceRecordPage(row, read, offset, limit);
-        const visual = offset === 0 && page.kind === 'concept' && await resolveLearnerSources(tx, read.fact.ref.id, check)
-          ? enhanceRecordPage(page, read.fact) : page;
+        const visual = offset === 0 && page.kind === 'concept' && await resolveLearnerSources(tx, read.fact.ref.id, check) ? enhanceRecordPage(page, read.fact) : page;
         const related: { id: string; title: string }[] = [];
         for (const linkedId of read.display.links ?? []) {
           const linked = await currentRow(tx, factId(linkedId));
-          if (!linked || !allowedTypes.has(linked.type) || syntheticStudyRecords.has(linkedId)) continue;
-          const target = await readDisplay(tx, linked, check);
+          const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
         return { ...visual, related };
       });
     },
-    setTeaching: async (id: string, input: unknown): Promise<{ id: string; rev: number; teaching: boolean; research?: boolean; changed: boolean }> => {
+    async setTeaching(id: string, input: unknown): Promise<{ id: string; rev: number; teaching: boolean; research?: boolean; changed: boolean }> {
       const itemId = requireFactId(id);
       const requested = workspaceTeachingUse(input);
       if (!requested.ok) throw teachingFailure(requested.reason);
@@ -314,50 +247,34 @@ export function openWorkspaceAccess(
       });
       if (!row) throw requestError(404, '找不到这条学习记录。');
       const checked = validateWorkspaceTeachingRequest({
-        row,
-        allowedType: (allowedTypes.has(row.type) && row.type !== assetType) || row.type === workbookPresentationType,
+        row, allowedType: (allowedTypes.has(row.type) && row.type !== assetType) || row.type === workbookPresentationType,
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
-        purposes: purposesOf(row.purpose),
-        use,
-        expectedRev,
-        enabled,
-        ...(link ? { link } : {}),
+        purposes: purposesOf(row.purpose), use, expectedRev, enabled, ...(link ? { link } : {}),
       });
       if (!checked.ok) throw teachingFailure(checked.reason);
       if (!checked.changed) return { ...checked, changed: false };
       const { purpose, flags, row: current } = checked;
       const spec = buildWorkspaceTeachingCommand(current.type, use, itemId, expectedRev, enabled, setWorkspaceTeachingCommand, link?.id);
       try {
-        const receipt = await handle({
-          purpose,
-          type: spec.type,
-          id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))),
-          input: spec.input as Json,
-        });
-        const ref = receipt.wrote.find(written => written.id === current.id);
-        if (!ref && !(link && receipt.wrote.some(written => written.id === link.id))) {
-          throw requestError(500, '这次设置没有返回记录。');
-        }
+        const receipt = await handle({ purpose, type: spec.type, id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))), input: spec.input as Json });
+        const ref = receipt.wrote.find(w => w.id === current.id);
+        if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
         return { id: current.id, rev: ref?.rev ?? current.current_rev, ...flags, changed: true };
-      } catch (error) {
-        throw translate(error);
-      }
+      } catch (error) { throw translate(error); }
     },
-    setProvider: (id: string, input: unknown) => {
+    setProvider(id: string, input: unknown) {
       if (!providerIdentifier.test(id)) throw requestError(400, '模型配置无效。');
       return host.lockedTx(async () => {
         const parsed = validateRouteGrantInput({ ...(isPlainObject(input) ? input : {}), id }, providerIdentifier);
         if (!parsed.ok) throw requestError(400, parsed.message);
         let settings = await loadSettings();
-        let provider = settings.providers.find(entry => entry.id === parsed.id);
+        let provider = settings.providers.find(e => e.id === parsed.id);
         if (!provider) throw requestError(404, '找不到这个模型配置。');
-        if (parsed.enabled && (parsed.baseUrl !== provider.baseUrl || parsed.protocol !== provider.protocol)) {
-          throw requestError(409, '模型端点或协议已变化，请重新确认授权。');
-        }
+        if (parsed.enabled && (parsed.baseUrl !== provider.baseUrl || parsed.protocol !== provider.protocol)) throw requestError(409, '模型端点或协议已变化，请重新确认授权。');
         if (parsed.enabled && !provider.credentialRevision) {
           await saveSettings({});
           settings = await loadSettings();
-          provider = settings.providers.find(entry => entry.id === parsed.id)!;
+          provider = settings.providers.find(e => e.id === parsed.id)!;
         }
         const stored = await readWorkspaceAccess();
         stored.routes[provider.id] = buildUpdatedRouteEntry(stored.routes[provider.id], provider, parsed.enabled, randomUUID()) as StoredRoute;

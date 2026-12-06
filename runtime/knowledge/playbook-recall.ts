@@ -1,64 +1,61 @@
-import { readAvailable, type FactSnapshot, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { readCurrentSlotOutcome } from '../../kernel/src/derivations/revalidate.ts';
-import { interventionLiftType, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity } from '../../modules/learner/playbook.ts';
+import { readAvailable, type FactSnapshot, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { witness } from '../../modules/learner/memory-evidence.ts';
+import { interventionLiftType, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity } from '../../modules/learner/playbook.ts';
 
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-const textList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : [];
+const rec = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const textList = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : [];
 
 export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot) {
-  const data = record(snapshot.value);
+  const data = rec(snapshot.value);
   if (typeof data.version !== 'number') return;
   const slot = await readCurrentSlotOutcome<{
-    playbookId: string; version: number; strategyId: string; polarity: unknown;
-    summary?: unknown; verificationRefs?: unknown;
-  }>(tx, { learner: tx.learner, type: interventionLiftType, key: playbookLiftSlotKey(snapshot.ref.id, data.version) },
-    playbookLiftMethod, 'background-research');
+    playbookId: string; version: number; strategyId: string; polarity: unknown; summary?: unknown; verificationRefs?: unknown;
+  }>(tx, { learner: tx.learner, type: interventionLiftType, key: playbookLiftSlotKey(snapshot.ref.id, data.version) }, playbookLiftMethod, 'background-research');
   if (slot?.outcome.kind !== 'value') return;
-  const value = slot.outcome.value;
-  if (value.playbookId === snapshot.ref.id && value.version === data.version && value.strategyId === data.strategyId &&
-      value.polarity === data.polarity && value.summary && Array.isArray(value.verificationRefs) && value.verificationRefs.length) {
-    return { id: slot.id, summary: record(value.summary), verificationRefs: value.verificationRefs.map(witness) };
+  const v = slot.outcome.value;
+  if (v.playbookId === snapshot.ref.id && v.version === data.version && v.strategyId === data.strategyId &&
+      v.polarity === data.polarity && v.summary && Array.isArray(v.verificationRefs) && v.verificationRefs.length) {
+    return { id: slot.id, summary: rec(v.summary), verificationRefs: v.verificationRefs.map(witness) };
   }
   return undefined;
 }
 
 export async function readPlaybookRecall(
-  snapshot: FactSnapshot,
-  nowMs: number,
+  snapshot: FactSnapshot, nowMs: number,
   reopen: (ref: ReturnType<typeof witness>) => Promise<FactSnapshot | undefined>,
-  tx?: ReadTransaction,
-  trialConcepts: readonly string[] = [],
+  tx?: ReadTransaction, trialConcepts: readonly string[] = [],
 ) {
-  const data = record(snapshot.value);
-  const governance = record(data.governance);
+  const data = rec(snapshot.value);
+  const governance = rec(data.governance);
   const legacy = data.polarity === undefined;
   const pinned = governance.learnerPin === true;
   const expires = typeof governance.ttlUntil === 'string' ? Date.parse(governance.ttlUntil) : Infinity;
-  if (data.withdrawn === true || (legacy && data.status === 'demoted') || data.status === 'disputed' || data.status === 'retired'
-    || !pinned && governance.sticky !== true && !(expires > nowMs)) return;
+  if (data.withdrawn === true || (legacy && data.status === 'demoted') || data.status === 'disputed' ||
+      data.status === 'retired' || (!pinned && governance.sticky !== true && !(expires > nowMs))) return;
   const counters = textList(data.counterexamples);
   const steps = textList(data.action_how ?? data.strategy_steps);
-  const antiPattern = data.polarity === 'anti_pattern' || legacy && counters.length > 0;
+  const antiPattern = data.polarity === 'anti_pattern' || (legacy && counters.length > 0);
   if (!legacy && data.polarity !== 'anti_pattern' && data.polarity !== 'effective') return;
   const evidence = !legacy && tx ? await readPlaybookEvidence(tx, snapshot) : undefined;
   const status = legacy ? data.status : statusFromLift(data.polarity as PlaybookPolarity, evidence?.summary.verdict);
   const verified = status === 'verified';
   const trial = !antiPattern && status === 'candidate' && (data.status === 'candidate' || data.status === undefined) &&
-    ['system_distilled', 'merged'].includes(String(record(data.dedup_meta).origin)) &&
-    textList(record(data.scope).triggerConcepts).some(concept => trialConcepts.includes(concept));
-  if (!legacy && !pinned && !verified && !trial) return;
-  if (!steps.length && !counters.length) return;
-
-  const refs = record(data.reflection).evidence_refs ?? data.evidence_refs;
+    ['system_distilled', 'merged'].includes(String(rec(data.dedup_meta).origin)) &&
+    textList(rec(data.scope).triggerConcepts).some(concept => trialConcepts.includes(concept));
+  if ((!legacy && !pinned && !verified && !trial) || (!steps.length && !counters.length)) return;
+  const refs = rec(data.reflection).evidence_refs ?? data.evidence_refs;
   if (!legacy && (!Array.isArray(refs) || !refs.length)) return;
   const basis: FactSnapshot[] = [];
   for (const raw of [...(Array.isArray(refs) ? refs : []), ...(evidence?.verificationRefs ?? [])]) {
     let ref: ReturnType<typeof witness>;
-    try { ref = witness(raw); } catch { return; }
+    try {
+      ref = witness(raw);
+    } catch {
+      return;
+    }
     const fact = await readAvailable(() => reopen(ref));
     if (!fact || fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch) return;
     basis.push(fact);
@@ -75,8 +72,5 @@ export function pickPlaybookRecall<T extends { antiPattern: boolean; pinned: boo
     prioritized.splice(index < 0 ? prioritized.length : index, 0, trial);
   }
   if (prioritized.every(entry => entry.legacy)) return prioritized.slice(0, 5);
-  return [
-    ...prioritized.filter(entry => entry.antiPattern).slice(0, 2),
-    ...prioritized.filter(entry => !entry.antiPattern).slice(0, 3),
-  ];
+  return [...prioritized.filter(entry => entry.antiPattern).slice(0, 2), ...prioritized.filter(entry => !entry.antiPattern).slice(0, 3)];
 }

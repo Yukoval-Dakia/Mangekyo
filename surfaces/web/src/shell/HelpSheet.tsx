@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isRecord } from "../shared/safe-values";
 import { Button, DialogHost, useLiveResource } from "../ui";
 
 type SupportCard = {
@@ -19,7 +20,7 @@ const LOCAL_CARD: SupportCard = {
 };
 
 const pickText = (v: unknown, fb: string) => (typeof v === "string" && v.trim() ? v.trim() : fb);
-const mergeCard = (raw?: Partial<SupportCard>): SupportCard => !raw || typeof raw !== "object" ? LOCAL_CARD : {
+const mergeCard = (raw?: Partial<SupportCard>): SupportCard => (!isRecord(raw) ? LOCAL_CARD : {
   title: pickText(raw.title, LOCAL_CARD.title),
   safetyQuestion: pickText(raw.safetyQuestion, LOCAL_CARD.safetyQuestion),
   trustedContact: pickText(raw.trustedContact, LOCAL_CARD.trustedContact),
@@ -27,21 +28,22 @@ const mergeCard = (raw?: Partial<SupportCard>): SupportCard => !raw || typeof ra
   regionQuestion: pickText(raw.regionQuestion, LOCAL_CARD.regionQuestion),
   noAutomaticThirdPartyContact: raw.noAutomaticThirdPartyContact !== false,
   noPermanentProfile: raw.noPermanentProfile !== false,
-};
-const parsePause = (raw?: Partial<CarePauseState>): CarePauseState | null => !raw || typeof raw !== "object" || typeof raw.active !== "boolean" ? null : {
-  active: raw.active,
-  scope: typeof raw.scope === "string" && raw.scope ? raw.scope : "nudges_and_paid_background",
-  expiresAt: typeof raw.expiresAt === "string" && raw.expiresAt ? raw.expiresAt : null,
-};
+});
+const parsePause = (raw?: Partial<CarePauseState>): CarePauseState | null =>
+  !isRecord(raw) || typeof raw.active !== "boolean" ? null : {
+    active: raw.active,
+    scope: typeof raw.scope === "string" && raw.scope ? raw.scope : "nudges_and_paid_background",
+    expiresAt: typeof raw.expiresAt === "string" && raw.expiresAt ? raw.expiresAt : null,
+  };
 const formatExpiry = (v: string | null) => {
   const t = v ? Date.parse(v) : Number.NaN;
   return Number.isNaN(t) ? null : new Date(t).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
 async function fetchSupport(signal: AbortSignal): Promise<{ card: SupportCard; pause: CarePauseState | null }> {
-  const response = await fetch("/api/care/support", { cache: "no-store", signal });
-  if (!response.ok) throw new Error("fallback");
-  const payload = await response.json() as SupportResponse;
+  const res = await fetch("/api/care/support", { cache: "no-store", signal });
+  if (!res.ok) throw new Error("fallback");
+  const payload = (await res.json()) as SupportResponse;
   return { card: mergeCard(payload.card), pause: parsePause(payload.pause ?? payload.carePause) };
 }
 
@@ -65,10 +67,10 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
     setResumeError("");
     setResumeNotice("");
     try {
-      let response = await fetch("/api/care/pause/resume", { method: "POST" });
-      if (response.status === 404 || response.status === 405) response = await fetch("/api/care/pause", { method: "DELETE" });
-      if (!response.ok) throw new Error("暂时无法解除暂停，请联机后重试。");
-      const payload = await response.json().catch(() => null) as { pause?: Partial<CarePauseState>; carePause?: Partial<CarePauseState> } | null;
+      let res = await fetch("/api/care/pause/resume", { method: "POST" });
+      if (res.status === 404 || res.status === 405) res = await fetch("/api/care/pause", { method: "DELETE" });
+      if (!res.ok) throw new Error("暂时无法解除暂停，请联机后重试。");
+      const payload = (await res.json().catch(() => null)) as Pick<SupportResponse, "pause" | "carePause"> | null;
       setPauseOverride(parsePause(payload?.pause ?? payload?.carePause) ?? { active: false, scope: pause?.scope ?? "nudges_and_paid_background", expiresAt: null });
       setResumeNotice("已解除短期关怀暂停，催练与后台教研可按你的设置恢复。");
     } catch (failure) {
@@ -80,12 +82,8 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
 
   return (
     <DialogHost
-      open
-      variant="modal"
-      onClose={onClose}
-      title={card.title}
-      subtitle="把常用操作、快捷键和安全说明放在一处；离线也能查看。"
-      className="help-dialog"
+      open variant="modal" onClose={onClose} title={card.title}
+      subtitle="把常用操作、快捷键和安全说明放在一处；离线也能查看。" className="help-dialog"
       footer={<div className="dialog-actions"><Button variant="filled" onClick={onClose}>我知道了</Button></div>}
     >
       <div className="help-body">
@@ -113,7 +111,6 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
             </div>
           </div>
         </section>
-
         <section className="help-card" aria-label="基础安全支持">
           <h3>安全与离线支持</h3>
           <p>{card.safetyQuestion}</p>
@@ -121,7 +118,6 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
           <p>{card.localEmergencyGuidance}</p>
           <p>{card.regionQuestion}</p>
         </section>
-
         {connected && pause?.active && (
           <section className="help-pause-card" data-active="true" aria-label="短期关怀暂停状态">
             <div className="help-pause-copy">
@@ -131,13 +127,10 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
             <Button variant="tonal" onClick={() => void handleResumePause()} disabled={resuming}>{resuming ? "正在解除…" : "解除暂停"}</Button>
           </section>
         )}
-
         {connected && pause && !pause.active && (
           <div className="help-pause-card" data-active="false" role="status"><p>{resumeNotice || "当前未开启短期关怀暂停。"}</p></div>
         )}
-
         {resumeError && <p className="error-text" role="alert">{resumeError}</p>}
-
         <p className="help-assurance">
           {card.noAutomaticThirdPartyContact ? "不会自动联系家长、老师、警方或其他第三方。" : ""}
           {card.noPermanentProfile ? "不会创建永久“高危学习者”档案，也不会调用模型处理这段求助。" : ""}

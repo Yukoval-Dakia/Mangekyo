@@ -9,10 +9,7 @@ import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 
 export async function openHypothesisObject(
-  tx: ReadTransaction,
-  data: ExtractedUnderstanding,
-  maySend: WorkspaceSourceRecipient,
-  checkSelf?: ExternalSourceCheck,
+  tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient, checkSelf?: ExternalSourceCheck,
 ) {
   if (data.scope.kind !== 'object') return [];
   const reader = purposeReader(tx, maySend);

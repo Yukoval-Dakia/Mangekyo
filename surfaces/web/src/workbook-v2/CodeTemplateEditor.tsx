@@ -1,4 +1,5 @@
 import { isRecord, parseStructuredBankAnswerRows } from '../shared/safe-values.ts';
+import { replaceBankAnswerRow } from './sitting-draft.ts';
 
 export type CodeTemplate = {
   readonly slotId: string;
@@ -25,11 +26,8 @@ export function CodeTemplateEditor({ template, answer, disabled, onChange }: {
 
   function update(id: string, expression: string) {
     const next = { ...slotAnswers, [id]: expression };
-    const kept = rows.filter(row => row.slotId !== slotId || row.path !== path);
-    if (Object.values(next).some(value => value.trim())) {
-      kept.push({ slotId, path, value: { kind: 'structured', value: { slotAnswers: next } } });
-    }
-    onChange?.(kept.length ? JSON.stringify(kept) : '');
+    const payload = Object.values(next).some(v => v.trim()) ? { kind: 'structured', value: { slotAnswers: next } } : null;
+    onChange?.(replaceBankAnswerRow(answer, slotId, path, payload));
   }
 
   return (

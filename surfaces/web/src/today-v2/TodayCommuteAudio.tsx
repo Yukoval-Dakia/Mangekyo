@@ -1,0 +1,368 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, formatLearnerError, remember } from '../api';
+import { observedDeletionWatermark } from '../deletion-watermark';
+import { Icon } from '../icons';
+import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
+import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
+import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
+import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
+
+const SPEED_KEY = 'mangekyo:commute-speed';
+const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
+type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
+type CommuteBookmark = { readonly segmentId: string; readonly title: string; readonly savedAt: string; readonly spokenText: string };
+export type TtsNotice = { text: string; unconfigured: boolean };
+
+const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) =>
+  `${data.version}:${timeZone}:${data.segments[0]?.segmentId ?? ''}`;
+const fetchCommuteAudio = (timeZone: string, signal: AbortSignal) =>
+  api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`, { signal, cache: 'no-store' });
+
+function readCommuteSpeed(): CommuteSpeed {
+  try { return COMMUTE_SPEEDS.find(r => r === Number(localStorage.getItem(SPEED_KEY))) ?? 1; }
+  catch { return 1; }
+}
+
+export function TtsStatusLine({ notice }: { notice: TtsNotice }) {
+  if (!notice.text) return null;
+  return (
+    <p role="status" className="tv2-muted">
+      {notice.text}
+      {notice.unconfigured && <a href="/settings" className="tv2-inline-link">前往设置配置云端语音</a>}
+    </p>
+  );
+}
+
+export function TodayCommuteAudio({
+  timeZone, offline, generation, onCompanionHandoff, onStartSpeaking,
+}: {
+  timeZone: string;
+  offline: boolean;
+  generation: string;
+  onCompanionHandoff: (title: string, text: string, topic?: string) => void;
+  onStartSpeaking?: () => void;
+}) {
+  const [sheet, setSheet] = useState({ loading: false, error: '', data: null as PocketCheatSheetData | null });
+  const [audio, setAudio] = useState({ loading: false, error: '', savingOffline: false, saveError: '', savedUntil: 0 });
+  const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
+  const [playingIdx, setPlayingIdx] = useState<number | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [speechRate, setSpeechRate] = useState<CommuteSpeed>(readCommuteSpeed);
+  const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>([]);
+  const [bookmarkToast, setBookmarkToast] = useState('');
+  const [ttsNotice, setTtsNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
+
+  const bookmarksKey = `commute-bookmarks:${timeZone}:${generation}`;
+  const briefingKey = `commute-briefing:${timeZone}:${generation}`;
+  const loadAbort = useRef<AbortController | null>(null);
+  const saveAbort = useRef<AbortController | null>(null);
+  const playSequence = useRef(0);
+  const liveRef = useRef({ briefing, playingIdx, speechRate });
+  liveRef.current = { briefing, playingIdx, speechRate };
+
+  const patchAudio = (patch: Partial<typeof audio>) => setAudio(prev => ({ ...prev, ...patch }));
+  const notifyTts = (text: string, unconfigured = false) => setTtsNotice({ text, unconfigured });
+
+  useEffect(() => {
+    let active = true;
+    remember('commute-bookmarks', null);
+    remember('commute-briefing-cache', null);
+    void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation).then(items => {
+      if (active && observedDeletionWatermark() === generation && items) setBookmarks(items);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [bookmarksKey, generation]);
+
+  const updateBookmarks = useCallback((items: CommuteBookmark[]) => {
+    if (observedDeletionWatermark() !== generation) return;
+    setBookmarks(items);
+    void writeGuardedValue(bookmarksKey, items, generation).catch(() => {});
+  }, [bookmarksKey, generation]);
+
+  const stopSpeech = useCallback(() => {
+    playSequence.current += 1;
+    cloudAudioPlayer.stop();
+    setPlayingIdx(null);
+    setPaused(false);
+  }, []);
+
+  const bookmarkCurrentSegment = useCallback((explicitIndex?: number) => {
+    const { briefing: current, playingIdx: activeIdx } = liveRef.current;
+    const segment = current?.segments[explicitIndex ?? activeIdx ?? 0] ?? current?.segments[0];
+    if (!segment) return;
+    const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const { segmentId, title, spokenText } = segment;
+    updateBookmarks([{ segmentId, title, savedAt, spokenText }, ...bookmarks.filter(b => b.segmentId !== segmentId)].slice(0, 12));
+    setBookmarkToast(`已记下「${title}」，回桌前可继续展开。`);
+  }, [bookmarks, updateBookmarks]);
+
+  const speakSegment = useCallback((data: CommuteAudioBriefing, index: number, rateOverride?: CommuteSpeed) => {
+    if (observedDeletionWatermark() !== generation) return;
+    if (index < 0 || index >= data.segments.length) {
+      stopSpeech();
+      return;
+    }
+    const seg = data.segments[index]!;
+    const sequence = ++playSequence.current;
+    onStartSpeaking?.();
+    setPlayingIdx(index);
+    setPaused(false);
+    notifyTts('正在准备云端语音…');
+    void cloudAudioPlayer.play(seg.spokenText, {
+      rate: rateOverride ?? liveRef.current.speechRate,
+      commute: { episode: commuteEpisode(data, timeZone), segmentId: seg.segmentId, timeZone },
+      onEnded: completed => {
+        if (playSequence.current !== sequence) return;
+        if (completed) {
+          speakSegment(data, index + 1);
+        } else {
+          setPlayingIdx(null);
+          setPaused(false);
+          notifyTts('语音已停止，可阅读本段文字。');
+        }
+      },
+    }).then(result => {
+      if (playSequence.current !== sequence) return;
+      if (result.ok) notifyTts(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
+      else if (result.reason !== 'aborted') {
+        setPlayingIdx(null);
+        notifyTts(result.message, result.reason === 'unconfigured');
+      }
+    });
+  }, [generation, onStartSpeaking, stopSpeech, timeZone]);
+
+  useEffect(() => {
+    if (!briefing || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (typeof MediaMetadata !== 'undefined') ms.metadata = new MediaMetadata(briefing.mediaSession);
+    const handlers: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
+      play: () => {
+        if (liveRef.current.playingIdx !== null && paused) {
+          cloudAudioPlayer.resume();
+          setPaused(false);
+        } else {
+          speakSegment(briefing, liveRef.current.playingIdx ?? 0);
+        }
+      },
+      pause: () => {
+        if (liveRef.current.playingIdx !== null) {
+          cloudAudioPlayer.pause();
+          setPaused(true);
+        }
+      },
+      nexttrack: () => {
+        bookmarkCurrentSegment();
+        const nextIdx = (liveRef.current.playingIdx ?? 0) + 1;
+        if (nextIdx < briefing.segments.length) speakSegment(briefing, nextIdx);
+      },
+      seekforward: () => bookmarkCurrentSegment(),
+      previoustrack: () => speakSegment(briefing, Math.max(0, (liveRef.current.playingIdx ?? 0) - 1)),
+    };
+    const entries = Object.entries(handlers) as [MediaSessionAction, MediaSessionActionHandler][];
+    for (const [action, handler] of entries) {
+      try { ms.setActionHandler(action, handler); } catch { /* unsupported */ }
+    }
+    return () => {
+      ms.metadata = null;
+      for (const [action] of entries) {
+        try { ms.setActionHandler(action, null); } catch { /* unsupported */ }
+      }
+    };
+  }, [briefing, bookmarkCurrentSegment, paused, speakSegment]);
+
+  useEffect(() => () => {
+    loadAbort.current?.abort();
+    saveAbort.current?.abort();
+    stopSpeech();
+  }, [stopSpeech]);
+
+  useEffect(() => {
+    if (!briefing) return;
+    let active = true;
+    void offlineCommuteExpiry(commuteEpisode(briefing, timeZone), generation).then(expiry => {
+      if (active) patchAudio({ savedUntil: expiry });
+    });
+    return () => { active = false; };
+  }, [briefing, timeZone, generation, offline]);
+
+  useEffect(() => {
+    if (!audio.savedUntil) return;
+    const timer = setTimeout(() => patchAudio({ savedUntil: 0 }), Math.max(0, audio.savedUntil - Date.now()));
+    return () => clearTimeout(timer);
+  }, [audio.savedUntil]);
+
+  async function loadPocketCheatsheet() {
+    if (sheet.loading) return;
+    setSheet(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const data = await api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${encodeURIComponent(timeZone)}`);
+      setSheet({ loading: false, error: '', data });
+    } catch (err) {
+      setSheet(prev => ({ ...prev, loading: false, error: formatLearnerError(err, '口袋折叠卡暂时没生成出来，请稍后再试。') }));
+    }
+  }
+
+  async function saveCommute() {
+    if (!briefing || briefing.version !== 'commute-audio@2' || saveAbort.current || offline) return;
+    const controller = (saveAbort.current = new AbortController());
+    patchAudio({ savingOffline: true, saveError: '' });
+    try {
+      const fresh = await fetchCommuteAudio(timeZone, controller.signal);
+      if (fresh.version !== 'commute-audio@2') throw new Error('当前串讲版本无法离线保存。');
+      await writeGuardedValue(briefingKey, fresh, generation);
+      if (JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
+        stopSpeech();
+        setBriefing(fresh);
+        throw new Error('已更新通勤串讲，请重新选择离线保存。');
+      }
+      const episode = commuteEpisode(briefing, timeZone);
+      await saveOfflineCommute(episode, timeZone, briefing.segments, generation, controller.signal);
+      const expiry = await offlineCommuteExpiry(episode, generation);
+      if (!controller.signal.aborted && observedDeletionWatermark() === generation) patchAudio({ savedUntil: expiry });
+    } catch (error) {
+      if (!controller.signal.aborted) patchAudio({ saveError: formatLearnerError(error, '本集语音暂时无法离线保存。') });
+    } finally {
+      if (saveAbort.current === controller) saveAbort.current = null;
+      if (!controller.signal.aborted) patchAudio({ savingOffline: false });
+    }
+  }
+
+  async function loadAndPlayCommuteAudio() {
+    if (audio.loading) return;
+    if (briefing) {
+      if (playingIdx !== null && !paused) {
+        cloudAudioPlayer.pause();
+        setPaused(true);
+      } else if (playingIdx !== null && paused) {
+        cloudAudioPlayer.resume();
+        setPaused(false);
+      } else {
+        speakSegment(briefing, 0);
+      }
+      return;
+    }
+    cloudAudioPlayer.prepare();
+    const controller = (loadAbort.current = new AbortController());
+    patchAudio({ loading: true, error: '' });
+    const isCurrent = () => !controller.signal.aborted && observedDeletionWatermark() === generation;
+    try {
+      const data = offline ? null : await fetchCommuteAudio(timeZone, controller.signal).catch(() => null);
+      if (!isCurrent()) return;
+      const cached = data ?? await readGuardedValue<CommuteAudioBriefing>(briefingKey, generation).catch(() => null);
+      if (!isCurrent()) return;
+      if (!cached) {
+        patchAudio({ error: '通勤串讲暂时无法读取，连网后点一次即可缓存。' });
+        return;
+      }
+      if (data) void writeGuardedValue(briefingKey, data, generation).catch(() => {});
+      setBriefing(cached);
+      speakSegment(cached, 0);
+    } finally {
+      if (isCurrent()) patchAudio({ loading: false });
+    }
+  }
+
+  const selectSpeechRate = (nextRate: CommuteSpeed) => {
+    setSpeechRate(nextRate);
+    liveRef.current.speechRate = nextRate;
+    try { localStorage.setItem(SPEED_KEY, String(nextRate)); } catch { /* ignore */ }
+    if (liveRef.current.briefing && liveRef.current.playingIdx !== null) cloudAudioPlayer.setRate(nextRate);
+  };
+
+  return (
+    <Disclosure variant="card" summary={<span className="tv2-copilot-summary"><span>离屏带走 · 口袋折叠卡与 5 分钟通勤音频</span><Chip>只听不考</Chip></span>}>
+      <div className="tv2-copilot-body">
+        <div className="tv2-copilot-actions">
+          <Button variant="tonal" size="sm" loading={sheet.loading} disabled={offline} onClick={() => void loadPocketCheatsheet()}>
+            {sheet.loading ? '正在整理…' : '预览 A4 三折口袋卡'}
+          </Button>
+          <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={() => {
+            const win = window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${encodeURIComponent(timeZone)}`, '_blank');
+            win?.addEventListener('load', () => { try { win.print(); } catch { /* ignore */ } }, { once: true });
+          }}>打印 / 导出 1 页 A4 PDF</Button>
+          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadAndPlayCommuteAudio()}>
+            {audio.loading ? '准备音频中…' : playingIdx !== null && !paused ? '暂停通勤串讲' : playingIdx !== null && paused ? '继续通勤串讲' : offline ? '听已缓存通勤串讲' : '听 5 分钟通勤串讲'}
+          </Button>
+        </div>
+        {sheet.error && <Banner tone="danger">{sheet.error}</Banner>}
+        {sheet.data && (
+          <div className="tv2-cheatsheet-preview" aria-label="口袋折叠卡预览">
+            <div className="tv2-section-head"><strong>{sheet.data.title}</strong><span className="tv2-muted">共 {sheet.data.totalItems} 条 · 3 栏三折</span></div>
+            <div className="tv2-cheatsheet-grid">
+              {sheet.data.panels.map(panel => (
+                <div key={panel.panelIndex} className="tv2-cheatsheet-col">
+                  <strong>{panel.heading}</strong>
+                  <ul>{panel.items.slice(0, 4).map(item => <li key={item.id}><span>{item.title}</span><small className="tv2-muted">{item.detail}</small></li>)}</ul>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <TtsStatusLine notice={ttsNotice} />
+        {audio.error && <Banner tone="danger">{audio.error}</Banner>}
+        {briefing && (
+          <SurfaceCard tone="low" className="tv2-commute-player" aria-label="通勤音频串讲播放器">
+            <div className="tv2-section-head">
+              <strong>{briefing.mediaSession.title}</strong>
+              <span className="tv2-muted">
+                {playingIdx !== null ? `第 ${playingIdx + 1} / ${briefing.segments.length} 段 · ` : ''}约 {Math.max(1, Math.round(briefing.totalEstimatedSec / 60))} 分钟 · 零公式口语{playingIdx === null && ttsNotice.text && ' · 静音文字模式'}
+              </span>
+            </div>
+            <div className="tv2-copilot-actions">
+              {playingIdx !== null && (
+                <>
+                  <Button variant="tonal" size="sm" onClick={() => speakSegment(briefing, Math.max(0, playingIdx - 1))} disabled={playingIdx <= 0}>上一段</Button>
+                  <Button variant="tonal" size="sm" onClick={() => speakSegment(briefing, Math.min(briefing.segments.length - 1, playingIdx + 1))} disabled={playingIdx >= briefing.segments.length - 1}>下一段</Button>
+                  <Button variant="text" size="sm" onClick={stopSpeech}>停止</Button>
+                </>
+              )}
+              <div className="tv2-focus-chips" role="group" aria-label="播报语速">
+                {COMMUTE_SPEEDS.map(rate => (
+                  <Button key={rate} variant={speechRate === rate ? 'filled' : 'outlined'} size="sm" aria-pressed={speechRate === rate} onClick={() => selectSpeechRate(rate)}>
+                    {rate === 1.25 ? '1.25x' : `${rate.toFixed(1)}x`}
+                  </Button>
+                ))}
+              </div>
+              <Button variant="tonal" size="sm" onClick={() => bookmarkCurrentSegment()}>{briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）</Button>
+              {briefing.version === 'commute-audio@2' && (
+                <Button variant="outlined" size="sm" onClick={() => void saveCommute()} disabled={offline || audio.savingOffline}>
+                  {audio.savingOffline ? '正在保存本集语音…' : '离线保存本集语音'}
+                </Button>
+              )}
+            </div>
+            {audio.savedUntil > Date.now() && <p className="tv2-muted" role="status">本集语音已可离线收听，有效期为保存后 24 小时。</p>}
+            {audio.saveError && <Banner tone="danger">{audio.saveError}</Banner>}
+            {bookmarkToast && <Banner tone="sage">{bookmarkToast}</Banner>}
+            <ol className="tv2-commute-segments">
+              {briefing.segments.map((seg, idx) => (
+                <li key={seg.segmentId} className={playingIdx === idx ? 'is-active' : undefined}>
+                  <div className="tv2-commute-seg-head">
+                    <button type="button" className="tv2-inline-link" onClick={() => speakSegment(briefing, idx)}>{idx + 1}. {seg.title}</button>
+                    <button type="button" className="tv2-inline-link" onClick={() => bookmarkCurrentSegment(idx)}>记一下</button>
+                  </div>
+                  <p className="tv2-muted">{seg.spokenText}</p>
+                </li>
+              ))}
+            </ol>
+          </SurfaceCard>
+        )}
+        {bookmarks.length > 0 && (
+          <div className="tv2-copilot-form" aria-label="回桌前问同伴队列">
+            <strong className="tv2-copilot-label">回桌前问同伴（{bookmarks.length}）</strong>
+            <div className="tv2-focus-chips">
+              {bookmarks.slice(0, 6).map(b => (
+                <span key={b.segmentId} className="tv2-copilot-actions">
+                  <Button variant="tonal" size="sm" onClick={() => {
+                    const excerpt = b.spokenText.slice(0, 220);
+                    onCompanionHandoff(`通勤标记 · ${b.title}`, excerpt ? `通勤听讲时记下了「${b.title}」，请帮我展开讲清关键转折并给一个小例题：\n\n${excerpt}` : `通勤听讲时记下了「${b.title}」，请帮我展开讲清它的关键前提与易错点。`, b.title);
+                  }}>问同伴 · {b.title}（{b.savedAt}）</Button>
+                  <Button variant="text" size="sm" aria-label={`移除标记 ${b.title}`} onClick={() => updateBookmarks(bookmarks.filter(i => i.segmentId !== b.segmentId))}>×</Button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Disclosure>
+  );
+}

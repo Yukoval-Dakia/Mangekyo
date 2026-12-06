@@ -1,9 +1,10 @@
 import type { DbQuery, DbTransaction, ReadTransaction } from './db/types.ts';
 import { upgradeRetrievalFunctions } from './retrieval-index.ts';
 
+export type RetrievalTierSummary = { readonly hot: number; readonly warm: number; readonly cold: number };
+
 /** Hot / warm / cold pool reclassification over the rebuildable retrieval index (never a second truth store). */
 export async function migrateRetrievalTiers(tx: DbQuery) {
-  // v21 also carries the D2-b trigger bodies: a database already at v20 must not keep the old functions.
   await upgradeRetrievalFunctions(tx);
   await defineRetrievalTierFunctions(tx);
 }
@@ -27,18 +28,14 @@ export async function defineRetrievalTierFunctions(tx: DbQuery) {
         FROM retrieval_index i WHERE i.learner_id=who AND (i.invalid_at IS NULL OR i.invalid_at > at)
       ), recent_concepts AS MATERIALIZED (
         SELECT COALESCE(array_agg(DISTINCT cid), '{}'::text[]) AS ids
-        FROM pool p, unnest(p.concept_ids) AS cid
-        WHERE p.signal AND p.occurred_at >= at - interval '30 days'
+        FROM pool p, unnest(p.concept_ids) AS cid WHERE p.signal AND p.occurred_at >= at - interval '30 days'
       ), wanted AS MATERIALIZED (
-        SELECT pool.*,
-          CASE
+        SELECT pool.*, CASE
             WHEN cognitive_state = 'resolved' THEN 'cold'
-            WHEN NOT signal AND concept_ids && stable_ids
-              AND NOT (pool.concept_ids && (SELECT ids FROM recent_concepts)) THEN 'cold'
+            WHEN NOT signal AND concept_ids && stable_ids AND NOT (pool.concept_ids && (SELECT ids FROM recent_concepts)) THEN 'cold'
             WHEN signal AND occurred_at < at - interval '30 days' AND (last_used_at IS NULL OR last_used_at < at - interval '30 days') THEN 'cold'
             WHEN in_exam OR (signal AND occurred_at >= at - interval '14 days') THEN 'hot'
-            ELSE 'warm' END AS wanted
-        FROM pool
+            ELSE 'warm' END AS wanted FROM pool
       ), ranked AS (
         SELECT wanted.*, row_number() OVER (PARTITION BY wanted ORDER BY
           (CASE WHEN in_exam THEN 0 WHEN occurred_at >= at - interval '14 days' THEN 1 ELSE 2 END), occurred_at DESC NULLS LAST, fact_id) AS position
@@ -54,17 +51,16 @@ export async function defineRetrievalTierFunctions(tx: DbQuery) {
     END $tiers$`);
 }
 
-export type RetrievalTierSummary = { readonly hot: number; readonly warm: number; readonly cold: number };
-
 export async function readRetrievalTierCounts(tx: ReadTransaction): Promise<RetrievalTierSummary> {
   const { rows } = await tx.query<{ tier: 'hot' | 'warm' | 'cold'; count: number }>(
-    "SELECT tier, count(*)::int AS count FROM retrieval_index WHERE learner_id=$1 AND (invalid_at IS NULL OR invalid_at > now()) GROUP BY tier", [tx.learner]);
+    'SELECT tier, count(*)::int AS count FROM retrieval_index WHERE learner_id=$1 AND (invalid_at IS NULL OR invalid_at > now()) GROUP BY tier',
+    [tx.learner],
+  );
   return { hot: 0, warm: 0, cold: 0, ...Object.fromEntries(rows.map(row => [row.tier, Number(row.count)])) } as RetrievalTierSummary;
 }
 
 export async function reclassifyRetrievalTiers(tx: DbTransaction, at: Date, stableConceptIds: readonly string[]): Promise<RetrievalTierSummary> {
-  const { rows: [row] } = await tx.query<{ summary: RetrievalTierSummary }>(
-    'SELECT reclassify_retrieval_tiers($1,$2,$3) AS summary', [tx.learner, at, stableConceptIds]);
+  const { rows: [row] } = await tx.query<{ summary: RetrievalTierSummary }>('SELECT reclassify_retrieval_tiers($1,$2,$3) AS summary', [tx.learner, at, stableConceptIds]);
   return row!.summary;
 }
 
@@ -77,11 +73,9 @@ export async function migrateGardeningJournal(tx: DbQuery) {
         || jsonb_build_object('action', (result->'action') - 'title' - 'reason' - 'preview' - 'undo_token' - 'suggestedCommand')
       WHERE learner_id=who AND owner_kind='session' AND label IN ('kb-gardening-green','kb-gardening-undo')
         AND (result->>'recordedAt')::timestamptz < before AND (result ? 'undo' OR (result->'action') ? 'title');
-      GET DIAGNOSTICS total = ROW_COUNT;
-      RETURN total;
+      GET DIAGNOSTICS total = ROW_COUNT; RETURN total;
     END $expire$`);
 }
 
-export async function expireGardeningJournal(tx: DbTransaction, before: Date) {
-  return (await tx.query<{ expired: number }>('SELECT expire_gardening_journal($1,$2) AS expired', [tx.learner, before])).rows[0]!.expired;
-}
+export const expireGardeningJournal = async (tx: DbTransaction, before: Date) =>
+  (await tx.query<{ expired: number }>('SELECT expire_gardening_journal($1,$2) AS expired', [tx.learner, before])).rows[0]!.expired;

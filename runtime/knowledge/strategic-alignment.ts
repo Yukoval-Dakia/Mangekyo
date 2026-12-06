@@ -1,30 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { commandId, isKernelErrorKind, type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { readRecordedCommand } from '../../kernel/src/commands/handle.ts';
+import { commandId, isKernelErrorKind, listFactIds, listFactsStatus, readCurrentFactValues, type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction } from '../../kernel/src/host-api.ts';
 import { campaignArcType, normalizeCampaignArcPhase } from '../../modules/plan/campaign-arc.ts';
 import { subjectPostureType } from '../../modules/plan/capacity-ledger.ts';
 import { ALIGNMENT_UNDO_WINDOW_MS, alignmentDecisionType, extractStrategicStateFromFacts, projectStrategicAlignment, StrategicInputError, type RawStrategicFactRow, type StrategicAlignmentSnapshot } from '../../modules/plan/strategic-alignment.ts';
 import { getStrategicBlankScopeIds, triagePolicyType } from '../../modules/plan/triage-policy.ts';
+import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import type { RoutePack } from '../host-core/context.ts';
 import { RequestError } from '../host-core/endpoint-kit.ts';
-import { createStudioCommandHooks } from '../host-core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../host-core/identity.ts';
 
 const saveCommand = 'plan.saveStrategicAlignment';
 const undoCommand = 'plan.undoStrategicAlignment';
-
 const FACT_TYPES = [campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, 'plan.rule'] as const;
 const INGEST_TYPES = ['activity.material', 'activity.workbookPaper', 'capture.intake'] as const;
 
 async function queryFacts(tx: ReadTransaction, types: readonly string[]): Promise<readonly RawStrategicFactRow[]> {
-  const { rows } = await tx.query<RawStrategicFactRow>(
-    `SELECT f.id, f.type, r.data FROM facts f
-     JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-     WHERE f.learner_id = $1 AND f.retracted_rev IS NULL AND f.type = ANY($2::text[])
-     ORDER BY r.tick DESC, f.id ASC`,
-    [tx.learner, [...types]],
-  );
-  return rows;
+  const ids = await listFactIds(tx, { types, order: 'changed_desc' });
+  if (!ids.length) return [];
+  const [statuses, values] = await Promise.all([listFactsStatus(tx, ids), readCurrentFactValues(tx, ids)]);
+  const typeById = new Map(statuses.map(r => [r.id, r.type]));
+  const valueById = new Map(values.map(r => [r.id, r.value as Record<string, unknown>]));
+  return ids.flatMap(id => (typeById.has(id) && valueById.has(id) ? [{ id, type: typeById.get(id)!, data: valueById.get(id)! }] : []));
 }
 
 export function openStrategicAlignment(db: Db, options: { readonly learner?: LearnerId; readonly now?: () => string } = {}) {
@@ -34,20 +31,17 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
   const hooks = createStudioCommandHooks();
   const singletonId = (type: string) => stableId('strategic-singleton', learner, type);
 
-  const loadSnapshot = async (params?: URLSearchParams): Promise<StrategicAlignmentSnapshot> =>
-    db.snapshot({ learner }, async (tx) => {
+  const loadSnapshot = (params?: URLSearchParams): Promise<StrategicAlignmentSnapshot> =>
+    db.snapshot({ learner }, async tx => {
       const [rows, ingests] = await Promise.all([queryFacts(tx, FACT_TYPES), queryFacts(tx, INGEST_TYPES)]);
       const s = extractStrategicStateFromFacts(rows, ingests);
       const timeZone = params?.get('timeZone') ?? undefined;
       return projectStrategicAlignment({
         now: nowFn(),
         campaign: { ...(timeZone ? { timeZone } : {}), exams: s.exams, dormantScopes: s.dormantScopes, manualOverride: normalizeCampaignArcPhase(s.manualOverride) },
-        triagePolicy: s.triagePolicy,
-        capacity: { subjects: s.subjects, weeklyAvailableHours: s.weeklyAvailableHours, weeksRemaining: s.weeksRemaining },
-        schoolPulse: { recentIngests10d: s.recentIngests10d },
-        semesterSwitched: s.semesterSwitched,
-        shownCountThisYear: s.shownCountThisYear,
-        dismissedInflectionIds: s.dismissedInflectionIds,
+        triagePolicy: s.triagePolicy, capacity: { subjects: s.subjects, weeklyAvailableHours: s.weeklyAvailableHours, weeksRemaining: s.weeksRemaining },
+        schoolPulse: { recentIngests10d: s.recentIngests10d }, semesterSwitched: s.semesterSwitched,
+        shownCountThisYear: s.shownCountThisYear, dismissedInflectionIds: s.dismissedInflectionIds,
       });
     });
 
@@ -75,15 +69,11 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
     await host.lockedTx(async tx => {
       const original = await readRecordedCommand(tx, commandId(token));
       if (original?.type !== saveCommand || original.state !== 'done') throw expired();
-      const envelope = original.input as { input?: { issuedAt?: number } };
-      const issuedAt = envelope.input?.issuedAt;
+      const issuedAt = (original.input as { input?: { issuedAt?: number } }).input?.issuedAt;
       const write = (original.receipt as CommandReceipt).wrote[0];
       if (!write || typeof issuedAt !== 'number' || Date.now() > issuedAt + ALIGNMENT_UNDO_WINDOW_MS) throw expired();
       try {
-        await host.boundHandler(modules, hooks, tx)({
-          requestId: token, type: undoCommand, purpose: 'storage',
-          input: { id: write.id, expectedRev: write.rev },
-        });
+        await host.boundHandler(modules, hooks, tx)({ requestId: token, type: undoCommand, purpose: 'storage', input: { id: write.id, expectedRev: write.rev } });
       } catch (error) {
         if (isKernelErrorKind(error, 'revision_conflict')) throw new RequestError(409, '战略安排已有更新，无法撤销该版本。');
         throw error;
@@ -94,17 +84,16 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
 
   return {
     getAlignment: loadSnapshot,
-    readStrategicBlankScopes: async (tx?: ReadTransaction): Promise<ReadonlySet<string>> => {
-      const readBlank = async (readTx: ReadTransaction) =>
-        getStrategicBlankScopeIds(extractStrategicStateFromFacts(await queryFacts(readTx, [triagePolicyType]), []).triagePolicy);
+    readStrategicBlankScopes: (tx?: ReadTransaction): Promise<ReadonlySet<string>> => {
+      const readBlank = async (readTx: ReadTransaction) => getStrategicBlankScopeIds(extractStrategicStateFromFacts(await queryFacts(readTx, [triagePolicyType]), []).triagePolicy);
       return tx ? readBlank(tx) : db.snapshot({ learner }, readBlank);
     },
-    saveTriage: async (input: Record<string, unknown>) => {
+    saveTriage: (input: Record<string, unknown>) => {
       if (typeof input.undoToken === 'string') return applyUndo(input.undoToken);
       const type = typeof input.subjectId === 'string' && input.posture !== undefined ? subjectPostureType : triagePolicyType;
       return commitWithUndo(type, singletonId(type), input);
     },
-    saveCampaign: async (input: Record<string, unknown>) => {
+    saveCampaign: (input: Record<string, unknown>) => {
       if (input.action === 'undo') {
         if (typeof input.undoToken !== 'string') throw new RequestError(400, '缺少撤销标识。');
         return applyUndo(input.undoToken);
@@ -123,7 +112,7 @@ export type StrategicAlignmentService = ReturnType<typeof openStrategicAlignment
 export function createStrategicAlignmentRoutePack(service: StrategicAlignmentService): RoutePack {
   return ({ get, put, post }) => {
     get('/api/strategic/alignment', (_p, url) => service.getAlignment(url.searchParams));
-    put('/api/strategic/triage', (input) => service.saveTriage(input));
-    post('/api/strategic/campaign', (input) => service.saveCampaign(input));
+    put('/api/strategic/triage', input => service.saveTriage(input));
+    post('/api/strategic/campaign', input => service.saveCampaign(input));
   };
 }

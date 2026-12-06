@@ -1,11 +1,12 @@
 import { sameRoute } from '@mangekyo/executor-llm-transport/consent';
-export { sameRoute, sameActiveProvider, resolveMcpGrants, mcpRevision, routeMatchesInput } from '@mangekyo/executor-llm-transport/consent';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import type { ReadTransaction } from '../../kernel/src/index.ts';
 import type { studyTurn } from '../../modules/activity/values.ts';
 import { nextTurn, slotType, stableId } from './identity.ts';
 import { teachingOrigin } from './reading.ts';
 import { loadSettings, loadWorkspaceAccessRoutes, workspaceGrantRevision } from './settings.ts';
+
+export { sameRoute, sameActiveProvider, resolveMcpGrants, mcpRevision, routeMatchesInput } from '@mangekyo/executor-llm-transport/consent';
 
 type Settings = Awaited<ReturnType<typeof loadSettings>>;
 type StoredTurn = ReturnType<typeof studyTurn>;
@@ -18,7 +19,6 @@ export async function workspaceRouteRevision(settings: Settings) {
 
 export const requiresAccountConfirmation = (turn: StoredTurn) => Boolean(turn.attachment || turn.jitContextVersion || turn.accountRevision);
 
-// Before the explicit marker, this keyed lane required the caller's matching account for attachments.
 async function completedAttachmentAccount(tx: ReadTransaction, turn: StoredTurn) {
   if (turn.caseId !== 'companion' || !turn.accountRevision) return false;
   const origin = await teachingOrigin(tx, turn);

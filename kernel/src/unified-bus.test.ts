@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { withLearnerDatabase } from '../test/learner-database.ts';
 import {
-  commandId, createBusScope, createCommandHandler, createPropagationHooks, defineCommand, defineFact,
+  commandId, cosineSimilarity, createBusScope, createCommandHandler, createPropagationHooks, defineCommand, defineFact,
   defineModule, deriveDeclarationSurface, factId, learnerId, rrfFuse, stableId,
   type FactSnapshot, type JsonObject, type Revision,
 } from './index.ts';
@@ -104,6 +104,32 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
       expect(await handle({ learner, actor: 'learner', purpose: 'teaching', id: cmd('seed'), type: seedItems.type, input: {} })).toMatchObject({ state: 'done', wrote: { length: 406 } });
       const bus = createBusScope({ db, learner }, { actor: 'companion', purpose: 'teaching', defaultPreset: 'full', presets, maySend: () => true }, handle);
       expect((await bus.query({ types: [itemFact.type], textQuery: 'quartz', limit: 1 })).items.map(i => i.id)).toEqual([items[404]!.id]);
+    }, { postgres: false });
+  });
+
+  it('uses retrieval_index for indexed types (CJK, prefix, mid-word) while still finding unindexed facts and exports cosineSimilarity', async () => {
+    expect(cosineSimilarity([1, 0], [1, 0])).toBeCloseTo(1);
+    expect(cosineSimilarity([1, 0], [0, 1])).toBeCloseTo(0);
+    expect(cosineSimilarity([1, Number.NaN], [1, 0])).toBe(0);
+    const assetFact = defineFact({ type: 'content.asset', schema: { parse: (v: unknown) => v as JsonObject } });
+    const saveAsset = defineCommand({
+      type: 'bus.saveAsset', requiredPurpose: 'teaching', destructive: false,
+      schema: { parse: (v: unknown) => v as { id: string; data: JsonObject } },
+      write: (_c, i) => [{ kind: 'create', id: factId(i.id), factType: assetFact.type, purpose: ['teaching'], data: i.data }],
+    });
+    const mod: LoadedModule = { ...busMod, facts: new Map([[assetFact.type, assetFact]]), commands: new Map([[saveAsset.type, saveAsset]]) };
+    await withLearnerDatabase(learner, async db => {
+      const handle = createCommandHandler(db, { modules: [mod], hooks: createPropagationHooks([]) });
+      const bus = createBusScope({ db, learner }, { actor: 'companion', purpose: 'teaching', defaultPreset: 'full', presets, maySend: () => true }, handle);
+      const conceptId = factId(stableId('bus-idx', 'concept'));
+      const materialId = factId(stableId('bus-idx', 'material'));
+      await handle({ learner, actor: 'learner', purpose: 'teaching', id: cmd('idx-c'), type: saveAsset.type, input: { id: conceptId, data: { kind: 'concept', title: '分部积分 Quadratic Formula', aliases: ['IBP'] } } });
+      await handle({ learner, actor: 'learner', purpose: 'teaching', id: cmd('idx-m'), type: saveAsset.type, input: { id: materialId, data: { kind: 'material', title: '分部积分练习册' } } });
+      const indexed = (await db.query<{ fact_id: string }>('SELECT fact_id FROM retrieval_index WHERE learner_id=$1', [learner])).rows.map(r => r.fact_id);
+      expect(indexed).toEqual([conceptId]);
+      expect((await bus.query({ types: [assetFact.type], textQuery: '分部积分' })).items.map(i => i.id)).toEqual(expect.arrayContaining([conceptId, materialId]));
+      expect((await bus.query({ types: [assetFact.type], textQuery: 'quad' })).items[0]?.id).toBe(conceptId);
+      expect((await bus.query({ types: [assetFact.type], textQuery: 'uadr' })).items[0]?.id).toBe(conceptId);
     }, { postgres: false });
   });
 });

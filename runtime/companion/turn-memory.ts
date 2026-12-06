@@ -4,14 +4,8 @@ import type { DeliveredToolRange } from '../../executors/teaching/learning-tools
 import { learningToolError } from '../../executors/teaching/tool-error.ts';
 import type { WorkspaceWriteReceipt } from '../../executors/teaching/workspace-tools.ts';
 import { commandId, factId, isFactUnavailable, type Db, type ReadTransaction } from '../../kernel/src/host-api.ts';
-import {
-  beliefInput, beliefReceiptAction, beliefToolFailure, checkedHypothesis, directiveTarget,
-  hypothesisRequest, memoryReceipt, memoryRetrieveQuery, pendingMemoryReply, quoteFromTurn,
-  saveBeliefCommand, turnClaimData, turnHypothesisData, turnMemoryAction, validateDirectiveScope,
-} from '../../modules/companion/belief.ts';
-import {
-  claimEvidence, claimId, ClaimInputError, claimRef, editableTurnDirective, structuredClaim,
-} from '../../modules/companion/claim.ts';
+import { beliefInput, beliefReceiptAction, beliefToolFailure, checkedHypothesis, directiveTarget, hypothesisRequest, memoryReceipt, memoryRetrieveQuery, pendingMemoryReply, quoteFromTurn, saveBeliefCommand, turnClaimData, turnHypothesisData, turnMemoryAction, validateDirectiveScope } from '../../modules/companion/belief.ts';
+import { claimEvidence, claimId, ClaimInputError, claimRef, editableTurnDirective, structuredClaim } from '../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../modules/companion/memory-assertion.ts';
 import { extractDeliveredClaimRefs, mergeDeliveredRanges } from '../../modules/companion/memory-slice.ts';
 import type { ActivityCitation } from '../../modules/companion/understanding.ts';
@@ -27,18 +21,16 @@ import { readMemoryGateway } from './memory-gateway.ts';
 type Packet = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;
 type Entry = { id: string; data: ReturnType<typeof structuredClaim> };
 type AssertionEntry = ReturnType<typeof beliefInput>['assertions'][number];
-const targetRef = (target: Packet['receipt']['basis'][number] | undefined) => target ? claimRef({ id: target.id, rev: target.rev, accessEpoch: target.epoch }) : null;
 
-export function memoryWriteReceipt(entry: { id: string; data: Pick<Entry['data'], 'action'> }, rev: number, command: string): WorkspaceWriteReceipt {
-  return memoryReceipt(entry.id, rev, entry.data.action, claimUndoToken(command, entry.id));
-}
-export function isMemoryConflict(error: unknown) { return error instanceof ClaimInputError || isFactUnavailable(error); }
+const targetRef = (target: Packet['receipt']['basis'][number] | undefined) =>
+  target ? claimRef({ id: target.id, rev: target.rev, accessEpoch: target.epoch }) : null;
+
+export const memoryWriteReceipt = (entry: { id: string; data: Pick<Entry['data'], 'action'> }, rev: number, command: string): WorkspaceWriteReceipt =>
+  memoryReceipt(entry.id, rev, entry.data.action, claimUndoToken(command, entry.id));
+export const isMemoryConflict = (error: unknown) => error instanceof ClaimInputError || isFactUnavailable(error);
 
 export function openTurnMemory(options: {
-  db: Db;
-  answer: string;
-  turn: string;
-  source: { rev: number; accessEpoch: string };
+  db: Db; answer: string; turn: string; source: { rev: number; accessEpoch: string };
   currentObject?: OpenedCurrentLearningObject;
   retrieve: (query: string | undefined, step: number) => Promise<Packet>;
   belief?: { opened: (citation: ActivityCitation) => boolean; maySend: WorkspaceSourceRecipient };
@@ -58,7 +50,8 @@ export function openTurnMemory(options: {
     managementReads.set(step, { packet, ranges: [] });
   };
   function onDelivered({ step, output, start, end }: DeliveredToolRange) {
-    const read = managementReads.get(step), claims = read?.packet.bundle.data.claims;
+    const read = managementReads.get(step);
+    const claims = read?.packet.bundle.data.claims;
     if (!read || !claims?.length) return;
     read.ranges = mergeDeliveredRanges(read.ranges, [start, end]);
     for (const ref of extractDeliveredClaimRefs(claims, output, read.ranges, read.packet.receipt.sent)) candidates.set(ref.id, ref);
@@ -66,27 +59,23 @@ export function openTurnMemory(options: {
   const runLinkGuard = async (text: string, factTypes: readonly string[], incomingTier: 'explicit' | 'deductive', sourceIds: readonly string[]) => {
     const emb = await embedTextLocal(text, { inputType: 'query', task: 'dedup' }).catch(() => undefined);
     if (!emb) return null;
-    return host.snapshot(tx => evaluateLinkBeforeCreate(tx, {
-      text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb,
-    })).catch(() => null);
+    return host.snapshot(tx => evaluateLinkBeforeCreate(tx, { text, factTypes, incomingTier, incomingSourceIds: sourceIds, embedding: emb })).catch(() => null);
   };
   async function stageHypothesis(args: Record<string, unknown>, step: number) {
-    const { action, text, supersedes, quote_excerpt } = args, belief = options.belief!;
+    const { action, text, supersedes, quote_excerpt } = args;
+    const belief = options.belief!;
     const refs = hypothesisRequest(args, currentObject?.root.id, belief.opened);
     const target = action === 'remember' ? undefined : candidates.get(claimId(supersedes));
-    if (action !== 'remember' && (target?.type !== memoryAssertionType || hypothesisTargets.has(target.id))) {
-      throw new ClaimInputError('先检索本轮可变更的实证假设。');
-    }
+    if (action !== 'remember' && (target?.type !== memoryAssertionType || hypothesisTargets.has(target.id))) throw new ClaimInputError('先检索本轮可变更的实证假设。');
     const linkGuard = !target && typeof text === 'string' && text.trim()
-      ? await runLinkGuard(text.trim(), [memoryAssertionType, 'companion.mistakeCrystal'], 'deductive', refs.map(r => r.id))
-      : null;
+      ? await runLinkGuard(text.trim(), [memoryAssertionType, 'companion.mistakeCrystal'], 'deductive', refs.map(r => r.id)) : null;
     const quote = action === 'forget' ? claimEvidence({ id: turn, ...source, ...quoteFromTurn(answer, quote_excerpt) }) : null;
     const previous = await host.snapshot(async tx => {
       await options.authorize(tx);
       if ((await openObjectiveCitations(tx, refs, purpose, belief.maySend)).length !== refs.length) throw new ClaimInputError('原始作答或权限已变更。');
       if (!target) return;
       const fact = await openClaimFact(tx, claimId(target.id));
-      if (fact?.type !== memoryAssertionType || fact.ref.rev !== target.rev || fact.accessEpoch !== target.epoch || !await hypothesisIsHead(tx, target.id, turn)) {
+      if (fact?.type !== memoryAssertionType || fact.ref.rev !== target.rev || fact.accessEpoch !== target.epoch || !(await hypothesisIsHead(tx, target.id, turn))) {
         throw new ClaimInputError('假设版本已变更。');
       }
       const data = checkedHypothesis(fact.value, text);
@@ -97,15 +86,10 @@ export function openTurnMemory(options: {
     });
     const id = claimId(stableId('turn-memory-entry', turn, String(step)));
     assertions.push({
-      id,
-      quote,
+      id, quote,
       data: turnHypothesisData(args, {
-        turn,
-        refs,
-        ...(currentObject && { object: { id: currentObject.root.id, basis: currentObject.basis } }),
-        ...(previous && { previous }),
-        supersedes: targetRef(target),
-        ...(linkGuard ? { linkGuard } : {}),
+        turn, refs, ...(currentObject && { object: { id: currentObject.root.id, basis: currentObject.basis } }),
+        ...(previous && { previous }), supersedes: targetRef(target), ...(linkGuard ? { linkGuard } : {}),
         undoToken: claimUndoToken(turnMemoryKey(turn, true), id),
       }),
     });
@@ -125,15 +109,13 @@ export function openTurnMemory(options: {
         return pendingMemoryReply(action);
       }
       const { excerpt, start } = quoteFromTurn(answer, args.quote_excerpt);
-      let target = directiveTarget(args, candidates, targets);
+      const target = directiveTarget(args, candidates, targets);
       validateDirectiveScope(args.scope, !!currentObject);
-      const linkGuard = !target && excerpt
-        ? await runLinkGuard(excerpt, ['companion.claim', 'learner.preference'], 'explicit', [turn])
-        : null;
+      const linkGuard = !target && excerpt ? await runLinkGuard(excerpt, ['companion.claim', 'learner.preference'], 'explicit', [turn]) : null;
       let previous = target ? await host.snapshot(async tx => {
         await options.authorize(tx);
-        const fact = await openClaimFact(tx, claimId(target!.id));
-        if (!fact || fact.ref.rev !== target!.rev || fact.accessEpoch !== target!.epoch) throw new ClaimInputError('目标记忆已变化。');
+        const fact = await openClaimFact(tx, claimId(target.id));
+        if (!fact || fact.ref.rev !== target.rev || fact.accessEpoch !== target.epoch) throw new ClaimInputError('目标记忆已变化。');
         return editableTurnDirective(fact.value, args.kind);
       }) : undefined;
       let autoSupersedes: ReturnType<typeof claimRef> | null = null;
@@ -144,14 +126,8 @@ export function openTurnMemory(options: {
           if (!fact || fact.type !== 'companion.claim' || targets.has(fact.ref.id)) return null;
           try {
             const candidate = editableTurnDirective(fact.value, args.kind);
-            if (
-              linkGuard.decision === 'merge' &&
-              candidate.scope.kind === 'object' &&
-              args.scope !== undefined &&
-              !(args.scope === 'current_object' && candidate.scope.object === currentObject?.root.id)
-            ) {
-              return null;
-            }
+            if (linkGuard.decision === 'merge' && candidate.scope.kind === 'object' && args.scope !== undefined &&
+                !(args.scope === 'current_object' && candidate.scope.object === currentObject?.root.id)) return null;
             return { previous: candidate, ref: claimRef({ id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }) };
           } catch { return null; }
         }).catch(() => null);
@@ -162,13 +138,10 @@ export function openTurnMemory(options: {
         }
       }
       const data = turnClaimData(args, {
-        explicit: true,
-        now: new Date().toISOString(),
+        explicit: true, now: new Date().toISOString(),
         ...(currentObject && { object: { id: currentObject.root.id, basis: currentObject.basis } }),
-        ...(previous && { previous }),
-        quote: { id: turn, ...source, excerpt, start },
-        supersedes: autoSupersedes ?? targetRef(target),
-        ...(linkGuard ? { linkGuard } : {}),
+        ...(previous && { previous }), quote: { id: turn, ...source, excerpt, start },
+        supersedes: autoSupersedes ?? targetRef(target), ...(linkGuard ? { linkGuard } : {}),
       });
       pending.push({ id: factId(stableId('turn-memory-entry', turn, String(step))), data });
       if (target) targets.add(target.id);
@@ -183,25 +156,21 @@ export function openTurnMemory(options: {
     const handle = host.boundHandler([await studioModule('companion')], createStudioCommandHooks({
       async afterFactsChanged(tx) {
         await options.authorize(tx);
-        if (!await areMemoryClaimsCurrent(tx, [...targets], turn)) throw new ClaimInputError('目标记忆已变化。');
+        if (!(await areMemoryClaimsCurrent(tx, [...targets], turn))) throw new ClaimInputError('目标记忆已变化。');
         for (const { id, data, quote } of assertions) {
-          if (data.belief.supersedes && !await hypothesisIsHead(tx, data.belief.supersedes.id, undefined, id)) throw new ClaimInputError('目标假设已变化。');
-          if (!await openHypothesisObject(tx, data, options.belief!.maySend)) throw new ClaimInputError('对象假设依据已变化。');
-          if (quote && !await openClaimEvidence(tx, quote, quote.excerpt, quote.start)) throw new ClaimInputError('撤回原话不可用。');
-          if ((await openObjectiveCitations(tx, data.evidence_refs, purpose, options.belief!.maySend)).length !== data.evidence_refs.length) {
-            throw new ClaimInputError('假设证据当前不可用。');
-          }
+          if (data.belief.supersedes && !(await hypothesisIsHead(tx, data.belief.supersedes.id, undefined, id))) throw new ClaimInputError('目标假设已变化。');
+          if (!(await openHypothesisObject(tx, data, options.belief!.maySend))) throw new ClaimInputError('对象假设依据已变化。');
+          if (quote && !(await openClaimEvidence(tx, quote, quote.excerpt, quote.start))) throw new ClaimInputError('撤回原话不可用。');
+          if ((await openObjectiveCitations(tx, data.evidence_refs, purpose, options.belief!.maySend)).length !== data.evidence_refs.length) throw new ClaimInputError('假设证据当前不可用。');
         }
         for (const { data } of pending) {
           const ref = data.evidence_refs[0]!;
-          if (!await openClaimEvidence(tx, ref, ref.excerpt, ref.start)) throw new ClaimInputError('本轮原话不可用。');
+          if (!(await openClaimEvidence(tx, ref, ref.excerpt, ref.start))) throw new ClaimInputError('本轮原话不可用。');
           if (data.valid_until && data.valid_until <= new Date().toISOString()) throw new ClaimInputError('记忆已经过期。');
         }
       },
     }));
-    const receipt = await handle({
-      purpose, id: commandId(turnMemoryKey(turn, true)), type: saveBeliefCommand, input: { turn, directives: pending, hypotheses: assertions },
-    });
+    const receipt = await handle({ purpose, id: commandId(turnMemoryKey(turn, true)), type: saveBeliefCommand, input: { turn, directives: pending, hypotheses: assertions } });
     const entries = [...pending, ...assertions.map(({ id, data }) => ({ id, data: { action: beliefReceiptAction(data) } }))];
     return entries.flatMap(entry => {
       const written = receipt.wrote.find(ref => ref.id === entry.id);

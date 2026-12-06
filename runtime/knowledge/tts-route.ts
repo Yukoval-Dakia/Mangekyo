@@ -1,43 +1,39 @@
-import { once } from 'node:events';
-import type { ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RoutePack } from '../host-core/context.ts';
-import { readHttpJsonObject } from '../host-core/http-kit.ts';
-import { RequestError, sendJson } from '../host-core/endpoint-kit.ts';
 import { configureSpeechPause, LlmTransportError, maxPcmFrameBytes, ProviderTransportFailure, speechOutputFormat, supportsPcmSpeech, synthesizeSpeech, synthesizeSpeechStream, type SpeechAudio, type SynthesisTransportOptions, type TtsAudioFormat } from '@mangekyo/executor-llm-transport';
+import type { RoutePack } from '../host-core/context.ts';
+import { RequestError, sendJson } from '../host-core/endpoint-kit.ts';
+import { readHttpJsonObject } from '../host-core/http-kit.ts';
 import { getTtsSettings, resolveTtsRuntimeConfig, saveTtsSettings, TtsUnavailableError, voiceConfigId } from '../host-core/tts-settings.ts';
 
 type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & { readonly cacheDir?: string; readonly carePaused?: () => Promise<boolean> };
 const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as const;
 const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
+const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
+const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
 const memory = new Map<string, SpeechAudio>();
 const DEFAULT_TTS_CACHE_DIR = join(tmpdir(), 'mangekyo-tts-cache');
 const knownCacheDirs = new Set<string>([DEFAULT_TTS_CACHE_DIR]);
+let hostCarePaused: SpeakOptions['carePaused'];
 
 export async function purgeTtsCache(cacheDir?: string): Promise<void> {
   memory.clear();
-  const targets = cacheDir ? [cacheDir] : [...knownCacheDirs];
-  await Promise.all(targets.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
+  await Promise.all((cacheDir ? [cacheDir] : [...knownCacheDirs]).map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
 }
-
-const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
-const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
-let hostCarePaused: SpeakOptions['carePaused'];
 
 export function bindTtsCarePause(read: () => Promise<boolean>): void {
   hostCarePaused = read;
   configureSpeechPause(read);
 }
 
-function acceptsPcm(accept: string | undefined): boolean {
-  return accept?.split(',').some(range => {
-    const [mediaType, ...parameters] = range.toLowerCase().split(';').map(part => part.trim());
-    return mediaType === pcmMediaType && parameters.every(param => !/^q\s*=/.test(param) || Number(param.split('=')[1]) > 0);
-  }) ?? false;
-}
+const acceptsPcm = (accept: string | undefined) => accept?.split(',').some(range => {
+  const [mediaType, ...params] = range.toLowerCase().split(';').map(p => p.trim());
+  return mediaType === pcmMediaType && params.every(p => !/^q\s*=/.test(p) || Number(p.split('=')[1]) > 0);
+}) ?? false;
 
 function pcmFrame(type: 0 | 1 | 2, payload: Buffer = Buffer.alloc(0)): Buffer {
   const frame = Buffer.allocUnsafe(5 + payload.length);
@@ -47,42 +43,34 @@ function pcmFrame(type: 0 | 1 | 2, payload: Buffer = Buffer.alloc(0)): Buffer {
   return frame;
 }
 
-async function writePcm(res: ServerResponse, bytes: Buffer, signal: AbortSignal) {
-  signal.throwIfAborted();
-  if (bytes.length + 5 > maxPcmFrameBytes) throw new Error('Oversized PCM chunk');
-  if (!res.write(pcmFrame(0, bytes))) await once(res, 'drain', { signal });
+function mapTtsError(error: unknown): { status: number; body: Record<string, unknown> } {
+  if (error instanceof ProviderTransportFailure && (error.httpStatus === 401 || error.httpStatus === 403)) return { status: 502, body: { error: '语音服务鉴权未通过，请检查 API Key 后重试。', code: 'tts_upstream_auth' } };
+  if (error instanceof ProviderTransportFailure && error.httpStatus === 429) return { status: 429, body: { error: '语音服务请求较多，请稍后再试。', code: 'tts_upstream_rate_limited' } };
+  if (error instanceof LlmTransportError && (error.code === 'provider_response' || error.code === 'provider_incomplete')) {
+    return { status: 502, body: { error: error.message, code: error.code === 'provider_response' ? 'tts_upstream_invalid' : 'tts_upstream_empty' } };
+  }
+  if (error instanceof TtsUnavailableError) return { status: 503, body: { error: error.code === 'tts_disabled' ? '云端语音合成已停用。' : unconfiguredMessage, code: error.code } };
+  if (error instanceof RequestError) return { status: error.status, body: { error: error.message, ...(error.responseCode ? { code: error.responseCode } : {}) } };
+  return { status: 502, body: { error: '语音合成暂时失败，请稍后重试。', code: 'tts_upstream_unavailable' } };
 }
 
-function validSpeed(value: unknown, fallback: number) {
-  if (value === undefined) return fallback;
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.5 || value > 2) throw new RequestError(400, '语速须为 0.5–2.0。');
-  return value;
-}
-function validFormat(value: unknown, fallback: TtsAudioFormat): TtsAudioFormat {
-  if (value === undefined) return fallback;
-  if (value === 'mp3' || value === 'opus' || value === 'wav') return value;
-  throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
-}
 export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
   const checkPause = async () => {
-    if (await (options.carePaused ?? hostCarePaused)?.()) {
-      throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
-    }
+    if (await (options.carePaused ?? hostCarePaused)?.()) throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
   };
   const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
   knownCacheDirs.add(cacheDir);
   return kit => {
     kit.get('/api/tts/settings', () => getTtsSettings());
     kit.post('/api/tts/settings', input => saveTtsSettings(input));
-    kit.raw('POST', '/api/tts/speak', async (req, res) => {
+    kit.raw('POST', '/api/tts/speak', async (req, res: ServerResponse) => {
       const controller = new AbortController();
       const close = () => controller.abort();
       res.once('close', close);
       try {
         const input = await readHttpJsonObject(req, (status, message, code) => new RequestError(status, message, code), 32_768);
         const turnOnly = input.purpose === 'turn_only';
-        if ((input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly) ||
-            input.sourceId !== undefined || input.turnId !== undefined || input.segmentId !== undefined) {
+        if ((input.purpose !== undefined && input.purpose !== 'learning' && !turnOnly) || input.sourceId !== undefined || input.turnId !== undefined || input.segmentId !== undefined) {
           throw new RequestError(403, '此素材的朗读用途无法确认。', 'tts_purpose_denied');
         }
         const text = typeof input.text === 'string' ? input.text.trim() : '';
@@ -92,16 +80,17 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         await checkPause();
         const config = await resolveTtsRuntimeConfig();
         const voice = typeof input.voice === 'string' ? input.voice.trim() : config.voice;
-        const speed = validSpeed(input.speed, config.speed);
-        const format = validFormat(input.format, config.format);
+        const speed = input.speed === undefined ? config.speed : input.speed;
+        if (typeof speed !== 'number' || !Number.isFinite(speed) || speed < 0.5 || speed > 2) throw new RequestError(400, '语速须为 0.5–2.0。');
+        const format = (input.format === undefined ? config.format : input.format) as TtsAudioFormat;
+        if (format !== 'mp3' && format !== 'opus' && format !== 'wav') throw new RequestError(400, '音频格式须为 mp3、opus 或 wav。');
         const instructions = typeof input.instructions === 'string' ? input.instructions : config.instructions;
         const request = { ...config, protocol: config.resolvedProtocol, text, voice, format, speed, instructions };
         const pcm = acceptsPcm(req.headers.accept) && supportsPcmSpeech(request);
         if (turnOnly && !pcm) throw new RequestError(409, '仅本轮朗读需要流式语音配置。', 'tts_pcm_required');
         const cacheable = !turnOnly && input.cacheAudio !== false;
         const configId = voiceConfigId(config);
-        if (input.voiceConfigId !== undefined && input.voiceConfigId !== configId)
-          throw new RequestError(409, '语音配置已变化，请重新准备音频。', 'tts_config_changed');
+        if (input.voiceConfigId !== undefined && input.voiceConfigId !== configId) throw new RequestError(409, '语音配置已变化，请重新准备音频。', 'tts_config_changed');
         res.setHeader('Vary', 'Accept');
         const key = createHash('sha256').update(JSON.stringify([config.baseUrl, config.model, voice, speed, format, instructions, text, config.resolvedProtocol])).digest('hex');
         let audio = cacheable ? memory.get(key) : undefined;
@@ -122,13 +111,9 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
               nextCareCheck = Date.now() + 1000;
             }
             signal.throwIfAborted();
-            if (!res.headersSent) {
-              res.writeHead(200, {
-                'Content-Type': pcmMediaType, 'X-Audio-Format': pcmAudioFormat, 'Cache-Control': 'no-store, no-transform',
-                'X-TTS-Protocol': 'mimo-tts', 'X-Accel-Buffering': 'no',
-              });
-            }
-            await writePcm(res, bytes, signal);
+            if (!res.headersSent) res.writeHead(200, { 'Content-Type': pcmMediaType, 'X-Audio-Format': pcmAudioFormat, 'Cache-Control': 'no-store, no-transform', 'X-TTS-Protocol': 'mimo-tts', 'X-Accel-Buffering': 'no' });
+            if (bytes.length + 5 > maxPcmFrameBytes) throw new Error('Oversized PCM chunk');
+            if (!res.write(pcmFrame(0, bytes))) await once(res, 'drain', { signal });
           }, { ...options, signal: controller.signal });
           res.end(pcmFrame(1));
           return;
@@ -152,28 +137,11 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
       } catch (error) {
         if (controller.signal.aborted) return;
         if (res.headersSent) {
-          const code = error instanceof RequestError ? error.responseCode ?? 'tts_stream_failed' : 'tts_stream_failed';
-          res.end(pcmFrame(2, Buffer.from(code)));
+          res.end(pcmFrame(2, Buffer.from(error instanceof RequestError ? error.responseCode ?? 'tts_stream_failed' : 'tts_stream_failed')));
           return;
         }
-        if (error instanceof ProviderTransportFailure && (error.httpStatus === 401 || error.httpStatus === 403)) {
-          sendJson(res, 502, { error: '语音服务鉴权未通过，请检查 API Key 后重试。', code: 'tts_upstream_auth' });
-          return;
-        }
-        if (error instanceof ProviderTransportFailure && error.httpStatus === 429) {
-          sendJson(res, 429, { error: '语音服务请求较多，请稍后再试。', code: 'tts_upstream_rate_limited' });
-          return;
-        }
-        if (error instanceof LlmTransportError && (error.code === 'provider_response' || error.code === 'provider_incomplete')) {
-          sendJson(res, 502, { error: error.message, code: error.code === 'provider_response' ? 'tts_upstream_invalid' : 'tts_upstream_empty' });
-          return;
-        }
-        if (error instanceof TtsUnavailableError) {
-          sendJson(res, 503, { error: error.code === 'tts_disabled' ? '云端语音合成已停用。' : unconfiguredMessage, code: error.code });
-          return;
-        }
-        if (error instanceof RequestError) { sendJson(res, error.status, { error: error.message, ...(error.responseCode ? { code: error.responseCode } : {}) }); return; }
-        sendJson(res, 502, { error: '语音合成暂时失败，请稍后重试。', code: 'tts_upstream_unavailable' });
+        const mapped = mapTtsError(error);
+        sendJson(res, mapped.status, mapped.body);
       } finally {
         res.off('close', close);
       }

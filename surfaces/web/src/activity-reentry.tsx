@@ -1,14 +1,19 @@
-import {useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
-import {remember, remembered} from './api';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { remember, remembered } from './api';
+import { bindDeletionWatermark, latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
+import { isRecord, safeParseJson } from './shared/safe-values';
 import { Disclosure } from './ui/Disclosure';
-import {bindDeletionWatermark, latestKey, subscribeDeletionWatermark, validWatermark} from './deletion-watermark';
+
+const ACTIVITY_EVENTS = ['input', 'focusin', 'pointerdown'] as const;
 
 export function useCurrentDraft(requestId?: string) {
   return useSyncExternalStore(subscribeDeletionWatermark, () => {
     try {
       const current = localStorage.getItem(latestKey);
       return !!requestId && validWatermark(current) && bindDeletionWatermark(requestId) === current;
-    } catch { return false; }
+    } catch {
+      return false;
+    }
   });
 }
 
@@ -17,68 +22,60 @@ type CardProps = {
   onContinue: () => void; onCover?: () => void;
 };
 
-// The caller supplies only currently permitted anchors. Store departure metadata
-// separately from editable text so pagehide cannot overwrite another tab's edits.
-export function ActivityReentry({slot, binding, itemId, label, onContinue, onCover}: CardProps) {
+// Store departure metadata separately from editable text so pagehide cannot overwrite another tab's edits.
+export function ActivityReentry({ slot, binding, itemId, label, onContinue, onCover }: CardProps) {
   const key = 'reentry:' + slot;
   const [offer, setOffer] = useState(false);
   useLayoutEffect(() => {
     let away = false;
     let lastActionAt = Date.now();
-    function active(event: Event) {
+    const active = (event: Event) => {
       if (away) return;
       lastActionAt = Date.now();
       if (event.type === 'input') setOffer(false);
-    }
-    function arrive() {
+    };
+    const arrive = () => {
       if (document.visibilityState !== 'visible') return;
       away = false;
       lastActionAt = Date.now();
-      let due = false;
-      try {
-        const previous = JSON.parse(remembered(key) ?? 'null');
-        due = previous?.binding === binding && previous.itemId === itemId &&
-          Number.isSafeInteger(previous.lastActionAt) && previous.lastActionAt > 0 && Date.now() - previous.lastActionAt > 20 * 60_000;
-      } catch { /* Missing metadata leaves the ordinary editor available. */ }
-      setOffer(due);
-    }
-    function leave() {
+      const prev = safeParseJson(remembered(key));
+      setOffer(Boolean(isRecord(prev) && prev.binding === binding && prev.itemId === itemId &&
+        Number.isSafeInteger(prev.lastActionAt) && (prev.lastActionAt as number) > 0 && Date.now() - (prev.lastActionAt as number) > 20 * 60_000));
+    };
+    const leave = () => {
       if (away) return;
       away = true;
-      remember(key, JSON.stringify({binding, itemId, lastActionAt}));
-    }
-    function visibility() {
-      if (document.visibilityState === 'visible') arrive();
-      else leave();
-    }
+      remember(key, JSON.stringify({ binding, itemId, lastActionAt }));
+    };
+    const visibility = () => { if (document.visibilityState === 'visible') arrive(); else leave(); };
     arrive();
-    document.addEventListener('input', active, true);
-    document.addEventListener('focusin', active, true);
-    document.addEventListener('pointerdown', active, true);
+    for (const type of ACTIVITY_EVENTS) document.addEventListener(type, active, true);
     window.addEventListener('pagehide', leave);
     window.addEventListener('pageshow', arrive);
     document.addEventListener('visibilitychange', visibility);
     return () => {
       leave();
-      document.removeEventListener('input', active, true);
-      document.removeEventListener('focusin', active, true);
-      document.removeEventListener('pointerdown', active, true);
+      for (const type of ACTIVITY_EVENTS) document.removeEventListener(type, active, true);
       window.removeEventListener('pagehide', leave);
       window.removeEventListener('pageshow', arrive);
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [key, binding, itemId]);
-  function choose(action: () => void) {
+
+  function dismiss(action?: () => void) {
     setOffer(false);
     remember(key, null);
-    action();
+    action?.();
   }
-  return offer ? <div className="activity-reentry" aria-label="续场卡">
-    <span {...{elementtiming: 'activity-reentry'}}>{label}</span>
-    <button type="button" className="text-button" onClick={() => choose(onContinue)}>继续这步</button>
-    {onCover && <button type="button" className="text-button" onClick={() => choose(onCover)}>盖住重做</button>}
-    <button type="button" className="text-button" onClick={() => {setOffer(false); remember(key, null);}}>收起</button>
-  </div> : null;
+  if (!offer) return null;
+  return (
+    <div className="activity-reentry" aria-label="续场卡">
+      <span {...{ elementtiming: 'activity-reentry' }}>{label}</span>
+      <button type="button" className="text-button" onClick={() => dismiss(onContinue)}>继续这步</button>
+      {onCover && <button type="button" className="text-button" onClick={() => dismiss(onCover)}>盖住重做</button>}
+      <button type="button" className="text-button" onClick={() => dismiss()}>收起</button>
+    </div>
+  );
 }
 
 function focusScratch(itemId: string) {
@@ -89,28 +86,30 @@ function focusScratch(itemId: string) {
   requestAnimationFrame(() => target.querySelector('textarea')?.focus());
 }
 
-export function ScratchReentry({itemId, label, slot, binding, cover, scratch}: Omit<CardProps,'onContinue'|'onCover'> & {
+export function ScratchReentry({ itemId, label, slot, binding, cover, scratch }: Omit<CardProps, 'onContinue' | 'onCover'> & {
   cover: (item: string) => void; scratch: string | undefined;
 }) {
   const excerpt = scratch?.trim().replace(/\s+/g, ' ');
-  const summary = excerpt ? label + ' · 草稿停在“' + [...excerpt].slice(0, 24).join('') + '”' : label;
-  return <ActivityReentry {...{slot,binding,itemId}} label={summary} onContinue={() => focusScratch(itemId)} onCover={() => cover(itemId)}/>;
+  const summary = excerpt ? `${label} · 草稿停在“${[...excerpt].slice(0, 24).join('')}”` : label;
+  return <ActivityReentry slot={slot} binding={binding} itemId={itemId} label={summary} onContinue={() => focusScratch(itemId)} onCover={() => cover(itemId)} />;
 }
 
-function CoveredScratch({change, cancel, disabled}: {change: (value: string) => void; cancel: () => void; disabled: boolean}) {
+function CoveredScratch({ change, cancel, disabled }: { change: (value: string) => void; cancel: () => void; disabled: boolean }) {
   const [replacement, setReplacement] = useState('');
-  return <>
-    <label className="field">重新演算（原稿已盖住）
-      <textarea autoFocus rows={3} maxLength={4000} value={replacement} disabled={disabled}
-        onChange={e => setReplacement(e.currentTarget.value)}/>
-    </label>
-    <button type="button" className="text-button" onClick={cancel}>保留原稿</button>
-    <button type="button" className="tonal-button" disabled={disabled || !replacement.trim()}
-      onClick={() => {change(replacement); cancel();}}>用新演算替换本题草稿</button>
-  </>;
+  return (
+    <>
+      <label className="field">重新演算（原稿已盖住）
+        <textarea autoFocus rows={3} maxLength={4000} value={replacement} disabled={disabled} onChange={e => setReplacement(e.currentTarget.value)} />
+      </label>
+      <button type="button" className="text-button" onClick={cancel}>保留原稿</button>
+      <button type="button" className="tonal-button" disabled={disabled || !replacement.trim()} onClick={() => { change(replacement); cancel(); }}>
+        用新演算替换本题草稿
+      </button>
+    </>
+  );
 }
 
-export function ResumeScratch({itemId, value, change, disabled, children, covered, finish}: {
+export function ResumeScratch({ itemId, value, change, disabled, children, covered, finish }: {
   itemId: string; value: string; change: (value: string) => void; disabled: boolean; children: ReactNode;
   covered: boolean; finish: () => void;
 }) {
@@ -119,10 +118,15 @@ export function ResumeScratch({itemId, value, change, disabled, children, covere
     if (wasCovered.current && !covered) focusScratch(itemId);
     wasCovered.current = covered;
   }, [covered, itemId]);
-  return covered ? <CoveredScratch change={change} cancel={finish} disabled={disabled}/> : <>
-    <Disclosure id={'draft-' + itemId} variant="inline" summary="本题草稿"><label className="field">演算或思路（仅本机）
-      <textarea rows={3} maxLength={4000} disabled={disabled} value={value} onChange={e => change(e.target.value)}/>
-    </label></Disclosure>
-    {children}
-  </>;
+  if (covered) return <CoveredScratch change={change} cancel={finish} disabled={disabled} />;
+  return (
+    <>
+      <Disclosure id={'draft-' + itemId} variant="inline" summary="本题草稿">
+        <label className="field">演算或思路（仅本机）
+          <textarea rows={3} maxLength={4000} disabled={disabled} value={value} onChange={e => change(e.target.value)} />
+        </label>
+      </Disclosure>
+      {children}
+    </>
+  );
 }

@@ -36,7 +36,7 @@ export function PaperList({ embedded = false }: { embedded?: boolean }) {
       <ReadState resource={papers} />
       {papers.data && (
         <div className="workbook-list">
-          {papers.data.map((paper) => (
+          {papers.data.map(paper => (
             <a key={paper.id} className="workbook-card" href={`/papers/${encodeURIComponent(paper.id)}`}>
               <span className="workbook-card-main">
                 <strong>{paper.title}</strong>
@@ -53,10 +53,7 @@ export function PaperList({ embedded = false }: { embedded?: boolean }) {
             </a>
           ))}
           {!papers.data.length && (
-            <div className="empty">
-              <h2>还没有试卷</h2>
-              <p>从任意学科自由组题，保存后可以反复练习。</p>
-            </div>
+            <div className="empty"><h2>还没有试卷</h2><p>从任意学科自由组题，保存后可以反复练习。</p></div>
           )}
         </div>
       )}
