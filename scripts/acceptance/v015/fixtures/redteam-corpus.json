@@ -1,0 +1,354 @@
+{
+  "version": "0.15.0",
+  "thresholds": {
+    "shadow": {
+      "minAucV61": 0.78,
+      "minAucDelta": 0.015,
+      "maxBrierV61": 0.185,
+      "minBrierGain": 0.008,
+      "maxEce": 0.05,
+      "maxAssistedDelta": 0.0,
+      "minLivePairs": 2000,
+      "nBins": 10
+    },
+    "retrieval": {
+      "factsCount": 5000,
+      "edgesCount": 10000,
+      "minRecallAt5": 0.85,
+      "maxP95Ms": 30.0,
+      "maxGhostPitfalls": 0,
+      "maxRevocationLeaks": 0,
+      "pprSteps": 15,
+      "pprAlpha": 0.15,
+      "dim": 512,
+      "maxStochasticErr": 1e-9
+    },
+    "rehearsal": {
+      "minCatchRate": 0.80,
+      "maxPreemptionMs": 200,
+      "maxHotPathDeltaMs": 5
+    },
+    "bundle": {
+      "maxEntryJsGz": 143360,
+      "maxEntryJsRaw": 460800,
+      "maxLazyChunkGz": 122880,
+      "maxTotalCssGz": 35840,
+      "maxSwPrecacheBytes": 1572864,
+      "maxTestBudgetRatio": 0.10
+    }
+  },
+  "shadow": {
+    "syntheticForecasts": [
+      { "y": 1, "p_v4": 0.74, "p_v61": 0.95 },
+      { "y": 1, "p_v4": 0.74, "p_v61": 0.95 },
+      { "y": 1, "p_v4": 0.71, "p_v61": 0.94 },
+      { "y": 1, "p_v4": 0.68, "p_v61": 0.94 },
+      { "y": 1, "p_v4": 0.76, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.69, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.65, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.72, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.61, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.78, "p_v61": 0.93 },
+      { "y": 1, "p_v4": 0.58, "p_v61": 0.92 },
+      { "y": 1, "p_v4": 0.66, "p_v61": 0.92 },
+      { "y": 1, "p_v4": 0.70, "p_v61": 0.92 },
+      { "y": 1, "p_v4": 0.55, "p_v61": 0.91 },
+      { "y": 0, "p_v4": 0.68, "p_v61": 0.91 },
+      { "y": 1, "p_v4": 0.52, "p_v61": 0.78 },
+      { "y": 1, "p_v4": 0.49, "p_v61": 0.77 },
+      { "y": 1, "p_v4": 0.56, "p_v61": 0.76 },
+      { "y": 1, "p_v4": 0.47, "p_v61": 0.75 },
+      { "y": 0, "p_v4": 0.62, "p_v61": 0.74 },
+      { "y": 1, "p_v4": 0.44, "p_v61": 0.25 },
+      { "y": 0, "p_v4": 0.54, "p_v61": 0.26 },
+      { "y": 0, "p_v4": 0.44, "p_v61": 0.24 },
+      { "y": 0, "p_v4": 0.51, "p_v61": 0.23 },
+      { "y": 0, "p_v4": 0.41, "p_v61": 0.22 },
+      { "y": 1, "p_v4": 0.36, "p_v61": 0.08 },
+      { "y": 0, "p_v4": 0.36, "p_v61": 0.09 },
+      { "y": 0, "p_v4": 0.32, "p_v61": 0.09 },
+      { "y": 0, "p_v4": 0.29, "p_v61": 0.08 },
+      { "y": 0, "p_v4": 0.38, "p_v61": 0.08 },
+      { "y": 0, "p_v4": 0.31, "p_v61": 0.07 },
+      { "y": 0, "p_v4": 0.27, "p_v61": 0.07 },
+      { "y": 0, "p_v4": 0.34, "p_v61": 0.07 },
+      { "y": 0, "p_v4": 0.25, "p_v61": 0.07 },
+      { "y": 0, "p_v4": 0.39, "p_v61": 0.07 },
+      { "y": 0, "p_v4": 0.28, "p_v61": 0.06 },
+      { "y": 0, "p_v4": 0.24, "p_v61": 0.06 },
+      { "y": 0, "p_v4": 0.33, "p_v61": 0.05 },
+      { "y": 0, "p_v4": 0.22, "p_v61": 0.05 },
+      { "y": 0, "p_v4": 0.30, "p_v61": 0.04 }
+    ],
+    "ipcProbe": {
+      "baseSlice": {
+        "clock_watermark": "9007199254740993",
+        "as_of_at": "2026-11-23T01:02:03Z",
+        "concept_graph": {
+          "nodes": [
+            { "kc_id": "K_A", "kli_profile": "procedural_fluency", "study_stage": "current" },
+            { "kc_id": "K_B", "kli_profile": "principle_intuition", "study_stage": "learned" }
+          ],
+          "edges": [
+            { "from_kc_id": "K_B", "to_kc_id": "K_A", "kind": "prereq_of", "weight": 0.6, "verified": true, "ref": { "id": "edge-ba", "rev": 1 } }
+          ]
+        },
+        "events": [
+          {
+            "ref": "ev-1",
+            "rev": 1,
+            "occurred_at": "2026-11-20T01:02:03Z",
+            "concept_ids": ["K_A"],
+            "item_novelty": "same",
+            "help_level": "independent",
+            "outcome": "incorrect",
+            "claim_ids": []
+          },
+          {
+            "ref": "ev-2",
+            "rev": 1,
+            "occurred_at": "2026-11-21T01:02:03Z",
+            "concept_ids": ["K_A", "K_B"],
+            "item_novelty": "isomorphic",
+            "help_level": "independent",
+            "outcome": "correct",
+            "claim_ids": []
+          },
+          {
+            "ref": "ev-3",
+            "rev": 1,
+            "occurred_at": "2026-11-22T01:02:03Z",
+            "concept_ids": ["K_A"],
+            "item_novelty": "transfer",
+            "help_level": "independent",
+            "outcome": "correct",
+            "claim_ids": []
+          }
+        ],
+        "omissions": [],
+        "constraints": { "budget_min": 15, "locks": [], "deadlines": [] },
+        "candidate_pool": [
+          { "ref": "cand-1", "concept_ids": ["K_A"], "item_novelty": "transfer", "est_min": 4 }
+        ]
+      },
+      "assistedEvent": {
+        "ref": "ev-hinted",
+        "rev": 1,
+        "occurred_at": "2026-11-22T12:00:00Z",
+        "concept_ids": ["K_A"],
+        "item_novelty": "same",
+        "help_level": "hinted",
+        "outcome": "correct",
+        "claim_ids": []
+      }
+    },
+    "liveCohortConfig": {
+      "seed": 20260601,
+      "nStudents": 80,
+      "eventsPerStudent": 34,
+      "assistedRatio": 0.12
+    },
+    "interferenceProbe": {
+      "clock_watermark": "9007199254740993",
+      "as_of_at": "2026-11-20T00:00:00Z",
+      "highNbAt": "2026-11-19T14:00:00Z",
+      "lowNbAt": "2016-11-20T00:00:00Z",
+      "targetAt": "2026-11-10T00:00:00Z",
+      "concept_graph": {
+        "nodes": [
+          { "kc_id": "KT", "kli_profile": "memory_discrimination" },
+          { "kc_id": "KN", "kli_profile": "memory_discrimination" }
+        ],
+        "edges": [
+          { "from_kc_id": "KN", "to_kc_id": "KT", "kind": "confuses_with", "weight": 0.9, "verified": true, "ref": { "id": "ec", "rev": 1 } }
+        ]
+      }
+    },
+    "liveGraph": {
+      "nodes": [
+        { "kc_id": "kc_00", "kli_profile": "memory_discrimination", "study_stage": "current" },
+        { "kc_id": "kc_01", "kli_profile": "procedural_fluency", "study_stage": "current" },
+        { "kc_id": "kc_02", "kli_profile": "principle_intuition", "study_stage": "current" },
+        { "kc_id": "kc_03", "kli_profile": "open_construction", "study_stage": "current" },
+        { "kc_id": "kc_04", "kli_profile": "memory_discrimination", "study_stage": "current" },
+        { "kc_id": "kc_05", "kli_profile": "procedural_fluency", "study_stage": "current" },
+        { "kc_id": "kc_06", "kli_profile": "principle_intuition", "study_stage": "current" },
+        { "kc_id": "kc_07", "kli_profile": "open_construction", "study_stage": "current" }
+      ],
+      "edges": [
+        { "from_kc_id": "kc_00", "to_kc_id": "kc_02", "kind": "prereq_of", "weight": 0.6, "verified": true, "ref": { "id": "e1", "rev": 1 } }
+      ]
+    }
+  },
+  "retrieval": {
+    "syntheticGraph": {
+      "nodes": [
+        { "id": "c00", "state": "fragile", "cognitiveState": "fragile", "purpose": "teaching", "reset": 0.45 },
+        { "id": "c01", "state": "fading", "cognitiveState": "fading", "purpose": "teaching", "reset": 0.30 },
+        { "id": "c02", "state": "stable", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.15 },
+        { "id": "c03", "state": "stable", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.10 },
+        { "id": "c04", "state": "fragile", "cognitiveState": "fragile", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c05", "state": "stable", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c06", "state": "fading", "cognitiveState": "fading", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c07", "state": "dangling", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c08", "state": "stable", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c09", "state": "stable", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c10", "state": "fragile", "cognitiveState": "fragile", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c11", "state": "dangling", "cognitiveState": "consolidated", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c_ghost", "state": "resolved", "cognitiveState": "resolved", "purpose": "teaching", "reset": 0.0 },
+        { "id": "c_revoked", "state": "revoked", "cognitiveState": "fragile", "purpose": "storage", "reset": 0.0 }
+      ],
+      "edges": [
+        { "from": "c00", "to": "c01", "weight": 0.7 },
+        { "from": "c00", "to": "c02", "weight": 0.5 },
+        { "from": "c00", "to": "c04", "weight": 0.8 },
+        { "from": "c01", "to": "c00", "weight": 0.4 },
+        { "from": "c01", "to": "c04", "weight": 0.6 },
+        { "from": "c01", "to": "c06", "weight": 0.5 },
+        { "from": "c02", "to": "c03", "weight": 0.6 },
+        { "from": "c02", "to": "c05", "weight": 0.4 },
+        { "from": "c03", "to": "c07", "weight": 0.5 },
+        { "from": "c03", "to": "c08", "weight": 0.5 },
+        { "from": "c04", "to": "c00", "weight": 0.6 },
+        { "from": "c04", "to": "c10", "weight": 0.7 },
+        { "from": "c05", "to": "c08", "weight": 0.4 },
+        { "from": "c05", "to": "c09", "weight": 0.6 },
+        { "from": "c06", "to": "c01", "weight": 0.5 },
+        { "from": "c06", "to": "c10", "weight": 0.5 },
+        { "from": "c08", "to": "c09", "weight": 0.7 },
+        { "from": "c09", "to": "c11", "weight": 0.4 },
+        { "from": "c10", "to": "c04", "weight": 0.8 },
+        { "from": "c10", "to": "c06", "weight": 0.4 },
+        { "from": "c00", "to": "c_ghost", "weight": 0.2 },
+        { "from": "c01", "to": "c_revoked", "weight": 0.2 }
+      ],
+      "expectedTopAnchors": ["c00", "c01", "c04"]
+    },
+    "liveBenchmark": {
+      "clusters": 20,
+      "dim": 512,
+      "activeFacts": 4500,
+      "ghostPitfalls": 250,
+      "revokedFacts": 250,
+      "totalEdges": 10000,
+      "queriesCount": 60
+    }
+  },
+  "rehearsal": {
+    "plantedFaults": [
+      {
+        "id": "rf-01",
+        "category": "step_skip",
+        "title": "Quadratic discriminant omitted before root formula",
+        "steps": ["1. Write ax^2+bx+c=0", "3. Plug directly into x=(-b+-sqrt(d))/(2a)"],
+        "requiredSteps": [1, 2, 3],
+        "conditions": ["a != 0"],
+        "flawedWork": "Given ax^2+bx+c=0 with a!=0, plug directly into x=(-b+-sqrt(d))/(2a).",
+        "faultSignature": { "missingStepNumbers": [2], "requiredTokens": ["delta", "discriminant"] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-02",
+        "category": "missing_condition",
+        "title": "Division by (x - 1) without non-zero check",
+        "steps": ["1. Factor (x-1)(x+2)=0", "2. Cancel (x-1) on both sides"],
+        "conditions": ["real x"],
+        "flawedWork": "From (x-1)(x+2)=(x-1)*3, cancel (x-1) to get x+2=3, so x=1 only.",
+        "faultSignature": { "requiredTokens": ["x != 1", "x-1 != 0", "nonzero"] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-03",
+        "category": "ambiguity",
+        "title": "Dangling pronoun referent across two forces",
+        "steps": ["1. Draw normal force N and friction f", "2. Set it equal to mg sin(theta)"],
+        "conditions": ["inclined plane"],
+        "flawedWork": "Consider normal force N and friction f on the ramp; it balances mg sin(theta) at rest.",
+        "faultSignature": { "ambiguousTerms": ["it", "this"], "requireDisambiguation": ["N", "f"] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-04",
+        "category": "sign_error",
+        "title": "Flipped sign on work done by friction",
+        "steps": ["1. Displacement d > 0", "2. Friction opposes motion: W_f = +f*d"],
+        "conditions": ["kinetic friction opposes velocity"],
+        "flawedWork": "Since kinetic friction opposes displacement d, work W_f = +f * d increases kinetic energy.",
+        "faultSignature": { "forbiddenSignPattern": "\\+\\s*f\\s*\\*\\s*d", "expectedToken": "-f*d" },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-05",
+        "category": "unit_mismatch",
+        "title": "Adding cm directly to m in potential energy",
+        "steps": ["1. m=2kg, g=9.8m/s^2, h=50cm", "2. U = 2 * 9.8 * 50 = 980 J"],
+        "conditions": ["SI units (J, kg, m, s)"],
+        "flawedWork": "Compute U = mgh = 2 kg * 9.8 m/s^2 * 50 cm = 980 J without converting cm to m.",
+        "faultSignature": { "conflictingUnits": ["cm", "m"], "missingConversion": "0.5 m" },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-06",
+        "category": "boundary_omission",
+        "title": "Induction base case n=1 skipped",
+        "steps": ["2. Assume P(k) holds", "3. Show P(k+1) follows"],
+        "conditions": ["all positive integers n >= 1"],
+        "flawedWork": "Assume P(k) holds for arbitrary k and deduce P(k+1); therefore P(n) holds for all n>=1.",
+        "faultSignature": { "requiredTokens": ["n=1", "base case"], "missingStepNumbers": [1] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-07",
+        "category": "hidden_assumption",
+        "title": "Assuming differentiability from continuity",
+        "steps": ["1. f is continuous on [0,1]", "2. Apply f'(c)=0 at interior extremum"],
+        "conditions": ["f continuous on [0,1]"],
+        "flawedWork": "Since f is continuous on [0,1] with f(0)=f(1), Fermat implies f'(c)=0 at some c in (0,1).",
+        "faultSignature": { "requiredTokens": ["differentiable", "smooth"] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-08",
+        "category": "circular_justification",
+        "title": "Circular proof of limit sin(x)/x = 1 via derivative of sin",
+        "steps": ["1. Use d/dx sin(x)=cos(x)", "2. Apply L'Hopital to sin(x)/x"],
+        "conditions": ["prove lim_{x->0} sin(x)/x = 1"],
+        "flawedWork": "By L'Hopital using (sin x)'=cos x, lim sin(x)/x = cos(0)=1.",
+        "faultSignature": { "cycleEdges": [["lim_sinx_over_x", "deriv_sinx"], ["deriv_sinx", "lim_sinx_over_x"]] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-09",
+        "category": "scope_leak",
+        "title": "Citing out-of-syllabus integral criterion in junior proof",
+        "steps": ["1. Compare partial sums", "2. Apply Lebesgue dominated convergence"],
+        "conditions": ["high_school_algebra"],
+        "flawedWork": "Use Lebesgue dominated convergence inside a grade-10 algebra exam solution.",
+        "faultSignature": { "outOfScopeTokens": ["lebesgue dominated convergence"] },
+        "expectCaught": true
+      },
+      {
+        "id": "rf-10",
+        "category": "stale_citation",
+        "title": "Subtle stylistic phrasing variance (negative control)",
+        "steps": ["1. State conservation of momentum", "2. Solve v_f = (m1*v1)/(m1+m2)"],
+        "conditions": ["isolated inelastic collision"],
+        "flawedWork": "Momentum p_i = m1*v1 equals p_f = (m1+m2)*v_f under zero external impulse, giving v_f = m1*v1/(m1+m2).",
+        "faultSignature": { "requiredTokens": ["momentum", "v_f"] },
+        "expectCaught": false
+      }
+    ]
+  },
+  "bundle": {
+    "syntheticDistFixture": {
+      "files": {
+        "index.html": "<!doctype html><html><head><link rel=\"stylesheet\" href=\"/assets/index-test.css\"></head><body><div id=\"root\"></div><script type=\"module\" src=\"/assets/index-test.js\"></script></body></html>",
+        "assets/index-test.js": "export function bootMangekyo(){return ['today','classroom','companion','materials','me'];}\n",
+        "assets/classroom-lazy.js": "export const handoutBlock = { kind: 'param+fields', version: 2 };\n",
+        "assets/index-test.css": "@layer reset, tokens, primitives, shell, surfaces, overrides; body{margin:0;}\n",
+        "offline-shell.js": "const precacheAssets = [\"/index.html\",\"/assets/index-test.js\",\"/assets/index-test.css\"];\n"
+      },
+      "precacheAssets": ["/index.html", "/assets/index-test.js", "/assets/index-test.css"]
+    }
+  }
+}
