@@ -4,6 +4,7 @@ import { api, ApiError, remember, remembered, requestId } from '../api';
 import { PageTitle, type Material } from '../workspace';
 import { SealedPracticeAuthor } from '../sealed-practice';
 import { navigateInternalHref } from '../shared/safe-navigation';
+import { StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from '../ui';
 import '../workbook.css';
 
 type SourceQuestionRef = { readonly id: string; readonly rev: number };
@@ -175,13 +176,32 @@ export function PaperAuthorPage({ materials, onNavigate }: { materials: Material
             <input autoFocus disabled={busy} maxLength={240} required value={draft.title}
               onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
           </label>
-          <label className="field">
+          <div className="field">
             <span>来源材料（可选）</span>
-            <select disabled={busy} value={draft.materialId ?? ''} onChange={(e) => setDraft({ ...draft, materialId: e.target.value || null })}>
-              <option value="">不关联材料</option>
-              {materials.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
-            </select>
-          </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <StudyObjectPickerTrigger
+                selected={draft.materialId ? [{
+                  id: draft.materialId,
+                  kind: 'material',
+                  title: materials.find(m => m.id === draft.materialId)?.title ?? '已关联材料',
+                }] : []}
+                onChange={next => setDraft({ ...draft, materialId: next[0]?.id ?? null })}
+                allowedKinds={['material']}
+                multiple={false}
+                label={draft.materialId ? '更换材料' : '选择材料'}
+                title="选择试卷来源材料"
+                disabled={busy}
+                extraItems={materials.map<StudyObjectItem>(m => ({ id: m.id, kind: 'material', title: m.title }))}
+              />
+              {draft.materialId && (
+                <StudyObjectChips
+                  items={[{ id: draft.materialId, kind: 'material', title: materials.find(m => m.id === draft.materialId)?.title ?? '已关联材料' }]}
+                  disabled={busy}
+                  onRemove={() => setDraft({ ...draft, materialId: null })}
+                />
+              )}
+            </div>
+          </div>
           {draft.materialId && (
             <p className="workbook-source-note">
               来源将保存为链接：<a href={`/materials/saved/${encodeURIComponent(draft.materialId)}`}>打开原文</a>

@@ -16,7 +16,7 @@ import { TurnConsentControl } from './shell/turn-receipts';
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './shell/CompanionThreadParts';
 import { TurnArtifacts, type ApplySnapshot } from './presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from './presentation/session-artifacts';
-import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, showUndoToast, SurfaceCard, useAutoScrollFeed } from './ui';
+import { Banner, Button, Chip, Disclosure, isImeComposing, JumpToLatestButton, showUndoToast, StudyObjectChips, StudyObjectPickerTrigger, SurfaceCard, extractSingleCurrentObject, formatStudyObjectCompanionContext, studyObjectKey, useAutoScrollFeed, type StudyObjectItem } from './ui';
 import { chatPath, materialPath, PageTitle, ReadState, useResource, type ChatLink, type Material, type Resource } from './workspace';
 const MATERIAL_EXCERPT_LIMIT = 3000;
 type MaterialSection = {
@@ -270,6 +270,7 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
     const [mcpEnabledForTurn, setMcpEnabledForTurn] = useState(false);
     const permitted = useMemo(() => (isTurnOnly || !mcpEnabledForTurn ? [] : allPermitted), [allPermitted, isTurnOnly, mcpEnabledForTurn]);
     const [openingRecord, setOpeningRecord] = useState(entry);
+    const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
     const [keepForTurn, setKeepForTurn] = useState<string>();
     const lastRecord = recordFromSession(session?.currentObject);
     const choiceKey = lastRecord && `${session?.currentTurnId ?? ''}:${lastRecord.kind}:${lastRecord.id}:${lastRecord.rev}`;
@@ -318,7 +319,11 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
         }
     }, [sessionId, chat.editDraft, draftKey]);
     const editText = (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength));
-    const messageTooLong = rawDraft.length > 4000;
+    const composedPayload = pickedItems.length > 0
+        ? (teaching ? teachCompanionMarker : '') + formatStudyObjectCompanionContext(pickedItems, value)
+        : rawDraft;
+    const messageTooLong = composedPayload.length > 4000;
+    const canSendContent = Boolean(value.trim() || pickedItems.length > 0);
     const routeUnavailable = !route || (!!(source || shared) && !route.accountRevision);
     const routeChanged = useMemo(() => Boolean(allSettings && !sameRoute(route, chatRoute(allSettings, task))), [allSettings, route, task]);
     const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
@@ -329,17 +334,19 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
     }, [chat.editDraft]);
     function submit(e: FormEvent) {
         e.preventDefault();
-        if (pending || sendBlocked || unavailable || !value.trim() || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict)
+        if (pending || sendBlocked || unavailable || !canSendContent || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict)
             return;
         pinToBottom();
         const bg = (allowBackgroundUnderstanding && !teaching) || undefined;
-        const effectiveRecord = isTurnOnly ? undefined : selectedRecord;
+        const effectiveRecord = isTurnOnly ? undefined : (selectedRecord ?? extractSingleCurrentObject(pickedItems));
         if (sessionId)
-            void chat.send(permitted, route, effectiveRecord, bg);
+            void chat.send(permitted, route, effectiveRecord, bg, pickedItems.length > 0 ? composedPayload : undefined);
         else if (excerptValid) {
             const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-            void chat.start(rawDraft, att, permitted, route, effectiveRecord, bg);
+            void chat.start(composedPayload, att, permitted, route, effectiveRecord, bg);
         }
+        if (pickedItems.length > 0)
+            setPickedItems([]);
         setReviewingRoute(false);
     }
     const historyList = chats.data ?? [];
@@ -422,6 +429,15 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
                 <span>本轮不会带入外部工具或写入后台整理。</span>
               </div>)}
             <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
+              {!isTurnOnly && (
+                <StudyObjectPickerTrigger
+                  selected={pickedItems}
+                  onChange={setPickedItems}
+                  disabled={inputLocked}
+                  title="选要带给同伴的学习项"
+                  label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '+ 选学习项'}
+                />
+              )}
               {mode === 'companion' && !prepare && !isTurnOnly && (<Button type="button" variant={teaching ? 'filled' : 'tonal'} size="sm" disabled={inputLocked} aria-pressed={teaching} onClick={() => {
                 if (teaching)
                     edit(value);
@@ -435,11 +451,18 @@ function ChatRoom({ mode, initial, chats, source, entry, settings: allSettings, 
                   {mcpEnabledForTurn ? `外部工具已开启（${allPermitted.length}）` : `外部工具（${allPermitted.length}）`}
                 </Button>)}
             </div>
-            <textarea ref={textarea} aria-label="给同伴的话" placeholder={teaching ? '用自己的话解释原理或方法…' : '写给学习同伴…'} rows={3} maxLength={maxLength} value={value} disabled={inputLocked} onChange={e => editText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e))
+            {pickedItems.length > 0 && (
+              <StudyObjectChips
+                items={pickedItems}
+                disabled={inputLocked}
+                onRemove={(item) => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))}
+              />
+            )}
+            <textarea ref={textarea} aria-label="给同伴的话" placeholder={pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching ? '用自己的话解释原理或方法…' : '写给学习同伴…'} rows={3} maxLength={maxLength} value={value} disabled={inputLocked} onChange={e => editText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e))
         e.currentTarget.form?.requestSubmit(); }}/>
             <SpeechDictationButton key={draftKey} append={spoken => editText(value + spoken)} disabled={inputLocked} send={pending && sessionId ? (<Button type="button" variant="danger" disabled={chat.cancelling} onClick={() => void chat.cancel()}>
                     {chat.cancelling ? '正在停止…' : '停止生成'}
-                  </Button>) : (<Button type="submit" variant="filled" title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send"/>} disabled={sendBlocked || (!sessionId && !excerptValid) || !value.trim() || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}>
+                  </Button>) : (<Button type="submit" variant="filled" title="发送（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send"/>} disabled={sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong || inputLocked || chat.refreshingConflict || chat.outdatedDraft}>
                     {reviewingRoute ? '确认发送' : '发送'}
                   </Button>)}/>
           </form>

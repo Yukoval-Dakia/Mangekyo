@@ -1,20 +1,21 @@
 {
   "schemaVersion": 1,
-  "version": "0.17.1",
-  "codename": "Botanical M3E · Classroom & Companion Polish",
+  "version": "0.17.2",
+  "codename": "Botanical M3E · Study Picker, Highlighter & Discipline Lenses",
   "channel": "stable",
   "minSchemaVersion": 24,
-  "title": "重构学习课堂入口、修复首轮伴学工具后误报拦截与学习节奏矛盾",
+  "title": "平台化学习项选择器、划选荧光笔与标句菜单、学科自适应横向视角及答题辅助台重构",
   "highlights": [
-    "学习课堂入口重构为上下文驱动的一体化开课台：自动呈现来自今日计划与待复盘错题的真实进度主题，收拢口述、时长与学法到简洁底栏，移除模板前缀按钮与空白占位卡。",
-    "修复首轮伴学调用工具后因内部 turn:steer 步骤被误标 jitContext 导致的「作答依据已变化」中断，并阻止失败回合伪造「旧回复已隐藏」提示。",
-    "修复学习节奏面板将手动规则误作系统推荐及恢复自动推荐后高亮与提示自相矛盾的问题。",
-    "修复题库复合大题摘要原样输出 LaTeX 源码的问题，改由 KaTeX 正常渲染公式。",
-    "清理界面中泄露的内部代号（B1 表达层等）与生硬术语文案，统一为平实易懂的自然中文。"
+    "新增平台级学习项选择器 StudyObjectPicker，统一接入课堂开课台、学习同伴、侧边伴学抽屉与手工出卷，支持一键选取错因、错题、知识点、题目、讲义与笔记，零手打启动。",
+    "扩展 /api/bus/query 支持按 kinds 过滤及 activity.workspaceEntry 笔记投影，兼容全站 Cmd+K 面板。",
+    "移除做题页顶部常驻「标句」按钮，改为划选文本后就地浮出四色荧光笔（黄/绿/蓝/粉 + 擦除）与「标句/标词入复习」菜单；教材与阅读页划选条同步升级四色荧光笔。",
+    "重构「换个视角看」为按学科自动适配的零剧透视角（数理/化生/信息编程/政史地/语英/通用），不再对化学、文科等题目固定显示「几何画面」。",
+    "合并「手写过程图」与「草稿/解题思路」为紧贴作答框的统一辅助工具条（演草纸仅存本机 · 手写图随卷提交），消除重复录入感。",
+    "将伴学模型默认输出上限从 4096 提升至 16384 tokens，解决高推理深度模型长思考时被长度限制截断的问题。"
   ],
   "fixes": [
-    "executors/teaching: 区分模型外发与内部 turn:steer/tool 步骤，消除首轮工具调用后误触发 ChangedEvidence。",
-    "runtime/companion/sessions: 失败回合（row.error != null）不再拼装「本轮已完成，依据已变更，旧回复已隐藏」。",
-    "surfaces/web: CampaignModeCard 完整刷新自动建议、QuestionBankTab/ProvenanceWidgets 渲染公式摘要、ClassroomStart 重构。"
+    "executors/teaching/skills/companion-skill.ts: 提升默认 maxTokens / prepare maxCompletionTokens 至 16384，避免推理模型因 4096 上限触发 provider_incomplete。",
+    "runtime/knowledge/bus-surface.ts: /api/bus/query 支持 kinds、actions=0 与 workspaceEntry 笔记项。",
+    "surfaces/web: 新增 StudyObjectPicker 与 highlighter.ts 共享原语，重构 MarkLayer、SelectionAskBar、MasterCraftPanel 与 FocusedQuestionCard 辅助台。"
   ]
 }

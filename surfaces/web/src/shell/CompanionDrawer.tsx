@@ -8,8 +8,10 @@ import { chatRoute } from "../model-route";
 import type { ChatLink, Resource } from "../workspace";
 import { RecoveryGuide } from "../recovery";
 import {
-  Banner, Button, CalmEmptyCard, DialogHost, IconButton, isImeComposing, JumpToLatestButton,
-  SegmentedItem, SegmentedList, useAutoScrollFeed, useLiveResource, usePersistentDraft,
+  Banner, Button, CalmEmptyCard, DialogHost, extractSingleCurrentObject, formatStudyObjectCompanionContext,
+  IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, StudyObjectChips,
+  StudyObjectPickerTrigger, studyObjectKey, useAutoScrollFeed, useLiveResource, usePersistentDraft,
+  type StudyObjectItem,
 } from "../ui";
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from "./CompanionThreadParts";
 
@@ -41,6 +43,7 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
 }) {
   const chat = useConversation("companion", open, initial, false);
   const [input, setInput, clearInput] = usePersistentDraft(`draft:drawer:${initial?.id ?? chat.sessionId ?? "new"}`);
+  const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeRoute = settings ? chatRoute(settings, "companion") : undefined;
   const permitted = useMemo(() => (settings?.mcpServers ?? []).filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools })), [settings?.mcpServers]);
@@ -59,15 +62,17 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!modelReady || pending) return;
-    const composed = [quote, input.trim()].filter(Boolean).join("\n\n");
+    const withPicks = formatStudyObjectCompanionContext(pickedItems, input);
+    const composed = [quote, withPicks].filter(Boolean).join("\n\n");
     if (!(attachment ? input.trim() : composed)) return;
     pinToBottom();
-    const obj = activeFocus?.currentObject;
+    const obj = activeFocus?.currentObject ?? extractSingleCurrentObject(pickedItems);
     const ok = attachment
       ? await chat.start(input.trim(), attachment, undefined, activeRoute)
       : chat.sessionId ? await chat.send(permitted, activeRoute, obj, true, composed) : await chat.start(composed, undefined, permitted, activeRoute, obj, true);
     if (ok) {
       clearInput();
+      setPickedItems([]);
       if (quote || attachment) onClearQuote();
     }
   }
@@ -107,17 +112,34 @@ function DrawerThread({ open, initial, settings, quote, attachment, onClearQuote
               <IconButton label="移除引用" size="sm" onClick={onClearQuote}><Icon name="close" /></IconButton>
             </div>
           )}
+          {pickedItems.length > 0 && (
+            <StudyObjectChips
+              items={pickedItems}
+              disabled={!modelReady || pending}
+              onRemove={item => setPickedItems(prev => prev.filter(p => studyObjectKey(p) !== studyObjectKey(item)))}
+            />
+          )}
           <textarea
             rows={2} value={input} onChange={e => setInput(e.target.value)} disabled={!modelReady || pending}
             onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }}
-            placeholder={modelReady ? "写下卡住的那一步…" : "配置模型后即可直接在这里提问"}
+            placeholder={modelReady ? (pickedItems.length ? "补充一句想问的，或直接发送…" : "写下卡住的那一步…") : "配置模型后即可直接在这里提问"}
           />
           <div className="companion-drawer-actions">
+            {!attachment && (
+              <StudyObjectPickerTrigger
+                selected={pickedItems}
+                onChange={setPickedItems}
+                label="选学习项"
+                title="选择要带入对话的学习项"
+                confirmLabel="带入对话"
+                disabled={!modelReady || pending}
+              />
+            )}
             <span className="drawer-hint companion-kbd-hint">⌘ / Ctrl + Enter 发送</span>
             {pending && chat.sessionId ? (
               <Button type="button" variant="danger" size="sm" disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? "正在停止…" : "停止生成"}</Button>
             ) : (
-              <Button type="submit" variant="filled" size="sm" trailingIcon={<Icon name="send" />} disabled={!modelReady || pending || (!input.trim() && (!quote || Boolean(attachment)))}>发送</Button>
+              <Button type="submit" variant="filled" size="sm" trailingIcon={<Icon name="send" />} disabled={!modelReady || pending || (!input.trim() && !pickedItems.length && (!quote || Boolean(attachment)))}>发送</Button>
             )}
           </div>
         </form>

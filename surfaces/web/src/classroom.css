@@ -16,6 +16,11 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
   }
   .classroom-composer-context { padding: 14px 16px 0; min-width: 0; }
+  .classroom-composer-picks { padding: 14px 18px 0; min-width: 0; }
+  .classroom-starter-card.is-selected {
+    background: color-mix(in srgb, var(--secondary-container) 55%, var(--surface-container-low));
+    border-color: var(--primary);
+  }
   .classroom-composer-input {
     width: 100%; min-width: 0; box-sizing: border-box; min-height: 92px; padding: 18px 20px 10px; border: 0; background: transparent;
     color: var(--on-surface); font: inherit; font-size: var(--type-body-lg); line-height: 1.62;

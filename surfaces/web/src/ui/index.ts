@@ -32,3 +32,15 @@ export {
   type TriageAction,
   type TriageItem,
 } from './DeepWorkKit';
+export {
+  STUDY_OBJECT_KIND_LABEL,
+  StudyObjectChips,
+  StudyObjectPickerDialog,
+  StudyObjectPickerTrigger,
+  extractSingleCurrentObject,
+  formatStudyObjectClassroomTopic,
+  formatStudyObjectCompanionContext,
+  studyObjectKey,
+  type StudyObjectItem,
+  type StudyObjectKind,
+} from './StudyObjectPicker';

@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api } from '../api';
+import {
+  HIGHLIGHT_COLORS,
+  applyHighlightSpan,
+  eraseHighlightRange,
+  hasHighlightOverlap,
+  loadHighlightSpans,
+  resolveSelectionOffsets,
+  saveHighlightSpans,
+  unwrapContainerMarks,
+  wrapTextRangeInContainer,
+  type HighlightColor,
+  type HighlightSpan,
+} from './highlighter';
 import { isImeComposing, isTextEditingTarget } from './ime';
 import './deep-work-kit.css';
 
@@ -28,7 +41,8 @@ export function HoverPreviewCard({ kind, id, refHandle, editing, children }: { k
 }
 type SelectionInfo = {
   text: string; x: number; y: number; blockId?: string; rev?: number;
-  sourceId?: string; start?: number; end?: number;
+  sourceId?: string; start?: number; end?: number; domStart?: number; domEnd?: number;
+  scopeKey?: string;
 };
 
 function textBeforeSelection(scope: HTMLElement, range: Range): string {
@@ -74,6 +88,29 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteText, setNoteText] = useState('');
   const [confirmed, setConfirmed] = useState('');
+  const [highlights, setHighlights] = useState<HighlightSpan[]>([]);
+  const activeScopeRef = useRef<HTMLElement | null>(null);
+  const activeStorageKeyRef = useRef<string>('');
+
+  const syncScopeHighlights = useCallback((scope: HTMLElement, spans: readonly HighlightSpan[]) => {
+    unwrapContainerMarks(scope, 'mark[data-hl]');
+    const ordered = [...spans].sort((a, b) => b.start - a.start);
+    for (const span of ordered) {
+      wrapTextRangeInContainer(scope, span.start, span.end, { hl: span.color, spanKey: `${span.start}:${span.end}` });
+    }
+  }, []);
+
+  useEffect(() => {
+    const scope = document.querySelector<HTMLElement>(scopeSelector);
+    if (!scope) return;
+    const key = `mangekyo:hl:ask:${scope.dataset.sourceId ?? pageTitle}`;
+    activeScopeRef.current = scope;
+    activeStorageKeyRef.current = key;
+    const initial = loadHighlightSpans(key);
+    setHighlights(initial);
+    if (initial.length > 0) syncScopeHighlights(scope, initial);
+  }, [scopeSelector, pageTitle, materialText, syncScopeHighlights]);
+
   useEffect(() => {
     const onChange = () => {
       if (document.activeElement?.closest('.dw-ask-note')) return;
@@ -90,25 +127,55 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
       const rev = Number.isInteger(revRaw) && revRaw > 0 ? revRaw : defaultRev;
       const sourceId = scope.dataset.sourceId;
       if (!scope.contains(range.startContainer) || !scope.contains(range.endContainer)) return setSel(null);
+      const domOffsets = resolveSelectionOffsets(scope, range);
+      const scopeKey = `mangekyo:hl:ask:${sourceId ?? pageTitle}`;
+      activeScopeRef.current = scope;
+      activeStorageKeyRef.current = scopeKey;
       const prefix = textBeforeSelection(scope, range) + raw.slice(0, raw.length - raw.trimStart().length);
       const exact = materialText?.startsWith(prefix + text);
       const first = materialText?.indexOf(text) ?? -1;
       const unique = first >= 0 && materialText?.lastIndexOf(text) === first;
       const start = exact ? prefix.length : unique ? first : undefined;
       const vw = typeof window !== 'undefined' ? window.innerWidth : 375;
-      const x = vw <= 176 ? vw / 2 : Math.min(vw - 88, Math.max(88, rect.left + rect.width / 2));
+      const x = vw <= 220 ? vw / 2 : Math.min(vw - 110, Math.max(110, rect.left + rect.width / 2));
       setNoteOpen(false);
       setConfirmed('');
       setSel({
-        text, x, y: Math.max(12, rect.top - 42),
+        text, x, y: Math.max(12, rect.top - 46),
         ...(blockId ? { blockId } : {}), ...(rev ? { rev } : {}),
         ...(sourceId ? { sourceId } : {}),
         ...(start === undefined ? {} : { start, end: start + text.length }),
+        ...(domOffsets ? { domStart: domOffsets.start, domEnd: domOffsets.end } : {}),
+        scopeKey,
       });
     };
     document.addEventListener('selectionchange', onChange);
     return () => document.removeEventListener('selectionchange', onChange);
-  }, [scopeSelector, defaultRev, materialText]);
+  }, [scopeSelector, defaultRev, materialText, pageTitle]);
+
+  const applyHighlighter = (color: HighlightColor) => {
+    const scope = activeScopeRef.current;
+    const key = sel?.scopeKey ?? activeStorageKeyRef.current;
+    if (!scope || !key || sel?.domStart === undefined || sel?.domEnd === undefined) return;
+    const next = applyHighlightSpan(highlights, { start: sel.domStart, end: sel.domEnd, color });
+    setHighlights(next);
+    saveHighlightSpans(key, next);
+    syncScopeHighlights(scope, next);
+    window.getSelection()?.removeAllRanges();
+    setSel(null);
+  };
+
+  const eraseHighlighter = () => {
+    const scope = activeScopeRef.current;
+    const key = sel?.scopeKey ?? activeStorageKeyRef.current;
+    if (!scope || !key || sel?.domStart === undefined || sel?.domEnd === undefined) return;
+    const next = eraseHighlightRange(highlights, sel.domStart, sel.domEnd);
+    setHighlights(next);
+    saveHighlightSpans(key, next);
+    syncScopeHighlights(scope, next);
+    window.getSelection()?.removeAllRanges();
+    setSel(null);
+  };
 
   if (!sel) return null;
 
@@ -190,6 +257,8 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
     finally { setBusy(false); }
   };
   const canAnnotate = Boolean(sel.sourceId);
+  const canHighlight = sel.domStart !== undefined && sel.domEnd !== undefined;
+  const canEraseHighlight = canHighlight && hasHighlightOverlap(highlights, sel.domStart!, sel.domEnd!);
   return (
     <span className="dw-ask-bar" style={{ left: sel.x, top: sel.y }} onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
       {confirmed ? (
@@ -205,6 +274,26 @@ export function SelectionAskBar({ scopeSelector = '[data-ask-scope]', pageTitle 
         </span>
       ) : (
         <>
+          {canHighlight && (
+            <>
+              <span className="dw-hl-dots" role="group" aria-label="荧光笔">
+                {HIGHLIGHT_COLORS.map(({ color, label }) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className="dw-hl-dot"
+                    data-hl-dot={color}
+                    aria-label={label}
+                    title={label}
+                    disabled={busy}
+                    onClick={() => applyHighlighter(color)}
+                  />
+                ))}
+              </span>
+              {canEraseHighlight && <button type="button" disabled={busy} onClick={eraseHighlighter}>擦除</button>}
+              <span className="dw-ask-sep" aria-hidden="true" />
+            </>
+          )}
           {materialPurpose !== 'private' && <button type="button" disabled={busy} onClick={() => void ask(materialPurpose === 'save_only' || materialPurpose === 'turn_only')}>
             {materialPurpose === 'save_only' ? '仅这次把选段带去问' : '问同伴'}
           </button>}

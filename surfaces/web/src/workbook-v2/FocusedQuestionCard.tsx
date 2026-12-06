@@ -1,6 +1,5 @@
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
-import { Disclosure } from '../components/Disclosure';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { Chip } from '../ui';
 import {
@@ -446,6 +445,7 @@ function HintLadderDisclosure({
 export function FocusedQuestionCard({
   paperId,
   paperRev,
+  paperTitle,
   index,
   total,
   question,
@@ -490,6 +490,7 @@ export function FocusedQuestionCard({
 }: {
   paperId: string;
   paperRev?: number | undefined;
+  paperTitle?: string | undefined;
   index: number;
   total: number;
   question: FocusedQuestion;
@@ -546,7 +547,15 @@ export function FocusedQuestionCard({
     [paperId, question.id, question.prompt, index, submitted, attemptId, attemptRev],
   );
   const [activeScaffold, setActiveScaffold] = useState<ScaffoldTierId | null>(null);
-  useEffect(() => { setActiveScaffold(null); }, [question.id]);
+  const [scratchOpen, setScratchOpen] = useState(false);
+  useEffect(() => {
+    setActiveScaffold(null);
+    setScratchOpen(false);
+  }, [question.id]);
+  const subjectHint = useMemo(
+    () => [paperTitle, question.prompt].filter(Boolean).join(' '),
+    [paperTitle, question.prompt],
+  );
 
   // 交互画板题：interaction 校验为合法 GenUI 1.0/2.0 Artifact 时在作答区直接渲染。
   const artifact = useMemo(() => {
@@ -980,14 +989,68 @@ export function FocusedQuestionCard({
             </label>
           )}
 
-          <QuestionAttachmentUploader
-            paperId={paperId}
-            itemId={question.id}
-            disabled={disabled}
-            controller={attachmentController}
-            onChange={onAttachments}
-            register={registerAttachments}
-          />
+          <div className="wbv2-workdesk">
+            <QuestionAttachmentUploader
+              paperId={paperId}
+              itemId={question.id}
+              disabled={disabled}
+              controller={attachmentController}
+              onChange={onAttachments}
+              register={registerAttachments}
+              renderToolbar={({ count, openPicker }) => (
+                <div className="wbv2-desk-bar" role="toolbar" aria-label="作答辅助工具">
+                  <button
+                    type="button"
+                    className={`wbv2-desk-tool${scratchOpen ? ' is-open' : ''}`}
+                    aria-expanded={scratchOpen}
+                    onClick={() => setScratchOpen((open) => !open)}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <path d="M4 20h4l10.5-10.5-4-4L4 16v4z" strokeLinejoin="round" />
+                      <path d="M12.5 7.5l4 4" strokeLinecap="round" />
+                    </svg>
+                    <span>演草纸</span>
+                    {scratch.trim() ? <span className="wbv2-desk-badge">{scratch.trim().length} 字</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="wbv2-desk-tool"
+                    disabled={disabled}
+                    onClick={openPicker}
+                    title="拍照上传或直接按 ⌘/Ctrl+V 粘贴手写过程图"
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                      <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
+                      <circle cx="12" cy="13" r="3.4" />
+                    </svg>
+                    <span>{count > 0 ? `手写过程图（${count}）` : '附手写图 / 粘贴'}</span>
+                  </button>
+                  <span className="wbv2-desk-note">演草仅存本机 · 手写图随卷提交</span>
+                </div>
+              )}
+            />
+            {scratchOpen && (
+              <div className="wbv2-scratch-drawer">
+                <textarea
+                  rows={3}
+                  maxLength={4000}
+                  value={scratch}
+                  disabled={disabled}
+                  placeholder="随手推演、列式或记疑点，不计入正式作答（仅保存在这台电脑上）…"
+                  aria-label="本题演草纸"
+                  onChange={(event) => onScratchChange?.(event.currentTarget.value)}
+                />
+                <div className="wbv2-scratch-foot">
+                  <span className="wbv2-scratch-hint">
+                    {scratch.trim() ? `${scratch.trim().length} 字 · 本机自动保存` : '本机自动保存，不会随卷提交'}
+                  </span>
+                  <button type="button" className="wbv2-scratch-clear" disabled={disabled || !scratch} onClick={() => onScratchChange?.('')}>
+                    清空演草
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <OwnWordsHint
             paperId={paperId}
@@ -1014,6 +1077,7 @@ export function FocusedQuestionCard({
             paperRev={paperRev ?? 1}
             itemId={question.id}
             questionTitle={excerptOf(question.prompt, 40)}
+            subjectHint={subjectHint}
             disabled={Boolean(disabled)}
             onRequestLateral={({ label, prompt }) =>
               onCite?.({
@@ -1026,37 +1090,6 @@ export function FocusedQuestionCard({
               })
             }
           />
-
-          <Disclosure
-            variant="inline"
-            className="wbv2-scratch"
-            summary={
-              <>
-                草稿 / 解题思路
-                {scratch.trim() ? <span className="wbv2-scratch-badge">有草稿</span> : null}
-              </>
-            }
-          >
-            <div className="wbv2-scratch-body">
-              <textarea
-                rows={4}
-                maxLength={4000}
-                value={scratch}
-                disabled={disabled}
-                placeholder="在这里推演、列式、记疑点…（仅保存在这台电脑上）"
-                aria-label="本题草稿"
-                onChange={(event) => onScratchChange?.(event.currentTarget.value)}
-              />
-              <div className="wbv2-scratch-foot">
-                <span className="wbv2-scratch-hint">
-                  {scratch.trim() ? `${scratch.trim().length} 字 · 本机自动保存` : '本机自动保存'}
-                </span>
-                <button type="button" className="wbv2-scratch-clear" disabled={disabled || !scratch} onClick={() => onScratchChange?.('')}>
-                  清空草稿
-                </button>
-              </div>
-            </div>
-          </Disclosure>
         </>
       ) : (
         <>

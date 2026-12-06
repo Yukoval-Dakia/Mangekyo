@@ -26,8 +26,8 @@ import {
   readFollowingFactRev, readPinnedPassageFact, type PassageGranularity, type PassageProjection, type PassageRefPayload,
 } from './passage-citation.ts';
 
-export type BusSurfaceKind = 'concept' | 'textbook' | 'classroom' | 'paper' | 'question' | 'material' | 'mistake' | 'action';
-export type BusQueryItem = { readonly id: string; readonly kind: BusSurfaceKind; readonly title: string; readonly subtitle: string; readonly href: string; readonly rev?: number | undefined; readonly score: number };
+export type BusSurfaceKind = 'concept' | 'textbook' | 'classroom' | 'paper' | 'question' | 'material' | 'mistake' | 'note' | 'action';
+export type BusQueryItem = { readonly id: string; readonly kind: BusSurfaceKind; readonly title: string; readonly subtitle: string; readonly href: string; readonly rev?: number | undefined; readonly recordKind?: 'page' | 'attempt' | undefined; readonly score: number };
 export type BusPassage = {
   readonly ref: string; readonly granularity: PassageGranularity; readonly degraded: boolean; readonly degradationReason?: string;
   readonly blockId?: string; readonly page?: number; readonly start?: number; readonly end?: number; readonly occurrenceIndex?: number;
@@ -49,7 +49,7 @@ const SPOILER_BLOCK_IDS = new Set(['answer', 'solution', 'solutions', 'hints', '
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
 const ANNOTATION_LABEL = 'bus-passage-annotation';
 const annotationCommand = 'activity.savePassageAnnotation';
-const BUS_FACT_TYPES = ['content.textbookPage', 'content.asset', 'activity.classroom', 'activity.workbookPaper', 'activity.textMaterial', 'companion.mistakeCrystal'] as const;
+const BUS_FACT_TYPES = ['content.textbookPage', 'content.asset', 'activity.classroom', 'activity.workbookPaper', 'activity.textMaterial', 'activity.workspaceEntry', 'companion.mistakeCrystal'] as const;
 const QUICK_ACTIONS: readonly (BusQueryItem & { readonly keywords: string })[] = [
   { id: 'action:listen-only', kind: 'action', title: '今天只听不考', subtitle: '切换到只听讲不测验模式', href: '/today?mode=roam', score: 1, keywords: '只听 不考 listen roam' },
   { id: 'action:capture', kind: 'action', title: '发起拍照交入', subtitle: '拍卷、讲义或笔记快速入库', href: '/intake', score: 1, keywords: '拍照 交入 capture photo' },
@@ -101,11 +101,17 @@ function projectFact(fact: FactSnapshot) {
   const rawObj = fact.value && typeof fact.value === 'object' && !Array.isArray(fact.value) ? (fact.value as Record<string, unknown>) : {};
   const id = fact.ref.id;
   const isQuestion = fact.type === 'content.asset' && rawObj.kind === 'question';
+  const isWorkspaceEntry = fact.type === 'activity.workspaceEntry';
   const kind: BusSurfaceKind =
-    fact.type === 'content.textbookPage' ? 'textbook' : isQuestion ? 'question'
-    : fact.type === 'content.asset' ? 'concept' : fact.type === 'activity.classroom' ? 'classroom'
-    : fact.type === 'activity.workbookPaper' ? 'paper' : fact.type === 'companion.mistakeCrystal' ? 'mistake' : 'material';
-  const spoilerProtected = isQuestion || kind === 'paper';
+    fact.type === 'content.textbookPage' ? 'textbook'
+    : isQuestion ? 'question'
+    : fact.type === 'content.asset' ? 'concept'
+    : fact.type === 'activity.classroom' ? 'classroom'
+    : fact.type === 'activity.workbookPaper' ? 'paper'
+    : fact.type === 'companion.mistakeCrystal' ? 'mistake'
+    : isWorkspaceEntry ? (rawObj.kind === 'question' ? 'question' : 'note')
+    : 'material';
+  const spoilerProtected = isQuestion || kind === 'paper' || (isWorkspaceEntry && rawObj.kind === 'question');
   const safe = spoilerProtected
     ? {
         ...(typeof rawObj.kind === 'string' ? { kind: rawObj.kind } : {}),
@@ -116,16 +122,18 @@ function projectFact(fact: FactSnapshot) {
       }
     : stripSpoilerFields(rawObj);
   const title = str(safe.title) || str(safe.topic) || str(safe.prompt) || str(safe.name) || str(safe.label) || kind;
-  const summary = str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.note) || title;
+  const summary = str(safe.summary) || str(safe.prompt) || str(safe.excerpt) || str(safe.body) || str(safe.content) || str(safe.note) || title;
   const enc = encodeURIComponent(id);
   const href =
     kind === 'textbook' ? `/textbooks/page#textbook=${enc}`
     : kind === 'classroom' ? `/classroom/${enc}`
     : kind === 'paper' ? `/papers/${enc}`
     : kind === 'mistake' ? `/review?focus=${enc}`
+    : kind === 'note' ? `/materials/records/${enc}`
     : kind === 'material' ? `/materials/saved/${enc}`
     : `/materials?tab=graph&focus=${enc}`;
-  return { id, kind, rev: fact.ref.rev, title, subtitle: summary, summary, href, spoilerProtected, payload: safe };
+  const recordKind: 'page' | undefined = (kind === 'textbook' || (isWorkspaceEntry && rawObj.kind !== 'question')) ? 'page' : undefined;
+  return { id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}), title, subtitle: summary, summary, href, spoilerProtected, payload: safe };
 }
 
 const busActor = { purpose: 'teaching', maySend: () => true, actor: 'learner' as const, defaultPreset: 'preview' as const, presets: new Map([['preview' as const, projectFact]]) };
@@ -144,18 +152,32 @@ export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, l
     .map(e => e.item);
 }
 
-export async function queryBusSurface(db: Db, rawQuery: string, limit = 16) {
+export async function queryBusSurface(
+  db: Db,
+  rawQuery: string,
+  limit = 16,
+  options?: { kinds?: readonly BusSurfaceKind[] | undefined; includeActions?: boolean | undefined },
+) {
   const q = rawQuery.trim().slice(0, 120);
   const needle = q.toLowerCase();
-  const actions: BusQueryItem[] = QUICK_ACTIONS
-    .filter(a => !needle || `${a.title} ${a.subtitle} ${a.keywords}`.toLowerCase().includes(needle))
-    .map(({ keywords: _k, ...item }) => item);
+  const allowedKinds = options?.kinds?.length ? new Set(options.kinds) : null;
+  const includeActions = options?.includeActions !== false && (!allowedKinds || allowedKinds.has('action'));
+  const actions: BusQueryItem[] = includeActions
+    ? QUICK_ACTIONS
+        .filter(a => !needle || `${a.title} ${a.subtitle} ${a.keywords}`.toLowerCase().includes(needle))
+        .map(({ keywords: _k, ...item }) => item)
+    : [];
+  const fetchLimit = allowedKinds ? Math.min(120, Math.max(limit * 3, 60)) : limit;
   const res = await db.snapshot({ learner: studioLearner }, tx =>
-    createBusScope(tx, busActor).query({ types: [...BUS_FACT_TYPES], ...(q ? { textQuery: q } : {}), limit }),
+    createBusScope(tx, busActor).query({ types: [...BUS_FACT_TYPES], ...(q ? { textQuery: q } : {}), limit: fetchLimit }),
   );
-  const facts: BusQueryItem[] = res.items.map((p, i) => ({
-    id: p.id, kind: p.kind, title: p.title, subtitle: p.subtitle, href: p.href, rev: p.rev, score: Math.max(0.1, 2 - i * 0.05),
-  }));
+  const facts: BusQueryItem[] = res.items
+    .filter(p => !allowedKinds || allowedKinds.has(p.kind))
+    .map((p, i) => ({
+      id: p.id, kind: p.kind, title: p.title, subtitle: p.subtitle, href: p.href, rev: p.rev,
+      ...(p.recordKind ? { recordKind: p.recordKind } : {}),
+      score: Math.max(0.1, 2 - i * 0.05),
+    }));
   return { query: q, items: rankBusItems([...facts, ...actions], q, limit) };
 }
 
@@ -769,11 +791,23 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
   }
 }
 
+const VALID_BUS_KINDS = new Set<BusSurfaceKind>(['concept', 'textbook', 'classroom', 'paper', 'question', 'material', 'mistake', 'note', 'action']);
+
 export function createBusSurfaceRoutePack(db: Db): RoutePack {
   return kit => {
     kit.get('/api/bus/query', (_p, url) => {
       const parsed = Number(url.searchParams.get('limit'));
-      return queryBusSurface(db, url.searchParams.get('q') ?? '', Number.isInteger(parsed) && parsed >= 1 && parsed <= 40 ? parsed : 16);
+      const rawKinds = (url.searchParams.get('kinds') ?? '')
+        .split(',')
+        .map(s => s.trim())
+        .filter((s): s is BusSurfaceKind => VALID_BUS_KINDS.has(s as BusSurfaceKind));
+      const includeActions = url.searchParams.get('actions') !== '0';
+      return queryBusSurface(
+        db,
+        url.searchParams.get('q') ?? '',
+        Number.isInteger(parsed) && parsed >= 1 && parsed <= 80 ? parsed : 16,
+        { ...(rawKinds.length ? { kinds: rawKinds } : {}), includeActions },
+      );
     });
     kit.get('/api/bus/resolve', (_p, url) => {
       const ref = url.searchParams.get('ref');

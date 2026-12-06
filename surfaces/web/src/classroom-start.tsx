@@ -10,7 +10,11 @@ import { Dictation } from './classroom-voice';
 import { StudyMethodTemplateDrawer } from './StudyMethodTemplateDrawer';
 import { studyMethodPath, type StudyMethodTemplate } from './study-method-templates-model';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { Banner, Button, isImeComposing, LoadingIndicator, SegmentedItem, SegmentedList, usePersistentDraft, useLiveResource } from './ui';
+import {
+  Banner, Button, extractSingleCurrentObject, formatStudyObjectClassroomTopic, isImeComposing,
+  LoadingIndicator, SegmentedItem, SegmentedList, StudyObjectChips, StudyObjectPickerTrigger,
+  studyObjectKey, usePersistentDraft, useLiveResource, type StudyObjectItem,
+} from './ui';
 import './classroom.css';
 
 const DURATION_PRESETS = [
@@ -53,8 +57,7 @@ type ReviewSuggestionSource = readonly {
 }[];
 type LessonStarter = {
   key: string;
-  title: string;
-  prompt: string;
+  item: StudyObjectItem;
   note: string;
   minutes?: string;
 };
@@ -83,6 +86,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   const currentObject = useMemo(() => recordFromQuery(query), [query]);
   const from = query.get('from');
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft(from ? `draft:classroom-from:${from}` : 'draft:classroom-start:topic');
+  const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>([]);
   const [minutes, setMinutes] = useState('');
   const [durationOpen, setDurationOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
@@ -145,18 +149,20 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   const selectedTemplate = methods.data?.templates.find(item => item.templateId === selectedTemplateId);
   const missingSelectedTemplate = Boolean(selectedTemplateId && !selectedTemplate);
   const route = settings && chatRoute(settings, 'companion');
-  const blocked = !route || (currentObject && !route.accountRevision);
-  const trimmedTopic = topic.trim();
-  const canSubmit = !busy && !blocked && (Boolean(pending) || !missingSelectedTemplate) && Boolean(trimmedTopic);
+  const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
+  const blocked = !route || (effectiveObject && !route.accountRevision);
+  const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
+  const hasTopicInput = Boolean(composedTopic.trim());
+  const canSubmit = !busy && !blocked && (Boolean(pending) || !missingSelectedTemplate) && hasTopicInput;
 
   const starters = useMemo<LessonStarter[]>(() => {
     const out: LessonStarter[] = [];
     const seen = new Set<string>();
-    const push = (item: LessonStarter) => {
-      const key = item.title.toLowerCase();
-      if (!item.title || seen.has(key) || out.length >= 4) return;
+    const push = (entry: LessonStarter) => {
+      const key = entry.item.title.toLowerCase();
+      if (!entry.item.title || seen.has(key) || out.length >= 4) return;
       seen.add(key);
-      out.push(item);
+      out.push(entry);
     };
     const mistakes = Array.isArray(reviewQueue.data) ? reviewQueue.data : [];
     for (const entry of mistakes) {
@@ -164,8 +170,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       if (!title) continue;
       push({
         key: `review:${entry.id ?? title}`,
-        title,
-        prompt: `带我从错因复盘「${title}」，用一道典型例题讲透关键判断。`,
+        item: { id: entry.id ?? `mistake:${title}`, kind: 'mistake', title, subtitle: entry.faultSummary?.trim() },
         note: entry.faultSummary?.trim() || '来自待复盘错题',
         minutes: '15',
       });
@@ -177,10 +182,10 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       const note = c?.reason?.trim()
         ? c.reason.trim().replace(/[。；;]+$/u, '')
         : '来自你的当前学习进度';
+      const rawId = c?.id?.replace(/^concept:/, '').split('@')[0] || `concept:${title}`;
       push({
         key: `today:${c?.id ?? title}`,
-        title,
-        prompt: `围绕「${title}」上一节精讲课，先抓核心概念与易错判断，再带我做一道典型题。`,
+        item: { id: rawId, kind: 'concept', title, subtitle: note },
         note,
         ...(c?.minutes && c.minutes >= 5 && c.minutes <= 45 ? { minutes: String(Math.max(10, Math.round(c.minutes / 5) * 5)) } : {}),
       });
@@ -199,7 +204,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       requestId: requestId(),
       topic: clean,
       ...(chosenMinutes && { minutes: Number(chosenMinutes) }),
-      ...(currentObject && { currentObject }),
+      ...(effectiveObject && { currentObject: effectiveObject }),
       route,
     };
     const operation = pending ?? {
@@ -216,6 +221,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       const room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal });
       rememberRoom(room.id, room.topic);
       clearTopicDraft();
+      setSelectedItems([]);
       navigateSpa(roomPath(room.id), onNavigate);
     } catch (failure) {
       if (controller.signal.aborted) {
@@ -235,7 +241,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSubmit) return;
-    await launchTopic(topic);
+    await launchTopic(composedTopic);
   }
 
   function cancelStartWait() {
@@ -243,15 +249,16 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
   }
 
   async function handleBgPrep() {
-    if (preppingBg || !trimmedTopic) return;
+    if (preppingBg || !hasTopicInput) return;
     setPreppingBg(true);
     setError('');
     setPrepNotice('');
     try {
-      const res = await prepClassroom({ topic: trimmedTopic, ...(minutes ? { minutes: Number(minutes) } : {}) });
+      const res = await prepClassroom({ topic: composedTopic, ...(minutes ? { minutes: Number(minutes) } : {}) });
       if (res.mode === 'ready' && res.classroom) {
         rememberRoom(res.classroom.id, res.classroom.topic);
         clearTopicDraft();
+        setSelectedItems([]);
         navigateSpa(roomPath(res.classroom.id), onNavigate);
       } else {
         setPrepNotice('已开始在后台预备讲义，完成后会出现在上方「继续课堂」。');
@@ -269,14 +276,20 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
     }
   }
 
-  function pickStarter(starter: LessonStarter) {
+  function toggleStarter(starter: LessonStarter) {
     if (pending || busy) return;
-    setTopic(starter.prompt);
-    if (starter.minutes) {
+    const key = studyObjectKey(starter.item);
+    setSelectedItems(prev => {
+      if (prev.some(item => studyObjectKey(item) === key)) {
+        return prev.filter(item => studyObjectKey(item) !== key);
+      }
+      if (prev.length >= 6) return prev;
+      return [...prev, starter.item];
+    });
+    if (starter.minutes && !minutes) {
       setCustomOpen(!['10', '20', '30'].includes(starter.minutes));
       setMinutes(starter.minutes);
     }
-    topicInput.current?.focus();
   }
 
   const active = activeClassrooms.data?.items ?? [];
@@ -350,18 +363,31 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
             </Banner>
           </div>
         )}
+        {selectedItems.length > 0 && (
+          <div className="classroom-composer-picks">
+            <StudyObjectChips
+              items={selectedItems}
+              disabled={!!pending || busy}
+              onRemove={item => setSelectedItems(prev => prev.filter(p => studyObjectKey(p) !== studyObjectKey(item)))}
+            />
+          </div>
+        )}
         <textarea
           ref={topicInput}
           className="classroom-composer-input"
           aria-label="这节课想学什么"
-          required
+          required={selectedItems.length === 0}
           maxLength={300}
           rows={3}
           value={topic}
           disabled={!!pending}
           onChange={e => setTopic(e.target.value)}
           onKeyDown={handleTopicKey}
-          placeholder="这节课想弄懂什么？写下知识点、卡住的题，或直接贴上题干…"
+          placeholder={
+            selectedItems.length > 0
+              ? `已选 ${selectedItems.length} 项，可直接点击「开始上课」，或补充一句想重点讲的地方…`
+              : '点左下角「选学习项」添加知识点、错因、题目或笔记，或直接写下想学的内容…'
+          }
         />
 
         {durationOpen && !pending && (
@@ -406,6 +432,14 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
 
         <div className="classroom-composer-bar">
           <div className="classroom-composer-tools">
+            <StudyObjectPickerTrigger
+              selected={selectedItems}
+              onChange={setSelectedItems}
+              label="选学习项"
+              title="选择要加入本节课的学习项"
+              confirmLabel="加入本课"
+              disabled={!!pending || busy}
+            />
             {!pending && <Dictation compact append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
             <button
               type="button"
@@ -429,7 +463,7 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
             </button>
           </div>
           <div className="classroom-composer-submit">
-            {trimmedTopic && !busy && !pending && (
+            {hasTopicInput && !busy && !pending && (
               <Button type="button" variant="text" size="sm" loading={preppingBg} disabled={preppingBg} onClick={() => void handleBgPrep()}>
                 先备讲义
               </Button>
@@ -461,24 +495,28 @@ export function ClassroomStart({ settings, onNavigate }: { settings?: Settings |
       </form>
 
       {starters.length > 0 && (
-        <section className="classroom-starters" aria-label="从当前进度直接开课">
+        <section className="classroom-starters" aria-label="从当前进度直接加入">
           <div className="classroom-section-head">
-            <h2>从当前进度开始</h2>
-            <span>点选即可填入主题，按需微调后开课</span>
+            <h2>从当前进度快速加入</h2>
+            <span>点选加入本课，不写字也能直接开课</span>
           </div>
           <div className="classroom-starter-grid">
-            {starters.map(item => (
-              <button
-                key={item.key}
-                type="button"
-                className="classroom-starter-card"
-                disabled={busy || !!pending}
-                onClick={() => pickStarter(item)}
-              >
-                <strong>{item.title}</strong>
-                <span>{item.note}</span>
-              </button>
-            ))}
+            {starters.map(entry => {
+              const activeStarter = selectedItems.some(i => studyObjectKey(i) === studyObjectKey(entry.item));
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  aria-pressed={activeStarter}
+                  className={`classroom-starter-card ${activeStarter ? 'is-selected' : ''}`}
+                  disabled={busy || !!pending}
+                  onClick={() => toggleStarter(entry)}
+                >
+                  <strong>{entry.item.title}</strong>
+                  <span>{entry.note}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

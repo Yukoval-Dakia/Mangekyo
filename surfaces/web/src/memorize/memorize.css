@@ -95,17 +95,89 @@
   .backtrace-answer p { margin: 0; }
   .backtrace-missing { padding: 16px; border-radius: var(--shape-lg); background: var(--surface-container-low); }
 
-  /* 做题页标词层 */
+  /* 做题页划选菜单与荧光笔层 */
   .mark-layer { position: relative; }
   .mark-layer [data-mark-text] { display: contents; }
-  .mark-toggle { position: absolute; top: 0; right: 0; z-index: 2; min-height: 36px; padding: 0 12px; border-radius: var(--shape-full); border: 1px solid var(--outline-variant); background: var(--surface-container-lowest); color: var(--primary); font-weight: 600; font-size: var(--type-meta); cursor: pointer; }
-  .mark-toggle[aria-pressed="true"] { background: var(--secondary-container); color: var(--on-secondary-container); border-color: transparent; }
-  .mark-hint { margin: 6px 0 0; padding: 6px 12px; min-height: 32px; border-radius: var(--shape-sm); background: var(--surface-container-low); color: var(--on-surface-variant); font-size: var(--type-meta); }
-  .mark-layer[data-active="true"] [data-mark-text] { cursor: pointer; user-select: none; }
+  .mark-selection-menu {
+    position: fixed;
+    transform: translateX(-50%);
+    z-index: 52;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border-radius: var(--shape-full);
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--outline-variant));
+    background: var(--surface-container-high);
+    color: var(--on-surface);
+    box-shadow: var(--elevation-3);
+    white-space: nowrap;
+  }
+  .mark-hl-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px;
+  }
+  .mark-hl-dot {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--on-surface) 22%, transparent);
+    cursor: pointer;
+    transition: transform var(--dur-effects-fast) var(--motion-effects-fast), box-shadow var(--dur-effects-fast) var(--motion-effects-fast);
+  }
+  .mark-hl-dot:hover { transform: scale(1.14); }
+  .mark-hl-dot.is-active {
+    box-shadow: 0 0 0 2px var(--surface-container-high), 0 0 0 3.5px var(--primary);
+  }
+  .mark-hl-dot[data-hl-dot="yellow"] { background: #facc15; }
+  .mark-hl-dot[data-hl-dot="green"] { background: #4ade80; }
+  .mark-hl-dot[data-hl-dot="blue"] { background: #60a5fa; }
+  .mark-hl-dot[data-hl-dot="pink"] { background: #f472b6; }
+  .mark-menu-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--outline-variant);
+    margin: 0 2px;
+  }
+  .mark-menu-action {
+    border: 0;
+    background: transparent;
+    color: var(--on-surface-variant);
+    font: 600 var(--type-meta) / 1.2 var(--font-sans);
+    padding: 5px 9px;
+    border-radius: var(--shape-full);
+    cursor: pointer;
+  }
+  .mark-menu-action:hover {
+    background: var(--surface-container-highest);
+    color: var(--on-surface);
+  }
+  .mark-menu-action.is-primary { color: var(--primary); }
+  .mark-menu-action.is-primary:hover {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+  }
   .mark-toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 45; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 0 14px; border-radius: var(--shape-full); background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-1); font-size: var(--type-body-sm); white-space: nowrap; }
   .mark-toast button { border: 0; background: transparent; color: var(--primary); font-weight: 600; cursor: pointer; }
+  .mark-layer [data-mark-text] mark[data-hl],
+  [data-ask-scope] mark[data-hl] {
+    color: inherit;
+    border-radius: 3px;
+    padding: 0 1px;
+    cursor: pointer;
+  }
+  .mark-layer [data-mark-text] mark[data-hl="yellow"],
+  [data-ask-scope] mark[data-hl="yellow"] { background: rgba(250, 204, 21, 0.34); }
+  .mark-layer [data-mark-text] mark[data-hl="green"],
+  [data-ask-scope] mark[data-hl="green"] { background: rgba(74, 222, 128, 0.28); }
+  .mark-layer [data-mark-text] mark[data-hl="blue"],
+  [data-ask-scope] mark[data-hl="blue"] { background: rgba(96, 165, 250, 0.30); }
+  .mark-layer [data-mark-text] mark[data-hl="pink"],
+  [data-ask-scope] mark[data-hl="pink"] { background: rgba(244, 114, 182, 0.30); }
   .mark-layer [data-mark-text] mark[data-mk] {
-    background: color-mix(in srgb, var(--tertiary-container) 65%, transparent);
     color: inherit;
     text-decoration: underline;
     text-decoration-style: dashed;
@@ -113,6 +185,10 @@
     text-decoration-thickness: 2px;
     text-underline-offset: 3px;
     border-radius: 2px;
+    cursor: pointer;
+  }
+  .mark-layer [data-mark-text] mark[data-mk]:not([data-hl]) {
+    background: color-mix(in srgb, var(--tertiary-container) 55%, transparent);
   }
 
   /* 会话交互态：客观作答 + 大拇指大热区 */
@@ -231,7 +307,6 @@
   }
 
   @media (max-width: 599px) {
-    .mark-toggle { position: static; display: block; margin-inline-start: auto; margin-block-end: 6px; }
     .recite-reveal .primary-button, .recite-play, .recite-ask-companion { width: 100%; justify-content: center; }
     .vocab-dialog-scrim { padding: 0; align-items: end; place-items: end stretch; }
     .vocab-dialog { max-width: none; max-height: 88dvh; border-radius: var(--shape-xl) var(--shape-xl) 0 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }

@@ -424,6 +424,7 @@
   .wbv2-bank-slot-label textarea,
   .wbv2-bank-slot-label input[type="text"],
   .wbv2-scratch-body textarea,
+  .wbv2-scratch-drawer textarea,
   .wbv2-takeaway textarea,
   .wbv2-review-form input,
   .wbv2-review-action textarea {
@@ -444,6 +445,7 @@
   .wbv2-answer :is(textarea, input):focus,
   .wbv2-bank-slot-label :is(textarea, input):focus,
   .wbv2-scratch-body textarea:focus,
+  .wbv2-scratch-drawer textarea:focus,
   .wbv2-takeaway textarea:focus,
   .wbv2-review-form input:focus,
   .wbv2-review-action textarea:focus {
@@ -462,11 +464,72 @@
     padding: 8px 12px;
   }
 
-  /* ---------- 7. 静默单行手写图 & L0 自留口诀 & 草稿 ---------- */
+  /* ---------- 7. 统一作答辅助台（演草纸 + 手写过程图） & L0 自留口诀 ---------- */
+  .wbv2-workdesk {
+    margin-top: 8px;
+    display: grid;
+    gap: 8px;
+  }
+  .wbv2-desk-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .wbv2-desk-tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: var(--shape-full);
+    border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low);
+    color: var(--on-surface-variant);
+    font-size: var(--type-meta);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), color var(--dur-effects-fast) var(--motion-effects-fast), border-color var(--dur-effects-fast) var(--motion-effects-fast);
+  }
+  .wbv2-desk-tool svg { width: 14px; height: 14px; flex: none; }
+  .wbv2-desk-tool:hover:not(:disabled) {
+    background: var(--surface-container);
+    color: var(--on-surface);
+  }
+  .wbv2-desk-tool.is-open {
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    border-color: transparent;
+  }
+  .wbv2-desk-tool:disabled { opacity: 0.45; cursor: default; }
+  .wbv2-desk-badge {
+    padding: 1px 6px;
+    border-radius: var(--shape-full);
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+    font-size: 11px;
+    font-weight: 680;
+  }
+  .wbv2-desk-note {
+    margin-inline-start: auto;
+    font-size: var(--type-meta);
+    color: var(--on-surface-variant);
+  }
+  .wbv2-scratch-drawer {
+    padding: 10px 12px;
+    border-radius: var(--shape-lg);
+    background: var(--surface-container-low);
+    border: 1px solid var(--outline-variant);
+  }
   .wbv2-attach {
     margin-top: 14px;
     padding-top: 12px;
     border-top: 1px dashed var(--outline-variant);
+  }
+  .wbv2-attach.is-embedded {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
   .wbv2-attach.is-quiet { margin-top: 12px; padding-top: 8px; }
   .wbv2-attach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

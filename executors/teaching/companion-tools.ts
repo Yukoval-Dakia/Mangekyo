@@ -41,7 +41,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   onMemoryDelivered?: (range: DeliveredToolRange) => void;
   openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
   editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
-  maxCompletionTokens?: 4096 | 8192; toolCallBudget?: number; turnTimeoutMs?: number;
+  maxCompletionTokens?: number; toolCallBudget?: number; turnTimeoutMs?: number;
   embedTexts?: (texts: readonly string[], inputType: 'query' | 'document') => Promise<readonly (readonly number[] | undefined)[] | null>;
   tools?: { allowSearch?: boolean; exaApiKey?: string; publicSearchQuery?: string; checkPublicQuery?: boolean; pythonOnly?: boolean; mcpServers?: McpServer[]; workspace?: StudyWorkspaceTools };
 };

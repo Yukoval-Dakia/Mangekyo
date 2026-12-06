@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError, isNotFound, uploadAttachment } from './api.ts';
 import { requestId } from '../api.ts';
 import { clampUnit } from '../shared/safe-values.ts';
@@ -202,6 +202,13 @@ export function usePaperAttachments(paperId: string): PaperAttachmentController 
   return { itemsByQuestion, notesByQuestion, summariesByQuestion, lock, addFiles, retryUpload, removeAttachment, toggleScope, resetAll };
 }
 
+type AttachmentToolbarContext = {
+  readonly count: number;
+  readonly uploading: number;
+  readonly failed: number;
+  readonly openPicker: () => void;
+};
+
 type UploaderProps = {
   paperId: string;
   itemId: string;
@@ -209,16 +216,26 @@ type UploaderProps = {
   controller?: PaperAttachmentController | undefined;
   onChange?: ((itemId: string, attachments: readonly PendingAttachment[], summary: UploadSummary) => void) | undefined;
   register?: ((itemId: string, restore: readonly PendingAttachment[] | null) => readonly PendingAttachment[]) | undefined;
+  /** Optional custom toolbar renderer (e.g. unified answer-desk bar combining scratchpad + handwritten photo). */
+  renderToolbar?: ((ctx: AttachmentToolbarContext) => ReactNode) | undefined;
 };
 
 export function QuestionAttachmentUploader(props: UploaderProps) {
   if (props.controller) {
-    return <AttachmentUploaderView active={props.controller} itemId={props.itemId} disabled={props.disabled} seededItems={null} />;
+    return (
+      <AttachmentUploaderView
+        active={props.controller}
+        itemId={props.itemId}
+        disabled={props.disabled}
+        seededItems={null}
+        renderToolbar={props.renderToolbar}
+      />
+    );
   }
   return <StandaloneAttachmentUploader {...props} />;
 }
 
-function StandaloneAttachmentUploader({ paperId, itemId, disabled, onChange, register }: UploaderProps) {
+function StandaloneAttachmentUploader({ paperId, itemId, disabled, onChange, register, renderToolbar }: UploaderProps) {
   const localController = usePaperAttachments(paperId);
   const [seededItems, setSeededItems] = useState<readonly PendingAttachment[] | null>(() => (register ? register(itemId, null) : null));
   useEffect(() => {
@@ -228,7 +245,15 @@ function StandaloneAttachmentUploader({ paperId, itemId, disabled, onChange, reg
     onChange?.(itemId, list, summarizeAttachments(list));
     register?.(itemId, list);
   }, [localController.itemsByQuestion, itemId, onChange, register]);
-  return <AttachmentUploaderView active={localController} itemId={itemId} disabled={disabled} seededItems={seededItems} />;
+  return (
+    <AttachmentUploaderView
+      active={localController}
+      itemId={itemId}
+      disabled={disabled}
+      seededItems={seededItems}
+      renderToolbar={renderToolbar}
+    />
+  );
 }
 
 function AttachmentUploaderView({
@@ -236,11 +261,13 @@ function AttachmentUploaderView({
   itemId,
   disabled,
   seededItems,
+  renderToolbar,
 }: {
   active: PaperAttachmentController;
   itemId: string;
   disabled?: boolean | undefined;
   seededItems: readonly PendingAttachment[] | null;
+  renderToolbar?: ((ctx: AttachmentToolbarContext) => ReactNode) | undefined;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
@@ -249,32 +276,37 @@ function AttachmentUploaderView({
   const uploading = items.filter((entry) => entry.state.phase === 'uploading').length;
   const failedEntries = items.filter((entry) => entry.state.phase === 'error');
   const firstError = failedEntries[0]?.state.phase === 'error' ? failedEntries[0].state.message : '';
+  const openPicker = () => { if (!disabled) inputRef.current?.click(); };
 
   return (
-    <div className={`wbv2-attach${items.length === 0 ? ' is-quiet' : ''}`}>
-      <div className="wbv2-attach-head">
-        <span className="wbv2-attach-title">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-            <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
-            <circle cx="12" cy="13" r="3.4" />
-          </svg>
-          {items.length === 0 ? '手写过程图（支持直接粘贴）' : `手写过程图（${items.length}）`}
-        </span>
-        <Button variant="text" size="sm" disabled={disabled} onClick={() => inputRef.current?.click()}>
-          + 添加图片
-        </Button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPT}
-          multiple
-          hidden
-          onChange={(event) => {
-            active.addFiles(itemId, event.currentTarget.files);
-            event.currentTarget.value = '';
-          }}
-        />
-      </div>
+    <div className={renderToolbar ? 'wbv2-attach is-embedded' : `wbv2-attach${items.length === 0 ? ' is-quiet' : ''}`}>
+      {renderToolbar ? (
+        renderToolbar({ count: items.length, uploading, failed: failedEntries.length, openPicker })
+      ) : (
+        <div className="wbv2-attach-head">
+          <span className="wbv2-attach-title">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
+              <circle cx="12" cy="13" r="3.4" />
+            </svg>
+            {items.length === 0 ? '手写过程图（支持直接粘贴）' : `手写过程图（${items.length}）`}
+          </span>
+          <Button variant="text" size="sm" disabled={disabled} onClick={openPicker}>
+            + 添加图片
+          </Button>
+        </div>
+      )}
+      <input
+        ref={inputRef}
+        type="file"
+        accept={ACCEPT}
+        multiple
+        hidden
+        onChange={(event) => {
+          active.addFiles(itemId, event.currentTarget.files);
+          event.currentTarget.value = '';
+        }}
+      />
       {items.length > 0 && (
         <>
           <p className="wbv2-attach-hint">每张图可点击切换「跟随本卷」或「仅本次」，点击缩略图可放大核对。</p>
