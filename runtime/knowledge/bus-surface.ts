@@ -152,6 +152,17 @@ export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, l
     .map(e => e.item);
 }
 
+const BUS_KIND_FACT_TYPES: Record<Exclude<BusSurfaceKind, 'action'>, readonly (typeof BUS_FACT_TYPES)[number][]> = {
+  material: ['activity.textMaterial'],
+  textbook: ['content.textbookPage'],
+  concept: ['content.asset'],
+  question: ['content.asset', 'activity.workspaceEntry'],
+  classroom: ['activity.classroom'],
+  paper: ['activity.workbookPaper'],
+  mistake: ['companion.mistakeCrystal'],
+  note: ['activity.workspaceEntry'],
+};
+
 export async function queryBusSurface(
   db: Db,
   rawQuery: string,
@@ -167,10 +178,16 @@ export async function queryBusSurface(
         .filter(a => !needle || `${a.title} ${a.subtitle} ${a.keywords}`.toLowerCase().includes(needle))
         .map(({ keywords: _k, ...item }) => item)
     : [];
-  const fetchLimit = allowedKinds ? Math.min(120, Math.max(limit * 3, 60)) : limit;
-  const res = await db.snapshot({ learner: studioLearner }, tx =>
-    createBusScope(tx, busActor).query({ types: [...BUS_FACT_TYPES], ...(q ? { textQuery: q } : {}), limit: fetchLimit }),
-  );
+  const queryTypes = allowedKinds
+    ? [...new Set([...allowedKinds].flatMap(k => (k === 'action' ? [] : BUS_KIND_FACT_TYPES[k])))]
+    : [...BUS_FACT_TYPES];
+  const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
+  const fetchLimit = Math.min(100, allowedKinds ? Math.max(safeLimit * 2, 48) : safeLimit);
+  const res = queryTypes.length > 0
+    ? await db.snapshot({ learner: studioLearner }, tx =>
+        createBusScope(tx, busActor).query({ types: queryTypes, ...(q ? { textQuery: q } : {}), limit: fetchLimit }),
+      )
+    : { items: [] };
   const facts: BusQueryItem[] = res.items
     .filter(p => !allowedKinds || allowedKinds.has(p.kind))
     .map((p, i) => ({
@@ -178,7 +195,7 @@ export async function queryBusSurface(
       ...(p.recordKind ? { recordKind: p.recordKind } : {}),
       score: Math.max(0.1, 2 - i * 0.05),
     }));
-  return { query: q, items: rankBusItems([...facts, ...actions], q, limit) };
+  return { query: q, items: rankBusItems([...facts, ...actions], q, safeLimit) };
 }
 
 export async function resolveBusPreview(db: Db, rawId: string): Promise<BusPreviewResponse> {
