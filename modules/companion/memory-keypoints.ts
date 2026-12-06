@@ -1,4 +1,4 @@
-import { factId, listPausedMemoryTargets, type FactId, type ReadTransaction } from '@mangekyo/kernel';
+import { factId, type FactId } from '@mangekyo/kernel';
 import { compressKeypointText, dedupeWitnesses, truncateCodepoints } from './views/recall-budget.ts';
 
 export { compressKeypointText };
@@ -50,12 +50,6 @@ export function memoryHoldValue(input: unknown): { target: FactId; held: boolean
   const { target, held } = input as Record<string, unknown>;
   if (typeof target !== 'string' || typeof held !== 'boolean') throw new Error('暂不带入标记缺少目标或状态。');
   return { target: factId(target), held };
-}
-
-/** Live hold targets. Tombstones, retractions and deleted targets already excluded. */
-export async function listMemoryHolds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
-  const { rows } = await listPausedMemoryTargets(tx, memoryHoldType);
-  return new Set(rows.map(row => row.target));
 }
 
 /** Deduplicate by compressed text, drop held items, enforce lane budgets without half-sentences. */

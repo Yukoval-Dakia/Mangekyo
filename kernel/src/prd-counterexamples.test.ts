@@ -3,7 +3,7 @@ import { createCommandReadContext } from './commands/reads.ts';
 import { commandId, factId, type Revision } from './declarations/ids.ts';
 import { newUlid } from './work/identity.ts';
 import { runEffect } from './work/effects.ts';
-import { loadStudioTestModule } from '../../runtime/companion/test/modules.ts';
+import { loadStudioTestModule } from '../../runtime/host/companion/test/modules.ts';
 import { mergeLayeredSource } from '../../modules/capture/extraction.ts';
 import { sourceEnvelope, sourceBlocks } from '../../modules/capture/source.ts';
 import { workbookAttempt } from '../../modules/activity/workbook-values.ts';

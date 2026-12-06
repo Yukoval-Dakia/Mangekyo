@@ -125,7 +125,7 @@ export function createContainerSupervisor(config: SupervisorConfig = {}) {
     const env = childEnv(releaseDir, port, { MANGEKYO_RELEASE_STORE: store });
     const out = fsSyncOpen(logFile, 'a');
     const child = spawn(process.execPath, ['--import', '/app/node_modules/.pnpm/node_modules/tsx/dist/loader.mjs', 'server.ts'], {
-      cwd: path.join(releaseDir, 'runtime/companion'),
+      cwd: path.join(releaseDir, 'runtime/host'),
       env,
       detached: true,
       stdio: ['ignore', out, out],

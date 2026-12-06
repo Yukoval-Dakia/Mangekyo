@@ -6,9 +6,9 @@ const ALL_PG_TESTS = ['kernel/src/**/*.pg.test.ts', 'executors/**/*.pg.test.ts',
 // Files using vi.mock, process.env / vi.stubEnv, or heavy native buffers (sharp/libvips) run in
 // isolated forks so module state never leaks and native C++ memory is returned to the OS immediately.
 const ISOLATED_PG_TESTS = [
-  'runtime/companion/test/intake-vision.pg.test.ts',
-  'runtime/companion/test/turn-only.pg.test.ts',
-  'runtime/companion/test/w5-host.pg.test.ts',
+  'runtime/host/companion/test/intake-vision.pg.test.ts',
+  'runtime/host/companion/test/turn-only.pg.test.ts',
+  'runtime/host/companion/test/w5-host.pg.test.ts',
   'executors/connectors/notion/notion-connector.pg.test.ts',
 ];
 const HEAVY_ORDER = [

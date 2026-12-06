@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planToday, type PlanCandidate } from './today.ts';
-import { buildTodayContinuity } from './today-host-extras.ts';
+import { buildTodayContinuity } from './views/today-extras.ts';
 
 describe('today builtin start and next-day continuity', () => {
   it('starts an explicitly requested builtin pack when the host enables it', () => {

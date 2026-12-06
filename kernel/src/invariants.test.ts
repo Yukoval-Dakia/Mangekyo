@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { invariants } from '../test/invariants.ts';
 import { withLearnerDatabase } from '../test/learner-database.ts';
-import { listPinnedTeachingMetadata } from '../../runtime/host-core/studio-reads.ts';
-import { factId, learnerId, listActiveFactsByTypes, listFactIds, listResearchDeltas, listResearchReviewAttempts, listScopedUnderstandingIds, snapshotFactReaders, type Tick } from './index.ts';
+import { listPinnedTeachingMetadata } from '../../runtime/host/core/studio-reads.ts';
+import { listResearchDeltas, listResearchReviewAttempts, listScopedUnderstandingIds } from '../../runtime/host/research/research-reads.ts';
+import { factId, learnerId, listActiveFactsByTypes, listFactIds, snapshotFactReaders, type Tick } from './index.ts';
 invariants();
 it('enforces following requirePurpose cache isolation and revision purpose guards', () => {
   const learner = learnerId('01KFS4AAA00000000000000000'), [f1, f2, f3] = [11, 12, 13].map(n => factId(`01KFS4AAA000000000000000${n}`));

@@ -146,7 +146,7 @@ export async function startIsolatedStudio({
   temporalAddress = process.env.TEMPORAL_ADDRESS || '127.0.0.1:7424',
 } = {}) {
   const fixtures = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts/acceptance/studio/acceptance-fixtures.mjs')).href);
-  const hostCoreDir = path.join(REPO_ROOT, 'runtime/host-core');
+  const hostCoreDir = path.join(REPO_ROOT, 'runtime/host/core');
   const serverCwd = existsSync(path.join(hostCoreDir, 'server.ts')) ? hostCoreDir : path.join(REPO_ROOT, 'runtime/studio');
   const port = await fixtures.freePort(), iso = await fixtures.isolatedSchema(databaseUrl, 'test_v015_');
   const tmpData = path.join(os.tmpdir(), `mangekyo-iso-${iso.schema}`);

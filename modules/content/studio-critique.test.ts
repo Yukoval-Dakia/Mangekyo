@@ -13,7 +13,7 @@ import {
   recordPressureTestChallenge,
   recordVoiceHabit,
   setReaderLens,
-} from './studio-critique.ts';
+} from './views/critique-project.ts';
 import {
   assertCuriosityWildernessPure,
   CURIOSITY_PURPOSE,
@@ -33,7 +33,7 @@ import {
   selectSelfCheckLensItems,
 } from '../learner/autonomy-fading.ts';
 import { buildStudioCritiquePrompt, runStudioCritiqueSkill } from '../../executors/teaching/skills/studio-critique-skill.ts';
-import { createStudioCritiqueRoutePack } from '../../runtime/knowledge/studio-critique-routes.ts';
+import { createStudioCritiqueRoutePack } from '../../runtime/host/knowledge/studio-critique-routes.ts';
 
 const T0 = '2026-11-01T10:00:00.000Z';
 const T1 = '2026-11-15T10:00:00.000Z';

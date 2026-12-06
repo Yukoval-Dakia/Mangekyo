@@ -38,17 +38,10 @@ export {
 } from './commands/errors.ts';
 export {
   listActiveFactsByTypes, listCompletedEffects, listCurrentSlotFacts, listEffectLabels, listEffectReceipts,
-  listFactIds, listFactsStatus, listRevisionProvenance, markSlotFailed, readCurrentFactValues,
+  listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals, listRevisionProvenance, listWorkByFamily, markSlotFailed, readCurrentFactValues,
   readDerivationSlot, readEffectReceipt, readEffectiveDerivation, readFactCommandBirth, readFactOrigin,
   readLatestCompletedEffect, readLearnerClock, readRevisionManifestTick, readSlotStatus,
   type ActiveFactsQuery, type CompletedEffectsQuery, type CurrentSlotFactRow, type CurrentSlotQuery,
   type EffectiveDerivationQuery, type EffectiveDerivationRow, type FactCommandBirthQuery, type FactCommandBirthRow,
-  type FactIdsQuery, type FactRevisionProvenance, type FactStatusRow, type SlotFailure,
+  type FactIdsQuery, type FactRevisionProvenance, type FactStatusRow, type LiveFactRow, type LiveFactRowsQuery, type SlotFailure,
 } from './commands/fact-queries.ts';
-export {
-  findResearchReviewWork, listAiActivityCompletedTodos, listAiActivityEffects, listAiActivityExternalSelections,
-  listAiActivityFeedback, listAiActivityProposals, listAiActivityWork, listAiActivityWorksheets,
-  listPausedMemoryTargets, listPendingReviewTodos, listResearchDeltas, listResearchForeground,
-  listResearchReviewAttempts, listScopedMemoryIds, listScopedUnderstandingIds, readGrantedCorrectionBirth,
-  readMemoryChangeCounts, readResearchWatermark,
-} from './commands/studio-research-reads.ts';

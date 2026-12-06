@@ -1,4 +1,4 @@
-import { isoDayAt } from '../today-host-extras.ts';
+import { isoDayAt } from './today-extras.ts';
 
 export type MicroDrillKind =
   | 'first_step'

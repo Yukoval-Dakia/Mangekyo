@@ -3,7 +3,7 @@ import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe }
 import { projectBacktraceFaultDrips } from './views/backtrace-drip.ts';
 import { planRule, revokedDripIdsFromRules } from './rules.ts';
 import { planToday, type PlanCandidate } from './today.ts';
-import { projectTodayTrackAllocation, resolveTodayHostView } from './today-host-extras.ts';
+import { projectTodayTrackAllocation, resolveTodayHostView } from './views/today-extras.ts';
 
 describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {
   it('drips <=2 revocable microcards strictly from witnessed faults without locking advanced tasks', () => {

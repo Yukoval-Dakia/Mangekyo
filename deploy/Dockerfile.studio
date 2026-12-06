@@ -26,11 +26,7 @@ COPY executors/python-deriver/package.json executors/python-deriver/package.json
 COPY ops/release-updater/package.json ops/release-updater/package.json
 COPY executors/teaching/package.json executors/teaching/package.json
 COPY executors/temporal/package.json executors/temporal/package.json
-COPY runtime/classroom-workbook/package.json runtime/classroom-workbook/package.json
-COPY runtime/companion/package.json runtime/companion/package.json
-COPY runtime/host-core/package.json runtime/host-core/package.json
-COPY runtime/knowledge/package.json runtime/knowledge/package.json
-COPY runtime/research/package.json runtime/research/package.json
+COPY runtime/host/package.json runtime/host/package.json
 COPY surfaces/web/package.json surfaces/web/package.json
 RUN pnpm install --frozen-lockfile --prefer-offline --fetch-retries 8 --fetch-retry-maxtimeout 120000
 

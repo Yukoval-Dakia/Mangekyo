@@ -239,65 +239,20 @@ importers:
 
   packages/contracts: {}
 
-  runtime/classroom-workbook:
+  runtime/host:
     dependencies:
-      '@mangekyo/executor-code-sandbox':
+      '@mangekyo/contracts':
         specifier: workspace:*
-        version: link:../../executors/code-sandbox
-      '@mangekyo/executor-document-extraction':
-        specifier: workspace:*
-        version: link:../../executors/document-extraction
-      '@mangekyo/executor-llm-transport':
-        specifier: workspace:*
-        version: link:../../executors/llm-transport
-      '@mangekyo/kernel':
-        specifier: workspace:*
-        version: link:../../kernel
-      '@mangekyo/module-activity':
-        specifier: workspace:*
-        version: link:../../modules/activity
-      '@mangekyo/module-capture':
-        specifier: workspace:*
-        version: link:../../modules/capture
-      '@mangekyo/module-companion':
-        specifier: workspace:*
-        version: link:../../modules/companion
-      '@mangekyo/module-content':
-        specifier: workspace:*
-        version: link:../../modules/content
-      '@mangekyo/module-learner':
-        specifier: workspace:*
-        version: link:../../modules/learner
-      '@mangekyo/module-plan':
-        specifier: workspace:*
-        version: link:../../modules/plan
-      '@mangekyo/python-deriver':
-        specifier: workspace:*
-        version: link:../../executors/python-deriver
-      '@mangekyo/runtime-host-core':
-        specifier: workspace:*
-        version: link:../host-core
-      '@mangekyo/runtime-knowledge':
-        specifier: workspace:*
-        version: link:../knowledge
-      '@mangekyo/runtime-research':
-        specifier: workspace:*
-        version: link:../research
-      '@mangekyo/teaching':
-        specifier: workspace:*
-        version: link:../../executors/teaching
-      '@mangekyo/temporal':
-        specifier: workspace:*
-        version: link:../../executors/temporal
-
-  runtime/companion:
-    dependencies:
+        version: link:../../packages/contracts
       '@mangekyo/executor-agent-platform':
         specifier: workspace:*
         version: link:../../executors/agent-platform
       '@mangekyo/executor-code-sandbox':
         specifier: workspace:*
         version: link:../../executors/code-sandbox
+      '@mangekyo/executor-connectors':
+        specifier: workspace:*
+        version: link:../../executors/connectors
       '@mangekyo/executor-document-extraction':
         specifier: workspace:*
         version: link:../../executors/document-extraction
@@ -328,18 +283,6 @@ importers:
       '@mangekyo/python-deriver':
         specifier: workspace:*
         version: link:../../executors/python-deriver
-      '@mangekyo/runtime-classroom-workbook':
-        specifier: workspace:*
-        version: link:../classroom-workbook
-      '@mangekyo/runtime-host-core':
-        specifier: workspace:*
-        version: link:../host-core
-      '@mangekyo/runtime-knowledge':
-        specifier: workspace:*
-        version: link:../knowledge
-      '@mangekyo/runtime-research':
-        specifier: workspace:*
-        version: link:../research
       '@mangekyo/teaching':
         specifier: workspace:*
         version: link:../../executors/teaching
@@ -359,147 +302,6 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
-
-  runtime/host-core:
-    dependencies:
-      '@mangekyo/executor-agent-platform':
-        specifier: workspace:*
-        version: link:../../executors/agent-platform
-      '@mangekyo/executor-code-sandbox':
-        specifier: workspace:*
-        version: link:../../executors/code-sandbox
-      '@mangekyo/executor-connectors':
-        specifier: workspace:*
-        version: link:../../executors/connectors
-      '@mangekyo/executor-document-extraction':
-        specifier: workspace:*
-        version: link:../../executors/document-extraction
-      '@mangekyo/executor-llm-transport':
-        specifier: workspace:*
-        version: link:../../executors/llm-transport
-      '@mangekyo/kernel':
-        specifier: workspace:*
-        version: link:../../kernel
-      '@mangekyo/module-activity':
-        specifier: workspace:*
-        version: link:../../modules/activity
-      '@mangekyo/module-capture':
-        specifier: workspace:*
-        version: link:../../modules/capture
-      '@mangekyo/module-companion':
-        specifier: workspace:*
-        version: link:../../modules/companion
-      '@mangekyo/module-content':
-        specifier: workspace:*
-        version: link:../../modules/content
-      '@mangekyo/module-learner':
-        specifier: workspace:*
-        version: link:../../modules/learner
-      '@mangekyo/module-plan':
-        specifier: workspace:*
-        version: link:../../modules/plan
-      '@mangekyo/python-deriver':
-        specifier: workspace:*
-        version: link:../../executors/python-deriver
-      '@mangekyo/teaching':
-        specifier: workspace:*
-        version: link:../../executors/teaching
-      '@mangekyo/temporal':
-        specifier: workspace:*
-        version: link:../../executors/temporal
-      '@temporalio/client':
-        specifier: 1.26.0
-        version: 1.26.0(long@5.3.2)(protobufjs@8.8.1)
-      pg:
-        specifier: ^8.23.1
-        version: 8.23.1
-      tsx:
-        specifier: ^4.20.0
-        version: 4.23.15
-
-  runtime/knowledge:
-    dependencies:
-      '@mangekyo/executor-connectors':
-        specifier: workspace:*
-        version: link:../../executors/connectors
-      '@mangekyo/executor-document-extraction':
-        specifier: workspace:*
-        version: link:../../executors/document-extraction
-      '@mangekyo/executor-llm-transport':
-        specifier: workspace:*
-        version: link:../../executors/llm-transport
-      '@mangekyo/kernel':
-        specifier: workspace:*
-        version: link:../../kernel
-      '@mangekyo/module-activity':
-        specifier: workspace:*
-        version: link:../../modules/activity
-      '@mangekyo/module-capture':
-        specifier: workspace:*
-        version: link:../../modules/capture
-      '@mangekyo/module-companion':
-        specifier: workspace:*
-        version: link:../../modules/companion
-      '@mangekyo/module-content':
-        specifier: workspace:*
-        version: link:../../modules/content
-      '@mangekyo/module-learner':
-        specifier: workspace:*
-        version: link:../../modules/learner
-      '@mangekyo/module-plan':
-        specifier: workspace:*
-        version: link:../../modules/plan
-      '@mangekyo/runtime-host-core':
-        specifier: workspace:*
-        version: link:../host-core
-      '@mangekyo/teaching':
-        specifier: workspace:*
-        version: link:../../executors/teaching
-      '@mangekyo/temporal':
-        specifier: workspace:*
-        version: link:../../executors/temporal
-
-  runtime/research:
-    dependencies:
-      '@mangekyo/executor-llm-transport':
-        specifier: workspace:*
-        version: link:../../executors/llm-transport
-      '@mangekyo/kernel':
-        specifier: workspace:*
-        version: link:../../kernel
-      '@mangekyo/module-activity':
-        specifier: workspace:*
-        version: link:../../modules/activity
-      '@mangekyo/module-capture':
-        specifier: workspace:*
-        version: link:../../modules/capture
-      '@mangekyo/module-companion':
-        specifier: workspace:*
-        version: link:../../modules/companion
-      '@mangekyo/module-content':
-        specifier: workspace:*
-        version: link:../../modules/content
-      '@mangekyo/module-learner':
-        specifier: workspace:*
-        version: link:../../modules/learner
-      '@mangekyo/module-plan':
-        specifier: workspace:*
-        version: link:../../modules/plan
-      '@mangekyo/python-deriver':
-        specifier: workspace:*
-        version: link:../../executors/python-deriver
-      '@mangekyo/runtime-host-core':
-        specifier: workspace:*
-        version: link:../host-core
-      '@mangekyo/runtime-knowledge':
-        specifier: workspace:*
-        version: link:../knowledge
-      '@mangekyo/teaching':
-        specifier: workspace:*
-        version: link:../../executors/teaching
-      '@mangekyo/temporal':
-        specifier: workspace:*
-        version: link:../../executors/temporal
 
   surfaces/web:
     dependencies:

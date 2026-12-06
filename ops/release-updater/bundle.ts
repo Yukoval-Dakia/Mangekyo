@@ -200,7 +200,7 @@ export async function linkSharedNodeModules(releaseDir: string, sharedModules = 
       await fs.symlink(source, destination, 'dir');
     }
   }
-  const directPackages = ['kernel', 'runtime/companion'];
+  const directPackages = ['kernel', 'runtime/host'];
   for (const pkg of directPackages) {
     const source = path.join('/app', pkg, 'node_modules');
     if (!await fs.stat(source).then(() => true, () => false)) continue;

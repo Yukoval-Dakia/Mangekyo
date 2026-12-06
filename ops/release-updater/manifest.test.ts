@@ -57,7 +57,7 @@ it('a rollback is refused before any slot starts when the database schema outrun
 
 it('a legacy manifest without the bound derives it from the release own kernel through the public workerStorage check', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'mk-kernel-'));
-  await mkdir(path.join(dir, 'kernel/src'), { recursive: true }); await mkdir(path.join(dir, 'runtime/companion'), { recursive: true });
+  await mkdir(path.join(dir, 'kernel/src'), { recursive: true }); await mkdir(path.join(dir, 'runtime/host'), { recursive: true });
   // the real check's shape: refuse any installed version below the build's own migration count
   await writeFile(path.join(dir, 'kernel/src/schema.ts'), `export async function workerStorage(db: { query(): Promise<{ rows: { version: number }[] }> }): Promise<string> {
   const { rows: [{ version, minimum_worker_schema: minimum }] } = await db.query() as { rows: { version: number; minimum_worker_schema: number }[] };

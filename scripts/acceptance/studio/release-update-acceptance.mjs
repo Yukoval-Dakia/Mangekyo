@@ -115,13 +115,13 @@ try {
     ...(role === 'web' ? { MANGEKYO_HOST: '127.0.0.1', MANGEKYO_PORT: String(port), MANGEKYO_ALLOWED_HOSTS: hosts } : {}) });
   await mkdir(path.join(store, 'slots'), { recursive: true }); await mkdir(path.join(store, 'logs'), { recursive: true });
   for (const role of ['web', 'worker']) {
-    const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], { cwd: path.join(legacyDir, 'runtime/companion'), env: slotEnv(legacyDir, role, slotB, legacy.manifest.temporalBuildId), detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
+    const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], { cwd: path.join(legacyDir, 'runtime/host'), env: slotEnv(legacyDir, role, slotB, legacy.manifest.temporalBuildId), detached: true, stdio: ['ignore', 'ignore', 'ignore'] });
     child.unref(); children.push(child); await writeFile(path.join(store, 'slots', `b-${role}.pid`), String(child.pid));
   }
   await waitFor(`http://127.0.0.1:${slotB}/api/today`, r => r.ok, 60_000);
   await waitFor(origin + '/today', r => r.ok && r.headers.get('x-mangekyo-web-commit') === legacySha, 30_000);
   // control plane: this build answers the four system routes on its own port, whatever the legacy predates
-  detach([process.execPath, '--import', 'tsx', 'server.ts'], path.join(repo, 'runtime/companion'), slotEnv(nextDir, 'web', control, next.manifest.temporalBuildId), path.join(store, 'logs', 'control.log'));
+  detach([process.execPath, '--import', 'tsx', 'server.ts'], path.join(repo, 'runtime/host'), slotEnv(nextDir, 'web', control, next.manifest.temporalBuildId), path.join(store, 'logs', 'control.log'));
   const controlOrigin = `http://127.0.0.1:${control}`;
   await waitFor(controlOrigin + '/api/system/version', r => r.ok, 60_000);
   // a pre-R1 legacy (K1) has no version route: the R1 builds probe it by index.html bytes instead

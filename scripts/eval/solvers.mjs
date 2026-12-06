@@ -19,7 +19,7 @@ export async function loadLiveProfile(ctx) {
     const stored = settingsMod.normalizeSaved({ providers: [provider], activeProviderId: id, mcpServers: [], allowSearch: false });
     return { stored, profile: settingsMod.flatten(stored, 'companion') };
   }
-  const hostSettings = await import('../../runtime/host-core/settings.ts').catch(() => undefined);
+  const hostSettings = await import('../../runtime/host/core/settings.ts').catch(() => undefined);
   if (!hostSettings?.readStored) throw new Error('live 模式需要 --config=<provider.json> 或可读取的运行时设置');
   const stored = settingsMod.normalizeSaved(hostSettings.readStored());
   const profile = settingsMod.flatten(stored, 'companion');

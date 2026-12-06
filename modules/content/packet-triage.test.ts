@@ -9,8 +9,8 @@ import { reconcileChapterSources } from './source-reconciler.ts';
 import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teaching/skills/exam-spec-intel.ts';
 import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../executors/teaching/skills/grounded-corpus.ts';
 import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { studioLearner } from '../../runtime/host-core/identity.ts';
-import { openPacketTriageService } from '../../runtime/knowledge/packet-triage.ts';
+import { studioLearner } from '../../runtime/host/core/identity.ts';
+import { openPacketTriageService } from '../../runtime/host/knowledge/packet-triage.ts';
 
 describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Packet Triage', () => {
   it('enforces ExamSpecProfile provenance, hierarchy reconciliation, stale warnings, and honest unknown', async () => {

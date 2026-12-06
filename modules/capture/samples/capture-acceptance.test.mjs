@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { loadStudioTestModule } from '../../../runtime/companion/test/modules.ts';
+import { loadStudioTestModule } from '../../../runtime/host/companion/test/modules.ts';
 import {
   clarificationRegions, gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot,
   mergeLayeredSource, settleLayeredExtraction,
@@ -16,8 +16,8 @@ import { numericQuestion } from '../../content/samples/fixtures/question.ts';
 const root = new URL('../../../', import.meta.url);
 const load = file => import(new URL(file, root));
 const { createCommandHandler } = await load('kernel/src/commands/handle.ts');
-const { createStudioCommandHooks } = await load('runtime/host-core/command-hooks.ts');
-const { stableId } = await load('runtime/host-core/identity.ts');
+const { createStudioCommandHooks } = await load('runtime/host/core/command-hooks.ts');
+const { stableId } = await load('runtime/host/core/identity.ts');
 const { createCommandReadContext, SlotReadError } = await load('kernel/src/commands/reads.ts');
 const { gatherSnapshot } = await load('kernel/src/derivations/gather.ts');
 const { readEffectiveSlotVersion } = await load('kernel/src/derivations/revalidate.ts');

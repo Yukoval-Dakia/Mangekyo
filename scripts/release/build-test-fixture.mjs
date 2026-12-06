@@ -66,7 +66,7 @@ meta.title = mode === 'crash' ? 'MAN-39 故意崩溃回滚演练' : mode === 'ab
 meta.highlights = ['MAN-39 Docker 端到端验证发行包。'];
 await fs.writeFile(metaFile, JSON.stringify(meta, null, 2));
 if (mode === 'crash') {
-  const server = path.join(sourceCopy, 'runtime/companion/server.ts');
+  const server = path.join(sourceCopy, 'runtime/host/server.ts');
   await fs.writeFile(server, 'console.error("intentional MAN-39 crash fixture"); process.exit(1);\n');
 }
 let keys = generateReleaseKeyPair();

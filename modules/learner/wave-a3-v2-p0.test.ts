@@ -5,7 +5,7 @@ import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts'
 import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../executors/python-deriver/schema.ts';
 import { readConceptAttemptEvidence } from '../activity/concept-evidence.ts';
 import { graphMasterySources } from '../activity/graph-mastery-evidence.ts';
-import { conceptLinksFromSnap, selectionEvidenceRows } from '../../runtime/knowledge/iqdb.ts';
+import { conceptLinksFromSnap, selectionEvidenceRows } from '../../runtime/host/knowledge/iqdb.ts';
 import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from './evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from './knowledge-mastery.ts';
 import { buildSelectionEvidenceSlice, finalizeQuestionSelection, recallSelectionCandidates, sanitizeSelectionPlan } from './question-selection.ts';

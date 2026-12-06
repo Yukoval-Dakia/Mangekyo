@@ -58,7 +58,7 @@ export default async function exerciseContent(fixture, decideProposal) {
   const { draftId, text } = loser;
   assert.equal(saves[1 - winner].wrote[0].id, draftId);
 
-  const { openTextbook } = await load('runtime/knowledge/textbook.ts');
+  const { openTextbook } = await load('runtime/host/knowledge/textbook.ts');
   const textbook = openTextbook(db, content, hooks);
   const rewritten = { ...formula, body: { kind: 'formula', latex: '\\Delta s/\\Delta t' } };
   const rewriteFormula = { kind: 'rewrite', blockId: formula.id, body: rewritten.body };

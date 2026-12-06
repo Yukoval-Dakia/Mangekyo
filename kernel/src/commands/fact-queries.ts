@@ -21,6 +21,14 @@ const queryOne = async <Row>(tx: ReadTransaction, sql: string, params: readonly 
 const queryRows = async <Row>(tx: ReadTransaction, sql: string, params: readonly SqlValue[]) => (await tx.query<Row>(sql, params)).rows;
 
 export type ActiveFactsQuery = { readonly types: readonly string[]; readonly purpose: string; readonly afterId?: FactId; readonly limit?: number };
+export type LiveFactRow = {
+  readonly id: FactId; readonly type: string; readonly currentRev: number; readonly accessEpoch: Tick;
+  readonly purpose: readonly string[]; readonly createdTick: Tick; readonly changedTick: Tick; readonly data: unknown;
+};
+export type LiveFactRowsQuery = {
+  readonly types?: readonly string[]; readonly purpose?: string; readonly purposes?: readonly string[];
+  readonly stickyOnly?: boolean; readonly order?: keyof typeof factOrderSql; readonly limit?: number;
+};
 export type FactIdsQuery = {
   readonly types: readonly string[]; readonly purpose?: string; readonly includeRetracted?: boolean;
   readonly jsonField?: readonly [string, string]; readonly matchHistoricalRevisions?: boolean;
@@ -47,6 +55,20 @@ export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery)
      ORDER BY f.id LIMIT $5`,
     [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
   );
+
+export async function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Promise<readonly LiveFactRow[]> {
+  const order = factOrderSql[q.order ?? 'changed_desc'];
+  const where = ['f.learner_id=$1', 'f.retracted_rev IS NULL', NOT_TOMBSTONED];
+  const params: SqlValue[] = [tx.learner];
+  if (q.types?.length) where.push(`f.type=ANY($${params.push(q.types)}::text[])`);
+  if (q.stickyOnly) where.push('f.sticky=TRUE');
+  if (q.purpose) {
+    const p = params.push(q.purpose);
+    where.push(`r.kind='value'`, `f.purpose && ARRAY[$${p},'all']::text[]`, `r.purpose && ARRAY[$${p},'all']::text[]`);
+  } else if (q.purposes?.length) where.push(`f.purpose && $${params.push([...q.purposes, 'all'])}::text[]`);
+  const limitSql = q.limit === undefined ? '' : ` LIMIT $${params.push(q.limit)}`;
+  return queryRows<LiveFactRow>(tx, `SELECT f.id, f.type, f.current_rev::int AS "currentRev", f.access_epoch::text AS "accessEpoch", f.purpose, f.created_tick::text AS "createdTick", f.changed_tick::text AS "changedTick", r.data ${FACT_REV_JOIN} WHERE ${where.join(' AND ')} ORDER BY ${order}${limitSql}`, params);
+}
 
 /** 列出事实当前修订的 JSON；仅内核表读取，供需要按数组或嵌套字段溯源的调用方使用。 */
 export async function readCurrentFactValues(tx: ReadTransaction, ids: readonly FactId[]): Promise<readonly { readonly id: FactId; readonly value: unknown }[]> {
@@ -213,4 +235,23 @@ export const listCurrentSlotFacts = (tx: ReadTransaction, query: CurrentSlotQuer
      WHERE f.learner_id=$1 AND f.type=$2 AND ($4::text IS NULL OR r.data->>$4=$5)
      ORDER BY f.created_tick${query.newestFirst ? ' DESC' : ''} LIMIT $6`,
     [tx.learner, query.factType, query.slotType, query.keyField ?? null, query.keyValue ?? null, query.limit ?? 100],
+  );
+
+export const listPendingProposals = (tx: ReadTransaction, limit = 128) =>
+  tx.query<{ id: string; type: string; input: unknown; created_tick: Tick }>(
+    `SELECT p.command_id AS id, c.type, p.input, p.created_tick::text
+     FROM proposals p JOIN commands c ON (c.learner_id,c.id)=(p.learner_id,p.command_id)
+     WHERE p.learner_id=$1 AND p.state='pending' ORDER BY p.created_tick DESC, p.command_id LIMIT $2`,
+    [tx.learner, limit],
+  );
+
+export const listWorkByFamily = (
+  tx: ReadTransaction,
+  q: { readonly families: readonly string[]; readonly states: readonly string[]; readonly limit: number; readonly order?: 'registered' | 'coalesced' },
+) =>
+  tx.query<{ id: string; slot_key: string; spec: unknown; state: string; chain_id: string | null; hop_count: number | null; registered_tick: Tick }>(
+    `SELECT id, slot_key, spec, state, chain_id, hop_count, COALESCE(registered_tick, requested_tick)::text AS registered_tick
+     FROM work WHERE learner_id=$1 AND family=ANY($2::text[]) AND state=ANY($3::text[])
+     ORDER BY ${q.order === 'registered' ? 'registered_tick DESC, slot_key' : 'COALESCE(registered_tick, requested_tick) DESC, id'} LIMIT $4`,
+    [tx.learner, q.families, q.states, q.limit],
   );

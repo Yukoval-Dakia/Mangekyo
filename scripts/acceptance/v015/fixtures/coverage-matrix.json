@@ -356,7 +356,7 @@
         { "id": "F17-T1-01", "name": "5-phase campaignArc tracks sync -> converge -> shield", "expected": "Phase transitions reflect exam horizon" },
         { "id": "F17-T1-02", "name": "4-tier triagePolicy ranks subjects by ROI", "expected": "Subjects assigned clear posture (push/maintain/cap/park)" },
         { "id": "F17-T1-03", "name": "$0 capacity-ledger@1 stop-loss sheet allocates weekly minutes", "expected": "Total planned hours never exceed learner capacity" },
-        { "id": "F17-T1-04", "name": "L0 school-pulse@1 + L2 alignment card in research route", "expected": "runtime/research/strategic-alignment.ts serves valid pulse" },
+        { "id": "F17-T1-04", "name": "L0 school-pulse@1 + L2 alignment card in research route", "expected": "runtime/host/research/strategic-alignment.ts serves valid pulse" },
         { "id": "F17-T1-05", "name": "capped/parked subjects stop nagging on Today", "expected": "Today queue excludes parked subject drills" }
       ],
       "tier2": [

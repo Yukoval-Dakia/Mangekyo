@@ -43,7 +43,7 @@ export const processAdapter = (store: string): SlotAdapter => ({
     await fs.mkdir(path.join(store, 'slots'), { recursive: true });
     const log = await fs.open(path.join(logs, `slot-${input.slot}-${input.role}.log`), 'a');
     const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
-      cwd: path.join(input.releaseDir, 'runtime/companion'), env: input.env, detached: true, stdio: ['ignore', log.fd, log.fd],
+      cwd: path.join(input.releaseDir, 'runtime/host'), env: input.env, detached: true, stdio: ['ignore', log.fd, log.fd],
     });
     const exited = new Promise<void>(done => child.once('exit', () => done()));
     child.unref();

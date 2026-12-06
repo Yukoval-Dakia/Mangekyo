@@ -22,11 +22,7 @@
       "temporal"
     ],
     "runtime": [
-      "classroom-workbook",
-      "companion",
-      "host-core",
-      "knowledge",
-      "research"
+      "host"
     ],
     "surfaces": [
       "shared",
@@ -37,18 +33,18 @@
     ]
   },
   "lineBudgets": {
-    "kernel": 7854,
-    "runtimeTotal": 23390,
+    "kernel": 7628,
+    "runtimeTotal": 26285,
     "surfacesShared": 1994,
     "surfacesWeb": 45438,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
-      "activity": 11979,
+      "activity": 11791,
       "capture": 7946,
-      "companion": 8089,
+      "companion": 5613,
       "content": 11874,
-      "learner": 10345,
+      "learner": 10212,
       "plan": 6795
     },
     "executors": {
@@ -70,11 +66,11 @@
   },
   "semanticRatchets": {
     "fakeModuleExports": 74,
-    "nonKernelRawSqlCalls": 159,
+    "nonKernelRawSqlCalls": 158,
     "nonKernelCoreDmlWrites": 0,
-    "smuggledHostFiles": 8,
-    "modulePortsBags": 45,
-    "studioServiceLocatorCalls": 23
+    "smuggledHostFiles": 0,
+    "modulePortsBags": 29,
+    "studioServiceLocatorCalls": 0
   },
   "semanticTargets": {
     "fakeModuleExports": 0,
