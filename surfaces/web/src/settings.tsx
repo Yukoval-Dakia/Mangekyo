@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentPro
 import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { CloudTtsSettings } from './CloudTtsSettings';
 import { Icon } from './icons';
-import { McpToolPicker } from './mcp-tool-picker';
 import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
 import { writeStoredVisualMode } from './presentation/visual-mode';
 import {
@@ -780,7 +779,9 @@ function McpCard({ server, disabled, open, onToggle, onChange, onRemove }: {
         onPatch={(token, removeToken) => onChange({ token, removeToken })} />
       {server.removeToken && <p role="status" className="field-help">保存设置后会移除访问令牌。</p>}
       {destinationChanged && server.hasToken && !server.removeToken && <p className="field-help">地址已变更，请重新输入新地址对应的访问令牌。</p>}
-      <McpToolPicker server={server} disabled={disabled} onChange={onChange} />
+      <TextField label="允许使用的工具（逗号分隔，留空表示暂不启用）" maxLength={1000} value={server.allowedToolsText}
+        placeholder="如 search_notes, fetch_reference" disabled={disabled}
+        onValue={allowedToolsText => onChange({ allowedToolsText, allowedTools: parseAllowedTools(allowedToolsText) })} />
     </ExpandableCard>
   );
 }

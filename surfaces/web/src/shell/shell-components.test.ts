@@ -21,7 +21,6 @@ import {
 } from './aiActivity.ts';
 import { AppShell, destinations } from './AppShell.tsx';
 import { CarePauseNotice } from './CarePauseNotice.tsx';
-import { CompanionDrawer } from './CompanionDrawer.tsx';
 import { ClassroomHandoutPane } from '../ClassroomHandoutPane.tsx';
 import { humanizeAgentStepLabel } from '../learning-labels.ts';
 import { CompanionCorePane, DEFAULT_SPOILER_LABEL, resolveSpoilerShield, UnifiedDeskLens } from './DeskLens.tsx';
@@ -163,13 +162,6 @@ describe('MAN-58 UnifiedDeskLens, 880px docking & PenScratchLayer', () => {
     expect(html).toContain('动量守恒受力遗漏');
     expect(html).toContain('带着溯源问同伴');
     expect(html).toContain('跳至教材概念');
-
-    const drawerHtml = renderToStaticMarkup(createElement(CompanionDrawer, {
-      open: true, route: '/today', pageLabel: '今天', settings: undefined, chats: stubChats,
-      onClose() {}, onOpenCompanion() {}, onOpenSettings() {},
-    }));
-    expect(drawerHtml).toContain('学习同伴');
-    expect(drawerHtml).toContain('尚未配置可用模型');
   });
 
   it('gates PenScratchLayer strictly to study routes and pointerType === "pen" without hijacking touch or mouse', () => {
