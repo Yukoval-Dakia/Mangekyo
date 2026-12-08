@@ -6,8 +6,8 @@ import {
   type TextbookBlock, type TextbookPage,
 } from './views/textbook-page.ts';
 
-function restoreSelectedBlocks(
-  page: TextbookPage, previous: TextbookPage, blockIds: readonly string[], moveBlockIds: readonly string[],
+export function restoreSelectedBlocks(
+  page: TextbookPage, previous: Pick<TextbookPage, 'blocks'>, blockIds: readonly string[], moveBlockIds: readonly string[],
 ) {
   const selected = new Set(blockIds);
   const before = new Map(previous.blocks.map(block => [block.id, block]));

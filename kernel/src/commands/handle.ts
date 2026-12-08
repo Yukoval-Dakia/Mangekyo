@@ -82,7 +82,7 @@ function checkReplay(command: StoredCommand, request: CommandRequest): CommandRe
   }
   return receipt as CommandReceipt;
 }
-export const findStoredCommand = (query: Pick<Db, 'query'>, learner: LearnerId, id: CommandId) =>
+const findStoredCommand = (query: Pick<Db, 'query'>, learner: LearnerId, id: CommandId) =>
   queryOne<StoredCommand>(query, 'SELECT type, input, state, receipt FROM commands WHERE learner_id=$1 AND id=$2', [learner, id]);
 async function beginCommand(tx: DbTransaction, request: CommandRequest, declaration: CommandDeclaration) {
   await lockLearner(tx, request.learner);
@@ -99,7 +99,7 @@ const insertCommand = (tx: DbTransaction, request: CommandRequest, state: Comman
     learner_id: request.learner, id: request.id, type: request.type,
     input: canonicalJsonString(inputEnvelope(request)), state, receipt: JSON.stringify(receipt), tick,
   });
-export async function insertPendingProposal(tx: DbTransaction, request: CommandRequest): Promise<CommandReceipt> {
+async function insertPendingProposal(tx: DbTransaction, request: CommandRequest): Promise<CommandReceipt> {
   const receipt: CommandReceipt = { commandId: request.id, state: 'proposed', wrote: [], proposals: [request.id] };
   await tx.withLearnerWrite(async tick => {
     await insertCommand(tx, request, 'proposed', receipt, tick);
@@ -230,7 +230,7 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
   };
   const runInTx = (request: CommandRequest, declaration: CommandDeclaration, work: (tx: DbTransaction) => Promise<CommandReceipt>) =>
     db.tx({ learner: request.learner }, async tx => (await beginCommand(tx, request, declaration)) ?? work(tx));
-  const handle = async (request: CommandRequest) => {
+  const execute = async (request: CommandRequest, requireProposal: boolean) => {
     validateRequest(request);
     const command = commands.get(request.type);
     if (!command) {
@@ -241,7 +241,7 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
         throw new Error(`Unknown command: ${request.type}`);
       });
     }
-    if (request.actor === 'companion' && command.declaration.destructive) {
+    if (requireProposal || (request.actor === 'companion' && command.declaration.destructive)) {
       return runInTx(request, command.declaration, async tx => {
         if (isJsonRecord(request.input)) {
           const subjects = [request.input.id, request.input.intakeId, request.input.materialId]
@@ -259,7 +259,8 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
       writeTarget(command, request.type),
     ));
   };
-  return Object.assign(handle, {
+  return Object.assign((request: CommandRequest) => execute(request, false), {
+    propose: (request: CommandRequest) => execute(request, true),
     async decideProposal(
       decision: Omit<CommandRequest, 'actor' | 'input'> & { proposalId: CommandId; selection: Json },
       select: (tx: ReadTransaction, proposedInput: Json) => Promise<Json | null>,
@@ -269,12 +270,13 @@ export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
       validateRequest(request);
       commandId(proposalId);
       const command = commands.get(request.type);
-      if (!command?.declaration.destructive) throw new Error('Command does not support proposals');
+      if (!command) throw new Error('Command does not support proposals');
       return runInTx(request, command.declaration, async tx => {
         const [proposal] = await readCommandProposals(tx, request.type, {}, proposalId);
         if (!proposal) throw new Error('Proposal not found');
         if (proposal.state !== 'pending') throw new Error('Proposal already decided');
         const input = await select(tx, proposal.input);
+        if (input !== null) await validateProposalBasis(tx, { ...request, input });
         const writes = input === null ? [] : await declaredWrites(tx, request, command, input, options.bindCommandRead);
         return commitCommand(tx, request, options, writes, writeTarget(command, request.type), {
           proposalId, state: input === null ? 'rejected' : 'confirmed',

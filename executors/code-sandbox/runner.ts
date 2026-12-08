@@ -18,9 +18,16 @@ async function pythonHarnessSource(): Promise<string> {
   return cachedPythonHarness;
 }
 
-// Restore writability before cleanup without ever following student symlinks:
-// chmod touches directories and regular files only, never a planted symlink.
+// Restore writability before cleanup without ever following student symlinks (A8-05): lstat the
+// root first — a same-UID student can replace its case directory with a symlink before exiting,
+// and chmod/readdir would otherwise retarget the victim tree. Recursion enters real directories only.
 async function removeTree(dir: string): Promise<void> {
+  const root = await lstat(dir).catch(() => null);
+  if (root === null) return;
+  if (!root.isDirectory()) {
+    await rm(dir, { force: true }).catch(() => undefined);
+    return;
+  }
   await chmod(dir, 0o700).catch(() => undefined);
   const entries = await readdir(dir).catch(() => [] as string[]);
   for (const name of entries) {

@@ -112,7 +112,10 @@ describe('frozen assessment values', () => {
       value: { kind: 'text', value: `let s='';for await(const c of process.stdin)s+=c;const v=parseInt(s.trim(),10);console.log(v===2?'4':v);` } }] }, release);
     expect(await evaluateCodeSandboxCriterion(item, criterion, submission)).toMatchObject({ state: 'ungradable' });
     let captured: Parameters<typeof runCodeSandbox>[0] | undefined;
-    const outcome = await evaluateCodeSandboxCriterion(item, criterion, submission, async input => { captured = input; return runCodeSandbox(input); });
+    const outcome = await evaluateCodeSandboxCriterion(item, criterion, submission, async input => {
+      captured = input;
+      return runCodeSandbox({ ...input, allowUnsafeProcessMode: true });
+    });
     expect(captured?.cases).toEqual([{ caseId: 'visible', input: '2' }, { caseId: 'hidden', input: '3' }]);
     expect(outcome).toMatchObject({ state: 'scored', earned: 1 });
     const saved = workbookAssessmentValue(release, submission, [{ outcome }]).result.outcomes[0];
@@ -163,7 +166,7 @@ describe('frozen assessment values', () => {
     const run = async (value: unknown) => {
       const submission = submitOne(release, { kind: 'structured', value });
       const outcome = await evaluateCodeSandboxCriterion(item, criterion, submission, input =>
-        runCodeSandbox({ ...input, language: 'python' }));
+        runCodeSandbox({ ...input, language: 'python', allowUnsafeProcessMode: true }));
       return assessmentResult({ releaseRef, submissionRef, outcomes: [outcome] }, release, submission).outcomes[0];
     };
     const first = await run({ slotAnswers });

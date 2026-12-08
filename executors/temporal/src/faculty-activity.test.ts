@@ -8,7 +8,11 @@ const activityMock = vi.hoisted(() => ({
 
 vi.mock('@temporalio/activity', () => ({
   heartbeat: activityMock.heartbeat,
-  cancellationSignal: () => ({ aborted: activityMock.aborted }) as AbortSignal,
+  cancellationSignal: () => {
+    const controller = new AbortController();
+    if (activityMock.aborted) controller.abort();
+    return controller.signal;
+  },
 }));
 
 import { runWithActivityHeartbeat, withActivityProgressPulse } from './activity-heartbeat.ts';

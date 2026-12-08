@@ -6,7 +6,7 @@ import { Context } from '@temporalio/activity';
 import type { VersioningBehavior } from '@temporalio/common';
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
 import {
-  opaqueApplicationFailure, opaqueCancelledFailure, reportActivityProgress,
+  activeActivitySignal, opaqueApplicationFailure, opaqueCancelledFailure, reportActivityProgress,
   runWithActivityHeartbeat, withActivityProgressPulse,
 } from './activity-heartbeat.ts';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
@@ -58,7 +58,9 @@ export async function activateLocalDeployment(
   }
 }
 
-export const workCancellationSignal = () => Context.current().cancellationSignal;
+// The lease signal is the work abort source: heartbeat-timeout cancellation only reaches an activity
+// through heartbeats, so the stall watchdog's local abort frees a stuck turn before the server retry.
+export const workCancellationSignal = () => activeActivitySignal() ?? Context.current().cancellationSignal;
 export type ExecuteWork = (executionRef: string) => Promise<unknown>;
 
 async function runOpaqueActivity(

@@ -7,14 +7,18 @@ type HeartbeatLease = {
   readonly now: () => number;
   readonly sendHeartbeat: () => void;
   readonly signal: AbortSignal | undefined;
+  stallSignal?: AbortSignal;
 };
+
+/** Abort signal of the in-flight heartbeated activity, including the local stall watchdog (A7-05). */
+export const activeActivitySignal = (): AbortSignal | undefined => activeLease.getStore()?.stallSignal;
 
 const activeLease = new AsyncLocalStorage<HeartbeatLease>();
 
 /** Record forward progress inside an active Temporal activity without attaching business payloads. */
 export function reportActivityProgress(): boolean {
   const lease = activeLease.getStore();
-  if (!lease || lease.signal?.aborted) return false;
+  if (!lease || (lease.stallSignal ?? lease.signal)?.aborted) return false;
   lease.lastProgressAt = lease.now();
   try {
     lease.sendHeartbeat();
@@ -40,11 +44,8 @@ export async function withActivityProgressPulse<T>(
   const intervalMs = Math.max(10, options.intervalMs ?? 12_000);
   reportActivityProgress();
   const timer = setInterval(() => {
-    if (options.signal?.aborted) {
-      clearInterval(timer);
-      return;
-    }
-    reportActivityProgress();
+    if (options.signal?.aborted) clearInterval(timer);
+    else reportActivityProgress();
   }, intervalMs);
   timer.unref();
   try {
@@ -57,25 +58,29 @@ export async function withActivityProgressPulse<T>(
 /**
  * Progress-gated activity heartbeat: renews liveness while progress was reported within
  * `stallTimeoutMs` and not cancelled; stops heartbeating on stall so `heartbeatTimeout` fires.
+ * A stalled lease also aborts locally (A7-05): an activity can only learn of its heartbeat-timeout
+ * cancellation through heartbeats, so a run left in flight would keep holding the model stream
+ * and database transaction while the server retry executes the same work concurrently.
  */
 export async function runWithActivityHeartbeat<T>(
-  run: () => Promise<T>,
+  run: (stallSignal?: AbortSignal) => Promise<T>,
   options: ActivityHeartbeatOptions,
 ): Promise<T> {
   const now = options.now ?? Date.now;
   const sendHeartbeat = options.sendHeartbeat ?? (() => heartbeat());
   const lease: HeartbeatLease = { lastProgressAt: now(), now, sendHeartbeat, signal: options.signal };
   return activeLease.run(lease, async () => {
+    const stall = new AbortController();
+    lease.stallSignal = lease.signal ? AbortSignal.any([lease.signal, stall.signal]) : stall.signal;
     const timer = setInterval(() => {
       if (lease.signal?.aborted || now() - lease.lastProgressAt >= options.stallTimeoutMs) {
+        stall.abort();
         clearInterval(timer);
-        return;
-      }
-      sendHeartbeat();
+      } else sendHeartbeat();
     }, options.intervalMs);
     timer.unref();
     try {
-      return await run();
+      return await run(lease.stallSignal);
     } finally {
       clearInterval(timer);
     }
@@ -103,7 +108,7 @@ export async function runGuardedActivity<T>(
 ): Promise<T> {
   const signal = cancellationSignal();
   try {
-    return await runWithActivityHeartbeat(() => run(signal), {
+    return await runWithActivityHeartbeat(stallSignal => run(stallSignal ?? signal), {
       intervalMs: options.intervalMs, stallTimeoutMs: options.stallTimeoutMs, signal,
     });
   } catch {

@@ -104,13 +104,8 @@ export async function facultyOrchestrator(input: FacultyOrchestratorRequest): Pr
     }
 
     if (decision.status !== 'waiting' || hasWake()) continue;
-    if (decision.recheckAtMs === undefined) {
-      const slowAt = (lastSlowWeek + 1) * weekMs + mondayOffsetMs;
-      await condition(hasWake, Math.max(minimumRecheckDelayMs, slowAt - Date.now()));
-    } else {
-      const slowAt = (lastSlowWeek + 1) * weekMs + mondayOffsetMs;
-      const recheckAt = deferred ? decision.recheckAtMs : Math.min(slowAt, decision.recheckAtMs);
-      await condition(hasWake, Math.max(minimumRecheckDelayMs, recheckAt - Date.now()));
-    }
+    const slowAt = (lastSlowWeek + 1) * weekMs + mondayOffsetMs;
+    const recheckAt = decision.recheckAtMs === undefined ? slowAt : deferred ? decision.recheckAtMs : Math.min(slowAt, decision.recheckAtMs);
+    await condition(hasWake, Math.max(minimumRecheckDelayMs, recheckAt - Date.now()));
   }
 }

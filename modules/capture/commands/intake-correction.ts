@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import {
-  correctIntakeCommand, correctIntakeInput, intakeDocument, intakeFactType,
-  intakeUpdateWrites, materialType, type CorrectIntakeInput, type IntakeExtraction,
+  correctIntakeCommand, correctIntakeInput, correctIntakeExtractionText, intakeUpdateWrites, readEditableIntake,
+  type CorrectIntakeInput, type IntakeExtraction,
 } from '../views/intake-document.ts';
 import { validateStructuredPaperDrafts, type StructuredPaperStudentAnswer } from '../vision-paper-ocr.ts';
 
@@ -33,17 +33,9 @@ export default defineCommand({
   destructive: true,
   schema: { parse: correctIntakeInput },
   write: async (ctx, input) => {
-    const material = await ctx.read.fact(input.materialId, { mode: 'following' });
-    const document = await ctx.read.fact(input.intakeId, { mode: 'following' });
-    if (document.type !== intakeFactType || material.type !== materialType || document.ref.rev !== input.expectedRev) {
-      throw new Error('原文版本已经变更。');
-    }
-    const archived = intakeDocument(document.value);
-    if (archived.materialId.toString() !== input.materialId.toString()) throw new Error('材料标识与交入记录不匹配。');
-    const corrected: IntakeExtraction = 'draftId' in input ? correctAnswer(archived.extraction, input) : {
-      status: 'corrected', method: 'learner', text: input.text, error: null,
-      warnings: ['这段文字由你手动填写或更正。'], pages: null, truncated: false, characterCount: input.text.length,
-    };
-    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction: corrected });
+    const { document, archived, material } = await readEditableIntake(ctx, input, msg => new Error(msg), '原文版本已经变更。');
+    const extraction = 'draftId' in input ? correctAnswer(archived.extraction, input)
+      : correctIntakeExtractionText(archived.extraction, input.text);
+    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction });
   },
 });

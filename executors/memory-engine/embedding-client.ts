@@ -40,6 +40,8 @@ export function resolveLocalEmbeddingConfig(env: NodeJS.ProcessEnv = process.env
   try { parsed = new URL(raw); } catch { return undefined; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
   if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+  // A8-20: never serialize userinfo into the endpoint — coverage/status surfaces would leak credentials.
+  if (parsed.username || parsed.password) return undefined;
   const endpoint = parsed.pathname.endsWith('/embeddings')
     ? parsed.toString()
     : new URL('/v1/embeddings', parsed.origin).toString();
@@ -106,8 +108,21 @@ export async function embedTextsLocal(
       signal: controller.signal,
     });
     if (!res.ok) return undefined;
-    const body = await res.json() as { model?: unknown; data?: Array<{ index?: unknown; embedding?: unknown }> };
-    if (!Array.isArray(body?.data) || !body.data.length) return undefined;
+    // A8-19: a rogue/compromised loopback endpoint must not buffer an unbounded JSON body into the heap.
+    const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+    if (Number(res.headers.get('content-length')) > MAX_RESPONSE_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of res.body ?? []) {
+      size += chunk.byteLength;
+      if (size > MAX_RESPONSE_BYTES) return undefined;
+      chunks.push(chunk);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown; data?: Array<{ index?: unknown; embedding?: unknown }> };
+    if (!Array.isArray(body?.data) || !body.data.length || body.data.length > indexed.length) return undefined;
     const vectors = new Array<readonly number[] | undefined>(texts.length).fill(undefined);
     let validCount = 0;
     for (let i = 0; i < body.data.length; i += 1) {

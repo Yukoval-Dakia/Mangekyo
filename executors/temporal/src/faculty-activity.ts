@@ -43,11 +43,8 @@ export function createFacultyActivity(
       request.cruiseAtMs,
     );
     const decision = await runGuardedActivity(async signal => projectDecision(await advance(forwarded, signal)), {
-      intervalMs,
-      stallTimeoutMs,
-      cancelLabel: 'Faculty cruise cancelled',
-      failureMessage: 'Faculty activity failed',
-      failureType: 'FacultyAdvanceFailed',
+      intervalMs, stallTimeoutMs,
+      cancelLabel: 'Faculty cruise cancelled', failureMessage: 'Faculty activity failed', failureType: 'FacultyAdvanceFailed',
     });
     if (decision === undefined) {
       throw opaqueApplicationFailure('Faculty activity failed', 'InvalidFacultyDecision', true);
@@ -67,11 +64,8 @@ export function createFacultyChildActivity(
       throw opaqueApplicationFailure('Faculty activity failed', 'InvalidExecutionRef', true);
     }
     await runGuardedActivity(signal => run(executionRef, signal), {
-      intervalMs,
-      stallTimeoutMs,
-      cancelLabel: 'Faculty child cancelled',
-      failureMessage: 'Faculty activity failed',
-      failureType: 'FacultyChildFailed',
+      intervalMs, stallTimeoutMs,
+      cancelLabel: 'Faculty child cancelled', failureMessage: 'Faculty activity failed', failureType: 'FacultyChildFailed',
     });
   };
 }

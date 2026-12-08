@@ -2,6 +2,7 @@ import {
   isRecord, listLiveFactRows, manifestFactInputs, parseManifest, queryRetrievalEmbeddings,
   queryRetrievalIndexText, readRetrievalStalenessState, revalidateManifest,
 } from '@mangekyo/kernel';
+import { normalizeVector } from './embedding-client.ts';
 import {
   coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval, type RankingCandidate, type Tier,
 } from './ranking.ts';
@@ -84,8 +85,10 @@ async function querySemanticLane(
   embedding: RetrievalPorts['embedding'] | undefined,
   pgvec: { schema: string | null; hasIterativeScan: boolean },
 ): Promise<{ rows: IndexCandidate[]; hnswUsed: boolean }> {
-  if (!embedding?.vector.length) return { rows: [], hnswUsed: false };
-  const vec = embedding.vector;
+  // A8-17: normalizeVector rejects zero/non-finite vectors — cosine distance over a zero vector is
+  // NaN and would silently corrupt HNSW order and the cold-pool puncture threshold.
+  const vec = embedding ? normalizeVector(embedding.vector) : undefined;
+  if (!embedding || !vec) return { rows: [], hnswUsed: false };
   const { rows, hnswUsed } = await queryRetrievalEmbeddings(asReadTx(tx), {
     now, held, model: embedding.model, vector: vec, pgvec, hnswLimit: 56, fallbackLimit: 96,
   });

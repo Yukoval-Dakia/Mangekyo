@@ -384,8 +384,7 @@ export function projectIntakeFacts(
   const material = materialFact.schema.parse(materialValue);
   const document = intakeDocument(documentValue);
   if (document.materialId.toString() !== materialId) throw new RequestError(404, '这份材料的交入记录不匹配。');
-  const metadata = projectIntakeMetadata(document, material, documentRev, documentPurpose);
-  return document.learnerNote === undefined ? metadata : { ...metadata, learnerNote: document.learnerNote };
+  return projectIntakeMetadata(document, material, documentRev, documentPurpose);
 }
 const intakeEraseCommands = [
   captureIntakeCommand, correctIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,
@@ -428,12 +427,12 @@ export function isExpectedCloudCompletion(
     && [documentRef, materialRef].every(t => changes.some(c => c.kind === 'correct' && c.ref.id === t.id && c.ref.rev === t.rev + 1));
 }
 export function prepareIntakeCorrection(input: IntakeCorrectInput, intakeIdFor: (id: FactId) => FactId) {
-  const materialId = factId(input.materialId as string);
-  const { expectedRev, draftId, partId, text } = input;
-  const data = wrapRequestError(
-    () => correctIntakeInput({ materialId, intakeId: intakeIdFor(materialId), expectedRev, draftId, partId, text }), '更正无效。',
-  );
-  return { materialId, requestId: clientRequest(input.requestId), data };
+  const requestId = clientRequest(input.requestId);
+  return wrapRequestError(() => {
+    const materialId = factId(input.materialId as string);
+    const { expectedRev, draftId, partId, text } = input;
+    return { materialId, requestId, data: correctIntakeInput({ materialId, intakeId: intakeIdFor(materialId), expectedRev, draftId, partId, text }) };
+  }, '更正无效。');
 }
 export function prepareIntakeVisionRetry(input: IntakeRetryVisionInput, intakeIdFor: (id: FactId) => FactId) {
   const requestId = clientRequest(input.requestId);

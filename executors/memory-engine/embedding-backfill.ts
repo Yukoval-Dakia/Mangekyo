@@ -1,10 +1,7 @@
 /**
- * Asynchronous embedding indexer & automatic model-switch backfill for `retrieval_embeddings`.
- *
- * Reads authorized searchable text directly from `retrieval_index` (which is already
- * maintained fail-closed by kernel triggers against retractions, tombstones, and purpose
- * revocation) and populates `(learner_id, fact_id, rev, model, dim, vec)` for the active
- * local embedding model. Old model rows coexist safely under the `(..., model)` primary key.
+ * Asynchronous embedding indexer for `retrieval_embeddings`: reads authorized searchable text from
+ * `retrieval_index` (maintained fail-closed by kernel triggers) and populates
+ * `(learner_id, fact_id, rev, model, dim, vec)` for the active local model; old model rows coexist.
  */
 import {
   readEmbeddingCoverageRows, readPendingEmbeddingRows, upsertRetrievalEmbeddings, type DbQuery,
@@ -78,12 +75,16 @@ export async function syncRetrievalEmbeddings(
   const maxItems = Math.max(batchSize, Math.min(20_000, Math.round(options?.maxItems ?? 5000)));
   let indexed = 0;
   let actualDim: number | null = cfg.dimensions ?? null;
-  let actualModel = cfg.model;
+  const actualModel = cfg.model;
 
+  const finish = async (ok: boolean) => ({
+    configured: true, ok, model: actualModel, dim: actualDim, indexed,
+    remaining: (await readEmbeddingCoverage(db, learner, options?.env)).missingForActive,
+  });
   while (indexed < maxItems) {
     const limit = Math.min(batchSize, maxItems - indexed);
     const rows = await readPendingEmbeddingRows(asDbQuery(db), learner, {
-      model: actualModel,
+      model: cfg.model,
       dim: cfg.dimensions ?? null,
       limit,
     });
@@ -97,15 +98,13 @@ export async function syncRetrievalEmbeddings(
         inputType: 'document',
       },
     );
-    if (!batch) {
-      const cov = await readEmbeddingCoverage(db, learner, options?.env);
-      return { configured: true, ok: false, model: actualModel, dim: actualDim, indexed, remaining: cov.missingForActive };
-    }
-    actualModel = batch.model;
-
+    // A8-18: pin storage/lookup to the configured model & dimension — a provider reporting a
+    // different model/length must not mint rows that stay pending and re-embed forever.
+    if (!batch || batch.model !== cfg.model) return finish(false);
+    const batchDim = batch.vectors.find(vec => vec?.length)?.length;
     const toUpsert = rows.flatMap((row, i) => {
       const vec = batch.vectors[i];
-      if (!vec?.length) return [];
+      if (!vec?.length || vec.length !== batchDim || (cfg.dimensions !== undefined && vec.length !== cfg.dimensions)) return [];
       actualDim = vec.length;
       return [{ factId: row.factId, rev: row.rev, model: actualModel, vec }];
     });
@@ -114,8 +113,7 @@ export async function syncRetrievalEmbeddings(
     if (rows.length < limit || batchInserted === 0) break;
   }
 
-  const cov = await readEmbeddingCoverage(db, learner, options?.env);
-  return { configured: true, ok: true, model: actualModel, dim: actualDim, indexed, remaining: cov.missingForActive };
+  return finish(true);
 }
 
 export function createEmbeddingSyncScheduler(
@@ -130,9 +128,7 @@ export function createEmbeddingSyncScheduler(
 ) {
   const debounceMs = Math.max(50, options?.debounceMs ?? 600);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let running = false;
-  let rerun = false;
-  let stopped = false;
+  let running = false, rerun = false, stopped = false;
 
   const run = async () => {
     if (stopped || running) {

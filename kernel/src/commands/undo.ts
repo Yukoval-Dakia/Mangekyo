@@ -19,7 +19,7 @@ export type UndoCommandReceipt = CommandReceipt & Readonly<{
 }>;
 type UndoRevRow = Readonly<{
   fact_id: FactId; rev: number; kind: 'value' | 'retraction'; fact_type: string; current_rev: number; sticky: boolean;
-  purpose: readonly string[]; prior_kind: 'value' | 'retraction' | null; prior_data: unknown;
+  author: string; purpose: readonly string[]; prior_kind: 'value' | 'retraction' | null; prior_data: Json;
   prior_purpose: readonly string[] | null; prior_sticky: boolean | null;
 }>;
 export async function undoCommand(db: Db, input: UndoCommandInput): Promise<UndoCommandReceipt> {
@@ -62,7 +62,7 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     const receiptIds = Array.isArray(rawWrote) ? rawWrote.map(e => e?.id).filter((v): v is string => typeof v === 'string') : [];
     const written = await queryRows<UndoRevRow>(
       tx,
-      `SELECT r.fact_id, r.rev, r.kind, f.type AS fact_type, f.current_rev, f.sticky, f.purpose,
+      `SELECT r.fact_id, r.rev, r.kind, r.author, f.type AS fact_type, f.current_rev, f.sticky, f.purpose,
               p.kind AS prior_kind, p.data AS prior_data, p.purpose AS prior_purpose, p.sticky AS prior_sticky
        FROM fact_revs r JOIN facts f ON (f.learner_id, f.id)=(r.learner_id, r.fact_id)
        LEFT JOIN fact_revs p ON (p.learner_id, p.fact_id, p.rev)=
@@ -76,13 +76,16 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     if (missingId) throw new Error(`Fact does not exist: ${missingId}`);
     const grouped = new Map<FactId, { hi: UndoRevRow; lo: UndoRevRow }>();
     for (const row of written) {
+      if (input.actor === 'companion') {
+        if (row.sticky) throw new Error(`Companion cannot undo sticky fact: ${row.fact_id}`);
+        if (row.author !== 'companion') throw new Error(`Companion cannot undo another author's revision: ${row.fact_id}`);
+      }
       const entry = grouped.get(row.fact_id);
       if (entry) entry.lo = row;
       else grouped.set(row.fact_id, { hi: row, lo: row });
     }
     const plans = [...grouped.entries()].map(([id, { hi, lo }]) => {
       if (hi.current_rev !== hi.rev) throw new Error(`Fact revision conflict: ${id}`);
-      if (input.actor === 'companion' && hi.sticky) throw new Error(`Companion cannot undo sticky fact: ${id}`);
       const base = { id, factType: hi.fact_type, expectedRev: hi.current_rev };
       if (lo.rev === 1) {
         return {
@@ -91,10 +94,9 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
         };
       }
       if (!lo.prior_kind || !lo.prior_purpose || lo.prior_sticky === null) throw new Error(`Prior fact revision missing: ${id}`);
-      const raw = typeof lo.prior_data === 'string' ? JSON.parse(lo.prior_data) : lo.prior_data;
       const changeKind: FactChange['kind'] = lo.prior_kind === 'retraction' ? 'retract' : hi.kind === 'retraction' ? 'create' : 'correct';
       return {
-        ...base, kind: lo.prior_kind, data: lo.prior_kind === 'retraction' ? null : (raw as Json),
+        ...base, kind: lo.prior_kind, data: lo.prior_data,
         purpose: lo.prior_purpose, sticky: lo.prior_sticky, changeKind,
       };
     });

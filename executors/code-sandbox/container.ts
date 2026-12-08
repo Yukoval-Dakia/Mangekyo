@@ -48,14 +48,8 @@ export function buildContainerRunArgs(options: {
 export function removeDockerContainer(containerName: string): Promise<void> {
   return new Promise(resolve => {
     const child = spawn('docker', ['rm', '-f', containerName], { stdio: 'ignore', env: dockerEnv() });
-    const done = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve();
-    }, 3_000);
+    const done = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 3_000);
     timer.unref();
     child.once('error', done);
     child.once('close', done);
@@ -84,12 +78,9 @@ export function runDockerCommand(options: {
       resolve({ kind: 'unavailable' });
       return;
     }
-    let settled = false;
-    let timedOut = false;
-    let overflow = false;
+    let settled = false, timedOut = false, overflow = false;
     let cleanup: Promise<void> | undefined;
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
+    const stdout: Buffer[] = [], stderr: Buffer[] = [];
     const finish = (outcome: DockerCommandOutcome) => {
       if (settled) return;
       settled = true;
@@ -115,10 +106,7 @@ export function runDockerCommand(options: {
         chunks.push(chunk);
       });
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      stop({ kind: 'timeout' });
-    }, options.timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; stop({ kind: 'timeout' }); }, options.timeoutMs);
     attach(child.stdout, options.maxStdoutBytes, stdout);
     attach(child.stderr, options.maxStderrBytes, stderr);
     child.once('error', () => {

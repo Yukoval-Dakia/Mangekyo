@@ -67,10 +67,11 @@ export async function recordCompletedEffect(tx: DbTransaction, tick: Tick, recor
 }
 export async function upsertCompletedEffect(tx: DbTransaction, tick: Tick, spec: CompletedEffectSpec) {
   const row = completedEffectRow(tx.learner, tick, spec), cols = Object.keys(row);
-  await tx.query(`INSERT INTO effects (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')})
+  const { rowCount } = await tx.query(`INSERT INTO effects (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')})
     ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label) DO UPDATE SET result=EXCLUDED.result, state='done',
-      ended_tick=EXCLUDED.ended_tick, input_digest=EXCLUDED.input_digest, input=COALESCE(EXCLUDED.input, effects.input)`,
+      ended_tick=EXCLUDED.ended_tick, input=COALESCE(effects.input, EXCLUDED.input) WHERE effects.input_digest=EXCLUDED.input_digest`,
   Object.values(row));
+  if (rowCount === 0) throw new EffectIdentityMismatch('Effect identity already used with different input');
 }
 export async function deleteSessionEffects(tx: DbQuery & Readonly<{ learner?: string }>, filter: SessionEffectFilter): Promise<number> {
   const learner = filter.learner ?? tx.learner;

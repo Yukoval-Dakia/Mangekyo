@@ -8,7 +8,7 @@ import { isRecord } from '@mangekyo/kernel';
 const VAULT_VERSION = 0x01, IV_BYTES = 12, TAG_BYTES = 16, KEY_BYTES = 32, HEADER_BYTES = 1 + IV_BYTES + TAG_BYTES;
 const ticketPattern = /^write\.lock\.([1-9]\d*)\.[a-f0-9-]+$/;
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
-const isExists = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === 'EEXIST';
+export const isNoMasterKey = (error: unknown): boolean => error instanceof Error && error.message === 'Vault master key missing';
 function unlinkQuiet(filePath: string): void {
   try { unlinkSync(filePath); } catch (error) { if (!isMissing(error)) throw error; }
 }
@@ -17,17 +17,16 @@ function writePrivateFile(filePath: string, data: Buffer | string): void {
   try { chmodSync(filePath, 0o600); } catch { /* non-POSIX */ }
 }
 
-function processGone(pid: number): boolean {
-  try { process.kill(pid, 0); return false; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-}
-
 function inspectTicket(folder: string, name: string, staleMs: number) {
   try {
     const filePath = join(folder, name);
     const owner = ticketPattern.exec(name)?.[1];
     const ticket = readFileSync(filePath, 'utf8');
-    if (owner ? processGone(Number(owner)) : Date.now() - statSync(filePath).mtimeMs >= staleMs) {
+    let gone = false;
+    if (owner) {
+      try { process.kill(Number(owner), 0); } catch (error) { gone = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+    }
+    if (owner ? gone : Date.now() - statSync(filePath).mtimeMs >= staleMs) {
       unlinkSync(filePath);
       return undefined;
     }
@@ -74,14 +73,6 @@ function safeNamespace(namespace: string): string {
   return cleaned.replaceAll(':', '__');
 }
 
-function parseEnvMasterKey(raw: string | undefined): Buffer | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  const decoded = /^[0-9a-f]{64}$/i.test(trimmed) ? Buffer.from(trimmed, 'hex') : Buffer.from(trimmed, 'base64');
-  if (decoded.byteLength !== KEY_BYTES) throw new Error('MANGEKYO_VAULT_MASTER_KEY must decode to 32 bytes');
-  return decoded;
-}
-
 export function resolveVaultDir(overrideDir?: string): string {
   if (overrideDir) return overrideDir;
   if (process.env.MANGEKYO_VAULT_DIR?.trim()) return process.env.MANGEKYO_VAULT_DIR.trim();
@@ -114,8 +105,12 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
 
   function loadOrCreateKey(createIfMissing: boolean): Buffer | null {
     if (options.masterKey) return options.masterKey;
-    const fromEnv = parseEnvMasterKey(process.env.MANGEKYO_VAULT_MASTER_KEY);
-    if (fromEnv) return fromEnv;
+    const raw = process.env.MANGEKYO_VAULT_MASTER_KEY?.trim();
+    if (raw) {
+      const decoded = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
+      if (decoded.byteLength !== KEY_BYTES) throw new Error('MANGEKYO_VAULT_MASTER_KEY must decode to 32 bytes');
+      return decoded;
+    }
     try { return readKeyFile(); } catch (error) {
       if (!isMissing(error)) throw error;
       if (!createIfMissing) return null;
@@ -125,7 +120,7 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
         writePrivateFile(keyFile, fresh);
         return fresh;
       } catch (writeErr) {
-        if (isExists(writeErr)) return readKeyFile();
+        if ((writeErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') return readKeyFile();
         throw writeErr;
       }
     }
@@ -163,10 +158,11 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
   const deleteSync = (namespace: string): void => unlinkQuiet(fileFor(namespace));
 
   function resolveSecretSync(namespace: string, field: string, envFallbacks: readonly string[] = [], aadScope?: string): string | undefined {
+    // A8-24: fail closed on vault tampering; never fall back to env on AEAD/format errors.
     try {
       const val = getSync<Record<string, unknown>>(namespace, aadScope)?.[field];
       if (typeof val === 'string' && val.trim()) return val.trim();
-    } catch { /* fall through to env fallback */ }
+    } catch (error) { if (!isNoMasterKey(error)) throw error; }
     return envFallbacks.map(name => process.env[name]?.trim()).find(Boolean);
   }
 
