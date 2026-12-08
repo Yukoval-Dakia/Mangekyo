@@ -26,7 +26,7 @@ const idField = factIdParser(() => new Error('课堂引用无效。'));
 
 export function classroomStart(raw: Record<string, unknown>) {
   const { topic, minutes = 20, currentObject, studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion } = raw;
-  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 5 || minutes > 90) throw new Error('课堂时长须为 5 到 90 分钟。');
+  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 3 || minutes > 90) throw new Error('课堂时长须为 3 到 90 分钟。');
   if (currentObject !== undefined && Object.keys(object(currentObject)).length !== 3) throw new Error('当前学习对象须包含类型、ID 和版本。');
   if ((templateId === undefined) !== (templateVersion === undefined)) throw new Error('学法模板标识与版本必须同时提供。');
   if (templateId !== undefined && (typeof templateId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(templateId) || !isPositiveRevision(templateVersion))) {
