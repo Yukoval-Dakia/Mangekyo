@@ -72,6 +72,21 @@ const EFFORT_LABELS: Record<string, string> = {
   xhigh: 'xhigh · 很高', max: 'max · 最高', ultra: 'ultra · 极限',
 };
 
+const PRIVATE_HOST_RE = /^(localhost|127\.|0\.0\.0\.0|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|host\.docker\.internal|[^.:]+\.internal)/i;
+
+/** 对外展示简洁服务名，不把内部 Docker 网关地址或内网主机名直接暴露给学生。 */
+export function friendlyServiceHost(baseUrl: string): string {
+  const trimmed = baseUrl.trim();
+  if (!trimmed) return '未填写地址';
+  try {
+    const { hostname } = new URL(trimmed);
+    if (PRIVATE_HOST_RE.test(hostname) || !hostname.includes('.')) return '本机 / 内网服务';
+    return hostname;
+  } catch {
+    return PRIVATE_HOST_RE.test(trimmed) ? '本机 / 内网服务' : '自定义服务';
+  }
+}
+
 export const newLocalId = (prefix: string) => `${prefix}-${requestId()}`;
 export const sameEndpoint = (left: string, right: string) =>
   left.trim().replace(/\/+$/, '') === right.trim().replace(/\/+$/, '');

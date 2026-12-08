@@ -1,10 +1,8 @@
 import { Icon } from '../icons';
 import { forTask, taskLabels, type ModelTask } from '../model-route';
-import { ResearchSettings } from '../research';
 import { callModelName, callRoutingDetails, type AiActivity } from '../shell/aiActivity';
 import { Button, EmptyState, SurfaceCard } from '../ui';
 import { useResource } from '../workspace';
-import { FacultyDeskCard } from './FacultyDeskCard';
 import type { ModelBudgetPanelProps } from './types';
 
 export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelProps) {
@@ -59,11 +57,6 @@ export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelP
           </ul>
         </SurfaceCard>
       )}
-      <FacultyDeskCard />
-      <SurfaceCard as="article" tone="lowest" className="me-v2-subcard" aria-labelledby="me-v2-background">
-        <div className="me-v2-card-head"><h2 id="me-v2-background">后台主动整理</h2></div>
-        <ResearchSettings />
-      </SurfaceCard>
     </div>
   );
 }

@@ -1,12 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { CloudTtsSettings } from './CloudTtsSettings';
 import { Icon } from './icons';
 import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
 import { writeStoredVisualMode } from './presentation/visual-mode';
 import {
-  allEnabledModels, DEFAULT_CAPS, draftFromSettings, effortChoicesFor, formatEffortOption, formatTokenCount, modelTargets,
-  newLocalId, newMcpServer, newVendor, parseAllowedTools, remoteReasoningLevelsFor, sameEndpoint, settingsPayload,
+  allEnabledModels, DEFAULT_CAPS, draftFromSettings, effortChoicesFor, formatEffortOption, formatTokenCount, friendlyServiceHost,
+  modelTargets, newLocalId, newMcpServer, newVendor, parseAllowedTools, remoteReasoningLevelsFor, sameEndpoint, settingsPayload,
   tokenConfigured, validateSettingsDraft, VENDOR_PRESETS, vendorKeyConfigured, withUpdatedVendors,
   type McpDraft, type SettingsDraft, type VendorDraft, type VendorModelDraft,
 } from './settings-draft';
@@ -17,7 +17,6 @@ import { loadWorkspaceProviders, updateWorkspaceProvider, type WorkspaceProvider
 import './settings.css';
 
 export const SETTINGS_SAVED_EVENT = 'mangekyo:settings-saved';
-const NotionSettings = lazy(() => import('./notion-settings').then(m => ({ default: m.NotionSettings })));
 const SECTIONS = [
   { id: 'models', label: '模型配置', icon: 'activity' }, { id: 'tts', label: '云端语音', icon: 'mic' },
   { id: 'vendors', label: '供应商', icon: 'chat' }, { id: 'search', label: '联网搜索', icon: 'search' },
@@ -170,6 +169,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
   const [saving, setSaving] = useState(false);
   const [access, setAccess] = useState<AccessState>({ attempt: 0, error: '', busy: false });
   const [approvedDraft, setApprovedDraft] = useState<SettingsDraft>();
+  const [connTest, setConnTest] = useState<{ busy: boolean; forId: string; text: string; ok: boolean }>({ busy: false, forId: '', text: '', ok: false });
   const [error, setError] = useState('');
 
   const dirty = useMemo(() => Boolean(draft && original && JSON.stringify(draft) !== JSON.stringify(original)), [draft, original]);
@@ -255,6 +255,30 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     ),
   );
 
+  async function testConnection(model: (typeof enabledModels)[number]) {
+    if (connTest.busy || saving) return;
+    const vendor = draft?.vendors.find(v => v.id === model.vendorId);
+    setConnTest({ busy: true, forId: model.id, text: '', ok: false });
+    try {
+      const result = await api<DiscoverModelsResponse>('/settings/models', {
+        method: 'POST',
+        body: {
+          vendorId: vendor?.id, id: model.id, baseUrl: model.baseUrl.trim(), protocol: model.protocol,
+          ...(vendor?.apiKey.trim() ? { apiKey: vendor.apiKey.trim() } : {}),
+        },
+      });
+      setConnTest({
+        busy: false, forId: model.id, ok: true,
+        text: result.models.length ? `连接正常，服务返回 ${result.models.length} 个可用模型。` : '连接正常，但服务返回了空的模型列表。',
+      });
+    } catch (failure) {
+      setConnTest({
+        busy: false, forId: model.id, ok: false,
+        text: failure instanceof ApiError ? failure.message : '连接测试未通过，请核对地址与密钥。',
+      });
+    }
+  }
+
   function updateTaskRoute(task: ModelTask, nextId: string) {
     if (!draft) return;
     const routes = patchRecord(draft.routes, task, nextId);
@@ -297,7 +321,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
   const renderRecipient = ({ model, current }: (typeof recipients)[number]) => (
     <div key={model.id} className="settings-card"><div className="settings-card-body settings-card-body--plain">
       <p><strong>{model.vendorName} · {model.model}</strong> · {access.providers ? (current?.authorized ? '已开放' : '未开放') : '访问状态待读取'}</p>
-      <small>{model.baseUrl}</small>
+      <small>{friendlyServiceHost(model.baseUrl)}</small>
       {current && (access.confirm === current && !current.authorized ? (
         <div>
           <p>允许 {model.vendorName} 的 {model.model} 使用已开放的学习材料？</p>
@@ -338,6 +362,16 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
               })} />
             </Field>
           )}
+          {activeModel && (
+            <div className="settings-conn-test">
+              <SmBtn v="tonal" disabled={saving} loading={connTest.busy && connTest.forId === activeModel.id}
+                onClick={() => void testConnection(activeModel)}>测试连接</SmBtn>
+              <span className="field-help">{friendlyServiceHost(activeModel.baseUrl)}</span>
+              {connTest.forId === activeModel.id && connTest.text && (
+                <p className={connTest.ok ? 'field-help' : 'error-text'} role="status">{connTest.text}</p>
+              )}
+            </div>
+          )}
         </div></div>
         <div className="settings-subsection">
           <h4>可用学习材料</h4>
@@ -356,40 +390,42 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
             </Field>
           )}
         </div>
-        <div className="settings-subsection">
-          <h4>按场景分配模型与思考等级</h4>
-          <p className="field-help">覆盖全部 8 类 AI 场景，可为每个场景单独指定模型与思考等级；思考档位直接按所选模型的远程能力动态提供。</p>
-          <div className="settings-list">
-            {(Object.keys(taskLabels) as ModelTask[]).map(task => {
-              const assignedId = draft.routes?.[task] ?? '';
-              const effectiveModel = (assignedId ? enabledModels.find(m => m.id === assignedId) : activeModel) ?? activeModel;
-              const effortInfo = remoteReasoningLevelsFor(effectiveModel);
-              const taskEffort = draft.routeEfforts?.[task] ?? '';
-              return (
-                <div className="settings-route-card" key={task}>
-                  <div className="settings-route-meta">
-                    <strong id={`settings-route-label-${task}`}>{taskLabels[task]}</strong><small>{taskDescriptions[task]}</small>
+        <Disclosure className="settings-disclosure" variant="inline"
+          summary="高级 · 分场景覆盖（为不同学习任务单独指派模型与思考等级）">
+          <div className="settings-subsection">
+            <p className="field-help">默认全部场景跟随上方默认模型；仅在确有差异需求时再展开覆盖，思考档位按所选模型的远程能力动态提供。</p>
+            <div className="settings-list">
+              {(Object.keys(taskLabels) as ModelTask[]).map(task => {
+                const assignedId = draft.routes?.[task] ?? '';
+                const effectiveModel = (assignedId ? enabledModels.find(m => m.id === assignedId) : activeModel) ?? activeModel;
+                const effortInfo = remoteReasoningLevelsFor(effectiveModel);
+                const taskEffort = draft.routeEfforts?.[task] ?? '';
+                return (
+                  <div className="settings-route-card" key={task}>
+                    <div className="settings-route-meta">
+                      <strong id={`settings-route-label-${task}`}>{taskLabels[task]}</strong><small>{taskDescriptions[task]}</small>
+                    </div>
+                    <div className="settings-route-controls">
+                      <select aria-labelledby={`settings-route-label-${task}`} value={assignedId}
+                        onChange={e => updateTaskRoute(task, e.target.value)}>
+                        <option value="">跟随默认 · {activeModel ? `${activeModel.vendorName} / ${activeModel.model}` : ''}</option>
+                        <VendorModelOptions draft={draft} />
+                      </select>
+                      <select className="settings-route-effort" aria-label={`${taskLabels[task]}思考等级`}
+                        value={effortInfo.supported ? taskEffort : ''} disabled={saving || !effortInfo.supported}
+                        onChange={e => setDraft({ ...draft, routeEfforts: patchRecord(draft.routeEfforts, task, e.target.value) })}>
+                        {!effortInfo.supported ? <option value="">无思考档位</option> : <>
+                          <option value="">跟随模型默认（{effectiveModel ? formatEffortOption(effectiveModel.reasoningEffort) : '默认'}）</option>
+                          {effortChoicesFor(effectiveModel, taskEffort).map(e => <option key={e} value={e}>{formatEffortOption(e)}</option>)}
+                        </>}
+                      </select>
+                    </div>
                   </div>
-                  <div className="settings-route-controls">
-                    <select aria-labelledby={`settings-route-label-${task}`} value={assignedId}
-                      onChange={e => updateTaskRoute(task, e.target.value)}>
-                      <option value="">跟随默认 · {activeModel ? `${activeModel.vendorName} / ${activeModel.model}` : ''}</option>
-                      <VendorModelOptions draft={draft} />
-                    </select>
-                    <select className="settings-route-effort" aria-label={`${taskLabels[task]}思考等级`}
-                      value={effortInfo.supported ? taskEffort : ''} disabled={saving || !effortInfo.supported}
-                      onChange={e => setDraft({ ...draft, routeEfforts: patchRecord(draft.routeEfforts, task, e.target.value) })}>
-                      {!effortInfo.supported ? <option value="">无思考档位</option> : <>
-                        <option value="">跟随模型默认（{effectiveModel ? formatEffortOption(effectiveModel.reasoningEffort) : '默认'}）</option>
-                        {effortChoicesFor(effectiveModel, taskEffort).map(e => <option key={e} value={e}>{formatEffortOption(e)}</option>)}
-                      </>}
-                    </select>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </Disclosure>
       </>}
     </Section>
   );
@@ -470,13 +506,6 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                 {section === 'tools' && toolsSection}
               </fieldset>
             </form>
-          )}
-          {draft && section === 'tools' && (
-            <section className="settings-section settings-connector-notion" aria-label="Notion 连接器">
-              <div className="settings-subsection"><h4>Notion 知识库连接器</h4>
-                <p className="field-help">连接你的 Notion 页面或数据库作为只读参考来源，变更会即时保存。</p></div>
-              <Suspense fallback={<p className="field-help" role="status">正在加载 Notion 连接器…</p>}><NotionSettings /></Suspense>
-            </section>
           )}
         </div>
       </div>
@@ -664,7 +693,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
     <ExpandableCard open={open} closedLabel="配置与筛选" disabled={disabled} onToggle={onToggle}
       removeLabel={canRemove ? '移除供应商' : undefined} onRemove={canRemove ? onRemove : undefined}
       head={<div className="settings-vendor-summary">
-        <strong>{vendor.name || '未命名供应商'}</strong><small>{vendor.baseUrl || '待填写接口地址'}</small>
+        <strong>{vendor.name || '未命名供应商'}</strong><small>{vendor.baseUrl.trim() ? friendlyServiceHost(vendor.baseUrl) : '待填写接口地址'}</small>
       </div>}
       badges={<>
         <Chip tone={vendor.models.length > 0 ? 'sage' : 'amber'}>已选 {vendor.models.length} 个模型</Chip>
