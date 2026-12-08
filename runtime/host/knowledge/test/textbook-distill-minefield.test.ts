@@ -146,6 +146,86 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
     }, { postgres: false });
   }, 20_000);
 
+  it('MAN-74 persists classroom L1 undo across openTextbook restart via kernel undoCommand and rejects tampered tokens', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const content = await studioModule('content');
+      const hooks = createStudioCommandHooks();
+      const firstInstance = openTextbook(db, content, hooks);
+
+      const created = await firstInstance.create({
+        learner: studioLearner,
+        requestId: 'man74-tb-create',
+        clientEditSeq: 1,
+        purpose: ['storage', 'teaching'],
+        page: {
+          title: '牛顿定律活教材',
+          blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '惯性定律原始内容' } }],
+        },
+      });
+
+      const distilled = await firstInstance.distillBlock({
+        learner: studioLearner,
+        pageId: created.id,
+        classroomId: 'cls-man74',
+        requestId: 'man74-distill-01',
+        nowIso: '2026-12-08T10:00:00.000Z',
+        preExamCalmShield: false,
+        items: [
+          {
+            id: 'c1',
+            kind: 'explanation',
+            targetBlockId: 'b1',
+            operation: 'replace',
+            body: { kind: 'text', text: '课堂 L1 精炼内容（重启后应可原子撤回）' },
+            summary: 'L1 更新',
+          },
+        ],
+      });
+      expect(distilled.undoToken).toMatch(/^undo:classroom-patch:/);
+
+      // Simulate full host restart: brand new openTextbook instance sharing only PostgreSQL db
+      const restartedInstance = openTextbook(db, content, hooks);
+
+      // Tampering with expiresAt inside token must be rejected
+      const tokenParts = distilled.undoToken!.split(':');
+      const tampered = [...tokenParts.slice(0, 3), String(Number(tokenParts[3]) + 60_000), tokenParts[4]].join(':');
+      await expect(
+        restartedInstance.undo({ learner: studioLearner, id: created.id, nowIso: '2026-12-08T10:00:05.000Z' }, tampered),
+      ).rejects.toMatchObject({ status: 400 });
+
+      // Expired 10s window still rejected after restart
+      await expect(
+        restartedInstance.undo({ learner: studioLearner, id: created.id, nowIso: '2026-12-08T10:00:11.000Z' }, distilled.undoToken),
+      ).rejects.toMatchObject({ status: 409 });
+
+      // Within 10s window, restarted host atomically reverts via kernel undoCommand
+      const reverted = await restartedInstance.undo(
+        { learner: studioLearner, id: created.id, nowIso: '2026-12-08T10:00:06.000Z' },
+        distilled.undoToken,
+      );
+      expect(reverted).toMatchObject({ status: 'reverted', restoredBlockIds: ['b1'] });
+      const afterUndo = await restartedInstance.get({ learner: studioLearner, id: created.id, purpose: 'storage' });
+      expect(afterUndo.kind === 'textbook' && afterUndo.blocks.find(b => b.id === 'b1')?.body).toEqual({
+        kind: 'text',
+        text: '惯性定律原始内容',
+      });
+
+      // Verify kernel commands table recorded atomic undoCommand transition
+      const l1CmdId = tokenParts[2]!;
+      const { rows: [cmd] } = await db.query<{ state: string; undo_command_id: string | null }>(
+        'SELECT state, undo_command_id FROM commands WHERE learner_id=$1 AND id=$2',
+        [studioLearner, l1CmdId],
+      );
+      expect(cmd?.state).toBe('undone');
+      expect(cmd?.undo_command_id).toBeTruthy();
+      const { rows: [undoRow] } = await db.query<{ type: string; state: string }>(
+        'SELECT type, state FROM commands WHERE learner_id=$1 AND id=$2',
+        [studioLearner, cmd!.undo_command_id!],
+      );
+      expect(undoRow).toEqual({ type: 'kernel.undoCommand', state: 'done' });
+    }, { postgres: false });
+  }, 20_000);
+
   it('readTextbookMinefield loads real verified mistakeCrystals and decaying pulse pitfalls from database', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const [content, companion] = await Promise.all([studioModule('content'), studioModule('companion')]);

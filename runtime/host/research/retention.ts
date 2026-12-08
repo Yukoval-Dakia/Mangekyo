@@ -329,18 +329,16 @@ async function authorizedRetention<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export function studioPythonRetentionDerive(host?: PythonDeriverHost): Parameters<typeof evaluateFrozenRetention>[2] {
+export function studioPythonRetentionDerive(
+  host?: PythonDeriverHost,
+  priorBundle: 'shipped' | 'builtin' = 'shipped',
+): Parameters<typeof evaluateFrozenRetention>[2] {
   return async (slice, version) => {
     const selected = readAnyRetentionMethod(version);
     if (!selected || !('deriver' in selected)) throw new Error('未登记的 Python 保持力方法。');
+    const opts = selected.deriver === 'learner/cognition@6.1' || selected.deriver === 'learner/cognition@6' ? { priorBundle } : undefined;
     return unwrapPythonRetentionOutcome(
-      await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(
-        selected.deriver,
-        slice,
-        selected.deriver === 'learner/cognition@6.1' || selected.deriver === 'learner/cognition@6'
-          ? { priorBundle: 'shipped' as const }
-          : undefined,
-      ),
+      await (host ?? (defaultHost ??= createPythonDeriverHost())).derive(selected.deriver, slice, opts),
     ) as Awaited<ReturnType<Parameters<typeof evaluateFrozenRetention>[2]>>;
   };
 }
@@ -350,7 +348,8 @@ export const evaluateStudioRetention = (
   input: RetentionForecast['input'],
   host?: PythonDeriverHost,
   derive?: Parameters<typeof evaluateFrozenRetention>[2],
-) => evaluateFrozenRetention(method, input, derive ?? studioPythonRetentionDerive(host));
+  priorBundle: 'shipped' | 'builtin' = 'shipped',
+) => evaluateFrozenRetention(method, input, derive ?? studioPythonRetentionDerive(host, priorBundle));
 
 export function openRetention(
   db: Db,
@@ -606,7 +605,8 @@ export const retentionComparisonWork = 'studio.retentionComparisonWork';
 const retentionComparisonType = 'predict.retentionComparison';
 const comparisonDeriver = 'learner/retention-comparison@1';
 type RetentionPair = { forecastKey: string; forecastId: DerivationId; reconciliationKey: string; reconciliationId: DerivationId };
-type RetentionComparisonPlan = { method: string; pairs: RetentionPair[]; manifest: unknown };
+type RetentionPriorBundle = 'shipped' | 'builtin';
+type RetentionComparisonPlan = { method: string; priorBundle?: RetentionPriorBundle; pairs: RetentionPair[]; manifest: unknown };
 const frozenComparisonInputs = (pair: RetentionPair) => [
   { kind: 'slot', slotType: forecastType, slotKey: pair.forecastKey, derivationId: pair.forecastId, mode: 'pinned' },
   { kind: 'slot', slotType: reconciliationType, slotKey: pair.reconciliationKey, derivationId: pair.reconciliationId, mode: 'pinned' },
@@ -665,10 +665,14 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
   return {
     get,
     async start(input: Record<string, unknown>) {
-      const normalized =
-        typeof input.method === 'string' && input.method.startsWith('cognition@') && !readAnyRetentionMethod(input.method)
-          ? { ...input, method: 'cognition@6' }
-          : input;
+      const priorBundle = input.priorBundle === undefined ? 'shipped' : input.priorBundle;
+      if (priorBundle !== 'shipped' && priorBundle !== 'builtin') throw new RequestError(400, '先验包仅支持 shipped 或 builtin。');
+      const normalized = {
+        ...input,
+        reconciliationKeys: input.reconciliationKeys ?? input.keys,
+        ...(typeof input.method === 'string' && input.method.startsWith('cognition@') && !readAnyRetentionMethod(input.method)
+          ? { method: 'cognition@6' } : {}),
+      };
       const parsed = parseRetentionComparisonStart(normalized, m => Boolean(readAnyRetentionMethod(m)));
       if (!parsed) throw new RequestError(400, '请选择已注册的方法和 1–32 条不同的保持对账。');
       const { method, keys } = parsed;
@@ -676,25 +680,20 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
       await host.lockedTx(async tx => {
         const job = await readComparisonPlan(tx, key);
         if (job) {
-          if (!matchesRetentionComparisonPlan(job.plan, method, keys)) throw new RequestError(409, '保持方法对照标识已使用。');
+          if (!matchesRetentionComparisonPlan(job.plan, method, keys) || (job.plan.priorBundle ?? 'shipped') !== priorBundle)
+            throw new RequestError(409, '保持方法对照标识已使用。');
           return;
         }
         const pairs = await Promise.all(keys.map(item => selectComparisonPair(tx, item)));
         await tx.withLearnerWrite(async tick => {
           const manifest = parseManifest({
-            version: 1,
-            learner: tx.learner,
-            purpose: retentionPurpose,
-            gatherTick: tick,
-            inputs: pairs.flatMap(frozenComparisonInputs),
+            version: 1, learner: tx.learner, purpose: retentionPurpose, gatherTick: tick, inputs: pairs.flatMap(frozenComparisonInputs),
           });
-          if (!(await validComparisonPlan(tx, { method, pairs, manifest }))) throw new RequestError(409, '保持对账的依据已变化。');
+          if (!(await validComparisonPlan(tx, { method, priorBundle, pairs, manifest })))
+            throw new RequestError(409, '保持对账的依据已变化。');
           await tx.insert('slot_state', {
-            learner_id: tx.learner,
-            slot_type: retentionComparisonWork,
-            slot_key: key,
-            scope_keys: canonicalJsonString({ method, pairs, manifest }),
-            changed_tick: tick,
+            learner_id: tx.learner, slot_type: retentionComparisonWork, slot_key: key,
+            scope_keys: canonicalJsonString({ method, priorBundle, pairs, manifest }), changed_tick: tick,
           });
           await requestWork(tx, tick, { slotType: retentionComparisonWork, slotKey: key, deriver: comparisonDeriver });
         });
@@ -702,68 +701,45 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
       return get(key);
     },
     execute: (ref: WorkRef, key: string, terminal: boolean) =>
-      terminal
-        ? failWork(db, ref)
-        : withActivityProgressPulse(async () => {
-            const frozen = await host.snapshot(async tx => {
-              const job = await readComparisonPlan(tx, key);
-              if (!job) throw new Error('Retention comparison plan missing');
-              const manifest = parseManifest(job.plan.manifest);
-              if (!(await validComparisonPlan(tx, job.plan, manifest))) return;
-              const method = readAnyRetentionMethod(job.plan.method);
-              if (!method) throw new Error('Retention comparison method missing');
-              const pairs = await Promise.all(
-                job.plan.pairs.map(async pair => ({
-                  pair,
-                  recorded: await frozenComparisonValue<RetentionForecast>(tx, forecastType, pair.forecastKey, pair.forecastId),
-                  outcome: await frozenComparisonValue<RetentionReconciliation>(
-                    tx,
-                    reconciliationType,
-                    pair.reconciliationKey,
-                    pair.reconciliationId,
-                  ),
-                })),
-              );
-              return { manifest, method, pairs, plan: job.plan };
-            });
-            if (!frozen) return finishWork(db, ref);
-            const auditor =
-              frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1')
-                ? createCognitionHardGateAuditor(studioPythonRetentionDerive(pythonHost) as CognitionHardGateDerive)
-                : undefined;
-            const cases = [];
-            for (const { pair, recorded, outcome } of frozen.pairs) {
-              cases.push(
-                retentionComparisonCase(
-                  pair,
-                  recorded,
-                  await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive),
-                  outcome,
-                ),
-              );
-            }
-            const report = retentionComparisonReport(
-              frozen.method,
-              cases,
-              auditor && auditor.auditedCalls() > 0 ? auditor.getHardGates() : undefined,
-            );
-            return finishWork(db, ref, async tx => {
-              if (!(await validComparisonPlan(tx, frozen.plan, frozen.manifest))) return;
-              await tx.insert('derivations', {
-                learner_id: tx.learner,
-                id: derivationId(key),
-                slot_type: retentionComparisonType,
-                slot_key: key,
-                deriver: comparisonDeriver,
-                scope_keys: '{}',
-                value: canonicalJsonString(report),
-                manifest: canonicalJsonString(frozen.manifest),
-                lifecycle: 'candidate',
-                freshness: 'current',
-                gather_tick: frozen.manifest.gatherTick,
-                is_shadow: true,
-              });
-            });
-          }),
+      terminal ? failWork(db, ref) : withActivityProgressPulse(async () => {
+        const frozen = await host.snapshot(async tx => {
+          const job = await readComparisonPlan(tx, key);
+          if (!job) throw new Error('Retention comparison plan missing');
+          const manifest = parseManifest(job.plan.manifest);
+          if (!(await validComparisonPlan(tx, job.plan, manifest))) return;
+          const method = readAnyRetentionMethod(job.plan.method);
+          if (!method) throw new Error('Retention comparison method missing');
+          const pairs = await Promise.all(job.plan.pairs.map(async pair => ({
+            pair,
+            recorded: await frozenComparisonValue<RetentionForecast>(tx, forecastType, pair.forecastKey, pair.forecastId),
+            outcome: await frozenComparisonValue<RetentionReconciliation>(tx, reconciliationType, pair.reconciliationKey, pair.reconciliationId),
+          })));
+          return { manifest, method, pairs, plan: job.plan };
+        });
+        if (!frozen) return finishWork(db, ref);
+        const priorBundle: RetentionPriorBundle = frozen.plan.priorBundle === 'builtin' ? 'builtin' : 'shipped';
+        const derive = studioPythonRetentionDerive(pythonHost, priorBundle);
+        const auditor = frozen.method.id === 'cognition' && (frozen.method.version === '6' || frozen.method.version === '6.1')
+          ? createCognitionHardGateAuditor(derive as CognitionHardGateDerive) : undefined;
+        const cases = [];
+        for (const { pair, recorded, outcome } of frozen.pairs) {
+          cases.push(retentionComparisonCase(
+            pair, recorded, await evaluateStudioRetention(frozen.method, recorded.input, pythonHost, auditor?.derive ?? derive, priorBundle), outcome,
+          ));
+        }
+        const report = {
+          ...retentionComparisonReport(frozen.method, cases, auditor && auditor.auditedCalls() > 0 ? auditor.getHardGates() : undefined),
+          priorBundle,
+        };
+        return finishWork(db, ref, async tx => {
+          if (!(await validComparisonPlan(tx, frozen.plan, frozen.manifest))) return;
+          await tx.insert('derivations', {
+            learner_id: tx.learner, id: derivationId(key), slot_type: retentionComparisonType, slot_key: key,
+            deriver: comparisonDeriver, scope_keys: '{}', value: canonicalJsonString(report),
+            manifest: canonicalJsonString(frozen.manifest), lifecycle: 'candidate', freshness: 'current',
+            gather_tick: frozen.manifest.gatherTick, is_shadow: true,
+          });
+        });
+      }),
   };
 }

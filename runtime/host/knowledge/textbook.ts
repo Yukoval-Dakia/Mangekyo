@@ -6,8 +6,9 @@ import { assistTextbookBlockWithModel, authorTextbookWithModel } from '../../../
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { readCommandProposals, readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readCommandProposals, readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
+import { workerStorage } from '../../../kernel/src/schema.ts';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
   isKernelErrorKind, learnerId, listFactIds, mapKernelError, readAvailable, readFactRevHistory, snapshotFactReaders, stableId,
@@ -31,7 +32,7 @@ import { normalizeKnowledgeName, openKnowledgeName } from '../../../modules/cont
 import { editSequence, key, pageId, revision } from '../../../modules/content/views/parse.ts';
 import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook-authoring.ts';
 import {
-  applyClassroomDistillPatch, distillClassroomBlocks, rollbackClassroomPatchL1, type ClassroomDistillCandidate, type L1UndoRecord,
+  applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '../../../modules/content/textbook-classroom-patch.ts';
 import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../../modules/content/textbook-diff.ts';
 import {
@@ -315,7 +316,9 @@ export function openTextbook(
     res: { authorize?: unknown; provider: { activeProviderId: string }; workspaceRevision: string }, reqId: string,
   ) => (res.authorize ? stableId(reqId, res.provider.activeProviderId, res.workspaceRevision) : reqId);
   const decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
-  const classroomL1Undos = new Map<string, { pageId: FactId; priorRev: Revision; appliedRev: Revision; undoRecord: L1UndoRecord }>();
+  const classroomUndoPrefix = 'undo:classroom-patch:';
+  const signClassroomUndo = (storeId: string, learner: LearnerId, id: FactId, cmdId: CommandId, expMs: number) =>
+    `${classroomUndoPrefix}${cmdId}:${expMs}:${stableId('classroom-l1-undo', storeId, learner, id, cmdId, String(expMs)).slice(-12)}` as const;
   const readCalmShield = async (override?: boolean) =>
     override !== undefined ? override : ((await strategic.getAlignment().catch(() => null))?.campaignArc.policy.calmShield ?? false);
   const candidateToEdit = (c: ClassroomDistillCandidate, existingIds: Set<string>): TextbookEdit => {
@@ -562,6 +565,7 @@ export function openTextbook(
           pageId: id, page: basePage, candidates, stickyBlockIds: stickyIds, nowIso, preExamCalmShield,
         });
         let currentRev = fact.ref.rev;
+        let l1Undo = patch.l1Undo;
         const existingIds = new Set(basePage.blocks.map(b => b.id));
         if (!patch.suppressedByShield && patch.l1Applied.length > 0) {
           const byBlock = new Map<string, TextbookEdit>();
@@ -569,18 +573,15 @@ export function openTextbook(
             const edit = candidateToEdit(cand, existingIds);
             byBlock.set(edit.blockId, edit);
           }
+          const l1CmdId = commandId(stableId('textbook-distill-l1', learner, id, requestId));
           const l1Receipt = await sendContent(learner, tx, {
-            actor: 'learner', purpose: STORAGE, type: reviseTextbookCommand,
-            id: commandId(stableId('textbook-distill-l1', learner, id, requestId)),
+            actor: 'learner', purpose: STORAGE, type: reviseTextbookCommand, id: l1CmdId,
             input: { id, expectedRev: currentRev, clientEditSeq: currentRev + 1, edits: [...byBlock.values()], updateSource: 'material' },
           });
           currentRev = l1Receipt.wrote[0]!.rev;
-          if (patch.l1Undo) {
-            const nowMs = Date.parse(nowIso);
-            for (const [k, rec] of classroomL1Undos) if (Date.parse(rec.undoRecord.expiresAt) <= nowMs) classroomL1Undos.delete(k);
-            classroomL1Undos.set(patch.l1Undo.undoToken, {
-              pageId: id, priorRev: fact.ref.rev, appliedRev: currentRev, undoRecord: patch.l1Undo,
-            });
+          if (l1Undo) {
+            const undoToken = signClassroomUndo(await workerStorage(tx), learner, id, l1CmdId, Date.parse(l1Undo.expiresAt));
+            l1Undo = { ...l1Undo, undoToken };
           }
         }
         const l2ProposalIds: CommandId[] = [];
@@ -598,7 +599,7 @@ export function openTextbook(
         }
         return {
           pageId: id, rev: currentRev, suppressedByShield: patch.suppressedByShield, l1Applied: patch.l1Applied,
-          ...(patch.l1Undo ? { l1Undo: patch.l1Undo, undoToken: patch.l1Undo.undoToken } : {}),
+          ...(l1Undo ? { l1Undo, undoToken: l1Undo.undoToken } : {}),
           l2Parked: patch.l2Parked, l2ProposalIds, l2Archived: patch.l2Archived, skippedBlockIds: patch.skippedBlockIds,
           href: `/textbooks/page#textbook=${encodeURIComponent(id)}`,
         };
@@ -618,25 +619,34 @@ export function openTextbook(
           id: commandId(stableId(scope, learner, id, tokenKey)), input: undoInput,
         });
       };
-      if (typeof token === 'string' && token.startsWith('undo:classroom-patch:')) {
-        const entry = classroomL1Undos.get(token);
-        if (!entry || entry.pageId !== id) throw requestError(404, '找不到可撤回的课堂沉淀。');
-        return writeTx(learner, async tx => {
-          const current = await createCommandReadContext(tx, STORAGE).fact(id, { mode: 'following' });
-          const rolled = rollbackClassroomPatchL1({
-            page: textbookPageFrom(current), undoRecord: entry.undoRecord,
-            undoToken: token, nowIso: input.nowIso ?? new Date().toISOString(),
-          });
-          if (!rolled.ok) {
-            if (rolled.reason === 'expired') classroomL1Undos.delete(token);
-            throw requestError(rolled.reason === 'expired' ? 409 : 400, rolled.reason === 'expired' ? '10 秒撤销窗口已过。' : '撤销令牌无效。');
+      if (typeof token === 'string' && token.startsWith(classroomUndoPrefix)) {
+        const parts = token.slice(classroomUndoPrefix.length).split(':');
+        const expMs = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : NaN;
+        if (parts.length !== 3 || !parts[0] || !Number.isSafeInteger(expMs) || !parts[2]) throw requestError(400, '撤销令牌无效。');
+        let l1CmdId: CommandId;
+        try { l1CmdId = commandId(parts[0]); } catch { throw requestError(400, '撤销令牌无效。'); }
+        const restoredBlockIds = await hostFor(learner).snapshot(async tx => {
+          if (signClassroomUndo(await workerStorage(tx), learner, id, l1CmdId, expMs) !== token) throw requestError(400, '撤销令牌无效。');
+          const rec = await readRecordedCommand(tx, l1CmdId);
+          const recIn = rec && typeof rec.input === 'object' && rec.input && 'input' in rec.input
+            ? (rec.input as { input?: { id?: string; edits?: readonly { blockId?: string }[] } }).input
+            : undefined;
+          const applied = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0];
+          const okState = rec?.state === 'done' || rec?.state === 'undone';
+          if (!rec || rec.type !== reviseTextbookCommand || !okState || applied?.id !== id || recIn?.id !== id) {
+            throw requestError(404, '找不到可撤回的课堂沉淀。');
           }
-          const receipt = await runUndoWrite(
-            tx, 'textbook-distill-undo', token, entry.priorRev, entry.appliedRev, entry.undoRecord.appliedBlockIds,
-          );
-          classroomL1Undos.delete(token);
-          return { status: 'reverted' as const, ref: receipt.wrote[0]!, restoredBlockIds: rolled.restoredBlockIds };
+          const nowMs = Date.parse(input.nowIso ?? new Date().toISOString());
+          if (rec.state === 'done' && (!Number.isFinite(nowMs) || nowMs > expMs)) throw requestError(409, '10 秒撤销窗口已过。');
+          return (recIn.edits ?? []).map(e => e.blockId).filter((b): b is string => typeof b === 'string');
         });
+        const receipt = await undoCommand(db, {
+          learner, commandId: l1CmdId, requestId: stableId('textbook-distill-undo', learner, id, l1CmdId), actor: 'learner', hooks,
+        }).catch(err => {
+          if (err instanceof Error && err.message.startsWith('Command already undone:')) throw requestError(409, '该课堂沉淀已撤回。');
+          return translateWrite(err);
+        });
+        return { status: 'reverted' as const, ref: receipt.wrote[0]!, restoredBlockIds };
       }
       const undoToken = parseInput(() => commandId(key(token)));
       return hostFor(learner).lockedTx(async tx => {

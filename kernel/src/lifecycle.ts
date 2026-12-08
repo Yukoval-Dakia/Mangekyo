@@ -111,7 +111,7 @@ export type ErasureRequest = { actor: Actor; confirmed: boolean; requestId: Comm
 
 export async function eraseOriginal(
   db: Db, scope: LearnerScope, request: ErasureRequest,
-  resolve: (tx: ReadTransaction) => Promise<{ ids: readonly FactId[]; commandTypes: readonly string[] }>,
+  resolve: (tx: ReadTransaction) => Promise<{ ids: readonly FactId[]; commandTypes: readonly string[]; hasObject?: boolean }>,
   unlinkOriginal: () => Promise<void>, sessionErasure?: SessionErasure,
 ) {
   if (request.actor !== 'learner' || request.confirmed !== true) throw new LifecycleError(403, '须由学习者明确确认永久删除。');
@@ -127,12 +127,12 @@ export async function eraseOriginal(
       }
       return prior;
     }
-    const { ids, commandTypes } = await resolve(tx);
+    const { ids, commandTypes, hasObject = true } = await resolve(tx);
     if (!ids.includes(request.root)) throw new Error('Missing erasure root');
     return tx.withLearnerWrite(async tick => {
-      await tx.insert('erasure_requests', { learner_id: tx.learner, request_id: request.requestId, root_id: request.root, expected_rev: request.expectedRev, generation: tick });
+      await tx.insert('erasure_requests', { learner_id: tx.learner, request_id: request.requestId, root_id: request.root, expected_rev: request.expectedRev, generation: tick, object_removed: !hasObject });
       await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);
-      return { generation: tick, object_removed: false };
+      return { generation: tick, object_removed: !hasObject };
     });
   });
   let removed = saved.object_removed;

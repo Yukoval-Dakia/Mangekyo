@@ -60,8 +60,8 @@ async function erasePageFiles(directory: string) {
   for (const entry of entries) {
     if (pageEntryPattern.test(entry)) await rm(join(directory, entry), { force: true });
   }
-  const handle = await open(directory, 'r');
-  try { await handle.sync(); } finally { await handle.close(); }
+  const handle = await ignoreMissing(open(directory, 'r'));
+  if (handle) try { await handle.sync(); } finally { await handle.close(); }
 }
 
 async function writePagePair(
@@ -300,12 +300,12 @@ export function openOwnedOriginalFiles(root: string, options: OriginalFileOption
 
   async function erase(id: string) {
     const { owner, scoped, legacy } = await locations(id);
-    if (options.ephemeral && await shredEphemeral(id)) {
-      if (await ownerAt(scoped) === undefined && await ownerAt(legacy) === undefined) return;
-    }
+    if (options.ephemeral) await shredEphemeral(id);
     const marked = await ownerAt(scoped);
     if (marked === undefined) {
-      if (await ownerAt(legacy) !== owner) throw conflict();
+      const legacyOwner = await ownerAt(legacy);
+      if (legacyOwner === undefined) return;
+      if (legacyOwner !== owner) throw conflict();
       return eraseContents(legacy);
     }
     if (marked !== owner) throw conflict();
