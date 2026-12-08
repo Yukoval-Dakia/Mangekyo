@@ -7,7 +7,7 @@ import {
   absRational, choice, compact, compareRationals, dedupeStrings, fields, intInRange, isPlainObject,
   jsonDeepEqual, list, nonNegativeFinite, opt, rationalOf, record, requireIso, subtractRationals, text,
 } from './parse.ts';
-import { declaredSlotKinds } from '../question-evaluators.ts';
+import { declaredSlotKinds } from './question-evaluators.ts';
 
 export const codeTestSuiteEvaluator = { id: 'code-test-suite', version: '1' } as const;
 export const codeLanguages = ['python', 'javascript', 'typescript'] as const satisfies readonly CodeLanguageWire[];

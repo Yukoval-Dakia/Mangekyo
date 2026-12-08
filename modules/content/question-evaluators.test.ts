@@ -4,7 +4,7 @@ import type { AssessmentCriterion } from './views/assessment.ts';
 import {
   evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, numericEquivalenceEvaluator,
   topologyEquivalenceEvaluator, validateExtendedQuestionCriterion,
-} from './question-evaluators.ts';
+} from './views/question-evaluators.ts';
 
 const criterion = (evaluator: AssessmentCriterion['evaluator'], parameters: Json): AssessmentCriterion => ({
   criterionId: 'result', inputs: [{ slotId: 'result', path: '' }], maximum: 4,

@@ -3,7 +3,7 @@ import * as k from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { captureMaterial } from '../../../modules/capture/views/intake-document.ts';
-import { materialType, textMaterial } from '../../../modules/content/text-material.ts';
+import { materialType, textMaterial } from '../../../modules/content/views/text-material.ts';
 import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';
 import * as vc from '../../../modules/learner/vocab-cue.ts';
 import { goalType, setStudyGoal, studyGoal } from '../../../modules/plan/goal-values.ts';

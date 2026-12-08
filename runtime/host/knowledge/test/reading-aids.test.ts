@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'; import { factId } from '../../../../kernel/src/host-api.ts';
 import { expect, it, vi } from 'vitest';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts'; import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
-import { compareReadingPassages } from '../../../../modules/content/source-reconciler.ts'; import { selectReadingPrerequisites } from '../../../../modules/content/reading-preflight.ts';
+import { compareReadingPassages } from '../../../../modules/content/views/source-reconciler.ts'; import { selectReadingPrerequisites } from '../../../../modules/content/views/reading-preflight.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../../modules/activity/concept-evidence.ts';
 import { createBusSurfaceRoutePack, decodePassageRef } from '../bus-surface.ts';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts'; import { stableId, studioLearner } from '../../core/identity.ts';

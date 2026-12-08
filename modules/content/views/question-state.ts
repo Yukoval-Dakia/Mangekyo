@@ -3,8 +3,8 @@ import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQues
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
 import { choice, compact, fields, findFact, hasPurpose, isPlainObject, list, nonNegInt, opt, pageId, parseWireRef, record, revision, text } from './parse.ts';
 import { parseQuestionMetadata } from '../question-authoring.ts';
-import { pinQuestionHintSource } from '../question-meta-source.ts';
-import { independentQuestionExecutions, type QuestionExecution } from '../question-effects.ts';
+import { pinQuestionHintSource } from './question-meta-source.ts';
+import { independentQuestionExecutions, type QuestionExecution } from './question-effects.ts';
 import { arithmeticPractice as parseArithmeticPractice } from './arithmetic-practice.ts';
 
 export const questionStateType = 'content.questionState';

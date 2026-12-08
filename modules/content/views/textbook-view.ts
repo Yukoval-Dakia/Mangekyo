@@ -1,7 +1,7 @@
 import { factId, matchKernelError, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { assetBodyReference, assetType, parseAsset } from './views/asset-contract.ts';
-import { compact, isPlainObject, key, purposeList, safeSlice } from './views/parse.ts';
-import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './views/textbook-page.ts';
+import { assetBodyReference, assetType, parseAsset } from './asset-contract.ts';
+import { compact, isPlainObject, key, purposeList, safeSlice } from './parse.ts';
+import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './textbook-page.ts';
 
 type ReferenceWitness = Awaited<ReturnType<typeof openTextbookReference>> & { readonly blockId: string };
 export type TextbookPageView = {
@@ -62,12 +62,12 @@ export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Pa
 export class TextbookConflictError extends Error {
   readonly code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT';
   readonly current: TextbookPageView;
-  readonly originalEdit: import('./textbook-edits.ts').TextbookRevision;
+  readonly originalEdit: import('../textbook-edits.ts').TextbookRevision;
   readonly requestId: string;
   readonly previousReceipt?: CommandReceipt;
   constructor(
     code: 'REVISION_CONFLICT' | 'REQUEST_ID_CONFLICT' | 'CLIENT_EDIT_SEQ_CONFLICT',
-    current: TextbookPageView, originalEdit: import('./textbook-edits.ts').TextbookRevision,
+    current: TextbookPageView, originalEdit: import('../textbook-edits.ts').TextbookRevision,
     requestId: string, previousReceipt?: CommandReceipt,
   ) {
     super('教材已在别处更新，原编辑已保留，请核对当前版本。');

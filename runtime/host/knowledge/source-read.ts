@@ -53,7 +53,7 @@ import {
 } from '../../../modules/activity/workspace-values.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
-import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '../../../modules/content/textbook-view.ts';
+import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '../../../modules/content/views/textbook-view.ts';
 import { independentArithmeticV1, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
 import { assetBodyReference, assetType, parseAsset, questionPrompt } from '../../../modules/content/views/asset-contract.ts';
 import {

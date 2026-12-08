@@ -10,7 +10,7 @@ import {
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
 import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
-import { intakeDiagramAnchors, intakeDiagramSourceType } from '../question-public-capture.ts';
+import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
 import { createQuestionWrites, writeQuestion } from '../views/question-writes.ts';
 
 export default defineCommand({

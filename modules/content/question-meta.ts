@@ -6,7 +6,7 @@ import { AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestio
 import { getOrInit } from './views/content-guard.ts';
 import { compact, dedupeBy, hasPurpose, isPlainObject, jsonDeepEqual, record } from './views/parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
-import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './question-effects.ts';
+import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './views/question-effects.ts';
 import {
   openQuestionMetaDraft, parseQuestionMetaDraft, questionKey, questionMetaType, questionSolutionKey, questionTagKey,
   readQuestionState, validateQuestionMetaReferences, type QuestionMetaDraft,
@@ -14,8 +14,8 @@ import {
 import { projectQuestionPrompt } from './question-verification.ts';
 
 export { openQuestionMetaDraft, questionKey, questionMetaType } from './views/question-state.ts';
-export { questionEffectResult as questionMetaEffectResult } from './question-effects.ts';
-export type { QuestionEffectReceipt as QuestionMetaEffectReceipt } from './question-effects.ts';
+export { questionEffectResult as questionMetaEffectResult } from './views/question-effects.ts';
+export type { QuestionEffectReceipt as QuestionMetaEffectReceipt } from './views/question-effects.ts';
 
 export const questionMetaMethodVersion = '3';
 export const questionMetaDeriver = 'content/question-meta';

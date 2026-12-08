@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { defineModule, factId, stableId, type Db, type Json } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { assessExamSpecFreshness } from '../../../modules/content/exam-spec.ts';
+import { assessExamSpecFreshness } from '../../../modules/content/views/exam-spec.ts';
 import {
   applyTriageUserOverrides, packetTriageFact, runPacketTriage, savePacketTriageCommand,
   type ErrataVerifierResult, type PacketQuestionItem, type PacketTriageInput, type PacketTriageResult,

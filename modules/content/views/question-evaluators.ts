@@ -1,9 +1,9 @@
 import type { FactId, Json, Revision } from '@mangekyo/kernel';
-import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './views/assessment.ts';
+import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './assessment.ts';
 import {
   absRational, addRationals, choice, compact, compareRationals, fields, finiteNumber, intInRange, list,
   normalizeScientific, numericAnswerRational, opt, rationalOf, rationalToNumber, record, subtractRationals, type Rational,
-} from './views/parse.ts';
+} from './parse.ts';
 import { matchesTopology, topologyRule } from './topology-equivalence.ts';
 
 export type ExtendedEvaluationResult = {

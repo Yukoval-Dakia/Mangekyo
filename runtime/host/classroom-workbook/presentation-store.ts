@@ -22,8 +22,8 @@ import {
   evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness,
   type SentenceBreakPublicationEvidence,
 } from '../../../modules/companion/sentence-break-assessment.ts';
-import { artifactMount } from '../../../modules/content/artifact.ts';
-import * as cb from '../../../modules/content/calc-artifact-binding.ts';
+import { artifactMount } from '../../../modules/content/views/artifact.ts';
+import * as cb from '../../../modules/content/views/calc-artifact-binding.ts';
 import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from '../../../surfaces/shared/presentation/artifact-intent.ts';

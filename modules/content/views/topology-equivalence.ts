@@ -1,5 +1,5 @@
-import { getOrInit, pushMapValue } from './views/content-guard.ts';
-import { fields, list, record } from './views/parse.ts';
+import { getOrInit, pushMapValue } from './content-guard.ts';
+import { fields, list, record } from './parse.ts';
 
 type Point = readonly [number, number];
 type Segment = { readonly from: Point; readonly to: Point; readonly style: 'solid' | 'dashed' };

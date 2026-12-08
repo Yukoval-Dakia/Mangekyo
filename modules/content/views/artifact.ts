@@ -1,6 +1,6 @@
 import { factId, isJson } from '@mangekyo/kernel';
 import { parseCalcArtifactBinding } from './calc-artifact-binding.ts';
-import { compact, isPlainObject, opt } from './views/parse.ts';
+import { compact, isPlainObject, opt } from './parse.ts';
 
 export function artifactMount(input: unknown) {
   if (!isJson(input) || !isPlainObject(input) || typeof input.turnId !== 'string' || typeof input.sessionId !== 'string' ||

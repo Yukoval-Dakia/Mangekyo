@@ -3,11 +3,11 @@ import { pushMapValue } from './views/content-guard.ts';
 import {
   assessExamSpecFreshness, findBuiltinExamSpec, isTopicOutOfSyllabus, reconcileExamSpecSources,
   type ExamSpecFreshness, type ExamSpecProfile,
-} from './exam-spec.ts';
+} from './views/exam-spec.ts';
 import {
   buildReadingPreflight, type LearnerPrereqMastery, type ReadingPreflightSheet, type ReadingSectionInput,
-} from './reading-preflight.ts';
-import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from './source-reconciler.ts';
+} from './views/reading-preflight.ts';
+import { reconcileChapterSources, type ChapterSourceMaterial, type SourceReconciliationResult } from './views/source-reconciler.ts';
 import { compact, findFact } from './views/parse.ts';
 
 export const PACKET_TRIAGE_VERSION = 'packet_triage@1' as const;

@@ -1,5 +1,5 @@
 import { FactNotFoundError, type FactId, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { readCorrectionMicroVariant } from '../correction-micro-variant.ts';
+import { readCorrectionMicroVariant } from '../views/correction-micro-variant.ts';
 import { readArchetypeCoverage, readFrozenGradeQuestion } from '../views/knowledge-reads.ts';
 import { readTextbookBlockConcepts, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseQuestionAccess } from '../views/textbook-mastery-pulse.ts';
 import { expect, test } from 'vitest';

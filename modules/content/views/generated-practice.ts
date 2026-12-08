@@ -2,9 +2,9 @@ import {
   commandId, createCommandReadContext, listFactIds, listFactsStatus, randomInt, readCurrentFactValues,
   readFactCommandBirth, SlotReadError, type CommandId, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1 } from './views/arithmetic-practice.ts';
-import { isPlainObject } from './views/parse.ts';
-import { questionStateType } from './views/question-state.ts';
+import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1 } from './arithmetic-practice.ts';
+import { isPlainObject } from './parse.ts';
+import { questionStateType } from './question-state.ts';
 
 export class PracticeAdmissionError extends Error {
   readonly status: number;

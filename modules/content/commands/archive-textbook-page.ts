@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { archiveTextbookPage, parseTextbookHead } from '../textbook-structure.ts';
+import { archiveTextbookPage, parseTextbookHead } from '../textbook-writes.ts';
 
 export default defineCommand({
   type: 'content.archiveTextbookPage',

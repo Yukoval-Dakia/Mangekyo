@@ -2,11 +2,11 @@ import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type J
 import { expect, it } from 'vitest';
 import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
-import { questionMetaEffectResult, questionMetaMethodVersion, settle as settleQuestionMeta } from '@mangekyo/module-content/question-meta';
+import { questionMetaEffectResult, questionMetaMethodVersion, settle as settleQuestionMeta } from '../question-meta.ts';
 import {
   gather, openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,
-} from '@mangekyo/module-content/question-verification';
-import type { QuestionExecution } from '../question-effects.ts';
+} from '../question-verification.ts';
+import type { QuestionExecution } from '../views/question-effects.ts';
 import { bindFixtureVerifiers, localVerificationExecution, numericQuestion } from './fixtures/question.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');

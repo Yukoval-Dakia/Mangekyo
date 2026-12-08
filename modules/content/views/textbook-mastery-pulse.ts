@@ -3,7 +3,7 @@ import {
   assetType, checkTextbookBasis, frozenBankQuestionBasis, locateTextbookBlock, parseAsset,
   textbookPageFrom, textbookPageType, verifyAssetBlockReference,
 } from './asset-contract.ts';
-import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess } from '../correction-micro-variant.ts';
+import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess } from './correction-micro-variant.ts';
 import {
   canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeWalkEdge,
   openKnowledgeWalkRoot, readKnowledgeUse, walkKnowledgeEdges,

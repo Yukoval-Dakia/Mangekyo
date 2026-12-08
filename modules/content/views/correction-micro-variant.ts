@@ -1,12 +1,12 @@
 import type { FactId, FactRef, FactSnapshot, Json, ReadContext } from '@mangekyo/kernel';
-import { assetType, type AssetReadContext } from './views/asset-contract.ts';
+import { assetType, type AssetReadContext } from './asset-contract.ts';
 import {
   canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, walkKnowledgeEdges,
   type KnowledgeEdge, type KnowledgeEndpoint,
-} from './views/knowledge-edge.ts';
-import { getOrInit } from './views/content-guard.ts';
-import { isKnowledgeUnavailable } from './views/knowledge-reads.ts';
-import { openQuestionForRelease } from './views/question-release.ts';
+} from './knowledge-edge.ts';
+import { getOrInit } from './content-guard.ts';
+import { isKnowledgeUnavailable } from './knowledge-reads.ts';
+import { openQuestionForRelease } from './question-release.ts';
 
 type QuestionRef = Pick<FactRef, 'id' | 'rev'>;
 type QuestionWitness = FactRef & Pick<FactSnapshot, 'accessEpoch'>;

@@ -1,8 +1,8 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, mergeTextbookBasis, type AssetBasis } from '../views/asset-contract.ts';
 import { compact, hasPurpose } from '../views/parse.ts';
-import { sameEffectInput } from '../question-effects.ts';
-import { pinQuestionHintSource } from '../question-meta-source.ts';
+import { sameEffectInput } from '../views/question-effects.ts';
+import { pinQuestionHintSource } from '../views/question-meta-source.ts';
 import { questionSolutionKey, questionTagKey, readQuestionMetaForUpdate, validateQuestionMetaReferences } from '../views/question-state.ts';
 import { parseQuestionMetaProposal, proposeQuestionMetaCommand } from '../views/question-writes.ts';
 

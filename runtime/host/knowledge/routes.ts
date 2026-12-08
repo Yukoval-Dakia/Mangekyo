@@ -26,7 +26,7 @@ import { captureSourceType, sourceEnvelope } from '../../../modules/capture/sour
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
 import { readIntakeWorkbookDiagram } from '../../../modules/capture/views/intake-question-cards.ts';
 import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';
-import { publicQuestionImage } from '../../../modules/content/question-public-capture.ts';
+import { publicQuestionImage } from '../../../modules/content/views/question-public-capture.ts';
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
 } from '../../../modules/content/views/asset-contract.ts';

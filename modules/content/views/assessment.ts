@@ -157,10 +157,10 @@ export function assessmentPublicationInput(value: unknown, registered: readonly 
   return release;
 }
 
-export { selectionConstraintEvaluator, validateSelectionConstraint, matchesSelectionConstraint } from '../selection-constraint.ts';
+export { selectionConstraintEvaluator, validateSelectionConstraint, matchesSelectionConstraint } from './selection-constraint.ts';
 export {
   numericEquivalenceEvaluator, multiSchemeBestEvaluator, rangeConstraintEvaluator, extendedQuestionEvaluators,
   validateNumericEquivalence, evaluateNumericEquivalence, validateMultiSchemeBest, evaluateMultiSchemeBest,
   validateRangeConstraint, evaluateRangeConstraint, isExtendedQuestionEvaluator,
   validateExtendedQuestionCriterion, evaluateExtendedQuestionCriterion, type ExtendedEvaluationResult,
-} from '../question-evaluators.ts';
+} from './question-evaluators.ts';

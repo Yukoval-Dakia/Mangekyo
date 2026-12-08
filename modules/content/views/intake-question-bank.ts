@@ -7,7 +7,7 @@ import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
 import { contentStableId, knowledgeName, normalizeKnowledgeName, openKnowledgeEntity, openKnowledgeName } from './knowledge-entity.ts';
 import { choice, compact, dedupeBy, fields, findFact, opt, record as object, revision, storable } from './parse.ts';
-import { intakeDiagramSourceType } from '../question-public-capture.ts';
+import { intakeDiagramSourceType } from './question-public-capture.ts';
 
 export const confirmIntakeQuestionsCommand = 'content.confirmIntakeQuestions';
 export const refreshIntakeQuestionSourcesCommand = 'content.refreshIntakeQuestionSources';

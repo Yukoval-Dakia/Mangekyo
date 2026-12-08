@@ -1,4 +1,4 @@
-import { compact, dedupeBy } from './views/parse.ts';
+import { compact, dedupeBy } from './parse.ts';
 
 export const READING_PREFLIGHT_VERSION = 'reading_preflight@1' as const;
 
