@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { api, generatePersonalTextbook, requestId, type Settings } from '../api';
+import { api, generatePersonalTextbook, issueGraphQuickPaper, requestId, type Settings } from '../api';
 import { rememberRoom, roomPath, writeRoom } from '../classroom-contract';
 import { Icon } from '../icons';
 import { microLessonTopic } from '../knowledge-graph/layout';
@@ -21,52 +21,44 @@ import type { RawMistakeEntry, RawQuestionCatalogResponse } from './types';
 export type ConceptBundleMasteryState = 'observed' | 'inferred' | 'fragile';
 export type ConceptBundleFilter = 'all' | 'fragile' | 'has_textbook' | 'has_mistakes';
 
-export interface BundleTextbookInput {
-  readonly id: string; readonly title: string; readonly subject?: string | undefined;
-  readonly conceptIds?: readonly string[] | undefined; readonly exerciseCount?: number | undefined;
-  readonly updatedAt?: string | undefined;
-}
-export interface BundleQuestionInput {
-  readonly id: string; readonly title: string; readonly prompt?: string | undefined; readonly mastery?: string | undefined;
-  readonly conceptIds?: readonly string[] | undefined; readonly archetypeTitle?: string | undefined;
-  readonly sourceLabel?: string | undefined;
-}
-export interface BundleReviewInput {
-  readonly paperId: string; readonly questionId: string; readonly title: string; readonly prompt?: string | undefined;
-  readonly conceptIds?: readonly string[] | undefined; readonly explanation?: string | null | undefined;
-}
-export interface ConceptBundleInput {
-  readonly nodes: readonly KnowledgeGraphNode[]; readonly textbooks: readonly BundleTextbookInput[];
-  readonly questions: readonly BundleQuestionInput[]; readonly reviewItems: readonly BundleReviewInput[];
-}
-export interface ConceptBundle {
-  readonly id: string; readonly title: string; readonly node: KnowledgeGraphNode;
-  readonly masteryState: ConceptBundleMasteryState; readonly masteryLabel: string;
-  readonly textbooks: readonly BundleTextbookInput[]; readonly textbookCount: number;
-  readonly questions: readonly BundleQuestionInput[]; readonly questionCount: number;
-  readonly archetypeTitles: readonly string[]; readonly reviewItems: readonly BundleReviewInput[];
-  readonly mistakeCount: number; readonly originalsAndNotesCount: number; readonly workbenchKind: MotherWorkbenchKind;
-}
-export interface ConceptBundleViewProps {
-  readonly materials?: readonly Material[]; readonly settings?: Settings | undefined;
-  readonly initialData?: ConceptBundleInput | undefined; readonly onNavigate?: ((href: string) => void) | undefined;
-  readonly onCaptureMaterial?: (() => void) | undefined;
-}
+export type BundleTextbookInput = Readonly<{
+  id: string; title: string; subject?: string | undefined; conceptIds?: readonly string[] | undefined;
+  exerciseCount?: number | undefined; updatedAt?: string | undefined;
+}>;
+export type BundleQuestionInput = Readonly<{
+  id: string; title: string; prompt?: string | undefined; mastery?: string | undefined;
+  conceptIds?: readonly string[] | undefined; archetypeTitle?: string | undefined; sourceLabel?: string | undefined;
+}>;
+export type BundleReviewInput = Readonly<{
+  paperId: string; questionId: string; title: string; prompt?: string | undefined;
+  conceptIds?: readonly string[] | undefined; explanation?: string | null | undefined;
+}>;
+export type ConceptBundleInput = Readonly<{
+  nodes: readonly KnowledgeGraphNode[]; textbooks: readonly BundleTextbookInput[];
+  questions: readonly BundleQuestionInput[]; reviewItems: readonly BundleReviewInput[];
+}>;
+export type ConceptBundle = Readonly<{
+  id: string; title: string; node: KnowledgeGraphNode; masteryState: ConceptBundleMasteryState; masteryLabel: string;
+  textbooks: readonly BundleTextbookInput[]; textbookCount: number; questions: readonly BundleQuestionInput[];
+  questionCount: number; archetypeTitles: readonly string[]; reviewItems: readonly BundleReviewInput[];
+  mistakeCount: number; originalsAndNotesCount: number; workbenchKind: MotherWorkbenchKind;
+}>;
+export type ConceptBundleViewProps = Readonly<{
+  materials?: readonly Material[]; settings?: Settings | undefined; initialData?: ConceptBundleInput | undefined;
+  onNavigate?: ((href: string) => void) | undefined; onCaptureMaterial?: (() => void) | undefined;
+}>;
 
 const MASTERY_ORDER: Readonly<Record<ConceptBundleMasteryState, number>> = { fragile: 0, inferred: 1, observed: 2 };
 const MASTERY_UI: Readonly<Record<ConceptBundleMasteryState, { readonly label: string; readonly tone: ChipTone }>> = {
-  observed: { label: '已实证', tone: 'sage' },
-  inferred: { label: '待核对', tone: 'info' },
-  fragile: { label: '薄弱待修', tone: 'danger' },
+  observed: { label: '已实证', tone: 'sage' }, inferred: { label: '待核对', tone: 'info' }, fragile: { label: '薄弱待修', tone: 'danger' },
 };
 const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN');
 const FILTER_CHIPS: readonly { readonly id: ConceptBundleFilter; readonly label: string }[] = [
-  { id: 'all', label: '全部概念' },
-  { id: 'fragile', label: '薄弱待修' },
-  { id: 'has_textbook', label: '已有活教材' },
-  { id: 'has_mistakes', label: '含错题' },
+  { id: 'all', label: '全部概念' }, { id: 'fragile', label: '薄弱待修' },
+  { id: 'has_textbook', label: '已有活教材' }, { id: 'has_mistakes', label: '含错题' },
 ];
 const textbookHref = (id: string) => '/textbooks/page' + textbookLink({ id });
+const readConceptParam = () => new URLSearchParams(typeof location !== 'undefined' ? location.search : '').get('concept');
 
 function classifyMasteryState(node: KnowledgeGraphNode): ConceptBundleMasteryState {
   if (node.mastery.status === 'fragile' || node.mastery.status === 'fading') return 'fragile';
@@ -82,13 +74,8 @@ function matchesTitle(conceptTitle: string, fields: readonly (string | null | un
   });
 }
 
-function collectBasisIds(refs: readonly unknown[]): Set<string> {
-  const ids = new Set<string>();
-  for (const ref of refs) {
-    if (isRecord(ref) && typeof ref.id === 'string' && ref.id) ids.add(ref.id);
-  }
-  return ids;
-}
+const collectBasisIds = (refs: readonly unknown[]) =>
+  new Set(refs.flatMap(ref => (isRecord(ref) && typeof ref.id === 'string' && ref.id ? [ref.id] : [])));
 
 export function buildConceptBundles({ nodes, textbooks, questions, reviewItems }: ConceptBundleInput): ConceptBundle[] {
   return nodes
@@ -161,10 +148,16 @@ export function ConceptBundleView({
   const [filter, setFilter] = useState<ConceptBundleFilter>('all');
   const [searchText, setSearchText] = useState('');
   const deferredSearch = useDeferredValue(searchText);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(readConceptParam);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
+
+  useEffect(() => {
+    const sync = () => { const id = readConceptParam(); if (id) setSelectedId(id); };
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
 
   useEffect(() => {
     if (initialData) return;
@@ -191,10 +184,8 @@ export function ConceptBundleView({
   const bundles = useMemo(() => (data ? buildConceptBundles(data) : []), [data]);
   const visible = useMemo(() => filterConceptBundles(bundles, filter, deferredSearch), [bundles, filter, deferredSearch]);
   const counts = useMemo(() => ({
-    all: bundles.length,
-    fragile: bundles.filter(b => b.masteryState === 'fragile').length,
-    has_textbook: bundles.filter(b => b.textbookCount > 0).length,
-    has_mistakes: bundles.filter(b => b.mistakeCount > 0).length,
+    all: bundles.length, fragile: bundles.filter(b => b.masteryState === 'fragile').length,
+    has_textbook: bundles.filter(b => b.textbookCount > 0).length, has_mistakes: bundles.filter(b => b.mistakeCount > 0).length,
   }), [bundles]);
   const selected = useMemo(() => visible.find(b => b.id === selectedId) ?? visible[0] ?? null, [selectedId, visible]);
   const navigateTo = useCallback((href: string) => navigateHref(href, onNavigate), [onNavigate]);
@@ -204,7 +195,6 @@ export function ConceptBundleView({
     setNotice(null);
     try { await fn(); } catch { onError(); } finally { setBusyKey(null); }
   };
-
   const openTextbook = (bundle: ConceptBundle) => {
     if (bundle.textbooks[0]) return navigateTo(textbookHref(bundle.textbooks[0].id));
     void runBundleAction(`tb:${bundle.id}`, async () => {
@@ -212,19 +202,11 @@ export function ConceptBundleView({
       if (res.href) navigateTo(res.href);
     }, () => setNotice(`暂时未能为「${bundle.title}」生成活教材，请先从教材架查看。`));
   };
-
-  const drawPractice = (bundle: ConceptBundle) =>
-    void runBundleAction(`pq:${bundle.id}`, async () => {
-      const res = parseQuickPaperResponse(
-        await api<unknown>(`/knowledge/graph/${encodeURIComponent(bundle.id)}/quick-paper`, {
-          method: 'POST', body: { requestId: requestId() },
-        }),
-        '',
-      );
-      if (res.kind === 'paper') navigateTo(`/papers/${encodeURIComponent(res.paperId)}`);
-      else setNotice(res.message || `「${bundle.title}」暂无可直接抽出的巩固题，已可在题与卷区补题。`);
-    }, () => navigateTo('/materials?tab=papers'));
-
+  const drawPractice = (bundle: ConceptBundle) => void runBundleAction(`pq:${bundle.id}`, async () => {
+    const res = parseQuickPaperResponse(await issueGraphQuickPaper(bundle.id, requestId()), '');
+    if (res.kind === 'paper') navigateTo(`/papers/${encodeURIComponent(res.paperId)}`);
+    else setNotice(res.message || `「${bundle.title}」暂无可直接抽出的巩固题，已可在题与卷区补题。`);
+  }, () => navigateTo('/materials?tab=papers'));
   const startMicroLesson = (bundle: ConceptBundle) => {
     const route = settings && chatRoute(settings, 'companion');
     const topic = microLessonTopic(bundle.node);
@@ -235,7 +217,6 @@ export function ConceptBundleView({
       navigateTo(roomPath(room.id));
     }, () => setNotice(`暂时未能开启「${bundle.title}」的 10 分钟微课，请稍后重试。`));
   };
-
   const citeToLens = (bundle: ConceptBundle) => {
     const firstMistake = bundle.reviewItems[0];
     openDeskLens('backtrace', {
@@ -255,19 +236,13 @@ export function ConceptBundleView({
   }
   if (!bundles.length) {
     return (
-      <EmptyState
-        title="概念包正在等待第一份材料"
-        description={
-          materials.length
-            ? `已保存 ${materials.length} 份原件；完成一次练习或整理图谱后，这里会按概念自动聚合成扁平卡片。`
-            : '交入讲义、试卷或笔记后，每个概念的活教材、母题与错题会收束到一张卡片里。'
-        }
-        action={
-          onCaptureMaterial
-            ? <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
-            : undefined
-        }
-      />
+      <EmptyState title="概念包正在等待第一份材料" description={
+        materials.length
+          ? `已保存 ${materials.length} 份原件；完成一次练习或整理图谱后，这里会按概念自动聚合成扁平卡片。`
+          : '交入讲义、试卷或笔记后，每个概念的活教材、母题与错题会收束到一张卡片里。'
+      } action={onCaptureMaterial ? (
+        <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+      ) : undefined} />
     );
   }
 
@@ -282,19 +257,15 @@ export function ConceptBundleView({
       <div className="mv2-bank-toolbar">
         <div className="cb-filter-row" role="group" aria-label="概念筛选">
           {FILTER_CHIPS.map(chip => (
-            <Chip
-              key={chip.id} selected={filter === chip.id}
+            <Chip key={chip.id} selected={filter === chip.id}
               tone={filter === chip.id ? (chip.id === 'fragile' || chip.id === 'has_mistakes' ? 'danger' : 'sage') : 'neutral'}
-              onClick={() => setFilter(chip.id)}
-            >{chip.label} ({counts[chip.id]})</Chip>
+              onClick={() => setFilter(chip.id)}>{chip.label} ({counts[chip.id]})</Chip>
           ))}
         </div>
         <label className="mv2-search">
           <Icon name="search" />
-          <input
-            type="search" aria-label="搜索概念、活教材或母题" value={searchText}
-            onChange={e => setSearchText(e.target.value)} placeholder="搜索概念、活教材或母题…"
-          />
+          <input type="search" aria-label="搜索概念、活教材或母题" value={searchText}
+            onChange={e => setSearchText(e.target.value)} placeholder="搜索概念、活教材或母题…" />
           {searchText && (
             <button type="button" className="mv2-search-clear" aria-label="清除搜索" onClick={() => setSearchText('')}>
               <Icon name="close" />
@@ -302,9 +273,7 @@ export function ConceptBundleView({
           )}
         </label>
       </div>
-
       {notice && <Banner tone="sage" onDismiss={() => setNotice(null)}>{notice}</Banner>}
-
       {!visible.length ? (
         <EmptyState compact title="当前筛选下没有匹配的概念包" description="试试切换筛选条件或清空搜索关键词。" />
       ) : (
@@ -313,10 +282,8 @@ export function ConceptBundleView({
             {visible.map(bundle => {
               const isSelected = selected?.id === bundle.id;
               return (
-                <SurfaceCard
-                  key={bundle.id} as="article" tone={isSelected ? 'lowest' : 'low'} pad="compact"
-                  className={`cb-card${isSelected ? ' is-selected' : ''}`} role="listitem" onClick={() => setSelectedId(bundle.id)}
-                >
+                <SurfaceCard key={bundle.id} as="article" tone={isSelected ? 'lowest' : 'low'} pad="compact"
+                  className={`cb-card${isSelected ? ' is-selected' : ''}`} role="listitem" onClick={() => setSelectedId(bundle.id)}>
                   <div className="cb-card-head">
                     <h3>{bundle.title}</h3>
                     <div className="mv2-chip-row">
@@ -332,10 +299,8 @@ export function ConceptBundleView({
                   </div>
                   <div className="mv2-item-actions" onClick={e => e.stopPropagation()}>
                     {cardActions.map(([prefix, variant, label, fn]) => (
-                      <Button
-                        key={prefix} variant={variant} size="sm"
-                        loading={busyKey === `${prefix}:${bundle.id}`} onClick={() => fn(bundle)}
-                      >{label}</Button>
+                      <Button key={prefix} variant={variant} size="sm" loading={busyKey === `${prefix}:${bundle.id}`}
+                        onClick={() => fn(bundle)}>{label}</Button>
                     ))}
                     <Button variant="text" size="sm" onClick={() => citeToLens(bundle)}>引用到透镜</Button>
                   </div>
@@ -343,7 +308,6 @@ export function ConceptBundleView({
               );
             })}
           </div>
-
           {selected && (
             <SurfaceCard as="aside" tone="lowest" pad="comfortable" className="cb-preview" aria-label="概念包详情预览">
               <div className="cb-card-head">
@@ -358,13 +322,7 @@ export function ConceptBundleView({
                       const href = textbookHref(tb.id);
                       return (
                         <li key={tb.id}>
-                          <a
-                            href={href}
-                            onClick={e => {
-                              e.preventDefault();
-                              navigateTo(href);
-                            }}
-                          >{tb.title}</a>
+                          <a href={href} onClick={e => { e.preventDefault(); navigateTo(href); }}>{tb.title}</a>
                         </li>
                       );
                     })}
@@ -390,16 +348,14 @@ export function ConceptBundleView({
                 <Button variant="outlined" size="sm" onClick={() => setWorkbenchOpen(v => !v)}>
                   {workbenchOpen ? '收起母工作台' : `展开${MOTHER_WORKBENCHES[selected.workbenchKind].shortLabel}`}
                 </Button>
-                <Button
-                  variant="text" size="sm"
-                  onClick={() => navigateTo(`/materials?tab=graph&focus=${encodeURIComponent(selected.id)}`)}
-                >在图谱定位</Button>
+                <Button variant="text" size="sm"
+                  onClick={() => navigateTo(`/materials?tab=graph&focus=${encodeURIComponent(selected.id)}`)}>
+                  在图谱定位
+                </Button>
               </div>
               {workbenchOpen && (
-                <DisciplineWorkbenchHost
-                  compact initialMode={selected.workbenchKind} topicTitle={selected.title}
-                  conceptId={selected.id} excerpt={selected.reviewItems[0]?.prompt ?? ''}
-                />
+                <DisciplineWorkbenchHost compact initialMode={selected.workbenchKind} topicTitle={selected.title}
+                  conceptId={selected.id} excerpt={selected.reviewItems[0]?.prompt ?? ''} />
               )}
             </SurfaceCard>
           )}

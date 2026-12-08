@@ -281,21 +281,22 @@ function settleTerminalJob<TResult>(
 function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise<void>((resolve, reject) => {
+    const doc = typeof document !== 'undefined' ? document : null;
+    const win = typeof window !== 'undefined' ? window : null;
     const settle = (err?: unknown) => {
       globalThis.clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
-      if (typeof window !== 'undefined') window.removeEventListener('online', onReady);
-      if (err) reject(err);
-      else resolve();
+      doc?.removeEventListener('visibilitychange', onVisible);
+      win?.removeEventListener('online', onReady);
+      if (err) reject(err); else resolve();
     };
     const onReady = () => settle();
     const onAbort = () => settle(abortError());
-    const onVisible = () => { if (document.visibilityState === 'visible') settle(); };
+    const onVisible = () => { if (doc?.visibilityState === 'visible') settle(); };
     const timer = globalThis.setTimeout(onReady, delayMs);
     signal?.addEventListener('abort', onAbort, { once: true });
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
-    if (typeof window !== 'undefined') window.addEventListener('online', onReady);
+    doc?.addEventListener('visibilitychange', onVisible);
+    win?.addEventListener('online', onReady);
   });
 }
 export async function listDurableJobs<TResult = unknown>(
@@ -339,15 +340,9 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
           let payload: unknown;
           try { payload = JSON.parse(frame.data); } catch { return; }
           receivedFrame = true;
-          if (frameSeq > 0) {
-            if (frameSeq <= lastSeq) return;
-            lastSeq = frameSeq;
-          }
+          if (frameSeq > 0) { if (frameSeq <= lastSeq) return; lastSeq = frameSeq; }
           onEvent?.({ seq: frameSeq, event: frame.event, data: payload });
-          if (frame.event === 'done') {
-            finished = { value: payload as TResult };
-            return true;
-          }
+          if (frame.event === 'done') { finished = { value: payload as TResult }; return true; }
           if (frame.event === 'error') {
             terminalError = durableJobApiError(payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null);
             return true;
@@ -407,32 +402,30 @@ export interface AuthoredQuestionSummary {
   id: string; prompt: string; difficulty?: string; href: string; format?: 'text' | 'interactive';
   verification?: { status: 'verified' | 'conflict' | 'unverified'; method: string; pythonChecked?: boolean; summary?: string };
 }
-export type SelectionPlanSelectedItem = Readonly<{
-  id: string; rev: number; title: string; prompt: string; estMin: number; infoGain: number | null;
-  reasonCode: 'probe-unknown' | 'reduce-uncertainty' | 'semantic-fallback'; reasonLabel: string;
-  uncertainty:
-    | Readonly<{ kind: 'unknown'; reason: string; needed: string }>
-    | Readonly<{ kind: 'interval'; low: number; high: number }> | null;
-  coveredConcepts: readonly string[]; matchReasons: readonly string[]; score: number; novelty: 'same' | 'isomorphic' | 'transfer';
-}>;
-export type SelectionPlanEliminatedItem = Readonly<{
-  id: string; rev: number; title: string; reasonLabel: string; detail: string; estMin?: number; infoGain?: number | null;
-  reasonCode:
-    | 'exposed_attempted' | 'exposed_posttest' | 'exposed_help' | 'variant_spoiled' | 'explicit_exclude'
-    | 'over_budget' | 'low_info_gain' | 'unmapped_concepts' | 'duplicate_coverage';
-}>;
-export type SelectionPlanCoverageItem = Readonly<{
-  target: string; conceptId?: string; statusLabel: string; matchedQuestionIds: readonly string[];
-  status: 'covered_high_gain' | 'covered_low_evidence' | 'uncovered_no_question' | 'uncovered_all_exposed';
-}>;
 export type SelectionPlanGapItem = Readonly<{
   kind: 'zero_question_concept' | 'all_exposed_need_variant' | 'error_stage_unaddressed' | 'budget_shortfall' | 'deriver_unavailable';
   target?: string; conceptId?: string; errorStage?: string; detail: string;
   suggestedAction?: 'author_concept_gap' | 'author_mistake_variant';
 }>;
 export type QuestionSelectionPlan = Readonly<{
-  selected: readonly SelectionPlanSelectedItem[]; eliminated: readonly SelectionPlanEliminatedItem[];
-  estimatedMinutes: number; coverageReport: readonly SelectionPlanCoverageItem[]; gaps: readonly SelectionPlanGapItem[];
+  selected: readonly Readonly<{
+    id: string; rev: number; title: string; prompt: string; estMin: number; infoGain: number | null;
+    reasonCode: 'probe-unknown' | 'reduce-uncertainty' | 'semantic-fallback'; reasonLabel: string;
+    uncertainty:
+      Readonly<{ kind: 'unknown'; reason: string; needed: string }> | Readonly<{ kind: 'interval'; low: number; high: number }> | null;
+    coveredConcepts: readonly string[]; matchReasons: readonly string[]; score: number; novelty: 'same' | 'isomorphic' | 'transfer';
+  }>[];
+  eliminated: readonly Readonly<{
+    id: string; rev: number; title: string; reasonLabel: string; detail: string; estMin?: number; infoGain?: number | null;
+    reasonCode: 'exposed_attempted' | 'exposed_posttest' | 'exposed_help' | 'variant_spoiled' | 'explicit_exclude'
+      | 'over_budget' | 'low_info_gain' | 'unmapped_concepts' | 'duplicate_coverage';
+  }>[];
+  estimatedMinutes: number;
+  coverageReport: readonly Readonly<{
+    target: string; conceptId?: string; statusLabel: string; matchedQuestionIds: readonly string[];
+    status: 'covered_high_gain' | 'covered_low_evidence' | 'uncovered_no_question' | 'uncovered_all_exposed';
+  }>[];
+  gaps: readonly SelectionPlanGapItem[];
   deriverStatus: Readonly<{ kind: 'ok'; methodVersion: string }> | Readonly<{ kind: 'unavailable'; reason: string }>;
   exposureLockCount: number;
 }>;
@@ -456,6 +449,19 @@ export type TextbookAssistResponse = {
 export const assistPersonalTextbook = (
   pageId: string, input: { requestId: string; blockId: string; action: TextbookAssistAction; note?: string },
 ) => api<TextbookAssistResponse>(`/textbooks/${encodeURIComponent(pageId)}/assist`, { method: 'POST', body: input });
+export type TextbookLinkedConcept = {
+  readonly id: string; readonly title: string; readonly edgeId: string; readonly edgeRev: number;
+  readonly blockId?: string; readonly summary?: string; readonly masteryState?: 'steady' | 'decaying' | 'fragile' | 'unknown';
+};
+export const linkTextbookConcept = (
+  pageId: string, input: { requestId: string; conceptId?: string; title?: string; summary?: string; blockId?: string },
+) => apiPost<{
+  id: string; title: string; edgeId: string; edgeRev: number; blockId?: string; linkedConcepts: TextbookLinkedConcept[];
+}>(`/textbooks/${encodeURIComponent(pageId)}/concepts`, input);
+export const unlinkTextbookConcept = (pageId: string, edgeId: string) =>
+  apiJson<{ status: 'unlinked'; edgeId: string; linkedConcepts: TextbookLinkedConcept[] }>(
+    `/textbooks/${encodeURIComponent(pageId)}/concepts/${encodeURIComponent(edgeId)}`, { method: 'DELETE' },
+  );
 export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
   if (response.source === 'variant_pool') return '秒开 · 命中题库未曝光同族变式';
   const verified = response.questions.filter(q => q.verification?.status === 'verified');
@@ -537,35 +543,22 @@ export function runResearchMaintenance(signal?: AbortSignal): Promise<ResearchMa
 }
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';
-export interface RecordFlowIdentity {
-  id: string; rev: number; kind: string; title: string; subject?: string; updatedAt: string | null; author: string;
-}
-export interface RecordFlowMastery {
-  level: RecordFlowMasteryLevel; score: number | null; retrievability: number | null; evidenceCount: number;
-}
-export interface RecordFlowMisconception {
-  id: string; summary: string; errorStage?: string; status: string;
-  supportCount: number; contradictCount: number; evidenceHref?: string;
-}
-export interface RecordFlowAttempt {
-  paperId: string; paperTitle: string; attemptId: string; itemId: string; verdict: string;
-  errorStage?: string; scoreText?: string; occurredAt: string | null; href: string;
-}
-export interface RecordFlowDiscussion {
-  sessionId: string; turnId: string; title: string; excerpt: string; occurredAt: string | null; href: string;
-}
 export type RecordFlowProvenance = Readonly<{
   id: string; rev?: number; kind: string; title: string; relation: string; originBadge: string; excerpt?: string; href: string | null;
 }>;
-export interface RecordFlowNeighbor {
-  id: string; title: string; kind: string; relation: string; direction: 'in' | 'out'; href: string;
-}
-export interface RecordFlowNextAction { kind: 'practice' | 'review_mistake' | 'ask_companion' | 'open_graph'; label: string; href: string }
 export interface RecordFlowView {
-  identity: RecordFlowIdentity; mastery: RecordFlowMastery;
-  misconceptions: readonly RecordFlowMisconception[]; attempts: readonly RecordFlowAttempt[];
-  discussions: readonly RecordFlowDiscussion[]; graphNeighbors: readonly RecordFlowNeighbor[];
-  nextActions: readonly RecordFlowNextAction[];
+  identity: { id: string; rev: number; kind: string; title: string; subject?: string; updatedAt: string | null; author: string };
+  mastery: { level: RecordFlowMasteryLevel; score: number | null; retrievability: number | null; evidenceCount: number };
+  misconceptions: readonly {
+    id: string; summary: string; errorStage?: string; status: string; supportCount: number; contradictCount: number; evidenceHref?: string;
+  }[];
+  attempts: readonly {
+    paperId: string; paperTitle: string; attemptId: string; itemId: string; verdict: string;
+    errorStage?: string; scoreText?: string; occurredAt: string | null; href: string;
+  }[];
+  discussions: readonly { sessionId: string; turnId: string; title: string; excerpt: string; occurredAt: string | null; href: string }[];
+  graphNeighbors: readonly { id: string; title: string; kind: string; relation: string; direction: 'in' | 'out'; href: string }[];
+  nextActions: readonly { kind: 'practice' | 'review_mistake' | 'ask_companion' | 'open_graph'; label: string; href: string }[];
   readonly provenance?: readonly RecordFlowProvenance[]; readonly derived?: readonly RecordFlowProvenance[];
 }
 export const workspaceRecordFlow = (id: string, signal?: AbortSignal) =>

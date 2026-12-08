@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, formatLearnerError, requestId } from '../api';
+import {
+  api, assistPersonalTextbook, formatLearnerError, issueGraphQuickPaper, linkTextbookConcept, requestId, unlinkTextbookConcept,
+  type TextbookLinkedConcept,
+} from '../api';
+import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
+import { navigateSpa } from '../shared/safe-navigation';
+import { parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
-import { SideSheet } from '../ui';
+import { isImeComposing, SideSheet } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { DisciplineWorkbenchHost } from '../workbook-v2/DisciplineWorkbenchHost.tsx';
 import { BlockTree, BodyView, Fields, blockNames, extractBlockThoughtPin, newBodies, type TextbookAssistAction } from './blocks.tsx';
-import { fromHash, link, type Address, type Block, type Edit } from './contract.ts';
+import { fromHash, link, type Address, type Block, type Edit, type Page } from './contract.ts';
 import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
 } from './ElasticTextbookWidgets.tsx';
@@ -22,11 +28,161 @@ import { useEditor } from './useEditor.ts';
 import './textbook.css';
 
 type PageRef = { id: string; title: string };
-type AssistResp = { id: string; rev: number; insertedBlockId: string; action: TextbookAssistAction; undo_token: string };
 const STATE_RETENTION = { steady: 0.85, decaying: 0.55, fragile: 0.25 } as const;
 const ASSIST_MSG: Record<TextbookAssistAction, string> = {
   analogy: '已补充直觉例子', interactive_lab: '已插入互动图解', micro_check: '已生成随读微检验',
 };
+const conceptHref = (conceptId: string) => '/materials?tab=concepts&concept=' + encodeURIComponent(conceptId);
+
+export function CoverConceptStrip({
+  page, concepts, editable, pickerAnchor, blockLabel, onOpenPicker, onConceptsChange,
+}: {
+  page: Page; concepts: readonly TextbookLinkedConcept[]; editable: boolean;
+  pickerAnchor: string | null | undefined; blockLabel: (id: string) => string;
+  onOpenPicker: (anchor: string | null | undefined) => void;
+  onConceptsChange: (next: readonly TextbookLinkedConcept[]) => void;
+}) {
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState('');
+  const [graphState, setGraphState] = useState<'loading' | readonly { id: string; title: string }[] | null>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const pickerOpen = pickerAnchor !== undefined;
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    setActiveId(null);
+    if (pickerAnchor) stripRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    requestAnimationFrame(() => inputRef.current?.focus());
+    if (graphState !== null) return;
+    const ctrl = new AbortController();
+    setGraphState('loading');
+    void api<unknown>('/knowledge/graph', { signal: ctrl.signal, cache: 'no-store' })
+      .then(raw => {
+        if (!ctrl.signal.aborted) setGraphState(normalizeKnowledgeGraphResponse(raw).nodes.map(n => ({ id: n.id, title: n.title })));
+      })
+      .catch(() => { if (!ctrl.signal.aborted) setGraphState([]); });
+    return () => ctrl.abort();
+  }, [pickerOpen, pickerAnchor, graphState]);
+
+  useEffect(() => {
+    if (!activeId && !pickerOpen) return;
+    const closeAll = () => { setActiveId(null); onOpenPicker(undefined); };
+    const onPointerDown = (e: PointerEvent) => { if (!stripRef.current?.contains(e.target as Node)) closeAll(); };
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') closeAll(); };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => { document.removeEventListener('pointerdown', onPointerDown); window.removeEventListener('keydown', onKeyDown); };
+  }, [activeId, pickerOpen, onOpenPicker]);
+
+  const uniqueConcepts = useMemo(() => {
+    const map = new Map<string, TextbookLinkedConcept>();
+    for (const c of concepts) if (!map.get(c.id) || (!c.blockId && map.get(c.id)?.blockId)) map.set(c.id, c);
+    return [...map.values()];
+  }, [concepts]);
+
+  if (!uniqueConcepts.length && !editable) return null;
+  const graphLoading = graphState === 'loading';
+  const graphNodes = Array.isArray(graphState) ? graphState : [];
+  const query = search.trim();
+  const lower = query.toLowerCase();
+  const candidates = graphNodes.filter(n =>
+    !concepts.some(c => c.id === n.id && (pickerAnchor ? c.blockId === pickerAnchor : true))
+    && (!lower || n.title.toLowerCase().includes(lower)),
+  );
+  const exactMatch = Boolean(query) && [...graphNodes, ...concepts].some(n => n.title.trim().toLowerCase() === lower);
+
+  const runBusy = async (fallback: string, fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try { await fn(); }
+    catch (err) { showUndoToast({ phase: 'error', message: formatLearnerError(err, fallback) }); }
+    finally { setBusy(false); }
+  };
+  const drawPaper = (c: TextbookLinkedConcept) => runBusy('暂时无法抽出巩固题，请稍后重试。', async () => {
+    const emptyMsg = '该知识点暂无可直接抽出的题目，可先在知识点页补充';
+    const parsed = parseQuickPaperResponse(await issueGraphQuickPaper(c.id, requestId()), emptyMsg);
+    setActiveId(null);
+    if (parsed.kind === 'paper') return navigateSpa('/papers/' + encodeURIComponent(parsed.paperId));
+    showUndoToast({ phase: 'success', message: emptyMsg, durationMs: 4200 });
+    navigateSpa(conceptHref(c.id));
+  });
+  const unlink = (c: TextbookLinkedConcept) => runBusy('暂时无法取消关联，请稍后重试。', async () => {
+    const res = await unlinkTextbookConcept(page.id, c.edgeId);
+    onConceptsChange(res.linkedConcepts);
+    setActiveId(null);
+    showUndoToast({ phase: 'success', message: `已取消关联「${c.title}」`, durationMs: 2800 });
+  });
+  const bind = (target: { conceptId: string } | { title: string }) => runBusy('暂时无法关联知识点，请稍后重试。', async () => {
+    const res = await linkTextbookConcept(page.id, {
+      requestId: requestId(), ...target, ...(pickerAnchor ? { blockId: pickerAnchor } : {}),
+    });
+    onConceptsChange(res.linkedConcepts);
+    setGraphState(prev => (Array.isArray(prev) && !prev.some(n => n.id === res.id) ? [...prev, { id: res.id, title: res.title }] : prev));
+    setSearch('');
+    onOpenPicker(undefined);
+    showUndoToast({ phase: 'success', message: `已关联知识点「${res.title}」`, durationMs: 2800 });
+  });
+
+  return (
+    <div ref={stripRef} className="tb-concept-strip" aria-label="关联知识点">
+      {uniqueConcepts.map(c => {
+        const open = activeId === c.id;
+        return (
+          <div key={c.id} className="tb-popover">
+            <button type="button" className="tb-concept-pill" aria-expanded={open}
+              onClick={() => { onOpenPicker(undefined); setActiveId(open ? null : c.id); }}>
+              <i className={`tb-concept-dot is-${c.masteryState ?? 'unknown'}`} aria-hidden="true" />
+              <span>{c.title}</span>
+            </button>
+            {open && (
+              <div className="tb-menu" role="menu">
+                <button type="button" disabled={busy} onClick={() => void drawPaper(c)}>{busy ? '正在抽题…' : '抽巩固题'}</button>
+                <a href={conceptHref(c.id)} onClick={() => setActiveId(null)}>进入知识点与错题</a>
+                <button type="button" onClick={() => {
+                  openDeskLens('backtrace', { title: c.title, conceptId: c.id, conceptTitle: c.title, summary: c.summary || page.title });
+                  setActiveId(null);
+                }}>侧栏对读 / 问同伴</button>
+                {editable && <button type="button" disabled={busy} onClick={() => void unlink(c)}>取消关联</button>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {editable && (
+        <div className="tb-popover">
+          <button type="button" className="tb-concept-pill tb-concept-add" aria-expanded={pickerOpen}
+            onClick={() => onOpenPicker(pickerOpen ? undefined : null)}>＋ 关联知识点</button>
+          {pickerOpen && (
+            <div className="tb-menu tb-concept-picker">
+              {pickerAnchor && <div className="tb-menu-label">关联至段落：{blockLabel(pickerAnchor)}</div>}
+              <input ref={inputRef} type="search" value={search} aria-label="搜索或新建知识点"
+                placeholder="搜索已有知识点，或输入新名称回车新建" onChange={e => setSearch(e.target.value)}
+                onKeyDown={e => {
+                  if (isImeComposing(e) || e.key !== 'Enter' || !query || busy) return;
+                  e.preventDefault();
+                  const hit = candidates.find(n => n.title.trim().toLowerCase() === lower);
+                  if (hit) void bind({ conceptId: hit.id });
+                  else if (!exactMatch) void bind({ title: query });
+                }} />
+              {graphLoading && <div className="tb-menu-label">正在读取知识图谱…</div>}
+              {!graphLoading && candidates.slice(0, 8).map(n => (
+                <button key={n.id} type="button" disabled={busy} onClick={() => void bind({ conceptId: n.id })}>{n.title}</button>
+              ))}
+              {query && !exactMatch && (
+                <button type="button" className="tb-primary" disabled={busy} onClick={() => void bind({ title: query })}>
+                  新建并关联「{query}」
+                </button>
+              )}
+              {!graphLoading && !candidates.length && !query && <div className="tb-menu-label">输入知识点名称即可新建并关联</div>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function TextbookWorkspace({ pages }: { pages: PageRef[] }) {
   const initialPage = pages[0]?.id ?? '';
@@ -56,8 +212,13 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const [query, setQuery] = useState('');
   const [assistingId, setAssistingId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
+  const [concepts, setConcepts] = useState<readonly TextbookLinkedConcept[]>([]);
+  const [pickerAnchor, setPickerAnchor] = useState<string | null | undefined>(undefined);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
+
+  useEffect(() => { setConcepts(page?.linkedConcepts ?? []); }, [page]);
+  const conceptTitles = useMemo(() => new Map(concepts.map(c => [c.id, c.title])), [concepts]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -85,9 +246,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     if (!page || assistingId || busy) return;
     setAssistingId(block.id);
     try {
-      const res = await api<AssistResp>('/textbooks/' + encodeURIComponent(page.id) + '/assist', {
-        method: 'POST', body: { requestId: requestId(), blockId: block.id, action },
-      });
+      const res = await assistPersonalTextbook(page.id, { requestId: requestId(), blockId: block.id, action });
       setScrollTarget(res.insertedBlockId);
       ed.reread();
       showUndoToast({
@@ -160,6 +319,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       <BlockTree
         page={page} editable={editable} pinned={pinned} stage={start} onQuickCommit={ed.quickCommit}
         onAssist={handleAssist} assistingBlockId={assistingId} busy={busy} expandAll={zoomLevel === 0}
+        linkedConcepts={concepts} {...(editable ? { onLinkBlockConcept: (b: Block) => setPickerAnchor(b.id) } : {})}
         {...(compare ? {
           readingComparison: {
             blockId: compare.address.blockId,
@@ -215,9 +375,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
                   </button>
                 )}
                 <div className="tb-menu-label">版本历史 (v{page.rev})</div>
-                <button type="button" onClick={() => { setMenu(null); location.hash = link({ id: page.id }); }}>
-                  最新当前版 (v{page.rev})
-                </button>
+                <button type="button" onClick={() => { setMenu(null); location.hash = link({ id: page.id }); }}>最新当前版 (v{page.rev})</button>
                 {Array.from({ length: Math.min(page.rev, 8) }, (_, i) => page.rev - i).map(v => (
                   <button key={v} type="button" onClick={() => { setMenu(null); location.hash = link({ id: page.id, rev: v }); }}>
                     固定版本 v{v}
@@ -242,6 +400,12 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
                 {interactiveCount > 0 && <span>含 {interactiveCount} 个互动实验</span>}
                 {pinned && <span>历史固定版 · <a href={link({ id, ...(address.block ? { block: address.block } : {}) })}>返回最新</a></span>}
               </div>
+            )}
+            {page && (
+              <CoverConceptStrip
+                page={page} concepts={concepts} editable={editable} pickerAnchor={pickerAnchor}
+                blockLabel={blockLabel} onOpenPicker={setPickerAnchor} onConceptsChange={setConcepts}
+              />
             )}
           </header>
           {page && !page.purpose?.some(v => v === 'teaching' || v === 'all') && (
@@ -289,11 +453,12 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           <output aria-live="polite">{notice}</output>
           {!ready && <button onClick={ed.reread}>重新读取</button>}
           {address.block && page && !page.blocks.some(b => b.id === address.block) && <p>此版本中找不到对应段落。</p>}
-          {zoomLevel === 3 && page ? (
-            <ExamMinefieldPanel page={page} pinned={pinned} />
-          ) : ready && !pinned && page?.pulse ? (
-            <TextbookPulse key={`${page.id}:${page.rev}:${page.accessEpoch}`} {...page.pulse}>{blocks}</TextbookPulse>
-          ) : blocks}
+          {zoomLevel === 3 && page ? <ExamMinefieldPanel page={page} pinned={pinned} />
+            : ready && !pinned && page?.pulse ? (
+              <TextbookPulse key={`${page.id}:${page.rev}:${page.accessEpoch}`} {...page.pulse} conceptTitles={conceptTitles}>
+                {blocks}
+              </TextbookPulse>
+            ) : blocks}
           {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
           <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})} />
         </main>

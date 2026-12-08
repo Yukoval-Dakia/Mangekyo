@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { TextbookLinkedConcept } from '../api';
 import {
   BlockTree,
   BodyView,
@@ -20,7 +21,10 @@ import {
 } from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { tocEntryText } from './outline.ts';
+import type { PulseRows } from './pulse-projection.ts';
 import { ReadingTocRail } from './ReadingOrbitRail.tsx';
+import { BlockPulseMarks, TextbookPulse } from './TextbookPulse.tsx';
+import { CoverConceptStrip } from './TextbookWorkspace.tsx';
 
 const FORBIDDEN_JARGON_RE = /\bZ[0-3]\b|Alt\+3\/2\/1\/0|连续变焦|已稳不变量锚点|临近遗忘阈值|收折为不变量|母工作台|添加块|data-zoom-level/;
 
@@ -318,5 +322,78 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
     expect(tocHtml).toContain('A+');
     expect(tocHtml).toContain('窄栏');
     expect(tocHtml).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+});
+
+describe('MAN-62 Bidirectional Living Textbook <-> Knowledge Graph Concept Linking', () => {
+  const ulidA = '01ARZ3NDEKTSV4RRFFQ69G5C01';
+  const ulidB = '01ARZ3NDEKTSV4RRFFQ69G5C02';
+  const linkedConcepts: readonly TextbookLinkedConcept[] = [
+    { id: ulidA, title: '动量守恒条件', edgeId: 'e1', edgeRev: 1, blockId: 'b2', masteryState: 'decaying' },
+    { id: ulidA, title: '动量守恒条件', edgeId: 'e2', edgeRev: 1, masteryState: 'decaying' },
+    { id: ulidB, title: '弹性碰撞能量守恒', edgeId: 'e3', edgeRev: 1, masteryState: 'steady' },
+  ];
+
+  it('renders block-anchored concept badge with human title and deep-link to concept bundle', () => {
+    const html = renderToStaticMarkup(
+      createElement(BlockTree, {
+        page: samplePage,
+        editable: true,
+        pinned: false,
+        stage: () => undefined,
+        linkedConcepts,
+        onLinkBlockConcept: () => undefined,
+      }),
+    );
+    expect(html).toContain('tb-block-concept-tag');
+    expect(html).toContain('🔗 动量守恒条件');
+    expect(html).toContain(`/materials?tab=concepts&amp;concept=${ulidA}`);
+    expect(html).not.toContain(`>${ulidA}<`);
+    expect(html).not.toContain('🔗 弹性碰撞能量守恒');
+    expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+
+  it('renders TextbookPulse with human concept title and never leaks raw ULIDs in visible or aria labels', () => {
+    const rows: PulseRows = new Map([
+      ['b2', [{ conceptId: ulidA, state: 'decaying' }, { conceptId: ulidB, state: 'fragile' }]],
+    ]);
+    const html = renderToStaticMarkup(
+      createElement(TextbookPulse, {
+        initial: rows,
+        read: async () => rows,
+        conceptTitles: new Map([[ulidA, '动量守恒条件']]),
+        children: createElement(BlockPulseMarks, { blockId: 'b2' }),
+      }),
+    );
+    expect(html).toContain('aria-label="动量守恒条件 · 临近遗忘"');
+    expect(html).toContain('动量守恒条件 · 临近遗忘');
+    expect(html).toContain('aria-label="相关知识点 · 近错待固"');
+    expect(html).toContain('title="相关知识点"');
+    expect(html).not.toContain(ulidA);
+    expect(html).not.toContain(ulidB);
+    expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+
+  it('renders deduplicated cover concept pills with vitality dots and add trigger without leaking ULIDs or jargon', () => {
+    const html = renderToStaticMarkup(
+      createElement(CoverConceptStrip, {
+        page: samplePage,
+        concepts: linkedConcepts,
+        editable: true,
+        pickerAnchor: undefined,
+        blockLabel: id => id,
+        onOpenPicker: () => undefined,
+        onConceptsChange: () => undefined,
+      }),
+    );
+    expect(html).toContain('aria-label="关联知识点"');
+    expect(html.match(/tb-concept-dot is-decaying/g)).toHaveLength(1);
+    expect(html).toContain('tb-concept-dot is-steady');
+    expect(html).toContain('动量守恒条件');
+    expect(html).toContain('弹性碰撞能量守恒');
+    expect(html).toContain('＋ 关联知识点');
+    expect(html).not.toContain(ulidA);
+    expect(html).not.toContain(ulidB);
+    expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 });

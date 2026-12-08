@@ -44,23 +44,28 @@ const patchById = <T extends { id: string }>(list: T[], id: string, patch: Parti
   list.map(item => (item.id === id ? { ...item, ...patch } : item));
 function patchRecord<K extends string>(record: Partial<Record<K, string>> | undefined, key: K, value: string): Partial<Record<K, string>> {
   const next: Partial<Record<K, string>> = { ...record };
-  if (value) next[key] = value;
-  else delete next[key];
+  if (value) next[key] = value; else delete next[key];
   return next;
 }
 const SmBtn = ({ v = 'text', ...p }: SmBtnProps) => <Button variant={v} size="sm" {...p} />;
-const Field = ({ label, children }: { label: ReactNode; children: ReactNode }) => (
-  <label className="field"><span>{label}</span>{children}</label>
-);
-const TextField = ({ label, onValue, ...rest }: TextFieldProps) => (
-  <Field label={label}><input {...rest} onChange={e => onValue(e.target.value)} /></Field>
-);
+const Field = ({ label, children }: { label: ReactNode; children: ReactNode }) =>
+  <label className="field"><span>{label}</span>{children}</label>;
+const TextField = ({ label, onValue, ...rest }: TextFieldProps) =>
+  <Field label={label}><input {...rest} onChange={e => onValue(e.target.value)} /></Field>;
 const SectionHeading = ({ id, title, help, action, h4 }: {
   id?: string; title: string; help: string; action?: ReactNode; h4?: boolean;
 }) => (
   <div className="settings-section-heading">
     <div>{h4 ? <h4>{title}</h4> : <h3 id={id}>{title}</h3>}<p className="field-help">{help}</p></div>{action}
   </div>
+);
+const Section = ({ id, title, help, action, children }: {
+  id: string; title: string; help: string; action?: ReactNode; children: ReactNode;
+}) => (
+  <section className="settings-section" aria-labelledby={id}>
+    <SectionHeading id={id} title={title} help={help} action={action} />
+    {children}
+  </section>
 );
 const SmartHint = ({ text, actionLabel, onAction }: { text: ReactNode; actionLabel: string; onAction: () => void }) => (
   <div className="settings-smart-hint"><span>{text}</span><SmBtn v="tonal" onClick={onAction}>{actionLabel}</SmBtn></div>
@@ -89,7 +94,7 @@ const ExpandableCard = (p: {
 function SecretField(p: {
   label: string; removeLabel: string; maxLength: number; value: string; placeholder: string; disabled: boolean;
   configured: boolean; markedRemove: boolean; allowReveal?: boolean; describedBy?: string;
-  onChange: (v: string) => void; onToggleRemove: () => void; extra?: ReactNode;
+  onPatch: (value: string, remove: boolean) => void; extra?: ReactNode;
 }) {
   const [revealed, setRevealed] = useState(false);
   return <>
@@ -97,13 +102,13 @@ function SecretField(p: {
       <div className="settings-secret-row">
         <input type={p.allowReveal && revealed ? 'text' : 'password'} maxLength={p.maxLength} autoComplete="new-password"
           aria-describedby={p.describedBy} value={p.value} disabled={p.disabled || p.markedRemove}
-          placeholder={p.placeholder} onChange={e => p.onChange(e.target.value)} />
+          placeholder={p.placeholder} onChange={e => p.onPatch(e.target.value, false)} />
         {p.allowReveal && p.value.length > 0 && <SmBtn onClick={() => setRevealed(v => !v)}>{revealed ? '隐藏' : '显示'}</SmBtn>}
       </div>
     </Field>
     {p.extra}
     {(p.configured || p.markedRemove) && (
-      <SmBtn disabled={p.disabled} onClick={p.onToggleRemove}>
+      <SmBtn disabled={p.disabled} onClick={() => p.onPatch('', !p.markedRemove)}>
         {p.markedRemove ? `保留已有${p.removeLabel}` : `移除已有${p.removeLabel}`}
       </SmBtn>
     )}
@@ -133,21 +138,17 @@ function ReasoningSelect({ item, disabled, onChange }: { item: VendorModelDraft;
 function ModelBadges({ model, detailed = false, suffix }: { model: VendorModelDraft; detailed?: boolean; suffix?: ReactNode }) {
   const caps = model.capabilities;
   if (!caps) return null;
+  const srcLabel = caps.source === 'endpoint' ? '自动同步' : caps.source === 'manual' ? '已微调' : '标准目录';
+  const levels = caps.reasoningLevels?.length
+    ? `${detailed ? '档位' : caps.source === 'endpoint' ? '远程档位' : '支持档位'}：${caps.reasoningLevels.join(detailed ? '/' : ' / ')}` : '';
   const content = <>
     <Chip tone="sage">{formatTokenCount(caps.contextWindow)}{detailed ? '' : ' 上下文'}</Chip>
     <Chip>{formatTokenCount(caps.maxOutputTokens)} 输出</Chip>
     {caps.supportsVision && <Chip>视觉</Chip>}
     {caps.supportsReasoning && <Chip>{detailed ? '思考' : '深度思考'}</Chip>}
     {!detailed && caps.supportsTools && <Chip>工具</Chip>}
-    {caps.reasoningLevels?.length ? (
-      <span className="settings-cap-source">
-        {detailed ? '档位：' : `${caps.source === 'endpoint' ? '远程档位' : '支持档位'}：`}
-        {caps.reasoningLevels.join(detailed ? '/' : ' / ')}
-      </span>
-    ) : null}
-    {detailed && caps.source && (
-      <span className="settings-cap-source">{caps.source === 'endpoint' ? '自动同步' : caps.source === 'manual' ? '已微调' : '标准目录'}</span>
-    )}
+    {levels && <span className="settings-cap-source">{levels}</span>}
+    {detailed && caps.source && <span className="settings-cap-source">{srcLabel}</span>}
     {suffix}
   </>;
   return detailed ? content : <div className="settings-cap-badges" aria-label="默认模型能力">{content}</div>;
@@ -176,19 +177,9 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
   const patchAccess = (p: Partial<AccessState>) => setAccess(prev => ({ ...prev, ...p }));
   const toggleEdit = (key: 'vendor' | 'tool', id: string) => setEditing(prev => ({ ...prev, [key]: prev[key] === id ? undefined : id }));
   const clearEdit = (key: 'vendor' | 'tool', id: string) => setEditing(prev => (prev[key] === id ? { ...prev, [key]: undefined } : prev));
-  const changeSection = (next: SettingsSection) => {
-    setSection(next);
-    pane.current?.scrollTo(0, 0);
-  };
-  const leave = (action: () => void) => {
-    if (saving) return;
-    if (dirty) setConfirmDiscard(() => action);
-    else action();
-  };
-  const close = () => {
-    dialog.current?.close();
-    onClose();
-  };
+  const changeSection = (next: SettingsSection) => { setSection(next); pane.current?.scrollTo(0, 0); };
+  const leave = (action: () => void) => { if (!saving) (dirty ? setConfirmDiscard(() => action) : action()); };
+  const close = () => { dialog.current?.close(); onClose(); };
   function addDraftItem<K extends 'vendors' | 'mcpServers'>(
     listKey: K, editKey: 'vendor' | 'tool', item: SettingsDraft[K][number], nextSec?: SettingsSection,
   ) {
@@ -197,6 +188,11 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
     setEditing(prev => ({ ...prev, [editKey]: item.id }));
     if (nextSec) changeSection(nextSec);
   }
+  const abortable = <T,>(run: (signal: AbortSignal) => Promise<T>, onOk: (v: T) => void, onErr: () => void) => {
+    const ctrl = new AbortController();
+    void run(ctrl.signal).then(v => { if (!ctrl.signal.aborted) onOk(v); }, () => { if (!ctrl.signal.aborted) onErr(); });
+    return () => ctrl.abort();
+  };
 
   useEffect(() => dialog.current?.showModal(), []);
   useEffect(() => { if (confirmDiscard) discardFocusRef.current?.focus(); }, [confirmDiscard]);
@@ -205,28 +201,24 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
       behavior: 'smooth', inline: 'center', block: 'nearest',
     });
   }, [section]);
-  useEffect(() => {
-    const controller = new AbortController();
-    api<Settings>('/settings', { signal: controller.signal }).then(result => {
-      if (controller.signal.aborted) return;
+  useEffect(() => abortable(
+    signal => api<Settings>('/settings', { signal }),
+    result => {
       const initial = draftFromSettings(result);
       setDraft(initial);
       setOriginal(initial);
       const first = initial.vendors[0];
-      if (first && (!first.baseUrl.trim() || !first.models.length)) {
-        setSection('vendors');
-        setEditing({ vendor: first.id });
-      }
-    }).catch(() => { if (!controller.signal.aborted) setLoad(prev => ({ ...prev, failed: true })); });
-    return () => controller.abort();
-  }, [load.attempt]);
+      if (first && (!first.baseUrl.trim() || !first.models.length)) { setSection('vendors'); setEditing({ vendor: first.id }); }
+    },
+    () => setLoad(prev => ({ ...prev, failed: true })),
+  ), [load.attempt]);
   useEffect(() => {
-    const controller = new AbortController();
     patchAccess({ error: '', providers: undefined });
-    loadWorkspaceProviders(controller.signal)
-      .then(res => !controller.signal.aborted && patchAccess({ providers: res.providers }))
-      .catch(() => !controller.signal.aborted && patchAccess({ error: '暂时读不到模型访问状态。' }));
-    return () => controller.abort();
+    return abortable(
+      loadWorkspaceProviders,
+      res => patchAccess({ providers: res.providers }),
+      () => patchAccess({ error: '暂时读不到模型访问状态。' }),
+    );
   }, [access.attempt]);
 
   async function changeProviderAccess(provider: WorkspaceProvider) {
@@ -324,9 +316,8 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
 
   const activeEffortInfo = activeModel ? remoteReasoningLevelsFor(activeModel) : null;
   const modelsSection = draft && (
-    <section className="settings-section" aria-labelledby="model-config-title">
-      <SectionHeading id="model-config-title" title="模型配置" help="从已接入的供应商模型中选定默认模型，并按学习任务分别指派。"
-        action={<SmBtn v="tonal" onClick={() => changeSection('vendors')}>管理供应商与筛选模型</SmBtn>} />
+    <Section id="model-config-title" title="模型配置" help="从已接入的供应商模型中选定默认模型，并按学习任务分别指派。"
+      action={<SmBtn v="tonal" onClick={() => changeSection('vendors')}>管理供应商与筛选模型</SmBtn>}>
       {enabledModels.length === 0 ? (
         <div className="settings-empty">
           <p>还没有可用的模型。请先在「供应商」页面添加供应商并筛选模型。</p>
@@ -343,9 +334,8 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
           )}
           {activeModel && (
             <Field label={`默认模型思考等级${activeEffortInfo?.fromEndpoint && activeEffortInfo.supported ? '（来自远程目录）' : ''}`}>
-              <ReasoningSelect item={activeModel} disabled={saving} onChange={effort => setDraft({
-                ...draft,
-                vendors: draft.vendors.map(v => ({ ...v, models: patchById(v.models, activeModel.id, { reasoningEffort: effort }) })),
+              <ReasoningSelect item={activeModel} disabled={saving} onChange={reasoningEffort => setDraft({
+                ...draft, vendors: draft.vendors.map(v => ({ ...v, models: patchById(v.models, activeModel.id, { reasoningEffort }) })),
               })} />
             </Field>
           )}
@@ -354,11 +344,10 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
           <h4>可用学习材料</h4>
           {routed.map(renderRecipient)}
           {other.length > 0 && <Disclosure variant="inline" summary="其他已配置的模型">{other.map(renderRecipient)}</Disclosure>}
-          {access.error && (
-            <p role="alert">{access.error}{' '}
-              <Button type="button" size="sm" onClick={() => setAccess(prev => ({ ...prev, attempt: prev.attempt + 1 }))}>重新读取</Button>
-            </p>
-          )}
+          {access.error && <p role="alert">
+            {access.error}{' '}
+            <Button type="button" size="sm" onClick={() => setAccess(prev => ({ ...prev, attempt: prev.attempt + 1 }))}>重新读取</Button>
+          </p>}
           {access.providers && newRecipients.length > 0 && (
             <Field label={
               `确认将学习请求发给 ${newRecipients.map(({ model }) => `${model.vendorName} · ${model.model}`).join('、')}。首次使用的接收方可读取已开放的学习材料。`
@@ -393,9 +382,7 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                       onChange={e => setDraft({ ...draft, routeEfforts: patchRecord(draft.routeEfforts, task, e.target.value) })}>
                       {!effortInfo.supported ? <option value="">无思考档位</option> : <>
                         <option value="">跟随模型默认（{effectiveModel ? formatEffortOption(effectiveModel.reasoningEffort) : '默认'}）</option>
-                        {effortChoicesFor(effectiveModel, taskEffort).map(effort => (
-                          <option key={effort} value={effort}>{formatEffortOption(effort)}</option>
-                        ))}
+                        {effortChoicesFor(effectiveModel, taskEffort).map(e => <option key={e} value={e}>{formatEffortOption(e)}</option>)}
                       </>}
                     </select>
                   </div>
@@ -405,15 +392,14 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
           </div>
         </div>
       </>}
-    </section>
+    </Section>
   );
 
   const vendorsSection = draft && (
-    <section className="settings-section" aria-labelledby="vendors-title">
-      <SectionHeading id="vendors-title" title="模型供应商"
-        help="配置接口地址与密钥后拉取并勾选需要的模型，再去「模型配置」指定默认与分任务模型。"
-        action={<SmBtn v="tonal" icon={<Icon name="plus" />} disabled={draft.vendors.length >= 20}
-          onClick={() => addDraftItem('vendors', 'vendor', newVendor(), 'vendors')}>添加供应商</SmBtn>} />
+    <Section id="vendors-title" title="模型供应商"
+      help="配置接口地址与密钥后拉取并勾选需要的模型，再去「模型配置」指定默认与分任务模型。"
+      action={<SmBtn v="tonal" icon={<Icon name="plus" />} disabled={draft.vendors.length >= 20}
+        onClick={() => addDraftItem('vendors', 'vendor', newVendor(), 'vendors')}>添加供应商</SmBtn>}>
       <div className="settings-list" role="group" aria-label="供应商列表">
         {draft.vendors.map(vendor => (
           <VendorCard key={vendor.id} vendor={vendor} open={vendor.id === editing.vendor} totalModelsCount={enabledModels.length}
@@ -429,14 +415,13 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
             }} />
         ))}
       </div>
-    </section>
+    </Section>
   );
 
   const toolsSection = draft && (
-    <section className="settings-section" aria-labelledby="mcp-title">
-      <SectionHeading id="mcp-title" title="连接器" help="统一管理 MCP 工具连接与外部知识库（如 Notion），勾选允许同伴调用的能力。"
-        action={<SmBtn v="tonal" icon={<Icon name="plus" />} disabled={draft.mcpServers.length >= 100}
-          onClick={() => addDraftItem('mcpServers', 'tool', newMcpServer())}>添加 MCP 连接</SmBtn>} />
+    <Section id="mcp-title" title="连接器" help="统一管理 MCP 工具连接与外部知识库（如 Notion），勾选允许同伴调用的能力。"
+      action={<SmBtn v="tonal" icon={<Icon name="plus" />} disabled={draft.mcpServers.length >= 100}
+        onClick={() => addDraftItem('mcpServers', 'tool', newMcpServer())}>添加 MCP 连接</SmBtn>}>
       {!draft.mcpServers.length && <p className="settings-empty">还没有 MCP 工具连接。</p>}
       <div className="settings-list">
         {draft.mcpServers.map(server => (
@@ -449,20 +434,17 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
             }} />
         ))}
       </div>
-    </section>
+    </Section>
   );
 
   return (
     <dialog ref={dialog} className="settings-dialog settings-dialog--structured" aria-labelledby="settings-title" onClose={onClose}
-      onCancel={e => {
-        e.preventDefault();
-        if (confirmDiscard) setConfirmDiscard(undefined);
-        else leave(close);
-      }}>
+      onCancel={e => { e.preventDefault(); if (confirmDiscard) setConfirmDiscard(undefined); else leave(close); }}>
       <header className="settings-dialog-header">
         <h2 id="settings-title">学习设置</h2>
         <button type="button" className="icon-button" aria-label="关闭学习设置" disabled={saving} onClick={() => leave(close)}>
-          <Icon name="close" /></button>
+          <Icon name="close" />
+        </button>
       </header>
       <div className="settings-layout" inert={Boolean(confirmDiscard)}>
         <nav className="settings-nav" ref={navRef} aria-label="学习设置分区">
@@ -471,7 +453,8 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
               disabled={saving} onClick={() => changeSection(item.id)}><Icon name={item.icon} />{item.label}</button>
           ))}
           <button type="button" className="settings-nav-ext" disabled={saving} onClick={() => leave(onOpenResearch)}>
-            <Icon name="lock" />后台整理与隐私<Icon name="chevron" /></button>
+            <Icon name="lock" />后台整理与隐私<Icon name="chevron" />
+          </button>
         </nav>
         <div className="settings-dialog-body" ref={pane}>
           {section === 'tts' ? <CloudTtsSettings /> : section === 'pdf' ? <PdfReturnShortcutSettings /> : load.failed ? (
@@ -533,9 +516,7 @@ const SearchSettings = ({ draft, onChange }: { draft: SettingsDraft; onChange: (
     <h3 id="search-title">联网搜索公开资料</h3>
     <div className="settings-card settings-select-card"><label className="field">
       <strong id="settings-visual-mode-label">视觉呈现偏好（GenUI 2.0）</strong>
-      <small id="settings-visual-mode-desc" className="field-help">
-        自动按学科需要呈现交互图解与微画布；切至简洁纯文模式后不再弹出复杂微应用。
-      </small>
+      <small id="settings-visual-mode-desc" className="field-help">自动按学科需要呈现交互图解与微画布；切至简洁纯文模式后不再弹出复杂微应用。</small>
       <select aria-labelledby="settings-visual-mode-label" aria-describedby="settings-visual-mode-desc" value={draft.visualMode}
         onChange={e => onChange({ ...draft, visualMode: e.target.value as SettingsDraft['visualMode'] })}>
         <option value="auto">自动丰富视觉（推荐）</option><option value="rich">始终丰富视觉</option><option value="simple">简洁纯文模式</option>
@@ -552,8 +533,7 @@ const SearchSettings = ({ draft, onChange }: { draft: SettingsDraft; onChange: (
     <Disclosure className="settings-disclosure" summary="使用自己的联网搜索密钥（选填）">
       <SecretField label="搜索服务密钥" removeLabel="密钥" maxLength={8192} value={draft.exaKey} disabled={false}
         configured={draft.hasExaKey} markedRemove={draft.removeExaKey} placeholder={draft.hasExaKey ? '已配置 · 输入新密钥可替换' : '选填'}
-        onChange={exaKey => onChange({ ...draft, exaKey, removeExaKey: false })}
-        onToggleRemove={() => onChange({ ...draft, exaKey: '', removeExaKey: !draft.removeExaKey })} />
+        onPatch={(exaKey, removeExaKey) => onChange({ ...draft, exaKey, removeExaKey })} />
       <p className="field-help">{draft.removeExaKey ? '保存设置后会移除自定义密钥，改回默认免费搜索。' : '留空将使用内置免密钥搜索。'}</p>
     </Disclosure>
   </section>
@@ -566,6 +546,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
   const [discover, setDiscover] = useState<{ busy: boolean; error: string; models: DiscoveredModel[] | null; filter: string }>({
     busy: false, error: '', models: null, filter: '',
   });
+  const patchDiscover = (p: Partial<typeof discover>) => setDiscover(prev => ({ ...prev, ...p }));
   const [manualModel, setManualModel] = useState('');
   const [expandedModelId, setExpandedModelId] = useState<string>();
   const destinationChanged =
@@ -582,9 +563,9 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
     ...(capabilities ? { capabilities } : {}),
   });
 
-  async function fetchModels() {
+  const fetchModels = async () => {
     if (!trimmedUrl || discover.busy) return;
-    setDiscover(prev => ({ ...prev, busy: true, error: '' }));
+    patchDiscover({ busy: true, error: '' });
     try {
       const result = await api<DiscoverModelsResponse>('/settings/models', {
         method: 'POST',
@@ -593,32 +574,27 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
           ...(vendor.apiKey.trim() ? { apiKey: vendor.apiKey.trim() } : {}),
         },
       });
-      const byId = new Map(result.models.map(m => [m.id, m]));
-      onChange({
-        models: vendor.models.map(item => (byId.has(item.model) ? { ...item, capabilities: byId.get(item.model)!.capabilities } : item)),
-      });
+      const byId = new Map(result.models.map(m => [m.id, m.capabilities]));
+      onChange({ models: vendor.models.map(item => (byId.has(item.model) ? { ...item, capabilities: byId.get(item.model)! } : item)) });
       setDiscover({
         busy: false, models: result.models, filter: '',
         error: result.models.length ? '' : '服务端返回了空的模型列表，你可以直接在下方手动添加模型名称。',
       });
     } catch (failure) {
-      setDiscover(prev => ({
-        ...prev, busy: false, error: failure instanceof ApiError ? failure.message : '无法拉取模型列表，请检查地址与密钥。',
-      }));
+      patchDiscover({ busy: false, error: failure instanceof ApiError ? failure.message : '无法拉取模型列表，请检查地址与密钥。' });
     }
-  }
-
-  function toggleDiscoveredModel(item: DiscoveredModel) {
+  };
+  const toggleDiscoveredModel = (item: DiscoveredModel) => {
     const exists = vendor.models.find(m => m.model === item.id);
     if (!exists) return onChange({ models: [...vendor.models, makeModel(item.id, item.displayName, item.capabilities)] });
     if (totalModelsCount > 1) onChange({ models: vendor.models.filter(m => m.id !== exists.id) });
-  }
-  function addManualModel() {
+  };
+  const addManualModel = () => {
     const id = manualModel.trim();
     if (!id || selectedIds.has(id)) return;
     onChange({ models: [...vendor.models, makeModel(id, id)] });
     setManualModel('');
-  }
+  };
   const updateModel = (id: string, patch: Partial<VendorModelDraft>) => onChange({ models: patchById(vendor.models, id, patch) });
   const updateCaps = (item: VendorModelDraft, patch: Partial<ModelCapabilities>) =>
     updateModel(item.id, { capabilities: { ...(item.capabilities ?? DEFAULT_CAPS), ...patch, source: 'manual' } });
@@ -643,8 +619,8 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
     const caps = item.capabilities;
     const paramsOpen = expandedModelId === item.id;
     const numFields = [
-      ['contextWindow', '上下文窗口（tokens）', 1024, 10_000_000, 1024, caps?.contextWindow ?? DEFAULT_CAPS.contextWindow, undefined],
-      ['maxOutputTokens', '最大输出（tokens）', 128, 2_000_000, 256, caps?.maxOutputTokens ?? DEFAULT_CAPS.maxOutputTokens, undefined],
+      ['contextWindow', '上下文窗口（tokens）', 1024, 10_000_000, 1024, caps?.contextWindow ?? DEFAULT_CAPS.contextWindow],
+      ['maxOutputTokens', '最大输出（tokens）', 128, 2_000_000, 256, caps?.maxOutputTokens ?? DEFAULT_CAPS.maxOutputTokens],
       ['autoCompactTokenLimit', '自动压缩阈值（tokens，可选）', 1024, caps?.contextWindow ?? 10_000_000, 1024,
         caps?.autoCompactTokenLimit ?? '', '默认可用窗口 85%'],
     ] as const;
@@ -722,8 +698,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
       <SecretField label="API 密钥" removeLabel="密钥" maxLength={8192} allowReveal describedBy={`${vendor.id}-key-help`}
         value={vendor.apiKey} disabled={disabled} configured={configured} markedRemove={vendor.removeKey}
         placeholder={configured ? '已保存 · 输入新密钥可替换' : '粘贴 API 密钥（本地模型可留空）'}
-        onChange={apiKey => onChange({ apiKey, removeKey: false })}
-        onToggleRemove={() => onChange({ apiKey: '', removeKey: !vendor.removeKey })}
+        onPatch={(apiKey, removeKey) => onChange({ apiKey, removeKey })}
         extra={looksAnthropicKey && (
           <SmartHint text="检测到 Claude 密钥格式，是否切换为 Anthropic 接口格式？" actionLabel="一键切换"
             onAction={() => onChange({ protocol: 'anthropic' })} />
@@ -736,15 +711,14 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
       <div className="settings-model-filter-block">
         <SectionHeading h4 title="筛选启用模型" help="勾选的模型会自动配置上下文窗口与能力，并出现在「模型配置」中供选择。"
           action={<SmBtn v="tonal" loading={discover.busy} disabled={disabled || !trimmedUrl || discover.busy}
-            onClick={() => void fetchModels()}>
-            {discover.busy ? '拉取中…' : discover.models ? '刷新模型列表' : '拉取并筛选模型'}</SmBtn>} />
+            onClick={() => void fetchModels()}>{discover.busy ? '拉取中…' : discover.models ? '刷新模型列表' : '拉取并筛选模型'}</SmBtn>} />
         {discover.error && <p className="error-text" role="alert">{discover.error}</p>}
-        {discover.models && discover.models.length > 0 && (
+        {!!discover.models?.length && (
           <div className="settings-model-picker" aria-label="从供应商筛选模型">
             <div className="settings-model-picker-head">
               <input type="search" value={discover.filter} placeholder={`搜索 ${discover.models.length} 个模型并勾选启用…`}
-                onChange={e => setDiscover(prev => ({ ...prev, filter: e.target.value }))} />
-              <SmBtn onClick={() => setDiscover(prev => ({ ...prev, models: null }))}>收起列表</SmBtn>
+                onChange={e => patchDiscover({ filter: e.target.value })} />
+              <SmBtn onClick={() => patchDiscover({ models: null })}>收起列表</SmBtn>
             </div>
             <div className="settings-model-list" role="group" aria-label="勾选模型">
               {visibleDiscovered.slice(0, 80).map(item => {
@@ -755,7 +729,8 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
                       onChange={() => toggleDiscoveredModel(item)} />
                     <div className="settings-model-check-body">
                       <span className="settings-model-title">
-                        <strong>{item.displayName}</strong>{item.displayName !== item.id && <code>{item.id}</code>}</span>
+                        <strong>{item.displayName}</strong>{item.displayName !== item.id && <code>{item.id}</code>}
+                      </span>
                       <span className="settings-model-meta">
                         {formatTokenCount(item.capabilities.contextWindow)} 上下文 · 输出 {formatTokenCount(item.capabilities.maxOutputTokens)}
                         {CAP_FLAGS.map(([key, label]) => (item.capabilities[key] ? ` · ${label}` : '')).join('')}
@@ -764,7 +739,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
                   </label>
                 );
               })}
-              {visibleDiscovered.length === 0 && <p className="field-help">没有匹配的模型。</p>}
+              {!visibleDiscovered.length && <p className="field-help">没有匹配的模型。</p>}
             </div>
           </div>
         )}
@@ -772,10 +747,7 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
         <div className="settings-secret-row">
           <input type="text" maxLength={200} value={manualModel} disabled={disabled} placeholder="手动输入模型 ID 添加（如 deepseek-chat）"
             onChange={e => setManualModel(e.target.value)} onKeyDown={e => {
-              if (!isImeComposing(e) && e.key === 'Enter') {
-                e.preventDefault();
-                addManualModel();
-              }
+              if (!isImeComposing(e) && e.key === 'Enter') { e.preventDefault(); addManualModel(); }
             }} />
           <SmBtn v="tonal" disabled={disabled || !manualModel.trim() || selectedIds.has(manualModel.trim())}
             onClick={addManualModel}>添加模型 ID</SmBtn>
@@ -805,8 +777,7 @@ function McpCard({ server, disabled, open, onToggle, onChange, onRemove }: {
         disabled={disabled} onValue={url => onChange({ url, allowedToolsText: '', allowedTools: [] })} />
       <SecretField label="访问令牌" removeLabel="令牌" maxLength={4096} value={server.token} disabled={disabled}
         configured={configured} markedRemove={server.removeToken} placeholder={configured ? '已配置，留空保持不变' : '选填'}
-        onChange={token => onChange({ token, removeToken: false })}
-        onToggleRemove={() => onChange({ token: '', removeToken: !server.removeToken })} />
+        onPatch={(token, removeToken) => onChange({ token, removeToken })} />
       {server.removeToken && <p role="status" className="field-help">保存设置后会移除访问令牌。</p>}
       {destinationChanged && server.hasToken && !server.removeToken && <p className="field-help">地址已变更，请重新输入新地址对应的访问令牌。</p>}
       <McpToolPicker server={server} disabled={disabled} onChange={onChange} />

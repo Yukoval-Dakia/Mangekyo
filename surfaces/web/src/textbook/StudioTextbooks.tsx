@@ -18,6 +18,7 @@ type ShelfPage = {
   id: string; title: string; rev: number; updatedAt?: string; updateSource?: UpdateSource;
   form?: 'full' | 'cheatsheet' | 'note'; subject?: string; exerciseCount?: number;
   blockCount?: number; interactiveCount?: number; excerpt?: string;
+  linkedConceptTitles?: readonly string[]; linkedConceptCount?: number;
 };
 type Shelf = {
   pages: ShelfPage[]; enabled?: boolean; hasLearningBasis?: boolean;
@@ -48,6 +49,8 @@ function BookCard({ page }: { page: ShelfPage }) {
   const meta = [origin, `${minutes} 分钟`, shortDate(page.updatedAt)].filter(Boolean).join(' · ');
   const labs = page.interactiveCount ?? 0;
   const excerpt = page.excerpt?.trim();
+  const concepts = page.linkedConceptTitles ?? [];
+  const extraConcepts = Math.max(0, (page.linkedConceptCount ?? concepts.length) - 3);
   return (
     <a className={`m3-card tb-book-card ${spineClass(subjectOf(page))}`} href={pagePath(page.id)}>
       <div className="tb-book-top">
@@ -57,6 +60,12 @@ function BookCard({ page }: { page: ShelfPage }) {
       </div>
       <strong className="tb-book-title">{page.title}</strong>
       {excerpt ? <div className="tb-book-excerpt"><MathText text={excerpt} /></div> : <span aria-hidden="true" />}
+      {concepts.length > 0 && (
+        <div className="tb-book-concepts" aria-label="关联知识点">
+          {concepts.slice(0, 3).map(t => <span key={t} className="tb-book-concept-chip">{t}</span>)}
+          {extraConcepts > 0 && <span className="tb-book-concept-chip tb-book-concept-more">+{extraConcepts}</span>}
+        </div>
+      )}
       <footer className="tb-book-foot">{meta}</footer>
     </a>
   );
@@ -98,11 +107,7 @@ export default function StudioTextbooks({
       if (!active) return;
       setBgJob(active);
       return subscribeDurableJobEvents<GenerateTextbookResponse>(active.id, undefined, ctrl.signal, 0).then(
-        () => {
-          if (ctrl.signal.aborted) return;
-          setBgJob(null);
-          index.reload();
-        },
+        () => { if (!ctrl.signal.aborted) { setBgJob(null); index.reload(); } },
         () => { if (!ctrl.signal.aborted) setBgJob(null); },
       );
     }).catch(() => {});
@@ -124,10 +129,7 @@ export default function StudioTextbooks({
         : (await generatePersonalTextbook({ requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode }))
             .href;
       location.assign(href);
-    } catch (f) {
-      setError(describeAuthoringError(f));
-      setBusy(false);
-    }
+    } catch (f) { setError(describeAuthoringError(f)); setBusy(false); }
   }
 
   if (editor) return (<><ReadState resource={index} />{shelf && <TextbookWorkspace pages={shelf.pages} />}</>);
@@ -138,11 +140,7 @@ export default function StudioTextbooks({
   const filters = [...new Set([...(subjects.length >= 2 ? subjects : []), ...(forms.length >= 2 ? forms : [])])];
   const activeFilter = filters.includes(filter) ? filter : '';
   const visible = pages.filter(p => !activeFilter || subjectOf(p) === activeFilter || FORMS[p.form ?? 'note'] === activeFilter);
-  const groups = new Map<string, ShelfPage[]>();
-  for (const page of visible) {
-    const key = subjectOf(page);
-    groups.set(key, [...(groups.get(key) ?? []), page]);
-  }
+  const groups = Map.groupBy(visible, subjectOf);
   const grouped = groups.size > 1 || (!activeFilter && visible.some(p => Boolean(p.subject?.trim())));
   const progress = shelf?.preparing;
   const bgTopic = typeof bgJob?.input?.topic === 'string' ? bgJob.input.topic.trim() : '';
@@ -204,60 +202,45 @@ export default function StudioTextbooks({
         shelf.hasLearningBasis ? (
           <section className="m3-card tb-shelf-start">
             <p role="status">
-              {progress?.reason === 'goal'
-                ? '教研团已收到你的学习目标，正在为你准备首批章节…'
-                : progress
-                  ? '教研团正在为你准备首批章节…'
-                  : shelf.enabled ? '你可以先从已有的学习内容开始。' : '你可以按主题生成章节。'}
+              {progress?.reason === 'goal' ? '教研团已收到你的学习目标，正在为你准备首批章节…'
+                : progress ? '教研团正在为你准备首批章节…'
+                : shelf.enabled ? '你可以先从已有的学习内容开始。' : '你可以按主题生成章节。'}
             </p>
             {!!shelf.recommendedTopics?.length && (
               <>
                 <p>或先点一个你现在最想看的主题</p>
                 <div className="tb-shelf-chips">
                   {shelf.recommendedTopics.map(t => (
-                    <button
-                      key={t.id} type="button" className="tonal-button" disabled={busy}
-                      onClick={() => void submit('generate', t.title, t.id)}
-                    >
-                      {t.title}
-                    </button>
+                    <button key={t.id} type="button" className="tonal-button" disabled={busy}
+                      onClick={() => void submit('generate', t.title, t.id)}>{t.title}</button>
                   ))}
                 </div>
               </>
             )}
           </section>
         ) : (
-          <EmptyState
-            title="你的活教材会随学习自动长出来"
-            action={
-              <div className="tb-shelf-chips">
-                {openGoal
-                  ? <button type="button" className="tonal-button" onClick={openGoal}>设定学习目标</button>
-                  : <a className="tonal-button" href="/me?section=goals">设定学习目标</a>}
-                <a className="tonal-button" href="/intake"><Icon name="plus" />交入第一份材料</a>
-              </div>
-            }
-          />
+          <EmptyState title="你的活教材会随学习自动长出来" action={
+            <div className="tb-shelf-chips">
+              {openGoal ? <button type="button" className="tonal-button" onClick={openGoal}>设定学习目标</button>
+                : <a className="tonal-button" href="/me?section=goals">设定学习目标</a>}
+              <a className="tonal-button" href="/intake"><Icon name="plus" />交入第一份材料</a>
+            </div>
+          } />
         )
       )}
       {!sheet && busy && <p role="status" className="tb-shelf-status">正在生成个人活教材…</p>}
       {!sheet && error && <AuthoringFeedback error={error} className="tb-ai-create-error" linkClassName="text-button" />}
       <SideSheet open={sheet} onClose={() => setSheet(false)} title="新建一章" mobileMode="bottom-sheet">
-        <ConnectedGroup
-          size="sm" ariaLabel="新建方式" value={tab}
-          onChange={v => { setTab(v); setError(null); }}
-          options={[{ value: 'generate', label: 'AI 生成活教材' }, { value: 'note', label: '空白随记' }]}
-        />
+        <ConnectedGroup size="sm" ariaLabel="新建方式" value={tab} onChange={v => { setTab(v); setError(null); }}
+          options={[{ value: 'generate', label: 'AI 生成活教材' }, { value: 'note', label: '空白随记' }]} />
         <form className="tb-new-form" onSubmit={e => { e.preventDefault(); void submit(tab, title.trim()); }}>
           <label className="field">
             {tab === 'generate' ? '章节主题' : '随记标题'}
             <input required maxLength={240} value={title} disabled={busy} onChange={e => setTitle(e.target.value)} />
           </label>
           {tab === 'generate' && (
-            <ConnectedGroup
-              size="sm" ariaLabel="章节形态" value={mode} onChange={setMode}
-              options={[{ value: 'full', label: '精讲' }, { value: 'cheatsheet', label: '考前速查' }]}
-            />
+            <ConnectedGroup size="sm" ariaLabel="章节形态" value={mode} onChange={setMode}
+              options={[{ value: 'full', label: '精讲' }, { value: 'cheatsheet', label: '考前速查' }]} />
           )}
           <button type="submit" className="primary-button" disabled={busy || !title.trim()}>
             {busy ? '处理中…' : tab === 'generate' ? '生成章节' : '创建空白随记'}

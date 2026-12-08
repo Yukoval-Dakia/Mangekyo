@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
+import type { TextbookLinkedConcept } from '../api';
 import MathText from '../math-text.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { isRecord, safeParseJson } from '../shared/safe-values.ts';
@@ -92,10 +93,8 @@ export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null 
     const rawSteps: { title?: string; lines: string[] }[] = [];
     for (const line of rest) {
       const m = line.trim().match(STEP_SPLIT_RE);
-      if (m) {
-        const st = (m[1] || m[2] || m[3] || '').trim();
-        rawSteps.push({ ...(st ? { title: st } : {}), lines: [] });
-      } else (rawSteps.length ? rawSteps[rawSteps.length - 1]!.lines : stem).push(line);
+      if (m) rawSteps.push({ ...((m[1] || m[2] || m[3] || '').trim() ? { title: (m[1] || m[2] || m[3] || '').trim() } : {}), lines: [] });
+      else (rawSteps.length ? rawSteps[rawSteps.length - 1]!.lines : stem).push(line);
     }
     const steps = rawSteps.map(s => ({ ...(s.title ? { title: s.title } : {}), content: s.lines.join('\n').trim() }))
       .filter(s => s.content || s.title);
@@ -121,10 +120,7 @@ export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null 
     }
   }
   const explanation = explain.join('\n').trim();
-  return {
-    kind, title, body: stem.join('\n').trim(),
-    ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}),
-  };
+  return { kind, title, body: stem.join('\n').trim(), ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}) };
 }
 
 function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCallout }) {
@@ -259,9 +255,11 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
     return <div className="tb-formula" dangerouslySetInnerHTML={{ __html: html }} />;
   }
   if (body.kind === 'table') {
-    return <div className="tb-grid"><table><tbody>{body.rows.map((r, i) => (
-      <tr key={i}>{r.map((c, j) => <td key={j}><MathText text={c} /></td>)}</tr>
-    ))}</tbody></table></div>;
+    return (
+      <div className="tb-grid"><table><tbody>
+        {body.rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}><MathText text={c} /></td>)}</tr>)}
+      </tbody></table></div>
+    );
   }
   if (body.kind === 'interaction') {
     const mountId = `tb-${pageId ?? 'page'}-${blockId ?? 'blk'}-v${pageRev ?? 1}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96);
@@ -302,13 +300,14 @@ export function Fields({ body, change }: { body: Body; change: (body: Body) => v
     );
   }
   if (body.kind === 'table') {
+    const updateCell = (i: number, j: number, val: string) => change({
+      ...body, rows: body.rows.map((r, ri) => (ri === i ? r.map((v, ci) => (ci === j ? val : v)) : r)),
+    });
     return (
       <>
         <div className="tb-grid"><table><tbody>{body.rows.map((row, i) => (
           <tr key={i}>{row.map((cell, j) => (
-            <td key={j}><input aria-label={`第 ${i + 1} 行第 ${j + 1} 列`} value={cell} onChange={e => change({
-              ...body, rows: body.rows.map((r, ri) => (ri === i ? r.map((v, ci) => (ci === j ? e.target.value : v)) : r)),
-            })} /></td>
+            <td key={j}><input aria-label={`第 ${i + 1} 行第 ${j + 1} 列`} value={cell} onChange={e => updateCell(i, j, e.target.value)} /></td>
           ))}</tr>
         ))}</tbody></table></div>
         <button onClick={() => change({ ...body, rows: [...body.rows, body.rows[0]!.map(() => '')] })}>添加行</button>
@@ -351,13 +350,14 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
 
 export function BlockTree({
   page, editable, pinned, stage, onQuickCommit, onAssist, assistingBlockId,
-  busy = false, expandAll = false, elasticBlocks, readingComparison,
+  busy = false, expandAll = false, elasticBlocks, readingComparison, linkedConcepts, onLinkBlockConcept,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
   onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
   onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
   assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean;
   elasticBlocks?: ReadonlyMap<string, ElasticBlockView>; readingComparison?: { blockId: string; trigger: ReactNode };
+  linkedConcepts?: readonly TextbookLinkedConcept[]; onLinkBlockConcept?: (block: Block) => void;
 }) {
   const tree = outline(page.blocks).children;
   const [panel, setPanel] = useState<{ id: string; kind: 'pin' | 'assist' | 'menu' } | null>(null);
@@ -385,6 +385,7 @@ export function BlockTree({
     const isPinned = Boolean(currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
     const openKind = panel?.id === block.id ? panel.kind : null;
     const assisting = assistingBlockId === block.id;
+    const blockConcepts = linkedConcepts?.filter(c => c.blockId === block.id) ?? [];
     const List = block.body.kind === 'list' && block.body.order === 'number' ? 'ol' : 'ul';
     return (
       <li key={block.id}>
@@ -423,28 +424,25 @@ export function BlockTree({
                 <button type="button" onClick={closeAnd(() => void copySource(blockSource(block, children)))}>复制源码</button>
                 <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>定位此段</a>
                 <a href={link({ id: page.id, block: block.id, rev: page.rev })}>固定版本链接</a>
-                {editable && (
-                  <>
-                    {block.body.kind in newBodies && (
-                      <button onClick={closeAnd(() => stage({ kind: 'rewrite', blockId: block.id, body: block.body }, block))}>
-                        编辑{blockNames[block.body.kind]}
-                      </button>
-                    )}
-                    <button onClick={closeAnd(() => insertText(block.id, null))}>添加子段落</button>
-                    <button onClick={closeAnd(() => {
-                      const s = tree.get(block.parentId)!;
-                      insertText(block.parentId, s[s.indexOf(block) + 1]?.id ?? null);
-                    })}>在下方插入</button>
-                    {(['up', 'down', 'in', 'out'] as const).map((dir, i) => (
-                      <button key={dir} disabled={!placement(block, page, dir)} onClick={closeAnd(() => move(dir))}>
-                        {['上移', '下移', '缩进', '提升一级'][i]}
-                      </button>
-                    ))}
-                    <button type="button" onClick={closeAnd(() => stage({ kind: 'delete_block', blockId: block.id }, block))}>
-                      删除此段
+                {editable && <>
+                  {onLinkBlockConcept && <button type="button" onClick={closeAnd(() => onLinkBlockConcept(block))}>关联到知识点</button>}
+                  {block.body.kind in newBodies && (
+                    <button onClick={closeAnd(() => stage({ kind: 'rewrite', blockId: block.id, body: block.body }, block))}>
+                      编辑{blockNames[block.body.kind]}
                     </button>
-                  </>
-                )}
+                  )}
+                  <button onClick={closeAnd(() => insertText(block.id, null))}>添加子段落</button>
+                  <button onClick={closeAnd(() => {
+                    const sibs = tree.get(block.parentId)!;
+                    insertText(block.parentId, sibs[sibs.indexOf(block) + 1]?.id ?? null);
+                  })}>在下方插入</button>
+                  {(['up', 'down', 'in', 'out'] as const).map((dir, i) => (
+                    <button key={dir} disabled={!placement(block, page, dir)} onClick={closeAnd(() => move(dir))}>
+                      {['上移', '下移', '缩进', '提升一级'][i]}
+                    </button>
+                  ))}
+                  <button type="button" onClick={closeAnd(() => stage({ kind: 'delete_block', blockId: block.id }, block))}>删除此段</button>
+                </>}
                 <a href={`${recordHref(page.id)}?block=${encodeURIComponent(block.id)}`}>查看出处与反链</a>
                 <a href={`/companion?record=${encodeURIComponent(`page:${page.id}:${page.rev}`)}&block=${encodeURIComponent(block.id)}`}>
                   反馈有误 / 问同伴
@@ -454,6 +452,11 @@ export function BlockTree({
           </div>
           <div className="tb-inline-signals">
             {currentPin && !elasticBlocks?.get(block.id)?.inlineMeta.thoughtPin && <span className="tb-pin-badge">📌 {currentPin}</span>}
+            {blockConcepts.map(c => (
+              <a key={c.edgeId} className="tb-block-concept-tag" href={`/materials?tab=concepts&concept=${encodeURIComponent(c.id)}`}>
+                🔗 {c.title}
+              </a>
+            ))}
             <BlockPulseMarks blockId={block.id} />
             {readingComparison?.blockId === block.id && readingComparison.trigger}
           </div>

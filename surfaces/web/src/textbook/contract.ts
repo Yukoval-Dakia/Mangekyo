@@ -1,6 +1,7 @@
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/views/textbook-page.ts';
 import type { TextbookEdit } from '../../../../modules/content/textbook-edits.ts';
 import type { ElasticBlockProjection } from '@mangekyo/contracts/wire';
+import type { TextbookLinkedConcept } from '../api';
 import type { PulseReader, PulseRows } from './pulse-projection.ts';
 
 export type { TextbookBlock as Block, TextbookBlockBody as Body };
@@ -26,6 +27,7 @@ export type Page = TextbookPage & {
   preExamCalmShield?: boolean;
   elastic?: { blocks?: readonly ElasticBlockProjection[]; suppressDiffs?: boolean };
   pulse?: { initial: PulseRows; read: PulseReader };
+  linkedConcepts?: readonly TextbookLinkedConcept[];
 };
 export type Address = { id: string; rev?: number; block?: string };
 export const seenKey = (id: string) => `mangekyo-textbook-seen:${id}`;

@@ -153,11 +153,9 @@ function translateProposalError(error: unknown): never {
     duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
     retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
     otherwise: () => {
-      if (error instanceof Error) {
-        if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
-        if (/无效|不能|须|需要|最多/.test(error.message)) return requestError(400, error.message, 'invalid_request');
-      }
-      return error;
+      if (!(error instanceof Error)) return error;
+      if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
+      return /无效|不能|须|需要|最多/.test(error.message) ? requestError(400, error.message, 'invalid_request') : error;
     },
   });
 }
@@ -183,11 +181,10 @@ async function handleGardeningPlaybookRetire(
     return { rev: row.currentRev, version: typeof data.version === 'number' ? data.version : 1, sticky: sticky || gov.sticky === true };
   });
   if (!state) throw requestError(404, '找不到待退场策略或策略已退场。', 'proposal_not_found');
-  if ('replayed' in state)
-    return {
-      status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook',
-      commandId: state.replayed?.commandId ?? decisionId, wrote: state.replayed?.wrote ?? [],
-    };
+  const confirmed = (cid: string, wrote: unknown) => ({
+    status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook', commandId: cid, wrote,
+  });
+  if ('replayed' in state) return confirmed(state.replayed?.commandId ?? decisionId, state.replayed?.wrote ?? []);
   if (state.sticky) throw requestError(403, '该策略已设置 sticky 保护，严禁自动退场。', 'red_guardrail');
   const parsedRev = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : undefined;
   const expectedRev = typeof body.expectedRev === 'number' ? body.expectedRev : (parsedRev ?? state.rev);
@@ -198,9 +195,7 @@ async function handleGardeningPlaybookRetire(
     actor: 'learner', purpose: liftId ? 'background-research' : 'storage', type: 'learner.retirePlaybook', id: decisionId,
     input: (liftId ? { id: playbookId, expectedRev, version, liftId } : { id: playbookId, expectedRev }) as Json,
   }).catch(translateProposalError);
-  return {
-    status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook', commandId: receipt.commandId, wrote: receipt.wrote,
-  };
+  return confirmed(receipt.commandId, receipt.wrote);
 }
 export async function handleUnifiedProposalDecision(
   db: Db, handlers: Pick<KnowledgeRouteDeps, 'relationReview' | 'textbook'>,
@@ -247,10 +242,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
   const { iqdb, textbook, relationReview, organizer, jobs, maintenanceShelf } = deps;
   const packetTriage = deps.packetTriage ?? openPacketTriageService(deps.db ? { db: deps.db } : {});
   const tb = (id: string) => ({ learner: studioLearner, id });
-  const requireTriage = <T>(value: T | null) => {
-    if (!value) throw new RequestError(404, '未找到大包划题记录。');
-    return value;
-  };
+  const requireTriage = <T>(value: T | null) => value ?? (() => { throw new RequestError(404, '未找到大包划题记录。'); })();
   return kit => {
     const { get, post, offline, getOne, putOne, postOne } = kit;
     createTtsRoutePack()(kit);
@@ -280,6 +272,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/textbooks/:ulid/proposals/:ulid', ({ blockIds }, [id, proposalId]) => textbook.proposal(tb(id!), proposalId!, { blockIds }));
     postOne('/api/textbooks/:ulid/undo', (id, { undo_token }) => textbook.undo(tb(id), undo_token));
     postOne('/api/textbooks/:ulid/assist', (id, input) => textbook.assist({ ...input, ...tb(id) }), 201);
+    postOne('/api/textbooks/:ulid/concepts', (id, input) => textbook.linkConcept({ ...input, ...tb(id) }), 201);
+    kit.json('DELETE', '/api/textbooks/:ulid/concepts/:ulid', ([id, edgeId]) => textbook.unlinkConcept({ ...tb(id!), edgeId: edgeId! }));
     get('/api/textbooks/:ulid/minefield', ([id], url) => textbook.minefield({ ...tb(id!), rev: parseRev(url) }));
     get('/api/textbooks/:ulid', ([id], url) => textbook.get({
       ...tb(id!), rev: parseRev(url), ...(url.searchParams.get('expandAll') === '1' ? { expandAll: true } : {}),
@@ -290,11 +284,10 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     get('/api/today/exam-taper', async (_p, url) => {
       const { policy, anxious } = await organizer.examTaper(url.searchParams);
       if (!policy) return { taper: null, anxious };
-      if (policy.stage === 'exam_day')
-        return {
-          taper: { stage: policy.stage, date: policy.date, title: policy.title ?? null, stableTopics: [], pocketTopics: [], reviews: [] },
-          anxious,
-        };
+      if (policy.stage === 'exam_day') {
+        const { stage, date } = policy;
+        return { taper: { stage, date, title: policy.title ?? null, stableTopics: [], pocketTopics: [], reviews: [] }, anxious };
+      }
       const { examTaper, items, protectedItems } = await organizer.today(url.searchParams);
       const reviews = [...protectedItems, ...items.map(i => i.candidate)]
         .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : []));
