@@ -61,8 +61,6 @@ import {
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
-import { sovereigntyRoutePack } from './research/routes.ts';
-import { openSovereigntyService } from './research/sovereignty.ts';
 import type { StudioJitCounter } from './companion/first-turn-jit.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
@@ -349,7 +347,6 @@ async function openWeb() {
       w5RoutePack(db, { pythonHost, hooks: studioHooks, ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}) }),
       openShadowAudio(db, [activity], studioHooks).routes,
       openMemorize(db, studioHooks).routes,
-      sovereigntyRoutePack(openSovereigntyService({ db, loadSettings, retentionComparison, learner, companion, hooks: studioHooks })),
       systemReleaseRoutePack(db),
     ],
     playbooks: openPlaybookEffectiveness(db, learner),

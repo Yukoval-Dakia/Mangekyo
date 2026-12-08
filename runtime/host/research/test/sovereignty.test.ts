@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   commandId, factId, listLiveFactRows, readLearnerClock, type Revision,
@@ -11,11 +10,9 @@ import { memoryAssertionType } from '../../../../modules/companion/memory-assert
 import { playbookType } from '../../../../modules/learner/playbook.ts';
 import { learnerPreferenceType } from '../../../../modules/learner/preference-values.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
-import { createHostCoreHttp } from '../../companion/http.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openStandingMandates } from '../faculty-orchestrator.ts';
 import { openRetentionComparison } from '../retention.ts';
-import { sovereigntyRoutePack } from '../routes.ts';
 import { openSovereigntyService } from '../sovereignty.ts';
 
 const fid = (tag: string) => factId(stableId('sovereignty-test', tag));
@@ -230,47 +227,6 @@ describe('Sovereignty Service (Season Molt, Dual-Layer Mind Capsule, Dual-Model 
       expect(shadow.liveMasteryUntouched).toBe(true);
       expect(shadow.comparison?.verdict).toBe('insufficient_sample');
       expect(await db.snapshot({ learner: studioLearner }, tx => readLearnerClock(tx))).toBe(clockBefore);
-
-      // Also verify ALL 5 HTTP routes via sovereigntyRoutePack over real loopback HTTP
-      const apiPort = await new Promise<number>((resolve, reject) => {
-        const probe = createNetServer();
-        probe.once('error', reject);
-        probe.listen(0, '127.0.0.1', () => {
-          const port = (probe.address() as { port: number }).port;
-          probe.close(() => resolve(port));
-        });
-      });
-      const apiServer = createHostCoreHttp({ port: apiPort, routePacks: [sovereigntyRoutePack(svc)] });
-      await new Promise<void>(resolve => apiServer.listen(apiPort, '127.0.0.1', resolve));
-      onTestFinished(() => new Promise<void>(resolve => apiServer.close(() => resolve())));
-      const origin = `http://127.0.0.1:${apiPort}`;
-      const postJson = (path: string, body: unknown) =>
-        fetch(`${origin}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-
-      const moltRes = await postJson('/api/sovereignty/season-molt', { requestId: 'http-molt', seasonLabel: '2026-http', dryRun: true });
-      expect(moltRes.status).toBe(200);
-      expect((await moltRes.json()) as { dryRun: boolean }).toMatchObject({ dryRun: true, seasonLabel: '2026-http' });
-
-      const capRes = await fetch(`${origin}/api/sovereignty/capsule?seasonLabel=2026-http`);
-      expect(capRes.status).toBe(200);
-      const capJson = (await capRes.json()) as { seasonLabel: string; sha256: string };
-      expect(capJson.seasonLabel).toBe('2026-http');
-
-      const verRes = await postJson('/api/sovereignty/capsule/verify-replay', { capsule: capJson });
-      expect(verRes.status).toBe(200);
-      expect((await verRes.json()) as { ok: boolean }).toMatchObject({ ok: true, digestValid: true, watermarkSafe: true });
-
-      const driveRes = await postJson('/api/sovereignty/model-test-drive', {
-        prompt: '给两条学习建议', providerAId: 'prov-a', providerBId: 'prov-b',
-      });
-      expect(driveRes.status).toBe(200);
-      expect(((await driveRes.json()) as { runs: unknown[] }).runs).toHaveLength(2);
-
-      const shadowRes = await postJson('/api/sovereignty/cognition-shadow', { priorBundle: 'shipped', method: 'cognition@6.1' });
-      expect(shadowRes.status).toBe(200);
-      expect((await shadowRes.json()) as { activePriorBundle: string }).toMatchObject({
-        activePriorBundle: 'shipped', liveMasteryUntouched: true,
-      });
     }, { postgres: Boolean(testDatabaseUrl) });
   });
 
