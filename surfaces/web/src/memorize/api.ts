@@ -1,10 +1,11 @@
 import { api, apiFetch, submissionId } from '../api';
 import { synchronizeDeletion } from '../deletion-watermark';
 
-export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
+export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
 export type MemorizeOrigin = 'personal' | 'imported';
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
+export type MemorizeDeckKind = 'vocab' | 'qa';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 
 export type SessionCard = {
@@ -39,6 +40,8 @@ export type MemorizeDeckSummary = {
   readonly learned: number;
   readonly hasAudio: boolean;
   readonly hasExamples: boolean;
+  readonly deckKind?: MemorizeDeckKind;
+  readonly dueCount?: number;
   readonly rev?: number;
 };
 

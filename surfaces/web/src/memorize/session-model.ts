@@ -1,6 +1,9 @@
-import type { MemorizeCardKind, MemorizeOutcome, MemorizeSourceContext, MemorizeStoppingSignal, Occurrence, SessionCard } from './api';
+import type {
+  MemorizeCardKind, MemorizeDeckKind, MemorizeOutcome, MemorizeSourceContext,
+  MemorizeStoppingSignal, Occurrence, Overview, SessionCard,
+} from './api';
 
-export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
+export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
 export type CardProgress = { readonly outcome?: MemorizeOutcome; readonly hintUsed: boolean; readonly requeued: boolean };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
@@ -10,6 +13,82 @@ type SessionBase = {
 export type MemorizeSessionSnapshot = SessionBase & { readonly progress: readonly (readonly [string, CardProgress])[]; readonly recentAttempts?: readonly SessionAttemptTelemetry[] };
 export type DeserializedSession = SessionBase & { readonly progress: ReadonlyMap<string, CardProgress>; readonly recentAttempts: readonly SessionAttemptTelemetry[] };
 
+const QA_FORMULA_RE = /\$[^$\n]+\$|\\\(|\\\[|\\(?:frac|sqrt|Delta|Phi|Omega|alpha|beta|gamma|theta|lambda|mu|pi|sigma|omega|sum|int|vec|cdot|times|leq|geq|neq|approx|rightarrow|Rightarrow)\b|[∫∑√ΔΦΩ]/;
+const QA_ZH_RE = /(?:什么|为何|为什么|如何|怎样|怎么|简述|写出|推导|证明|解释|说明|比较|区分|区别|定义|表达式|公式|条件|原理|规律|定律|意义|作用|步骤|原因)/;
+const QA_DERIVATION_RE = /\n.*(?:=|→|⇒|∴|∵|\$|\\frac|步骤|条件|答[:：]|解[:：])/;
+
+export function isQaMemorizeCard(card: { readonly head: string; readonly gloss?: string; readonly lang?: 'en' | 'zh'; readonly phonetic?: string }): boolean {
+  const head = card.head.trim();
+  const gloss = (card.gloss ?? '').trim();
+  if (!head) return false;
+  if (QA_FORMULA_RE.test(head) || QA_FORMULA_RE.test(gloss)) return true;
+  if (/[?？]/.test(head) || head.includes('\n')) return true;
+  if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
+    if (head.length >= 12 || (head.length >= 7 && QA_ZH_RE.test(head))) return true;
+  } else if (head.length >= 36 || head.split(/\s+/).length >= 5) {
+    return true;
+  }
+  return !card.phonetic && QA_DERIVATION_RE.test(gloss);
+}
+
+export function classifyMemorizeDeck(
+  entries: readonly { readonly head: string; readonly gloss?: string; readonly lang?: 'en' | 'zh'; readonly phonetic?: string }[],
+): MemorizeDeckKind {
+  const sample = entries.slice(0, 30);
+  if (!sample.length) return 'vocab';
+  const qaCount = sample.filter(isQaMemorizeCard).length;
+  return qaCount > 0 && qaCount * 2 >= sample.length ? 'qa' : 'vocab';
+}
+
+export function resolvedCardKind(card: Pick<SessionCard, 'head' | 'gloss' | 'lang' | 'phonetic' | 'kind' | 'origin' | 'mode'>): MemorizeCardKind {
+  if (card.kind && card.kind !== 'vocab') return card.kind;
+  if (QA_FORMULA_RE.test(card.head) || QA_FORMULA_RE.test(card.gloss)) return 'formula';
+  if (card.mode === 'recall' || isQaMemorizeCard(card)) return 'fact';
+  return 'vocab';
+}
+
+export type TodayMemorizeSummary = {
+  readonly count: number; readonly minutes: number; readonly href: string; readonly chipLabel: string;
+  readonly focusTitle: string; readonly focusWhy: string; readonly rowTitle: string; readonly rowWhy: string;
+};
+
+export function summarizeTodayMemorize(overview: Overview | undefined, hasScheduledVocab = false): TodayMemorizeSummary | null {
+  const personalCount = overview?.personal.length ?? 0;
+  const enabledDecks = hasScheduledVocab
+    ? []
+    : (overview?.decks ?? []).filter(d => d.enabled && (d.dueCount ?? Math.max(0, d.entryCount - d.learned)) > 0);
+  const deckDue = enabledDecks.reduce((sum, d) => sum + (d.dueCount ?? Math.max(0, d.entryCount - d.learned)), 0);
+  const count = personalCount + deckDue;
+  if (count <= 0) return null;
+  const minutes = Math.min(10, Math.max(2, Math.ceil(count / 2)));
+  if (deckDue === 0) {
+    return {
+      count, minutes, href: '/memorize/session?deck=personal&from=/today', chipLabel: '词句复习',
+      focusTitle: `复习 ${count} 条个人词句`, focusWhy: '这批生词和句子快到遗忘点，顺手过一遍最省力。',
+      rowTitle: '个人词句复习', rowWhy: `${count} 条待回看，约 ${minutes} 分钟，趁遗忘前过一遍。`,
+    };
+  }
+  if (personalCount === 0 && enabledDecks.length === 1) {
+    const deck = enabledDecks[0]!;
+    const isQa = deck.deckKind === 'qa';
+    return {
+      count, minutes, href: `/memorize/session?deck=${encodeURIComponent(deck.id)}&from=/today`,
+      chipLabel: isQa ? '记忆卡' : '词书复习',
+      focusTitle: `复习「${deck.title}」· ${count} ${isQa ? '张' : '词'}`,
+      focusWhy: isQa ? `已加入今日编排，共 ${count} 张到期记忆卡待核对。` : `已加入今日编排，共 ${count} 个词条待复习。`,
+      rowTitle: deck.title, rowWhy: `${count} ${isQa ? '张记忆卡' : '词'}待复习，约 ${minutes} 分钟，趁遗忘前过一遍。`,
+    };
+  }
+  const hasQa = enabledDecks.some(d => d.deckKind === 'qa');
+  return {
+    count, minutes, href: '/memorize/session?plan=today&from=/today', chipLabel: hasQa ? '记忆复习' : '词句复习',
+    focusTitle: hasQa ? `复习 ${count} 张今日到期记忆卡` : `复习 ${count} 条今日待背词句`,
+    focusWhy: hasQa ? '包含已加入今日编排的到期记忆卡，趁遗忘前过一遍。' : '这批词句快到遗忘点，顺手过一遍最省力。',
+    rowTitle: hasQa ? '今日记忆卡复习' : '今日词句复习',
+    rowWhy: `${count} ${hasQa ? '张待核对' : '条待回看'}，约 ${minutes} 分钟，趁遗忘前过一遍。`,
+  };
+}
+
 export function deterministicShuffle<T>(items: readonly T[], key: string): T[] {
   let seed = 0;
   for (const ch of key) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
@@ -17,6 +96,7 @@ export function deterministicShuffle<T>(items: readonly T[], key: string): T[] {
 }
 
 export function effectiveMode(card: SessionCard): EffectiveMode {
+  if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return 'recall';
   const fallback = card.example || card.cloze ? 'cloze' : 'recognize';
   if ((card.mode === 'shadow' && !card.audioKey) || (card.mode === 'transfer' && !card.backtrace?.length)) return fallback;
   if (card.mode === 'cloze' && !card.example && !card.cloze) return 'recognize';

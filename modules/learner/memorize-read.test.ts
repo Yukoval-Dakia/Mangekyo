@@ -8,7 +8,9 @@ import {
   projectMemorizeEvidenceForCognition,
   readVocabPracticeWords,
 } from './memorize-read.ts';
-import { vocabEncounter, type VocabEncounter } from './views/vocab-encounter.ts';
+import {
+  classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounter, type VocabEncounter,
+} from './views/vocab-encounter.ts';
 
 const enc = (key: string, outcome: 'correct' | 'incorrect' | 'revealed', extra: Partial<VocabEncounter['signal']> = {}, createdAt = '2026-01-01T10:00:00.000Z'): VocabEncounter => ({
   key, lang: 'en', day: createdAt.slice(0, 10), createdAt,
@@ -107,5 +109,30 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     const elapsedMs = performance.now() - start;
     expect(words).toHaveLength(total);
     expect(elapsedMs).toBeLessThan(150);
+  });
+
+  it('MAN-104: 自动识别理科含公式问答卡 vs 英文词汇卡，且 recall 信号与到期判断正常', () => {
+    const physicsEntries = [
+      { head: '法拉第电磁感应定律的表达式是什么？', gloss: '$E = -n\\frac{d\\Phi}{dt}$', lang: 'zh' as const },
+      { head: '楞次定律的内容是什么？', gloss: '感应电流的磁场总要阻碍引起感应电流的磁通量变化', lang: 'zh' as const },
+      { head: '右手定则', gloss: '伸开右手使拇指与四指垂直，磁感线穿掌心，拇指指运动方向', lang: 'zh' as const },
+    ];
+    expect(classifyMemorizeDeck(physicsEntries)).toBe('qa');
+    expect(classifyMemorizeCardKind(physicsEntries[0]!, 'qa')).toBe('formula');
+    expect(classifyMemorizeCardKind(physicsEntries[2]!, 'qa')).toBe('fact');
+    expect(isQaMemorizeCard({ head: 'mitigate', gloss: 'v. 减轻', lang: 'en', phonetic: '/ˈmɪtɪɡeɪt/' })).toBe(false);
+    expect(classifyMemorizeDeck([
+      { head: 'mitigate', gloss: 'v. 减轻', lang: 'en' },
+      { head: 'alleviate', gloss: 'v. 缓和', lang: 'en' },
+      { head: 'take advantage of', gloss: '利用', lang: 'en' },
+    ])).toBe('vocab');
+
+    const recallEnc = vocabEncounter({
+      key: '法拉第电磁感应定律的表达式是什么', lang: 'zh', day: '2026-12-09', createdAt: '2026-12-09T08:00:00.000Z',
+      signal: { outcome: 'correct', hintUsed: false, latencyMs: 1200, taskMode: 'recall', sourceOrigin: 'imported' },
+    });
+    expect(recallEnc.signal.taskMode).toBe('recall');
+    expect(isVocabScheduleDue({ dueDay: '2026-12-10' }, '2026-12-09')).toBe(false);
+    expect(isVocabScheduleDue({ dueDay: '2026-12-09' }, '2026-12-09')).toBe(true);
   });
 });
