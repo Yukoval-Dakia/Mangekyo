@@ -10,6 +10,7 @@ import {
   PostExamRecoveryCard,
   ReadyTaskItem,
   TodayArrangementPanel,
+  TodayEmptyStart,
   TodayReentryCard,
   TomorrowWarmupCard,
 } from './TodayTasks.tsx';
@@ -193,5 +194,39 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
     expect(pendingPackHtml).toContain('本地不伪造对错');
     expect(pendingPackHtml).not.toContain('判断准确');
     expect(pendingPackHtml).not.toContain('已定位偏差');
+  });
+
+  it('MAN-132: hides TodayEmptyStart practice prompt during examTaper and preserves full long subject names in post-exam debrief', () => {
+    const emptyBase = {
+      emptyLibrary: false,
+      hasGoal: true,
+      roamActive: false,
+      authoringToday: false,
+      authoringTodayError: null,
+      onAuthorTodayPaper: () => {},
+      navigateTo: () => {},
+    };
+    expect(renderToStaticMarkup(createElement(TodayEmptyStart, { ...emptyBase, examTaperStage: 'quiet' }))).toBe('');
+    expect(renderToStaticMarkup(createElement(TodayEmptyStart, { ...emptyBase, examTaperStage: 'steady' }))).toBe('');
+    expect(renderToStaticMarkup(createElement(TodayEmptyStart, { ...emptyBase, examTaperStage: 'exam_day' }))).toBe('');
+    expect(renderToStaticMarkup(createElement(TodayEmptyStart, { ...emptyBase, examTaperStage: null }))).toContain('生成一份练习');
+
+    const longScopes = classifyExamLossScopes(
+      [
+        { scopeId: '多元微积分', label: '多元微积分' },
+        { scopeId: '大学物理·波动光学', label: '大学物理·波动光学' },
+        { scopeId: 'Rust 异步并发', label: 'Rust 异步并发' },
+      ],
+      [],
+    );
+    const debriefHtml = renderToStaticMarkup(
+      createElement(PostExamRecoveryCard, {
+        offline: false,
+        plannedConcessions: longScopes.plannedConcessions,
+        unexpectedGaps: longScopes.unexpectedGaps,
+        onOpenCorrection: () => {},
+      }),
+    );
+    expect(debriefHtml).toContain('多元微积分、大学物理·波动光学、Rust 异步并发');
   });
 });

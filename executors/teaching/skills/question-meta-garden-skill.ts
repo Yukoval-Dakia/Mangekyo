@@ -148,8 +148,8 @@ function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGa
         explanation = cleanText(e.explanation, 4000);
       if (!method || !explanation || seenSols.has(method.toLocaleLowerCase()) || locked.has(`solution:${solKey({ method })}`)) continue;
       seenSols.add(method.toLocaleLowerCase());
-      const steps = stringList(e.steps, 1600, 16),
-        hints = stringList(e.hints, 1600, 3),
+      const steps = stringList(e.steps, 16, 1600),
+        hints = stringList(e.hints, 3, 1600),
         discriminator = cleanText(e.discriminator, 4000);
       solutions.push({
         method,

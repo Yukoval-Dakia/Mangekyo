@@ -94,8 +94,8 @@ function sanitizeVariant(raw: unknown): AuthoredQuestionVariant | undefined {
     typeof raw.relation === 'string' && variantRelations.has(raw.relation as AuthoredQuestionVariantRelation)
       ? (raw.relation as AuthoredQuestionVariantRelation)
       : null;
-  const preserved = stringList(raw.preserved, 240, 12),
-    changed = stringList(raw.changed, 240, 12);
+  const preserved = stringList(raw.preserved, 12, 240),
+    changed = stringList(raw.changed, 12, 240);
   if (!relation || !preserved.length || !changed.length) return undefined;
   const pKeys = new Set(preserved.map(i => i.toLocaleLowerCase()));
   if (changed.some(i => pKeys.has(i.toLocaleLowerCase())) || (relation === 'single_condition' && changed.length !== 1)) return undefined;

@@ -136,16 +136,20 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
   let source: CampaignStateView['source'] = 'default';
   const campaignRule = (input.rules ?? []).findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign');
   const inTaperWindow = daysToExam !== null && daysToExam <= 3;
+  const inDecompressWindow =
+    daysToExam === null && daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2);
+  const overriddenByWindow =
+    (inTaperWindow && campaignRule?.campaign === 'steady') || (inDecompressWindow && campaignRule?.campaign === 'sprint');
   if (input.manualOverride != null) {
     phase = phaseOf(input.manualOverride);
     source = 'manual';
-  } else if (campaignRule && !(inTaperWindow && campaignRule.campaign === 'steady')) {
+  } else if (campaignRule && !overriddenByWindow) {
     phase = phaseOf(campaignRule.campaign);
     source = 'rule';
   } else if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 14)) {
     phase = 'sprint';
     source = 'deadline';
-  } else if (daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2)) {
+  } else if (inDecompressWindow) {
     phase = 'decompress';
     source = 'deadline';
   }

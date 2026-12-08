@@ -116,7 +116,7 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   if (isRecord(raw.suggestedPrepNote)) {
     const title = cleanText(raw.suggestedPrepNote.title, 120), summary = cleanText(raw.suggestedPrepNote.summary, 400);
     const focusConceptIds = whitelistedIds(raw.suggestedPrepNote.focusConceptIds, conceptIds, 5);
-    const actionSteps = stringList(raw.suggestedPrepNote.actionSteps, 200, 5);
+    const actionSteps = stringList(raw.suggestedPrepNote.actionSteps, 5, 200);
     if (title && summary && focusConceptIds.length && actionSteps.length) suggestedPrepNote = { title, focusConceptIds, summary, actionSteps };
   }
   const target = context.textbookTarget;

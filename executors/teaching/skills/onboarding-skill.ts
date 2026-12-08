@@ -155,8 +155,8 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
       title: cleanText(d.title, 60) || '学科',
       learningScope: cleanText(d.learningScope, 200) || '基础学习范围',
       mastery: cleanText(d.mastery, 160) || '稳定独立作答',
-      assessment: stringList(d.assessment, 80, 6),
-      boundaries: stringList(d.boundaries, 80, 6),
+      assessment: stringList(d.assessment, 6, 80),
+      boundaries: stringList(d.boundaries, 6, 80),
     }))
     .filter(d => d.title);
   const concepts = (Array.isArray(raw.concepts) ? raw.concepts : [])
@@ -191,7 +191,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
       prompt: cleanText(q.prompt, 1200),
       answer: cleanText(q.answer, 800),
       rubric: cleanText(q.rubric, 600) || '核对关键思路与最终结果',
-      conceptKeys: stringList(q.conceptKeys, 40, 4).filter(k => cKeys.has(k)),
+      conceptKeys: stringList(q.conceptKeys, 4, 40).filter(k => cKeys.has(k)),
       difficulty: (q.difficulty === 'core' || q.difficulty === 'stretch' ? q.difficulty : 'foundation') as
         | 'foundation'
         | 'core'
@@ -205,7 +205,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
     .slice(0, 6)
     .map(e => {
       const iso = typeof e.date === 'string' ? validIsoDate(e.date.trim()) : null;
-      const subs = stringList(e.subjects, 60, 6);
+      const subs = stringList(e.subjects, 6, 60);
       return iso ? { title: cleanText(e.title, 60) || '阶段考试', date: iso, subjects: subs.length ? subs : disciplineTitles } : null;
     })
     .filter((e): e is OnboardingExam => e !== null);
