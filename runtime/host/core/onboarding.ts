@@ -6,12 +6,9 @@ import {
   type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
+import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
-import {
-  buildManualOnboardingPlan,
-  parseOnboardingInput,
-  runOnboardingSkill,
-} from '../../../executors/teaching/skills/onboarding-skill.ts';
+import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
 import { knowledgeNameId, normalizeKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
@@ -182,18 +179,23 @@ export function openOnboarding(
         return { requestId, input: { ...raw, requestId } };
       },
       async run(ctx) {
+        const reportStage = async (stage: string, label: string, status: 'active' | 'done' = 'active') => {
+          await ctx.setStage(stage);
+          await ctx.emit('stage', { stage, label, status });
+        };
         const { input, provider, requestId } = await prepare(ctx.input);
-        await ctx.emit('stage', { stage: 'thinking', status: 'active' });
+        await reportStage('parsing_profile', '正在识别选科、考试日期与每周休整约定');
+        const onboardingProvider = provider
+          ? { ...provider, reasoningEffort: effortForTask('onboarding', provider.routeEfforts?.onboarding ?? provider.reasoningEffort, provider.routeEfforts?.onboarding !== undefined) }
+          : undefined;
         const { plan, usage } =
           input.mode === 'offline_manual'
             ? { plan: buildManualOnboardingPlan(input), usage: undefined }
             : await runOnboardingSkill(input, {
-                provider: provider!,
-                signal: ctx.signal,
-                requestId,
-                allowSearch: false,
+                provider: onboardingProvider!, signal: ctx.signal, requestId, allowSearch: false,
+                onStage: (stage, label) => reportStage(stage, label),
               });
-        await ctx.emit('stage', { stage: 'writing', status: 'active' });
+        await reportStage('writing_workspace', `已识别 ${plan.disciplines.length} 门学科与 ${plan.concepts.length} 个核心概念，正在写入学习档案与起步题`);
         const manifest: ManifestEntry[] = [];
         const seen = new Set<string>();
         const track = (entry: ManifestEntry) => {
@@ -461,6 +463,7 @@ export function openOnboarding(
           );
           if (priorRev !== null) track({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
         }
+        await reportStage('authorizing_model', '正在同步模型授权并准备首日计划');
         await authorize().catch(() => {});
         const undoToken = `undo-ob-${requestId}`;
         const expiresAtMs = now().getTime() + 10_000;
@@ -484,7 +487,7 @@ export function openOnboarding(
             );
           }),
         );
-        await ctx.emit('stage', { stage: 'done', status: 'done' });
+        await reportStage('done', '冷启动完成，已准备好首日学习计划', 'done');
         return {
           applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount: concepts.size, questionCount: plan.starterQuestions.length },
           undoToken, expiresAtMs, honestyNote: plan.honestyNote,
@@ -520,32 +523,15 @@ export function openOnboarding(
             const targetId = factId(item.factId);
             const spec = retract
               ? current.retracted_rev === null
-                ? {
-                    kind: 'retraction' as const,
-                    data: null as Json,
-                    purpose: current.purpose,
-                    sticky: current.sticky,
-                    changeKind: 'retract' as const,
-                  }
+                ? { kind: 'retraction' as const, data: null as Json, purpose: current.purpose, sticky: current.sticky, changeKind: 'retract' as const }
                 : null
               : current.rev_purpose !== null && current.rev_sticky !== null
-                ? {
-                    kind: 'value' as const,
-                    data: current.rev_data as Json,
-                    purpose: current.rev_purpose,
-                    sticky: current.rev_sticky,
-                    changeKind: 'correct' as const,
-                  }
+                ? { kind: 'value' as const, data: current.rev_data as Json, purpose: current.rev_purpose, sticky: current.rev_sticky, changeKind: 'correct' as const }
                 : null;
             if (!spec) continue;
             const nextRev = await appendDirectFactRevision(tx, tick, {
-              id: targetId,
-              expectedRev: current.current_rev,
-              kind: spec.kind,
-              data: spec.data,
-              purpose: spec.purpose,
-              sticky: spec.sticky,
-              commandId: undoCmdId,
+              id: targetId, expectedRev: current.current_rev, kind: spec.kind, data: spec.data,
+              purpose: spec.purpose, sticky: spec.sticky, commandId: undoCmdId,
             });
             if (nextRev !== null)
               changes.push({ ref: { learner: tx.learner, id: targetId, rev: nextRev }, factType: current.type, kind: spec.changeKind });

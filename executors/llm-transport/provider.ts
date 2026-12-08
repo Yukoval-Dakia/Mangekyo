@@ -3,7 +3,7 @@ import { readBoundedText } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { requestAnthropicCompletion } from './anthropic-provider.ts';
 import type { ModelCapabilities } from './model-discovery.ts';
-import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
+import { readProviderCompletion, type Completion, type ProviderHooks, type ReasoningDroppedReason } from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
 import {
   classifyFatalProviderError, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
@@ -11,6 +11,7 @@ import {
 } from './stream-watchdog.ts';
 
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
+const reasoningParamErrorRe = /reasoning[_ ]?effort|reasoning.*(?:not supported|unsupported|invalid|unknown|unrecognized)|(?:unsupported|unknown|unrecognized|invalid).*(?:parameter|field|argument).*reasoning|thinking.*(?:not supported|unsupported|invalid|unknown)/i;
 const versionSuffix = /^(?:[-@:.](?:latest|\d{4}-?\d{2}-?\d{2}|\d{8}|v\d+(?:\.\d+)*))$/i;
 const nonRetryableClientStatuses = new Set([400, 404, 405, 413, 415, 422]);
 const nonRetryableProtocolError =
@@ -30,7 +31,7 @@ export type TeachingProvider = {
   visualMode?: 'auto' | 'rich' | 'simple' | undefined;
 };
 
-export type TeachingProfile = { model: string; reasoningEffort: string };
+export type TeachingProfile = { model: string; reasoningEffort: string; reasoningDroppedReason?: ReasoningDroppedReason };
 export type ModelAliasMap = ReadonlyMap<string, ReadonlySet<string>>;
 
 export type CompletionTransport = (
@@ -129,12 +130,18 @@ export function profileFor(provider: TeachingProvider): TeachingProfile {
   if (!reasoningEffortPattern.test(rawEffort)) {
     throw new LlmTransportError('provider_configuration', '教学模型思考强度无效。');
   }
-  let reasoningEffort = provider.capabilities?.supportsReasoning === false ? 'default' : rawEffort;
-  const levels = provider.capabilities?.reasoningLevels;
-  if (reasoningEffort !== 'default' && levels !== undefined && !levels.includes(reasoningEffort)) {
-    reasoningEffort = 'default';
+  const caps = provider.capabilities;
+  const authoritative = caps !== undefined && caps.source !== 'catalog';
+  let reasoningEffort = rawEffort;
+  let reasoningDroppedReason: ReasoningDroppedReason | undefined;
+  if (rawEffort !== 'default' && authoritative) {
+    const levels = caps.reasoningLevels;
+    if (caps.supportsReasoning === false || (levels !== undefined && !levels.includes(rawEffort))) {
+      reasoningEffort = 'default';
+      reasoningDroppedReason = 'unsupported_by_endpoint';
+    }
   }
-  return { model, reasoningEffort };
+  return reasoningDroppedReason ? { model, reasoningEffort, reasoningDroppedReason } : { model, reasoningEffort };
 }
 
 export function checkProviderOutcome(result: object): void {
@@ -226,6 +233,17 @@ function buildTrackedHooks(hooks: ProviderHooks, watchdog: StreamWatchdog, guard
   };
 }
 
+function stripReasoningFields(body: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed) || !('reasoning_effort' in parsed || 'reasoning' in parsed || 'thinking' in parsed)) return null;
+    const { reasoning_effort: _e, reasoning: _r, thinking: _t, ...rest } = parsed;
+    return JSON.stringify(rest);
+  } catch {
+    return null;
+  }
+}
+
 export async function postWatchedCompletion<T>(
   endpoint: string, headers: Headers, body: string, hooks: ProviderHooks,
   externalSignal: AbortSignal | undefined,
@@ -239,6 +257,8 @@ export async function postWatchedCompletion<T>(
     ? Math.max(0, Math.min(30_000, Math.trunc(hooks.retryBaseDelayMs)))
     : DEFAULT_RETRY_BASE_MS;
 
+  let activeBody = body;
+  let strippedReasoning = false;
   for (let attempt = 0; ; attempt++) {
     const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
     const trackedHooks = buildTrackedHooks(hooks, watchdog, true);
@@ -250,7 +270,7 @@ export async function postWatchedCompletion<T>(
       const send = async () => {
         try {
           watchdog.signal.throwIfAborted();
-          return { response: await fetch(endpoint, { method: 'POST', headers, body, signal: watchdog.signal, redirect: 'error' }) };
+          return { response: await fetch(endpoint, { method: 'POST', headers, body: activeBody, signal: watchdog.signal, redirect: 'error' }) };
         } catch {
           return {};
         }
@@ -265,6 +285,15 @@ export async function postWatchedCompletion<T>(
         finalOutcome = { kind: 'throw', error: err };
       } else if (!response.ok) {
         const snippet = await readBoundedText(response, 4096).catch(() => '');
+        if (response.status === 400 && !strippedReasoning && reasoningParamErrorRe.test(snippet)) {
+          const stripped = stripReasoningFields(activeBody);
+          if (stripped) {
+            activeBody = stripped;
+            strippedReasoning = true;
+            attempt -= 1;
+            continue;
+          }
+        }
         const fatal = classifyFatalProviderError(response.status, snippet);
         if (fatal) return { rejectedHttpStatus: response.status, rejectedReason: fatal };
         if (nonRetryableClientStatuses.has(response.status)) return { rejectedHttpStatus: response.status };
@@ -279,9 +308,14 @@ export async function postWatchedCompletion<T>(
       } else {
         try {
           const readPromise = read(response, trackedHooks);
-          return externalSignal?.aborted
+          const result = externalSignal?.aborted
             ? await readPromise
             : await runWithWatchdog(readPromise, watchdog, (_, msg) => new ProviderTransportFailure('provider_timeout', msg), '教学模型');
+          if (strippedReasoning) {
+            hooks.onReasoningFallback?.('fallback_after_400');
+            if (isRecord(result)) return { ...result, reasoningDroppedReason: 'fallback_after_400' } as T;
+          }
+          return result;
         } catch (error) {
           if (error instanceof ProviderHookFailure) throw error.error;
           if (externalSignal?.aborted) throw new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'));

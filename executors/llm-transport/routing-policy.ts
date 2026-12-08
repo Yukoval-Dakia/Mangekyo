@@ -3,27 +3,29 @@ import { hasCatalogModel, inferModelCapabilities } from './model-discovery.ts';
 import type { ModelTask } from './model-routes.ts';
 import type { ProviderProfile, StoredSettings } from './provider-settings.ts';
 import {
-  LlmTransportError, ProviderTransportFailure, RouteCapabilityError,
+  LlmTransportError, profileFor, ProviderTransportFailure, RouteCapabilityError,
   teachingProfile, verifyTeachingModel, type TeachingProvider,
 } from './provider.ts';
+import type { ReasoningDroppedReason } from './provider-stream.ts';
 
 export type RouteRequirement = { readonly vision?: boolean; readonly tools?: boolean };
 
 type TaskRoutingPolicy = {
+  readonly defaultEffort?: 'low' | 'medium' | 'high';
   readonly effortCeiling: 'low' | 'medium' | 'high' | 'max';
   readonly requires: RouteRequirement;
 };
 
 export const taskRoutingPolicies: Readonly<Record<ModelTask, TaskRoutingPolicy>> = {
-  companion: { effortCeiling: 'max', requires: { tools: true } },
+  companion: { defaultEffort: 'low', effortCeiling: 'max', requires: { tools: true } },
   preparation: { effortCeiling: 'max', requires: { tools: true } },
-  onboarding: { effortCeiling: 'high', requires: {} },
+  onboarding: { defaultEffort: 'low', effortCeiling: 'high', requires: {} },
   diagnostic: { effortCeiling: 'high', requires: {} },
   assessment: { effortCeiling: 'high', requires: {} },
   authoring: { effortCeiling: 'high', requires: {} },
   vision: { effortCeiling: 'medium', requires: { vision: true } },
-  background: { effortCeiling: 'low', requires: {} },
-  tts: { effortCeiling: 'low', requires: {} },
+  background: { defaultEffort: 'low', effortCeiling: 'low', requires: {} },
+  tts: { defaultEffort: 'low', effortCeiling: 'low', requires: {} },
 };
 
 const effortOrder = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -39,9 +41,10 @@ export function capEffortToCeiling(effort: string, ceiling: TaskRoutingPolicy['e
   return effortRank(effort) > effortRank(ceiling) ? ceiling : effort;
 }
 
-/** Apply a task policy to a resolved effort string (ceiling only; never upgrades). */
-export function effortForTask(task: ModelTask, configuredEffort: string): string {
-  return capEffortToCeiling(configuredEffort, taskRoutingPolicies[task].effortCeiling);
+/** Apply a task policy to a resolved effort string (default tier when unoverridden; ceiling on explicit overrides). */
+export function effortForTask(task: ModelTask, configuredEffort: string, explicitOverride = true): string {
+  const policy = taskRoutingPolicies[task];
+  return capEffortToCeiling(configuredEffort, explicitOverride ? policy.effortCeiling : (policy.defaultEffort ?? policy.effortCeiling));
 }
 
 const strongCompactVisionModelPattern = /(^|[/:_.-])(gemini-?(?:2\.[5-9]|[3-9])(?:[.-]\d+)?-?flash|gpt-(?:4\.1|5)[\w.-]*mini|qwen(?:2\.5|3)-?vl|paddleocr-?vl|glm-?ocr|mineru)/i;
@@ -153,6 +156,7 @@ export type ServedModelAudit = {
   readonly requestedModel: string;
   readonly servedModel: string | null;
   readonly reasoningEffort: string;
+  readonly reasoningDroppedReason?: ReasoningDroppedReason;
   readonly fallbackHop: number;
   readonly fallbackReason?: FallbackReason;
   readonly skippedUnauthorizedRoutes?: readonly string[];
@@ -221,7 +225,7 @@ export type RouteProviderInvocation<T> = (active: {
   readonly routeId: string;
   readonly profile: ProviderProfile;
   readonly hop: number;
-  readonly audit: (reportedModel: string | undefined) => ServedModelAudit;
+  readonly audit: (reportedModel: string | undefined, dropped?: ReasoningDroppedReason) => ServedModelAudit;
 }) => Promise<{ readonly result: T; readonly servedModel?: string }>;
 
 export type RouteFallbackOutcome<T> = {
@@ -264,13 +268,18 @@ export async function runWithRouteFallback<T>(
   let lastReason: FallbackReason = chain.candidates[0]?.hop === 0 ? 'provider_unavailable' : 'capability_mismatch';
   for (const candidate of chain.candidates) {
     options?.signal?.throwIfAborted();
-    const effort = effortForTask(task, options?.reasoningEffort ?? stored.routeEfforts?.[task] ?? candidate.profile.reasoningEffort);
-    const audit = (reported: string | undefined): ServedModelAudit => ({
+    const explicitEffort = options?.reasoningEffort ?? stored.routeEfforts?.[task];
+    const effort = effortForTask(task, explicitEffort ?? candidate.profile.reasoningEffort, explicitEffort !== undefined);
+    const resolvedProfile = profileFor({ ...candidate.profile, reasoningEffort: effort });
+    const audit = (reported: string | undefined, dropped?: ReasoningDroppedReason): ServedModelAudit => ({
       requestedRouteId: primaryId,
       servedRouteId: candidate.routeId,
       requestedModel,
       servedModel: reported === undefined ? null : auditServedModel(reported, candidate.profile),
-      reasoningEffort: effort,
+      reasoningEffort: resolvedProfile.reasoningEffort,
+      ...(dropped ?? resolvedProfile.reasoningDroppedReason
+        ? { reasoningDroppedReason: dropped ?? resolvedProfile.reasoningDroppedReason }
+        : {}),
       fallbackHop: candidate.hop,
       ...(candidate.hop ? { fallbackReason: lastReason } : {}),
       ...(skippedUnauthorizedRoutes.length ? { skippedUnauthorizedRoutes: [...skippedUnauthorizedRoutes] } : {}),

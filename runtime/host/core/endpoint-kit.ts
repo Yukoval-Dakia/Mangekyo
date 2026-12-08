@@ -187,11 +187,12 @@ export async function runAuthorizedModelRoute<T>(
             `模型「${profile.model}」尚未获准访问学习记录。请在设置中授权，或选择已授权模型。`,
             'provider_not_authorized',
           );
+        const routeEffort = settings.routeEfforts?.[task];
         const provider = {
           ...settings,
           ...profile,
           activeProviderId: routeId,
-          reasoningEffort: effortForTask(task, settings.routeEfforts?.[task] ?? profile.reasoningEffort),
+          reasoningEffort: effortForTask(task, routeEffort ?? profile.reasoningEffort, routeEffort !== undefined),
         };
         const authorize = async () => {
           options.signal?.throwIfAborted();

@@ -59,9 +59,15 @@ describe('onboarding-skill', () => {
         edges: [], starterQuestions: [], honestyNote: '估算',
       }),
     });
-    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: profile }, '2026-11-08', 'Asia/Shanghai'), { provider, transport: llmTransport });
+    const stages: Array<[string, string]> = [];
+    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: profile }, '2026-11-08', 'Asia/Shanghai'), {
+      provider,
+      transport: llmTransport,
+      onStage: (s, label) => { stages.push([s, label]); },
+    });
     expect(res.plan.goalText).toBe(longGoal);
     expect(res.plan.exams?.[0]?.date).toBe('2026-12-09');
     expect(res.plan.restWeekdays).toEqual([6]);
+    expect(stages.map(([s]) => s)).toEqual(['parsing_profile', 'planning_curriculum']);
   });
 });

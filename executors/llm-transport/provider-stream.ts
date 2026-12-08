@@ -24,8 +24,10 @@ export type CompletionUsage = {
  * function calls alone.
  */
 export type ProviderTurn = { protocol: 'anthropic'; content: unknown[] };
+export type ReasoningDroppedReason = 'unsupported_by_endpoint' | 'fallback_after_400';
 export type Completion = {
   id?: unknown; model?: unknown; providerTurn?: ProviderTurn; usage?: CompletionUsage; reasoningContent?: string;
+  reasoningDroppedReason?: ReasoningDroppedReason;
 } & ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
   /** Starts each HTTP attempt, including transport retries, through the caller's send authorization. */
@@ -48,6 +50,8 @@ export type ProviderHooks = {
   retryBaseDelayMs?: number;
   /** Called right before sleeping for an automatic retry. */
   onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; reason: string }) => void | Promise<void>;
+  /** Fired once when an optimistic reasoning parameter is stripped after HTTP 400 and retried. */
+  onReasoningFallback?: (reason: 'fallback_after_400') => void;
 };
 
 const maximumFrame = 512_000;

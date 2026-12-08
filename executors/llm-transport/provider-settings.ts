@@ -128,35 +128,26 @@ function readCapabilities(value: unknown): ModelCapabilities | undefined {
   const raw = object(value, '模型能力参数格式无效。');
   const contextWindow = intRange(raw.contextWindow, '上下文窗口', 1024, 10_000_000);
   const maxOutputTokens = intRange(raw.maxOutputTokens, '最大输出', 128, 2_000_000);
-  const autoCompactTokenLimit = raw.autoCompactTokenLimit === undefined || raw.autoCompactTokenLimit === null
-    ? undefined
-    : intRange(raw.autoCompactTokenLimit, '自动压缩阈值', 1024, contextWindow);
+  const autoCompactTokenLimit = raw.autoCompactTokenLimit == null ? undefined : intRange(raw.autoCompactTokenLimit, '自动压缩阈值', 1024, contextWindow);
   const supportsVision = raw.supportsVision === undefined ? false : booleanOf(raw.supportsVision, '视觉能力开关');
   const supportsReasoning = raw.supportsReasoning === undefined ? false : booleanOf(raw.supportsReasoning, '推理能力开关');
   const supportsTools = raw.supportsTools === undefined ? true : booleanOf(raw.supportsTools, '工具能力开关');
   const supportsPromptCaching = raw.supportsPromptCaching === undefined ? undefined : booleanOf(raw.supportsPromptCaching, '缓存能力开关');
-  let reasoningLevels: string[] | undefined;
-  if (raw.reasoningLevels !== undefined) {
-    if (!Array.isArray(raw.reasoningLevels) || raw.reasoningLevels.length > 16) throw new Error('思考深度列表无效。');
-    reasoningLevels = [...new Set(raw.reasoningLevels.map(effortOf))];
-  }
-  let inputModalities: string[] | undefined;
-  if (raw.inputModalities !== undefined) {
-    if (!Array.isArray(raw.inputModalities) || raw.inputModalities.length > 16) throw new Error('输入模态列表无效。');
-    inputModalities = [...new Set(raw.inputModalities.map(m => text(m, '输入模态', 32).toLowerCase()))];
-  }
-  const source: CapabilitySource | undefined =
-    raw.source === 'endpoint' || raw.source === 'catalog' || raw.source === 'manual' ? raw.source : undefined;
+  const boundedList = (rawList: unknown, label: string, map: (item: unknown) => string) => {
+    if (rawList === undefined) return undefined;
+    if (!Array.isArray(rawList) || rawList.length > 16) throw new Error(`${label}无效。`);
+    const list = [...new Set(rawList.map(map))];
+    return list.length ? list : undefined;
+  };
+  const reasoningLevels = boundedList(raw.reasoningLevels, '思考深度列表', effortOf);
+  const inputModalities = boundedList(raw.inputModalities, '输入模态列表', m => text(m, '输入模态', 32).toLowerCase());
+  const source: CapabilitySource | undefined = raw.source === 'endpoint' || raw.source === 'catalog' || raw.source === 'manual' ? raw.source : undefined;
   return {
-    contextWindow,
-    maxOutputTokens,
+    contextWindow, maxOutputTokens, supportsVision, supportsReasoning, supportsTools,
     ...(autoCompactTokenLimit === undefined ? {} : { autoCompactTokenLimit }),
-    supportsVision,
-    supportsReasoning,
-    ...(reasoningLevels?.length ? { reasoningLevels } : {}),
-    supportsTools,
+    ...(reasoningLevels ? { reasoningLevels } : {}),
     ...(supportsPromptCaching === undefined ? {} : { supportsPromptCaching }),
-    ...(inputModalities?.length ? { inputModalities } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
     ...(source === undefined ? {} : { source }),
   };
 }
@@ -204,12 +195,9 @@ function readProvider(value: unknown, index: number): ProviderProfile {
   const caps = saved.capabilities === undefined ? undefined : readCapabilities(saved.capabilities);
   return {
     id: saved.id === undefined ? `provider-${index}` : identifierOf(saved.id),
-    ...(vendorId === undefined ? {} : { vendorId }),
-    ...(vendorName === undefined ? {} : { vendorName }),
+    ...(vendorId === undefined ? {} : { vendorId }), ...(vendorName === undefined ? {} : { vendorName }),
     label: saved.label === undefined ? '默认模型' : text(saved.label, '名称'),
-    baseUrl: endpoint(saved.baseUrl),
-    protocol: saved.protocol === undefined ? 'openai' : protocolOf(saved.protocol),
-    model,
+    baseUrl: endpoint(saved.baseUrl), protocol: saved.protocol === undefined ? 'openai' : protocolOf(saved.protocol), model,
     reasoningEffort: saved.reasoningEffort === undefined
       ? (model === teachingProfile.model ? teachingProfile.reasoningEffort : 'default')
       : effortOf(saved.reasoningEffort),
@@ -225,8 +213,7 @@ function readMcpServer(value: unknown, index: number): McpServer {
   return {
     id: saved.id === undefined ? `mcp-${index}` : identifierOf(saved.id),
     ...(label === undefined ? {} : { label }),
-    url: endpoint(saved.url),
-    token: saved.token === undefined ? '' : secret(saved.token, 'MCP 令牌'),
+    url: endpoint(saved.url), token: saved.token === undefined ? '' : secret(saved.token, 'MCP 令牌'),
     credentialRevision: saved.credentialRevision === undefined ? 'initial' : identifierOf(saved.credentialRevision),
     allowedTools: saved.allowedTools === undefined ? [] : toolsOf(saved.allowedTools),
     enabled: saved.enabled === undefined ? true : booleanOf(saved.enabled, 'MCP 开关'),
@@ -286,22 +273,16 @@ export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey
   const resolveCaps = (p: ProviderProfile): ModelCapabilities => p.capabilities ?? inferModelCapabilities(p.model, p.protocol);
   const taskEffort = task ? stored.routeEfforts?.[task] : undefined;
   return {
-    ...(stored.tts ? { tts: stored.tts } : {}),
-    ...(stored.routes ? { routes: stored.routes } : {}),
+    ...(stored.tts ? { tts: stored.tts } : {}), ...(stored.routes ? { routes: stored.routes } : {}),
     ...(stored.routeEfforts ? { routeEfforts: stored.routeEfforts } : {}),
     ...(stored.fallbackRoutes ? { fallbackRoutes: stored.fallbackRoutes } : {}),
-    baseUrl: active.baseUrl,
-    model: active.model,
-    protocol: active.protocol,
-    reasoningEffort: taskEffort ?? active.reasoningEffort,
-    apiKey: active.apiKey,
-    capabilities: resolveCaps(active),
-    activeProviderId: active.id,
+    baseUrl: active.baseUrl, model: active.model, protocol: active.protocol,
+    reasoningEffort: taskEffort ?? active.reasoningEffort, apiKey: active.apiKey,
+    capabilities: resolveCaps(active), activeProviderId: active.id,
     providers: stored.providers.map(provider => ({ ...provider, capabilities: resolveCaps(provider) })),
     mcpServers: stored.mcpServers.map(server => ({ ...server, allowedTools: [...server.allowedTools] })),
     exaApiKey: stored.exaApiKey === undefined ? fallbackExaKey : stored.exaApiKey,
-    allowSearch: stored.allowSearch,
-    visualMode: stored.visualMode ?? 'auto',
+    allowSearch: stored.allowSearch, visualMode: stored.visualMode ?? 'auto',
   };
 }
 
@@ -352,12 +333,8 @@ function mergeProvider(existing: ProviderProfile | undefined, value: unknown, ve
       : inferModelCapabilities(model, protocol);
   return {
     id: existing?.id ?? (input.id === undefined ? randomUUID() : identifierOf(input.id)),
-    ...(vendorId === undefined ? {} : { vendorId }),
-    ...(vendorName === undefined ? {} : { vendorName }),
-    label: label ?? existing?.label ?? '默认模型',
-    baseUrl,
-    protocol,
-    model,
+    ...(vendorId === undefined ? {} : { vendorId }), ...(vendorName === undefined ? {} : { vendorName }),
+    label: label ?? existing?.label ?? '默认模型', baseUrl, protocol, model,
     reasoningEffort: input.reasoningEffort === undefined && input.reasoning_effort === undefined
       ? (existing?.model === model ? existing.reasoningEffort : defaultEffort)
       : effortOf(input.reasoningEffort ?? input.reasoning_effort),
@@ -391,9 +368,7 @@ function mergeMcpServer(existing: McpServer | undefined, value: unknown): McpSer
   const label = input.label === undefined ? existing?.label : optionalLabel(input.label);
   return {
     id: existing?.id ?? (input.id === undefined ? randomUUID() : identifierOf(input.id)),
-    ...(label === undefined ? {} : { label }),
-    url,
-    token,
+    ...(label === undefined ? {} : { label }), url, token,
     credentialRevision: existing && !destinationChanged && token === existing.token ? existing.credentialRevision : randomUUID(),
     allowedTools: input.allowedTools === undefined ? (existing?.allowedTools ?? []) : toolsOf(input.allowedTools),
     enabled: input.enabled === undefined ? (existing?.enabled ?? true) : booleanOf(input.enabled, 'MCP 开关'),
@@ -446,15 +421,12 @@ export function mergeSettings(prior: StoredSettings, input: Record<string, unkno
     .filter(([, chain]) => chain.length > 0);
   const fallbackRoutes = readModelFallbackRoutes(input.fallbackRoutes ?? Object.fromEntries(inheritedFallbacks), providers);
   return {
-    ...(prior.tts ? { tts: prior.tts } : {}),
-    ...(Object.keys(routes).length ? { routes } : {}),
+    ...(prior.tts ? { tts: prior.tts } : {}), ...(Object.keys(routes).length ? { routes } : {}),
     ...(Object.keys(routeEfforts).length ? { routeEfforts } : {}),
     ...(Object.keys(fallbackRoutes).length ? { fallbackRoutes } : {}),
     providers: providers.map(p => (p.credentialRevision ? p : { ...p, credentialRevision: randomUUID() })),
-    activeProviderId,
-    mcpServers,
-    ...(exaApiKey === undefined ? {} : { exaApiKey }),
-    allowSearch,
+    activeProviderId, mcpServers,
+    ...(exaApiKey === undefined ? {} : { exaApiKey }), allowSearch,
     ...(visualMode === undefined ? {} : { visualMode }),
   };
 }
