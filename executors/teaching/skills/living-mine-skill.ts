@@ -220,7 +220,7 @@ export const EmergencyCardSkill: StructuredSkillSpec<EmergencyTaskInput, Authore
       mode: 'cheatsheet',
       title,
       summary,
-      tags: stringList(raw.tags, 40, 12),
+      tags: stringList(raw.tags, 12, 40),
       sections,
       sourceIds: whitelistedIds(raw.sourceIds, ids, 24),
     };

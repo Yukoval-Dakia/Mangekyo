@@ -293,13 +293,15 @@ export function ReadyMemorizeItem({
 }
 
 export function TodayEmptyStart({
-  emptyLibrary, hasGoal, roamActive, expiredWindowLabel, authoringToday, authoringTodayError,
+  emptyLibrary, hasGoal, roamActive, examTaperStage, expiredWindowLabel, authoringToday, authoringTodayError,
   onAuthorTodayPaper, onOpenOnboarding, onNavigate, navigateTo,
 }: {
   emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
+  examTaperStage?: 'steady' | 'quiet' | 'exam_day' | null | undefined;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
   onAuthorTodayPaper: () => void; onOpenOnboarding?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
+  if (examTaperStage) return null;
   const intakeBtn = <Button variant="tonal" href="/intake" onNavigate={onNavigate}>交入一份材料</Button>;
   const filled = (label: string, props: { href?: string; onClick?: () => void; loading?: boolean }) => (
     <Button variant="filled" trailingIcon={ARROW} onNavigate={onNavigate} {...props}>{label}</Button>

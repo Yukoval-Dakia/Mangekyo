@@ -635,7 +635,7 @@ export function TodaySurface({
             )}
             {renderReadyDisclosure(overflowReadyEntries, manualItems.length ? '继续做' : '更多备选任务', '更多备选任务')}
             {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
-            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.paused && (
+            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.paused && !plan.examTaper && (
               <TodayEmptyStart
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
                 expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}

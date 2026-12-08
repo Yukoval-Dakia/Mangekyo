@@ -130,7 +130,7 @@ function sanitizeBridge(
     if (anchorElement && targetElement && whyItMaps) structuralMappings.push({ anchorElement, targetElement, whyItMaps });
   }
   if (structuralMappings.length < 2) throw fail('模型桥接的有效结构映射不足两组。');
-  const analogyLimits = [...new Set(stringList(raw.analogyLimits, 400, 6))];
+  const analogyLimits = [...new Set(stringList(raw.analogyLimits, 6, 400))];
   if (!analogyLimits.length) throw fail('模型桥接缺少类比边界 analogyLimits。');
   const headline = cleanText(raw.headline, 240),
     bridgeExplanation = cleanText(raw.bridgeExplanation, 4_000),

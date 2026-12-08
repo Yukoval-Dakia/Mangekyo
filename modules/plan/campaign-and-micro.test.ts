@@ -100,3 +100,22 @@ it('MAN-87 auto-switches 4 exam stages (>14d steady -> 14-4d focus -> 72-24h tap
   expect(hostView.reentryPlan.buckets.likelyFaded.map(c => c.title)).toEqual(['电磁感应']);
   expect(hostView.reentryPlan.buckets.uncertainNeedsProbe.map(c => c.title)).toEqual(['动量守恒']);
 });
+
+it('MAN-132: yields stale sprint rule to post-exam decompress/recovery on day 1-2 after exam while honoring explicit manual override', () => {
+  const pastExam: PlanRule = { kind: 'exam', date: '2026-12-20', title: '期末考', scope: ['大学物理·波动光学'], weights: [{ topic: '大学物理·波动光学', weight: 100 }] };
+  const staleSprint: PlanRule = { kind: 'campaign', campaign: 'sprint' };
+
+  expect(resolveCampaignState({ now: '2026-12-21T09:00:00+08:00', rules: [pastExam, staleSprint] })).toMatchObject({
+    phase: 'decompress', source: 'deadline', daysToExam: null, daysSinceExam: 1,
+  });
+  expect(resolveCampaignState({ now: '2026-12-21T09:00:00+08:00', rules: [pastExam, staleSprint], manualOverride: 'sprint' })).toMatchObject({
+    phase: 'sprint', source: 'manual', daysToExam: null, daysSinceExam: 1,
+  });
+
+  const postExamPlan = planToday({
+    now: '2026-12-21T09:00:00+08:00', timeZone: 'Asia/Shanghai', rules: [pastExam, staleSprint], candidates: [],
+    constraints: { budget_min: 60, locks: [], deadlines: [] },
+  });
+  expect(postExamPlan.campaign).toBe('recovery');
+  expect(postExamPlan.examSchedule.recent?.scope).toEqual(['大学物理·波动光学']);
+});

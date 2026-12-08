@@ -128,7 +128,10 @@ function examPolicy(rules: readonly PlanRule[], day: string) {
   const automatic: Campaign =
     nextDays !== null && nextDays <= 14 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
   const savedCampaign = rules.findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign')?.campaign;
-  const campaign = savedCampaign && !(nextDays !== null && nextDays <= 3 && savedCampaign === 'steady') ? savedCampaign : automatic;
+  const staleWindowOverride =
+    (nextDays !== null && nextDays <= 3 && savedCampaign === 'steady') ||
+    (nextDays === null && automatic === 'recovery' && savedCampaign === 'sprint');
+  const campaign = savedCampaign && !staleWindowOverride ? savedCampaign : automatic;
   const baseOf = (e: Extract<PlanRule, { kind: 'exam' }>): ExamSummaryBase => ({
     date: e.date, title: e.title ?? null, scope: e.scope, weights: e.weights,
   });

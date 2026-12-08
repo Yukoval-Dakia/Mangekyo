@@ -70,4 +70,41 @@ describe('onboarding-skill', () => {
     expect(res.plan.restWeekdays).toEqual([6]);
     expect(stages.map(([s]) => s)).toEqual(['parsing_profile', 'planning_curriculum']);
   });
+
+  it('MAN-132: preserves full multi-character exam subjects, assessments, boundaries, and conceptKeys without 6-char truncation', async () => {
+    const longSubjects = ['多元微积分', '大学物理·波动光学', 'Rust 异步并发'];
+    const llmTransport: CompletionTransport = async () => ({
+      model: 'gpt-4o',
+      content: JSON.stringify({
+        goalText: '期末稳步拿下多元微积分、大学物理波动光学与 Rust 异步并发。',
+        campaign: 'sprint',
+        dailyMinutes: 60,
+        exams: [{ title: '秋季期末考', date: '2026-12-20', subjects: longSubjects }],
+        companionMemo: '理工三科并进',
+        disciplines: [
+          {
+            key: 'd0', title: '大学物理·波动光学', learningScope: '干涉衍射偏振', mastery: '推导稳定',
+            assessment: ['完整推导光程差与明暗条纹位置'], boundaries: ['不拓展非线性光学'],
+          },
+        ],
+        concepts: [{ key: 'concept_wave_optics_1', subject: '大学物理·波动光学', title: '双缝干涉光程差', summary: '半波损失判定', semesterTag: '大一上' }],
+        edges: [],
+        starterQuestions: [
+          {
+            key: 'q0', subject: '大学物理·波动光学', title: '薄膜干涉判断', prompt: '求最小厚度', answer: 'lambda/4n',
+            rubric: '核对半波损失', conceptKeys: ['concept_wave_optics_1'], difficulty: 'core',
+          },
+        ],
+        honestyNote: '常规估算',
+      }),
+    });
+    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: '大学物理波动光学与Rust异步并发' }, '2026-12-01', 'Asia/Shanghai'), {
+      provider,
+      transport: llmTransport,
+    });
+    expect(res.plan.exams?.[0]?.subjects).toEqual(longSubjects);
+    expect(res.plan.disciplines[0]?.assessment).toEqual(['完整推导光程差与明暗条纹位置']);
+    expect(res.plan.disciplines[0]?.boundaries).toEqual(['不拓展非线性光学']);
+    expect(res.plan.starterQuestions[0]?.conceptKeys).toEqual(['concept_wave_optics_1']);
+  });
 });
