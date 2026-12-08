@@ -619,12 +619,10 @@ function findServiceLocatorCalls(relToRoot, sourceFile) {
 }
 
 function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
-  const key = `${relToRoot}|${specifier}`;
-  if (key === 'surfaces/web/src/starter.tsx|../../../modules/activity/starter.ts') return true;
   if (!typeOnly) return false;
+  const key = `${relToRoot}|${specifier}`;
   const typeOnlyAllowed = new Set([
     'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
-    'surfaces/web/src/starter.tsx|../../../modules/activity/practice-values.ts',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/assessment-values',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/workbook-values',
     'surfaces/web/src/concept-reading.tsx|../../../modules/activity/source-values',

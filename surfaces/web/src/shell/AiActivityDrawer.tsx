@@ -1,6 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react';
 import '../companion.css';
-import { subscribeNotionConnection } from '../notion-connection-events';
 import { ApiError, runResearchMaintenance } from '../api';
 import { Icon } from '../icons';
 import { formatUsdMicros } from '../shared/format-time';
@@ -241,11 +240,7 @@ export function AiActivityDrawer({
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceNote, setMaintenanceNote] = useState('');
   const fetcher = useCallback((signal: AbortSignal, meta: { force: boolean }) => readAiActivity(signal, meta.force), []);
-  const subscribe = useCallback(
-    (reload: (force?: boolean, silent?: boolean) => void) => subscribeNotionConnection('rest', () => reload(true, true)),
-    [],
-  );
-  const resource = useLiveResource<ReadyResult>({ fetcher, enabled: open, cacheKey: 'ai-activity', pollIntervalMs: 30_000, subscribe });
+  const resource = useLiveResource<ReadyResult>({ fetcher, enabled: open, cacheKey: 'ai-activity', pollIntervalMs: 30_000 });
 
   async function runMaintenance() {
     if (maintenanceBusy) return;

@@ -1,7 +1,6 @@
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiFetch, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath, type Session, type Settings, type StudyAttachment, type Turn } from '../api';
-import { builtinPackPath, findBuiltinPack } from '../builtin-packs';
 import { ReadAloudPurposeContext } from '../classroom-voice';
 import '../companion.css';
 import { teachCompanionMarker, useConversation } from '../conversation';
@@ -363,7 +362,6 @@ export function CompanionCorePane({
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
   const activeEdit = (text: string) => (canSteer ? setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) })) : editText(text));
-  const ridingPack = isPage && caseId === 'riding' ? findBuiltinPack('riding', 'lesson') : undefined;
   const stopBtn = <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'} disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>;
   const steerDisabled = steer.sending || !steer.draft.trim() || steer.draft.length > 4000;
   const steerBtn = <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />} disabled={steerDisabled}>{steer.sending ? '发送中…' : '插话'}</SmBtn>;
@@ -395,7 +393,6 @@ export function CompanionCorePane({
         <p className="field-help">摘录会发送给{providerDisplayName(allSettings, route) ?? '所选模型'}并保存在这次对话中。</p>
       </SurfaceCard>
     )}
-    {ridingPack && <a className="context-tag" href={builtinPackPath(ridingPack)}><Icon name="book" /> 正在讨论《同一趟骑行，两块码表》</a>}
     {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined} offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
     {!source && !turns.length && !pending && !unavailable && !interruptedReply && (isPage ? (
