@@ -119,6 +119,7 @@ export class SkillRegistry {
   }
 
   createTools(options?: { readonly onSkillActivated?: (name: string) => void }): ToolSpec[] {
+    const miss = (message: string, field: string) => ({ content: JSON.stringify(createToolError('not_found', message, { field })), isError: true });
     return [
       {
         name: 'read_skill',
@@ -128,7 +129,7 @@ export class SkillRegistry {
         summarizeArgs: args => (typeof args.name === 'string' ? args.name : undefined),
         execute: async args => {
           const res = this.readSkill(typeof args.name === 'string' ? args.name : '');
-          if (!res.ok) return { content: JSON.stringify(createToolError('not_found', res.message, { field: 'name' })), isError: true };
+          if (!res.ok) return miss(res.message, 'name');
           const fm = res.skill.document.frontmatter;
           options?.onSkillActivated?.(fm.name);
           return {
@@ -143,15 +144,14 @@ export class SkillRegistry {
         name: 'read_skill_resource',
         description: '读取已加载技能目录中 references/ 下的具体参考文档（路径取自 read_skill 返回的 resources）。',
         parameters: {
-          type: 'object',
+          type: 'object', required: ['name', 'path'], additionalProperties: false,
           properties: { name: { type: 'string', minLength: 1, maxLength: 64 }, path: { type: 'string', minLength: 1, maxLength: 200 } },
-          required: ['name', 'path'], additionalProperties: false,
         },
         access: 'read', journaled: false, label: '读取技能参考',
         summarizeArgs: args => `${String(args.name ?? '')}/${String(args.path ?? '')}`,
         execute: async args => {
           const res = this.readResource(typeof args.name === 'string' ? args.name : '', typeof args.path === 'string' ? args.path : '');
-          return res.ok ? { content: res.content } : { content: JSON.stringify(createToolError('not_found', res.message, { field: 'path' })), isError: true };
+          return res.ok ? { content: res.content } : miss(res.message, 'path');
         },
       },
     ];

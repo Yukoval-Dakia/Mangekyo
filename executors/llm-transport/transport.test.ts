@@ -4,9 +4,11 @@ import {
   checkCompletionRequest,
   checkProviderOutcome,
   inferModelCapabilities,
+  publicAssistantContent,
   requestCompletion,
   resolveModelMaxOutputTokens,
   runWithRouteFallback,
+  sanitizeProtocolMarkup,
   classifyFatalProviderError,
   createStreamWatchdog,
   DEFAULT_IDLE_MS,
@@ -295,5 +297,48 @@ describe('@mangekyo/executor-llm-transport', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('sanitizes full-width DSML, tool_call_begin, and namespaced function_calls in both streaming and final text (MAN-102)', () => {
+    expect(publicAssistantContent).toBe(sanitizeProtocolMarkup);
+    const dsmlLeak = [
+      '先把结论告诉你：',
+      '<｜DSML｜function_calls>',
+      '<｜DSML｜invoke name="open_learning"><｜DSML｜parameter name="id">abc</｜DSML｜parameter></｜DSML｜invoke>',
+      '</｜DSML｜function_calls>',
+      '楞次定律核心是阻碍磁通量变化。',
+    ].join('');
+    expect(sanitizeProtocolMarkup(dsmlLeak)).toBe('先把结论告诉你：楞次定律核心是阻碍磁通量变化。');
+
+    const unclosedDsml = '前面一段。<｜DSML｜ calls>{"name":"mount_artifact","html":"<script>alert(1)</script>"}';
+    expect(sanitizeProtocolMarkup(unclosedDsml)).toBe('前面一段。');
+
+    const toolBeginEnd = '你好<｜tool▁calls▁begin｜><｜tool▁call▁begin｜>function<｜tool▁sep｜>open_learning<｜tool▁call▁end｜><｜tool▁calls▁end｜>世界';
+    expect(sanitizeProtocolMarkup(toolBeginEnd)).toBe('你好世界');
+
+    const antmlLeak = '<antml:function_calls><antml:invoke name="foo"><antml:parameter name="x">1</antml:parameter></antml:invoke></antml:function_calls>';
+    expect(sanitizeProtocolMarkup(antmlLeak)).toBe('');
+
+    const asciiPipe = '答复<|tool_call|>{"id":"1"}<|/tool_call|>完毕';
+    expect(sanitizeProtocolMarkup(asciiPipe)).toBe('答复完毕');
+
+    // Streaming chunk-by-chunk prefix buffering must never leak partial protocol tags
+    const streamed = '结论：<｜DSML｜function_calls>{"bad":true}</｜DSML｜function_calls>OK';
+    for (let i = 1; i <= streamed.length; i += 1) {
+      const partial = sanitizeProtocolMarkup(streamed.slice(0, i));
+      expect(partial).not.toContain('｜');
+      expect(partial).not.toContain('DSML');
+      expect(partial).not.toContain('bad');
+    }
+    const streamedTool = '看这里<｜tool▁call▁begin｜>payload<｜tool▁call▁end｜>完成';
+    for (let i = 1; i <= streamedTool.length; i += 1) {
+      const partial = sanitizeProtocolMarkup(streamedTool.slice(0, i));
+      expect(partial).not.toContain('tool▁call');
+      expect(partial).not.toContain('payload');
+    }
+
+    // Normal math, HTML snippets, and markdown tables stay intact
+    const normal = '当 x < 3 且 a > 0 时，<div>表格</div>\n| A | B |\n| 1 | 2 |';
+    expect(sanitizeProtocolMarkup(normal)).toBe(normal);
   });
 });

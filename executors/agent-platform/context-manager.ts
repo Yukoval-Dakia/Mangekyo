@@ -138,25 +138,28 @@ export function applyCompactionCheckpoint<T extends ContextMessageLike>(
   return [...messages.slice(0, headEnd), { role: 'user', content: checkpoint.summary } as unknown as T, ...messages.slice(cut)];
 }
 
+function summaryBudgetTokens(messages: readonly ContextMessageLike[], headEnd: number, limit: number): number {
+  return Math.max(48, Math.floor((limit - sumTokens(messages.slice(0, headEnd))) * 0.25));
+}
+
 export async function manageCommittedContextWindow<T extends ContextMessageLike>(
   messages: readonly T[],
   options: { readonly capabilities?: Partial<ModelCapabilities>; readonly checkpoint?: CompactionCheckpoint; readonly round: number; readonly compactor?: ContextCompactor },
 ): Promise<ManagedContextResult<T>> {
   const budget = computeContextBudget(options.capabilities);
   let working = applyCompactionCheckpoint(messages, options.checkpoint);
-  if (sumTokens(working) <= budget.autoCompactTokenLimit) {
+  const initialTokens = sumTokens(working);
+  if (initialTokens <= budget.autoCompactTokenLimit) {
     return {
-      messages: working, prunedToolMessages: 0, compactedMessages: 0, estimatedTokens: sumTokens(working),
+      messages: working, prunedToolMessages: 0, compactedMessages: 0, estimatedTokens: initialTokens,
       ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
     };
   }
-  const headEnd = headEndOf(messages);
-  const keepFromRaw = findKeepFrom(messages, headEnd, budget.keepRecentTokens);
-  let checkpoint = options.checkpoint;
-  let compactedMessages = 0;
+  const headEnd = headEndOf(messages), keepFromRaw = findKeepFrom(messages, headEnd, budget.keepRecentTokens);
+  let checkpoint = options.checkpoint, compactedMessages = 0;
   if (keepFromRaw > headEnd + 1) {
     const toFold = messages.slice(headEnd, keepFromRaw);
-    const maxSummaryTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sumTokens(messages.slice(0, headEnd))) * 0.25));
+    const maxSummaryTokens = summaryBudgetTokens(messages, headEnd, budget.autoCompactTokenLimit);
     const llmText = options.compactor ? await options.compactor(toFold, maxSummaryTokens).catch(() => null) : null;
     const summary = llmText?.trim()
       ? `[上下文自动压缩摘要 · 已提交结构化检查点]\n${llmText.trim()}`
@@ -198,12 +201,9 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
   let compactedMessages = 0;
   if (keepFrom > headEnd + 1) {
     const slice = working.slice(headEnd, keepFrom);
-    const maxSummaryTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sumTokens(working.slice(0, headEnd))) * 0.25));
-    working = [
-      ...working.slice(0, headEnd),
-      { role: 'user', content: buildDeterministicCompactionSummary(slice, Math.max(80, Math.floor(maxSummaryTokens / 1.5))) } as unknown as T,
-      ...working.slice(keepFrom),
-    ];
+    const maxSummaryTokens = summaryBudgetTokens(working, headEnd, budget.autoCompactTokenLimit);
+    const summary = buildDeterministicCompactionSummary(slice, Math.max(80, Math.floor(maxSummaryTokens / 1.5)));
+    working = applyCompactionCheckpoint(working, { compactedCount: slice.length, summary, committedAtRound: 0, strategy: 'deterministic' });
     compactedMessages = slice.length;
   }
   const trimmed = pruneOversizedTools(working, budget.autoCompactTokenLimit);

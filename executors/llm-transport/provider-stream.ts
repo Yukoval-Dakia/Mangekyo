@@ -10,19 +10,10 @@ export type CompletionUsage = {
   total_tokens?: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
-  /**
-   * Cross-vendor normalized total input tokens (MAN-30): Anthropic input_tokens
-   * excludes cached bytes so the parsers add cache creation/read back; OpenAI
-   * and DeepSeek prompt_tokens already include them. Absent when the provider
-   * omits usage entirely — never coerced from partial data.
-   */
+  /** Cross-vendor normalized total input tokens (MAN-30); absent when provider omits usage. */
   cache_total_input_tokens?: number;
 };
-/**
- * A raw assistant turn that must be replayed on the next native-protocol call.
- * Tool-use thinking blocks carry signatures that cannot be reconstructed from
- * function calls alone.
- */
+/** Raw assistant turn replayed on next native-protocol call to preserve signed thinking blocks. */
 export type ProviderTurn = { protocol: 'anthropic'; content: unknown[] };
 export type ReasoningDroppedReason = 'unsupported_by_endpoint' | 'fallback_after_400';
 export type Completion = {
@@ -30,7 +21,6 @@ export type Completion = {
   reasoningDroppedReason?: ReasoningDroppedReason;
 } & ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
-  /** Starts each HTTP attempt, including transport retries, through the caller's send authorization. */
   dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>;
   allowTools?: boolean;
   model?: (model: unknown) => void;
@@ -38,17 +28,11 @@ export type ProviderHooks = {
   thinking?: (delta: string) => void | Promise<void>;
   toolCallsStart?: (call?: { id: string; name: string }) => void | Promise<void>;
   toolCallDelta?: (info: { id: string; name: string; arguments: string }) => void | Promise<void>;
-  /** Fired on every incoming response chunk / stream activity to reset the idle watchdog. */
   onActivity?: () => void;
-  /** Optional single-round TTFT override (ms). Defaults to DEFAULT_TTFT_MS. */
   ttftMs?: number;
-  /** Optional mid-stream inactivity watchdog override (ms). Defaults to DEFAULT_IDLE_MS. */
   idleMs?: number;
-  /** Max automatic retries on transient interruptions (default 5). */
   maxRetries?: number;
-  /** Base backoff delay in ms for retries (default 1000). */
   retryBaseDelayMs?: number;
-  /** Called right before sleeping for an automatic retry. */
   onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; reason: string }) => void | Promise<void>;
   /** Fired once when an optimistic reasoning parameter is stripped after HTTP 400 and retried. */
   onReasoningFallback?: (reason: 'fallback_after_400') => void;
@@ -56,15 +40,9 @@ export type ProviderHooks = {
 
 const maximumFrame = 512_000;
 const maximumContent = 64_000;
-// High-reasoning streaming turns emit ~300 bytes of JSON SSE framing per token
-// (e.g. 8k–16k tokens ≈ 2.5–5 MB on the wire); 16 MB allows long reasoning +
-// tool-call turns while still bounding runaway streams.
+// 16 MB bounds runaway streams while allowing long reasoning + tool-call turns.
 export const maximumStream = 16 * 1024 * 1024;
 
-/**
- * Read the data payload of each server-sent event. Empty comment and non-data
- * fields are ignored; a payload is delivered only when its event is terminated.
- */
 const sseErrorMessages: Partial<Record<SseParseError['code'], string>> = {
   missing_body: 'Missing completion stream',
   stream_too_large: 'Completion stream too large',
@@ -151,6 +129,8 @@ type ProviderChunk = {
 
 const usageFields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'] as const;
 
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && Number.isFinite(v) && v >= 0;
+
 export function completionUsage(value: unknown): CompletionUsage | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) throw new Error('Invalid completion usage');
@@ -158,16 +138,12 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
   for (const field of usageFields) {
     const amount = value[field];
     if (amount === undefined) continue;
-    if (typeof amount !== 'number' || !Number.isInteger(amount) || !Number.isFinite(amount) || amount < 0) {
-      throw new Error('Invalid completion usage');
-    }
+    if (!isNonNegInt(amount)) throw new Error('Invalid completion usage');
     usage[field] = amount;
   }
   if (usage.cache_read_input_tokens === undefined) {
     const cached = (isRecord(value.prompt_tokens_details) ? value.prompt_tokens_details.cached_tokens : undefined) ?? value.prompt_cache_hit_tokens;
-    if (typeof cached === 'number' && Number.isInteger(cached) && Number.isFinite(cached) && cached >= 0) {
-      usage.cache_read_input_tokens = cached;
-    }
+    if (isNonNegInt(cached)) usage.cache_read_input_tokens = cached;
   }
   if (usage.prompt_tokens !== undefined &&
       (usage.cache_read_input_tokens !== undefined || usage.cache_creation_input_tokens !== undefined)) {
@@ -189,6 +165,9 @@ function classifyProviderError(error: unknown, prefix: string, fallback: string)
   if (detail && reasoningLengthErrorRe.test(detail)) return 'truncated';
   return new Error(detail ? `${prefix}: ${detail}` : fallback);
 }
+
+const extractReasoning = (src?: { reasoning_content?: unknown; reasoning?: unknown }): string =>
+  typeof src?.reasoning_content === 'string' ? src.reasoning_content : typeof src?.reasoning === 'string' ? src.reasoning : '';
 
 export async function readProviderCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
@@ -214,25 +193,20 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     const model = completion.model;
     if (model !== undefined && model !== null) hooks.model?.(model);
     const message = choice.message;
-    const rawReasoning = typeof message?.reasoning_content === 'string'
-      ? message.reasoning_content
-      : typeof message?.reasoning === 'string' ? message.reasoning : '';
+    const rawReasoning = extractReasoning(message);
     const reasoningContent = rawReasoning ? rawReasoning.slice(0, maximumContent) : undefined;
+    const base = {
+      id: completion.id, model, ...(reasoningContent ? { reasoningContent } : {}), ...(usage ? { usage } : {}),
+    };
     if (choice.finish_reason === 'length') {
       const text = message?.content;
       const partial = typeof text === 'string' && text && text.length <= maximumContent ? text : undefined;
-      return {
-        id: completion.id, model, truncated: true,
-        ...(partial ? { content: partial } : {}), ...(reasoningContent ? { reasoningContent } : {}), ...(usage ? { usage } : {}),
-      };
+      return { ...base, truncated: true, ...(partial ? { content: partial } : {}) };
     }
     if (hooks.allowTools && choice.finish_reason === 'tool_calls' && message?.role === 'assistant') {
       const calls: FunctionCall[] = [];
       collectCalls(calls, message.tool_calls, false);
-      return {
-        id: completion.id, model, toolCalls: completedCalls(calls),
-        ...(reasoningContent ? { reasoningContent } : {}), ...(usage ? { usage } : {}),
-      };
+      return { ...base, toolCalls: completedCalls(calls) };
     }
     if (choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('Unusable completion');
     if (message?.tool_calls || message?.function_call || (message?.role && message.role !== 'assistant')) {
@@ -240,10 +214,7 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     }
     const text = message?.content;
     if (typeof text === 'string' && text.length > maximumContent) throw new Error('Completion content too large');
-    return {
-      id: completion.id, model, ...(usage ? { usage } : {}), ...(reasoningContent ? { reasoningContent } : {}),
-      ...(typeof text === 'string' ? { content: text } : {}),
-    };
+    return { ...base, ...(typeof text === 'string' ? { content: text } : {}) };
   }
 
   let output = '';
@@ -293,9 +264,7 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     if ((!hooks.allowTools && delta?.tool_calls) || delta?.function_call || (delta?.role && delta.role !== 'assistant')) {
       throw new Error('Unexpected completion channel');
     }
-    const reasoning = typeof delta?.reasoning_content === 'string'
-      ? delta.reasoning_content
-      : typeof delta?.reasoning === 'string' ? delta.reasoning : '';
+    const reasoning = extractReasoning(delta);
     if (reasoning) {
       if (reasoningOutput.length < maximumContent) reasoningOutput += reasoning.slice(0, maximumContent - reasoningOutput.length);
       await hooks.thinking?.(reasoning);
@@ -350,34 +319,63 @@ export async function readProviderCompletion(response: Response, hooks: Provider
   return { id, model, ...withReasoning, ...(usage ? { usage } : {}), content: output };
 }
 
-const privateTags = new Set(['think', 'analysis', 'reasoning', 'tool_call', 'tool_calls', 'function_call']);
-const tagStart = /<(\/?)([a-z_]+)(?=[\s/>]|$)/gi;
+const privateTags = new Set([
+  'think', 'analysis', 'reasoning', 'tool_call', 'tool_calls',
+  'function_call', 'function_calls', 'invoke', 'parameter',
+]);
+const pipeDsmlRe = /^[｜|]\s*DSML\s*[｜|]\s*([a-z0-9_-]*)(?=[\s/>｜|]|$)/i;
+const pipeToolRe = /^[｜|]\s*tool[\u2581_\s]?calls?(?:[\u2581_\s]?section)?[\u2581_\s]?(begin|end)(?:\s*[｜|])?(?=[\s/>｜|]|$)/i;
+const pipeCallRe = /^[｜|]\s*(\/?)\s*(tool_call|tool_calls)\s*[｜|](?=[\s/>]|$)/i;
+const protocolStartRe = /<(\/?)(?:[｜|][^>\n]*|(?:[a-z_]+:)?[a-z_]+)(?=[\s/>]|$)/gi;
+const tailPrefixRe = /<\/?([｜|][^>\n]*|(?:[a-z_]+:)?[a-z_]*)$/i;
 
-export function publicAssistantContent(raw: string): string {
-  let visible = '';
-  let offset = 0;
+function classifyProtocolTag(slash: string, body: string): { key: string; closing: boolean } | null {
+  if (body[0] === '｜' || body[0] === '|') {
+    const dsml = pipeDsmlRe.exec(body);
+    if (dsml) return { key: `dsml:${dsml[1]!.toLowerCase() || 'block'}`, closing: Boolean(slash) };
+    const tool = pipeToolRe.exec(body);
+    if (tool) return { key: 'pipe_tool_section', closing: Boolean(slash) || tool[1]!.toLowerCase() === 'end' };
+    const call = pipeCallRe.exec(body);
+    return call ? { key: `pipe_${call[2]!.toLowerCase()}`, closing: Boolean(slash || call[1]) } : null;
+  }
+  const colon = body.indexOf(':');
+  const local = (colon >= 0 ? body.slice(colon + 1) : body).toLowerCase();
+  return privateTags.has(local) ? { key: local, closing: Boolean(slash) } : null;
+}
+
+function isProtocolTailPrefix(fragment: string): boolean {
+  if (!fragment || fragment[0] === '｜' || fragment[0] === '|') return true;
+  const lower = fragment.toLowerCase();
+  if ('antml:'.startsWith(lower)) return true;
+  const local = lower.includes(':') ? lower.slice(lower.indexOf(':') + 1) : lower;
+  return !local || [...privateTags].some(name => name.startsWith(local));
+}
+
+export function sanitizeProtocolMarkup(raw: string): string {
+  let visible = '', offset = 0;
   const hidden: string[] = [];
-  for (const mark of raw.matchAll(tagStart)) {
-    const name = mark[2]!.toLowerCase();
-    if (!privateTags.has(name) || mark.index < offset) continue;
+  for (const mark of raw.matchAll(protocolStartRe)) {
+    if (mark.index < offset) continue;
+    const tag = classifyProtocolTag(mark[1]!, mark[0].slice(1 + mark[1]!.length));
+    if (!tag) continue;
     if (!hidden.length) visible += raw.slice(offset, mark.index);
     const end = tagEnd(raw, mark.index + mark[0].length);
     if (end === undefined) return visible;
-    if (mark[1]) {
-      if (hidden.at(-1) === name) hidden.pop();
-    } else if (!/^\s*\/$/.test(raw.slice(mark.index + mark[0].length, end))) {
-      hidden.push(name);
+    if (tag.closing) {
+      const idx = hidden.lastIndexOf(tag.key);
+      if (idx >= 0) hidden.length = idx;
+    } else if (!/\/\s*$/.test(raw.slice(mark.index, end))) {
+      hidden.push(tag.key);
     }
     offset = end + 1;
   }
   if (hidden.length) return visible;
   const tail = raw.slice(offset);
-  const prefix = /<\/?([a-z_]*)$/i.exec(tail);
-  if (prefix && [...privateTags].some(name => name.startsWith(prefix[1]!.toLowerCase()))) {
-    return visible + tail.slice(0, prefix.index);
-  }
-  return visible + tail;
+  const prefix = tailPrefixRe.exec(tail);
+  return prefix && isProtocolTailPrefix(prefix[1]!) ? visible + tail.slice(0, prefix.index) : visible + tail;
 }
+
+export const publicAssistantContent = sanitizeProtocolMarkup;
 
 function tagEnd(text: string, start: number): number | undefined {
   let quote: string | undefined;

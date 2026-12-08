@@ -407,4 +407,192 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(replayed.output).toBe('fallback ok');
     expect(transportCalls).toBe(2);
   });
+
+  it('breaks open_tool_result repeat/cap loops, supports length+query windowing, and forces wrap-up on 2 trips (MAN-102)', async () => {
+    const bigBody = [
+      '第1节 磁通量概念介绍 ' + '甲'.repeat(2500),
+      '第2节 楞次定律：感应电流的磁场总要阻碍引起感应电流的磁通量的变化。',
+      '第3节 法拉第电磁感应定律 ' + '乙'.repeat(6500),
+    ].join('\n');
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'open_learning',
+        description: 'open big textbook',
+        parameters: { type: 'object', properties: {} },
+        access: 'read',
+        label: '打开教材',
+        execute: async (_a, ctx) => ctx.archive.publish('open_learning', ctx.step, bigBody),
+      }],
+    });
+
+    const toolReplies: Array<Record<string, unknown>> = [];
+    const seenBodies: Array<{ tools?: unknown[]; messages: Array<{ role: string; content: unknown; cache?: string }> }> = [];
+    let handle = '';
+    let round = 0;
+
+    const res = await runAgent(
+      {
+        id: 'man102-open-loop',
+        maxRounds: 8,
+        toolCallBudget: 12,
+        buildInitialMessages: () => [{ role: 'system', content: '恒定系统提示' }, { role: 'user', content: '讲清楞次定律' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        transport: async (_ep, body) => {
+          const parsed = JSON.parse(body) as { tools?: unknown[]; messages: Array<{ role: string; content: unknown; cache?: string }> };
+          seenBodies.push(parsed);
+          const lastTool = [...parsed.messages].reverse().find(m => m.role === 'tool');
+          if (lastTool && typeof lastTool.content === 'string') {
+            const payload = JSON.parse(lastTool.content) as Record<string, unknown>;
+            toolReplies.push(payload);
+            if (typeof payload.handle === 'string' && !handle) handle = payload.handle;
+          }
+          round += 1;
+          if (round === 1) {
+            return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'r1', type: 'function', function: { name: 'open_learning', arguments: '{}' } }] };
+          }
+          if (round === 2) {
+            return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'r2', type: 'function', function: { name: 'open_tool_result', arguments: JSON.stringify({ handle, length: 4000, query: '楞次定律' }) } }] };
+          }
+          if (round === 3) {
+            // Same (handle, start=0, query='楞次定律') repeated a 2nd time -> trip #1 immediately!
+            return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'r3', type: 'function', function: { name: 'open_tool_result', arguments: JSON.stringify({ handle, length: 4000, query: '楞次定律' }) } }] };
+          }
+          if (round === 4) {
+            // Repeat again -> trip #2 -> disables tools & sets wrapUpReason='doom_loop'
+            return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'r4', type: 'function', function: { name: 'open_tool_result', arguments: JSON.stringify({ handle, length: 4000, query: '楞次定律' }) } }] };
+          }
+          return { model: 'deepseek-v4.1-flash', content: '楞次定律核心是阻碍磁通量的变化。' };
+        },
+      },
+    );
+
+    expect(res.output).toBe('楞次定律核心是阻碍磁通量的变化。');
+    expect(res.state.toolsEnabled).toBe(false);
+    expect(res.state.wrapUpReason).toBe('doom_loop');
+    expect(toolReplies[1]).toMatchObject({
+      handle,
+      totalChars: bigBody.length,
+      truncated: true,
+      matchedLines: [expect.objectContaining({ line: 2, text: expect.stringContaining('楞次定律') })],
+    });
+    expect(toolReplies[2]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') });
+    expect(toolReplies[3]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') });
+    // Round 5 must have tools disabled AND trailing dynamic wrap-up system instruction
+    const wrapUpReq = seenBodies[4]!;
+    expect(wrapUpReq.tools).toBeUndefined();
+    expect(wrapUpReq.messages.at(-1)).toMatchObject({
+      role: 'system',
+      cache: 'dynamic',
+      content: expect.stringContaining('严禁再输出任何工具调用协议标签'),
+    });
+  });
+
+  it('enforces maxOpensPerHandle = 4 and triggers protocol_leak_retry or AgentError when finalWrapUp emits DSML (MAN-102)', async () => {
+    const bigBody = 'A'.repeat(25_000);
+    const tools = new ToolRegistry({
+      specs: [{
+        name: 'big_fetch',
+        description: 'fetch big text',
+        parameters: { type: 'object', properties: {} },
+        access: 'read',
+        label: '读取大文本',
+        execute: async (_a, ctx) => ctx.archive.publish('big_fetch', ctx.step, bigBody),
+      }],
+    });
+
+    // Part 1: maxOpensPerHandle = 4 trips on 5th distinct offset
+    let handle = '';
+    let r = 0;
+    const replies: Array<Record<string, unknown>> = [];
+    const capRes = await runAgent(
+      {
+        id: 'man102-max-opens',
+        maxRounds: 8,
+        toolCallBudget: 12,
+        buildInitialMessages: () => [{ role: 'user', content: '读完' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        transport: async (_ep, body) => {
+          const msgs = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages;
+          const last = msgs.at(-1);
+          if (last?.role === 'tool') {
+            const p = JSON.parse(last.content) as Record<string, unknown>;
+            replies.push(p);
+            if (typeof p.handle === 'string' && !handle) handle = p.handle;
+          }
+          r += 1;
+          if (r === 1) return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'f1', type: 'function', function: { name: 'big_fetch', arguments: '{}' } }] };
+          if (r <= 6) {
+            return {
+              model: 'deepseek-v4.1-flash',
+              toolCalls: [{ id: `o${r}`, type: 'function', function: { name: 'open_tool_result', arguments: JSON.stringify({ handle, start: (r - 2) * 4000, length: 4000 }) } }],
+            };
+          }
+          return { model: 'deepseek-v4.1-flash', content: '已完成总结。' };
+        },
+      },
+    );
+    expect(capRes.output).toBe('已完成总结。');
+    expect(replies[5]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('单句柄读取上限') });
+
+    // Part 2: finalWrapUp emits only <｜DSML｜...> -> triggers 1 protocol_leak_retry and recovers cleanly
+    let leakRound = 0;
+    const recovered = await runAgent(
+      {
+        id: 'man102-leak-recover',
+        maxRounds: 2,
+        buildInitialMessages: () => [{ role: 'user', content: '给我讲讲' }],
+        tools: () => tools,
+        finalize: s => s.lastText,
+      },
+      null,
+      {
+        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+        transport: async (_ep, body) => {
+          const parsed = JSON.parse(body) as { tools?: unknown[]; messages: Array<{ role: string; content: unknown; cache?: string }> };
+          leakRound += 1;
+          if (leakRound === 1) {
+            return { model: 'deepseek-v4.1-flash', toolCalls: [{ id: 'b1', type: 'function', function: { name: 'big_fetch', arguments: '{}' } }] };
+          }
+          expect(parsed.tools).toBeUndefined();
+          expect(parsed.messages.at(-1)).toMatchObject({ role: 'system', cache: 'dynamic' });
+          if (leakRound === 2) {
+            return { model: 'deepseek-v4.1-flash', content: '<｜DSML｜function_calls><｜DSML｜invoke name="mount_artifact"></｜DSML｜invoke></｜DSML｜function_calls>' };
+          }
+          return { model: 'deepseek-v4.1-flash', content: '这是干净的自然语言回答。' };
+        },
+      },
+    );
+    expect(recovered.output).toBe('这是干净的自然语言回答。');
+    expect(recovered.state.protocolLeakRetries).toBe(1);
+
+    // Part 3: persistent protocol-only output throws explicit AgentError('model_failed')
+    await expect(
+      runAgent(
+        {
+          id: 'man102-leak-fail',
+          maxRounds: 2,
+          buildInitialMessages: () => [{ role: 'user', content: '测试失败' }],
+          finalize: s => s.lastText,
+        },
+        null,
+        {
+          provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+          transport: async () => ({
+            model: 'deepseek-v4.1-flash',
+            content: '<｜tool▁call▁begin｜>{"name":"x"}<｜tool▁call▁end｜>',
+          }),
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'model_failed' });
+  });
 });

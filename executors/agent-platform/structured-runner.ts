@@ -1,4 +1,3 @@
-import { createHash, randomUUID } from 'node:crypto';
 import type { ResponseFormatSpec } from '@mangekyo/contracts/agent-harness';
 import {
   checkProviderOutcome, invokeWatchedCompletion, profileFor, providerEndpoint, providerProtocol,
@@ -7,7 +6,10 @@ import {
 } from '@mangekyo/executor-llm-transport';
 import type { AgentTurnMessage, EffectLedgerPort } from './agent-runner.ts';
 import { extractJsonObject } from './json-repair.ts';
-import { AgentError, EmptyStructuredResponseError, mapTransportErrorToAgentError, safeSlice, UsageAggregator, type AgentUsage } from './sanitize-kit.ts';
+import {
+  AgentError, definedProps, EmptyStructuredResponseError, mapTransportErrorToAgentError,
+  normalizeRequestId, safeSlice, sha256Hex, UsageAggregator, type AgentUsage,
+} from './sanitize-kit.ts';
 
 export type StructuredJsonSchema = Readonly<{ name: string; description?: string; schema: Record<string, unknown>; strict?: boolean }>;
 
@@ -37,7 +39,6 @@ export type StructuredRunResult<TOutput> = {
   readonly output: TOutput; readonly rawText: string; readonly truncated: boolean; readonly salvaged: boolean; readonly usage: AgentUsage;
 };
 
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const cappedBackgroundEffort = (effort: string) => (effort === 'default' || effort === 'low' ? effort : 'low');
 export const capEffortToHigh = (effort: string) => (effort === 'xhigh' || effort === 'max' ? 'high' : effort);
 
@@ -59,7 +60,7 @@ export async function runStructuredSkill<TInput, TOutput>(
   const reasoningEffort = lane === 'background_light' ? cappedBackgroundEffort(profile.reasoningEffort)
     : lane === 'background_deep' ? capEffortToHigh(profile.reasoningEffort) : profile.reasoningEffort;
 
-  const baseRequestId = (options.requestId ?? `${skill.id}-${randomUUID()}`).replace(/[^\x21-\x7e]/g, '').slice(0, 480) || `${skill.id}-${randomUUID()}`;
+  const baseRequestId = normalizeRequestId(options.requestId, skill.id);
   const explicitMax = options.maxTokens ?? skill.maxTokens;
   const initialMaxTokens = resolveModelMaxOutputTokens(options.provider, explicitMax !== undefined ? { explicitCap: explicitMax } : undefined);
   const maxRetryTokens = resolveModelMaxOutputTokens(
@@ -79,7 +80,7 @@ export async function runStructuredSkill<TInput, TOutput>(
           type: 'json_schema',
           json_schema: {
             name: skill.jsonSchema.name, schema: skill.jsonSchema.schema, strict: skill.jsonSchema.strict ?? true,
-            ...(skill.jsonSchema.description ? { description: skill.jsonSchema.description } : {}),
+            ...definedProps({ description: skill.jsonSchema.description }),
           },
         } : undefined)
       : undefined;
@@ -102,7 +103,7 @@ export async function runStructuredSkill<TInput, TOutput>(
       const ttftMs = options.ttftMs ?? (remainingBudgetMs ?? options.timeoutMs);
       const idleMs = options.idleMs ?? (remainingBudgetMs ?? options.timeoutMs);
       const runCall = async (clientRequestId: string): Promise<string> => {
-        const hooks: ProviderHooks = { allowTools: Boolean(anthropicForced), ...(ttftMs !== undefined ? { ttftMs } : {}), ...(idleMs !== undefined ? { idleMs } : {}) };
+        const hooks: ProviderHooks = { allowTools: Boolean(anthropicForced), ...definedProps({ ttftMs, idleMs }) };
         const raw = await invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, options.signal, skill.id);
         if ('rejectedHttpStatus' in raw) return JSON.stringify(raw);
         const completion = raw as Completion;
@@ -111,12 +112,11 @@ export async function runStructuredSkill<TInput, TOutput>(
           : 'content' in completion && typeof completion.content === 'string' ? publicAssistantContent(completion.content) : '';
         return JSON.stringify({
           truncated: 'truncated' in completion && completion.truncated === true, content,
-          ...(completion.model !== undefined ? { model: completion.model } : {}),
-          ...(completion.usage ? { usage: completion.usage } : {}),
+          ...definedProps({ model: completion.model, usage: completion.usage }),
         });
       };
       const rawJson = options.effectLedger
-        ? await options.effectLedger.runEffect({ index: idx, provider: endpoint, model: profile.model, requestDigest: hash(JSON.stringify({ endpoint, body })) }, runCall)
+        ? await options.effectLedger.runEffect({ index: idx, provider: endpoint, model: profile.model, requestDigest: sha256Hex(JSON.stringify({ endpoint, body })) }, runCall)
         : await runCall(`${baseRequestId}-${tag}`);
       return JSON.parse(rawJson) as {
         rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; content?: string; model?: unknown; usage?: Completion['usage'];
@@ -166,31 +166,28 @@ export async function runStructuredSkill<TInput, TOutput>(
     output: tryExtractAndParse(text), rawText: text, truncated, salvaged: false, usage: usage.finish(now()),
   });
 
+  const orSalvage = (err: unknown, primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> => {
+    const salvaged = trySalvage(primaryText, fallbackText);
+    if (salvaged) return salvaged;
+    throw err;
+  };
   if (attempt.truncated && skill.retryOnTruncated && currentMaxTokens < maxRetryTokens && remainingMs() >= minRetryBudgetMs) {
     try {
       const retryAttempt = await invokeOnce(initialMessages, Math.min(maxRetryTokens, currentMaxTokens * 2), 'trunc-retry', remainingMs());
       if (retryAttempt.text.trim()) {
         try { return finishOk(retryAttempt.text, retryAttempt.truncated); } catch (retryErr) {
-          const salvaged = trySalvage(retryAttempt.text, attempt.text);
-          if (salvaged) return salvaged;
-          throw retryErr;
+          return orSalvage(retryErr, retryAttempt.text, attempt.text);
         }
       }
     } catch (error) {
-      const salvaged = trySalvage(attempt.text);
-      if (salvaged) return salvaged;
-      throw error;
+      return orSalvage(error, attempt.text);
     }
   }
 
   try {
     return finishOk(attempt.text, attempt.truncated);
   } catch (parseErr) {
-    if (attempt.truncated) {
-      const salvaged = trySalvage(attempt.text);
-      if (salvaged) return salvaged;
-      throw parseErr;
-    }
+    if (attempt.truncated) return orSalvage(parseErr, attempt.text);
     if (autoRepairRounds <= 0) throw parseErr;
     const reason = parseErr instanceof Error ? parseErr.message : 'JSON 校验失败';
     const repairMsg = skill.repairPrompt ? skill.repairPrompt(attempt.text, reason, input) : defaultRepairPrompt(attempt.text, reason);
