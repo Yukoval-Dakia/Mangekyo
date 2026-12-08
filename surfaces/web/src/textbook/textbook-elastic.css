@@ -32,4 +32,28 @@
     margin: 6px 0 10px; padding: 8px 10px; border-radius: var(--shape-md); background: var(--surface-container-low);
   }
   .tb-pin-bar input { flex: 1 1 200px; min-height: 34px; padding: 6px 10px; font-size: var(--type-body-sm); }
+  .tb-zoom-rail {
+    display: grid; gap: 6px; padding: 8px 12px; border-radius: var(--shape-lg);
+    background: var(--surface-container-low); border: 1px solid var(--outline-variant); flex: 1 1 280px;
+  }
+  .tb-zoom-rail.is-compact { padding: 8px; flex: none; }
+  .tb-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--type-meta); }
+  .tb-zoom-caption { font-weight: 640; color: var(--on-surface); }
+  .tb-zoom-kbd { color: var(--on-surface-variant); font-family: var(--font-mono, monospace); font-size: 11px; }
+  .tb-zoom-slider { width: 100%; accent-color: var(--primary); margin: 2px 0; cursor: pointer; }
+  .tb-zoom-detents { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tb-zoom-chip { font-size: 12px; padding: 3px 8px; min-height: 28px; }
+  .tb-zoom-chip[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); font-weight: 640; }
+  .tb-deep-provenance {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; padding-top: 8px;
+    border-top: 1px dashed var(--outline-variant); font-size: var(--type-meta); color: var(--on-surface-variant);
+  }
+  .tb-z0-workbench { margin-top: 20px; }
+  .tb-workspace main[data-zoom-level="Z2"] .tb-blocks article[data-block-id] { padding: 12px 6px; }
+  .dw-host, .dw-pane { display: grid; gap: 12px; min-width: 0; }
+  .dw-bar, .dw-modes, .dw-actions, .dw-subbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dw-bar { justify-content: space-between; }
+  .dw-subtitle { margin: 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
+  .dw-notes-field { display: grid; gap: 6px; font-size: var(--type-body-sm); }
+  .dw-notes-field textarea { width: 100%; padding: 10px 12px; border-radius: var(--shape-md); }
 }

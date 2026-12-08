@@ -1,6 +1,7 @@
 import { createContext, lazy, Suspense, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { submissionId } from '../api';
 import { navigateSpa } from '../shared/safe-navigation';
+import { openDeskLens } from '../shell/desk-lens-events';
 import { DialogHost } from '../ui';
 import { useVisibleDocument } from '../workbook-presentation';
 import { pulseLabels as labels, type PulseConcept, type PulseReader, type PulseRows } from './pulse-projection';
@@ -141,6 +142,30 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
                     </button>
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const anchorText = document.getElementById('tb-' + blockId)?.textContent?.trim().slice(0, 180);
+                    openDeskLens('backtrace', {
+                      title: `${row.conceptId} · ${labels[row.state]}`,
+                      conceptId: row.conceptId,
+                      conceptTitle: row.conceptId,
+                      summary: `活教材掌握脉冲：${labels[row.state]}`,
+                      ...(row.history
+                        ? {
+                            mistakeSummary:
+                              row.history.kind === 'recent-error'
+                                ? '存在近期错题，可在桌面透镜直接回溯原卷。'
+                                : '存在历史稳固作答，可在桌面透镜核对证据。',
+                          }
+                        : {}),
+                      ...(anchorText ? { anchorText } : {}),
+                    });
+                    pulse.toggle(null);
+                  }}
+                >
+                  透镜查证
+                </button>
                 {row.history && <a href={row.history.href}>{row.history.kind === 'recent-error' ? '回看最近错题' : '回看旧稳题'}</a>}
               </div>
             )}

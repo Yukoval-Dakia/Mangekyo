@@ -19,7 +19,9 @@ import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCite
 import type { LearningTools } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
-import { companionInlineCitationGuidance, teachCompanionMarker, type TeachingCraftSignals } from '../teaching-skills.ts';
+import {
+  companionInlineCitationGuidance, formatFeynmanRoundDirective, inferFeynmanPhase, type TeachingCraftSignals,
+} from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
   shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
@@ -269,8 +271,14 @@ export async function runCompanionTurn(
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
   const unified = Boolean(dependencies.learningTools);
-  const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, dependencies, prepare, preference);
-  const result = await runCompanionAgent(turnMsgs, prepare ? dependencies : { ...dependencies, discoverTools: true }, !prepare);
+  const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
+  const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
+  const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, turnDeps, prepare, preference);
+  if (feynman?.active) {
+    const at = turnMsgs.findIndex(m => m.role !== 'system');
+    turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
+  }
+  const result = await runCompanionAgent(turnMsgs, prepare ? turnDeps : { ...turnDeps, discoverTools: true }, !prepare);
   if (!prepare) return result;
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {
@@ -392,7 +400,6 @@ export async function executeCompanionTurn<
       writes: [], memoryManagement: false, workspaceReads: [], memoryId, settings,
     });
   let answer = submission.answer;
-  const teachCompanion = submission.caseId === 'companion' && !submission.classroom && Boolean(answer?.startsWith(teachCompanionMarker));
   if (!answer) throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(answer);
   if (crisis) return emptyFeedback({ message: crisis.message, carePause: crisis.carePause });
@@ -447,6 +454,8 @@ export async function executeCompanionTurn<
   );
   history.retain.forEach(keep => keep());
   history.priorBasis.forEach((w, k) => inherited.set(k, w));
+  const feynman = submission.caseId === 'companion' ? inferFeynmanPhase(history.messages, submission.answer ?? answer) : undefined;
+  const teachCompanion = feynman?.active === true;
   if (inherited.size) ledger.markWorkspaceDispatch();
   await onProgress({ phase: 'thinking' });
   const material = composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment });

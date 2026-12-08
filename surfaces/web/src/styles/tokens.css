@@ -71,7 +71,7 @@
   --motion-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1.00); --dur-effects-fast: 150ms;
   --motion-effects-default: cubic-bezier(0.34, 0.80, 0.34, 1.00); --dur-effects-default: 200ms;
 
-  /* 9. Adaptive Shell Geometry (Window Size Classes: 600 / 840 / 1200px) */
+  /* 9. Adaptive Shell Geometry (Window Size Classes: 600 / 880 / 1200px) */
   --rail-width: 80px; --rail-expanded-width: 224px; --top-bar-height: 60px;
   --mobile-bar-height: 64px; --shell-bottom-nav-h: 0px; --drawer-width: 420px; --measure-reading: 42em;
 
@@ -103,4 +103,11 @@
   --elevation-1: 0 1px 3px rgb(0 0 0 / 32%), 0 2px 10px rgb(0 0 0 / 22%);
   --elevation-2: 0 6px 20px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 26%);
   --elevation-3: 0 18px 46px rgb(0 0 0 / 56%), 0 4px 14px rgb(0 0 0 / 32%);
+}
+
+@media (min-width: 880px) {
+  :root { --drawer-width: clamp(320px, 38vw, 520px); }
+}
+@media (min-width: 1200px) {
+  :root { --drawer-width: clamp(380px, 40vw, 540px); }
 }

@@ -107,6 +107,35 @@
   .wbv2-prompt p { margin: 0 0 8px; }
   .wbv2-scaffold { margin: 12px 0 6px; }
   .wbv2-scaffold-label { flex: none; white-space: nowrap; }
+  .wbv2-pivot-bar, .wbv2-micro-probe {
+    margin: 12px 0 6px; padding: 11px 13px; border-radius: var(--shape-lg);
+    background: var(--surface-container-low); border: 1px solid color-mix(in srgb, var(--outline-variant) 72%, transparent);
+    display: grid; gap: 8px; min-width: 0;
+  }
+  .wbv2-pivot-bar.is-compact { margin: 6px 0 0; padding: 9px 11px; }
+  .wbv2-pivot-row, .wbv2-micro-probe-actions { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; min-width: 0; }
+  .wbv2-pivot-note, .wbv2-micro-probe-cue {
+    margin: 0; font-size: var(--type-meta); line-height: 1.55; color: var(--on-surface-variant);
+  }
+  .wbv2-micro-probe-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .wbv2-micro-probe-cue {
+    padding: 7px 10px; border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); color: var(--on-surface);
+  }
+  .wbv2-feynman-steps {
+    list-style: none; margin: 0; padding: 0;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px;
+  }
+  .wbv2-feynman-steps li {
+    display: grid; gap: 2px; padding: 7px 9px; border-radius: var(--shape-md);
+    background: var(--surface-container-lowest); font-size: 12px; color: var(--on-surface-variant);
+  }
+  .wbv2-feynman-steps li[data-status="current"] {
+    background: var(--secondary-container); color: var(--on-secondary-container);
+  }
+  .wbv2-feynman-steps strong { font-weight: 660; color: inherit; }
   .wbv2-reading-drawer .iqdb-passage-paragraph {
     font-size: var(--type-body); line-height: var(--type-body-leading);
   }

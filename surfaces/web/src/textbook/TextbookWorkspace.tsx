@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RecordQuestionLink } from '../current-record';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import { Disclosure } from '../ui/Disclosure';
-import { BlockTree, BodyView, Fields, blockNames, newBodies } from './blocks.tsx';
+import { DisciplineWorkbenchHost } from '../workbook-v2/DisciplineWorkbenchHost.tsx';
+import { BlockTree, BodyView, Fields, blockNames, extractBlockThoughtPin, newBodies } from './blocks.tsx';
 import { fromHash, link, type Address, type Block, type Edit } from './contract.ts';
+import {
+  TextbookZoomProvider,
+  TextbookZoomRail,
+  type ElasticBlockView,
+  type TextbookZoomLevel,
+} from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 import { blockTitle, outline, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
@@ -72,12 +79,26 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, quickCommit, stage, abandon, rebase, reread,
   } = useEditor(address);
   const { id } = address;
-  const [minefieldMode, setMinefieldMode] = useState(false);
-  const [expandAll, setExpandAll] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState<TextbookZoomLevel>(1);
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [narrow, setNarrow] = useState(false);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      const hit = e.code.startsWith('Digit') ? e.code.slice(5) : e.key;
+      if (hit === '0' || hit === '1' || hit === '2' || hit === '3') {
+        e.preventDefault();
+        setZoomLevel(Number(hit) as TextbookZoomLevel);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (edit) form.current?.querySelector<HTMLElement>('textarea, input, select, button')?.focus();
@@ -107,7 +128,38 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     edit.kind !== 'move' &&
     edit.kind !== 'delete_block' &&
     ((edit.body.kind === 'text' && !edit.body.text.trim()) || (edit.body.kind === 'formula' && !edit.body.latex.trim()));
-  const elasticMap = page?.elastic?.blocks ? new Map(page.elastic.blocks.map(b => [b.blockId, b])) : undefined;
+  const { elasticMap, blockMeta, firstArtifact, pageExcerpt } = useMemo(() => {
+    const map = new Map<string, ElasticBlockView>();
+    const meta = new Map<string, { readonly kind: string; readonly summary: string }>();
+    const serverById = new Map((page?.elastic?.blocks ?? []).map(b => [b.blockId, b]));
+    let artifact: unknown;
+    const excerpts: string[] = [];
+    (page?.blocks ?? []).forEach((b, idx) => {
+      const rawTitle = blockTitle(b.body).replace(/\[pin:[^\]]+\]\s*/gu, '').trim();
+      const isHeading = b.body.kind === 'text' && /^#{1,4}\s/.test(b.body.text.trim());
+      meta.set(b.id, { kind: isHeading ? 'heading' : b.body.kind, summary: rawTitle.slice(0, 72) || blockNames[b.body.kind] });
+      if (b.body.kind === 'interaction' && artifact === undefined) artifact = b.body.view;
+      if (rawTitle && excerpts.length < 4) excerpts.push(rawTitle);
+      const server = serverById.get(b.id);
+      if (server) {
+        map.set(b.id, server);
+      } else {
+        const pin = extractBlockThoughtPin(b.body);
+        map.set(b.id, {
+          blockId: b.id,
+          parentId: b.parentId,
+          outlineIndex: idx,
+          layer: pin ? 'thought_note' : 'skill_scaffold',
+          depth: 'expanded',
+          ...(rawTitle ? { collapsedInvariantLine: rawTitle.slice(0, 72) } : {}),
+          rethickenedByClock: false,
+          inlineMeta: pin ? { thoughtPin: pin } : {},
+          tripwireMaskCount: 0,
+        });
+      }
+    });
+    return { elasticMap: map, blockMeta: meta, firstArtifact: artifact, pageExcerpt: excerpts.join('\n') };
+  }, [page]);
   const tocItems: TocHeading[] = page
     ? outline(page.blocks)
         .entries.slice(0, 24)
@@ -126,7 +178,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
 
   const blockId = useReadingAidBlock(
     container,
-    Boolean(ready && page && !minefieldMode),
+    Boolean(ready && page && zoomLevel !== 3),
     `${page?.id}:${page?.rev}:${page?.accessEpoch}`,
     address.block,
   );
@@ -134,33 +186,35 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const links = useReadingAidLinks(aidAddress);
   const compare = aidAddress && links?.comparison ? { address: aidAddress, refs: links.comparison } : undefined;
   const blocks = page && (
-    <BlockTree
-      page={page}
-      editable={editable}
-      pinned={pinned}
-      stage={start}
-      onQuickCommit={quickCommit}
-      busy={busy}
-      expandAll={expandAll}
-      {...(compare
-        ? {
-            readingComparison: {
-              blockId: compare.address.blockId,
-              trigger: (
-                <button
-                  type="button"
-                  className="text-button"
-                  id={readingAidTriggerId(compare.address, 'comparison')}
-                  onClick={e => openReadingAid(compare.address, { mode: 'comparison', refs: compare.refs }, e.currentTarget)}
-                >
-                  对读出处
-                </button>
-              ),
-            },
-          }
-        : {})}
-      {...(elasticMap ? { elasticBlocks: elasticMap } : {})}
-    />
+    <TextbookZoomProvider value={{ zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta }}>
+      <BlockTree
+        page={page}
+        editable={editable}
+        pinned={pinned}
+        stage={start}
+        onQuickCommit={quickCommit}
+        busy={busy}
+        expandAll={zoomLevel === 0}
+        {...(compare
+          ? {
+              readingComparison: {
+                blockId: compare.address.blockId,
+                trigger: (
+                  <button
+                    type="button"
+                    className="text-button"
+                    id={readingAidTriggerId(compare.address, 'comparison')}
+                    onClick={e => openReadingAid(compare.address, { mode: 'comparison', refs: compare.refs }, e.currentTarget)}
+                  >
+                    对读出处
+                  </button>
+                ),
+              },
+            }
+          : {})}
+        elasticBlocks={elasticMap}
+      />
+    </TextbookZoomProvider>
   );
 
   return (
@@ -170,6 +224,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         data-ask-scope=""
         data-page-rev={page?.rev}
         data-reading-source={id}
+        data-zoom-level={`Z${zoomLevel}`}
         data-narrow={narrow || undefined}
         style={{
           fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined,
@@ -195,12 +250,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             ) : (
               <p className="field-help">尚未进入伴学范围。可在「学习设置 → 模型配置」或「我 → 控制与隐私」统一核对学习记录开放状态。</p>
             )}
-            <button type="button" aria-pressed={minefieldMode} onClick={() => setMinefieldMode(v => !v)}>
-              {minefieldMode ? '退出 5 秒雷区视图' : '考前 5 秒雷区视图'}
-            </button>
-            <button type="button" aria-pressed={expandAll} onClick={() => setExpandAll(v => !v)}>
-              {expandAll ? '恢复弹性折叠' : '全展开查表'}
-            </button>
+            <TextbookZoomRail zoomLevel={zoomLevel} onZoomChange={setZoomLevel} />
             {editable && (
               <Disclosure className="tb-popover" variant="inline" triggerClassName="tb-primary" summary="＋ 添加块">
                 <div className="tb-menu">
@@ -318,7 +368,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         <output aria-live="polite">{notice}</output>
         {!ready && <button onClick={reread}>重新读取</button>}
         {address.block && page && !page.blocks.some(b => b.id === address.block) && <p>此版本中找不到指定块。</p>}
-        {minefieldMode && page ? (
+        {zoomLevel === 3 && page ? (
           <ExamMinefieldPanel page={page} pinned={pinned} />
         ) : ready && !pinned && page?.pulse ? (
           <TextbookPulse key={`${page.id}:${page.rev}:${page.accessEpoch}`} {...page.pulse}>
@@ -326,6 +376,16 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           </TextbookPulse>
         ) : (
           blocks
+        )}
+        {zoomLevel === 0 && page && (
+          <section className="tb-z0-workbench" aria-label="Z0 深度实践母工作台">
+            <DisciplineWorkbenchHost
+              topicTitle={page.title}
+              conceptId={page.id}
+              excerpt={pageExcerpt}
+              artifactView={firstArtifact}
+            />
+          </section>
         )}
         {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
         {page && (
@@ -360,6 +420,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           {...(aidAddress && links ? { reading: { address: aidAddress, links } } : {})}
           fontSize={fontSize}
           narrow={narrow}
+          zoomLevel={zoomLevel}
+          onZoomChange={setZoomLevel}
           onFontSize={setFontSize}
           onNarrowChange={setNarrow}
         />

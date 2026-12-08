@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
@@ -29,21 +29,20 @@ import './today-v2.css';
 
 export type { CompanionCitation, TodaySurfaceProps };
 
+type ExamEntry = { date: string; title: string | null; scope: readonly string[] };
 type TodayPlanExtended = TodayPlanV2 & {
   campaign?: string;
   campaignArc?: { phase?: string; daysToExam?: number | null };
-  examSchedule?: {
-    next?: { date: string; title: string | null; daysToExam: number; scope: readonly string[] } | null;
-    recent?: { date: string; title: string | null; daysSinceExam: number; scope: readonly string[] } | null;
-  };
+  examSchedule?: { next?: (ExamEntry & { daysToExam: number }) | null; recent?: (ExamEntry & { daysSinceExam: number }) | null };
   tomorrowWarmup?: TomorrowWarmupView | null;
   examLossAttribution?: {
     plannedConcessions?: readonly PostExamAttributionItemView[];
     unexpectedGaps?: readonly PostExamAttributionItemView[];
   };
 };
-
+type PackResult = { result: 'correct' | 'incorrect'; explanation: string };
 type FilterKey = 'all' | '3min' | '15min' | '30min+';
+
 const FILTER_OPTIONS: readonly ConnectedOption<FilterKey>[] = [
   { value: 'all', label: '全部', href: '/today?' + todayParams('any') },
   { value: '3min', label: '3分单手', href: '/today?' + todayParams('one-hand', '3min') },
@@ -52,65 +51,69 @@ const FILTER_OPTIONS: readonly ConnectedOption<FilterKey>[] = [
 ];
 
 const activeFilterKey = (mode: TodayMode, duration?: Duration): FilterKey =>
-  mode === 'one-hand' || duration === '3min' || duration === '5min'
-    ? '3min'
-    : duration === '15min'
-      ? '15min'
-      : duration === '30min+' || duration === '45min+'
-        ? '30min+'
-        : 'all';
+  mode === 'one-hand' || duration === '3min' || duration === '5min' ? '3min'
+    : duration === '15min' ? '15min'
+      : duration === '30min+' || duration === '45min+' ? '30min+' : 'all';
+
+const allPlanCandidates = (plan: TodayPlanExtended | null): TodayCandidate[] =>
+  plan
+    ? [...plan.protectedItems, ...plan.items.map(i => i.candidate), ...(plan.manualItems ?? []).map(i => i.candidate), ...plan.alternatives]
+    : [];
+
+function describeConceptIssueError(failure: unknown): string {
+  if (!(failure instanceof ApiError)) return '无法连接，组题未完成。请检查网络后重试。';
+  if (failure.status === 409) return '题目或授权刚刚发生变化，组题未完成。请重试。';
+  if (failure.status === 403 || failure.status === 404) return '这个概念或关联题目当前无法读取。若已恢复授权，可以重试。';
+  return '暂时无法组题，请稍后重试。';
+}
+
+function QuietStatusCard({
+  className = 'tv2-focus', ariaLabel, chips, title, body, actions,
+}: { className?: string; ariaLabel: string; chips?: ReactNode; title?: string; body?: ReactNode; actions?: ReactNode }) {
+  return (
+    <SurfaceCard as="section" tone="low" className={className} aria-label={ariaLabel}>
+      {chips && <div className="tv2-focus-chips">{chips}</div>}
+      {title && <h2>{title}</h2>}
+      {body}
+      {actions && <div className="tv2-focus-actions">{actions}</div>}
+    </SurfaceCard>
+  );
+}
 
 export function TodaySurface({
-  mode = 'any',
-  duration,
-  reentry,
-  onNavigate,
-  onFocusDraft,
-  onOpenOnboarding,
-  onCiteToCompanion,
-  emptyLibrary,
+  mode = 'any', duration, reentry, onNavigate, onFocusDraft, onOpenOnboarding, onCiteToCompanion, emptyLibrary,
 }: TodaySurfaceProps) {
-  const [busy, setBusy] = useState(false);
-  const [resumingPause, setResumingPause] = useState(false);
+  const [busyMode, setBusyMode] = useState<null | 'rule' | 'resume'>(null);
   const [probeOptIn, setProbeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
   const [conflictActivity, setConflictActivity] = useState<TodayCandidate>();
   const [queuedNotice, setQueuedNotice] = useState('');
-  const [issuingConceptId, setIssuingConceptId] = useState('');
-  const [conceptIssueError, setConceptIssueError] = useState<{ conceptId: string; message: string } | null>(null);
-  const [authoringToday, setAuthoringToday] = useState(false);
-  const [authoringTodayError, setAuthoringTodayError] = useState<AuthoringUiError | null>(null);
+  const [issue, setIssue] = useState<{ conceptId: string; error: { conceptId: string; message: string } | null }>({
+    conceptId: '', error: null,
+  });
+  const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null }>({ busy: false, error: null });
   const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
-  const [signOffDismissed, setSignOffDismissed] = useState(false);
-  const [warmupDismissed, setWarmupDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState({ signOff: false, warmup: false });
   const [triageEntries, setTriageEntries] = useState<readonly TriagePolicyEntryView[]>([]);
-  const [activePack, setActivePack] = useState<OpenedOfflinePack | null>(null);
-  const [packSubmitting, setPackSubmitting] = useState(false);
-  const [packResult, setPackResult] = useState<{ result: 'correct' | 'incorrect'; explanation: string } | null>(null);
+  const [pack, setPack] = useState<{ active: OpenedOfflinePack | null; submitting: boolean; result: PackResult | null }>({
+    active: null, submitting: false, result: null,
+  });
 
-  const busyLockRef = useRef(false);
-  const issuingConceptLockRef = useRef(false);
-  const quickPaperRequestIdsRef = useRef(new Map<string, string>());
-  const authoringTodayLockRef = useRef(false);
-  const frictionTimestampsRef = useRef<number[]>([]);
+  const locksRef = useRef({ busy: false, issue: false, author: false });
+  const quickPaperIdsRef = useRef(new Map<string, string>());
+  const frictionTimesRef = useRef<number[]>([]);
   const todayBodyFocus = useRef<HTMLDivElement>(null);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   const { plan: rawPlan, error, offline, cachedSavedAt, loading, activeRoom, reload } = useTodayPlan(
-    mode,
-    duration,
-    timeZone,
-    probeOptIn,
-    friction !== null,
+    mode, duration, timeZone, probeOptIn, friction !== null,
   );
   const plan = rawPlan as TodayPlanExtended | null;
   const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
   const memorizeOverview = useMemorizeOverview(memorizeActive);
   const inPostExam = Boolean(
-    plan &&
-      !plan.paused &&
-      !offline &&
-      (plan.postExamAutopsy?.state === 'window' || plan.campaign === 'recovery' || plan.campaignArc?.phase === 'reset'),
+    plan && !plan.paused && !offline &&
+    (plan.postExamAutopsy?.state === 'window' || plan.campaign === 'recovery' || plan.campaignArc?.phase === 'reset'),
   );
 
   useEffect(() => {
@@ -120,75 +123,21 @@ export function TodaySurface({
       `/strategic/alignment?timeZone=${encodeURIComponent(timeZone)}`,
       { signal: ac.signal, cache: 'no-store' },
     )
-      .then(res => {
-        if (!ac.signal.aborted && Array.isArray(res?.triagePolicy?.entries)) setTriageEntries(res.triagePolicy.entries);
-      })
+      .then(res => { if (!ac.signal.aborted && Array.isArray(res?.triagePolicy?.entries)) setTriageEntries(res.triagePolicy.entries); })
       .catch(() => {});
     return () => ac.abort();
   }, [inPostExam, timeZone]);
 
-  async function applyRule(data: ExtendedRulePayload | null, existing?: StoredRule) {
-    if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
-    if (busy || busyLockRef.current) return;
-    busyLockRef.current = true;
-    setBusy(true);
-    setMutationError('');
-    setConflictActivity(undefined);
-    setQueuedNotice('');
-    const id = submissionId();
-    const payload = existing ? { id: existing.id, expectedRev: existing.rev, data } : { expectedRev: null, data };
-    try {
-      if (!navigator.onLine) {
-        await enqueue({ kind: 'today-rule', id, path: '/today/rules', payload });
-        setQueuedNotice('已存入本机待发，连网后自动同步。');
-        return;
-      }
-      await api('/today/rules', { method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) } });
-      reload();
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
-        void synchronizeDeletion().catch(() => {});
-        reload();
-        setMutationError('删除状态已变化，已丢弃过期调整并刷新最新安排。');
-      } else if (failure instanceof ApiError && failure.status === 409) {
-        reload();
-        const activityId = data?.activityId ?? plan?.rules.find(r => r.id === existing?.id)?.data.activityId;
-        setConflictActivity(
-          [...(plan?.protectedItems ?? []), ...(plan?.alternatives ?? []), ...(plan?.items.map(i => i.candidate) ?? [])].find(
-            c => c.id === activityId,
-          ),
-        );
-        setMutationError('今日安排已更新，请按最新安排调整。');
-      } else {
-        setMutationError(failure instanceof ApiError ? failure.message : '调整暂时没有生效，请稍后再试。');
-      }
-    } finally {
-      busyLockRef.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function resumeCarePause() {
-    if (busy || resumingPause || busyLockRef.current) return;
-    busyLockRef.current = true;
-    setResumingPause(true);
-    setMutationError('');
-    try {
-      await api('/care/pause/resume', { method: 'POST', body: { requestId: requestId() } });
-      window.dispatchEvent(new CustomEvent('mangekyo:care-pause-changed', { detail: { active: false } }));
-      reload();
-    } catch (failure) {
-      setMutationError(failure instanceof ApiError ? failure.message : '解除安心暂停暂时没有生效，请稍后再试。');
-    } finally {
-      busyLockRef.current = false;
-      setResumingPause(false);
-    }
+  async function runLocked(key: 'busy' | 'issue' | 'author', fn: () => Promise<void>) {
+    if (locksRef.current[key]) return;
+    locksRef.current[key] = true;
+    try { await fn(); } finally { locksRef.current[key] = false; }
   }
 
   function recordLocalFriction(explicitTopic?: string) {
     const now = Date.now();
-    const recent = [...frictionTimestampsRef.current, now].slice(-8).filter(t => now - t <= 90_000);
-    frictionTimestampsRef.current = recent;
+    const recent = [...frictionTimesRef.current, now].slice(-8).filter(t => now - t <= 90_000);
+    frictionTimesRef.current = recent;
     if (explicitTopic || recent.length >= 2) setFriction({ focusTopic: explicitTopic ?? null });
   }
 
@@ -198,155 +147,168 @@ export function TodaySurface({
     else citeToCompanionDrawer(payload);
   }
 
-  if (loading && !plan)
-    return (
-      <section className="tv2" aria-label="今天">
-        <LoadingIndicator label="正在整理今天的安排…" />
-      </section>
-    );
+  const setApiError = (failure: unknown, fallback: string) =>
+    setMutationError(failure instanceof ApiError ? failure.message : fallback);
+
+  const applyRule = (data: ExtendedRulePayload | null, existing?: StoredRule) => {
+    if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
+    if (busyMode !== null) return;
+    void runLocked('busy', async () => {
+      setBusyMode('rule');
+      setMutationError('');
+      setConflictActivity(undefined);
+      setQueuedNotice('');
+      const id = submissionId();
+      const payload = existing ? { id: existing.id, expectedRev: existing.rev, data } : { expectedRev: null, data };
+      try {
+        if (!navigator.onLine) {
+          await enqueue({ kind: 'today-rule', id, path: '/today/rules', payload });
+          setQueuedNotice('已存入本机待发，连网后自动同步。');
+          return;
+        }
+        await api('/today/rules', { method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) } });
+        reload();
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
+          void synchronizeDeletion().catch(() => {});
+          reload();
+          setMutationError('删除状态已变化，已丢弃过期调整并刷新最新安排。');
+        } else if (failure instanceof ApiError && failure.status === 409) {
+          reload();
+          const activityId = data?.activityId ?? plan?.rules.find(r => r.id === existing?.id)?.data.activityId;
+          setConflictActivity(allPlanCandidates(plan).find(c => c.id === activityId));
+          setMutationError('今日安排已更新，请按最新安排调整。');
+        } else setApiError(failure, '调整暂时没有生效，请稍后再试。');
+      } finally { setBusyMode(null); }
+    });
+  };
+
+  const resumeCarePause = () => {
+    if (busyMode !== null) return;
+    void runLocked('busy', async () => {
+      setBusyMode('resume');
+      setMutationError('');
+      try {
+        await api('/care/pause/resume', { method: 'POST', body: { requestId: requestId() } });
+        window.dispatchEvent(new CustomEvent('mangekyo:care-pause-changed', { detail: { active: false } }));
+        reload();
+      } catch (failure) { setApiError(failure, '解除安心暂停暂时没有生效，请稍后再试。'); }
+      finally { setBusyMode(null); }
+    });
+  };
+
   if (!plan) {
     return (
       <section className="tv2" aria-label="今天">
-        <CalmEmptyCard
-          title={offline ? '离线且尚无缓存的今日安排' : error || '暂时读不到今天的安排'}
-          description={offline ? '连网后会自动刷新。' : '刷新试试，或直接去交入新材料。'}
-          action={
-            <Button variant="tonal" onClick={reload}>
-              重新读取
-            </Button>
-          }
-          offlineAction={
-            <Button variant="text" href="/intake" onNavigate={onNavigate}>
-              去交入材料
-            </Button>
-          }
-        />
+        {loading ? <LoadingIndicator label="正在整理今天的安排…" /> : (
+          <CalmEmptyCard
+            title={offline ? '离线且尚无缓存的今日安排' : error || '暂时读不到今天的安排'}
+            description={offline ? '连网后会自动刷新。' : '刷新试试，或直接去交入新材料。'}
+            action={<Button variant="tonal" onClick={reload}>重新读取</Button>}
+            offlineAction={<Button variant="text" href="/intake" onNavigate={onNavigate}>去交入材料</Button>}
+          />
+        )}
       </section>
     );
   }
 
-  const locked = busy || resumingPause || Boolean(issuingConceptId) || authoringToday;
-  const restRule = plan.rules.find(r => r.data.kind === 'rest' && r.data.date === plan.day);
-  const roamRule = plan.rules.find(r => r.data.kind === 'roam' && r.data.date === plan.day);
-  const stormRule = plan.rules.find(
-    r =>
-      r.data.kind === 'storm' && typeof r.data.date === 'string' && r.data.date <= plan.day && (!r.data.until || r.data.until >= plan.day),
-  );
+  const findRule = (kind: string, pred: (d: ExtendedRulePayload) => boolean) =>
+    plan.rules.find(r => r.data.kind === kind && pred(r.data as ExtendedRulePayload));
+  const locked = busyMode !== null || Boolean(issue.conceptId) || authoring.busy;
+  const restRule = findRule('rest', d => d.date === plan.day);
+  const roamRule = findRule('roam', d => d.date === plan.day);
+  const stormRule = findRule('storm', d => typeof d.date === 'string' && d.date <= plan.day && (!d.until || d.until >= plan.day));
   const roamActive = Boolean(plan.roamMode?.active || roamRule || mode === 'roam');
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
+  const restToday = () => applyRule({ kind: 'rest', date: plan.day });
+  const clearRule = (rule: StoredRule) => applyRule(null, rule);
 
   function toggleRoamMode() {
     if (!plan || locked) return;
-    if (!roamActive) void applyRule({ kind: 'roam', date: plan.day });
-    else if (roamRule) void applyRule(null, roamRule);
+    if (!roamActive) applyRule({ kind: 'roam', date: plan.day });
+    else if (roamRule) clearRule(roamRule);
     else navigateTo('/today?' + todayParams('any', duration));
   }
 
-  async function issueConceptPaper(conceptId: string, count = 1) {
-    if (!conceptId || issuingConceptLockRef.current || issuingConceptId !== '') return;
-    issuingConceptLockRef.current = true;
-    setIssuingConceptId(conceptId);
-    setConceptIssueError(null);
-    const intent = `${conceptId}:${count}`;
-    const id = quickPaperRequestIdsRef.current.get(intent) ?? requestId();
-    quickPaperRequestIdsRef.current.set(intent, id);
-    try {
-      const result = await issueGraphQuickPaper(conceptId, { requestId: id, count });
-      quickPaperRequestIdsRef.current.delete(intent);
-      if (result.kind === 'paper' && result.paperId) navigateTo(`/papers/${encodeURIComponent(result.paperId)}?from=/today`);
-      else setConceptIssueError({ conceptId, message: result.reason || '这个概念暂时没有可练的题目。' });
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) quickPaperRequestIdsRef.current.delete(intent);
-      const message =
-        failure instanceof ApiError
-          ? failure.status === 409
-            ? '题目或授权刚刚发生变化，组题未完成。请重试。'
-            : failure.status === 403 || failure.status === 404
-              ? '这个概念或关联题目当前无法读取。若已恢复授权，可以重试。'
-              : '暂时无法组题，请稍后重试。'
-          : '无法连接，组题未完成。请检查网络后重试。';
-      setConceptIssueError({ conceptId, message });
-    } finally {
-      issuingConceptLockRef.current = false;
-      setIssuingConceptId('');
-    }
-  }
+  const issueConceptPaper = (conceptId: string, count = 1) => {
+    if (!conceptId || issue.conceptId !== '') return;
+    void runLocked('issue', async () => {
+      setIssue({ conceptId, error: null });
+      const intent = `${conceptId}:${count}`;
+      const id = quickPaperIdsRef.current.get(intent) ?? requestId();
+      quickPaperIdsRef.current.set(intent, id);
+      try {
+        const result = await issueGraphQuickPaper(conceptId, { requestId: id, count });
+        quickPaperIdsRef.current.delete(intent);
+        if (result.kind === 'paper' && result.paperId) navigateTo(`/papers/${encodeURIComponent(result.paperId)}?from=/today`);
+        else setIssue({ conceptId: '', error: { conceptId, message: result.reason || '这个概念暂时没有可练的题目。' } });
+      } catch (failure) {
+        if (failure instanceof ApiError && failure.status === 409) quickPaperIdsRef.current.delete(intent);
+        setIssue({ conceptId: '', error: { conceptId, message: describeConceptIssueError(failure) } });
+      } finally {
+        setIssue(prev => (prev.conceptId ? { ...prev, conceptId: '' } : prev));
+      }
+    });
+  };
 
   async function openPackActivity(ref: ActivityRef) {
     setMutationError('');
-    setPackResult(null);
+    setPack(prev => ({ ...prev, result: null }));
     try {
       const q = new URLSearchParams({ kind: 'pack', id: ref.id, rev: String(ref.rev) });
-      const opened = await api<OpenedOfflinePack>(`/today/open?${q}`, { cache: 'no-store' });
-      setActivePack(opened);
-    } catch (failure) {
-      setMutationError(failure instanceof ApiError ? failure.message : '暂时无法打开这项三分钟练习。');
-    }
+      setPack({ active: await api<OpenedOfflinePack>(`/today/open?${q}`, { cache: 'no-store' }), submitting: false, result: null });
+    } catch (failure) { setApiError(failure, '暂时无法打开这项三分钟练习。'); }
   }
 
   async function submitPackChoice(choice: number) {
-    if (!activePack || packSubmitting) return;
-    setPackSubmitting(true);
+    if (!pack.active || pack.submitting) return;
+    setPack(prev => ({ ...prev, submitting: true }));
     setMutationError('');
     const id = submissionId();
-    const payload = { id: activePack.id, rev: activePack.rev, choice, consent: 'teaching' as const };
+    const payload = { id: pack.active.id, rev: pack.active.rev, choice, consent: 'teaching' as const };
     try {
-      if (!navigator.onLine) {
-        setQueuedNotice('当前离线，连网后再提交即可保存这条练习记录。');
-        return;
-      }
-      const res = await api<{ result: 'correct' | 'incorrect'; explanation: string }>('/today/submit', {
-        method: 'POST',
-        body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
+      if (!navigator.onLine) return setQueuedNotice('当前离线，连网后再提交即可保存这条练习记录。');
+      const res = await api<PackResult>('/today/submit', {
+        method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
       });
-      setPackResult(res);
+      setPack(prev => ({ ...prev, result: res }));
       reload();
-    } catch (failure) {
-      setMutationError(failure instanceof ApiError ? failure.message : '提交练习失败，请重试。');
-    } finally {
-      setPackSubmitting(false);
-    }
+    } catch (failure) { setApiError(failure, '提交练习失败，请重试。'); }
+    finally { setPack(prev => ({ ...prev, submitting: false })); }
   }
+
+  const authorTodayPaper = () => {
+    if (authoring.busy) return;
+    void runLocked('author', async () => {
+      setAuthoring({ busy: true, error: null });
+      const concept = plan?.reentryPlan?.probeItems[0]?.conceptId;
+      try {
+        const result = await authorIqdbQuestions({
+          requestId: requestId(), mode: 'concept_gap', ...(concept ? { conceptId: concept } : {}), count: 2, issuePaper: true,
+        });
+        const href = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
+        if (!href) throw new Error('组卷回执未包含可开练的试卷。');
+        const paper = new URL(href, location.origin);
+        if (paper.origin !== location.origin || !/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(paper.pathname)) throw new Error('组卷入口无效。');
+        paper.searchParams.set('from', '/today');
+        navigateTo(paper.pathname + paper.search + paper.hash);
+      } catch (failure) {
+        setAuthoring({ busy: false, error: describeAuthoringError(failure) });
+      } finally {
+        setAuthoring(prev => (prev.busy ? { ...prev, busy: false } : prev));
+      }
+    });
+  };
 
   const startConceptPractice = (candidate: TodayCandidate) => {
     const count = candidate.linkedQuestionCount ?? 0;
-    if (candidate.open && count > 0) void issueConceptPaper(candidate.open.id, Math.min(count, 5));
+    if (candidate.open && count > 0) issueConceptPaper(candidate.open.id, Math.min(count, 5));
   };
 
-  async function authorTodayPaper() {
-    if (authoringTodayLockRef.current || authoringToday) return;
-    authoringTodayLockRef.current = true;
-    setAuthoringToday(true);
-    setAuthoringTodayError(null);
-    const concept = plan?.reentryPlan?.probeItems[0]?.conceptId;
-    try {
-      const result = await authorIqdbQuestions({
-        requestId: requestId(),
-        mode: 'concept_gap',
-        ...(concept ? { conceptId: concept } : {}),
-        count: 2,
-        issuePaper: true,
-      });
-      const href = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
-      if (!href) throw new Error('组卷回执未包含可开练的试卷。');
-      const paper = new URL(href, location.origin);
-      if (paper.origin !== location.origin || !/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(paper.pathname)) throw new Error('组卷入口无效。');
-      paper.searchParams.set('from', '/today');
-      navigateTo(paper.pathname + paper.search + paper.hash);
-    } catch (failure) {
-      setAuthoringTodayError(describeAuthoringError(failure));
-    } finally {
-      authoringTodayLockRef.current = false;
-      setAuthoringToday(false);
-    }
-  }
-
-  const scheduledEntries: ScheduledEntry[] = plan.resting
-    ? []
-    : [
-        ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
-        ...plan.items.map(item => ({ ...item, isProtected: false })),
-      ];
+  const scheduledEntries: ScheduledEntry[] = plan.resting ? [] : [
+    ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
+    ...plan.items.map(item => ({ ...item, isProtected: false })),
+  ];
   const openEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
   const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
   const personalCount = memorizeActive ? (memorizeOverview?.personal.length ?? 0) : 0;
@@ -356,22 +318,15 @@ export function TodaySurface({
   const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
   const manualItems = plan.manualItems ?? [];
   const autopsy =
-    plan.postExamAutopsy?.originalHref &&
-    plan.postExamAutopsy.state === 'window' &&
-    !plan.paused &&
+    plan.postExamAutopsy?.originalHref && plan.postExamAutopsy.state === 'window' && !plan.paused &&
     (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
-      ? plan.postExamAutopsy
-      : null;
+      ? plan.postExamAutopsy : null;
 
-  const focusKind = resumeSnapshot
-    ? 'resume'
-    : activeRoom && activeDay
-      ? 'room'
-      : openEntries.length > 0 && activeDay
-        ? 'task'
-        : personalCount > 0 && activeDay
-          ? 'memorize'
-          : 'none';
+  const focusKind = resumeSnapshot ? 'resume'
+    : !activeDay ? 'none'
+      : activeRoom ? 'room'
+        : openEntries.length > 0 ? 'task'
+          : personalCount > 0 ? 'memorize' : 'none';
 
   const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
   const showMemorizeInList = focusKind !== 'memorize' && activeDay && personalCount > 0;
@@ -381,13 +336,8 @@ export function TodaySurface({
     ...remainingEntries.slice(readyLimit),
     ...manualItems.map(i => ({ ...i, isProtected: false })),
   ];
-  const conflictOpen =
-    !loading &&
-    conflictActivity &&
-    ([...scheduledEntries.map(e => e.candidate), ...manualItems.map(i => i.candidate), ...plan.alternatives].find(
-      c => c.id === conflictActivity.id,
-    )?.open ??
-      conflictActivity.open);
+  const conflictOpen = !loading && conflictActivity &&
+    (allPlanCandidates(plan).find(c => c.id === conflictActivity.id)?.open ?? conflictActivity.open);
   const tasksById = new Map(scheduledEntries.map(({ candidate }) => [candidate.id, candidate.title]));
   const locks = plan.rules.filter(r => r.data.kind === 'lock' && r.data.date === plan.day && !(r.data as ExtendedRulePayload).warmup);
   const examRules = plan.rules.filter(r => r.data.kind === 'exam');
@@ -396,27 +346,31 @@ export function TodaySurface({
     ? nextExam.daysToExam === 0 ? ` · 今日${nextExam.title || '考试'}` : ` · 距${nextExam.title || '考试'} ${nextExam.daysToExam} 天`
     : '';
   const warmup = !plan.paused ? (plan.tomorrowWarmup ?? null) : null;
-  const existingWarmupRule = warmup
-    ? plan.rules.find(r => r.data.kind === 'lock' && (r.data as ExtendedRulePayload).warmup?.timeZone === warmup.timeZone)
-    : undefined;
-  const showWarmup = Boolean(warmup && (warmup.state === 'locked' || (warmup.state === 'suggested' && !warmupDismissed)));
-  const recentExamScopes = (plan.examSchedule?.recent?.scope ?? []).map(topic => ({ scopeId: topic, label: topic }));
-  const derivedLoss = classifyExamLossScopes(recentExamScopes, triageEntries);
+  const existingWarmupRule = warmup ? findRule('lock', d => d.warmup?.timeZone === warmup.timeZone) : undefined;
+  const showWarmup = Boolean(warmup && (warmup.state === 'locked' || (warmup.state === 'suggested' && !dismissed.warmup)));
+  const derivedLoss = classifyExamLossScopes(
+    (plan.examSchedule?.recent?.scope ?? []).map(topic => ({ scopeId: topic, label: topic })),
+    triageEntries,
+  );
   const plannedConcessions = plan.examLossAttribution?.plannedConcessions ?? derivedLoss.plannedConcessions;
   const unexpectedGaps = plan.examLossAttribution?.unexpectedGaps ?? derivedLoss.unexpectedGaps;
   const showPostExamCard = Boolean(autopsy || (inPostExam && (plannedConcessions.length > 0 || unexpectedGaps.length > 0)));
   const alternateChoices = plan.alternatives.filter(c => c.open && !tasksById.has(c.id));
   const unknownItems = plan.overview?.unknown?.filter(Boolean) ?? [];
-  const signOff = !signOffDismissed && plan.signOffCard?.visible ? plan.signOffCard : null;
+  const signOff = !dismissed.signOff && plan.signOffCard?.visible ? plan.signOffCard : null;
 
   const taskSharedProps = {
-    mode, duration, roamActive, issuingConceptId, conceptIssueError,
-    onStartConceptPractice: startConceptPractice,
-    onOpenPack: (ref: ActivityRef) => void openPackActivity(ref),
-    onNavigate,
+    mode, duration, roamActive, issuingConceptId: issue.conceptId, conceptIssueError: issue.error,
+    onStartConceptPractice: startConceptPractice, onOpenPack: (ref: ActivityRef) => void openPackActivity(ref), onNavigate,
   };
   const renderReadyItems = (entries: readonly ScheduledEntry[]) =>
     entries.map(entry => <ReadyTaskItem key={entry.candidate.id} entry={entry} {...taskSharedProps} />);
+  const renderReadyDisclosure = (entries: readonly ScheduledEntry[], summary: string, ariaLabel: string) =>
+    entries.length > 0 && (
+      <Disclosure variant="inline" summary={summary}>
+        <SegmentedList ariaLabel={ariaLabel}>{renderReadyItems(entries)}</SegmentedList>
+      </Disclosure>
+    );
 
   return (
     <section className="tv2" aria-busy={loading} aria-label="今天">
@@ -424,11 +378,8 @@ export function TodaySurface({
         <div className="tv2-bar-title">
           <h1>今天</h1>
           <span className="tv2-muted tnum">
-            {formatDayLabel(plan.day)}
-            {plan.totalMinutes > 0 && ` · 约 ${plan.totalMinutes} 分钟`}
-            {upcomingExamNote}
-            {plan.paused && ' · 安心暂停中'}
-            {roamActive && ' · 只听不考'}
+            {formatDayLabel(plan.day)}{plan.totalMinutes > 0 && ` · 约 ${plan.totalMinutes} 分钟`}{upcomingExamNote}
+            {plan.paused && ' · 安心暂停中'}{roamActive && ' · 只听不考'}
           </span>
         </div>
         <div className="tv2-bar-controls">
@@ -458,51 +409,49 @@ export function TodaySurface({
           {conflictActivity && `「${conflictActivity.title}」 · `}{mutationError}
         </Banner>
       )}
-      {(authoringToday || issuingConceptId !== '') && (
+      {(authoring.busy || issue.conceptId !== '') && (
         <DurableJobProgressBar
           job={{ status: 'running', stage: 'thinking', error: null }}
-          stageLabels={{ thinking: authoringToday ? '正在按你的薄弱点组卷…' : '正在抽取概念练习…' }}
+          stageLabels={{ thinking: authoring.busy ? '正在按你的薄弱点组卷…' : '正在抽取概念练习…' }}
           compact
         />
       )}
 
-      {signOff && !plan.resting && !plan.paused && (
-        <SurfaceCard as="section" tone="low" className="tv2-signoff" aria-label="今日安心收工">
-          <div className="tv2-signoff-copy">
-            <strong>{signOff.line1}</strong>
-            <p className="tv2-muted">{signOff.line2}</p>
-          </div>
-          <div className="tv2-focus-actions">
-            {plan.actions.includes('rest') && (
-              <Button variant="tonal" size="sm" disabled={locked} onClick={() => void applyRule({ kind: 'rest', date: plan.day })}>
-                今天就到这里
-              </Button>
-            )}
-            <Button variant="text" size="sm" onClick={() => setSignOffDismissed(true)}>再看一会儿</Button>
-          </div>
-        </SurfaceCard>
+      {signOff && activeDay && (
+        <QuietStatusCard
+          className="tv2-signoff" ariaLabel="今日安心收工"
+          body={<div className="tv2-signoff-copy"><strong>{signOff.line1}</strong><p className="tv2-muted">{signOff.line2}</p></div>}
+          actions={
+            <>
+              {plan.actions.includes('rest') && <Button variant="tonal" size="sm" disabled={locked} onClick={restToday}>今天就到这里</Button>}
+              <Button variant="text" size="sm" onClick={() => setDismissed(d => ({ ...d, signOff: true }))}>再看一会儿</Button>
+            </>
+          }
+        />
       )}
 
       {friction && (
-        <SurfaceCard as="section" tone="low" className="tv2-friction" aria-label="温和接手建议">
-          <div className="tv2-focus-chips"><Chip tone="sage">已暂停加题 · 不记错题账</Chip></div>
-          <p className="tv2-focus-why">看起来今天状态有点卡顿，先不再额外加题。要不要让同伴接手一半，陪你轻松把这一段走完？</p>
-          <div className="tv2-focus-actions">
-            <Button
-              variant="filled" size="sm"
-              onClick={() => {
-                const topic = friction.focusTopic || openEntries[0]?.candidate.title || '今天的任务';
-                handoffToCompanion(
-                  `同伴接手半程 · ${topic}`,
-                  `我今天在「${topic}」有点卡顿，请你先帮我接手前半程思路，我们拆成很小的一步一起慢慢过，不用考我。`,
-                  topic,
-                );
-              }}
-            >让同伴接手半程</Button>
-            {!roamActive && <Button variant="tonal" size="sm" disabled={locked} onClick={toggleRoamMode}>切到只听不考</Button>}
-            <Button variant="text" size="sm" onClick={() => setFriction(null)}>我自己继续</Button>
-          </div>
-        </SurfaceCard>
+        <QuietStatusCard
+          className="tv2-friction" ariaLabel="温和接手建议" chips={<Chip tone="sage">已暂停加题 · 不记错题账</Chip>}
+          body={<p className="tv2-focus-why">看起来今天状态有点卡顿，先不再额外加题。要不要让同伴接手一半，陪你轻松把这一段走完？</p>}
+          actions={
+            <>
+              <Button
+                variant="filled" size="sm"
+                onClick={() => {
+                  const topic = friction.focusTopic || openEntries[0]?.candidate.title || '今天的任务';
+                  handoffToCompanion(
+                    `同伴接手半程 · ${topic}`,
+                    `我今天在「${topic}」有点卡顿，请你先帮我接手前半程思路，我们拆成很小的一步一起慢慢过，不用考我。`,
+                    topic,
+                  );
+                }}
+              >让同伴接手半程</Button>
+              {!roamActive && <Button variant="tonal" size="sm" disabled={locked} onClick={toggleRoamMode}>切到只听不考</Button>}
+              <Button variant="text" size="sm" onClick={() => setFriction(null)}>我自己继续</Button>
+            </>
+          }
+        />
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
@@ -512,42 +461,38 @@ export function TodaySurface({
         />
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
         {plan.paused ? (
-          <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="安心暂停中">
-            <div className="tv2-focus-chips">
-              <Chip tone="amber">安心暂停中</Chip>
-              <Chip tone="sage">零欠账 · 不扣进度</Chip>
-            </div>
-            <h2>现在可以放心缓一缓</h2>
-            <p className="tv2-focus-why">
-              已为你暂停学习提醒与后台教研整理，暂停期间不会产生任何逾期欠账，已有学习记录完整保留。随时准备好后再恢复即可。
-            </p>
-            <div className="tv2-focus-actions">
-              <Button variant="filled" loading={resumingPause} disabled={locked || offline} onClick={() => void resumeCarePause()}>
-                {resumingPause ? '正在恢复…' : '解除安心暂停'}
-              </Button>
-              <Button variant="tonal" href="/me?section=privacy" onNavigate={onNavigate}>查看安全支持与设置</Button>
-            </div>
-          </SurfaceCard>
+          <QuietStatusCard
+            ariaLabel="安心暂停中" title="现在可以放心缓一缓"
+            chips={<><Chip tone="amber">安心暂停中</Chip><Chip tone="sage">零欠账 · 不扣进度</Chip></>}
+            body={
+              <p className="tv2-focus-why">
+                已为你暂停学习提醒与后台教研整理，暂停期间不会产生任何逾期欠账，已有学习记录完整保留。随时准备好后再恢复即可。
+              </p>
+            }
+            actions={
+              <>
+                <Button variant="filled" loading={busyMode === 'resume'} disabled={locked || offline} onClick={resumeCarePause}>
+                  {busyMode === 'resume' ? '正在恢复…' : '解除安心暂停'}
+                </Button>
+                <Button variant="tonal" href="/me?section=privacy" onNavigate={onNavigate}>查看安全支持与设置</Button>
+              </>
+            }
+          />
         ) : plan.resting ? (
-          <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="今天休息">
-            <h2>今晚先休息</h2>
-            <p className="tv2-focus-why">今天已标记为休息，不会计入任何欠账。</p>
-            {restRule && (
-              <div className="tv2-focus-actions">
-                <Button variant="tonal" disabled={locked} onClick={() => void applyRule(null, restRule)}>恢复今天的安排</Button>
-              </div>
-            )}
-          </SurfaceCard>
+          <QuietStatusCard
+            ariaLabel="今天休息" title="今晚先休息"
+            body={<p className="tv2-focus-why">今天已标记为休息，不会计入任何欠账。</p>}
+            actions={restRule && <Button variant="tonal" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>}
+          />
         ) : (
           <>
             {reentryPlan && (
               <TodayReentryCard
                 reentryPlan={reentryPlan}
                 maxMinutes={plan.reentryConstraint?.active ? plan.reentryConstraint.maxMinutes : undefined}
-                offline={offline} locked={locked} probeOptIn={probeOptIn} issuingConceptId={issuingConceptId}
+                offline={offline} locked={locked} probeOptIn={probeOptIn} issuingConceptId={issue.conceptId}
                 canRest={plan.actions.includes('rest')} onEnableProbe={() => setProbeOptIn(true)}
-                onIssueConcept={conceptId => void issueConceptPaper(conceptId, 1)}
-                onRest={() => void applyRule({ kind: 'rest', date: plan.day })}
+                onIssueConcept={conceptId => issueConceptPaper(conceptId, 1)} onRest={restToday}
               />
             )}
             {showPostExamCard && (
@@ -556,14 +501,11 @@ export function TodaySurface({
                 plannedConcessions={plannedConcessions} unexpectedGaps={unexpectedGaps} onOpenCorrection={navigateTo}
               />
             )}
-            {activePack && (
+            {pack.active && (
               <OfflinePackCard
-                pack={activePack} submitting={packSubmitting} result={packResult}
+                pack={pack.active} submitting={pack.submitting} result={pack.result}
                 onSubmit={choice => void submitPackChoice(choice)}
-                onClose={() => {
-                  setActivePack(null);
-                  setPackResult(null);
-                }}
+                onClose={() => setPack({ active: null, submitting: false, result: null })}
               />
             )}
             {focusKind === 'resume' && resumeSnapshot && (
@@ -585,21 +527,13 @@ export function TodaySurface({
                 </SegmentedList>
               </section>
             )}
-            {overflowReadyEntries.length > 0 && (
-              <Disclosure variant="inline" summary={manualItems.length ? '继续做' : '更多备选任务'}>
-                <SegmentedList ariaLabel="更多备选任务">{renderReadyItems(overflowReadyEntries)}</SegmentedList>
-              </Disclosure>
-            )}
-            {doneEntries.length > 0 && (
-              <Disclosure variant="inline" summary={`今天已完成 ${doneEntries.length} 项`}>
-                <SegmentedList ariaLabel="已完成任务">{renderReadyItems(doneEntries)}</SegmentedList>
-              </Disclosure>
-            )}
+            {renderReadyDisclosure(overflowReadyEntries, manualItems.length ? '继续做' : '更多备选任务', '更多备选任务')}
+            {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
             {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.paused && (
               <TodayEmptyStart
                 emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
-                expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoringToday}
-                authoringTodayError={authoringTodayError} onAuthorTodayPaper={() => void authorTodayPaper()}
+                expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
+                authoringTodayError={authoring.error} onAuthorTodayPaper={authorTodayPaper}
                 onOpenOnboarding={onOpenOnboarding} onNavigate={onNavigate} navigateTo={navigateTo}
               />
             )}
@@ -611,13 +545,13 @@ export function TodaySurface({
             warmup={warmup} locked={locked} canUnlock={Boolean(existingWarmupRule)}
             onLock={() => {
               if (!warmup.activityId || !warmup.open) return;
-              void applyRule(
+              applyRule(
                 { kind: 'lock', date: warmup.day, activityId: warmup.activityId, warmup: { timeZone: warmup.timeZone, open: warmup.open } },
                 existingWarmupRule,
               );
             }}
-            onUnlock={existingWarmupRule ? () => void applyRule(null, existingWarmupRule) : undefined}
-            onDismiss={() => setWarmupDismissed(true)}
+            onUnlock={existingWarmupRule ? () => clearRule(existingWarmupRule) : undefined}
+            onDismiss={() => setDismissed(d => ({ ...d, warmup: true }))}
           />
         )}
 
@@ -626,7 +560,7 @@ export function TodaySurface({
             day={plan.day} timeZone={timeZone} offline={offline} preClassHook={plan.preClassHook ?? null}
             {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
             schoolStorm={plan.schoolStorm ?? null} stormRule={stormRule}
-            onRetractStorm={rule => void applyRule(null, rule)} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
+            onRetractStorm={clearRule} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
           />
         )}
       </div>
@@ -637,8 +571,7 @@ export function TodaySurface({
           locks={locks} exams={examRules} tasksById={tasksById}
           adjustableEntries={[...openEntries.filter(e => !e.isProtected), ...manualItems]}
           alternateChoices={alternateChoices} planActions={plan.actions} locked={locked}
-          defaultOpen={new URLSearchParams(location.search).has('adjust')}
-          onApplyRule={(data, existing) => void applyRule(data, existing)}
+          defaultOpen={new URLSearchParams(location.search).has('adjust')} onApplyRule={applyRule}
         />
       )}
 

@@ -369,9 +369,47 @@ export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): 
 }
 export const companionInlineCitationGuidance =
   '行内来源标注：当你依据从学习工具（open_learning、read_context、search_learning、learner_model 等）或本轮已获准上下文读到的具体概念、题目、试卷、错因、记忆或原件得出判断、引用事实时，请在对应句末用 [[cite:<26位记录ID>]] 标出实际依据的记录 ID（多个依据可连续写为 [[cite:<ID1>]][[cite:<ID2>]]）。仅标注本轮真正读到且实际用作依据的 26 位 ULID，严禁编造或猜测 ID；普通寒暄、通用学科常识或未引用具体记录的句子无需硬加。';
+export const FEYNMAN_REBUTTAL_PHASES = ['paraphrase', 'counterexample', 'defense', 'independent_check'] as const;
+export type FeynmanRebuttalPhase = (typeof FEYNMAN_REBUTTAL_PHASES)[number];
+export type FeynmanPhaseState = Readonly<{ active: boolean; round: 1 | 2 | 3 | 4; phase: FeynmanRebuttalPhase }>;
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
-export const teachCompanionPrompt = `当前是「我来教同伴」（teach_companion）角色活动。用同样的标识开始回复。先准确复述学习者真正解释过的概念、方法或推理。如果还没有解释，请邀请对方用自己的话说出判断和理由。提出一个直指隐藏前提或边界条件的追问，必要时给出一个具体反例或边界检验。明确说明追问是在做角色练习或边界检验，绝不假装自己真的相信错误说法，也不把错误说法当成事实。
-最后提示下一步是独立检查（independent_check）或独立迁移（independent_transfer）。可给出一道不附答案或提示的独立题，或引导到练习入口。讲解本身不给掌握度记分，只有后续独立作答才可用于核验。不要调用观察记录工具把这次讲解写成独立作答。`;
+export const teachCompanionExitMarker = '[结束我来教同伴]';
+const FEYNMAN_EXIT_RE = /\[结束我来教同伴\]|退出「?我来教同伴」?|结束我来教同伴|【(?:换个视角看|微支架|温和止损)/;
+const OTHER_ACTIVITY_RE = /\[活动：([^\]]+)\]/;
+const FEYNMAN_GUIDES = [
+  '忠实复述学习者刚才的解释并只点出 1 个隐藏前提或逻辑跳步，不长篇说教。',
+  '紧扣上轮指出的隐藏前提，构造 1 个具体边界反例或极限情形发起检验。',
+  '诚实评估学习者的修正或辩护：修补到位就直白确认，仍有漏洞就指出残余缺口，绝不讨好。',
+  '交接至防剧透独立检验（blocksSpoiler=true），绝不从讲解本身虚增掌握度。',
+] as const;
+
+export function inferFeynmanPhase(history: readonly { role: string; content?: string }[], currentText: string): FeynmanPhaseState {
+  let active = false;
+  let userTurns = 0;
+  for (const msg of [...history, { role: 'user', content: currentText }]) {
+    const text = typeof msg.content === 'string' ? msg.content : '';
+    const hasStart = text.includes('[活动：我来教同伴]');
+    const tag = OTHER_ACTIVITY_RE.exec(text)?.[1];
+    if (msg.role === 'user' && !hasStart && (FEYNMAN_EXIT_RE.test(text) || Boolean(tag && tag !== '我来教同伴'))) {
+      active = false;
+      userTurns = 0;
+    } else if (hasStart) {
+      userTurns = active ? userTurns + (msg.role === 'user' ? 1 : 0) : Math.max(userTurns, 1);
+      active = true;
+    } else if (active && msg.role === 'user') userTurns += 1;
+  }
+  const round = (active ? Math.min(4, Math.max(1, userTurns)) : 1) as 1 | 2 | 3 | 4;
+  return { active, round, phase: FEYNMAN_REBUTTAL_PHASES[round - 1]! };
+}
+export const formatFeynmanRoundDirective = (s: FeynmanPhaseState) =>
+  `【费曼反驳协议·当前阶段】第 ${s.round}/4 轮（${s.phase}）：${FEYNMAN_GUIDES[s.round - 1]!}`;
+export const teachCompanionPrompt =
+  '当前是「我来教同伴」（teach_companion）四轮结构化费曼反驳协议。用同样的标识开始回复，明确说明是在做角色边界检验，绝不假装自己真的相信错误说法，也不把错误说法当成事实：\n' +
+  '1) paraphrase（忠实复述）：先准确复述学习者真正解释过的概念、方法或推理（未解释则邀其用自己的话说出判断和理由），只点出 1 个隐藏前提或逻辑跳步，不长篇说教。\n' +
+  '2) counterexample（边界反例）：紧扣该隐藏前提构造 1 个具体边界反例或极限情形挑战。\n' +
+  '3) defense（反驳评估）：诚实评估学习者的修正或辩护——真修补到位就直白确认，仍有漏洞就指明残余缺口，绝不讨好敷衍。\n' +
+  '4) independent_check（防剧透独立检验）：交接至防剧透独立检验（blocksSpoiler=true）的 independent_check 或 independent_transfer（不附答案或提示，可引导至练习入口）。\n' +
+  '讲解本身不给掌握度记分，只有后续独立作答才可用于核验；不要调用观察记录工具把这次讲解写成独立作答。';
 
 export { formatCurrentDatePrompt } from '@mangekyo/executor-agent-platform';
 export {

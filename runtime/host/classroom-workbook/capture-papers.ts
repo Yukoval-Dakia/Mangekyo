@@ -11,15 +11,10 @@ import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lif
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { activityEvidenceEventRef } from '../../../modules/activity/evidence-slice.ts';
 import {
-  issuedPosttestPaper,
-  posttestIssuanceType,
-  retentionPaperType,
-  retentionTeachingPurpose,
+  issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,
 } from '../../../modules/activity/views/retention-posttest.ts';
 import {
-  printedWorkbookPresentation,
-  recordWorkbookPresentationCommand,
-  WorkbookPresentationError,
+  printedWorkbookPresentation, recordWorkbookPresentationCommand, WorkbookPresentationError,
 } from '../../../modules/activity/workbook-presentation.ts';
 import { workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { bindCleanPdf, freezeAnchoredPdf } from '../../../modules/capture/anchored-pdf-archive.ts';
@@ -27,22 +22,16 @@ import { AnchoredPdfError, type PdfCropRef } from '../../../modules/capture/anch
 import { classroomPdfContent } from '../../../modules/capture/classroom-pdf-content.ts';
 import { layeredExtractionDeriver, layeredExtractionSlot, type LayeredExtractionValue } from '../../../modules/capture/extraction.ts';
 import {
-  intakeDocument,
-  intakeFactType,
-  materialType,
-  maxIntakePhotoPages,
-  type IntakeOriginal,
+  intakeDocument, intakeFactType, materialType, maxIntakePhotoPages, type IntakeOriginal,
 } from '../../../modules/capture/views/intake-document.ts';
 import { readPaperProcessRun } from '../../../modules/capture/paper-answers.ts';
 import { resolvePdfQuestionImage } from '../../../modules/capture/paper-pdf-content.ts';
 import { projectPaperProcessReview } from '../../../modules/capture/paper-process-assessment-view.ts';
+import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from '../../../modules/capture/views/paper-process-assessment.ts';
 import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
 import { capturedPaperProcessRun } from '../../../modules/capture/paper-process-intake.ts';
 import {
-  intakePaperReviewInput,
-  paperProcessReviewInput,
-  recordIntakePaperReview,
-  recordPaperProcessReview,
+  intakePaperReviewInput, paperProcessReviewInput, recordIntakePaperReview, recordPaperProcessReview,
 } from '../../../modules/capture/paper-process-review.ts';
 import { paperStepId, type EvidenceCropRef, type PaperProcessPage } from '../../../modules/capture/paper-process.ts';
 import * as paperOps from '../../../modules/capture/paper.ts';
@@ -51,21 +40,15 @@ import { recordPdfProcessDiagnostic } from '../../../modules/capture/pdf-process
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { AssetBasisError, assetType, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
 import {
-  matchesQuestionVerificationSlot,
-  questionVerificationType,
-  type QuestionVerificationBasis,
+  matchesQuestionVerificationSlot, questionVerificationType, type QuestionVerificationBasis,
 } from '../../../modules/content/views/question-state.ts';
 import * as hc from '../core/index.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import {
-  posttestAttemptFor,
-  readPosttestIssuance,
-  retentionPurpose,
-  selectedWorkbookRead,
-  studioWorkbookEvidence,
+  posttestAttemptFor, readPosttestIssuance, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../research/retention-posttest.ts';
 import { openClassrooms } from './classroom.ts';
-import { commitPdfPaperPage, diagnosePdfReturnPage, type PdfPageCommit } from './pdf-roundtrip.ts';
+import { commitPdfPaperPage, diagnosePdfReturnPage, readPdfCorrectionPasses, type PdfPageCommit } from './pdf-roundtrip.ts';
 import { externalScope, openFact, sendPrivateBinary } from './shared.ts';
 
 const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textbook'>([
@@ -175,19 +158,11 @@ export function openCapturePapers(
         return row;
       },
       readQuestionSlot: async <Value = k.Json>(slot: k.SlotRef, { mode }: Parameters<k.ReadContext['slot']>[1]) => {
-        const result =
-          slot.learner === tx.learner && slot.type === questionVerificationType && mode === 'following'
-            ? await readEffectiveSlotVersion<{ basis?: QuestionVerificationBasis }>(tx, slot, 'content/question-verification', use)
-            : undefined;
-        if (
-          !result ||
-          !matchesQuestionVerificationSlot(
-            slot.key,
-            result.snapshot.outcome.kind === 'value' ? result.snapshot.outcome.value.basis : undefined,
-            result.manifest.inputs,
-          )
-        )
-          throw stale();
+        const result = slot.learner === tx.learner && slot.type === questionVerificationType && mode === 'following'
+          ? await readEffectiveSlotVersion<{ basis?: QuestionVerificationBasis }>(tx, slot, 'content/question-verification', use)
+          : undefined;
+        const basis = result?.snapshot.outcome.kind === 'value' ? result.snapshot.outcome.value.basis : undefined;
+        if (!result || !matchesQuestionVerificationSlot(slot.key, basis, result.manifest.inputs)) throw stale();
         return result.snapshot as k.DerivationSnapshot<Value>;
       },
       ...(check && { readClassroom: id => classroomSnapshot(tx, id, check) }),
@@ -219,45 +194,32 @@ export function openCapturePapers(
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
-      if (
-        error instanceof AnchoredPdfError ||
-        error instanceof AssetBasisError ||
-        error instanceof WorkbookPresentationError ||
-        (error instanceof Error && error.constructor === Error)
-      )
-        throw stale();
+      if (error instanceof AnchoredPdfError || error instanceof AssetBasisError
+          || error instanceof WorkbookPresentationError || (error instanceof Error && error.constructor === Error)) throw stale();
       throw error;
     });
   const ifAvailable = <T>(work: () => Promise<T>) =>
     paperRequest(work).catch(error =>
-      error instanceof hc.RequestError && [404, 409, 422].includes(error.status) ? undefined : Promise.reject(error),
+      (error instanceof hc.RequestError && [404, 409, 422].includes(error.status) ? undefined : Promise.reject(error)),
     );
   async function printCandidate(
-    tx: k.ReadTransaction,
-    read: k.ReadContext,
-    fact: k.FactSnapshot,
+    tx: k.ReadTransaction, read: k.ReadContext, fact: k.FactSnapshot,
     kind: 'workbook' | 'posttest' | 'question' | 'textbook' | 'photo' | 'pdf',
   ) {
     const definition = { source: { id: fact.ref.id, rev: fact.ref.rev }, epoch: fact.accessEpoch, layout: { lines: 60, columns: 80 } };
     await admitSource(tx, read, definition);
     const project = async ({ layout, ...ref }: paperOps.PaperIssuance) => ({
-      kind,
-      title: (await paperOps.projectNewPaper(read, { layout, ...ref })).title,
-      ...ref,
+      kind, title: (await paperOps.projectNewPaper(read, { layout, ...ref })).title, ...ref,
     });
     if (kind === 'photo' || kind === 'pdf') {
       const layered = await ifAvailable(async () => {
         const version = await readEffectiveSlotVersion<LayeredExtractionValue>(
-          tx,
-          { learner: tx.learner, type: layeredExtractionSlot, key: fact.ref.id },
-          layeredExtractionDeriver,
-          'storage',
+          tx, { learner: tx.learner, type: layeredExtractionSlot, key: fact.ref.id }, layeredExtractionDeriver, 'storage',
         );
         if (!version || version.snapshot.outcome.kind !== 'value') throw stale();
         const { basis } = version.snapshot.outcome.value;
         return project({
-          ...definition,
-          extraction: { derivationId: version.snapshot.id, sourceRev: basis.target.rev, modelMethod: basis.modelMethod },
+          ...definition, extraction: { derivationId: version.snapshot.id, sourceRev: basis.target.rev, modelMethod: basis.modelMethod },
         });
       });
       if (layered) return layered;
@@ -309,7 +271,7 @@ export function openCapturePapers(
     return { ...printed, presentation: { paper: data.paper, items: data.items, permit: presentationId } };
   }
   const write = <T>(
-    run: (read: k.ReadContext, command: PaperStudioCommand, tx: k.ReadTransaction) => Promise<T>,
+    run: (read: k.ReadContext, command: PaperStudioCommand, tx: k.DbTransaction) => Promise<T>,
     options: { readonly cleanPdf?: string; readonly source?: k.FactId; readonly issuances?: readonly k.FactId[] } = {},
   ) =>
     paperRequest(async () => {
@@ -390,10 +352,24 @@ export function openCapturePapers(
       write(
         async (read, command, tx) => {
           await assertDeletionWatermark(tx, watermark);
+          const revise = (prior: k.FactSnapshot, data: k.Json, cmdId: k.CommandId) => tx.withLearnerWrite(async tick => {
+            const nextRev = await k.appendDirectFactRevision(tx, tick, {
+              id: prior.ref.id, expectedRev: prior.ref.rev, kind: 'value', data, purpose: prior.purpose,
+              sticky: false, commandId: cmdId, author: 'learner',
+            });
+            if (nextRev === null) throw stale();
+            const change = {
+              ref: { learner: tx.learner, id: prior.ref.id, rev: nextRev },
+              factType: captureSourceType, kind: 'correct' as const,
+            };
+            await hooks.onFactsChanged(tx, tick, [change]);
+            return nextRev;
+          });
+          const collectPage = (d: ReturnType<typeof paperOps.collectPaperInput>) => collect(read, command, d);
           const receipts = [];
           for (const page of pages) {
             await readIssuance(tx, read, page.assignment.issuanceId);
-            receipts.push(await commitPdfPaperPage(page, { tx, read, command, watermark, collect: data => collect(read, command, data) }));
+            receipts.push(await commitPdfPaperPage(page, { tx, read, command, watermark, revise, collect: collectPage }));
           }
           return receipts;
         },
@@ -405,39 +381,23 @@ export function openCapturePapers(
         const request = parseInput(() => pdfDiagnosticRequest(input));
         const scope = externalScope(db, { readOnly: true, signal });
         await scope.read((tx, check) => openIssued(tx, learnerRead(tx, check), request.issuanceId));
-        const result = await diagnosePdfReturnPage(
-          db,
-          async tx => {
-            const read = learnerRead(tx, scope.check(tx));
-            const basis = await readPdfDiagnosticPage(read, request);
-            await admitSource(tx, read, basis.issue);
-            await paperOps.openIssuedPaper(read, request.issuanceId);
-            return basis;
-          },
-          signal,
-        );
+        const result = await diagnosePdfReturnPage(db, async tx => {
+          const read = learnerRead(tx, scope.check(tx));
+          const basis = await readPdfDiagnosticPage(read, request);
+          await admitSource(tx, read, basis.issue);
+          await paperOps.openIssuedPaper(read, request.issuanceId);
+          return basis;
+        }, signal);
         if (!result) return snapshot((tx, read) => readPaperReview({ tx, read, input: request }));
-        return write(
-          async (read, command, tx) => {
-            await result.authorize(tx);
-            const { fact, issuance } = result.basis;
-            await command(
-              recordPdfProcessDiagnostic,
-              {
-                ...request,
-                sourceRev: fact.ref.rev,
-                sourceEpoch: fact.accessEpoch,
-                issuanceEpoch: issuance.accessEpoch,
-                diagnostic: result.diagnostic,
-                items: result.items,
-              },
-              undefined,
-              result.watermark,
-            );
-            return readPaperReview({ tx, read, input: request });
-          },
-          { issuances: [request.issuanceId] },
-        );
+        return write(async (read, command, tx) => {
+          await result.authorize(tx);
+          const { fact, issuance } = result.basis;
+          await command(recordPdfProcessDiagnostic, {
+            ...request, sourceRev: fact.ref.rev, sourceEpoch: fact.accessEpoch, issuanceEpoch: issuance.accessEpoch,
+            diagnostic: result.diagnostic, items: result.items,
+          }, undefined, result.watermark);
+          return readPaperReview({ tx, read, input: request });
+        }, { issuances: [request.issuanceId] });
       }),
     review: (input: unknown) => paperRequest(() => snapshot((tx, read) => readPaperReview({ tx, read, input }))),
     recordReview: (input: k.Json) => {
@@ -763,15 +723,51 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
       });
     if (run?.pages.length) earlier.push(run);
   }
-  const now = Date.now();
-  const view = projectPaperProcessReview(
-    current,
-    earlier,
-    now,
-    await linkedPaperCompetence(tx, read, current, new Date(now).toISOString()),
-  );
-  const diagnosable = new Set<string>(current.pages.filter(page => page.canDiagnosePdf).map(page => page.sourceId));
-  return { ...view, pages: view.pages.map(page => (diagnosable.has(page.sourceId) ? { ...page, canDiagnosePdf: true } : page)) };
+  const now = Date.now(), linked = await linkedPaperCompetence(tx, read, current, new Date(now).toISOString());
+  const view = projectPaperProcessReview(current, earlier, now, linked);
+  const r4 = (n: number) => Math.round(Math.min(1, Math.max(0, n)) * 1e4) / 1e4;
+  const bySource = new Map<string, (typeof current.pages)[number]>(current.pages.map(page => [page.sourceId, page]));
+  const pages = view.pages.map(page => {
+    const meta = bySource.get(page.sourceId), sheet = meta?.pdfMeta?.sheet;
+    const slots = sheet?.slots.length ? sheet.slots.map((slot, i) => {
+      const base = `/api/papers/return-pdf/${page.sourceId}?slot=${i}&layer=`;
+      return {
+        itemId: slot.itemId, slotId: slot.slotId, number: slot.number, index: slot.index, slotKind: slot.slotKind,
+        bbox: [r4(slot.bbox[0] / sheet.width), r4(slot.bbox[1] / sheet.height),
+          r4(slot.bbox[2] / sheet.width), r4(slot.bbox[3] / sheet.height)] as const,
+        cleanRef: `${base}clean`, inkMaskRef: `${base}ink`, redInkRef: `${base}red`, compositeOverlayRef: `${base}overlay`,
+      };
+    }) : undefined;
+    const passes = meta?.pdfMeta ? [
+      ...(meta.pdfMeta.source.originals[0] ? [{
+        kind: 'black' as const, sha256: meta.pdfMeta.source.originals[0].sha256,
+        ...(meta.pdfMeta.source.recordedAt ? { recordedAt: meta.pdfMeta.source.recordedAt } : {}),
+      }] : []),
+      ...readPdfCorrectionPasses(meta.pdfMeta.source).map(c => ({ kind: 'red' as const, sha256: c.sha256, recordedAt: c.recordedAt })),
+    ] : undefined;
+    const hotspots = meta?.strokeHotspots;
+    const enriched = hotspots?.length
+      ? assessPaperProcess(meta!.process, { choices: view.review.choices, strokeHotspots: hotspots }) : undefined;
+    const assessment = enriched ? { ...enriched, competence_evidence: page.assessment.competence_evidence } : page.assessment;
+    return {
+      ...page, assessment, feedback: enriched ? (wisePaperFeedback(assessment) ?? null) : page.feedback,
+      ...(meta?.canDiagnosePdf ? { canDiagnosePdf: true } : {}),
+      ...(slots ? { slots } : {}), ...(passes?.length ? { passes } : {}), ...(hotspots?.length ? { strokeHotspots: hotspots } : {}),
+    };
+  });
+  const hasHotspots = pages.some(p => p.strokeHotspots?.length) || earlier.some(r => r.pages.some(p => p.strokeHotspots?.length));
+  const priorRuns = earlier.map(r => ({
+    id: r.runId,
+    pages: r.pages.map(p => assessPaperProcess(p.process, {
+      ...(r.review ? { choices: r.review.choices } : {}),
+      ...(p.strokeHotspots ? { strokeHotspots: p.strokeHotspots } : {}),
+    })),
+  }));
+  const clock = view.review.examAt === undefined ? undefined : { now, examAt: view.review.examAt };
+  const execution_fingerprint = hasHotspots
+    ? executionFingerprint([{ id: current.runId, pages: pages.map(p => p.assessment) }, ...priorRuns], clock)
+    : view.execution_fingerprint;
+  return { ...view, pages, execution_fingerprint };
 }
 
 async function planPaperReviewImage(

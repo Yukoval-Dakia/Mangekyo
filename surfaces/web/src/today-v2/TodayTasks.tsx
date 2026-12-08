@@ -12,6 +12,9 @@ import {
   type TodayMode, type TodayPlanItem, type TodayReentryPlan,
 } from './today-types';
 
+type Nav = ((href: string) => void) | undefined;
+const ARROW = <Icon name="arrow" />;
+
 export type ExtendedRulePayload = PlanRulePayload & {
   title?: string; scope?: string[]; weights?: { topic: string; weight: number }[];
   warmup?: { timeZone: string; open: { kind: 'activity' | 'pack'; id: string; rev: number } };
@@ -83,57 +86,38 @@ export function plainWhySentence(entry: ScheduledEntry): string {
   return entry.candidate.minutes > 0 ? `${kind}，约 ${entry.candidate.minutes} 分钟。` : `顺手完成这项${kind}。`;
 }
 
-type TaskCardProps = {
-  entry: ScheduledEntry; mode: TodayMode; duration: Duration | undefined; roamActive?: boolean | undefined;
-  issuingConceptId: string; conceptIssueError?: { conceptId: string; message: string } | null;
+type TaskActionProps = {
+  mode: TodayMode; duration: Duration | undefined; roamActive?: boolean | undefined; issuingConceptId: string;
   onStartConceptPractice: (candidate: TodayCandidate) => void;
-  onOpenPack?: ((ref: ActivityRef) => void) | undefined;
+  onOpenPack?: ((ref: ActivityRef) => void) | undefined; onNavigate?: Nav;
+};
+type TaskCardProps = TaskActionProps & {
+  entry: ScheduledEntry; conceptIssueError?: { conceptId: string; message: string } | null;
   onSignalFriction?: ((candidate: TodayCandidate) => void) | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
 };
 
 function TaskActionButton({
   candidate, mode, duration, roamActive, issuingConceptId, featured, onStartConceptPractice, onOpenPack, onNavigate,
-}: {
-  candidate: TodayCandidate; mode: TodayMode; duration: Duration | undefined; roamActive?: boolean | undefined;
-  issuingConceptId: string; featured?: boolean; onStartConceptPractice: (c: TodayCandidate) => void;
-  onOpenPack?: ((ref: ActivityRef) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
-}) {
-  const variant = featured ? 'filled' : 'tonal';
-  const size = featured ? 'md' : 'sm';
-  const trailingIcon = featured ? <Icon name="arrow" /> : undefined;
+}: TaskActionProps & { candidate: TodayCandidate; featured?: boolean }) {
+  const base = {
+    variant: featured ? 'filled' : 'tonal', size: featured ? 'md' : 'sm', trailingIcon: featured ? ARROW : undefined,
+  } as const;
   const conceptPractice = isConceptCandidate(candidate);
   if (!roamActive && conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0) {
     const issuing = issuingConceptId === candidate.open!.id;
     return (
-      <Button
-        variant={variant} size={size} loading={issuing} disabled={issuingConceptId !== ''}
-        trailingIcon={trailingIcon} onClick={() => onStartConceptPractice(candidate)}
-      >{issuing ? '正在组题…' : primaryLabel(candidate, roamActive)}</Button>
-    );
-  }
-  if (conceptPractice) {
-    return (
-      <Button variant={variant} size={size} trailingIcon={trailingIcon} href={conceptRecordHref(candidate)} onNavigate={onNavigate}>
-        了解概念
+      <Button {...base} loading={issuing} disabled={issuingConceptId !== ''} onClick={() => onStartConceptPractice(candidate)}>
+        {issuing ? '正在组题…' : primaryLabel(candidate, roamActive)}
       </Button>
     );
   }
+  if (conceptPractice) return <Button {...base} href={conceptRecordHref(candidate)} onNavigate={onNavigate}>了解概念</Button>;
   if (candidate.open?.kind === 'pack' && onOpenPack) {
     const packRef = candidate.open;
-    return (
-      <Button variant={variant} size={size} trailingIcon={trailingIcon} onClick={() => onOpenPack(packRef)}>
-        {primaryLabel(candidate, roamActive)}
-      </Button>
-    );
+    return <Button {...base} onClick={() => onOpenPack(packRef)}>{primaryLabel(candidate, roamActive)}</Button>;
   }
   const openHref = candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null;
-  if (!openHref) return null;
-  return (
-    <Button variant={variant} size={size} trailingIcon={trailingIcon} href={openHref} onNavigate={onNavigate}>
-      {primaryLabel(candidate, roamActive)}
-    </Button>
-  );
+  return openHref ? <Button {...base} href={openHref} onNavigate={onNavigate}>{primaryLabel(candidate, roamActive)}</Button> : null;
 }
 
 function ConceptIssueAlert({
@@ -154,16 +138,18 @@ function ConceptIssueAlert({
 }
 
 function FocusCard({
-  ariaLabel = '今日主焦点', chips, title, why, actions, extra,
+  ariaLabel = '今日主焦点', tone = 'primary', className = 'tv2-focus', chips, title, why, children, actions, extra,
 }: {
-  ariaLabel?: string; chips: ReactNode; title: string; why?: string; actions: ReactNode; extra?: ReactNode;
+  ariaLabel?: string; tone?: 'primary' | 'low'; className?: string; chips?: ReactNode;
+  title?: string; why?: string; children?: ReactNode; actions?: ReactNode; extra?: ReactNode;
 }) {
   return (
-    <SurfaceCard as="section" tone="primary" className="tv2-focus" aria-label={ariaLabel}>
-      <div className="tv2-focus-chips">{chips}</div>
-      <h2>{title}</h2>
+    <SurfaceCard as="section" tone={tone} className={className} aria-label={ariaLabel}>
+      {chips && <div className="tv2-focus-chips">{chips}</div>}
+      {title && <h2>{title}</h2>}
       {why && <p className="tv2-focus-why">{why}</p>}
-      <div className="tv2-focus-actions">{actions}</div>
+      {children}
+      {actions && <div className="tv2-focus-actions">{actions}</div>}
       {extra}
     </SurfaceCard>
   );
@@ -185,130 +171,97 @@ function ReadyRow({
 
 export function ResumeCard({
   snapshot, onFocusDraft, onNavigate,
-}: {
-  snapshot: ResumeBreadcrumbSnapshot;
-  onFocusDraft?: ((s: ResumeBreadcrumbSnapshot) => void) | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-}) {
+}: { snapshot: ResumeBreadcrumbSnapshot; onFocusDraft?: ((s: ResumeBreadcrumbSnapshot) => void) | undefined; onNavigate?: Nav }) {
   const detail = [snapshot.itemLabel?.trim(), snapshot.draftExcerpt?.trim()].filter(Boolean).join(' · ');
-  const arrow = <Icon name="arrow" />;
+  const btnProps = onFocusDraft
+    ? { onClick: () => onFocusDraft(snapshot) }
+    : snapshot.href ? { href: snapshot.href, onNavigate } : null;
   return (
     <FocusCard
       ariaLabel="继续上次" chips={<Chip tone="amber">上次停在这里</Chip>}
       title={snapshot.activityTitle?.trim() || '继续上次的学习'} why={detail}
-      actions={
-        onFocusDraft ? (
-          <Button variant="filled" trailingIcon={arrow} onClick={() => onFocusDraft(snapshot)}>接着继续</Button>
-        ) : snapshot.href ? (
-          <Button variant="filled" trailingIcon={arrow} href={snapshot.href} onNavigate={onNavigate}>接着继续</Button>
-        ) : null
-      }
+      actions={btnProps && <Button variant="filled" trailingIcon={ARROW} {...btnProps}>接着继续</Button>}
     />
   );
 }
 
-export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: ((href: string) => void) | undefined }) {
-  const readyHandout = Boolean(room.handoutReady || room.preparedByJobId);
+export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: Nav }) {
+  const ready = Boolean(room.handoutReady || room.preparedByJobId);
+  const why = ready
+    ? '后台已编排好完整活讲义（讲解 + 真题 + 交互图解），点开即讲。'
+    : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。';
+  const chips = (
+    <><Chip tone="sage">{ready ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>{room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}</>
+  );
   return (
     <FocusCard
-      chips={
-        <>
-          <Chip tone="sage">{readyHandout ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>
-          {room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}
-        </>
-      }
-      title={room.topic.trim() || '未命名课堂'}
-      why={
-        readyHandout
-          ? '后台已编排好完整活讲义（讲解 + 真题 + 交互图解），点开即讲。'
-          : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。'
-      }
+      chips={chips} title={room.topic.trim() || '未命名课堂'} why={why}
       actions={
-        <Button variant="filled" trailingIcon={<Icon name="arrow" />} href={`/classroom/${room.id}`} onNavigate={onNavigate}>
-          {readyHandout ? '立即开讲' : '继续课堂'}
+        <Button variant="filled" trailingIcon={ARROW} href={`/classroom/${room.id}`} onNavigate={onNavigate}>
+          {ready ? '立即开讲' : '继续课堂'}
         </Button>
       }
     />
   );
 }
 
-export function FocusTaskCard({
-  entry, mode, duration, roamActive, issuingConceptId, conceptIssueError,
-  onStartConceptPractice, onOpenPack, onSignalFriction, onNavigate,
-}: TaskCardProps) {
+export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...rest }: TaskCardProps) {
   const { candidate } = entry;
+  const chips = (
+    <>
+      <Chip tone="sage">{rest.roamActive ? '只听不考 · 轻看' : (kindLabel[candidate.kind] ?? '今日重点')}</Chip>
+      {candidate.minutes > 0 && <Chip>约 {candidate.minutes} 分钟</Chip>}
+    </>
+  );
+  const alert = (
+    <ConceptIssueAlert
+      error={conceptIssueError} candidate={candidate} issuingConceptId={rest.issuingConceptId}
+      label="重试组题" onRetry={rest.onStartConceptPractice}
+    />
+  );
   return (
     <FocusCard
-      chips={
-        <>
-          <Chip tone="sage">{roamActive ? '只听不考 · 轻看' : (kindLabel[candidate.kind] ?? '今日重点')}</Chip>
-          {candidate.minutes > 0 && <Chip>约 {candidate.minutes} 分钟</Chip>}
-        </>
-      }
-      title={candidate.title} why={plainWhySentence(entry)}
+      chips={chips} title={candidate.title} why={plainWhySentence(entry)} extra={alert}
       actions={
         <>
-          <TaskActionButton
-            candidate={candidate} mode={mode} duration={duration} roamActive={roamActive}
-            issuingConceptId={issuingConceptId} featured
-            onStartConceptPractice={onStartConceptPractice} onOpenPack={onOpenPack} onNavigate={onNavigate}
-          />
-          {onSignalFriction && !roamActive && (
+          <TaskActionButton candidate={candidate} featured {...rest} />
+          {onSignalFriction && !rest.roamActive && (
             <Button variant="text" size="sm" onClick={() => onSignalFriction(candidate)}>今天状态卡住了？</Button>
           )}
         </>
-      }
-      extra={
-        <ConceptIssueAlert
-          error={conceptIssueError} candidate={candidate} issuingConceptId={issuingConceptId}
-          label="重试组题" onRetry={onStartConceptPractice}
-        />
       }
     />
   );
 }
 
-export function ReadyTaskItem({
-  entry, mode, duration, roamActive, issuingConceptId, conceptIssueError, onStartConceptPractice, onOpenPack, onNavigate,
-}: TaskCardProps) {
+export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, ...rest }: TaskCardProps) {
   const { candidate } = entry;
   const completed = candidate.state === 'completed';
+  const alert = (
+    <ConceptIssueAlert
+      error={conceptIssueError} candidate={candidate} issuingConceptId={rest.issuingConceptId}
+      label="重试" onRetry={rest.onStartConceptPractice}
+    />
+  );
   return (
     <ReadyRow
-      title={candidate.title} why={plainWhySentence(entry)} done={completed}
-      action={
-        completed ? <Chip tone="sage">已完成</Chip> : (
-          <TaskActionButton
-            candidate={candidate} mode={mode} duration={duration} roamActive={roamActive}
-            issuingConceptId={issuingConceptId} onStartConceptPractice={onStartConceptPractice}
-            onOpenPack={onOpenPack} onNavigate={onNavigate}
-          />
-        )
-      }
-      extra={
-        <ConceptIssueAlert
-          error={conceptIssueError} candidate={candidate} issuingConceptId={issuingConceptId}
-          label="重试" onRetry={onStartConceptPractice}
-        />
-      }
+      title={candidate.title} why={plainWhySentence(entry)} done={completed} extra={alert}
+      action={completed ? <Chip tone="sage">已完成</Chip> : <TaskActionButton candidate={candidate} {...rest} />}
     />
   );
 }
 
 export function ReadyMemorizeItem({
   count, minutes, featured = false, onNavigate,
-}: { count: number; minutes: number; featured?: boolean; onNavigate?: ((href: string) => void) | undefined }) {
+}: { count: number; minutes: number; featured?: boolean; onNavigate?: Nav }) {
   const href = '/memorize/session?deck=personal&from=/today';
-  if (featured) {
-    return (
-      <FocusCard
-        chips={<><Chip tone="sage">词句复习</Chip><Chip>约 {minutes} 分钟</Chip></>}
-        title={`复习 ${count} 条个人词句`} why="这批生词和句子快到遗忘点，顺手过一遍最省力。"
-        actions={<Button variant="filled" trailingIcon={<Icon name="arrow" />} href={href} onNavigate={onNavigate}>开始复习</Button>}
-      />
-    );
-  }
-  return (
+  return featured ? (
+    <FocusCard
+      chips={<><Chip tone="sage">词句复习</Chip><Chip>约 {minutes} 分钟</Chip></>}
+      title={`复习 ${count} 条个人词句`} why="这批生词和句子快到遗忘点，顺手过一遍最省力。"
+      actions={<Button variant="filled" trailingIcon={ARROW} href={href} onNavigate={onNavigate}>开始复习</Button>}
+    />
+  ) : (
     <ReadyRow
       title="个人词句复习" why={`${count} 条待回看，约 ${minutes} 分钟，趁遗忘前过一遍。`}
       action={<Button variant="tonal" size="sm" href={href} onNavigate={onNavigate}>开始</Button>}
@@ -322,11 +275,12 @@ export function TodayEmptyStart({
 }: {
   emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
-  onAuthorTodayPaper: () => void; onOpenOnboarding?: (() => void) | undefined;
-  onNavigate?: ((href: string) => void) | undefined; navigateTo: (href: string) => void;
+  onAuthorTodayPaper: () => void; onOpenOnboarding?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
   const intakeBtn = <Button variant="tonal" href="/intake" onNavigate={onNavigate}>交入一份材料</Button>;
-  const arrow = <Icon name="arrow" />;
+  const filled = (label: string, props: { href?: string; onClick?: () => void; loading?: boolean }) => (
+    <Button variant="filled" trailingIcon={ARROW} onNavigate={onNavigate} {...props}>{label}</Button>
+  );
   const card = roamActive
     ? {
         title: '今天只听不考，不用急着做题',
@@ -337,32 +291,20 @@ export function TodayEmptyStart({
       ? {
           title: `今天的固定学习时段（${expiredWindowLabel}）已过`,
           description: '你的学习目标、学科和摸底题都已就绪。想早点休息可以明天继续；如果现在有空，随时可以临时加练。',
-          action: (
-            <Button variant="filled" trailingIcon={arrow} href={'/today?' + todayParams('any', '15min')} onNavigate={onNavigate}>
-              现在临时练 15 分钟
-            </Button>
-          ),
+          action: filled('现在临时练 15 分钟', { href: '/today?' + todayParams('any', '15min') }),
           offlineAction: intakeBtn,
         }
       : hasGoal || !emptyLibrary
         ? {
             title: '今天暂时没有待办任务',
             description: '你的学习空间已就绪，可以直接生成一份针对性练习，或展开下方离屏资料轻松听一遍。',
-            action: (
-              <Button variant="filled" trailingIcon={arrow} loading={authoringToday} onClick={onAuthorTodayPaper}>
-                {authoringToday ? '正在组卷…' : '生成一份练习'}
-              </Button>
-            ),
+            action: filled(authoringToday ? '正在组卷…' : '生成一份练习', { loading: authoringToday, onClick: onAuthorTodayPaper }),
             offlineAction: intakeBtn,
           }
         : {
             title: '先设置你的学习目标，或交入一份材料',
             description: '告诉我你在学什么，或拍一张卷子、传一份讲义，今天就能直接开始。',
-            action: onOpenOnboarding ? (
-              <Button variant="filled" trailingIcon={arrow} onClick={onOpenOnboarding}>开始快速设置</Button>
-            ) : (
-              <Button variant="filled" trailingIcon={arrow} href="/intake" onNavigate={onNavigate}>交入一份材料</Button>
-            ),
+            action: onOpenOnboarding ? filled('开始快速设置', { onClick: onOpenOnboarding }) : filled('交入一份材料', { href: '/intake' }),
             offlineAction: onOpenOnboarding ? intakeBtn : undefined,
           };
   return (
@@ -383,11 +325,16 @@ export function TodayReentryCard({
   onEnableProbe: () => void; onIssueConcept: (conceptId: string) => void; onRest: () => void;
 }) {
   return (
-    <SurfaceCard as="section" tone="low" className="tv2-reentry-quiet" aria-label="回归概览">
-      <div className="tv2-focus-chips">
-        <Chip tone="sage">已稳 {reentryPlan.buckets.likelyStillSolid.length} · 待回温 {reentryPlan.buckets.likelyFaded.length}</Chip>
-        {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
-      </div>
+    <FocusCard
+      tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览"
+      chips={
+        <>
+          <Chip tone="sage">已稳 {reentryPlan.buckets.likelyStillSolid.length} · 待回温 {reentryPlan.buckets.likelyFaded.length}</Chip>
+          {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
+        </>
+      }
+      actions={canRest ? <Button variant="tonal" size="sm" disabled={locked} onClick={onRest}>今天到这里</Button> : undefined}
+    >
       <p className="tv2-muted">
         <strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> —{' '}
         {maxMinutes !== undefined
@@ -408,12 +355,7 @@ export function TodayReentryCard({
           </div>
         </Disclosure>
       )}
-      {canRest && (
-        <div className="tv2-focus-actions">
-          <Button variant="tonal" size="sm" disabled={locked} onClick={onRest}>今天到这里</Button>
-        </div>
-      )}
-    </SurfaceCard>
+    </FocusCard>
   );
 }
 
@@ -426,28 +368,32 @@ export function TomorrowWarmupCard({
   if ((warmup.state !== 'suggested' && warmup.state !== 'locked') || !warmup.title) return null;
   const isLocked = warmup.state === 'locked';
   return (
-    <SurfaceCard as="section" tone="low" className="tv2-signoff" aria-label="明早三分钟开场">
-      <div className="tv2-focus-chips">
-        <Chip tone={isLocked ? 'sage' : 'neutral'}>{isLocked ? '明早 3 分钟开场已锁' : '明早 3 分钟开场'}</Chip>
-        {warmup.minutes ? <Chip>约 {warmup.minutes} 分钟</Chip> : null}
-      </div>
+    <FocusCard
+      tone="low" className="tv2-signoff" ariaLabel="明早三分钟开场"
+      chips={
+        <>
+          <Chip tone={isLocked ? 'sage' : 'neutral'}>{isLocked ? '明早 3 分钟开场已锁' : '明早 3 分钟开场'}</Chip>
+          {warmup.minutes ? <Chip>约 {warmup.minutes} 分钟</Chip> : null}
+        </>
+      }
+      actions={
+        isLocked
+          ? (canUnlock && onUnlock ? <Button variant="text" size="sm" disabled={locked} onClick={onUnlock}>取消锁定</Button> : null)
+          : (
+              <>
+                <Button variant="tonal" size="sm" disabled={locked} onClick={onLock}>锁为明早开场</Button>
+                <Button variant="text" size="sm" onClick={onDismiss}>明天再说</Button>
+              </>
+            )
+      }
+    >
       <div className="tv2-signoff-copy">
         <strong>{warmup.title}</strong>
         <p className="tv2-muted">
           {isLocked ? '明天打开就能直接进入这一步，不用重新挑题。' : '锁在明早首位，明天打开 3 分钟就能温和进入状态。'}
         </p>
       </div>
-      <div className="tv2-focus-actions">
-        {isLocked ? (
-          canUnlock && onUnlock ? <Button variant="text" size="sm" disabled={locked} onClick={onUnlock}>取消锁定</Button> : null
-        ) : (
-          <>
-            <Button variant="tonal" size="sm" disabled={locked} onClick={onLock}>锁为明早开场</Button>
-            <Button variant="text" size="sm" onClick={onDismiss}>明天再说</Button>
-          </>
-        )}
-      </div>
-    </SurfaceCard>
+    </FocusCard>
   );
 }
 
@@ -459,13 +405,26 @@ export function PostExamRecoveryCard({
   unexpectedGaps: readonly PostExamAttributionItemView[]; onOpenCorrection: (href: string) => void;
 }) {
   return (
-    <SurfaceCard as="section" tone="low" className="tv2-focus" aria-label="考后恢复">
-      <div className="tv2-focus-chips">
-        <Chip tone="sage">考后温和归因 · 零愧疚</Chip>
-        {plannedConcessions.length > 0 && <Chip tone="sage">计划内放行 {plannedConcessions.length} 项</Chip>}
-        {unexpectedGaps.length > 0 && <Chip tone="amber">核心盘失分 {unexpectedGaps.length} 项</Chip>}
-      </div>
-      <h2>考后安静恢复</h2>
+    <FocusCard
+      tone="low" ariaLabel="考后恢复" title="考后安静恢复"
+      chips={
+        <>
+          <Chip tone="sage">考后温和归因 · 零愧疚</Chip>
+          {plannedConcessions.length > 0 && <Chip tone="sage">计划内放行 {plannedConcessions.length} 项</Chip>}
+          {unexpectedGaps.length > 0 && <Chip tone="amber">核心盘失分 {unexpectedGaps.length} 项</Chip>}
+        </>
+      }
+      actions={
+        (originalHref || correction) ? (
+          <>
+            {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
+            {correction && (
+              <Button variant="tonal" size="sm" disabled={offline} onClick={() => onOpenCorrection(correction.href)}>订正一题</Button>
+            )}
+          </>
+        ) : undefined
+      }
+    >
       {plannedConcessions.length > 0 && (
         <p className="tv2-focus-why">
           <strong>计划内放行：</strong>
@@ -478,15 +437,7 @@ export function PostExamRecoveryCard({
           {unexpectedGaps.map(i => i.scopeLabel).join('、')} — 缓一缓后挑最稳的一步补回即可。
         </p>
       )}
-      {(originalHref || correction) && (
-        <div className="tv2-focus-actions">
-          {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
-          {correction && (
-            <Button variant="tonal" size="sm" disabled={offline} onClick={() => onOpenCorrection(correction.href)}>订正一题</Button>
-          )}
-        </div>
-      )}
-    </SurfaceCard>
+    </FocusCard>
   );
 }
 
@@ -499,10 +450,21 @@ export function OfflinePackCard({
 }) {
   const [choice, setChoice] = useState<number | null>(null);
   return (
-    <SurfaceCard as="section" tone="primary" className="tv2-focus" aria-label="内置三分钟练习">
-      <div className="tv2-focus-chips"><Chip tone="sage">离线可练 · 3 分钟</Chip><Chip>{pack.source}</Chip></div>
-      <h2>{pack.title}</h2>
-      <p className="tv2-focus-why">{pack.prompt}</p>
+    <FocusCard
+      ariaLabel="内置三分钟练习" title={pack.title} why={pack.prompt}
+      chips={<><Chip tone="sage">离线可练 · 3 分钟</Chip><Chip>{pack.source}</Chip></>}
+      actions={
+        <>
+          {result === null ? (
+            <Button
+              variant="filled" size="sm" loading={submitting} disabled={choice === null}
+              onClick={() => choice !== null && onSubmit(choice)}
+            >提交检查</Button>
+          ) : <Button variant="filled" size="sm" onClick={onClose}>完成并返回</Button>}
+          <Button variant="text" size="sm" onClick={onClose}>收起</Button>
+        </>
+      }
+    >
       <div className="tv2-arrangement" role="radiogroup" aria-label={pack.title}>
         {pack.choices.map((label, idx) => (
           <Button
@@ -516,18 +478,7 @@ export function OfflinePackCard({
           <strong>{result.result === 'correct' ? '判断准确：' : '已定位偏差：'}</strong>{result.explanation}
         </p>
       )}
-      <div className="tv2-focus-actions">
-        {result === null ? (
-          <Button
-            variant="filled" size="sm" loading={submitting} disabled={choice === null}
-            onClick={() => choice !== null && onSubmit(choice)}
-          >提交检查</Button>
-        ) : (
-          <Button variant="filled" size="sm" onClick={onClose}>完成并返回</Button>
-        )}
-        <Button variant="text" size="sm" onClick={onClose}>收起</Button>
-      </div>
-    </SurfaceCard>
+    </FocusCard>
   );
 }
 
@@ -541,6 +492,12 @@ export function TodayArrangementPanel({
 }) {
   const [examDate, setExamDate] = useState('');
   const [examTitle, setExamTitle] = useState('');
+  const textBtn = (label: string, onClick: () => void) => (
+    <Button variant="text" size="sm" disabled={locked} onClick={onClick}>{label}</Button>
+  );
+  const row = (key: string, label: string, controls: ReactNode) => (
+    <div className="tv2-arrangement-row" key={key}><span>{label}</span>{controls}</div>
+  );
 
   function submitExam() {
     if (!examDate || locked) return;
@@ -555,12 +512,7 @@ export function TodayArrangementPanel({
       <div className="tv2-arrangement">
         {exams.map(rule => {
           const title = (rule.data as ExtendedRulePayload).title;
-          return (
-            <div className="tv2-arrangement-row" key={rule.id}>
-              <span>考试日程：{title ? `${title} · ` : ''}{rule.data.date}</span>
-              <Button variant="text" size="sm" disabled={locked} onClick={() => onApplyRule(null, rule)}>移除</Button>
-            </div>
-          );
+          return row(rule.id, `考试日程：${title ? `${title} · ` : ''}${rule.data.date}`, textBtn('移除', () => onApplyRule(null, rule)));
         })}
         <div className="tv2-arrangement-row">
           <input
@@ -573,43 +525,34 @@ export function TodayArrangementPanel({
           />
           <Button variant="tonal" size="sm" disabled={locked || !examDate} onClick={submitExam}>登记考试</Button>
         </div>
-        {locks.map(rule => (
-          <div className="tv2-arrangement-row" key={rule.id}>
-            <span>{tasksById.get(rule.data.activityId ?? '') ?? '当前不可打开的任务'}</span>
-            <Button variant="text" size="sm" disabled={locked} onClick={() => onApplyRule(null, rule)}>解除锁定</Button>
-          </div>
-        ))}
-        {adjustableEntries.map(({ candidate, actions }) => (
-          <div className="tv2-arrangement-row" key={candidate.id}>
-            <span>{candidate.title}</span>
-            {actions.includes('lock') && (
-              <Button
-                variant="text" size="sm" disabled={locked}
-                onClick={() => onApplyRule({ kind: 'lock', activityId: candidate.id, date: day })}
-              >锁定</Button>
-            )}
-            {actions.includes('defer') && (
-              <Button
-                variant="text" size="sm" disabled={locked}
-                onClick={() => onApplyRule({ kind: 'defer', activityId: candidate.id, until: nextIsoDay(day) })}
-              >推迟到明天</Button>
-            )}
-            {actions.includes('replace') && alternateChoices.length > 0 && (
-              <select
-                className="tv2-replace-select" aria-label={`替换 ${candidate.title}`} disabled={locked} value=""
-                onChange={e =>
-                  e.target.value && onApplyRule({ kind: 'replace', activityId: candidate.id, replacementId: e.target.value, date: day })
-                }
-              >
-                <option value="">换一项</option>
-                {alternateChoices.map(opt => <option key={opt.id} value={opt.id}>{opt.title}</option>)}
-              </select>
-            )}
-          </div>
-        ))}
-        {planActions.includes('rest') && (
-          <Button variant="text" size="sm" disabled={locked} onClick={() => onApplyRule({ kind: 'rest', date: day })}>今天先休息</Button>
+        {locks.map(rule =>
+          row(rule.id, tasksById.get(rule.data.activityId ?? '') ?? '当前不可打开的任务', textBtn('解除锁定', () => onApplyRule(null, rule))),
         )}
+        {adjustableEntries.map(({ candidate, actions }) =>
+          row(
+            candidate.id,
+            candidate.title,
+            <>
+              {actions.includes('lock') && textBtn('锁定', () => onApplyRule({ kind: 'lock', activityId: candidate.id, date: day }))}
+              {actions.includes('defer') && textBtn(
+                '推迟到明天',
+                () => onApplyRule({ kind: 'defer', activityId: candidate.id, until: nextIsoDay(day) }),
+              )}
+              {actions.includes('replace') && alternateChoices.length > 0 && (
+                <select
+                  className="tv2-replace-select" aria-label={`替换 ${candidate.title}`} disabled={locked} value=""
+                  onChange={e =>
+                    e.target.value && onApplyRule({ kind: 'replace', activityId: candidate.id, replacementId: e.target.value, date: day })
+                  }
+                >
+                  <option value="">换一项</option>
+                  {alternateChoices.map(opt => <option key={opt.id} value={opt.id}>{opt.title}</option>)}
+                </select>
+              )}
+            </>,
+          ),
+        )}
+        {planActions.includes('rest') && textBtn('今天先休息', () => onApplyRule({ kind: 'rest', date: day }))}
       </div>
     </Disclosure>
   );

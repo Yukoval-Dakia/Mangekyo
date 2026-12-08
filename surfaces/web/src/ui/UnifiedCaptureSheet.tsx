@@ -245,11 +245,13 @@ export function UnifiedCaptureSheet({
       <div className="m3-capture-slot1" aria-label="课后 60 秒速记入口">
         <div className="m3-capture-slot1-head">
           <Chip tone="sage">课后 60 秒速记</Chip>
-          <span className="m3-capture-slot1-copy">先开口说两句或拍黑板，下课趁热留档</span>
+          <span className="m3-capture-slot1-copy">先开口说两句，或拍黑板 / 作业单 / 目录 · 自动同步校内进度与划题</span>
         </div>
         <div className="m3-capture-slot1-actions">
           <Dictation append={spoken => setText((text ? `${text}\n` : '') + spoken)} />
-          <Button variant="tonal" size="sm" icon={<Icon name="document" />} disabled={busy} onClick={() => camRef.current?.click()}>拍黑板 / 拍卷</Button>
+          <Button variant="tonal" size="sm" icon={<Icon name="document" />} disabled={busy} onClick={() => camRef.current?.click()}>
+            拍黑板 / 作业单 / 目录
+          </Button>
           <Button variant="tonal" size="sm" icon={<Icon name="plus" />} disabled={busy} onClick={() => fileRef.current?.click()}>{files.length ? `已选 ${files.length} 份` : '选图 / PDF'}</Button>
           <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox(v => !v)}>
             {sealedBox ? '考后情绪封存盒 · 已开启' : '考后情绪封存盒'}
@@ -294,6 +296,11 @@ export function UnifiedCaptureSheet({
             </div>
           ))}
         </div>
+      )}
+      {hasImage && !sealedBox && (
+        <p className="m3-capture-hint">
+          拍黑板 / 作业单 / 目录 · 自动同步校内进度与划题（识别后自动减免校内已练章节并生成纸质页码划题路线）
+        </p>
       )}
       {!sealedBox && (
         <Disclosure variant="card" summary={`本机默认 · ${purposePresets[savedPurpose].label}`}>
@@ -355,7 +362,7 @@ export function UnifiedCaptureSheet({
     <DialogHost
       open={open} variant="bottom" dismissible={!busy} onClose={() => { if (!busy) onClose?.(); }}
       title={sealedBox ? '考后情绪封存盒' : '快速交入'}
-      subtitle={sealedBox ? '先安全收好，不评分也不打扰。' : '课后 60 秒口述/拍黑板、多页拍卷、PDF 或一句话，无需选学科。'}
+      subtitle={sealedBox ? '先安全收好，不评分也不打扰。' : '课后 60 秒口述或拍黑板 / 作业单 / 目录，自动同步校内进度与划题，无需选学科。'}
       className="m3-capture-sheet"
       footer={
         <div className="m3-capture-footer">

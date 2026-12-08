@@ -2,9 +2,10 @@ import type { TodayC5MistakeCrystal } from './today-c5-signals.ts';
 
 export type PocketCheatSheetItem = {
   readonly id: string;
+  readonly code: string;
   readonly title: string;
   readonly detail: string;
-  readonly tag: '错因结晶' | '薄弱概念' | '避坑雷区' | '学法备忘';
+  readonly tag: '错因结晶' | '薄弱概念' | '避坑雷区' | '学法备忘' | '考前防雷' | '已稳要点';
 };
 export type PocketCheatSheetPanel = {
   readonly panelIndex: 1 | 2 | 3;
@@ -18,6 +19,23 @@ export type PocketCheatSheetData = {
   readonly totalItems: number;
   readonly panels: readonly [PocketCheatSheetPanel, PocketCheatSheetPanel, PocketCheatSheetPanel];
 };
+export type ExamTaperPocketTopics = {
+  readonly pocketTopics?: readonly string[];
+  readonly stableTopics?: readonly string[];
+};
+export type PocketCardMark = {
+  readonly code: string;
+  readonly topic: string;
+  readonly mark: 'checked' | 'flagged';
+};
+export type PocketCardReconcileResult = {
+  readonly stabilizedTopics: readonly { readonly code: string; readonly topic: string }[];
+  readonly flaggedFollowUps: readonly {
+    readonly code: string; readonly topic: string; readonly noteTitle: string; readonly noteMarkdown: string;
+  }[];
+  readonly ackMarkdown: string | null;
+  readonly summary: string;
+};
 export type PocketCheatSheetInput = {
   readonly day: string;
   readonly goalText?: string | null;
@@ -25,6 +43,7 @@ export type PocketCheatSheetInput = {
   readonly weakConcepts?: readonly { readonly id: string; readonly title: string; readonly note?: string }[];
   readonly minefields?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
   readonly playbookTips?: readonly string[];
+  readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
 export type CommuteAudioSegment = {
   readonly segmentId: string;
@@ -50,45 +69,18 @@ export type CommuteAudioInput = {
   readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly weakTopics?: readonly { readonly id: string; readonly title: string; readonly summary?: string }[];
   readonly activeTopic?: string | null;
+  readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
 
-const LATEX_SYMBOLS: readonly [RegExp, string][] = [
-  [/\\alpha\b/g, '阿尔法'],
-  [/\\beta\b/g, '贝塔'],
-  [/\\gamma\b/g, '伽马'],
-  [/\\delta\b|\\Delta\b/g, '德尔塔'],
-  [/\\theta\b/g, '西塔'],
-  [/\\lambda\b/g, '拉姆达'],
-  [/\\mu\b/g, '缪'],
-  [/\\omega\b|\\Omega\b/g, '欧米伽'],
-  [/\\pi\b/g, '派'],
-  [/\\sigma\b/g, '西格玛'],
-  [/\\Sigma\b|\\sum\b/g, '求和'],
-  [/\\infty\b/g, '无穷大'],
-  [/\\leq?\b/g, '小于等于'],
-  [/\\geq?\b/g, '大于等于'],
-  [/\\neq?\b/g, '不等于'],
-  [/\\approx\b/g, '约等于'],
-  [/\\equiv\b/g, '恒等于'],
-  [/\\Rightarrow\b/g, '推出'],
-  [/\\rightarrow\b|\\to\b/g, '趋向于'],
-  [/\\leftrightarrow\b/g, '等价于'],
-  [/\\times\b|\\cdot\b/g, '乘以'],
-  [/\\div\b/g, '除以'],
-  [/\\pm\b/g, '正负'],
-  [/\\in\b/g, '属于'],
-  [/\\subset\b|\\subseteq\b/g, '包含于'],
-  [/\\cup\b/g, '并'],
-  [/\\cap\b/g, '交'],
-  [/\\int\b/g, '积分'],
-  [/\\lim\b/g, '极限'],
-  [/\\sin\b/g, '正弦'],
-  [/\\cos\b/g, '余弦'],
-  [/\\tan\b/g, '正切'],
-  [/\\ln\b/g, '自然对数'],
-  [/\\log\b/g, '对数'],
-  [/\\(?:left|right|quad|qquad|displaystyle|limits)\b/g, ' '],
-];
+const LATEX_WORDS: Readonly<Record<string, string>> = {
+  alpha: '阿尔法', beta: '贝塔', gamma: '伽马', delta: '德尔塔', Delta: '德尔塔', theta: '西塔',
+  lambda: '拉姆达', mu: '缪', omega: '欧米伽', Omega: '欧米伽', pi: '派', sigma: '西格玛',
+  Sigma: '求和', sum: '求和', infty: '无穷大', le: '小于等于', leq: '小于等于', ge: '大于等于',
+  geq: '大于等于', ne: '不等于', neq: '不等于', approx: '约等于', equiv: '恒等于', Rightarrow: '推出',
+  rightarrow: '趋向于', to: '趋向于', leftrightarrow: '等价于', times: '乘以', cdot: '乘以', div: '除以',
+  pm: '正负', in: '属于', subset: '包含于', subseteq: '包含于', cup: '并', cap: '交', int: '积分',
+  lim: '极限', sin: '正弦', cos: '余弦', tan: '正切', ln: '自然对数', log: '对数',
+};
 const DIGIT_ZH = '零一二三四五六七八九';
 
 /** Deterministic zero-LaTeX spoken-Chinese rewriter: never leaves raw $, \, or ^ for TTS. */
@@ -104,9 +96,9 @@ export function verbalizeToSpokenChinese(raw: string): string {
       .replace(/\\sqrt\[([^\]]+)\]\{([^{}]+)\}/g, '$1 次根号 $2')
       .replace(/\\sqrt\{([^{}]+)\}/g, '根号 $1');
   }
-  for (const [pattern, replacement] of LATEX_SYMBOLS) out = out.replace(pattern, ` ${replacement} `);
   return out
-    .replace(/\\[a-zA-Z]+|\\[,;:! ]/g, ' ')
+    .replace(/\\([a-zA-Z]+)\b/g, (_m, name: string) => (Object.hasOwn(LATEX_WORDS, name) ? ` ${LATEX_WORDS[name]} ` : ' '))
+    .replace(/\\[,;:! ]/g, ' ')
     .replace(/\^\{\s*-\s*([^{}]+)\}|\^(-\d+)/g, (_m, a, b) => ` 的负 ${a ?? b} 次方`)
     .replace(/\^\{\s*2\s*\}|\^2(?![0-9])/g, '的平方')
     .replace(/\^\{\s*3\s*\}|\^3(?![0-9])/g, '的立方')
@@ -128,31 +120,48 @@ function episodePrefix(day: string, seed: string): string {
   return `${day}:${hash.toString(36).slice(0, 6)}`;
 }
 
+const uniqueTrimmed = (items?: readonly string[]) =>
+  [...new Set((items ?? []).map(s => s.trim()).filter(Boolean))];
+
 export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketCheatSheetData {
-  const p1: PocketCheatSheetItem[] = (input.mistakeCrystals ?? [])
+  type RawItem = Omit<PocketCheatSheetItem, 'code'>;
+  const dedupe = (items: readonly RawItem[]) =>
+    items.filter((item, i, arr) => arr.findIndex(x => x.title === item.title) === i);
+  const p1Raw: RawItem[] = (input.mistakeCrystals ?? [])
     .filter(c => c.rule.trim())
     .slice(0, 3)
-    .map((c, i) => ({ id: c.factId || `crystal-${i + 1}`, title: `错因 #${i + 1}`, detail: c.rule.trim().slice(0, 140), tag: '错因结晶' }));
-  const p2: PocketCheatSheetItem[] = (input.weakConcepts ?? [])
-    .filter(c => c.title.trim())
-    .slice(0, 3)
-    .map(c => ({
-      id: c.id,
-      title: c.title.trim().slice(0, 48),
-      detail: (c.note?.trim() || '先回忆核心定义、前提条件和一条最简反例。').slice(0, 140),
-      tag: '薄弱概念',
+    .map((c, i) => ({
+      id: c.factId || `crystal-${i + 1}`, title: `错因 #${i + 1}`,
+      detail: c.rule.trim().slice(0, 140), tag: '错因结晶',
     }));
-  const p3: PocketCheatSheetItem[] = [
+  const stableRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.stableTopics).map((topic, i) => ({
+    id: `taper-stable-${i + 1}`, title: topic.slice(0, 48),
+    detail: `用自己的话回想一个你已经掌握的要点：${topic}。`.slice(0, 140), tag: '已稳要点',
+  }));
+  const weakRaw: RawItem[] = (input.weakConcepts ?? [])
+    .filter(c => c.title.trim())
+    .map(c => ({
+      id: c.id, title: c.title.trim().slice(0, 48),
+      detail: (c.note?.trim() || '先回忆核心定义、前提条件和一条最简反例。').slice(0, 140), tag: '薄弱概念',
+    }));
+  const p2Raw = dedupe([...weakRaw.slice(0, stableRaw.length ? 2 : 3), ...stableRaw]).slice(0, 3);
+  const pocketRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((topic, i) => ({
+    id: `taper-pocket-${i + 1}`, title: topic.slice(0, 48),
+    detail: `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`.slice(0, 140), tag: '考前防雷',
+  }));
+  const p3Raw = dedupe([
+    ...pocketRaw,
     ...(input.minefields ?? []).map(m => ({
-      id: m.id,
-      title: m.title.trim().slice(0, 48),
-      detail: m.detail.trim().slice(0, 140),
-      tag: '避坑雷区' as const,
+      id: m.id, title: m.title.trim().slice(0, 48), detail: m.detail.trim().slice(0, 140), tag: '避坑雷区' as const,
     })),
     ...(input.playbookTips ?? [])
       .filter(t => t.trim())
       .map((t, i) => ({ id: `tip-${i + 1}`, title: `考前备忘 #${i + 1}`, detail: t.trim().slice(0, 140), tag: '学法备忘' as const })),
-  ].slice(0, 3);
+  ]).slice(0, 3);
+  let seq = 0;
+  const stamp = (items: readonly RawItem[]): PocketCheatSheetItem[] =>
+    items.map(item => ({ ...item, code: `PK-${String(++seq).padStart(2, '0')}` }));
+  const [p1, p2, p3] = [stamp(p1Raw), stamp(p2Raw), stamp(p3Raw)];
   return {
     title: '一页三折口袋急救卡',
     generatedDate: input.day,
@@ -166,21 +175,68 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
   };
 }
 
+export function parsePocketCardMarks(input: unknown): PocketCardMark[] {
+  if (!Array.isArray(input) || !input.length || input.length > 24) throw new Error('请至少提供 1 条口袋卡勾选标记（最多 24 条）。');
+  return input.map(raw => {
+    const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+    if (!r || typeof r.topic !== 'string' || (r.mark !== 'checked' && r.mark !== 'flagged')) throw new Error('口袋卡核销条目格式无效。');
+    return { code: typeof r.code === 'string' ? r.code : '', topic: r.topic, mark: r.mark };
+  });
+}
+
+export function reconcilePocketCardMarks(marks: readonly PocketCardMark[]): PocketCardReconcileResult {
+  const deduped = new Map<string, PocketCardMark>();
+  for (const item of marks) {
+    const topic = item.topic.trim().slice(0, 120);
+    const code = item.code.trim().toUpperCase().slice(0, 16);
+    if (!topic || (item.mark !== 'checked' && item.mark !== 'flagged')) continue;
+    deduped.set(code || topic, { code, topic, mark: item.mark });
+  }
+  const stabilizedTopics: { readonly code: string; readonly topic: string }[] = [];
+  const flaggedFollowUps: PocketCardReconcileResult['flaggedFollowUps'][number][] = [];
+  for (const entry of deduped.values()) {
+    if (entry.mark === 'checked') {
+      stabilizedTopics.push({ code: entry.code, topic: entry.topic });
+    } else {
+      const label = entry.code ? `${entry.code} ${entry.topic}` : entry.topic;
+      flaggedFollowUps.push({
+        code: entry.code, topic: entry.topic,
+        noteTitle: `口袋卡待复盘 · ${label}`.slice(0, 200),
+        noteMarkdown: `来自离线口袋折叠卡回传标记（${entry.code || '未编号'} · [?] 待复盘）：\n\n- 主题：${entry.topic}\n- 下一步：回到书桌后先口述适用前提，再补做 1 道同型变式确认稳固。`,
+      });
+    }
+  }
+  const ackMarkdown = stabilizedTopics.length
+    ? `来自离线口袋折叠卡回传标记（[✓] 稳了）：\n\n${stabilizedTopics.map(t => `- ${t.code ? `${t.code} ` : ''}${t.topic}`).join('\n')}`
+    : null;
+  const summary = !stabilizedTopics.length && !flaggedFollowUps.length
+    ? '本次未勾选任何口袋卡标记。'
+    : stabilizedTopics.length && flaggedFollowUps.length
+      ? `已核销 ${stabilizedTopics.length} 项已稳要点，并将 ${flaggedFollowUps.length} 项待复盘条目写入整理夹。`
+      : stabilizedTopics.length
+        ? `已确认 ${stabilizedTopics.length} 项口袋卡要点稳固。`
+        : `已将 ${flaggedFollowUps.length} 项待复盘条目写入整理夹。`;
+  return { stabilizedTopics, flaggedFollowUps, ackMarkdown, summary };
+}
+
 const escapeHtml = (s: string) =>
   s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
 export function renderPocketCheatSheetHtml(data: PocketCheatSheetData, _options?: { readonly autoPrint?: boolean }): string {
+  let seq = 0;
+  const card = (i: PocketCheatSheetItem) => {
+    const code = escapeHtml(i.code || `PK-${String(++seq).padStart(2, '0')}`);
+    return [
+      `<article class="card" data-code="${code}"><div class="meta"><span class="code">${code}</span>`,
+      `<span class="tag">${escapeHtml(i.tag)}</span></div><h3>${escapeHtml(i.title)}</h3>`,
+      `<p>${escapeHtml(i.detail)}</p><div class="checks"><span class="opt"><i class="box"></i>[✓] 稳了</span>`,
+      `<span class="opt"><i class="box"></i>[?] 待复盘</span></div></article>`,
+    ].join('');
+  };
   const cols = data.panels
     .map((panel, idx) => {
-      const cards = panel.items.length
-        ? panel.items
-            .map(
-              i =>
-                `<article class="card"><div class="tag">${escapeHtml(i.tag)}</div><h3>${escapeHtml(i.title)}</h3><p>${escapeHtml(i.detail)}</p></article>`,
-            )
-            .join('')
-        : '<p class="empty">这一折暂无待提醒项，保持当前节奏即可。</p>';
-      return `<section class="panel${idx < 2 ? ' fold-guide' : ''}"><h2>${escapeHtml(panel.heading)}</h2>${cards}</section>`;
+      const body = panel.items.length ? panel.items.map(card).join('') : '<p class="empty">这一折暂无待提醒项，保持当前节奏即可。</p>';
+      return `<section class="panel${idx < 2 ? ' fold-guide' : ''}"><h2>${escapeHtml(panel.heading)}</h2>${body}</section>`;
     })
     .join('');
   return `<!doctype html>
@@ -191,27 +247,36 @@ export function renderPocketCheatSheetHtml(data: PocketCheatSheetData, _options?
 body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; color: #111827; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .screen-only { margin: 0 2mm 3mm; padding: 2mm 3mm; border-radius: 2mm; background: #f8fafc; border: 1px solid #cbd5e1; font-size: 9pt; color: #334155; }
 @media print { .screen-only { display: none; } }
+.sheet { position: relative; padding: 3mm 4mm; }
+.fiducial { position: absolute; width: 5mm; height: 5mm; border-color: #0f172a; border-style: solid; border-width: 0; }
+.fiducial.tl { top: 0; left: 0; border-top-width: 1.6pt; border-left-width: 1.6pt; }
+.fiducial.tr { top: 0; right: 0; border-top-width: 1.6pt; border-right-width: 1.6pt; }
+.fiducial.bl { bottom: 0; left: 0; border-bottom-width: 1.6pt; border-left-width: 1.6pt; }
+.fiducial.br { bottom: 0; right: 0; border-bottom-width: 1.6pt; border-right-width: 1.6pt; }
 header { display: flex; justify-content: space-between; align-items: baseline; padding: 0 2mm 3mm; border-bottom: 1px solid #cbd5e1; margin-bottom: 3mm; }
 header h1 { margin: 0; font-size: 13pt; } header span { font-size: 9pt; color: #475569; }
-main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 175mm; }
+main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 170mm; }
 .panel { padding: 2mm 4mm; display: flex; flex-direction: column; gap: 3mm; }
 .fold-guide { border-right: 1px dashed #94a3b8; }
 .panel h2 { margin: 0 0 1mm; font-size: 10.5pt; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 1.5mm; }
 .card { border: 1px solid #cbd5e1; border-radius: 3mm; padding: 2.5mm 3mm; break-inside: avoid; }
-.tag { display: inline-block; font-size: 7.5pt; color: #334155; background: #f1f5f9; border-radius: 2mm; padding: 0.5mm 2mm; margin-bottom: 1mm; }
+.meta { display: flex; justify-content: space-between; align-items: center; gap: 2mm; margin-bottom: 1mm; }
+.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8pt; font-weight: 700; color: #0f172a; letter-spacing: 0.04em; }
+.tag { display: inline-block; font-size: 7.5pt; color: #334155; background: #f1f5f9; border-radius: 2mm; padding: 0.5mm 2mm; }
 .card h3 { margin: 0 0 1mm; font-size: 9.5pt; } .card p { margin: 0; font-size: 8.5pt; line-height: 1.45; color: #334155; }
+.checks { display: flex; gap: 5mm; margin-top: 2mm; padding-top: 1.5mm; border-top: 1px dotted #cbd5e1; font-size: 8pt; color: #0f172a; }
+.opt { display: inline-flex; align-items: center; gap: 1.5mm; }
+.box { display: inline-block; width: 3.4mm; height: 3.4mm; border: 1.2pt solid #0f172a; border-radius: 0.6mm; }
 .empty { font-size: 8.5pt; color: #64748b; margin: 4mm 0; }
 </style></head><body>
-<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡</div>
+<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡 · 纸面勾选 [✓]/[?] 后可拍回核销</div>
+<div class="sheet" data-alignment="pocket-v2"><i class="fiducial tl"></i><i class="fiducial tr"></i><i class="fiducial bl"></i><i class="fiducial br"></i>
 <header><h1>${escapeHtml(data.title)}</h1><span>${escapeHtml(data.generatedDate)}${data.goalText ? ` · ${escapeHtml(data.goalText)}` : ''} · 沿虚线三折即成口袋卡</span></header>
-<main>${cols}</main></body></html>`;
+<main>${cols}</main></div></body></html>`;
 }
 
 const makeSegment = (
-  segmentId: string,
-  kind: CommuteAudioSegment['kind'],
-  title: string,
-  rawText: string,
+  segmentId: string, kind: CommuteAudioSegment['kind'], title: string, rawText: string,
   extra?: Pick<CommuteAudioSegment, 'sourceFactId' | 'conceptId'>,
 ): CommuteAudioSegment => {
   const spokenText = verbalizeToSpokenChinese(rawText);
@@ -220,72 +285,61 @@ const makeSegment = (
 
 export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudioBriefing {
   const goalPhrase = input.goalText ? `围绕你当前的目标「${verbalizeToSpokenChinese(input.goalText)}」` : '顺着你最近的学习节奏';
-  const seed = `${input.day}|${input.goalText ?? ''}|${(input.mistakeCrystals ?? []).map(c => c.factId ?? c.rule).join(',')}|${(input.weakTopics ?? []).map(t => t.id).join(',')}`;
+  const taperTopics = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((title, i) => ({
+    id: `taper-pocket-${i + 1}`, title, summary: '回想上次失分的那一步，用一句话记住下次读题前的检查动作',
+  }));
+  const mergedTopics = [...taperTopics, ...(input.weakTopics ?? [])]
+    .filter((t, i, arr) => arr.findIndex(x => x.title.trim() === t.title.trim()) === i);
+  const seed = [
+    input.day, input.goalText ?? '',
+    (input.mistakeCrystals ?? []).map(c => c.factId ?? c.rule).join(','),
+    mergedTopics.map(t => t.id).join(','),
+  ].join('|');
   const episode = episodePrefix(input.day, seed);
   const walkthroughs: CommuteAudioSegment[] = [];
 
   for (const [idx, c] of (input.mistakeCrystals ?? []).slice(0, 3).entries()) {
-    walkthroughs.push(
-      makeSegment(
-        `${episode}:seg-crystal-${idx + 1}`,
-        'crystal_walkthrough',
-        `错因串讲 ${idx + 1}`,
-        `第 ${idx + 1} 段，错因提醒与思路串讲。最近你在这一类题里反复踩过一个细小转折：${c.rule}。在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。`,
-        c.factId ? { sourceFactId: c.factId } : undefined,
-      ),
-    );
+    walkthroughs.push(makeSegment(
+      `${episode}:seg-crystal-${idx + 1}`, 'crystal_walkthrough', `错因串讲 ${idx + 1}`,
+      `第 ${idx + 1} 段，错因提醒与思路串讲。最近你在这一类题里反复踩过一个细小转折：${c.rule}。在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。`,
+      c.factId ? { sourceFactId: c.factId } : undefined,
+    ));
   }
-  for (const [idx, t] of (input.weakTopics ?? []).slice(0, Math.max(0, 4 - walkthroughs.length)).entries()) {
+  for (const [idx, t] of mergedTopics.slice(0, Math.max(0, 4 - walkthroughs.length)).entries()) {
     const cleanTitle = verbalizeToSpokenChinese(t.title);
     const summary = t.summary || '先回想它最核心的前提条件，再想想一个最容易混淆的边界例子';
-    walkthroughs.push(
-      makeSegment(
-        `${episode}:seg-topic-${idx + 1}`,
-        'crystal_walkthrough',
-        `思路串讲 · ${cleanTitle.slice(0, 18)}`,
-        `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
-        { conceptId: t.id },
-      ),
-    );
+    walkthroughs.push(makeSegment(
+      `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough', `思路串讲 · ${cleanTitle.slice(0, 18)}`,
+      `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
+      { conceptId: t.id },
+    ));
   }
   if (!walkthroughs.length) {
-    walkthroughs.push(
-      makeSegment(
-        `${episode}:seg-topic-1`,
-        'crystal_walkthrough',
-        '今日课前轻预热',
-        `今天没有积压的急迫错题，我们轻松给「${input.activeTopic || '今天要上的那一节课'}」做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
-      ),
-    );
+    walkthroughs.push(makeSegment(
+      `${episode}:seg-topic-1`, 'crystal_walkthrough', '今日课前轻预热',
+      `今天没有积压的急迫错题，我们轻松给「${input.activeTopic || '今天要上的那一节课'}」做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
+    ));
   }
 
   const segments: CommuteAudioSegment[] = [
     makeSegment(
-      `${episode}:seg-intro`,
-      'intro',
-      '开场定调 · 只听不考',
+      `${episode}:seg-intro`, 'intro', '开场定调 · 只听不考',
       `早上好，今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约五分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`,
     ),
     ...walkthroughs,
     makeSegment(
-      `${episode}:seg-closing`,
-      'closing',
-      '温和收尾',
+      `${episode}:seg-closing`, 'closing', '温和收尾',
       '好啦，今天的五分钟通勤串讲就到这里。刚才记下来的标记已经安静躺在你的整理夹里，路上放空一会儿，到了教室或书桌前按自己的节奏慢慢开始就行。',
     ),
   ];
   return {
-    version: 'commute-audio@2',
-    mode: 'calm_spoken_briefing',
-    zeroPressure: true,
+    version: 'commute-audio@2', mode: 'calm_spoken_briefing', zeroPressure: true,
     totalEstimatedSec: segments.reduce((s, seg) => s + seg.estimatedSec, 0),
     totalChars: segments.reduce((s, seg) => s + seg.spokenText.length, 0),
     segments,
     mediaSession: {
-      title: `5 分钟通勤串讲 · ${input.day}`,
-      artist: 'Mangekyō 私人教研团',
-      album: '只听不考 · 通勤简报',
-      bookmarkActionLabel: '记一下这里',
+      title: `5 分钟通勤串讲 · ${input.day}`, artist: 'Mangekyō 私人教研团',
+      album: '只听不考 · 通勤简报', bookmarkActionLabel: '记一下这里',
     },
   };
 }

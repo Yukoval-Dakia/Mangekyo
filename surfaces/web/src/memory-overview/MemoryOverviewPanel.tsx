@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { formatLearnerError, requestId } from '../api';
 import { latestKey, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
@@ -19,6 +19,26 @@ import type {
 } from './types';
 
 const MEMORY_CHANGE_KEY = 'mangekyo:memory-change';
+const PLAYBOOK_STATUS = {
+  verified: { tone: 'sage' as const, label: '已实证有效' },
+  anti_pattern: { tone: 'danger' as const, label: '反面教训' },
+};
+
+function removeMemoryFromState(prev: MemoryOverviewState, id: string): MemoryOverviewState {
+  if (prev.status !== 'ready' || !prev.data.memoryNetwork) return prev;
+  const net = prev.data.memoryNetwork;
+  return {
+    status: 'ready',
+    data: {
+      ...prev.data,
+      memoryNetwork: {
+        ...net,
+        directives: { ...net.directives, items: net.directives.items.filter(item => item.id !== id) },
+        heldIds: net.heldIds.filter(heldId => heldId !== id),
+      },
+    },
+  };
+}
 
 function GardeningHealthBar({ health, onOpenLog }: { health: GardeningHealth | undefined; onOpenLog: () => void }) {
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -75,12 +95,20 @@ function StatusDrawer(p: {
   onNavigate?: ((href: string) => void) | undefined;
 }) {
   const totalOmissions = p.network.keypointOmissions.reduce((sum, item) => sum + item.count, 0);
+  const calibrationText = p.calibration.status === 'available'
+    ? `共 ${p.calibration.totalReconciliations} 次核对，命中 ${p.calibration.confirmed} 次，落空 ${p.calibration.missed} 次。`
+    : '还没有可核对的记录。';
   const rows: readonly [string, string][] = [
     ['近期更正', `${p.network.recentActivity.corrections} 条已生效`],
     ['近期遗忘', `${p.network.recentActivity.forgotten} 条已生效`],
     ['覆盖范围', `涉及 ${p.network.graph.nodeCount} 个知识点、${p.network.graph.edgeCount} 条关联`],
     ['未带入', `${totalOmissions} 项按权限、时效或长度自动省略`],
   ];
+  const openErasure = (e: MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (!p.onNavigate) return;
+    handleInternalLinkClick(e, href, p.onNavigate, false);
+    p.onClose();
+  };
   return (
     <SideSheet open={p.open} onClose={p.onClose} title="记忆与整理记录" mobileMode="bottom-sheet">
       <dl className="mn-status-dl">
@@ -92,24 +120,13 @@ function StatusDrawer(p: {
               const href = `/materials/saved/${id}`;
               return (
                 <div key={id}>
-                  <a href={href} onClick={e => {
-                    if (!p.onNavigate) return;
-                    handleInternalLinkClick(e, href, p.onNavigate, false);
-                    p.onClose();
-                  }}>{blocked ? '在线访问已阻断，清理待确认' : '等待删除确认'}</a>
+                  <a href={href} onClick={e => openErasure(e, href)}>{blocked ? '在线访问已阻断，清理待确认' : '等待删除确认'}</a>
                 </div>
               );
             }) : '当前设备没有待确认的删除请求。'}
           </dd>
         </div>
-        <div>
-          <dt>判断核对</dt>
-          <dd>
-            {p.calibration.status === 'available'
-              ? `共 ${p.calibration.totalReconciliations} 次核对，命中 ${p.calibration.confirmed} 次，落空 ${p.calibration.missed} 次。`
-              : '还没有可核对的记录。'}
-          </dd>
-        </div>
+        <div><dt>判断核对</dt><dd>{calibrationText}</dd></div>
         {p.gardening && p.gardening.recent.length > 0 && (
           <div className="mn-gardening-log">
             <dt>最近自动整理</dt>
@@ -147,10 +164,7 @@ function CalibrationScorecardCard({
   return (
     <SurfaceCard as="section" className="mn-cal-card" aria-labelledby="mn-cal-title">
       <div className="mn-section-head">
-        <div>
-          <h2 id="mn-cal-title">AI 预测校准成绩单</h2>
-          <p className="mn-sub">{summary.headline}</p>
-        </div>
+        <div><h2 id="mn-cal-title">AI 预测校准成绩单</h2><p className="mn-sub">{summary.headline}</p></div>
         {summary.sampleCount > 0 && <Chip tone="sage">{summary.sampleCount} 次独立复测对账</Chip>}
       </div>
       {summary.bars.length > 0 && (
@@ -159,14 +173,12 @@ function CalibrationScorecardCard({
             <li key={bar.label} className="mn-cal-row">
               <span className="mn-cal-label">{bar.label}（{bar.count}次）</span>
               <div className="mn-cal-tracks">
-                <div className="mn-cal-track">
-                  <span className="mn-cal-bar-pred" style={{ width: `${bar.predictedPct}%` }} />
-                  <span className="mn-cal-val">系统预测 {bar.predictedPct}%</span>
-                </div>
-                <div className="mn-cal-track">
-                  <span className="mn-cal-bar-obs" style={{ width: `${bar.observedPct}%` }} />
-                  <span className="mn-cal-val">实际做对 {bar.observedPct}%</span>
-                </div>
+                {([['pred', '系统预测', bar.predictedPct], ['obs', '实际做对', bar.observedPct]] as const).map(([cls, lbl, pct]) => (
+                  <div key={cls} className="mn-cal-track">
+                    <span className={`mn-cal-bar-${cls}`} style={{ width: `${pct}%` }} />
+                    <span className="mn-cal-val">{lbl} {pct}%</span>
+                  </div>
+                ))}
               </div>
             </li>
           ))}
@@ -194,12 +206,10 @@ function QuietMasteryMirrorCard({
   }
   const { card } = mirror;
   const sides = [
-    { key: 'past', cls: '', tag: `当时卡壳 · ${card.past.occurredAt.slice(0, 10)}`, text: card.past.stuckExcerpt,
-      href: card.past.href ? memoryReturnHref(card.past.href) : undefined, cta: '回看原题' },
-    { key: 'now', cls: ' is-now', tag: `如今独立走通 · ${card.present.occurredAt.slice(0, 10)}`,
-      text: card.present.independentStepExcerpt,
-      href: card.present.href ? memoryReturnHref(card.present.href) : undefined, cta: '查看本次作答' },
-  ];
+    ['past', '', `当时卡壳 · ${card.past.occurredAt.slice(0, 10)}`, card.past.stuckExcerpt, card.past.href, '回看原题'],
+    ['now', ' is-now', `如今独立走通 · ${card.present.occurredAt.slice(0, 10)}`,
+      card.present.independentStepExcerpt, card.present.href, '查看本次作答'],
+  ] as const;
   return (
     <SurfaceCard as="section" className="mn-mirror-card" aria-labelledby="mn-mirror-title">
       <div className="mn-section-head">
@@ -207,17 +217,18 @@ function QuietMasteryMirrorCard({
         <span className="mn-muted">{card.past.weeksAgoLabel}</span>
       </div>
       <div className="mn-mirror-pair">
-        {sides.map(side => (
-          <div key={side.key} className={`mn-mirror-side${side.cls}`}>
-            <span className="mn-tag">{side.tag}</span>
-            <p>{side.text}</p>
-            {side.href && (
-              <a href={side.href} onClick={e => { if (onNavigate) handleInternalLinkClick(e, side.href!, onNavigate, false); }}>
-                {side.cta}
-              </a>
-            )}
-          </div>
-        ))}
+        {sides.map(([key, cls, tag, text, rawHref, cta]) => {
+          const href = rawHref ? memoryReturnHref(rawHref) : undefined;
+          return (
+            <div key={key} className={`mn-mirror-side${cls}`}>
+              <span className="mn-tag">{tag}</span>
+              <p>{text}</p>
+              {href && (
+                <a href={href} onClick={e => { if (onNavigate) handleInternalLinkClick(e, href, onNavigate, false); }}>{cta}</a>
+              )}
+            </div>
+          );
+        })}
       </div>
     </SurfaceCard>
   );
@@ -226,14 +237,17 @@ function QuietMasteryMirrorCard({
 function WeaknessMetacogDigest({
   weakness, metacognitive, examDecay,
 }: {
-  weakness: WeaknessSummaryView | undefined;
-  metacognitive: MetacognitivePatternsView | undefined;
+  weakness: WeaknessSummaryView | undefined; metacognitive: MetacognitivePatternsView | undefined;
   examDecay: ExamDecayView | undefined;
 }) {
   const habits = metacognitive?.metacognitiveHabits ?? [];
   const alerts = metacognitive?.masteryIllusionAlerts ?? [];
   const hasWeak = weakness?.status === 'ready';
   if (!hasWeak && !habits.length && !alerts.length && !examDecay?.calmShieldNotice) return null;
+  const extraLists = [
+    habits.slice(0, 2).map(h => <li key={h.id}><strong>{h.label}</strong>：{h.preStartHint}（{h.confidenceNote}）</li>),
+    alerts.slice(0, 2).map(a => <li key={a.id}>高把握失误提醒：{a.counterexampleTarget}</li>),
+  ];
   return (
     <SurfaceCard as="section" className="mn-digest" aria-label="失分环节与元认知线索">
       {examDecay?.calmShieldNotice && <p className="mn-muted">{examDecay.calmShieldNotice}</p>}
@@ -247,16 +261,7 @@ function WeaknessMetacogDigest({
           )}
         </div>
       )}
-      {habits.length > 0 && (
-        <ul className="mn-extra-misconceptions">
-          {habits.slice(0, 2).map(h => <li key={h.id}><strong>{h.label}</strong>：{h.preStartHint}（{h.confidenceNote}）</li>)}
-        </ul>
-      )}
-      {alerts.length > 0 && (
-        <ul className="mn-extra-misconceptions">
-          {alerts.slice(0, 2).map(a => <li key={a.id}>高把握失误提醒：{a.counterexampleTarget}</li>)}
-        </ul>
-      )}
+      {extraLists.map((items, idx) => items.length > 0 && <ul key={idx} className="mn-extra-misconceptions">{items}</ul>)}
     </SurfaceCard>
   );
 }
@@ -277,14 +282,17 @@ export function MemoryOverviewPanel({
   const [composeDirectiveSignal, setComposeDirectiveSignal] = useState(() => (wantNewDirective ? 1 : 0));
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [undoNotice, setUndoNotice] = useState<{ ok: boolean; title: string } | null>(null);
-  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (!wantNewDirective) return;
     setActiveLane('rules');
     setComposeDirectiveSignal(n => n + 1);
   }, [wantNewDirective]);
-  useEffect(() => () => { if (undoTimer.current) clearTimeout(undoTimer.current); }, []);
+  useEffect(() => {
+    if (!undoNotice) return;
+    const t = setTimeout(() => setUndoNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [undoNotice]);
 
   const reload = useCallback(() => setReloadKey(k => k + 1), []);
   const changed = useCallback(() => {
@@ -332,18 +340,17 @@ export function MemoryOverviewPanel({
   const network = state.status === 'ready' ? state.data.memoryNetwork : undefined;
   const heldIds = useMemo(() => new Set(network?.heldIds), [network?.heldIds]);
 
-  const runSpec = useCallback(async (spec: MemoryActionSpec, text?: string) => {
-    await runActionSpec({ ...spec, body: { ...spec.body, ...(text ? { text } : {}), requestId: requestId() } });
+  const runAndRefresh = useCallback(async (work: Promise<unknown>) => {
+    await work;
     changed();
   }, [changed]);
-  const masteredMute = useCallback(async (id: string) => {
-    await postMasteredMute(id);
-    changed();
-  }, [changed]);
-  const toggleHold = useCallback(async (id: string, held: boolean) => {
-    await postMemoryHold(id, held);
-    changed();
-  }, [changed]);
+  const runSpec = useCallback(
+    (spec: MemoryActionSpec, text?: string) =>
+      runAndRefresh(runActionSpec({ ...spec, body: { ...spec.body, ...(text ? { text } : {}), requestId: requestId() } })),
+    [runAndRefresh],
+  );
+  const masteredMute = useCallback((id: string) => runAndRefresh(postMasteredMute(id)), [runAndRefresh]);
+  const toggleHold = useCallback((id: string, held: boolean) => runAndRefresh(postMemoryHold(id, held)), [runAndRefresh]);
 
   const forgetWithUndo = useCallback(async (spec: MemoryActionSpec, id: string) => {
     let snapshot: MemoryOverviewState | null = null;
@@ -352,24 +359,7 @@ export function MemoryOverviewPanel({
       successMessage: receipt => (receipt?.memory?.undo_token ? '这条记忆已移出同伴参考，可撤回（⌘Z）。' : '这条记忆已移出同伴参考。'),
       errorMessage: err => formatLearnerError(err, '暂时无法移出这条记忆，已恢复原状态。'),
       undoLabel: '撤回',
-      applyOptimistic: () => {
-        setState(prev => {
-          snapshot = prev;
-          if (prev.status !== 'ready' || !prev.data.memoryNetwork) return prev;
-          const net = prev.data.memoryNetwork;
-          return {
-            status: 'ready',
-            data: {
-              ...prev.data,
-              memoryNetwork: {
-                ...net,
-                directives: { ...net.directives, items: net.directives.items.filter(item => item.id !== id) },
-                heldIds: net.heldIds.filter(heldId => heldId !== id),
-              },
-            },
-          };
-        });
-      },
+      applyOptimistic: () => setState(prev => ((snapshot = prev), removeMemoryFromState(prev, id))),
       rollback: () => { if (snapshot) setState(snapshot); },
       execute: () => runActionSpec({ ...spec, body: { ...spec.body, requestId: requestId() } }) as Promise<{
         id?: string; memory?: { undo_token?: string };
@@ -402,27 +392,20 @@ export function MemoryOverviewPanel({
     }
   }, [changed]);
 
-  useEffect(() => {
-    if (!undoNotice) return;
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    undoTimer.current = setTimeout(() => setUndoNotice(null), 4000);
-  }, [undoNotice]);
-
   const hypothesisActions = useMemo(() => new Map((network?.manageActions ?? []).map(item => [item.id, item.actions])), [network]);
   const gardening = state.status === 'ready' ? state.data.gardening : undefined;
-  const hasActivity = Boolean(
-    network && (network.recentActivity.corrections + network.recentActivity.forgotten > 0 || gardening?.recent.length),
-  );
+  const recentCount = network ? network.recentActivity.corrections + network.recentActivity.forgotten : 0;
+  const hasActivity = Boolean(network && (recentCount > 0 || gardening?.recent.length));
   const erasures = useMemo(() => pendingErasures().map(id => ({ id, blocked: readErasure(id)?.receipt?.blocked === true })), [reloadKey]);
 
   const sourceLinks = useMemo(() => {
     const map = new Map<string, { href: string; label: string }>();
-    if (network?.directives.goal) {
-      map.set(network.directives.goal.witnessId, { href: `#mn-node-${network.directives.goal.witnessId}`, label: '当前目标' });
-    }
+    const goalId = network?.directives.goal?.witnessId;
+    if (goalId) map.set(goalId, { href: `#mn-node-${goalId}`, label: '当前目标' });
     for (const item of network?.directives.items ?? []) {
       map.set(item.id, { href: `#mn-node-${item.id}`, label: item.kind === 'refusal' ? '明确拒绝' : '学习偏好' });
     }
+    const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost';
     for (const thread of network?.threads ?? []) {
       if (thread.status === 'unknown') continue;
       const node = { href: `#mn-node-${thread.conceptId}`, label: thread.title };
@@ -430,7 +413,6 @@ export function MemoryOverviewPanel({
       for (const item of thread.misconceptions) map.set(item.id, node);
       for (const attempt of thread.attempts) {
         if (!attempt.href) continue;
-        const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost';
         const id = new URL(attempt.href, origin).searchParams.get('attempt');
         if (id) map.set(id, { href: memoryReturnHref(attempt.href), label: '原题作答' });
       }
@@ -442,6 +424,7 @@ export function MemoryOverviewPanel({
     hypothesisActions, onNavigate, onToggleHold: toggleHold, onMasteredMute: masteredMute,
     onToggleSticky: runSpec, onCorrect: runSpec, onForget: forgetWithUndo,
   };
+  const showLane = (lane: 'rules' | 'growth' | 'playbooks') => activeLane === 'all' || activeLane === lane;
 
   return (
     <section className="memory-network mn" aria-labelledby={hideHeading ? undefined : 'memory-network-title'}>
@@ -453,7 +436,7 @@ export function MemoryOverviewPanel({
           </div>
           {(hasActivity || erasures.length > 0) && network && (
             <Button variant="tonal" size="sm" onClick={() => setDrawerOpen(true)}>
-              {hasActivity ? `近 7 天 ${network.recentActivity.corrections + network.recentActivity.forgotten} 条更新` : '查看状态记录'}
+              {hasActivity ? `近 7 天 ${recentCount} 条更新` : '查看状态记录'}
             </Button>
           )}
         </header>
@@ -489,13 +472,13 @@ export function MemoryOverviewPanel({
               ]}
             />
           </div>
-          {(activeLane === 'all' || activeLane === 'rules') && (
+          {showLane('rules') && (
             <GoalsPrefsSection
               directives={network.directives} composeDirectiveSignal={composeDirectiveSignal} onCorrect={runSpec}
               onForget={forgetWithUndo} onChanged={changed} onToggleHold={toggleHold} onNavigate={onNavigate}
             />
           )}
-          {(activeLane === 'all' || activeLane === 'growth') && (
+          {showLane('growth') && (
             <>
               <WeaknessMetacogDigest
                 weakness={state.data.weaknessSummary} metacognitive={state.data.metacognitivePatterns} examDecay={state.data.examDecay}
@@ -508,33 +491,35 @@ export function MemoryOverviewPanel({
               <UnknownsSection unknowns={network.unknowns} />
             </>
           )}
-          {(activeLane === 'all' || activeLane === 'playbooks') && (
+          {showLane('playbooks') && (
             <section className="mn-playbooks" aria-labelledby="mn-playbooks-title">
               <div className="mn-section-head"><h2 id="mn-playbooks-title">对我有用的讲法</h2></div>
               {state.data.lanes?.playbooks.length ? (
                 <div className="mn-playbook-grid">
-                  {state.data.lanes.playbooks.map(pb => (
-                    <SurfaceCard key={pb.id} as="article" className={`mn-playbook-card ${pb.held ? 'is-held' : ''}`}>
-                      <header className="mn-thread-head">
-                        <h3>{pb.strategyId}</h3>
-                        <div className="mn-badges">
-                          <Chip tone={pb.status === 'verified' ? 'sage' : pb.status === 'anti_pattern' ? 'danger' : 'neutral'}>
-                            {pb.status === 'verified' ? '已实证有效' : pb.status === 'anti_pattern' ? '反面教训' : '候选讲法'}
-                          </Chip>
-                          <Chip tone="neutral">{pb.provenanceLabel}</Chip>
+                  {state.data.lanes.playbooks.map(pb => {
+                    const meta = pb.status === 'verified' || pb.status === 'anti_pattern'
+                      ? PLAYBOOK_STATUS[pb.status] : { tone: 'neutral' as const, label: '候选讲法' };
+                    return (
+                      <SurfaceCard key={pb.id} as="article" className={`mn-playbook-card ${pb.held ? 'is-held' : ''}`}>
+                        <header className="mn-thread-head">
+                          <h3>{pb.strategyId}</h3>
+                          <div className="mn-badges">
+                            <Chip tone={meta.tone}>{meta.label}</Chip>
+                            <Chip tone="neutral">{pb.provenanceLabel}</Chip>
+                          </div>
+                        </header>
+                        {pb.steps.length > 0 && (
+                          <ul className="mn-playbook-steps">{pb.steps.slice(0, 3).map((s, i) => <li key={i}>{s}</li>)}</ul>
+                        )}
+                        {pb.counterexamples.length > 0 && <p className="mn-muted">避坑：{pb.counterexamples.join('；')}</p>}
+                        <div className="mn-keypoint-actions">
+                          <Button variant="text" size="sm" aria-pressed={pb.held} onClick={() => void toggleHold(pb.id, !pb.held)}>
+                            {pb.held ? '恢复带入' : '🚫 暂不带入'}
+                          </Button>
                         </div>
-                      </header>
-                      {pb.steps.length > 0 && (
-                        <ul className="mn-playbook-steps">{pb.steps.slice(0, 3).map((s, i) => <li key={i}>{s}</li>)}</ul>
-                      )}
-                      {pb.counterexamples.length > 0 && <p className="mn-muted">避坑：{pb.counterexamples.join('；')}</p>}
-                      <div className="mn-keypoint-actions">
-                        <Button variant="text" size="sm" aria-pressed={pb.held} onClick={() => void toggleHold(pb.id, !pb.held)}>
-                          {pb.held ? '恢复带入' : '🚫 暂不带入'}
-                        </Button>
-                      </div>
-                    </SurfaceCard>
-                  ))}
+                      </SurfaceCard>
+                    );
+                  })}
                 </div>
               ) : <p className="mn-empty">完成更多带复盘的练习后，经实证有效的讲法会自动沉淀到这里。</p>}
             </section>

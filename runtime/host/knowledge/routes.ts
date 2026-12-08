@@ -335,12 +335,15 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       };
     });
     get('/api/today/open', (_p, url) => organizer.open(url.searchParams));
-    post('/api/today/(rules|goal)', async (input, [k], _req, res) => {
+    const withWatermark = async <T>(input: Record<string, unknown>, res: { setHeader(k: string, v: string): unknown }, fn: (wm?: string) => Promise<T>) => {
       const wm = optWatermark(input);
-      const result = await organizer[k === 'rules' ? 'rule' : 'goal'](input, wm);
+      const result = await fn(wm);
       if (wm !== undefined) res.setHeader('X-Deletion-Watermark', wm);
       return result;
-    });
+    };
+    post('/api/today/(rules|goal)', (input, [k], _req, res) =>
+      withWatermark(input, res, wm => organizer[k === 'rules' ? 'rule' : 'goal'](input, wm)),
+    );
     offline('/api/today/submit', (input, wm) => organizer.submit(input, wm));
     kit.raw('GET', '/api/today/pocket-cheatsheet', async (_req, res, _p, url) => {
       const result = await organizer.pocketCheatsheet(url.searchParams);
@@ -348,13 +351,18 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }).end(result.html);
       else sendJson(res, 200, result.data);
     });
+    post('/api/today/pocket-cheatsheet/reconcile', (input, _p, _req, res) =>
+      withWatermark(input, res, wm => organizer.reconcilePocketCheatsheet(input, wm)),
+    );
     get('/api/today/commute-audio', (_p, url) => organizer.commuteAudio(url.searchParams));
     get('/api/organizer/index', async () => {
       const { tasks, notes } = await organizer.snapshot(false);
       return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };
     });
     get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
-    post('/api/organizer/(tasks|notes)', (input, [k]) => organizer[k === 'tasks' ? 'task' : 'note'](input));
+    post('/api/organizer/(tasks|notes)', (input, [k], _req, res) =>
+      k === 'tasks' ? organizer.task(input) : withWatermark(input, res, wm => organizer.note(input, wm)),
+    );
 
     post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);
     getOne('/api/materials/packet-triage/:ulid', async id => requireTriage(await packetTriage.getPacketTriage(id)));

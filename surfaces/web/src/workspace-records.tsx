@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  issueGraphQuickPaper,
-  workspaceRecordFlow,
-  type RecordFlowMasteryLevel,
-  type RecordFlowProvenance,
-  type RecordFlowView,
+  issueGraphQuickPaper, workspaceRecordFlow,
+  type RecordFlowMasteryLevel, type RecordFlowProvenance, type RecordFlowView,
 } from './api';
 import { BankPractice } from './bank-practice';
 import { ConceptReading, FixedRecord } from './concept-reading';
@@ -21,32 +18,21 @@ import './workspace-records.css';
 
 type Entry = { id: string; kind?: string; rev: number; title: string; excerpt: string; author: string };
 type Detail = Entry & {
-  type?: string;
-  category?: string;
-  teaching?: boolean;
-  text: string;
-  nextOffset: number | null;
+  type?: string; category?: string; teaching?: boolean; text: string; nextOffset: number | null;
   related?: { id: string; title: string }[];
   question?: { prompt: string; answer?: string; rubric?: string };
-  conceptVisual?: unknown;
-  purposes?: string[];
+  conceptVisual?: unknown; purposes?: string[];
 };
 
 const NAMES: Record<string, string> = {
-  question: '题目',
-  page: '教材页',
-  concept: '概念',
-  relation: '概念关系',
-  observation: '学情观察',
-  annotation: '作答批注',
+  question: '题目', page: '教材页', concept: '概念', relation: '概念关系', observation: '学情观察', annotation: '作答批注',
 };
 const MASTERY_LABELS: Record<RecordFlowMasteryLevel, string> = {
-  unknown: '待摸底',
-  fragile: '待巩固',
-  developing: '进阶中',
-  solid: '稳固',
+  unknown: '待摸底', fragile: '待巩固', developing: '进阶中', solid: '稳固',
 };
-const MASTERY_TONES: Record<RecordFlowMasteryLevel, string> = { unknown: 'neutral', fragile: 'amber', developing: 'sage', solid: 'sage' };
+const MASTERY_TONES: Record<RecordFlowMasteryLevel, string> = {
+  unknown: 'neutral', fragile: 'amber', developing: 'sage', solid: 'sage',
+};
 const ISSUED_PAPER_HREF = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}/;
 const QUICK_PAPER_KINDS = new Set(['concept', 'method', 'archetype']);
 
@@ -66,9 +52,7 @@ function useRecordFlow(id: string | undefined) {
     if (!id) return;
     const ctrl = new AbortController();
     workspaceRecordFlow(id, ctrl.signal)
-      .then(res => {
-        if (!ctrl.signal.aborted) setFlow(res);
-      })
+      .then(res => { if (!ctrl.signal.aborted) setFlow(res); })
       .catch(() => undefined);
     return () => ctrl.abort();
   }, [id]);
@@ -76,18 +60,8 @@ function useRecordFlow(id: string | undefined) {
 }
 
 function RecordSection({
-  title,
-  count,
-  ariaLabel,
-  className,
-  children,
-}: {
-  title: string;
-  count?: string;
-  ariaLabel: string;
-  className?: string;
-  children: ReactNode;
-}) {
+  title, count, ariaLabel, className, children,
+}: { title: string; count?: string; ariaLabel: string; className?: string; children: ReactNode }) {
   return (
     <section className={className ? `record-section ${className}` : 'record-section'} aria-label={ariaLabel}>
       <div className="record-section-head">
@@ -100,15 +74,13 @@ function RecordSection({
 }
 
 function ProvenanceCard({ entry }: { entry: RecordFlowProvenance }) {
-  const meta = [...new Set([relationLabel(entry.relation), recordKindLabel(entry.kind)].filter((x): x is string => Boolean(x)))].join(
-    ' · ',
-  );
+  const meta = [...new Set(
+    [relationLabel(entry.relation), recordKindLabel(entry.kind)].filter((x): x is string => Boolean(x)),
+  )].join(' · ');
   const body = (
     <>
       <div className="record-chip-row">
-        <span className="m3-chip" data-tone="sage">
-          {entry.originBadge?.trim() || '来源'}
-        </span>
+        <span className="m3-chip" data-tone="sage">{entry.originBadge?.trim() || '来源'}</span>
         {meta && <small className="record-meta">{meta}</small>}
       </div>
       <strong className="record-row-title">{entry.title}</strong>
@@ -117,14 +89,21 @@ function ProvenanceCard({ entry }: { entry: RecordFlowProvenance }) {
   );
   return (
     <li className="m3e-seg-item">
-      {entry.href ? (
-        <a className="record-row" href={entry.href}>
-          {body}
-        </a>
-      ) : (
-        <div className="record-row">{body}</div>
-      )}
+      {entry.href ? <a className="record-row" href={entry.href}>{body}</a> : <div className="record-row">{body}</div>}
     </li>
+  );
+}
+
+function ProvenanceBand({ arrow, label, items, emptyText }: {
+  arrow: string; label: string; items: readonly RecordFlowProvenance[]; emptyText?: string;
+}) {
+  return (
+    <div className="record-prov-band">
+      <p className="record-prov-label"><span aria-hidden="true">{arrow}</span> {label}</p>
+      {items.length ? (
+        <ul className="m3e-seg-list">{items.map(e => <ProvenanceCard key={e.id} entry={e} />)}</ul>
+      ) : emptyText ? <p className="record-meta">{emptyText}</p> : null}
+    </div>
   );
 }
 
@@ -132,44 +111,17 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
   const provenance = flow.provenance ?? [];
   const derived = flow.derived ?? [];
   const provTotal = provenance.length + derived.length;
+  const emptyProvText = '暂无登记的上游原件或派生来源。';
   return (
     <div className="record-flow-side" aria-label="学习证据">
       <RecordSection
-        title="数据溯源"
-        {...(provTotal ? { count: `${provTotal} 条` } : {})}
-        ariaLabel="数据溯源脉络"
-        className="record-prov-section"
+        title="数据溯源" {...(provTotal ? { count: `${provTotal} 条` } : {})}
+        ariaLabel="数据溯源脉络" className="record-prov-section"
       >
-        {!provTotal ? (
-          <p className="record-meta">暂无登记的上游原件或派生来源。</p>
-        ) : (
+        {!provTotal ? <p className="record-meta">{emptyProvText}</p> : (
           <>
-            <div className="record-prov-band">
-              <p className="record-prov-label">
-                <span aria-hidden="true">↓</span> 来源 · 从哪来
-              </p>
-              {provenance.length ? (
-                <ul className="m3e-seg-list">
-                  {provenance.map(e => (
-                    <ProvenanceCard key={e.id} entry={e} />
-                  ))}
-                </ul>
-              ) : (
-                <p className="record-meta">暂无登记的上游原件或派生来源。</p>
-              )}
-            </div>
-            {derived.length > 0 && (
-              <div className="record-prov-band">
-                <p className="record-prov-label">
-                  <span aria-hidden="true">↑</span> 下游 · 流向哪
-                </p>
-                <ul className="m3e-seg-list">
-                  {derived.map(e => (
-                    <ProvenanceCard key={e.id} entry={e} />
-                  ))}
-                </ul>
-              </div>
-            )}
+            <ProvenanceBand arrow="↓" label="来源 · 从哪来" items={provenance} emptyText={emptyProvText} />
+            {derived.length > 0 && <ProvenanceBand arrow="↑" label="下游 · 流向哪" items={derived} />}
           </>
         )}
       </RecordSection>
@@ -185,21 +137,13 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
               <li className="m3e-seg-item" key={item.id}>
                 <div className="record-row">
                   <div className="record-chip-row">
-                    {item.errorStage && (
-                      <span className="m3-chip" data-tone="amber">
-                        {errorStageLabel(item.errorStage)}
-                      </span>
-                    )}
+                    {item.errorStage && <span className="m3-chip" data-tone="amber">{errorStageLabel(item.errorStage)}</span>}
                     <span className="m3-chip">{hypothesisStatusLabel(item.status)}</span>
                     {item.supportCount > 0 && <span className="m3-chip">支持 {item.supportCount}</span>}
                     {item.contradictCount > 0 && <span className="m3-chip">反驳 {item.contradictCount}</span>}
                   </div>
                   <span className="record-row-text">{item.summary}</span>
-                  {item.evidenceHref && (
-                    <a className="record-row-link" href={item.evidenceHref}>
-                      直达证据源
-                    </a>
-                  )}
+                  {item.evidenceHref && <a className="record-row-link" href={item.evidenceHref}>直达证据源</a>}
                 </div>
               </li>
             ))}
@@ -218,9 +162,7 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
                     <span
                       className="m3-chip"
                       data-tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}
-                    >
-                      {attemptVerdictLabel(a.verdict)}
-                    </span>
+                    >{attemptVerdictLabel(a.verdict)}</span>
                     {a.errorStage && <span className="m3-chip">{errorStageLabel(a.errorStage)}</span>}
                     {a.scoreText && <span className="m3-chip">{a.scoreText}</span>}
                   </div>
@@ -238,18 +180,14 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
             {flow.graphNeighbors.map(n => (
               <li className="m3e-seg-item" key={n.id + ':' + n.direction}>
                 <a className="record-neighbor" href={n.href}>
-                  <span className="m3-chip" aria-hidden="true">
-                    {n.direction === 'in' ? '前置' : '延伸'}
-                  </span>
+                  <span className="m3-chip" aria-hidden="true">{n.direction === 'in' ? '前置' : '延伸'}</span>
                   <span className="record-neighbor-body">
                     <strong className="record-row-title">{n.title}</strong>
                     <small className="record-meta">
                       {[recordKindLabel(n.kind), relationLabel(n.relation)].filter((x): x is string => Boolean(x)).join(' · ')}
                     </small>
                   </span>
-                  <span className="record-meta" aria-hidden="true">
-                    {n.direction === 'in' ? '→' : '↗'}
-                  </span>
+                  <span className="record-meta" aria-hidden="true">{n.direction === 'in' ? '→' : '↗'}</span>
                 </a>
               </li>
             ))}
@@ -277,16 +215,8 @@ function FlowPanel({ flow }: { flow: RecordFlowView }) {
 }
 
 function NextActionsBar({
-  flow,
-  title,
-  item,
-  onNavigate,
-}: {
-  flow: RecordFlowView;
-  title: string;
-  item?: Detail | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-}) {
+  flow, title, item, onNavigate,
+}: { flow: RecordFlowView; title: string; item?: Detail | undefined; onNavigate?: ((href: string) => void) | undefined }) {
   const [issuing, setIssuing] = useState(false);
   const [notice, setNotice] = useState('');
   const busyRef = useRef(false);
@@ -305,10 +235,7 @@ function NextActionsBar({
     setNotice('');
     try {
       const result = await issueGraphQuickPaper(flow.identity.id);
-      if (result.kind === 'paper' && result.href) {
-        navigateHref(result.href, onNavigate);
-        return;
-      }
+      if (result.kind === 'paper' && result.href) return navigateHref(result.href, onNavigate);
       setNotice(result.reason ?? '该知识点尚未收录可自测题，可以先看看概念脉络或交入练习。');
     } catch {
       setNotice('抽题暂时没有成功，可以打开概念脉络或稍后再试。');
@@ -323,41 +250,31 @@ function NextActionsBar({
       {notice && <Banner tone="sage">{notice}</Banner>}
       <div className="record-action-bar" role="group" aria-label="学习操作">
         {actions.map(action => {
+          const key = action.kind + action.href;
           if (action.kind === 'ask_companion') {
             return (
               <button
-                type="button"
-                className={practice ? 'tonal-button' : 'primary-button'}
-                key={action.kind + action.href}
+                type="button" className={practice ? 'tonal-button' : 'primary-button'} key={key}
                 onClick={() => {
                   const currentObject = currentObjectOf(item);
                   citeToCompanionDrawer({
-                    title,
-                    text: firstMisconception ? `错因：${firstMisconception}` : title,
-                    focusLabel: title,
-                    ...(currentObject ? { currentObject } : {}),
+                    title, text: firstMisconception ? `错因：${firstMisconception}` : title,
+                    focusLabel: title, ...(currentObject ? { currentObject } : {}),
                   });
                 }}
-              >
-                问同伴
-              </button>
+              >问同伴</button>
             );
           }
           if (action.kind === 'practice' && QUICK_PAPER_KINDS.has(flow.identity.kind) && !ISSUED_PAPER_HREF.test(action.href)) {
             return (
               <button
-                type="button"
-                className="m3-btn m3-btn--filled m3-btn--sm"
-                key={action.kind + action.href}
-                disabled={issuing}
+                type="button" className="m3-btn m3-btn--filled m3-btn--sm" key={key} disabled={issuing}
                 onClick={() => void quickPaper()}
-              >
-                {issuing ? '正在组题…' : concept ? '做一道关联题' : action.label}
-              </button>
+              >{issuing ? '正在组题…' : concept ? '做一道关联题' : action.label}</button>
             );
           }
           return (
-            <a className={action.kind === 'practice' ? 'primary-button' : 'text-button'} key={action.kind + action.href} href={action.href}>
+            <a className={action.kind === 'practice' ? 'primary-button' : 'text-button'} key={key} href={action.href}>
               {concept && action.kind === 'practice' ? '做一道关联题' : action.label}
             </a>
           );
@@ -372,14 +289,11 @@ export function WorkspaceLibrary() {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState('');
   const [kind, setKind] = useState(() => new URLSearchParams(location.search).get('kind') ?? '');
-  const resource = useResource<{ items: Entry[]; nextCursor: string | null }>(
-    `/workspace/access?category=entry&kind=${encodeURIComponent(kind)}&query=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`,
-  );
+  const accessParams = new URLSearchParams({ category: 'entry', kind, query, cursor });
+  const resource = useResource<{ items: Entry[]; nextCursor: string | null }>(`/workspace/access?${accessParams}`);
   return (
     <>
-      <PageTitle title="同伴工作区">
-        <a className="text-button" href="/materials">返回材料</a>
-      </PageTitle>
+      <PageTitle title="同伴工作区"><a className="text-button" href="/materials">返回材料</a></PageTitle>
       <form
         className="library-actions workspace-search-form"
         onSubmit={e => {
@@ -402,11 +316,7 @@ export function WorkspaceLibrary() {
             }}
           >
             <option value="">全部</option>
-            {Object.entries(NAMES).map(([v, label]) => (
-              <option value={v} key={v}>
-                {label}
-              </option>
-            ))}
+            {Object.entries(NAMES).map(([v, label]) => <option value={v} key={v}>{label}</option>)}
           </select>
         </label>
         <button type="submit" className="tonal-button workspace-search-submit">查找</button>
@@ -416,23 +326,15 @@ export function WorkspaceLibrary() {
         {resource.data?.items.map(item => (
           <li key={item.id}>
             <small>{NAMES[item.kind ?? ''] ?? '记录'}</small>
-            <div>
-              <a href={'/materials/records/' + item.id}>{item.title}</a>
-            </div>
+            <div><a href={'/materials/records/' + item.id}>{item.title}</a></div>
             <p>{item.excerpt}</p>
           </li>
         ))}
       </ul>
       {resource.data?.items.length === 0 && <p>没有找到对应的学习条目。</p>}
-      {cursor && (
-        <button className="text-button" onClick={() => setCursor('')}>
-          返回第一页
-        </button>
-      )}
+      {cursor && <button className="text-button" onClick={() => setCursor('')}>返回第一页</button>}
       {resource.data?.nextCursor && (
-        <button className="text-button" onClick={() => setCursor(resource.data!.nextCursor!)}>
-          下一页
-        </button>
+        <button className="text-button" onClick={() => setCursor(resource.data!.nextCursor!)}>下一页</button>
       )}
     </>
   );
@@ -467,9 +369,7 @@ function CurrentRecord({ id }: { id: string }) {
   return (
     <div className="record-flow">
       <PageTitle title={item?.title ?? '学习记录'}>
-        <a className="text-button" href="/materials/workspace">
-          返回同伴工作区
-        </a>
+        <a className="text-button" href="/materials/workspace">返回同伴工作区</a>
       </PageTitle>
       <ReadState resource={resource} />
       {item && (
@@ -485,40 +385,21 @@ function CurrentRecord({ id }: { id: string }) {
             {item.type === 'content.asset' && item.kind === 'question' && item.teaching && (
               <BankPractice key={`${item.id}:${item.rev}`} source={{ id: item.id, rev: item.rev }} />
             )}
-            {item.question && (
-              <button type="button" className="tonal-button" onClick={preparePaper}>
-                用这道题组卷
-              </button>
-            )}
+            {item.question && <button type="button" className="tonal-button" onClick={preparePaper}>用这道题组卷</button>}
             <MathText text={item.text} />
             {item.conceptVisual ? <ConceptVisualStage enhancement={item.conceptVisual} object={{ id: item.id, rev: item.rev }} /> : null}
             {!!item.related?.length && (
               <ul className="record-related-list" aria-label="关联记录">
-                {item.related.map(link => (
-                  <li key={link.id}>
-                    <a href={'/materials/records/' + link.id}>{link.title}</a>
-                  </li>
-                ))}
+                {item.related.map(link => <li key={link.id}><a href={'/materials/records/' + link.id}>{link.title}</a></li>)}
               </ul>
             )}
           </article>
           {item.kind === 'concept' && <ConceptReading conceptId={item.id} />}
           {problem && <p role="alert">{problem}</p>}
-          {offset > 0 && (
-            <button className="text-button" onClick={() => setOffset(0)}>
-              回到开头
-            </button>
-          )}
-          {item.nextOffset != null && (
-            <button className="text-button" onClick={() => setOffset(item.nextOffset!)}>
-              继续阅读
-            </button>
-          )}
+          {offset > 0 && <button className="text-button" onClick={() => setOffset(0)}>回到开头</button>}
+          {item.nextOffset != null && <button className="text-button" onClick={() => setOffset(item.nextOffset!)}>继续阅读</button>}
           <Disclosure title="来源、修订与用途">
-            <p className="muted">
-              {item.author === 'companion' ? '同伴创建' : '本人保存'}
-              {item.teaching ? ' · 可用于教学' : ''}
-            </p>
+            <p className="muted">{item.author === 'companion' ? '同伴创建' : '本人保存'}{item.teaching ? ' · 可用于教学' : ''}</p>
             {exactFlow && <FlowPanel flow={exactFlow} />}
           </Disclosure>
         </div>

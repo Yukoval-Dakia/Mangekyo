@@ -8,6 +8,7 @@ import MathText from './math-text';
 import { ArtifactView } from './presentation/ArtifactView';
 import { Banner, Button, Chip, SurfaceCard } from './ui';
 import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
+import { DignityPivotBar, SlipMisconceptionMicroProbe } from './workbook-v2/DignityPivotBar';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
@@ -194,6 +195,13 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
   );
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
+  const activeExplanationId = useMemo(() => {
+    const focused = handout.blocks.find(b => b.id === focusedBlockId && b.kind === 'explanation' && b.status !== 'skipped');
+    if (focused) return focused.id;
+    const nextUnpresented = handout.blocks.find(b => b.kind === 'explanation' && b.status === 'unpresented');
+    if (nextUnpresented) return nextUnpresented.id;
+    return [...handout.blocks].reverse().find(b => b.kind === 'explanation' && b.status !== 'skipped')?.id ?? null;
+  }, [handout.blocks, focusedBlockId]);
 
   return (
     <section className="classroom-handout-pane" aria-label="活讲义主体">
@@ -232,7 +240,15 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
           const isFrozen = archived || block.status === 'presented' || block.status === 'answered';
           const isAiUpdated = !archived && block.updatedByAiRev === handout.rev && block.status === 'unpresented';
           const distillHref = distilledLinks[block.id] ?? (block.kind !== 'question' && block.distilledToPageId ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
-          const matchedPattern = block.kind === 'explanation' ? (block.conceptId ? patternByConcept.get(block.conceptId) : faultPatterns[0]) : undefined;
+          const blockConceptId = block.kind === 'explanation' ? block.conceptId : block.kind === 'question' ? block.snapshot.conceptId : undefined;
+          const matchedPattern = blockConceptId ? patternByConcept.get(blockConceptId) : faultPatterns[0];
+          const showPivotBar = !archived && block.status !== 'skipped' && (
+            (block.kind === 'question' && block.status !== 'answered') ||
+            (block.kind === 'explanation' && block.id === activeExplanationId)
+          );
+          const showMicroProbe = block.kind === 'question' && Boolean(
+            block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
+          );
           return (
             <li
               key={block.id} id={`handout-block-${block.id}`} className="classroom-handout-item"
@@ -261,6 +277,40 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                     busy={busyBlockId === block.id} disabled={busyBlockId !== null}
                     onDraftChange={value => setDraftAnswers(prev => ({ ...prev, [block.id]: value }))}
                     onSubmit={() => void handleSubmitQuestion(block)}
+                  />
+                )}
+                {showMicroProbe && block.kind === 'question' && block.answerState && (
+                  <SlipMisconceptionMicroProbe
+                    itemId={block.id}
+                    conceptId={block.snapshot.conceptId}
+                    title={block.title}
+                    prompt={block.snapshot.prompt.slice(0, 180)}
+                    verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
+                    tenSecondCheck={matchedPattern?.anchor.tenSecondCheck}
+                    mistakeSummary={block.answerState.explanation}
+                    onRequestConceptSurgery={surgeryPrompt => onFocusBlock(block, surgeryPrompt)}
+                  />
+                )}
+                {showPivotBar && (block.kind === 'question' || block.kind === 'explanation') && (
+                  <DignityPivotBar
+                    context="classroom"
+                    compact
+                    itemId={block.id}
+                    title={block.title}
+                    prompt={block.kind === 'question' ? block.snapshot.prompt : block.markdown.slice(0, 220)}
+                    draft={block.kind === 'question' ? draftAnswers[block.id] : undefined}
+                    disabled={busyBlockId !== null}
+                    onDefer={() => {
+                      if (block.status === 'unpresented') void handleSkipUnpresented(block);
+                      else {
+                        const next = handout.blocks[index + 1];
+                        if (next) {
+                          onFocusBlock(next);
+                          document.getElementById(`handout-block-${next.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }
+                      }
+                    }}
+                    onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt)}
                   />
                 )}
                 {block.kind === 'artifact' && (

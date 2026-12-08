@@ -5,9 +5,14 @@ import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1, type ModelCompetitionOutputV1 } from '@mangekyo/kernel';
 import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
-import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './teaching-skills.ts';
+import {
+  classroomExplanationCraftGuidance, companionGenerativeUiGuidance, FEYNMAN_REBUTTAL_PHASES,
+  inferFeynmanPhase, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
+} from './teaching-skills.ts';
+import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
-import { bodyOf, deps, providerModel, watchFetch } from './test/chat.ts';
+import { bodyOf, deps, mockChat, mockSettings, model, providerModel, stubCompanionPorts, watchFetch } from './test/chat.ts';
+import { createTurnWitnessLedger } from './turn-witness.ts';
 
 const ev = { ref: 'r1', rev: 1, text: '旧答证据' };
 const compose = (signals: Parameters<typeof composeCompanionSystemPrompt>[0]['signals']) => composeCompanionSystemPrompt({ signals }, companionCrisisGuidance);
@@ -149,4 +154,116 @@ it('wakes all 6 advanced teaching crafts dynamically via production buildCompani
   expect(sealed).toContain('静默收敛');
   expect(sealed).not.toContain('教学技能·');
   expect(sealed).not.toContain('双视角对照');
+});
+
+it('runs structured 4-round Feynman rebuttal across turns and in Classroom without inflating mastery', async () => {
+  expect(FEYNMAN_REBUTTAL_PHASES).toEqual(['paraphrase', 'counterexample', 'defense', 'independent_check']);
+  for (const token of [...FEYNMAN_REBUTTAL_PHASES, 'blocksSpoiler=true', '讲解本身不给掌握度记分']) {
+    expect(teachCompanionPrompt).toContain(token);
+  }
+
+  expect(inferFeynmanPhase([], '普通提问')).toEqual({ active: false, round: 1, phase: 'paraphrase' });
+  expect(inferFeynmanPhase([], `${teachCompanionMarker}合力为零时物体保持匀速`)).toEqual({
+    active: true, round: 1, phase: 'paraphrase',
+  });
+
+  const turn1History = [
+    { role: 'user' as const, content: `[聚焦块：牛顿第一定律]\n${teachCompanionMarker}合力为零时物体保持匀速` },
+    { role: 'assistant' as const, content: `${teachCompanionMarker}我复述一下，你隐含了惯性参考系前提。随时发 ${teachCompanionExitMarker} 可退出。` },
+  ];
+  expect(inferFeynmanPhase(turn1History, '因为加速度为零所以速度不变')).toEqual({
+    active: true, round: 2, phase: 'counterexample',
+  });
+  expect(inferFeynmanPhase(turn1History, `${teachCompanionMarker}补充一下是在惯性系`)).toEqual({
+    active: true, round: 2, phase: 'counterexample',
+  });
+
+  const turn2History = [
+    ...turn1History,
+    { role: 'user', content: '那我补充必须是在惯性参考系里' },
+    { role: 'assistant', content: `${teachCompanionMarker}如果在加速电梯里呢？` },
+  ];
+  expect(inferFeynmanPhase(turn2History, '加速电梯是非惯性系，需要引入惯性力或换地面参考系')).toEqual({
+    active: true, round: 3, phase: 'defense',
+  });
+
+  const turn3History = [
+    ...turn2History,
+    { role: 'user', content: '加速电梯是非惯性系，换到地面参考系才成立' },
+    { role: 'assistant', content: `${teachCompanionMarker}这次修补到位了。` },
+  ];
+  expect(inferFeynmanPhase(turn3History, '那下一步怎么独立验证？')).toEqual({
+    active: true, round: 4, phase: 'independent_check',
+  });
+  expect(inferFeynmanPhase([...turn3History, { role: 'user', content: '再看一题' }, { role: 'assistant', content: '好' }], '继续')).toEqual({
+    active: true, round: 4, phase: 'independent_check',
+  });
+
+  expect(inferFeynmanPhase(turn2History, `${teachCompanionExitMarker} 我懂了`)).toEqual({
+    active: false, round: 1, phase: 'paraphrase',
+  });
+  expect(inferFeynmanPhase(turn2History, '【微支架·只给这一步】先提示一下这题')).toEqual({
+    active: false, round: 1, phase: 'paraphrase',
+  });
+  const afterExit = [...turn1History, { role: 'user', content: teachCompanionExitMarker }, { role: 'assistant', content: '已退出' }];
+  expect(inferFeynmanPhase(afterExit, '普通问题')).toEqual({ active: false, round: 1, phase: 'paraphrase' });
+  expect(inferFeynmanPhase(afterExit, `${teachCompanionMarker}重新讲一遍`)).toEqual({
+    active: true, round: 1, phase: 'paraphrase',
+  });
+
+  const requests = watchFetch().mockImplementation(async () =>
+    Response.json({ model: providerModel, choices: [{ message: { content: `${teachCompanionMarker}给你一个边界反例。` } }] }),
+  );
+  await runCompanionTurn('因为加速度为零所以速度不变', turn1History, undefined, deps);
+  const sentMessages = bodyOf(requests.mock.calls[0]?.[1]).messages as Array<{ role: string; content: string }>;
+  const sysText = sentMessages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+  expect(sysText).toContain(teachCompanionPrompt);
+  expect(sysText).toContain('第 2/4 轮（counterexample）');
+
+  const settings = mockSettings();
+  const basePorts = stubCompanionPorts();
+  mockChat(body => {
+    const sys = body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    expect(sys).toContain(teachCompanionPrompt);
+    expect(sys).toContain('第 1/4 轮（paraphrase）');
+    expect(body.tools.map(t => t.function.name)).not.toContain('record_observation');
+    expect(body.tools.map(t => t.function.name)).not.toContain('save_workspace');
+    return `${teachCompanionMarker}复述完毕，你的隐藏前提是什么？`;
+  });
+  const feedback = await executeCompanionTurn(
+    {
+      slotKey: 'slot-feynman-classroom',
+      slotType: 'reply',
+      submission: {
+        baseUrl: settings.baseUrl,
+        model,
+        caseId: 'companion',
+        sessionId: 'classroom-s1',
+        parentId: null,
+        answer: `${teachCompanionMarker}合力为零时速度不变`,
+        classroom: { mode: 'chat' },
+        workspaceRevision: 'workspace',
+      },
+      learningV1: false,
+      settings,
+      grants: [],
+      mcpServers: [],
+      memoryId: 'memory',
+      ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 },
+      averageSpeed: () => 1,
+      onProgress: async () => {},
+      runEffect: (step, invoke) => invoke(String(step.index)),
+      ledger: createTurnWitnessLedger({
+        slotType: 'reply',
+        toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),
+        proofKey: w => w.id,
+        canonicalKey: i => (i.kind === 'fact' ? i.id : JSON.stringify(i)),
+      }),
+    },
+    {
+      ...basePorts,
+      openWorkspace: () => ({ ...basePorts.openWorkspace(), publishedFormalArtifact: () => false }),
+    },
+  );
+  expect(feedback.message).toContain('复述完毕');
 });

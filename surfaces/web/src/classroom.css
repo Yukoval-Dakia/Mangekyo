@@ -188,10 +188,10 @@
   .smt-checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-meta); cursor: pointer; }
   .smt-checkbox input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); }
 
-  /* Classroom 2.0: 65/35 活讲义 + 随堂 AI 讲师同屏布局 */
+  /* Classroom 2.0: 60/40 活讲义 + 随堂 AI 讲师同屏布局（低至 880px 横向停靠） */
   .classroom-title-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
   .classroom-split-layout {
-    display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr); gap: 1.25rem; align-items: start; min-width: 0;
+    display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 1.25rem; align-items: start; min-width: 0;
   }
   .classroom-handout-pane { display: grid; gap: 1rem; min-width: 0; max-width: 100%; }
   .classroom-outline-rail, .classroom-copilot-pane { position: sticky; top: calc(var(--top-bar-height) + 8px); min-width: 0; }
@@ -299,7 +299,7 @@
   }
   .classroom-copilot-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
-  @media (max-width: 960px) {
+  @media (max-width: 879px) {
     .classroom-split-layout { grid-template-columns: minmax(0, 1fr); }
     .classroom-copilot-pane { position: static; max-width: 100%; }
     .classroom-copilot-card { max-height: none; min-width: 0; }

@@ -21,19 +21,20 @@ import {
 } from './aiActivity.ts';
 import { AppShell, destinations } from './AppShell.tsx';
 import { CarePauseNotice } from './CarePauseNotice.tsx';
+import { CompanionDrawer } from './CompanionDrawer.tsx';
+import { DEFAULT_SPOILER_LABEL, resolveSpoilerShield, UnifiedDeskLens } from './DeskLens.tsx';
 import {
   resolveTurnCitations,
   stripCitationsText,
   stripPendingCiteTail,
   transformCitationsToMarkdown,
 } from './inline-citations.ts';
+import { isPenScratchRoute, PenScratchLayer, shouldActivatePenScratch, strokePathD } from './PenScratchLayer.tsx';
 import { UpdateReadyBar } from './UpdateReadyBar.tsx';
+import { DESKTOP_QUERY, DialogHost } from '../ui/DialogHost.tsx';
 
-const stubChats: Resource<ChatLink[]> = {
-  data: [],
-  error: false,
-  reload() {},
-};
+const stubChats: Resource<ChatLink[]> = { data: [], error: false, reload() {} };
+const noop = () => {};
 
 const ULID_A = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const ULID_B = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
@@ -65,21 +66,10 @@ describe('AppShell navigation & product invariants', () => {
       ['/me', '我'],
     ]);
 
-    const html = renderToStaticMarkup(
-      createElement(AppShell, {
-        route: '/classroom',
-        active: '/classroom',
-        breadcrumb: ['课堂'],
-        settings: undefined,
-        chats: stubChats,
-        materials: [],
-        onNavigate() {},
-        onOpenSettings() {},
-        onSavedMaterial() {},
-        running: true,
-        children: createElement('p', null, '课堂正文'),
-      }),
-    );
+    const html = renderToStaticMarkup(createElement(AppShell, {
+      route: '/classroom', active: '/classroom', breadcrumb: ['课堂'], settings: undefined, chats: stubChats, materials: [],
+      onNavigate: noop, onOpenSettings: noop, onSavedMaterial: noop, running: true, children: createElement('p', null, '课堂正文'),
+    }));
     expect(html).toContain('href="/today"');
     expect(html).toContain('href="/classroom"');
     expect(html).toContain('aria-current="page"');
@@ -89,29 +79,100 @@ describe('AppShell navigation & product invariants', () => {
     expect(html).toContain('aria-label="交入材料"');
     expect(html).toContain('class="side-rail"');
     expect(html).toContain('class="mobile-nav"');
+    expect(html).toContain('class="mobile-capture-fab"');
+    expect(html).not.toContain('top-mobile-capture');
     expect(html).toContain('课堂正文');
   });
 
-  it('hides side-rail and mobile-nav in focus mode on paper and classroom session routes', () => {
-    const html = renderToStaticMarkup(
-      createElement(AppShell, {
-        route: `/papers/${ULID_A}`,
-        active: '/materials',
-        breadcrumb: ['材料', '试卷'],
-        settings: undefined,
-        chats: stubChats,
-        materials: [],
-        onNavigate() {},
-        onOpenSettings() {},
-        onSavedMaterial() {},
-        running: false,
-        children: createElement('div', null, '专注答卷'),
-      }),
-    );
+  it('hides side-rail, mobile-nav, and mobile-capture-fab in focus mode on paper and classroom session routes', () => {
+    const html = renderToStaticMarkup(createElement(AppShell, {
+      route: `/papers/${ULID_A}`, active: '/materials', breadcrumb: ['材料', '试卷'], settings: undefined, chats: stubChats,
+      materials: [], onNavigate: noop, onOpenSettings: noop, onSavedMaterial: noop, running: false,
+      children: createElement('div', null, '专注答卷'),
+    }));
     expect(html).toContain('data-focus="true"');
     expect(html).not.toContain('class="side-rail"');
     expect(html).not.toContain('class="mobile-nav"');
+    expect(html).not.toContain('class="mobile-capture-fab"');
     expect(html).toContain('返回材料');
+  });
+});
+
+describe('MAN-58 UnifiedDeskLens, 880px docking & PenScratchLayer', () => {
+  it('docks DialogHost natively at >=880px without scrim', () => {
+    expect(DESKTOP_QUERY).toBe('(min-width: 880px)');
+    const origWindow = globalThis.window;
+    vi.stubGlobal('window', {
+      matchMedia: (q: string) => ({ matches: q === '(min-width: 880px)', addEventListener() {}, removeEventListener() {} }),
+    });
+    try {
+      const dockedHtml = renderToStaticMarkup(createElement(DialogHost, {
+        open: true, variant: 'side', dockable: true, showScrim: false, dataSpoilerShield: true,
+        title: '桌面透镜', onClose() {}, children: createElement('p', null, '侧停内容'),
+      }));
+      expect(dockedHtml).toContain('role="complementary"');
+      expect(dockedHtml).toContain('data-docked="true"');
+      expect(dockedHtml).toContain('data-spoiler-shield="true"');
+      expect(dockedHtml).not.toContain('class="m3-scrim"');
+    } finally {
+      vi.unstubAllGlobals();
+      if (origWindow) globalThis.window = origWindow;
+    }
+  });
+
+  it('mounts all 3 DeskLens slots without unmounting, renders backtrace evidence, and applies spoiler-shield border', () => {
+    expect(resolveSpoilerShield(`/papers/${ULID_A}`).active).toBe(true);
+    expect(resolveSpoilerShield(`/classroom/${ULID_A}`).active).toBe(true);
+    expect(resolveSpoilerShield('/today').active).toBe(false);
+    expect(resolveSpoilerShield(`/papers/${ULID_A}`, { active: false }).active).toBe(false);
+
+    const html = renderToStaticMarkup(createElement(UnifiedDeskLens, {
+      open: true, slot: 'backtrace', onSlotChange() {}, onClose() {}, route: `/papers/${ULID_A}`,
+      pageLabel: '答题书桌', settings: undefined, chats: stubChats, onNavigate() {}, onOpenSettings() {},
+      onNavigateOriginal() {}, onReturnNavigate() {}, onAskFromBacktrace() {},
+      backtrace: {
+        title: '动量守恒受力遗漏', conceptId: ULID_B, conceptTitle: '动量守恒条件',
+        mistakeSummary: '忽略了斜面外力分量', summary: '只有系统合外力为零时总动量才守恒。',
+      },
+    }));
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('aria-label="同伴" hidden=""');
+    expect(html).toContain('aria-label="参考材料" hidden=""');
+    expect(html).toContain('aria-label="双轨溯源"');
+    expect(html).not.toContain('aria-label="双轨溯源" hidden=""');
+    expect(html).toContain('data-spoiler-shield="true"');
+    expect(html).toContain(DEFAULT_SPOILER_LABEL);
+    expect(html).toContain('动量守恒受力遗漏');
+    expect(html).toContain('带着溯源问同伴');
+    expect(html).toContain('跳至教材概念');
+
+    const drawerHtml = renderToStaticMarkup(createElement(CompanionDrawer, {
+      open: true, route: '/today', pageLabel: '今天', settings: undefined, chats: stubChats,
+      onClose() {}, onOpenCompanion() {}, onOpenSettings() {},
+    }));
+    expect(drawerHtml).toContain('学习同伴');
+    expect(drawerHtml).toContain('尚未配置可用模型');
+  });
+
+  it('gates PenScratchLayer strictly to study routes and pointerType === "pen" without hijacking touch or mouse', () => {
+    expect(isPenScratchRoute(`/papers/${ULID_A}`)).toBe(true);
+    expect(isPenScratchRoute(`/classroom/${ULID_A}`)).toBe(true);
+    expect(isPenScratchRoute('/materials')).toBe(true);
+    expect(isPenScratchRoute('/textbooks/1')).toBe(true);
+    expect(isPenScratchRoute('/today')).toBe(false);
+    expect(shouldActivatePenScratch({ pointerType: 'pen' })).toBe(true);
+    expect(shouldActivatePenScratch({ pointerType: 'touch' })).toBe(false);
+    expect(shouldActivatePenScratch({ pointerType: 'mouse' })).toBe(false);
+    expect(strokePathD([{ x: 10, y: 20, p: 0.5 }, { x: 20, y: 30, p: 0.6 }])).toContain('M 10.0 20.0 Q');
+    expect(renderToStaticMarkup(createElement(PenScratchLayer, { route: `/papers/${ULID_A}` }))).toBe('');
+
+    const activeHtml = renderToStaticMarkup(createElement(PenScratchLayer, { route: `/papers/${ULID_A}`, initialOpen: true }));
+    expect(activeHtml).toContain('data-pen-scratch="open"');
+    expect(activeHtml).toContain('黑笔');
+    expect(activeHtml).toContain('红笔');
+    expect(activeHtml).toContain('撤销');
+    expect(activeHtml).toContain('清空');
+    expect(activeHtml).toContain('aria-label="关闭草稿层"');
   });
 });
 
@@ -220,7 +281,10 @@ describe('inline-citations & aiActivity helpers', () => {
       characterCount: 0,
       truncated: false,
       fullText: null,
-      extraction: { status: 'failed', method: 'learner', error: '按所选用途仅保留原件，未安排识别。', warnings: [], pages: null, truncated: false, characterCount: 0 },
+      extraction: {
+        status: 'failed', method: 'learner', error: '按所选用途仅保留原件，未安排识别。',
+        warnings: [], pages: null, truncated: false, characterCount: 0,
+      },
       original: { name: 'midterm.jpg', mediaType: 'image/jpeg', size: 1024, sha256: 'a'.repeat(64) },
       corrected: false,
       intakeStatus: 'ready',
@@ -241,11 +305,12 @@ describe('inline-citations & aiActivity helpers', () => {
     });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) =>
-        url === '/api/auth/session'
-          ? new Response(JSON.stringify({ authenticated: true, required: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
-          : new Response(JSON.stringify({ error: '需要有效访问令牌。' }), { status: 401, headers: { 'Content-Type': 'application/json' } }),
-      ),
+      vi.fn(async (url: string) => {
+        const headers = { 'Content-Type': 'application/json' };
+        return url === '/api/auth/session'
+          ? new Response(JSON.stringify({ authenticated: true, required: true }), { status: 200, headers })
+          : new Response(JSON.stringify({ error: '需要有效访问令牌。' }), { status: 401, headers });
+      }),
     );
     try {
       await expect(apiJson('/settings')).rejects.toMatchObject({ status: 401 });

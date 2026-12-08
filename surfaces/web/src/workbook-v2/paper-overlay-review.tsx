@@ -11,13 +11,18 @@ type Review = {
   readonly examAt?: number;
 };
 type Count = { readonly type: string; readonly papers: number; readonly check: string };
+type ProcessSignalCount = { readonly signal: 'hesitation_hotspot' | 'erase_rework'; readonly papers: number; readonly hint: string };
 type View = {
   readonly runId: string;
   readonly revision: number | null;
   readonly review: Review;
   readonly pages: readonly PaperOverlayPage[];
   readonly postmortem: Postmortem | null;
-  readonly execution_fingerprint: { readonly counts: readonly Count[]; readonly preExamChecks: readonly Count[] };
+  readonly execution_fingerprint: {
+    readonly counts: readonly Count[];
+    readonly preExamChecks: readonly Count[];
+    readonly processSignals?: readonly ProcessSignalCount[];
+  };
 };
 
 function localExamTime(timestamp?: number) {
@@ -54,7 +59,7 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
   const fingerprint = view?.execution_fingerprint;
 
   return (
-    <section className="issued-panel paper-process-review" aria-label="拍回作答分析">
+    <section id="paper-review" className="issued-panel paper-process-review" aria-label="拍回作答分析">
       <h2>拍回作答分析</h2>
       <ReadState resource={resource} />
       {error && <p role="alert">{error}</p>}
@@ -74,7 +79,21 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
       ))}
       {view && view.pages.length > 0 && (view.postmortem
         ? <ExamPostmortem report={view.postmortem} busy={busy} onTailReason={tailReason => save({ ...view.review, tailReason })} />
-        : <div><button type="button" className="tonal-button" disabled={busy} onClick={() => save({ ...view.review, realExam: true })}>标为实考卷</button></div>)}
+        : (
+          <div>
+            <button type="button" className="tonal-button" disabled={busy} onClick={() => save({ ...view.review, realExam: true })}>
+              标为实考卷
+            </button>
+          </div>
+        ))}
+      {view && fingerprint && fingerprint.processSignals && fingerprint.processSignals.length > 0 && (
+        <>
+          <h3>书写过程热区信号</h3>
+          <ul>{fingerprint.processSignals.map(item => (
+            <li key={item.signal}>{item.hint} · {item.papers} 份作答有记录</li>
+          ))}</ul>
+        </>
+      )}
       {view && fingerprint && fingerprint.counts.length > 0 && (
         <>
           <h3>个人易错提醒</h3>

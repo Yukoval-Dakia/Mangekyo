@@ -1,9 +1,27 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { TodayCommuteAudio, TtsStatusLine, type TtsNotice } from './TodayCommuteAudio';
 import type { StoredRule, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm } from './today-types';
+
+export interface TodayPaperPageRouteView {
+  readonly materialId: string;
+  readonly triageId?: string;
+  readonly title: string;
+  readonly pageNumber: number;
+  readonly mustDoItems: readonly string[];
+  readonly skippedItems: readonly string[];
+  readonly summary: string;
+}
+
+export interface TodaySchoolPulseView {
+  readonly activeChapterId?: string | null;
+  readonly nextChapterId?: string | null;
+  readonly relievedChapters: readonly { readonly chapterId: string; readonly label: string; readonly hitsLast5d?: number }[];
+  readonly paperPageRoutes?: readonly TodayPaperPageRouteView[];
+}
 
 export interface TodayCoPilotPanelProps {
   day: string;
@@ -13,8 +31,11 @@ export interface TodayCoPilotPanelProps {
   homeworkTriage?: TodayHomeworkTriageState;
   schoolStorm?: TodaySchoolStorm | null;
   stormRule?: StoredRule | undefined;
+  schoolPulse?: TodaySchoolPulseView | null;
+  paperPageRoutes?: readonly TodayPaperPageRouteView[];
   onRetractStorm?: (rule: StoredRule) => void;
   onPlanChanged?: () => void;
+  onNavigate?: (href: string) => void;
   onCompanionHandoff: (title: string, text: string, topic?: string) => void;
 }
 
@@ -31,12 +52,33 @@ function CoPilotPanel({
   homeworkTriage,
   schoolStorm,
   stormRule,
+  schoolPulse,
+  paperPageRoutes,
   onRetractStorm,
+  onNavigate,
   onCompanionHandoff,
   generation,
 }: TodayCoPilotPanelProps & { generation: string }) {
   const [speakingHook, setSpeakingHook] = useState(false);
   const [hookNotice, setHookNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
+  const [fetchedPulse, setFetchedPulse] = useState<{
+    schoolPulse?: TodaySchoolPulseView | null;
+    paperPageRoutes?: readonly TodayPaperPageRouteView[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (offline || schoolPulse !== undefined || paperPageRoutes !== undefined) return;
+    const ac = new AbortController();
+    void api<{ schoolPulse?: TodaySchoolPulseView | null; paperPageRoutes?: readonly TodayPaperPageRouteView[] }>(
+      `/strategic/alignment?timeZone=${encodeURIComponent(timeZone)}`,
+      { signal: ac.signal, cache: 'no-store' },
+    )
+      .then(res => {
+        if (!ac.signal.aborted && res) setFetchedPulse(res);
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, [offline, schoolPulse, paperPageRoutes, timeZone]);
 
   function speakPreClassHook() {
     if (!preClassHook) return;
@@ -63,8 +105,42 @@ function CoPilotPanel({
   }
 
   const activeSchoolwork = homeworkTriage?.activeSchoolwork ?? [];
+  const activePulse = schoolPulse ?? fetchedPulse?.schoolPulse ?? null;
+  const relievedChapters = activePulse?.relievedChapters ?? [];
+  const activeRoutes = paperPageRoutes ?? activePulse?.paperPageRoutes ?? fetchedPulse?.paperPageRoutes ?? [];
+  const firstRouteHref = activeRoutes[0]?.triageId
+    ? `/materials?tab=papers&triage=${encodeURIComponent(activeRoutes[0].triageId)}`
+    : null;
   return (
     <section className="tv2-copilot" aria-label="校园共驾与离屏资料">
+      {(relievedChapters.length > 0 || activeRoutes.length > 0) && (
+        <SurfaceCard tone="low" className="tv2-copilot-receipt" aria-label="拍照感应校内进度与纸质划题路线">
+          {relievedChapters.length > 0 && (
+            <div className="tv2-focus-chips">
+              <Chip tone="sage">
+                拍照感应：已自动减免校内已练章节 {relievedChapters.map(c => c.label).join('、')}
+              </Chip>
+            </div>
+          )}
+          {activeRoutes.length > 0 && (
+            <p className="tv2-muted">
+              纸质页码划题路线：{activeRoutes.slice(0, 3).map(r => r.summary).join('；')}
+              {firstRouteHref && (
+                onNavigate ? (
+                  <Button variant="text" size="sm" onClick={() => onNavigate(firstRouteHref)}>
+                    查看划题单
+                  </Button>
+                ) : (
+                  <>
+                    {' '}
+                    <a href={firstRouteHref} className="tv2-inline-link">查看划题单</a>
+                  </>
+                )
+              )}
+            </p>
+          )}
+        </SurfaceCard>
+      )}
       {schoolStorm && (
         <Banner
           tone="sage"

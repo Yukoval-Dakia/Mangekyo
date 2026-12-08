@@ -51,7 +51,7 @@ import todayDeriver from '../../../modules/plan/derivers/today.ts';
 import { deriveExamTaper, stableExamAssetTopics } from '../../../modules/plan/exam-taper.ts';
 import type { GoalStatus } from '../../../modules/plan/goal-values.ts';
 import {
-  buildCommuteAudioBriefing, buildPocketCheatSheetData, renderPocketCheatSheetHtml,
+  buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '../../../modules/plan/offline-deliverables.ts';
 import { openPack } from '../../../modules/plan/offline-pack.ts';
 import {
@@ -172,20 +172,32 @@ export function openOrganizer(
     createLearnerContextAssembler(tx).assemble({
       surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
     });
-  const loadOfflineContext = (params: URLSearchParams) =>
-    host.snapshot(async tx => {
+  const readPlanRules = async (tx: ReadTransaction) => {
+    const out: PlanRule[] = [];
+    for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) out.push(planRule(fact.value));
+    return out;
+  };
+  const loadOfflineContext = async (params: URLSearchParams) => {
+    const { policy, graphSources, ...offline } = await host.snapshot(async tx => {
       const { dayOf, ...settings } = calendar(params);
-      const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, settings.now, settings.timeZone));
-      const weakTopics = collectGraphConceptSources(await loadRecordFlowSnapshot(tx))
-        .filter(c => c.retrievability === null || c.retrievability < 0.7)
-        .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5))
-        .slice(0, 6)
-        .map(c => ({ id: c.id, title: c.title }));
-      return {
-        day: dayOf(settings.now), goalText: signals.goalText, mistakeCrystals: signals.mistakeCrystals,
-        weakTopics, ruleDirectives: signals.ruleDirectives,
-      };
+      const day = dayOf(settings.now);
+      const [signals, flowSnap, rules] = await Promise.all([
+        assembleTodayC5(tx, settings.now, settings.timeZone).then(extractTodaySignalsFromC5),
+        loadRecordFlowSnapshot(tx), readPlanRules(tx),
+      ]);
+      const graphSources = collectGraphConceptSources(flowSnap);
+      const weakTopics = graphSources.filter(c => c.retrievability === null || c.retrievability < 0.7)
+        .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
+      return { day, ...signals, weakTopics, policy: deriveExamTaper(rules, day), graphSources };
     });
+    if (!policy || policy.stage === 'exam_day') return offline;
+    const p = await organizerApi.today(params).catch(() => null);
+    const examTaperTopics = {
+      pocketTopics: p?.examTaper?.pocketTopics.length ? p.examTaper.pocketTopics : policy.scope.slice(0, 3),
+      stableTopics: p?.examTaper?.stableTopics ?? (policy.stage === 'quiet' ? stableExamAssetTopics(policy, graphSources) : []),
+    };
+    return { ...offline, examTaperTopics };
+  };
 
   async function rehearsal(tx: ReadTransaction, id: unknown, rev: number, params: URLSearchParams) {
     const ref = validate(() => vocabRehearsalRef(id, rev), null);
@@ -195,13 +207,11 @@ export function openOrganizer(
     return source;
   }
 
-  return {
+  const organizerApi = {
     examTaper: (params: URLSearchParams) =>
       host.snapshot(async tx => {
         const { now: at, dayOf } = calendar(params);
-        const day = dayOf(at);
-        const rules: PlanRule[] = [];
-        for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) rules.push(planRule(fact.value));
+        const [day, rules] = [dayOf(at), await readPlanRules(tx)];
         return {
           policy: deriveExamTaper(rules, day),
           anxious: rules.some(r => r.kind === 'session' && r.condition === 'anxious' && r.date === day && r.expiresAt > at),
@@ -570,18 +580,42 @@ export function openOrganizer(
         return { completed: true };
       });
     },
-    note: async (input: unknown) => {
+    note: async (input: unknown, wm?: string) => {
       const requestId = endpointRequestId(input);
-      const command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), input);
-      return write(command.type, requestId, command.input);
+      const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
+      const body = rec && rec.markdown === undefined && typeof rec.body === 'string' ? { ...rec, markdown: rec.body } : input;
+      const command = validate(data => prepareOrganizerNote(data, factId(stableId('organizer-note', requestId))), body);
+      return write(command.type, requestId, command.input, wm);
     },
     pocketCheatsheet: async (params: URLSearchParams) => {
-      const { day, goalText, mistakeCrystals, weakTopics, ruleDirectives } = await loadOfflineContext(params);
-      const data = buildPocketCheatSheetData({ day, goalText, mistakeCrystals, weakConcepts: weakTopics, playbookTips: ruleDirectives });
+      const ctx = await loadOfflineContext(params);
+      const data = buildPocketCheatSheetData({ ...ctx, weakConcepts: ctx.weakTopics, playbookTips: ctx.ruleDirectives });
       return params.get('format') === 'html' ? { html: renderPocketCheatSheetHtml(data), data } : { data };
+    },
+    reconcilePocketCheatsheet: async (input: Record<string, unknown>, wm?: string) => {
+      const reqId = endpointRequestId(input);
+      const res = reconcilePocketCardMarks(validate(parsePocketCardMarks, input.marks));
+      const notesCreated = [];
+      for (const [i, item] of res.flaggedFollowUps.entries()) {
+        const suffix = (item.code || String(i)).replace(/[^A-Za-z0-9_-]/g, '');
+        const saved = await organizerApi.note(
+          { requestId: `${reqId.slice(0, 72)}_flag_${suffix}`, title: item.noteTitle, markdown: item.noteMarkdown }, wm,
+        );
+        notesCreated.push({ ...saved, code: item.code, topic: item.topic, title: item.noteTitle });
+      }
+      const acknowledgment = res.ackMarkdown
+        ? await organizerApi.note(
+            { requestId: `${reqId.slice(0, 88)}_ack`, title: `口袋卡已稳核销 · ${now().slice(0, 10)}`, markdown: res.ackMarkdown }, wm,
+          )
+        : undefined;
+      return {
+        stabilizedCount: res.stabilizedTopics.length, flaggedCount: res.flaggedFollowUps.length,
+        notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
+      };
     },
     commuteAudio: async (params: URLSearchParams) => buildCommuteAudioBriefing(await loadOfflineContext(params)),
   };
+  return organizerApi;
 }
 
 export type OpenedRelationSource = { ref: SourceRefV1; witness: WorkspaceWitness };

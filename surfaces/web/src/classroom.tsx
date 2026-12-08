@@ -10,6 +10,7 @@ import { ClassroomLesson } from './classroom-turns';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
 import { ClassroomCopilotPane } from './ClassroomCopilotPane';
 import { Icon } from './icons';
+import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
 import { navigateSpa } from './shared/safe-navigation';
 import { Banner, Button, FloatingToolbar, LoadingIndicator } from './ui';
 import './classroom.css';
@@ -242,6 +243,21 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     () => (room?.status === 'active' ? room.handout?.blocks.find(b => b.kind === 'explanation' && b.status === 'unpresented') : undefined),
     [room?.status, room?.handout?.blocks],
   );
+  const hasUnansweredQuestions = Boolean(
+    room &&
+      room.status !== 'archived' &&
+      !room.handout?.archivedSnapshot &&
+      room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped'),
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setDeskLensSpoilerShield(
+      hasUnansweredQuestions
+        ? { active: true, label: '随堂题防剧透隔离', reason: '讲义内仍有未作答真题，右侧透镜仅给启发不剧透答案' }
+        : { active: false },
+    );
+    return () => { setDeskLensSpoilerShield({ active: false }); };
+  }, [hasUnansweredQuestions]);
 
   if (!room) {
     return io.readError ? (

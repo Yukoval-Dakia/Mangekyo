@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { CloudAudioPlayer } from '../shared/cloud-tts';
+import { api, formatLearnerError, submissionId } from '../api';
+import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
+import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
 import { formatDayLabel } from './today-types';
@@ -13,6 +14,18 @@ export type ExamTaperCardData = {
   readonly pocketTopics: readonly string[];
   readonly reviews: readonly { readonly title: string; readonly href: string }[];
 };
+export type PocketCardMarkPayload = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
+export type PocketReconcileReceipt = {
+  readonly stabilizedCount: number; readonly flaggedCount: number;
+  readonly notesCreated: readonly { readonly id: string; readonly rev: number; readonly code: string; readonly topic: string }[];
+  readonly summary?: string;
+};
+type PocketCardRow = { readonly code: string; readonly topic: string; readonly detail: string };
+type SheetApiData = {
+  readonly panels?: readonly {
+    readonly items: readonly { readonly id: string; readonly code?: string; readonly title: string; readonly detail: string }[];
+  }[];
+};
 
 const REMINDERS = [
   '出门前确认准考证、证件、文具与到场时间。',
@@ -21,24 +34,65 @@ const REMINDERS = [
 ];
 const STAGES = { steady: '考前稳态收敛', quiet: '考前安静回看', exam_day: '考试日 · 平静锚点' };
 
+export function verbalizeRecapForTts(raw: string): string {
+  return raw
+    .replace(/\$\$([\s\S]*?)\$\$|\$([^$]+?)\$/g, (_m, a, b) => ` ${a ?? b} `)
+    .replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '$2 分之 $1')
+    .replace(/\\sqrt\{([^{}]+)\}/g, '根号 $1')
+    .replace(/\^\{\s*2\s*\}|\^2(?![0-9])/g, '的平方')
+    .replace(/\^\{\s*3\s*\}|\^3(?![0-9])/g, '的立方')
+    .replace(/->|→/g, ' 推导出 ').replace(/<=|≤/g, ' 小于等于 ').replace(/>=|≥/g, ' 大于等于 ')
+    .replace(/\\[a-zA-Z]+|[$\\^{}`*_#]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function buildFallbackPocketItems(data: ExamTaperCardData): readonly PocketCardRow[] {
+  const topics = [...new Set([...data.pocketTopics, ...data.stableTopics].map(t => t.trim()).filter(Boolean))];
+  if (topics.length) {
+    return topics.slice(0, 6).map((topic, i) => ({
+      code: `PK-${String(i + 1).padStart(2, '0')}`,
+      topic,
+      detail: data.pocketTopics.includes(topic)
+        ? `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`
+        : `用自己的话回想一个你已经掌握的要点：${topic}。`,
+    }));
+  }
+  return [
+    { code: 'PK-01', topic: '读题圈条件与单位', detail: '读完题先圈条件和单位。' },
+    { code: 'PK-02', topic: '作图坐标与标号', detail: '作图先检查坐标、方向与标号。' },
+    { code: 'PK-03', topic: '答题位置与结果核对', detail: '留一点时间核对答题位置和结果。' },
+  ];
+}
+
+export async function reconcilePocketCard(marks: readonly PocketCardMarkPayload[], reqId = submissionId()): Promise<PocketReconcileReceipt> {
+  const deletionWatermark = bindDeletionWatermark(reqId) || observedDeletionWatermark();
+  return api<PocketReconcileReceipt>('/today/pocket-cheatsheet/reconcile', {
+    method: 'POST',
+    body: { requestId: reqId, deletionWatermark, marks },
+  });
+}
+
 export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCardData; readonly onNavigate?: ((href: string) => void) | undefined }) {
   const [speaking, setSpeaking] = useState(false);
   const [audioStatus, setAudioStatus] = useState('');
-  const player = useRef(new CloudAudioPlayer());
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [pocketRows, setPocketRows] = useState<readonly PocketCardRow[]>(() => buildFallbackPocketItems(data));
+  const [marks, setMarks] = useState<Record<string, 'checked' | 'flagged'>>({});
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileStatus, setReconcileStatus] = useState('');
   const stopTimer = useRef<number | undefined>(undefined);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const notes = [
     ...data.pocketTopics.map(topic => `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`),
-    '读完题先圈条件和单位。',
-    '作图先检查坐标、方向与标号。',
-    '留一点时间核对答题位置和结果。',
+    '读完题先圈条件和单位。', '作图先检查坐标、方向与标号。', '留一点时间核对答题位置和结果。',
   ].slice(0, 3);
   const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...notes];
 
-  useEffect(() => () => { window.clearTimeout(stopTimer.current); player.current.stop(); }, []);
+  useEffect(() => setPocketRows(buildFallbackPocketItems(data)), [data]);
+  useEffect(() => () => { window.clearTimeout(stopTimer.current); cloudAudioPlayer.stop(); }, []);
 
   function stop() {
     window.clearTimeout(stopTimer.current);
-    player.current.stop();
+    cloudAudioPlayer.stop();
     setSpeaking(false);
   }
 
@@ -46,7 +100,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
     if (speaking) return stop();
     setAudioStatus('');
     setSpeaking(true);
-    void player.current.play(recap.join(' '), {
+    void cloudAudioPlayer.play(verbalizeRecapForTts(recap.join(' ')), {
       speed: 0.8,
       onEnded: completed => {
         window.clearTimeout(stopTimer.current);
@@ -57,6 +111,38 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
     stopTimer.current = window.setTimeout(stop, 5 * 60_000);
   }
 
+  function openUnifiedPrintSheet() {
+    const win = window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${encodeURIComponent(timeZone)}`, '_blank');
+    win?.addEventListener('load', () => { try { win.print(); } catch { /* ignore */ } }, { once: true });
+  }
+
+  async function toggleReconcile() {
+    const next = !reconcileOpen;
+    setReconcileOpen(next);
+    if (!next) return;
+    try {
+      const sheet = await api<SheetApiData>(`/today/pocket-cheatsheet?timeZone=${encodeURIComponent(timeZone)}`, { cache: 'no-store' });
+      const loaded = (sheet.panels ?? []).flatMap(p => p.items)
+        .map((item, idx) => ({ code: item.code ?? `PK-${String(idx + 1).padStart(2, '0')}`, topic: item.title, detail: item.detail }));
+      if (loaded.length) setPocketRows(loaded);
+    } catch { /* fallback to local taper rows */ }
+  }
+
+  async function submitReconcile() {
+    const selected = pocketRows.flatMap(row => (marks[row.code] ? [{ code: row.code, topic: row.topic, mark: marks[row.code]! }] : []));
+    if (!selected.length || reconciling) return;
+    setReconciling(true);
+    setReconcileStatus('');
+    try {
+      const receipt = await reconcilePocketCard(selected);
+      setMarks({});
+      setReconcileStatus(receipt.summary || `已核销：稳固 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项已存入整理夹。`);
+    } catch (error) {
+      setReconcileStatus(formatLearnerError(error, '口袋卡核销暂时未完成，请稍后重试。'));
+    } finally { setReconciling(false); }
+  }
+
+  const markedCount = Object.keys(marks).length;
   return (
     <>
       <SurfaceCard as="section" tone="low" className="tv2-focus">
@@ -83,17 +169,40 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
         )}
       </SurfaceCard>
       {data.stage !== 'exam_day' && (
-        <>
-          <SurfaceCard as="section" tone="lowest" className="tv2-focus">
-            <h2>考前口袋防雷卡</h2>
-            <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
-            <div className="tv2-focus-actions"><Button variant="tonal" onClick={() => window.print()}>打印 A4</Button></div>
-          </SurfaceCard>
-          {typeof document !== 'undefined' && createPortal(
-            <section className="exam-taper-print"><h1>考前口袋防雷卡</h1><ol>{notes.map(text => <li key={text}>{text}</li>)}</ol></section>,
-            document.body,
+        <SurfaceCard as="section" tone="lowest" className="tv2-focus">
+          <h2>考前口袋防雷卡</h2>
+          <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
+          <div className="tv2-focus-actions">
+            <Button variant="tonal" onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
+            <Button variant="outlined" onClick={() => void toggleReconcile()}>{reconcileOpen ? '收起口袋卡核销' : '拍回/勾选口袋卡核销'}</Button>
+          </div>
+          {reconcileOpen && (
+            <div className="tv2-cheatsheet-preview" aria-label="口袋卡核销面板">
+              <p className="tv2-muted">对照纸面编号勾选 [✓] 稳了 或 [?] 待复盘，待复盘项将自动写入整理夹。</p>
+              <ul>
+                {pocketRows.map(row => (
+                  <li key={row.code}>
+                    <span><strong>{row.code}</strong> · {row.topic}</span>
+                    <span className="tv2-focus-chips">
+                      {(['checked', 'flagged'] as const).map(kind => (
+                        <Button
+                          key={kind} size="sm" variant={marks[row.code] === kind ? 'filled' : 'outlined'} aria-pressed={marks[row.code] === kind}
+                          onClick={() => setMarks(prev => ({ ...prev, [row.code]: kind }))}
+                        >{kind === 'checked' ? '[✓] 稳了' : '[?] 待复盘'}</Button>
+                      ))}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="tv2-focus-actions">
+                <Button variant="filled" size="sm" loading={reconciling} disabled={!markedCount || reconciling} onClick={() => void submitReconcile()}>
+                  提交核销（已选 {markedCount} 项）
+                </Button>
+              </div>
+            </div>
           )}
-        </>
+          {reconcileStatus && <p role="status" className="tv2-muted">{reconcileStatus}</p>}
+        </SurfaceCard>
       )}
     </>
   );

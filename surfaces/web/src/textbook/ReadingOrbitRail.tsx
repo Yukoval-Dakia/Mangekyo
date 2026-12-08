@@ -5,6 +5,7 @@ import { readReadingAids, type ReadingAidAddress, type ReadingAidLinks, type Rea
 import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
 import { captureReadingReturn } from '../shell/ReferenceWorkslot';
+import { TextbookZoomRail, type TextbookZoomLevel } from './ElasticTextbookWidgets.tsx';
 import './reading-orbit.css';
 
 export interface TocHeading {
@@ -96,17 +97,24 @@ export function ReadingTocRail({
   onFontSize,
   onNarrowChange,
   reading,
+  zoomLevel,
+  onZoomChange,
 }: {
   items: readonly TocHeading[];
   activeId?: string;
   fontSize: 'sm' | 'md' | 'lg';
   narrow: boolean;
   reading?: { address: ReadingAidAddress; links: ReadingAidLinks };
+  zoomLevel?: TextbookZoomLevel;
+  onZoomChange?: (level: TextbookZoomLevel) => void;
   onFontSize: (size: 'sm' | 'md' | 'lg') => void;
   onNarrowChange: (narrow: boolean) => void;
 }) {
   return (
     <aside className="ro-rail" aria-label="章节目录与排版控制">
+      {zoomLevel !== undefined && onZoomChange && (
+        <TextbookZoomRail zoomLevel={zoomLevel} onZoomChange={onZoomChange} compact />
+      )}
       <div className="ro-bar" role="toolbar" aria-label="阅读排版">
         {(['sm', 'md', 'lg'] as const).map(sz => (
           <button

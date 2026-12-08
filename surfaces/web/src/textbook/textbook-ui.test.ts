@@ -3,6 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { BlockTree, buildThoughtPinEdit, extractBlockThoughtPin } from './blocks.tsx';
 import type { Block, Page } from './contract.ts';
+import {
+  ElasticBlockChrome,
+  TextbookZoomProvider,
+  TextbookZoomRail,
+  resolveBlockZoomPresentation,
+  type ElasticBlockView,
+} from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
 
 const samplePage: Page = {
@@ -90,5 +97,120 @@ describe('MAN-55 Living Textbook UI: 5-second minefield crystals & 1-click thoug
     expect(html).toContain('📌 已钉住');
     expect(html).toContain('📌 思维图钉');
     expect(html).toContain('data-thought-pinned="true"');
+  });
+});
+
+describe('MAN-58 Living Textbook Z3→Z0 continuous zoom', () => {
+  it('resolves block presentation across all 4 zoom levels Z3 → Z2 → Z1 → Z0', () => {
+    const z3 = resolveBlockZoomPresentation(3, 'expanded', 'formula');
+    expect(z3).toMatchObject({
+      zoomLevel: 3,
+      mode: 'minefield_only',
+      showBody: false,
+      showCollapsedInvariant: true,
+      showAnchorsAndPins: true,
+      showProvenanceAndDiffs: false,
+      enableInlineDeepPractice: false,
+    });
+
+    const z2Formula = resolveBlockZoomPresentation(2, 'collapsed', 'formula');
+    expect(z2Formula).toMatchObject({
+      zoomLevel: 2,
+      mode: 'skeleton_anchor',
+      showBody: true,
+      showCollapsedInvariant: false,
+      showAnchorsAndPins: true,
+    });
+    expect(resolveBlockZoomPresentation(2, 'expanded', 'heading').showBody).toBe(true);
+    const z2Prose = resolveBlockZoomPresentation(2, 'expanded', 'text');
+    expect(z2Prose).toMatchObject({
+      zoomLevel: 2,
+      mode: 'skeleton_collapsed',
+      showBody: false,
+      showCollapsedInvariant: true,
+      showAnchorsAndPins: true,
+    });
+
+    const z1Collapsed = resolveBlockZoomPresentation(1, 'collapsed', 'text');
+    expect(z1Collapsed).toMatchObject({
+      zoomLevel: 1,
+      mode: 'elastic_collapsed',
+      showBody: false,
+      showCollapsedInvariant: true,
+      showProvenanceAndDiffs: false,
+    });
+    const z1Rethickening = resolveBlockZoomPresentation(1, 'rethickening', 'text');
+    expect(z1Rethickening).toMatchObject({
+      zoomLevel: 1,
+      mode: 'elastic_expanded',
+      showBody: true,
+      showCollapsedInvariant: false,
+    });
+
+    const z0 = resolveBlockZoomPresentation(0, 'collapsed', 'text');
+    expect(z0).toMatchObject({
+      zoomLevel: 0,
+      mode: 'deep_expanded',
+      showBody: true,
+      showCollapsedInvariant: false,
+      showAnchorsAndPins: true,
+      showProvenanceAndDiffs: true,
+      enableInlineDeepPractice: true,
+    });
+  });
+
+  it('renders Z3→Z0 zoom rail detents and applies Z2 skeleton collapse & Z0 provenance chrome', () => {
+    const railHtml = renderToStaticMarkup(
+      createElement(TextbookZoomRail, { zoomLevel: 2, onZoomChange: () => undefined }),
+    );
+    expect(railHtml).toContain('Z3 雷区');
+    expect(railHtml).toContain('Z2 骨架');
+    expect(railHtml).toContain('Z1 弹性');
+    expect(railHtml).toContain('Z0 深究');
+    expect(railHtml).toContain('Alt+3/2/1/0');
+
+    const elasticBlock: ElasticBlockView = {
+      blockId: 'b2',
+      parentId: null,
+      outlineIndex: 1,
+      layer: 'skill_scaffold',
+      depth: 'expanded',
+      collapsedInvariantLine: '合外力为零时系统总动量守恒',
+      derivationBadgeLabel: '母源',
+      rethickenedByClock: false,
+      inlineMeta: {
+        thoughtPin: '先判合外力为零再列式',
+        faultInhibitionAnchor: { trigger: '碰撞题', trap: '漏掉桌面摩擦', check: '画系统隔离受力图' },
+      },
+      tripwireMaskCount: 0,
+    };
+    const meta = new Map([['b2', { kind: 'text', summary: '动量守恒条件推导' }]]);
+
+    const z2Html = renderToStaticMarkup(
+      createElement(TextbookZoomProvider, {
+        value: { zoomLevel: 2, pageId: samplePage.id, pageTitle: samplePage.title, blockMeta: meta },
+        children: createElement(ElasticBlockChrome, {
+          block: elasticBlock,
+          children: createElement('p', null, '冗长正文推导段落'),
+        }),
+      }),
+    );
+    expect(z2Html).toContain('合外力为零时系统总动量守恒');
+    expect(z2Html).toContain('先判合外力为零再列式');
+    expect(z2Html).toContain('漏掉桌面摩擦');
+    expect(z2Html).not.toContain('冗长正文推导段落');
+
+    const z0Html = renderToStaticMarkup(
+      createElement(TextbookZoomProvider, {
+        value: { zoomLevel: 0, pageId: samplePage.id, pageTitle: samplePage.title, blockMeta: meta },
+        children: createElement(ElasticBlockChrome, {
+          block: { ...elasticBlock, depth: 'collapsed' },
+          children: createElement('p', null, '完整深究推导与反例'),
+        }),
+      }),
+    );
+    expect(z0Html).toContain('完整深究推导与反例');
+    expect(z0Html).toContain('查看出处与反链');
+    expect(z0Html).toContain('透镜溯源');
   });
 });

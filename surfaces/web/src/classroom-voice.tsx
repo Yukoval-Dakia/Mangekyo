@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Icon } from './icons';
 import { cloudAudioPlayer } from './shared/cloud-tts';
 import { stopActiveSpeech, useLocalSpeech } from './shared/local-speech';
+import { SpeechDictationButton } from './shared/SpeechControls';
 import { Button } from './ui';
 
 export const ReadAloudPurposeContext = createContext<'turn_only' | undefined>(undefined);
@@ -10,19 +10,6 @@ export function playReadAloudChunk(chunk: string, purpose: 'turn_only' | undefin
   if (typeof Audio === 'undefined') return false;
   void cloudAudioPlayer.play(chunk, { ...(purpose ? { purpose } : {}), onEnded });
   return true;
-}
-
-type Recognition = {
-  lang: string; interimResults?: boolean; start(): void; stop(): void; abort(): void;
-  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
-  onerror: ((e: { error: string }) => void) | null;
-  onend: (() => void) | null;
-};
-
-function recognizer() {
-  if (typeof window === 'undefined') return undefined;
-  const w = window as Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
 function useStopOnHide(onStop: () => void, resetKey?: string) {
@@ -57,71 +44,16 @@ const speakerIcon = (
   </svg>
 );
 
-export function Dictation({ append, compact = false }: { append(text: string): void; compact?: boolean | undefined }) {
-  const active = useRef<Recognition | null>(null);
-  const [state, setState] = useState({ listening: false, interim: '', notice: '' });
-  const callback = useRef(append);
-  callback.current = append;
-
-  const stopRec = useCallback(() => {
-    const cur = active.current;
-    active.current = null;
-    cur?.abort();
-    setState(s => (s.listening || s.interim ? { ...s, listening: false, interim: '' } : s));
-  }, []);
-  useStopOnHide(stopRec);
-
-  function toggle() {
-    if (active.current) return active.current.stop();
-    const Engine = recognizer();
-    if (!Engine) return;
-    const rec = new Engine();
-    rec.lang = 'zh-CN';
-    rec.interimResults = true;
-    rec.onresult = event => {
-      if (active.current !== rec) return;
-      let finalText = '';
-      let preview = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const piece = event.results[i];
-        if (!piece) continue;
-        if (piece.isFinal) finalText += piece[0].transcript;
-        else preview += piece[0].transcript;
-      }
-      setState(s => ({ ...s, interim: preview.trim() }));
-      if (finalText.trim()) callback.current(finalText.trim());
-    };
-    rec.onerror = event => {
-      if (active.current !== rec) return;
-      setState(s => ({ ...s, interim: '', notice: event.error === 'not-allowed' ? '麦克风未获授权，可继续打字。' : '未能完成转写，可重试或继续打字。' }));
-    };
-    rec.onend = () => {
-      if (active.current === rec) stopRec();
-    };
-    try {
-      active.current = rec;
-      rec.start();
-      setState({ listening: true, interim: '', notice: '' });
-    } catch {
-      active.current = null;
-      setState(s => ({ ...s, notice: '无法开始口述，请检查麦克风权限。' }));
-    }
-  }
-
-  const supported = Boolean(recognizer());
-  if (compact && !supported) return null;
-  return (
-    <div className="cl-dictation">
-      <Button
-        variant={state.listening ? 'danger' : compact ? 'text' : 'tonal'} size="sm" disabled={!supported} aria-pressed={state.listening}
-        icon={state.listening ? <span className="cl-rec-dot" aria-hidden="true" /> : <Icon name="mic" />} onClick={toggle}
-      >{state.listening ? '结束口述' : compact ? '口述' : '口述输入'}</Button>
-      {state.interim && <span className="cl-voice-note" role="status">{state.interim}</span>}
-      {!state.interim && state.listening && <small className="cl-voice-note">正在聆听，可编辑后发送…</small>}
-      {!compact && !supported && <small className="cl-voice-note">当前浏览器不支持口述，可用系统听写。</small>}
-      {state.notice && <small className="cl-voice-note" role="status">{state.notice}</small>}
-    </div>
-  );
+export function Dictation({
+  append,
+  compact = false,
+  disabled = false,
+}: {
+  append(text: string): void;
+  compact?: boolean | undefined;
+  disabled?: boolean | undefined;
+}) {
+  return <SpeechDictationButton append={append} compact={compact} disabled={disabled} variant="inline" />;
 }
 
 export function ReadAloud({

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import { answerControlView } from '../../../../kernel/src/answer-control-view.ts';
 import {
   artifactNodes, compileArtifact, type Answer, type ArtifactIntentV1, type InteractiveArtifact, type InteractiveNodeV2, type ViewNode,
@@ -7,11 +7,13 @@ import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type Str
 import MathText from '../math-text.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
-import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBankAnswerRow } from '../shared/safe-values.ts';
 import { QuestionContext } from '../reading-drawer.tsx';
+import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBankAnswerRow } from '../shared/safe-values.ts';
+import { setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
+import { DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
 import { LateralIntuitionBar, MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
@@ -21,28 +23,18 @@ import { extractBankSchemaSlots, replaceBankAnswerRow, type BankSchemaSlot } fro
 import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import type {
-  CompanionCitation, FocusedQuestion, HintLadder, L0Source, MasterFirst30sWire, OpenedHintState, ReviewAttachment,
+  CompanionCitation, ExamTimeValueState, FocusedQuestion, HintLadder, L0Source, MasterFirst30sWire, OpenedHintState, ReviewAttachment,
   SavedTakeawayState, WorkbookFormalCriterion, WorkbookMaterialAnchor, WorkbookV2Assessment, WorkbookV2Feedback,
 } from './types.ts';
 
 const RUBRIC_PLACEHOLDER = '请独立完成并结合题目思路核对。';
 const BOARD_BEGIN = '【交互画板作答】';
 const BOARD_END = '【画板作答完】';
-
-const SCAFFOLD_TIERS = [
-  { id: 'socratic_nudge', label: '只要这一步提示', instruction: '【微支架·只给一步提示】我卡在当前这一步，请只给这一步的最小方向提示，不要给出完整解法或答案。' },
-  { id: 'faded_step_relay', label: '帮我写一半我接力', instruction: '【微支架·半成品接力】请帮我写出前半段起手步骤并留出下一步让我接力完成，不要直接写完。' },
-  { id: 'full_reveal_deferred', label: '直接看解析并约明日复测', instruction: '【微支架·直接看解析并约明日复测】请直接讲清本题完整解析要点，并记下明天换参复测一道同类题。' },
-] as const;
-
 const VERDICT_MAP: Readonly<Record<string, { label: string; tone: 'ok' | 'warn' | 'info' }>> = {
-  correct: { label: '答对了', tone: 'ok' },
-  incorrect: { label: '有偏差', tone: 'warn' },
-  partial: { label: '部分正确', tone: 'info' },
-  pending: { label: '待评阅', tone: 'info' },
+  correct: { label: '答对了', tone: 'ok' }, incorrect: { label: '有偏差', tone: 'warn' },
+  partial: { label: '部分正确', tone: 'info' }, pending: { label: '待评阅', tone: 'info' },
   'self-check': { label: '请自查', tone: 'info' },
 };
-
 const HINT_RUNGS = [
   { key: 'l1', level: 'hint_l1', button: '查看 L1 方向提示', heading: 'L1 方向提示' },
   { key: 'l2', level: 'hint_l2', button: '查看 L2 关键步骤', heading: 'L2 关键步骤' },
@@ -53,106 +45,104 @@ const excerptOf = (prompt: string, max = 60) => {
   const flat = prompt.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
+const formatQty = (value: number | string, unit: unknown) => `${value}${readTrimmed(unit) ? ` ${readTrimmed(unit)}` : ''}`;
+const isStructuredBankSchema = (slots: readonly BankSchemaSlot[]) =>
+  slots.length > 0 && !(slots.length === 1 && slots[0]!.fields.length === 1 &&
+    slots[0]!.fields[0]!.kind === 'text' && slots[0]!.fields[0]!.path === '');
+const nodeMapOf = (view: InteractiveArtifact | null) =>
+  new Map<string, ViewNode | InteractiveNodeV2>(view ? artifactNodes(view).map(n => [n.id, n]) : []);
+const FeedbackRow = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div className="wbv2-feedback-row">
+    <span className="wbv2-feedback-label">{label}</span><div className="wbv2-feedback-value">{children}</div>
+  </div>
+);
 
 function formatSubmittedAnswer(answer: string | number | null | undefined, fallback: string): string | null {
   if (typeof answer === 'number') return String(answer);
   const src = typeof answer === 'string' && answer.trim() ? answer : fallback;
   return src.trim() ? src.replace(/\s+$/, '') : null;
 }
-
-const isStructuredBankSchema = (slots: readonly BankSchemaSlot[]) =>
-  slots.length > 0 && !(slots.length === 1 && slots[0]!.fields.length === 1 && slots[0]!.fields[0]!.kind === 'text' && slots[0]!.fields[0]!.path === '');
-
-const nodeMapOf = (view: InteractiveArtifact | null) =>
-  new Map<string, ViewNode | InteractiveNodeV2>(view ? artifactNodes(view).map(n => [n.id, n]) : []);
-
 function formatSelectionIds(node: ViewNode | InteractiveNodeV2 | undefined, ids: readonly string[]): string {
-  if (node?.kind === 'selection') {
-    return node.layout === 'passage'
-      ? node.items.map(item => item.label + (ids.includes(item.id) ? '／' : '')).join('') + node.tail
-      : node.items.filter(item => ids.includes(item.id)).map(item => item.label).join('、') || '（未选择）';
-  }
-  return ids.join('、') || '（未选择）';
+  if (node?.kind !== 'selection') return ids.join('、') || '（未选择）';
+  return node.layout === 'passage'
+    ? node.items.map(item => item.label + (ids.includes(item.id) ? '／' : '')).join('') + node.tail
+    : node.items.filter(item => ids.includes(item.id)).map(item => item.label).join('、') || '（未选择）';
 }
-
-function encodeStructuredBoardAnswers(slots: readonly BankSchemaSlot[], existing: string, answers: Record<string, Answer>): string | null {
+function encodeStructuredBoardAnswers(
+  slots: readonly BankSchemaSlot[], existing: string, answers: Record<string, Answer>,
+): string | null {
   const incoming: StructuredBankAnswerRow[] = [];
-  const removedKeys: { slotId: string; path: string }[] = [];
-  for (const [slotId, answer] of Object.entries(answers)) {
+  const removed: { slotId: string; path: string }[] = [];
+  for (const [slotId, ans] of Object.entries(answers)) {
     const slot = slots.find(c => c.slotId === slotId);
     const field = slot?.fields.find(c => c.path === '') ?? slot?.fields[0];
     if (!slot || !field) continue;
     let value: Record<string, unknown> | null = null;
-    if (answer.kind === 'selection' && field.kind === 'structured') {
-      value = { kind: 'structured', value: { kind: 'selection', ids: [...answer.ids] } };
-    } else if (answer.kind === 'quantity' && (field.kind === 'numeric' || field.kind === 'structured')) {
-      const unit = answer.unit.trim() || null;
+    if (ans.kind === 'selection' && field.kind === 'structured') {
+      value = { kind: 'structured', value: { kind: 'selection', ids: [...ans.ids] } };
+    } else if (ans.kind === 'quantity' && (field.kind === 'numeric' || field.kind === 'structured')) {
+      const unit = ans.unit.trim() || null;
       value = field.kind === 'numeric'
-        ? { kind: 'numeric', value: answer.value, unit }
-        : { kind: 'structured', value: { kind: 'range', value: answer.value, unit } };
-    } else if (answer.kind === 'text' && field.kind === 'text') {
-      if (!answer.text.trim()) { removedKeys.push({ slotId: slot.slotId, path: field.path }); continue; }
-      value = { kind: 'text', value: answer.text };
+        ? { kind: 'numeric', value: ans.value, unit }
+        : { kind: 'structured', value: { kind: 'range', value: ans.value, unit } };
+    } else if (ans.kind === 'text' && field.kind === 'text') {
+      if (!ans.text.trim()) { removed.push({ slotId: slot.slotId, path: field.path }); continue; }
+      value = { kind: 'text', value: ans.text };
     }
     if (value) incoming.push({ slotId: slot.slotId, path: field.path, value });
   }
-  if (!incoming.length && !removedKeys.length) return null;
+  if (!incoming.length && !removed.length) return null;
+  const touched = [...incoming, ...removed];
   const kept = (parseStructuredBankAnswerRows(existing, true) ?? []).filter(
-    row => !incoming.some(n => n.slotId === row.slotId && n.path === row.path) &&
-      !removedKeys.some(r => r.slotId === row.slotId && r.path === row.path),
+    row => !touched.some(t => t.slotId === row.slotId && t.path === row.path),
   );
   const merged = [...kept, ...incoming];
   return merged.length > 0 ? JSON.stringify(merged) : '';
 }
-
 function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | null): string | null {
   const rows = parseStructuredBankAnswerRows(raw, true);
   if (!rows?.length) return null;
   const nodes = nodeMapOf(view);
-  const lines: string[] = [];
-  for (const row of rows) {
+  const describe = (row: StructuredBankAnswerRow): string | null => {
     const node = nodes.get(row.slotId);
     const label = node && 'label' in node ? node.label : `${row.slotId}${row.path}`;
-    const val = row.value;
-    if (val.kind === 'numeric' && (typeof val.value === 'number' || typeof val.value === 'string')) {
-      const unit = readTrimmed(val.unit);
-      lines.push(`${label}：${val.value}${unit ? ` ${unit}` : ''}`);
-    } else if (val.kind === 'text') {
-      const text = readTrimmed(val.value);
-      if (text) lines.push(`${label}：${text}`);
-    } else if (val.kind === 'structured' && isRecord(val.value)) {
-      const s = val.value;
-      if ((s.kind === 'selection' || s.kind === 'breaks') && Array.isArray(s.ids)) {
-        lines.push(`${label}：${formatSelectionIds(node, s.ids.filter((id): id is string => typeof id === 'string'))}`);
-      } else if (s.kind === 'range' && typeof s.value === 'number') {
-        const unit = readTrimmed(s.unit);
-        lines.push(`${label}：${s.value}${unit ? ` ${unit}` : ''}`);
-      } else if (s.kind === 'diagram' && Array.isArray(s.segments)) {
-        lines.push(`${label}：${s.segments.length} 条线段`);
-      } else if (s.kind === 'circuit' && Array.isArray(s.components) && Array.isArray(s.wires)) {
-        lines.push(`${label}：${s.components.length} 个元件，${s.wires.length} 条连线`);
-      }
-    } else if (val.kind === 'trace' && Array.isArray(val.steps)) {
-      const traceSteps = parseTraceSteps(val.steps);
-      if (traceSteps.length) lines.push(`${label}：${traceSteps.map((e, i) => `${i + 1}. ${e.step}${e.value ? ` = ${e.value}` : ''}`).join('；')}`);
+    const v = row.value;
+    if (v.kind === 'numeric' && (typeof v.value === 'number' || typeof v.value === 'string')) {
+      return `${label}：${formatQty(v.value, v.unit)}`;
     }
-  }
+    if (v.kind === 'text') { const t = readTrimmed(v.value); return t ? `${label}：${t}` : null; }
+    if (v.kind === 'structured' && isRecord(v.value)) {
+      const s = v.value;
+      if ((s.kind === 'selection' || s.kind === 'breaks') && Array.isArray(s.ids)) {
+        return `${label}：${formatSelectionIds(node, s.ids.filter((id): id is string => typeof id === 'string'))}`;
+      }
+      if (s.kind === 'range' && typeof s.value === 'number') return `${label}：${formatQty(s.value, s.unit)}`;
+      if (s.kind === 'diagram' && Array.isArray(s.segments)) return `${label}：${s.segments.length} 条线段`;
+      if (s.kind === 'circuit' && Array.isArray(s.components) && Array.isArray(s.wires)) {
+        return `${label}：${s.components.length} 个元件，${s.wires.length} 条连线`;
+      }
+    }
+    if (v.kind === 'trace' && Array.isArray(v.steps)) {
+      const steps = parseTraceSteps(v.steps);
+      if (steps.length) return `${label}：${steps.map((e, i) => `${i + 1}. ${e.step}${e.value ? ` = ${e.value}` : ''}`).join('；')}`;
+    }
+    return null;
+  };
+  const lines = rows.map(describe).filter((line): line is string => line !== null);
   return lines.length ? lines.join('\n') : null;
 }
-
 function describeBoardAnswers(view: InteractiveArtifact, answers: Record<string, Answer>): string | null {
   const nodes = nodeMapOf(view);
-  const lines = Object.entries(answers).flatMap(([id, answer]) => {
+  const lines = Object.entries(answers).flatMap(([id, ans]) => {
     const node = nodes.get(id);
     if (!node || !('label' in node)) return [];
-    if (answer.kind === 'quantity') return [`${node.label}：${answer.value} ${answer.unit}`];
-    if (answer.kind === 'text' && answer.text.trim()) return [`${node.label}：${answer.text.trim()}`];
-    if (answer.kind === 'selection' && node.kind === 'selection') return [`${node.label}：${formatSelectionIds(node, answer.ids)}`];
+    if (ans.kind === 'quantity') return [`${node.label}：${ans.value} ${ans.unit}`];
+    if (ans.kind === 'text' && ans.text.trim()) return [`${node.label}：${ans.text.trim()}`];
+    if (ans.kind === 'selection' && node.kind === 'selection') return [`${node.label}：${formatSelectionIds(node, ans.ids)}`];
     return [];
   });
   return lines.length ? lines.join('\n') : null;
 }
-
 function composeBoardAnswer(existing: string, board: string): string {
   const block = `${BOARD_BEGIN}\n${board}\n${BOARD_END}`;
   const begin = existing.indexOf(BOARD_BEGIN);
@@ -160,9 +150,9 @@ function composeBoardAnswer(existing: string, board: string): string {
   const rest = (begin >= 0 && end > begin ? existing.slice(0, begin) + existing.slice(end + BOARD_END.length) : existing).trim();
   return rest ? `${block}\n\n${rest}` : block;
 }
-
-type SharedMaterialView = { readonly title?: string | undefined; readonly texts: readonly string[]; readonly blocks: readonly StructuredBlockWire[] };
-
+type SharedMaterialView = {
+  readonly title?: string | undefined; readonly texts: readonly string[]; readonly blocks: readonly StructuredBlockWire[];
+};
 function extractSharedMaterials(raw: readonly unknown[] | undefined) {
   const materials: SharedMaterialView[] = [];
   let totalChars = 0;
@@ -181,32 +171,30 @@ function extractSharedMaterials(raw: readonly unknown[] | undefined) {
   }
   return { materials, totalChars, totalParagraphs };
 }
-
-function updateStructuredSlotAnswer(existing: string, slotId: string, path: string, kind: 'numeric' | 'text', rawText: string, unit = ''): string {
+function updateStructuredSlotAnswer(
+  existing: string, slotId: string, path: string, kind: 'numeric' | 'text', rawText: string, unit = '',
+): string {
   const payload = rawText.trim()
     ? kind === 'numeric' ? { kind: 'numeric', value: rawText, unit: unit.trim() || null } : { kind: 'text', value: rawText }
     : null;
   return replaceBankAnswerRow(existing, slotId, path, payload);
 }
-
 function updateTraceSlotAnswer(existing: string, slotId: string, path: string, steps: readonly TraceStepEntry[]): string {
-  const cleaned = steps.map(e => ({ step: e.step.trim(), ...(e.value?.trim() ? { value: e.value.trim() } : {}) })).filter(e => e.step.length > 0);
+  const cleaned = steps
+    .map(e => ({ step: e.step.trim(), ...(e.value?.trim() ? { value: e.value.trim() } : {}) }))
+    .filter(e => e.step.length > 0);
   return replaceBankAnswerRow(existing, slotId, path, cleaned.length ? { kind: 'trace', steps: cleaned } : null);
 }
-
 function showExpected(expected: string | WorkbookV2Feedback['expected'] | null | undefined): boolean {
   if (expected == null) return false;
   const text = typeof expected === 'string' ? expected : expected.kind === 'rubric' ? expected.rubric : null;
   return text === null || (text.trim() !== '' && text.trim() !== RUBRIC_PLACEHOLDER);
 }
-
 function readSplitPref(key: string, fallback: boolean): boolean {
   try {
     const saved = sessionStorage.getItem(key);
     return saved === 'split' ? true : saved === 'stack' ? false : fallback;
-  } catch {
-    return fallback;
-  }
+  } catch { return fallback; }
 }
 
 function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
@@ -215,7 +203,6 @@ function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
   const [revealed, setRevealed] = useState<{ l1?: boolean; l2?: boolean; solution?: boolean }>({});
   const [busyLevel, setBusyLevel] = useState<string | null>(null);
   const [error, setError] = useState('');
-
   async function unlock(rung: (typeof HINT_RUNGS)[number]) {
     if (busyLevel || disabled) return;
     setBusyLevel(rung.level);
@@ -223,20 +210,14 @@ function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
     try {
       await recordHintExposure(paperId, { paperRev, itemId, level: rung.level });
       setRevealed(prev => ({ ...prev, [rung.key]: true }));
-    } catch {
-      setError('提示记录未能写入，请稍后重试。');
-    } finally {
-      setBusyLevel(null);
-    }
+    } catch { setError('提示记录未能写入，请稍后重试。'); } finally { setBusyLevel(null); }
   }
-
-  const unlockedPrereq = (key: (typeof HINT_RUNGS)[number]['key']) =>
+  const canOpen = (key: (typeof HINT_RUNGS)[number]['key']) =>
     key === 'l1' || (key === 'l2' ? !ladder.l1 || revealed.l1 : !ladder.l2 || revealed.l2);
-
   return (
     <section className="wbv2-hint-ladder" aria-label="分级提示">
       <div className="wbv2-hint-ladder-actions">
-        {HINT_RUNGS.map(rung => ladder[rung.key] && unlockedPrereq(rung.key) && !revealed[rung.key] && (
+        {HINT_RUNGS.map(rung => ladder[rung.key] && canOpen(rung.key) && !revealed[rung.key] && (
           <Button key={rung.key} variant="text" size="sm" disabled={disabled || busyLevel !== null} onClick={() => void unlock(rung)}>
             {busyLevel === rung.level ? '正在记录提示…' : rung.button}
           </Button>
@@ -244,22 +225,21 @@ function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
       </div>
       {error && <p className="wbv2-error" role="alert">{error}</p>}
       {HINT_RUNGS.map(rung => revealed[rung.key] && ladder[rung.key] && (
-        <div key={rung.key} className="wbv2-hint-rung">
-          <strong>{rung.heading}</strong>
-          <MathText text={ladder[rung.key]!} />
-        </div>
+        <div key={rung.key} className="wbv2-hint-rung"><strong>{rung.heading}</strong><MathText text={ladder[rung.key]!} /></div>
       ))}
     </section>
   );
 }
 
 function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnswer }: {
-  question: FocusedQuestion; schemaSlots: readonly BankSchemaSlot[]; answer: string; disabled: boolean; onAnswer: (itemId: string, value: string) => void;
+  question: FocusedQuestion; schemaSlots: readonly BankSchemaSlot[]; answer: string; disabled: boolean;
+  onAnswer: (itemId: string, value: string) => void;
 }) {
-  const rows = useMemo(() => parseStructuredBankAnswerRows(answer, true) ?? [], [answer]);
+  const rows = parseStructuredBankAnswerRows(answer, true) ?? [];
   const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
   const topologyInputs = question.kind === 'bank' ? question.topologyInputs : undefined;
   const interaction = question.kind === 'bank' ? question.interaction : undefined;
+  const draftOf = (key: string, fallback: string) => (Object.hasOwn(slotDrafts, key) ? slotDrafts[key]! : fallback);
 
   return (
     <div className="wbv2-bank-slots" role="group" aria-label="结构化作答位">
@@ -276,9 +256,9 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
         const row = rows.find(r => r.slotId === slot.slotId && r.path === field.path);
         const storedText = row?.value.kind === 'numeric' || row?.value.kind === 'text' ? String(row.value.value ?? '')
           : row?.value.kind === 'structured' ? JSON.stringify(row.value.value) : '';
-        const draftText = Object.hasOwn(slotDrafts, fieldKey) ? slotDrafts[fieldKey]! : storedText;
+        const draftText = draftOf(fieldKey, storedText);
         const unitKey = `${fieldKey}::unit`;
-        const unitText = Object.hasOwn(slotDrafts, unitKey) ? slotDrafts[unitKey]! : row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '';
+        const unitText = draftOf(unitKey, row?.value.kind === 'numeric' ? (readTrimmed(row.value.unit) ?? '') : '');
         const commit = (key: string, nextVal: string, kind: 'numeric' | 'text', textVal: string, unitVal = '') => {
           setSlotDrafts(prev => ({ ...prev, [key]: nextVal }));
           onAnswer(question.id, updateStructuredSlotAnswer(answer, slot.slotId, field.path, kind, textVal, unitVal));
@@ -300,11 +280,14 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
                     placeholder={field.kind === 'structured' ? `用自然语言写下 ${label} 的作答` : `填写 ${label} 的解答`}
                     onChange={e => commit(fieldKey, e.currentTarget.value, 'text', e.currentTarget.value)} />
                   {field.kind === 'structured' && (
-                    <p className="wbv2-board-note" role="status">该互动题型暂不支持纯文本输入；可以先用文字写下思路，或点「带此题问同伴」。</p>
+                    <p className="wbv2-board-note" role="status">
+                      该互动题型暂不支持纯文本输入；可以先用文字写下思路，或点「带此题问同伴」。
+                    </p>
                   )}
                 </>
               ) : field.kind === 'trace' ? (
-                <TraceInputEditor label={label} steps={row?.value.kind === 'trace' ? parseTraceSteps(row.value.steps) : []} disabled={disabled}
+                <TraceInputEditor label={label} steps={row?.value.kind === 'trace' ? parseTraceSteps(row.value.steps) : []}
+                  disabled={disabled}
                   onChange={steps => onAnswer(question.id, updateTraceSlotAnswer(answer, slot.slotId, field.path, steps))} />
               ) : (
                 <p className="wbv2-board-note" role="status">{label} 需要附件作答，请使用下方对应区域提交。</p>
@@ -334,52 +317,50 @@ export type FocusedQuestionCardProps = {
   reviewActions?: ReviewActionsProps | undefined; onCorrect?: (() => void) | undefined;
   submitted: boolean; disabled?: boolean | undefined; onCite?: ((citation: CompanionCitation) => void) | undefined;
   hideSharedMaterial?: boolean | undefined; criteria?: readonly WorkbookFormalCriterion[] | undefined;
-  materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined; onJumpToMaterial?: ((anchor: WorkbookMaterialAnchor) => void) | undefined;
+  materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
+  onJumpToMaterial?: ((anchor: WorkbookMaterialAnchor) => void) | undefined;
   assessmentConsent?: boolean | undefined; onAssessmentConsent?: ((consented: boolean) => void) | undefined;
   materialFocus?: { readonly excerpt: string; readonly nonce: number } | null | undefined;
+  onDefer?: (() => void) | undefined; timeValueState?: ExamTimeValueState | undefined;
+  tenSecondCheck?: string | undefined;
 };
 
-export function FocusedQuestionCard({
-  paperId, paperRev, index, total, question, answer, onAnswer, attachmentController, l0Source, hintLadder, masterFirst30s,
-  openedHint, onOpenedHintChange, reviewAttachments, feedback, submittedAnswer, savedTakeaway, onSavedTakeawayChange,
-  attemptId, attemptRev, assessment, assessEligible, assessing, onAssess, assessmentDestination, scratch = '', onScratchChange,
-  correction, correctionBusy, reviewActions, onCorrect, submitted, disabled, onCite, hideSharedMaterial = false,
-  materialAnchors, criteria, onJumpToMaterial, assessmentConsent, onAssessmentConsent, materialFocus,
-}: FocusedQuestionCardProps) {
-  const [activeScaffold, setActiveScaffold] = useState<string | null>(null);
+export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
+  const {
+    paperId, paperRev, index, total, question, answer, onAnswer, feedback, assessment,
+    attemptId, attemptRev, submitted, disabled, onCite, hideSharedMaterial = false, scratch = '',
+  } = props;
   const [scratchOpen, setScratchOpen] = useState(false);
   const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
   const [flashShared, setFlashShared] = useState(false);
   const sharedRef = useRef<HTMLElement | null>(null);
-
   useEffect(() => { setStemMarks([]); }, [question.id, attemptId, paperRev]);
-
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setDeskLensSpoilerShield(submitted
+      ? { active: false }
+      : { active: true, label: '做题防剧透隔离', reason: '未交卷期间右侧透镜仅提供启发，不泄露原题答案' });
+    return () => { if (!submitted) setDeskLensSpoilerShield({ active: false }); };
+  }, [submitted]);
   const artifact = useMemo(() => {
     if (question.kind !== 'bank' || question.interaction == null) return null;
     const result = compileArtifact(answerControlView(question.interaction) ?? question.interaction);
     return result.ok ? result.view : null;
   }, [question]);
-  const schemaSlots = useMemo(
-    () => (question.kind === 'bank' && Array.isArray(question.responseSchema) ? extractBankSchemaSlots(question.responseSchema).slots : []),
-    [question],
-  );
+  const schemaSlots = question.kind === 'bank' && Array.isArray(question.responseSchema)
+    ? extractBankSchemaSlots(question.responseSchema).slots : [];
   const codeQuestion = useMemo(() => detectCodeQuestion(question), [question]);
-  const isStructuredBank = useMemo(() => isStructuredBankSchema(schemaSlots), [schemaSlots]);
+  const isStructuredBank = isStructuredBankSchema(schemaSlots);
   const topologyInputs = question.kind === 'bank' ? question.topologyInputs : undefined;
   const topologyInteraction = question.kind === 'bank' ? question.interaction : undefined;
   const sandboxResult = submitted
-    ? (assessment?.sandboxResult ?? assessment?.codeSandboxResult ?? feedback?.sandboxResult ?? feedback?.codeSandboxResult)
+    ? (assessment?.sandboxResult ?? assessment?.codeSandboxResult ?? feedback?.sandboxResult ?? feedback?.codeSandboxResult) : undefined;
+  const lockedActions = artifact && (submitted || disabled)
+    ? Object.fromEntries(artifactNodes(artifact).filter(n => n.kind === 'action')
+        .map(n => [n.id, submitted ? '本题已交卷，画板仅作回看。' : '本次作答已冻结。']))
     : undefined;
-  const lockedActions = useMemo(() => {
-    if (!artifact || (!submitted && !disabled)) return undefined;
-    return Object.fromEntries(artifactNodes(artifact).filter(n => n.kind === 'action').map(n => [n.id, submitted ? '本题已交卷，画板仅作回看。' : '本次作答已冻结。']));
-  }, [artifact, submitted, disabled]);
-  const structuredBoardSummary = useMemo(
-    () => (isStructuredBank ? formatStructuredBankAnswer(answer, artifact) : null),
-    [isStructuredBank, answer, artifact],
-  );
+  const structuredBoardSummary = isStructuredBank ? formatStructuredBankAnswer(answer, artifact) : null;
   const boardRecorded = isStructuredBank ? structuredBoardSummary !== null : answer.includes(BOARD_BEGIN);
-
   function applyBoardAnswers(answers: Record<string, Answer>, fallbackSummary?: string) {
     if (!artifact) return;
     if (isStructuredBank) {
@@ -390,28 +371,29 @@ export function FocusedQuestionCard({
     const board = fallbackSummary ?? describeBoardAnswers(artifact, answers);
     if (board) onAnswer(question.id, composeBoardAnswer(answer, board));
   }
-
   function captureBridgeSubmit(payload: Readonly<Record<string, unknown>>) {
     const converted: Record<string, Answer> = {};
     for (const [key, val] of Object.entries(payload)) {
       if (typeof val === 'number' && Number.isFinite(val)) converted[key] = { kind: 'quantity', value: val, unit: '' };
       else if (typeof val === 'string' && val.trim()) converted[key] = { kind: 'text', text: val };
-      else if (Array.isArray(val) && val.every((x): x is string => typeof x === 'string')) converted[key] = { kind: 'selection', ids: val };
+      else if (Array.isArray(val) && val.every((x): x is string => typeof x === 'string')) {
+        converted[key] = { kind: 'selection', ids: val };
+      }
     }
     const summary = Object.entries(payload).map(([k, v]) => `${k}：${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('\n');
     applyBoardAnswers(converted, summary || undefined);
   }
-
   const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
   const hasSharedMaterials = !hideSharedMaterial && shared.materials.length > 0;
   const defaultSplitLayout = shared.totalChars >= 240 || shared.totalParagraphs >= 3;
   const splitPrefKey = `wbv2-split:${paperId}`;
   const [splitLayout, setSplitLayout] = useState(() => (hasSharedMaterials ? readSplitPref(splitPrefKey, defaultSplitLayout) : false));
-  useEffect(() => { setSplitLayout(hasSharedMaterials ? readSplitPref(splitPrefKey, defaultSplitLayout) : false); }, [hasSharedMaterials, defaultSplitLayout, splitPrefKey]);
-
   useEffect(() => {
-    if (!materialFocus || hideSharedMaterial || !materialFocus.excerpt.trim()) return;
-    const needle = materialFocus.excerpt.replace(/\s+/g, '');
+    setSplitLayout(hasSharedMaterials ? readSplitPref(splitPrefKey, defaultSplitLayout) : false);
+  }, [hasSharedMaterials, defaultSplitLayout, splitPrefKey]);
+  useEffect(() => {
+    if (!props.materialFocus || hideSharedMaterial || !props.materialFocus.excerpt.trim()) return;
+    const needle = props.materialFocus.excerpt.replace(/\s+/g, '');
     const target = [...(sharedRef.current?.querySelectorAll<HTMLElement>('.wbv2-shared-text') ?? [])]
       .find(node => (node.textContent ?? '').replace(/\s+/g, '').includes(needle));
     if (!target) return;
@@ -419,48 +401,54 @@ export function FocusedQuestionCard({
     setFlashShared(true);
     const timer = window.setTimeout(() => setFlashShared(false), 2400);
     return () => window.clearTimeout(timer);
-  }, [materialFocus, hideSharedMaterial]);
-
-  function toggleSplitLayout() {
+  }, [props.materialFocus, hideSharedMaterial]);
+  const toggleSplitLayout = () => {
     const next = !splitLayout;
     setSplitLayout(next);
     try { sessionStorage.setItem(splitPrefKey, next ? 'split' : 'stack'); } catch { /* ignore */ }
-  }
-
-  const appeal = reviewActions?.appeal;
+  };
+  const qLabel = `第 ${index + 1} 题`;
+  const appeal = props.reviewActions?.appeal;
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
-  const verdict = verdictMeta(currentResolution) ?? verdictMeta(assessment) ?? (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
-  const rawShownAnswer = formatSubmittedAnswer(submittedAnswer === undefined ? feedback?.answer : submittedAnswer, submitted ? '' : answer);
-  const shownAnswer = rawShownAnswer && isStructuredBank ? formatStructuredBankAnswer(rawShownAnswer, artifact) ?? rawShownAnswer : rawShownAnswer;
+  const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
+  const showMicroProbe = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
+  const verdict = verdictMeta(currentResolution) ?? verdictMeta(assessment) ??
+    (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
+  const rawShownAnswer = formatSubmittedAnswer(
+    props.submittedAnswer === undefined ? feedback?.answer : props.submittedAnswer, submitted ? '' : answer,
+  );
+  const shownAnswer = rawShownAnswer && isStructuredBank
+    ? formatStructuredBankAnswer(rawShownAnswer, artifact) ?? rawShownAnswer : rawShownAnswer;
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
   const markSource = useMemo(
     () => ({ kind: 'question' as const, paperId, paperRev: paperRev ?? 1, questionId: question.id, ...(attemptId ? { attemptId } : {}) }),
     [paperId, paperRev, question.id, attemptId],
   );
-  const cite: CompanionCitation = {
-    kind: 'question', paperId, itemId: question.id, title: `第 ${index + 1} 题`, excerpt: excerptOf(question.prompt),
-    ...(submitted && attemptId && typeof attemptRev === 'number' && attemptRev > 0
-      ? { currentObject: { kind: 'attempt' as const, id: attemptId, rev: attemptRev } }
-      : {}),
-  };
-
+  const attemptObj = submitted && attemptId && typeof attemptRev === 'number' && attemptRev > 0
+    ? { currentObject: { kind: 'attempt' as const, id: attemptId, rev: attemptRev } } : {};
+  const makeCite = (title: string, excerpt: string, focusLabel?: string, withAttempt = false): CompanionCitation => ({
+    kind: 'question', paperId, itemId: question.id, title, excerpt,
+    ...(focusLabel ? { focusLabel } : {}), ...(withAttempt ? attemptObj : {}),
+  });
+  const cite = makeCite(qLabel, excerptOf(question.prompt), undefined, true);
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
-    if (submitted || disabled || !attachmentController) return;
-    const files = Array.from(event.clipboardData?.files ?? []).filter(f => f.type === 'image/png' || f.type === 'image/jpeg' || f.type === 'image/webp');
-    if (files.length) {
-      event.preventDefault();
-      attachmentController.addFiles(question.id, files);
-    }
+    if (submitted || disabled || !props.attachmentController) return;
+    const files = Array.from(event.clipboardData?.files ?? []).filter(
+      f => f.type === 'image/png' || f.type === 'image/jpeg' || f.type === 'image/webp',
+    );
+    if (files.length) { event.preventDefault(); props.attachmentController.addFiles(question.id, files); }
   };
 
   const sharedMaterialNode = hasSharedMaterials ? (
-    <aside ref={sharedRef} className={splitLayout ? 'wbv2-shared wbv2-split-passage' : 'wbv2-shared'} data-flash={flashShared || undefined} aria-label="共用材料与公共题干">
+    <aside ref={sharedRef} className={splitLayout ? 'wbv2-shared wbv2-split-passage' : 'wbv2-shared'}
+      data-flash={flashShared || undefined} aria-label="共用材料与公共题干">
       <div className="wbv2-shared-head">
         <span className="wbv2-shared-title">
           {defaultSplitLayout ? '共用阅读材料' : '共用题干'}
           {shared.materials.length === 1 && shared.materials[0]?.title ? ` · ${shared.materials[0].title}` : ''}
         </span>
-        <Button variant="tonal" size="sm" className="wbv2-shared-toggle" onClick={toggleSplitLayout} title={splitLayout ? '切换为上下排布' : '切换为左右分栏阅读'}>
+        <Button variant="tonal" size="sm" className="wbv2-shared-toggle" onClick={toggleSplitLayout}
+          title={splitLayout ? '切换为上下排布' : '切换为左右分栏阅读'}>
           {splitLayout ? '上下排布' : '左右分栏'}
         </Button>
       </div>
@@ -468,7 +456,9 @@ export function FocusedQuestionCard({
         {shared.materials.map((material, mIdx) => (
           <div key={mIdx} className="wbv2-shared-section">
             {shared.materials.length > 1 && material.title && <p className="wbv2-shared-subtitle">{material.title}</p>}
-            {material.texts.map((text, tIdx) => <div key={tIdx} className="wbv2-shared-text"><MathText text={foldTexEscapes(text)} /></div>)}
+            {material.texts.map((text, tIdx) => (
+              <div key={tIdx} className="wbv2-shared-text"><MathText text={foldTexEscapes(text)} /></div>
+            ))}
             {question.kind === 'bank' && <StructuredBlocks blocks={material.blocks} />}
           </div>
         ))}
@@ -477,55 +467,41 @@ export function FocusedQuestionCard({
   ) : null;
 
   const scratchLen = scratch.trim().length;
+  const { hintLadder, masterFirst30s } = props;
   const questionWorkNode = (
     <div className={splitLayout ? 'wbv2-split-work' : undefined}>
       {hideSharedMaterial && question.kind === 'bank' && shared.materials.map((m, i) => <StructuredBlocks key={i} blocks={m.blocks} />)}
       <div className="wbv2-prompt">
-        <MarkLayer language={/\p{Script=Han}/u.test(question.prompt) ? 'zh' : 'en'} region="stem" text={question.prompt} source={markSource} marked={stemMarks} onChange={setStemMarks}>
+        <MarkLayer language={/\p{Script=Han}/u.test(question.prompt) ? 'zh' : 'en'} region="stem" text={question.prompt}
+          source={markSource} marked={stemMarks} onChange={setStemMarks}>
           <MathText text={foldTexEscapes(question.prompt)} />
         </MarkLayer>
       </div>
       <StructuredBlocks blocks={structuredBlocksFromUnknown(question.blocks)} />
       <QuestionContext
-        itemId={question.id}
-        readingContext={question.readingContext}
-        historical={submitted}
-        referencesAllowed={submitted}
-        source={
-          submitted && question.sourceQuestionRef
-            ? ({
-                id: question.sourceQuestionRef.id,
-                rev: question.sourceQuestionRef.rev,
-              } as Parameters<typeof QuestionContext>[0]['source'])
-            : undefined
-        }
+        itemId={question.id} readingContext={question.readingContext} historical={submitted} referencesAllowed={submitted}
+        source={submitted && question.sourceQuestionRef
+          ? ({ id: question.sourceQuestionRef.id, rev: question.sourceQuestionRef.rev } as Parameters<typeof QuestionContext>[0]['source'])
+          : undefined}
       />
-
-      {!submitted && onCite && (
-        <div className="wbv2-scaffold" role="group" aria-label="卡步微支架">
-          <span className="wbv2-scaffold-label">卡住了？</span>
-          {SCAFFOLD_TIERS.map(tier => (
-            <Chip key={tier.id} tone={activeScaffold === tier.id ? 'sage' : 'neutral'} selected={activeScaffold === tier.id} onClick={() => {
-              setActiveScaffold(tier.id);
-              const draftNote = (answer.trim() || scratch.trim()).slice(0, 160);
-              onCite({
-                kind: 'question', paperId, itemId: question.id, title: `第 ${index + 1} 题 · ${tier.label}`, focusLabel: tier.label,
-                excerpt: [tier.instruction, `题干：${question.prompt.replace(/\s+/g, ' ').trim().slice(0, 220)}`, draftNote ? `我目前的思路/作答：${draftNote}` : ''].filter(Boolean).join('\n'),
-              });
-            }}>{tier.label}</Chip>
-          ))}
-        </div>
+      {!submitted && (
+        <DignityPivotBar
+          context="workbook" itemId={question.id} title={qLabel} prompt={question.prompt}
+          draft={answer.trim() || scratch.trim()} paperId={paperId} paperRev={paperRev ?? 1}
+          disabled={Boolean(disabled)} onDefer={props.onDefer} onOpenPenScratch={() => setScratchOpen(true)}
+          onPromptCompanion={onCite ? ({ label, prompt }) => onCite(makeCite(`${qLabel} · ${label}`, prompt, label)) : undefined}
+        />
       )}
-
       {artifact && (
         <div className="wbv2-artifact">
-          <ArtifactView view={artifact} mount={{ mountId: `workbook-${paperId}-${question.id}`, stateRev: 0 }} unavailable={lockedActions} readOnly={submitted}
+          <ArtifactView view={artifact} mount={{ mountId: `workbook-${paperId}-${question.id}`, stateRev: 0 }}
+            unavailable={lockedActions} readOnly={submitted}
             onBridgeSubmit={payload => { if (!submitted) captureBridgeSubmit(payload); }}
             onAction={req => { if (!submitted && !disabled) applyBoardAnswers((req as ArtifactIntentV1).action.answers); }} />
           {!submitted && isStructuredBank ? (
             <div className="wbv2-board-note" role="status">
               {structuredBoardSummary
-                ? <><span>已记录画板作答，可直接交卷：</span>{structuredBoardSummary.split('\n').map((line, i) => <div key={i}>{line}</div>)}</>
+                ? <><span>已记录画板作答，可直接交卷：</span>{structuredBoardSummary.split('\n').map((l, i) => <div key={i}>{l}</div>)}</>
                 : <span>请在上方交互画板完成操作并点击画板提交按钮记录作答。</span>}
             </div>
           ) : !submitted && boardRecorded ? (
@@ -533,20 +509,15 @@ export function FocusedQuestionCard({
           ) : null}
         </div>
       )}
-
       {!submitted ? (
         <>
           {codeQuestion ? (
-            <CodeSandboxCard
-              spec={codeQuestion}
-              rawAnswer={answer}
-              onRawAnswerChange={encoded => onAnswer(question.id, encoded)}
-              submitted={false}
-              disabled={disabled}
-              onRunPublicSample={encoded => runCodePublicSample(paperId, question.id, { answer: encoded })}
-            />
+            <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} onRawAnswerChange={encoded => onAnswer(question.id, encoded)}
+              submitted={false} disabled={disabled}
+              onRunPublicSample={encoded => runCodePublicSample(paperId, question.id, { answer: encoded })} />
           ) : isStructuredBank && !artifact ? (
-            <StructuredSlotEditors question={question} schemaSlots={schemaSlots} answer={answer} disabled={Boolean(disabled)} onAnswer={onAnswer} />
+            <StructuredSlotEditors question={question} schemaSlots={schemaSlots} answer={answer}
+              disabled={Boolean(disabled)} onAnswer={onAnswer} />
           ) : !(isStructuredBank && artifact) ? (
             <div className="wbv2-answer">
               {question.kind === 'numeric' || question.kind === 'exact'
@@ -557,23 +528,21 @@ export function FocusedQuestionCard({
               {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
             </div>
           ) : null}
-
           {question.kind === 'bank' && question.requiresAssessmentConsent === true && (
             <label className="wbv2-consent">
-              <input type="checkbox" checked={assessmentConsent === true} disabled={Boolean(disabled) || !onAssessmentConsent}
-                onChange={e => onAssessmentConsent?.(e.currentTarget.checked)} />
-              <span>{disabled ? `模型批改：${assessmentConsent ? '已选择' : '未选择'}` : '若交卷时选择模型批改，包含本题'}</span>
+              <input type="checkbox" checked={props.assessmentConsent === true} disabled={Boolean(disabled) || !props.onAssessmentConsent}
+                onChange={e => props.onAssessmentConsent?.(e.currentTarget.checked)} />
+              <span>{disabled ? `模型批改：${props.assessmentConsent ? '已选择' : '未选择'}` : '若交卷时选择模型批改，包含本题'}</span>
             </label>
           )}
-
           <div className="wbv2-workdesk">
-            <QuestionAttachmentUploader itemId={question.id} disabled={disabled} controller={attachmentController}
+            <QuestionAttachmentUploader itemId={question.id} disabled={disabled} controller={props.attachmentController}
               renderToolbar={({ count, openPicker }) => (
                 <div className="wbv2-desk-bar" role="toolbar" aria-label="作答辅助工具">
-                  <Button variant={scratchOpen ? 'tonal' : 'outlined'} size="sm" aria-expanded={scratchOpen} onClick={() => setScratchOpen(o => !o)}>
-                    演草纸{scratchLen ? `（${scratchLen} 字）` : ''}
-                  </Button>
-                  <Button variant="outlined" size="sm" disabled={disabled} onClick={openPicker} title="拍照上传或直接按 ⌘/Ctrl+V 粘贴手写过程图">
+                  <Button variant={scratchOpen ? 'tonal' : 'outlined'} size="sm" aria-expanded={scratchOpen}
+                    onClick={() => setScratchOpen(o => !o)}>演草纸{scratchLen ? `（${scratchLen} 字）` : ''}</Button>
+                  <Button variant="outlined" size="sm" disabled={disabled} onClick={openPicker}
+                    title="拍照上传或直接按 ⌘/Ctrl+V 粘贴手写过程图">
                     {count > 0 ? `手写过程图（${count}）` : '附手写图 / 粘贴'}
                   </Button>
                   <span className="wbv2-desk-note">演草仅存本机 · 手写图随卷提交</span>
@@ -582,22 +551,25 @@ export function FocusedQuestionCard({
             {scratchOpen && (
               <div className="wbv2-scratch-drawer">
                 <textarea rows={3} maxLength={4000} value={scratch} disabled={disabled} aria-label="本题演草纸"
-                  placeholder="随手推演、列式或记疑点，不计入正式作答（仅保存在这台电脑上）…" onChange={e => onScratchChange?.(e.currentTarget.value)} />
+                  placeholder="随手推演、列式或记疑点，不计入正式作答（仅保存在这台电脑上）…"
+                  onChange={e => props.onScratchChange?.(e.currentTarget.value)} />
                 <div className="wbv2-scratch-foot">
                   <span className="wbv2-scratch-hint">{scratchLen ? `${scratchLen} 字 · 本机自动保存` : '本机自动保存，不会随卷提交'}</span>
-                  <Button variant="text" size="sm" disabled={disabled || !scratch} onClick={() => onScratchChange?.('')}>清空演草</Button>
+                  <Button variant="text" size="sm" disabled={disabled || !scratch} onClick={() => props.onScratchChange?.('')}>清空演草</Button>
                 </div>
               </div>
             )}
           </div>
-
-          <OwnWordsHint paperId={paperId} paperRev={paperRev} itemId={question.id} source={l0Source} submitted={submitted}
-            initialOpened={openedHint} onOpenedChange={onOpenedHintChange ? next => onOpenedHintChange(question.id, next) : undefined} />
+          <OwnWordsHint paperId={paperId} paperRev={paperRev} itemId={question.id} source={props.l0Source} submitted={submitted}
+            initialOpened={props.openedHint}
+            onOpenedChange={props.onOpenedHintChange ? next => props.onOpenedHintChange!(question.id, next) : undefined} />
           {hintLadder && (hintLadder.l1 || hintLadder.l2 || hintLadder.solution) && (
-            <HintLadderDisclosure paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder} disabled={Boolean(disabled)} />
+            <HintLadderDisclosure paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
+              disabled={Boolean(disabled)} />
           )}
-          <LateralIntuitionBar paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} questionTitle={excerptOf(question.prompt, 40)} disabled={Boolean(disabled)}
-            onRequestLateral={({ label, prompt }) => onCite?.({ kind: 'question', paperId, itemId: question.id, title: label, excerpt: prompt, focusLabel: `换个视角看·${label}` })} />
+          <LateralIntuitionBar paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id}
+            questionTitle={excerptOf(question.prompt, 40)} disabled={Boolean(disabled)}
+            onRequestLateral={({ label, prompt }) => onCite?.(makeCite(label, prompt, `换个视角看·${label}`))} />
         </>
       ) : (
         <>
@@ -612,39 +584,47 @@ export function FocusedQuestionCard({
           {((!codeQuestion && shownAnswer) || formattedExpected || feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
             <section className="wbv2-feedback" aria-label="本题复盘">
               {!codeQuestion && shownAnswer && (
-                <div className="wbv2-feedback-row">
-                  <span className="wbv2-feedback-label">你的作答</span>
-                  <div className="wbv2-feedback-value">{shownAnswer.includes('\n') ? shownAnswer.split('\n').map((line, i) => <div key={i}>{line}</div>) : shownAnswer}</div>
-                </div>
+                <FeedbackRow label="你的作答">
+                  {shownAnswer.includes('\n') ? shownAnswer.split('\n').map((line, i) => <div key={i}>{line}</div>) : shownAnswer}
+                </FeedbackRow>
               )}
               {formattedExpected && (
-                <div className="wbv2-feedback-row">
-                  <span className="wbv2-feedback-label">{question.kind === 'rubric' ? '评分标准' : '参考答案'}</span>
-                  <div className="wbv2-feedback-value"><MathText text={formattedExpected} /></div>
-                </div>
+                <FeedbackRow label={question.kind === 'rubric' ? '评分标准' : '参考答案'}><MathText text={formattedExpected} /></FeedbackRow>
               )}
               {(feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
-                <MasterCraftPanel cleanSolution={feedback?.explanation ?? hintLadder?.solution ?? null} masterFirst30s={masterFirst30s ?? null} heading="解析与审题视角" />
+                <MasterCraftPanel cleanSolution={feedback?.explanation ?? hintLadder?.solution ?? null}
+                  masterFirst30s={masterFirst30s ?? null} heading="解析与审题视角" />
               )}
             </section>
           )}
-          {criteria?.map(({ criterionId, earned, maximum, grader_audit: audit }) => audit && (
+          {showMicroProbe && (
+            <SlipMisconceptionMicroProbe itemId={question.id} conceptId={feedback?.dualBacktrace?.target?.conceptIds?.[0]} title={qLabel}
+              prompt={excerptOf(question.prompt, 180)} paperId={paperId} attemptId={attemptId}
+              verdict={reviewStatus === 'partial' ? 'partial' : 'incorrect'}
+              timeValueState={props.timeValueState} tenSecondCheck={props.tenSecondCheck}
+              mistakeSummary={feedback?.dualBacktrace?.similarMistakes?.[0]?.inference.mechanismSummary ?? assessment?.feedback}
+              onRequestConceptSurgery={onCite ? p => onCite(makeCite(`${qLabel} · 概念诊断`, p, '概念偏差定向拆解', true)) : undefined} />
+          )}
+          {props.criteria?.map(({ criterionId, earned, maximum, grader_audit: audit }) => audit && (
             <section key={criterionId} className="wbv2-feedback-row" aria-label="数值精度核验">
               <span className="wbv2-feedback-label">概念 {earned} / {maximum} 分 · 阅卷 {audit.earned} / {maximum} 分</span>
               {audit.precisionMismatches.map(({ field, expected, actual }) => (
-                <p key={field}>{field === 'significantFigures' ? '有效数字' : '小数位数'}要求 {expected} 位，{actual === null ? '原答无法核对位数' : `原答为 ${actual} 位`}。</p>
+                <p key={field}>
+                  {field === 'significantFigures' ? '有效数字' : '小数位数'}要求 {expected} 位，
+                  {actual === null ? '原答无法核对位数' : `原答为 ${actual} 位`}。
+                </p>
               ))}
             </section>
           ))}
-          {materialAnchors && materialAnchors.length > 0 && (
+          {props.materialAnchors && props.materialAnchors.length > 0 && (
             <section className="wbv2-material-anchors" aria-label="评分依据的原文锚点">
               <span className="wbv2-material-anchors-title">评分依据 · 点击定位原文</span>
               <ul>
-                {materialAnchors.map((anchor, aIdx) => (
+                {props.materialAnchors.map((anchor, aIdx) => (
                   <li key={`${anchor.criterionRef}:${aIdx}`}>
                     {anchor.quote && <span>你的作答「{anchor.quote}」</span>}
-                    <button type="button" className="wbv2-material-anchor" onClick={() => onJumpToMaterial?.(anchor)}
-                      disabled={!onJumpToMaterial || !anchor.excerpt.trim()} title="在原文中定位这段依据">
+                    <button type="button" className="wbv2-material-anchor" onClick={() => props.onJumpToMaterial?.(anchor)}
+                      disabled={!props.onJumpToMaterial || !anchor.excerpt.trim()} title="在原文中定位这段依据">
                       <span className="wbv2-material-anchor-mark" aria-hidden="true">“</span>{anchor.materialQuote ?? anchor.excerpt}
                     </button>
                   </li>
@@ -652,18 +632,23 @@ export function FocusedQuestionCard({
               </ul>
             </section>
           )}
-          {reviewAttachments && reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={reviewAttachments} />}
+          {props.reviewAttachments && props.reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={props.reviewAttachments} />}
           {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
-          {assessEligible && onAssess && assessmentDestination && !currentResolution && (
-            <AssessTrigger key={assessmentDestination.baseUrl + assessmentDestination.model} destination={assessmentDestination} assessing={assessing === true} onAssess={onAssess} />
+          {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
+            <AssessTrigger key={props.assessmentDestination.baseUrl + props.assessmentDestination.model}
+              destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />
           )}
-          {correction && onCorrect && (
-            <div className="wbv2-correction-row"><MarkCorrectedButton busy={correctionBusy === true} recorded={correction.recorded === true} onMark={onCorrect} /></div>
+          {props.correction && props.onCorrect && (
+            <div className="wbv2-correction-row">
+              <MarkCorrectedButton busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
+                onMark={props.onCorrect} />
+            </div>
           )}
-          {reviewActions && <ReviewActionsCard {...reviewActions} />}
+          {props.reviewActions && <ReviewActionsCard {...props.reviewActions} />}
           {attemptId && (
-            <OwnWordsTakeawayEditor paperId={paperId} attemptId={attemptId} attemptRev={attemptRev} itemId={question.id} submitted={submitted}
-              initialSaved={savedTakeaway} onSavedChange={onSavedTakeawayChange ? next => onSavedTakeawayChange(question.id, next) : undefined} />
+            <OwnWordsTakeawayEditor paperId={paperId} attemptId={attemptId} attemptRev={attemptRev} itemId={question.id}
+              submitted={submitted} initialSaved={props.savedTakeaway}
+              onSavedChange={props.onSavedTakeawayChange ? next => props.onSavedTakeawayChange!(question.id, next) : undefined} />
           )}
         </>
       )}
@@ -676,13 +661,18 @@ export function FocusedQuestionCard({
       <header className="wbv2-qhead">
         <span className="wbv2-qnum">
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
-          {submitted && verdict && <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>}
+          {submitted && verdict && (
+            <Chip tone={verdict.tone === 'ok' ? 'sage' : verdict.tone === 'warn' ? 'danger' : 'info'}>{verdict.label}</Chip>
+          )}
         </span>
         {onCite && (
-          <Button variant={!submitted && !answer.trim() && !scratchLen ? 'text' : 'tonal'} size="sm" onClick={() => onCite(cite)} title="引用此题到同伴">引用到同伴</Button>
+          <Button variant={!submitted && !answer.trim() && !scratchLen ? 'text' : 'tonal'} size="sm"
+            onClick={() => onCite(cite)} title="引用此题到同伴">引用到同伴</Button>
         )}
       </header>
-      {splitLayout ? <div className="wbv2-split-grid">{sharedMaterialNode}{questionWorkNode}</div> : <>{sharedMaterialNode}{questionWorkNode}</>}
+      {splitLayout
+        ? <div className="wbv2-split-grid">{sharedMaterialNode}{questionWorkNode}</div>
+        : <>{sharedMaterialNode}{questionWorkNode}</>}
     </article>
   );
 }

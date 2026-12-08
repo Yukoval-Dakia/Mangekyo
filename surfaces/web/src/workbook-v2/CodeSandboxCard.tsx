@@ -32,12 +32,19 @@ const CASE_STATUS_LABELS: Readonly<Record<CodeCaseStatusWire, string>> = {
 };
 const PROJECTION_STATE_LABELS = { scored: '客观用例已评分', partial: '部分用例完成', ungradable: '暂无法评分' } as const;
 const DEFAULT_QUALITATIVE_REASON = '主观代码风格维度的证据不足以做确定性判定，仅作参考且不计入掌握度。';
+const INDENT_BUTTONS: readonly ['indent' | 'outdent', string, string][] = [
+  ['indent', '增加两空格缩进', '+ 缩进'],
+  ['outdent', '减少两空格缩进', '− 反缩进'],
+];
 
 const resolveLanguage = (raw: unknown): CodeLanguageWire | undefined => {
   const key = readTrimmed(raw)?.toLowerCase();
   return key ? LANGUAGE_ALIASES[key] : undefined;
 };
-
+const pickNum = (...vals: unknown[]) => {
+  for (const v of vals) { const n = readNumber(v); if (n !== undefined) return n; }
+  return undefined;
+};
 const formatTraceVal = (value: unknown): string => {
   if (typeof value === 'string') return JSON.stringify(value);
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -49,41 +56,33 @@ export function detectCodeQuestion(question: FocusedQuestion): CodeQuestionSpec 
   const sandbox = isRecord(question.codeSandbox) ? question.codeSandbox : null;
   if (
     typeof sandbox?.templateCode === 'string' && typeof sandbox.slotId === 'string' && typeof sandbox.path === 'string' &&
-    Array.isArray(sandbox.slotIds) && sandbox.slotIds.length > 0 &&
-    sandbox.slotIds.every((id): id is string => typeof id === 'string')
+    Array.isArray(sandbox.slotIds) && sandbox.slotIds.length > 0 && sandbox.slotIds.every((id): id is string => typeof id === 'string')
   ) {
     const { slotId, path, templateCode, slotIds } = sandbox;
     return { language: 'python', slotId, path, plainTextWire: false, starterCode: '', template: { slotId, path, templateCode, slotIds } };
   }
-
   const suite = isRecord(question.codeTestSuite) ? question.codeTestSuite : null;
   const schema = extractBankSchemaSlots(question.responseSchema);
   const rootHasCode = Boolean(schema.rootSchemaVersion?.toLowerCase().includes('code'));
-  const codeSlot = schema.slots.find(slot =>
-    (slot.slotId.toLowerCase().includes('code') || Boolean(slot.schemaVersion?.toLowerCase().includes('code')) || rootHasCode) &&
-    slot.fields.some(f => f.kind === 'text'),
+  const codeSlot = schema.slots.find(s =>
+    (s.slotId.toLowerCase().includes('code') || Boolean(s.schemaVersion?.toLowerCase().includes('code')) || rootHasCode) &&
+    s.fields.some(f => f.kind === 'text'),
   );
-  if (question.codeSandbox !== true && !sandbox && !readTrimmed(question.codeLanguage) && question.codeTestSuite == null && !codeSlot) {
-    return null;
-  }
-
+  if (question.codeSandbox !== true && !sandbox && !readTrimmed(question.codeLanguage) && !suite && !codeSlot) return null;
   const slot = codeSlot ?? schema.slots.find(s => s.fields.some(f => f.kind === 'text'));
   const textField = slot?.fields.find(f => f.kind === 'text' && f.path === '') ?? slot?.fields.find(f => f.kind === 'text');
-  const slotId = readTrimmed(sandbox?.slotId) ?? slot?.slotId ?? 'code';
   const path = typeof sandbox?.path === 'string' ? sandbox.path : (textField?.path ?? '');
-  const language =
-    resolveLanguage(sandbox?.language) ?? resolveLanguage(question.codeLanguage) ?? resolveLanguage(suite?.language) ?? 'python';
-  const starterCode =
-    [sandbox?.starterCode, question.starterCode, suite?.starterCode].find((v): v is string => typeof v === 'string') ?? '';
   const limits = isRecord(suite?.limits) ? suite.limits : null;
   const onlyRootText = schema.slots.length === 1 && schema.slots[0]!.fields.length === 1 &&
     schema.slots[0]!.fields[0]!.path === '' && schema.slots[0]!.fields[0]!.kind === 'text';
-
   return {
-    language, slotId, path, starterCode,
+    language: resolveLanguage(sandbox?.language) ?? resolveLanguage(question.codeLanguage) ?? resolveLanguage(suite?.language) ?? 'python',
+    slotId: readTrimmed(sandbox?.slotId) ?? slot?.slotId ?? 'code',
+    path,
+    starterCode: [sandbox?.starterCode, question.starterCode, suite?.starterCode].find((v): v is string => typeof v === 'string') ?? '',
     plainTextWire: path === '' && (onlyRootText || schema.slots.length === 0),
-    timeLimitMs: readNumber(sandbox?.timeLimitMs) ?? readNumber(limits?.timeoutMs) ?? readNumber(suite?.timeLimitMs),
-    memoryLimitMb: readNumber(sandbox?.memoryLimitMb) ?? readNumber(limits?.memoryMb) ?? readNumber(suite?.memoryLimitMb),
+    timeLimitMs: pickNum(sandbox?.timeLimitMs, limits?.timeoutMs, suite?.timeLimitMs),
+    memoryLimitMb: pickNum(sandbox?.memoryLimitMb, limits?.memoryMb, suite?.memoryLimitMb),
     testCaseCount: readSafeInt(sandbox?.testCaseCount) ?? (Array.isArray(suite?.cases) ? suite.cases.length : undefined),
   };
 }
@@ -107,7 +106,6 @@ export function normalizeCodeSandboxResult(raw: CodeSandboxResultWire | unknown)
     typeof raw.passedCount !== 'number' && typeof raw.compileError !== 'string' &&
     !Array.isArray(raw.qualitativeDimensions) && !Array.isArray(raw.traceFrames)
   ) return null;
-
   const verifiedIsolatedExecutor = raw.executorKind === 'isolated-code-sandbox';
   const caseOutcomes = readArray<CodeCaseOutcomeWire>(Array.isArray(raw.caseOutcomes) ? raw.caseOutcomes : raw.results, entry => {
     if (!isRecord(entry) || typeof entry.caseId !== 'string' || !entry.caseId) return null;
@@ -135,19 +133,14 @@ export function normalizeCodeSandboxResult(raw: CodeSandboxResultWire | unknown)
   });
   const qualitativeDimensions = readArray<{ readonly dimension: string; readonly reason: string }>(raw.qualitativeDimensions, entry => {
     const dimension = typeof entry === 'string' ? readTrimmed(entry) : isRecord(entry) ? readTrimmed(entry.dimension) : undefined;
-    if (!dimension) return null;
-    return { dimension, reason: (isRecord(entry) ? readTrimmed(entry.reason) : undefined) ?? DEFAULT_QUALITATIVE_REASON };
+    const reason = (isRecord(entry) ? readTrimmed(entry.reason) : undefined) ?? DEFAULT_QUALITATIVE_REASON;
+    return dimension ? { dimension, reason } : null;
   });
-
-  const count = (v: unknown) => {
-    const n = readNumber(v);
-    return n !== undefined ? Math.max(0, Math.round(n)) : undefined;
-  };
-  const totalCount = count(raw.totalCount) ?? caseOutcomes.length;
-  const passedCount = count(raw.passedCount) ?? caseOutcomes.filter(c => c.passed).length;
+  const nonNeg = (v: unknown) => { const n = readNumber(v); return n !== undefined ? Math.max(0, Math.round(n)) : undefined; };
+  const totalCount = nonNeg(raw.totalCount) ?? caseOutcomes.length;
+  const passedCount = nonNeg(raw.passedCount) ?? caseOutcomes.filter(c => c.passed).length;
   const state: 'scored' | 'partial' | 'ungradable' = raw.state === 'scored' || raw.state === 'partial' || raw.state === 'ungradable'
     ? raw.state : !verifiedIsolatedExecutor || totalCount === 0 ? 'ungradable' : passedCount === totalCount ? 'scored' : 'partial';
-
   return {
     verifiedIsolatedExecutor, state, passedCount, totalCount,
     missingCaseIds: readStringList(raw.missingCaseIds),
@@ -155,7 +148,7 @@ export function normalizeCodeSandboxResult(raw: CodeSandboxResultWire | unknown)
     caseOutcomes, traceFrames, qualitativeDimensions,
     earned: readNumber(raw.earned), maximum: readNumber(raw.maximum),
     compileError: typeof raw.compileError === 'string' && raw.compileError.trim() ? raw.compileError : undefined,
-    totalDurationMs: readNumber(raw.totalDurationMs) ?? readNumber(raw.durationMs),
+    totalDurationMs: pickNum(raw.totalDurationMs, raw.durationMs),
     peakMemoryMb: readNumber(raw.peakMemoryMb),
   };
 }
@@ -177,7 +170,6 @@ export function PythonTraceStepper({ frames, sourceCode }: {
   const winStart = sourceLines.length <= 12 ? 0 : Math.max(0, frame.line - 4);
   const winEnd = sourceLines.length <= 12 ? sourceLines.length : Math.min(sourceLines.length, winStart + 8);
   const entries = Object.entries(frame.variables);
-
   return (
     <section className="wbv2-code-zone wbv2-trace-stepper" aria-label="逐行变量轨迹步进器">
       <div className="wbv2-code-head">
@@ -192,19 +184,14 @@ export function PythonTraceStepper({ frames, sourceCode }: {
         <div className="wbv2-code-meta" role="group" aria-label="公开样例选择">
           <span className="wbv2-code-stat">公开样例：</span>
           {caseIds.map(cid => (
-            <Chip key={cid} selected={cid === activeCase} onClick={() => {
-              setSelectedCase(cid);
-              setStep(0);
-            }}>{cid}</Chip>
+            <Chip key={cid} selected={cid === activeCase} onClick={() => { setSelectedCase(cid); setStep(0); }}>{cid}</Chip>
           ))}
         </div>
       )}
       <div className="wbv2-trace-controls" role="toolbar" aria-label="步进控制">
         <Button variant="tonal" size="sm" disabled={idx === 0} onClick={() => setStep(s => Math.max(0, s - 1))}>上一步</Button>
-        <input
-          type="range" className="wbv2-trace-slider" min={0} max={Math.max(0, caseFrames.length - 1)}
-          value={idx} aria-label="逐行变量步进滑块" onChange={e => setStep(Number(e.currentTarget.value))}
-        />
+        <input type="range" className="wbv2-trace-slider" min={0} max={Math.max(0, caseFrames.length - 1)} value={idx}
+          aria-label="逐行变量步进滑块" onChange={e => setStep(Number(e.currentTarget.value))} />
         <Button variant="tonal" size="sm" disabled={idx >= caseFrames.length - 1}
           onClick={() => setStep(s => Math.min(caseFrames.length - 1, s + 1))}>下一步</Button>
       </div>
@@ -216,8 +203,7 @@ export function PythonTraceStepper({ frames, sourceCode }: {
             return (
               <li key={lineNo} className={active ? 'wbv2-trace-line is-active' : 'wbv2-trace-line'}
                 aria-current={active ? 'step' : undefined}>
-                <span className="wbv2-trace-lno tnum">{lineNo}</span>
-                <code>{lineText || ' '}</code>
+                <span className="wbv2-trace-lno tnum">{lineNo}</span><code>{lineText || ' '}</code>
               </li>
             );
           })}
@@ -261,68 +247,72 @@ function adjustIndent(value: string, start: number, end: number, dir: 'indent' |
     return delta > 0 ? '  ' + line : line.slice(-delta);
   });
   const nextStart = Math.max(lineStart, start + firstDelta);
-  return {
-    nextValue: value.slice(0, lineStart) + lines.join('\n') + value.slice(lineEnd),
-    nextStart, nextEnd: Math.max(nextStart, end + totalDelta),
-  };
+  const nextValue = value.slice(0, lineStart) + lines.join('\n') + value.slice(lineEnd);
+  return { nextValue, nextStart, nextEnd: Math.max(nextStart, end + totalDelta) };
 }
 
-function CaseOutcomesZone({ result, heading, subtitle }: {
+function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
   readonly result: NonNullable<ReturnType<typeof normalizeCodeSandboxResult>>;
-  readonly heading: string; readonly subtitle?: string | undefined;
+  readonly heading: string; readonly subtitle?: string | undefined; readonly traceSource?: string | undefined;
 }) {
   const passTone = result.totalCount > 0 && result.passedCount === result.totalCount && result.verifiedIsolatedExecutor
     ? 'sage' : result.passedCount > 0 ? 'info' : 'danger';
+  const extraChips = [
+    result.earned !== undefined && result.maximum !== undefined && `得分 ${result.earned} / ${result.maximum}`,
+    result.totalDurationMs !== undefined && `总耗时 ${result.totalDurationMs} ms`,
+    result.peakMemoryMb !== undefined && `峰值内存 ${result.peakMemoryMb} MB`,
+  ].filter((x): x is string => Boolean(x));
   return (
-    <section className="wbv2-code-zone" aria-label={heading}>
-      <div className="wbv2-code-head">
-        <h4>{heading}</h4>
-        <Chip tone={result.verifiedIsolatedExecutor ? 'sage' : 'danger'}>
-          {result.verifiedIsolatedExecutor ? '独立运行环境已验证' : '暂未验证独立运行环境'}
-        </Chip>
-      </div>
-      {subtitle && <p className="wbv2-code-muted">{subtitle}</p>}
-      <div className="wbv2-code-meta">
-        <Chip tone={passTone}>
-          通过率 {result.passedCount} / {result.totalCount}
-          {result.totalCount > 0 ? `（${Math.round((result.passedCount / result.totalCount) * 100)}%）` : ''}
-        </Chip>
-        <Chip tone="info">{PROJECTION_STATE_LABELS[result.state]}</Chip>
-        {result.earned !== undefined && result.maximum !== undefined && <Chip>得分 {result.earned} / {result.maximum}</Chip>}
-        {result.totalDurationMs !== undefined && <Chip>总耗时 {result.totalDurationMs} ms</Chip>}
-        {result.peakMemoryMb !== undefined && <Chip>峰值内存 {result.peakMemoryMb} MB</Chip>}
-        {result.timedOut && <Chip tone="danger">存在执行超时</Chip>}
-      </div>
-      {result.compileError && (
-        <div className="wbv2-code-error-box" role="alert">
-          <span className="wbv2-feedback-label">编译 / 语法错误</span>
-          <pre className="wbv2-code-stderr">{result.compileError}</pre>
+    <>
+      <section className="wbv2-code-zone" aria-label={heading}>
+        <div className="wbv2-code-head">
+          <h4>{heading}</h4>
+          <Chip tone={result.verifiedIsolatedExecutor ? 'sage' : 'danger'}>
+            {result.verifiedIsolatedExecutor ? '独立运行环境已验证' : '暂未验证独立运行环境'}
+          </Chip>
         </div>
-      )}
-      {result.missingCaseIds.length > 0 && (
-        <p className="wbv2-code-missing" role="status">以下测试用例尚未返回结果：{result.missingCaseIds.join('、')}</p>
-      )}
-      {result.caseOutcomes.length > 0 ? (
-        <ul className="wbv2-code-list">
-          {result.caseOutcomes.map(item => (
-            <li key={item.caseId} className="wbv2-code-item">
-              <div className="wbv2-code-head">
-                <span className="wbv2-code-meta">
-                  {item.hidden ? <Chip>隐藏用例 · {item.passed ? '通过' : '未通过'}</Chip> : <code>{item.caseId}</code>}
-                  {item.weight !== 1 && <Chip>权重 {item.weight}</Chip>}
-                </span>
-                <span className="wbv2-code-meta">
-                  {item.durationMs !== undefined && <span className="wbv2-code-stat">{item.durationMs} ms</span>}
-                  <Chip tone={item.passed ? 'sage' : 'danger'}>{CASE_STATUS_LABELS[item.status]}</Chip>
-                </span>
-              </div>
-              {!item.hidden && item.diagnostic && <p className="wbv2-code-muted">{item.diagnostic}</p>}
-              {!item.hidden && item.stderr && <pre className="wbv2-code-stderr">{item.stderr}</pre>}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="wbv2-code-muted">暂无逐用例执行明细。</p>}
-    </section>
+        {subtitle && <p className="wbv2-code-muted">{subtitle}</p>}
+        <div className="wbv2-code-meta">
+          <Chip tone={passTone}>
+            通过率 {result.passedCount} / {result.totalCount}
+            {result.totalCount > 0 ? `（${Math.round((result.passedCount / result.totalCount) * 100)}%）` : ''}
+          </Chip>
+          <Chip tone="info">{PROJECTION_STATE_LABELS[result.state]}</Chip>
+          {extraChips.map(text => <Chip key={text}>{text}</Chip>)}
+          {result.timedOut && <Chip tone="danger">存在执行超时</Chip>}
+        </div>
+        {result.compileError && (
+          <div className="wbv2-code-error-box" role="alert">
+            <span className="wbv2-feedback-label">编译 / 语法错误</span>
+            <pre className="wbv2-code-stderr">{result.compileError}</pre>
+          </div>
+        )}
+        {result.missingCaseIds.length > 0 && (
+          <p className="wbv2-code-missing" role="status">以下测试用例尚未返回结果：{result.missingCaseIds.join('、')}</p>
+        )}
+        {result.caseOutcomes.length > 0 ? (
+          <ul className="wbv2-code-list">
+            {result.caseOutcomes.map(item => (
+              <li key={item.caseId} className="wbv2-code-item">
+                <div className="wbv2-code-head">
+                  <span className="wbv2-code-meta">
+                    {item.hidden ? <Chip>隐藏用例 · {item.passed ? '通过' : '未通过'}</Chip> : <code>{item.caseId}</code>}
+                    {item.weight !== 1 && <Chip>权重 {item.weight}</Chip>}
+                  </span>
+                  <span className="wbv2-code-meta">
+                    {item.durationMs !== undefined && <span className="wbv2-code-stat">{item.durationMs} ms</span>}
+                    <Chip tone={item.passed ? 'sage' : 'danger'}>{CASE_STATUS_LABELS[item.status]}</Chip>
+                  </span>
+                </div>
+                {!item.hidden && item.diagnostic && <p className="wbv2-code-muted">{item.diagnostic}</p>}
+                {!item.hidden && item.stderr && <pre className="wbv2-code-stderr">{item.stderr}</pre>}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="wbv2-code-muted">暂无逐用例执行明细。</p>}
+      </section>
+      {result.traceFrames.length > 0 && <PythonTraceStepper frames={result.traceFrames} sourceCode={traceSource} />}
+    </>
   );
 }
 
@@ -340,21 +330,16 @@ export function CodeSandboxCard({
   const [sampleState, setSampleState] = useState<{
     busy: boolean; notice: string; error: string; raw: CodeSandboxResultWire | null;
   }>({ busy: false, notice: '', error: '', raw: null });
-  const code = useMemo(() => decodeCodeBankAnswer(rawAnswer, spec.slotId, spec.path) ?? '', [rawAnswer, spec.slotId, spec.path]);
-  const submittedCode = useMemo(() => {
-    const preferred = submittedRawAnswer != null ? decodeCodeBankAnswer(submittedRawAnswer, spec.slotId, spec.path) : null;
-    return preferred || code;
-  }, [submittedRawAnswer, spec.slotId, spec.path, code]);
-  const result = useMemo(() => normalizeCodeSandboxResult(sandboxResult), [sandboxResult]);
-  const sampleResult = useMemo(() => normalizeCodeSandboxResult(sampleState.raw), [sampleState.raw]);
+
+  const code = decodeCodeBankAnswer(rawAnswer, spec.slotId, spec.path) ?? '';
+  const submittedCode = (submittedRawAnswer != null ? decodeCodeBankAnswer(submittedRawAnswer, spec.slotId, spec.path) : null) || code;
+  const result = normalizeCodeSandboxResult(sandboxResult);
+  const sampleResult = normalizeCodeSandboxResult(sampleState.raw);
   const lineCount = (submitted ? submittedCode : code).split('\n').length;
   const hasInput = spec.template ? rawAnswer.trim().length > 0 : code.trim().length > 0;
-  const commitCode = (next: string) =>
-    onRawAnswerChange(
-      spec.plainTextWire
-        ? next : replaceBankAnswerRow(rawAnswer, spec.slotId, spec.path, next.trim() ? { kind: 'text', value: next } : null),
-    );
-
+  const commitCode = (next: string) => onRawAnswerChange(
+    spec.plainTextWire ? next : replaceBankAnswerRow(rawAnswer, spec.slotId, spec.path, next.trim() ? { kind: 'text', value: next } : null),
+  );
   async function runSample() {
     if (!onRunPublicSample || sampleState.busy || disabled || submitted || !hasInput) return;
     setSampleState(p => ({ ...p, busy: true, error: '', notice: '' }));
@@ -366,7 +351,6 @@ export function CodeSandboxCard({
       setSampleState(p => ({ ...p, busy: false, error: formatLearnerError(caught, '公开样例试跑未完成，请稍后重试。') }));
     }
   }
-
   function applyIndent(dir: 'indent' | 'outdent') {
     const el = textareaRef.current;
     if (!el || disabled || submitted) return;
@@ -377,18 +361,10 @@ export function CodeSandboxCard({
       textareaRef.current?.setSelectionRange(nextStart, nextEnd);
     });
   }
-
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Escape') {
-      event.currentTarget.blur();
-      return;
-    }
-    if (event.key === 'Tab' && tabIndentEnabled) {
-      event.preventDefault();
-      applyIndent(event.shiftKey ? 'outdent' : 'indent');
-    }
+    if (event.key === 'Escape') { event.currentTarget.blur(); return; }
+    if (event.key === 'Tab' && tabIndentEnabled) { event.preventDefault(); applyIndent(event.shiftKey ? 'outdent' : 'indent'); }
   }
-
   const metaStats = [
     spec.template ? `${spec.template.slotIds.length} 个槽位` : `${lineCount} 行`,
     spec.timeLimitMs !== undefined && `限时 ${spec.timeLimitMs} ms`,
@@ -396,84 +372,68 @@ export function CodeSandboxCard({
     spec.testCaseCount !== undefined && `${spec.testCaseCount} 个用例`,
   ].filter((item): item is string => Boolean(item));
   const traceSource = spec.template?.templateCode ?? (submitted ? submittedCode : code);
-
+  const langLabel = LANGUAGE_LABELS[spec.language];
   return (
-    <section className="wbv2-code-card" aria-label={`代码作答区（${LANGUAGE_LABELS[spec.language]}）`}>
+    <section className="wbv2-code-card" aria-label={`代码作答区（${langLabel}）`}>
       <header className="wbv2-code-head">
         <div className="wbv2-code-meta">
-          <Chip tone="sage">{LANGUAGE_LABELS[spec.language]} <code>{spec.language}</code></Chip>
+          <Chip tone="sage">{langLabel} <code>{spec.language}</code></Chip>
           {metaStats.map(stat => <span key={stat} className="wbv2-code-stat">{stat}</span>)}
         </div>
         {!submitted && (
           <div className="wbv2-code-tools" role="toolbar" aria-label="代码编辑辅助操作">
             {onRunPublicSample && (
               <Button variant="filled" size="sm" loading={sampleState.busy} disabled={disabled || !hasInput}
-                onClick={() => void runSample()}>
-                {sampleState.busy ? '试跑中…' : '公开样例试跑'}
-              </Button>
+                onClick={() => void runSample()}>{sampleState.busy ? '试跑中…' : '公开样例试跑'}</Button>
             )}
             {!spec.template && (
               <>
-                <Button variant="tonal" size="sm" disabled={disabled} onClick={() => applyIndent('indent')}
-                  aria-label="增加两空格缩进">+ 缩进</Button>
-                <Button variant="tonal" size="sm" disabled={disabled} onClick={() => applyIndent('outdent')}
-                  aria-label="减少两空格缩进">− 反缩进</Button>
+                {INDENT_BUTTONS.map(([dir, ariaLabel, label]) => (
+                  <Button key={dir} variant="tonal" size="sm" disabled={disabled} aria-label={ariaLabel}
+                    onClick={() => applyIndent(dir)}>{label}</Button>
+                ))}
                 <Button variant={tabIndentEnabled ? 'tonal' : 'text'} size="sm" aria-pressed={tabIndentEnabled}
-                  disabled={disabled} onClick={() => setTabIndentEnabled(p => !p)}>
-                  Tab 缩进：{tabIndentEnabled ? '开' : '关'}
-                </Button>
+                  disabled={disabled} onClick={() => setTabIndentEnabled(p => !p)}>Tab 缩进：{tabIndentEnabled ? '开' : '关'}</Button>
                 {spec.starterCode && (
                   <Button variant="text" size="sm" disabled={disabled || code === spec.starterCode}
-                    onClick={() => commitCode(spec.starterCode)}>
-                    恢复初始代码
-                  </Button>
+                    onClick={() => commitCode(spec.starterCode)}>恢复初始代码</Button>
                 )}
               </>
             )}
           </div>
         )}
       </header>
-
       {spec.template ? (
         <CodeTemplateEditor template={spec.template} answer={submitted ? (submittedRawAnswer ?? '') : rawAnswer}
           disabled={disabled} {...(submitted ? {} : { onChange: onRawAnswerChange })} />
       ) : !submitted ? (
         <div className="wbv2-code-editor-wrap">
-          <label htmlFor={editorId} className="visually-hidden">{LANGUAGE_LABELS[spec.language]} 代码编辑器</label>
-          <textarea
-            ref={textareaRef} id={editorId} className="wbv2-code-textarea" value={code} disabled={disabled}
-            rows={Math.min(18, Math.max(8, lineCount + 1))}
-            spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
-            placeholder={spec.starterCode || `在此编写 ${LANGUAGE_LABELS[spec.language]} 代码…`}
-            onChange={event => commitCode(event.currentTarget.value)} onKeyDown={handleKeyDown}
-          />
-          <p className="wbv2-code-muted">支持 <code>Tab</code> 缩进、<code>Shift+Tab</code> 反缩进与 <code>Esc</code> 退出焦点；触屏也可直接使用上方缩进按钮。</p>
+          <label htmlFor={editorId} className="visually-hidden">{langLabel} 代码编辑器</label>
+          <textarea ref={textareaRef} id={editorId} className="wbv2-code-textarea" value={code} disabled={disabled}
+            rows={Math.min(18, Math.max(8, lineCount + 1))} spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
+            placeholder={spec.starterCode || `在此编写 ${langLabel} 代码…`}
+            onChange={event => commitCode(event.currentTarget.value)} onKeyDown={handleKeyDown} />
+          <p className="wbv2-code-muted">
+            支持 <code>Tab</code> 缩进、<code>Shift+Tab</code> 反缩进与 <code>Esc</code> 退出焦点；触屏也可直接使用上方缩进按钮。
+          </p>
         </div>
       ) : (
         <div className="wbv2-code-editor-wrap">
           <span className="wbv2-feedback-label">你的提交代码</span>
-          {submittedCode.trim()
-            ? <pre className="wbv2-code-pre"><code>{submittedCode}</code></pre>
+          {submittedCode.trim() ? <pre className="wbv2-code-pre"><code>{submittedCode}</code></pre>
             : <p className="wbv2-code-muted">本次未提交代码。</p>}
         </div>
       )}
-
       {!submitted && (sampleState.error || sampleState.notice || sampleResult) && (
         <div className="wbv2-code-editor-wrap">
           {sampleState.error && <p className="wbv2-error" role="alert">{sampleState.error}</p>}
           {sampleState.notice && !sampleResult && <p className="wbv2-code-muted" role="status">{sampleState.notice}</p>}
           {sampleResult && (
-            <>
-              <CaseOutcomesZone
-                result={sampleResult} heading="公开样例试跑结果"
-                subtitle="仅运行公开样例，不计入正式提交；隐藏用例将在交卷后评测。"
-              />
-              {sampleResult.traceFrames.length > 0 && <PythonTraceStepper frames={sampleResult.traceFrames} sourceCode={traceSource} />}
-            </>
+            <CaseOutcomesZone result={sampleResult} heading="公开样例试跑结果" traceSource={traceSource}
+              subtitle="仅运行公开样例，不计入正式提交；隐藏用例将在交卷后评测。" />
           )}
         </div>
       )}
-
       {submitted && (!result ? (
         <div className="wbv2-code-zone" role="status">
           <strong>等待运行环境评测结果</strong>
@@ -481,12 +441,10 @@ export function CodeSandboxCard({
         </div>
       ) : (
         <div className="wbv2-code-editor-wrap">
-          <CaseOutcomesZone result={result} heading="客观测试用例结果" />
-          {result.traceFrames.length > 0 && <PythonTraceStepper frames={result.traceFrames} sourceCode={traceSource} />}
+          <CaseOutcomesZone result={result} heading="客观测试用例结果" traceSource={traceSource} />
           <section className="wbv2-code-zone wbv2-code-zone--qualitative" aria-label="主观代码风格维度">
             <div className="wbv2-code-head">
-              <h4>主观代码风格维度</h4>
-              <Chip tone="amber">主观风格维度不计入掌握度</Chip>
+              <h4>主观代码风格维度</h4><Chip tone="amber">主观风格维度不计入掌握度</Chip>
             </div>
             {result.qualitativeDimensions.length > 0 ? (
               <ul className="wbv2-code-list">

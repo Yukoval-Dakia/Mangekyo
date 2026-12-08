@@ -1,6 +1,6 @@
 /* ==========================================================================
  * Mangekyō M3E v2 Core Primitives (.m3-* & shared legacy primitives)
- * Loaded inside @layer primitives. Breakpoints converged to 600 / 840 / 1200px.
+ * Loaded inside @layer primitives. Breakpoints converged to 600 / 880 / 1200px.
  * ========================================================================== */
 
 /* --- 1. Brand Mark --- */
@@ -154,6 +154,15 @@
 .m3-sheet-footer {
   flex: none; padding: 14px 22px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--surface-card-ring);
   background: var(--surface);
+}
+.m3-sheet-embedded { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.m3-sheet-embedded-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 18px;
+  border-bottom: 1px solid var(--surface-card-ring); background: var(--surface-container-low);
+}
+.m3-sheet-embedded-title { font-size: var(--type-body-sm); font-weight: 660; color: var(--on-surface); }
+@media (min-width: 880px) {
+  .m3-sheet--docked { transition-property: width, transform, visibility; }
 }
 .m3-dialog, .settings-dialog {
   width: min(560px, calc(100vw - 24px)); max-height: min(calc(100dvh - 32px), 760px); margin: auto; border: 0;
