@@ -24,6 +24,7 @@ import { workspaceEntryType } from '../../../modules/content/views/knowledge-edg
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { readStudioExternalSource } from '../core/external-source-host.ts';
+import { parseRequest } from '../core/identity.ts';
 import { openKnowledgeEdge, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 
 export { retentionExposure } from '../../../modules/activity/evidence-slice.ts';
@@ -133,13 +134,7 @@ export function createPosttestWriter(writeCommand: (tx: DbTransaction, request: 
   };
 }
 
-export function requestInput<T>(parse: () => T): T {
-  try {
-    return parse();
-  } catch {
-    throw new RequestError(400, '保持预测请求格式无效。');
-  }
-}
+export const requestInput = <T>(parse: () => T): T => parseRequest(parse, '保持预测请求格式无效。');
 
 export function afterFreeze(observation: Parameters<typeof insideFrozenPosttestWindow>[0], window: RetentionWindow, effectiveTick: Tick) {
   if (!insideFrozenPosttestWindow(observation, window, effectiveTick)) throw new RequestError(409, '这次交卷不在预测冻结后的观察窗口内。');

@@ -7,8 +7,10 @@ import { workbookAttempt, workbookAttemptType } from '../../../../modules/activi
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
+import { factWriter } from '../../../../kernel/test/fact-writer.ts';
+import { buildCanonicalEvidenceSliceV2 } from '../../../../modules/learner/views/evidence-slice-v2.ts';
 import { getSession } from '../../companion/sessions.ts';
-import { classroomPrepSkill } from '../../research/classroom-prep.ts';
+import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../research/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
 
@@ -270,3 +272,97 @@ it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves v
   expect(parsed[1]?.kind).toBe('artifact');
   expect((parsed[2]?.snapshot as Record<string, unknown>)?.conceptId).toBeUndefined();
 });
+
+it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-lesson into activity & cognition@6.1, and exits Day-1 mode after completion', async () => {
+  await withLearnerDatabase(
+    studioLearner,
+    async db => {
+      const activity = await studioModule('activity');
+      const hooks = createStudioCommandHooks();
+      const rooms = openClassrooms(db, activity, hooks);
+      const conceptId = factId(stableId('man140-concept', 'inertia'));
+
+      // 1. Completely empty learner (no goal, no authorized material) -> not Day-1 yet
+      expect(await isLearnerDay1FirstLesson(db)).toBe(false);
+
+      // 2. Learner enters 1-sentence study goal -> automatically eligible for Day-1 3-min micro-lesson
+      await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
+        kind: 'create',
+        id: factId(stableId('man140-goal', 'day1')),
+        factType: 'activity.studyGoal',
+        purpose: ['storage'],
+        data: { text: '搞懂牛顿第二定律受力分析', status: 'active' },
+      }], 1);
+      expect(await isLearnerDay1FirstLesson(db)).toBe(true);
+
+      // 3. Auto-prepare via db without manual length-selector flags -> clamps to <=3 blocks & 3 minutes
+      const prepared = await prepareClassroomHandout(
+        { topic: '牛顿第二定律受力分析', minutes: 25, conceptId },
+        { db, loadProvider: async () => null },
+      );
+      expect(prepared.isDay1FirstLesson).toBe(true);
+      expect(prepared.targetMinutes).toBe(3);
+      expect(prepared.blocks.length).toBeLessThanOrEqual(3);
+      expect(prepared.blocks.map(b => b.kind)).toEqual(['explanation', 'question']);
+
+      const prepped = await rooms.prepInBackground({
+        requestId: 'man140-day1-micro-001',
+        topic: '牛顿第二定律受力分析',
+        minutes: prepared.targetMinutes,
+        blocks: prepared.blocks,
+        jobId: 'job-man140-day1',
+      });
+      expect(prepped.minutes).toBe(3);
+      expect(prepped.handout?.blocks).toHaveLength(2);
+
+      // 4. Submit the single Day-1 micro-lesson question -> writes formal activity.workbookAttempt carrying conceptId into cognition@6.1 evidence
+      const submitted = await rooms.submitBlock(factId(prepped.id), 'blk-2', {
+        requestId: 'man140-day1-submit-001',
+        answer: '先画受力图，再沿加速度方向分解合外力。',
+      });
+      const attemptRow = await studioHost(db).snapshot(tx =>
+        tx.query<{ id: string; rev: number; data: unknown }>(
+          `SELECT f.id, f.current_rev AS rev, r.data FROM facts f JOIN fact_revs r ON f.learner_id=r.learner_id AND f.id=r.fact_id AND f.current_rev=r.rev
+           WHERE f.learner_id=$1 AND f.id=$2 AND f.type=$3`,
+          [studioLearner, submitted.submissionId, workbookAttemptType],
+        ),
+      );
+      expect(attemptRow.rows).toHaveLength(1);
+      const attempt = workbookAttempt(attemptRow.rows[0]!.data);
+      expect(attempt.paper.questions[0]?.conceptIds).toEqual([conceptId]);
+      const slice = buildCanonicalEvidenceSliceV2({
+        clock_watermark: '1' as never,
+        as_of_at: attempt.submittedAt,
+        events: [{
+          ref: submitted.submissionId, rev: attemptRow.rows[0]!.rev,
+          fact_ref: { id: submitted.submissionId, rev: attemptRow.rows[0]!.rev },
+          attribution_status: 'single_kc_fallback',
+          occurred_at: attempt.submittedAt, concept_ids: attempt.paper.questions[0]!.conceptIds ?? [],
+          item_novelty: 'same', help_level: 'independent', outcome: 'correct',
+          claim_ids: [],
+        }],
+        concept_graph: { nodes: [{ kc_id: conceptId, kli_profile: 'procedural_fluency' }], edges: [] },
+        constraints: { budget_min: null, locks: [], deadlines: [] },
+        candidate_pool: [],
+        authorization: {
+          purpose: ['storage', 'teaching'], recipient_id: 'cognition@6.1',
+          inputs: [{ ref: { id: submitted.submissionId, rev: attemptRow.rows[0]!.rev }, access_epoch: '1' as never, mode: 'following', sticky: false }],
+        },
+      });
+      expect(slice.events).toHaveLength(1);
+      expect(slice.events[0]?.concept_ids).toEqual([conceptId]);
+
+      // 5. After completing/archiving first classroom, Day-1 mode exits automatically -> normal 2-6 block prep resumes
+      const latest = await rooms.get(factId(prepped.id));
+      await rooms.mutate(factId(prepped.id), 'archive', { requestId: 'man140-day1-arch-001', expectedRev: latest.rev });
+      expect(await isLearnerDay1FirstLesson(db)).toBe(false);
+      const nextLesson = await prepareClassroomHandout(
+        { topic: '能量守恒与功能关系', minutes: 20 },
+        { db, loadProvider: async () => null },
+      );
+      expect(nextLesson.isDay1FirstLesson).toBeUndefined();
+      expect(nextLesson.blocks).toHaveLength(3);
+    },
+    { postgres: Boolean(testDatabaseUrl) },
+  );
+}, 30_000);

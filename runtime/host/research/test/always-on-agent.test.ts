@@ -152,6 +152,70 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     expect(failing.source).toBe('fallback');
     expect(failing.blocks.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('MAN-140: constrains Day-1 first lesson to <=3 blocks (single aha + 1 question + optional artifact) and trims verbose multi-question quizzes', async () => {
+    let sentSystemPrompt = '';
+    let sentUserPayload = '';
+    const transport = vi.fn(async (_ep: unknown, body: string) => {
+      const parsed = JSON.parse(body) as { messages?: { role: string; content: string }[] };
+      sentSystemPrompt = parsed.messages?.find(m => m.role === 'system')?.content ?? '';
+      sentUserPayload = parsed.messages?.find(m => m.role === 'user')?.content ?? '';
+      return {
+        model: 'qwen-local',
+        content: JSON.stringify({
+          blocks: [
+            { id: 'exp-1', kind: 'explanation', title: '直奔牛顿第一定律卡点', markdown: '先用冰面滑块极限特例点破：不受力也能匀速。' },
+            { id: 'q-1', kind: 'question', title: '同骨架试手', snapshot: { prompt: '水平冰面无摩擦时推一下木块会怎样？', kind: 'short-answer' }, gradingKey: { expected: '匀速直线运动', explanation: '合外力为零保持原速度。今天这块已经打通了，明天我会挑一道换了场景的小题，花 1 分钟帮你验一下稳不稳。' } },
+            { id: 'q-2', kind: 'question', title: '多余摸底题2', snapshot: { prompt: '第二题', kind: 'short-answer' }, gradingKey: { expected: 'b', explanation: 'b' } },
+            { id: 'q-3', kind: 'question', title: '多余摸底题3', snapshot: { prompt: '第三题', kind: 'short-answer' }, gradingKey: { expected: 'c', explanation: 'c' } },
+            { id: 'q-4', kind: 'question', title: '多余摸底题4', snapshot: { prompt: '第四题', kind: 'short-answer' }, gradingKey: { expected: 'd', explanation: 'd' } },
+            {
+              id: 'art-1', kind: 'artifact', title: '极简滑块对比',
+              view: { version: 2, id: 'day1_slide', revision: 'r1', title: '滑块极限特例', fallback: '阻力趋零趋向匀速。', sections: [{ id: 's1', title: '特例', layout: 'stack', nodes: [{ kind: 'text', id: 't1', text: '把摩擦逐步降到 0' }] }] },
+            },
+          ],
+        }),
+      };
+    });
+
+    const day1 = await prepareClassroomHandout(
+      { topic: '牛顿第一定律与惯性', minutes: 25, isDay1FirstLesson: true },
+      { loadProvider: async () => localProvider as never, transport },
+    );
+    expect(sentSystemPrompt).toContain('isDay1FirstLesson=true');
+    expect(sentSystemPrompt).toContain('≤3 块');
+    expect(sentSystemPrompt).toContain('零 15 题摸底考');
+    expect(sentUserPayload).toContain('"isDay1FirstLesson":true');
+    expect(sentUserPayload).toContain('"maxBlocks":3');
+    expect(sentUserPayload).toContain('"targetMinutes":3');
+    expect(sentUserPayload).toContain('"minutes":3');
+    expect(day1.source).toBe('model');
+    expect(day1.isDay1FirstLesson).toBe(true);
+    expect(day1.targetMinutes).toBe(3);
+    expect(day1.blocks.length).toBeLessThanOrEqual(3);
+    expect(day1.blocks.map(b => b.kind)).toEqual(['explanation', 'question', 'artifact']);
+    expect(day1.blocks.filter(b => b.kind === 'question')).toHaveLength(1);
+
+    const day1Fallback = await prepareClassroomHandout(
+      { topic: '牛顿第一定律与惯性', isDay1FirstLesson: true },
+      { loadProvider: async () => null },
+    );
+    expect(day1Fallback.source).toBe('fallback');
+    expect(day1Fallback.isDay1FirstLesson).toBe(true);
+    expect(day1Fallback.targetMinutes).toBe(3);
+    expect(day1Fallback.blocks.map(b => b.kind)).toEqual(['explanation', 'question']);
+    expect(JSON.stringify(day1Fallback.blocks[1])).toContain('明天我会挑一道换了场景的小题');
+
+    // Normal lessons keep existing 2-6 block multi-question behavior untouched
+    const normal = await prepareClassroomHandout(
+      { topic: '牛顿第一定律与惯性', minutes: 25 },
+      { loadProvider: async () => localProvider as never, transport },
+    );
+    expect(sentSystemPrompt).not.toContain('isDay1FirstLesson=true');
+    expect(normal.isDay1FirstLesson).toBeUndefined();
+    expect(normal.blocks).toHaveLength(6);
+    expect(normal.blocks.filter(b => b.kind === 'question')).toHaveLength(4);
+  });
 });
 
 describe('Always-On FacultyOrchestrator signal dispatch, model-competition scheduler, and preSubmit authority', () => {

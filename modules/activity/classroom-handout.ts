@@ -183,11 +183,9 @@ export const projectPublicHandout = (doc: HandoutDocument): HandoutDocument => (
   blocks: doc.blocks.map(block => {
     if (block.kind !== 'question') return block;
     const { gradingKey: _sealed, ...pub } = block;
-    if (!pub.answerState && pub.snapshot.masterFirst30s) {
-      const { masterFirst30s: _spoiler, ...snapshot } = pub.snapshot;
-      return { ...pub, snapshot };
-    }
-    return pub;
+    if (pub.answerState || !pub.snapshot.masterFirst30s) return pub;
+    const { masterFirst30s: _spoiler, ...snapshot } = pub.snapshot;
+    return { ...pub, snapshot };
   }),
 });
 
@@ -369,13 +367,11 @@ export function markHandoutBlockDistilled(doc: HandoutDocument, blockId: string,
 }
 
 export const freezeHandoutArchive = (doc: HandoutDocument, frozenAt: string): HandoutDocument =>
-  doc.archivedSnapshot
-    ? doc
-    : {
-        ...doc,
-        blocks: doc.blocks.map(b => (b.status === 'presented' || b.status === 'answered' ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
-        archivedSnapshot: { frozenAt, rev: doc.rev },
-      };
+  doc.archivedSnapshot ? doc : {
+    ...doc,
+    blocks: doc.blocks.map(b => (b.status === 'presented' || b.status === 'answered' ? { ...b, frozenAtRev: b.frozenAtRev ?? doc.rev } : b)),
+    archivedSnapshot: { frozenAt, rev: doc.rev },
+  };
 
 export function handoutBlockToTextbookBlock(block: HandoutBlock): {
   readonly id: string; readonly parentId: null; readonly title: string;
@@ -419,7 +415,11 @@ export function buildClassroomAttemptFact(params: {
   const helpExposed = params.helpExposed === true || block.helpExposed === true;
   const expectedVal = state.expected?.trim() || state.answer.trim() || 'self-check';
   const req = /^[A-Za-z0-9_-]{8,100}$/.test(requestId) ? requestId : `cls_${stableId('cls-req', requestId)}`;
-  const sourceRef = block.questionRef.source === 'iqdb' ? { sourceQuestionRef: { id: block.questionRef.id, rev: block.questionRef.rev } } : {};
+  const cid = block.snapshot.conceptId?.trim();
+  const qMeta = {
+    ...(block.questionRef.source === 'iqdb' ? { sourceQuestionRef: { id: block.questionRef.id, rev: block.questionRef.rev } } : {}),
+    ...(cid && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(cid) ? { conceptIds: [factId(cid)] } : {}),
+  };
   const selfCheck = helpExposed || state.result === 'self-check';
   const baseExplanation = state.explanation?.trim() || null;
   const explanation = helpExposed ? [baseExplanation, '[随堂已受助 · 不计独立掌握]'].filter(Boolean).join('\n') : baseExplanation;
@@ -427,7 +427,7 @@ export function buildClassroomAttemptFact(params: {
     paperId: classroomPaperId(classroomId, block.id), requestId: req, submittedAt: state.submittedAt, gradingVersion: workbookGradingVersion,
     paper: {
       title: `${topic} · ${block.title}`.slice(0, 180), materialId: null, savedAt: state.submittedAt,
-      questions: [{ id: 'q1', kind: 'exact', prompt: block.snapshot.prompt, answers: [expectedVal], selfCheck, explanation, ...sourceRef }],
+      questions: [{ id: 'q1', kind: 'exact', prompt: block.snapshot.prompt, answers: [expectedVal], selfCheck, explanation, ...qMeta }],
     },
     answers: { q1: state.answer },
     feedback: [{

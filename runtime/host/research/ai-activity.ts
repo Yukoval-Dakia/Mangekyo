@@ -1,25 +1,8 @@
 import { projectArtifactMountTrace } from '../../../executors/teaching/artifact-trace.ts';
 import {
-  createCommandReadContext,
-  FactNotFoundError,
-  factId,
-  isFactUnavailable,
-  listFactIds,
-  listLiveFactRows,
-  listPendingProposals,
-  listWorkByFamily,
-  manifestFactInputs,
-  parseManifest,
-  readable,
-  revalidateManifest,
-  snapshotFactReaders,
-  stableId,
-  type ExternalSourceCheck,
-  type FactId,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  createCommandReadContext, FactNotFoundError, factId, isFactUnavailable, listFactIds, listLiveFactRows, listPendingProposals,
+  listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,
+  type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
 import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreground-digest.ts';
@@ -40,29 +23,26 @@ import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } from './research-reads.ts';
+import { isRecord, trySync } from './research-shared.ts';
 import { readWorksheetById, researchReader } from './research-sources.ts';
 
 type AiProposalAction = { readonly method: 'POST'; readonly path: string; readonly body?: Record<string, unknown> };
+type AiProposalActions = {
+  readonly accept?: AiProposalAction; readonly reject?: AiProposalAction;
+  readonly inspect?: { readonly method: 'GET'; readonly path: string };
+};
 export type AiHandoffItem = {
-  readonly id: string;
-  readonly title: string;
-  readonly summary: string;
+  readonly id: string; readonly title: string; readonly summary: string;
   readonly channel: 'night_chain' | 'research' | 'retention' | 'external_source';
-  readonly status: string;
-  readonly tick: Tick;
-  readonly basisCount: number;
-  readonly href: string | null;
-  readonly occurredAt?: string;
+  readonly status: string; readonly tick: Tick; readonly basisCount: number;
+  readonly href: string | null; readonly occurredAt?: string;
 };
 
-const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const tokenCount = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
 const firstToken = (...vals: unknown[]) => vals.reduce<number | null>((acc, v) => acc ?? tokenCount(v), null);
 const unavailable = (error: unknown) => error instanceof FactNotFoundError || isFactUnavailable(error);
-const compareTickDesc = (l: Tick, r: Tick) => {
-  const diff = BigInt(r) - BigInt(l);
-  return diff === 0n ? 0 : diff > 0n ? 1 : -1;
-};
+const openFollowing = (read: Pick<ReadContext, 'fact'>, id: FactId) => readable(() => read.fact(id, { mode: 'following' }));
+const compareTickDesc = (l: Tick, r: Tick) => (BigInt(r) > BigInt(l) ? 1 : BigInt(r) < BigInt(l) ? -1 : 0);
 
 function classifySlot(slot: string) {
   if (slot === 'activity.studyFeedback' || slot === 'activity.teachingFeedback') return { kind: 'teaching' as const, label: '同伴对话' };
@@ -76,18 +56,13 @@ function classifySlot(slot: string) {
 }
 
 function parseEffectResult(raw: unknown): Record<string, unknown> | undefined {
-  if (isObject(raw)) return raw;
-  if (typeof raw !== 'string' || !raw) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isObject(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
+  if (isRecord(raw)) return raw;
+  const parsed = typeof raw === 'string' && raw ? trySync(() => JSON.parse(raw) as unknown) : undefined;
+  return isRecord(parsed) ? parsed : undefined;
 }
 
 function effectTokens(result: Record<string, unknown> | undefined) {
-  const u = result && isObject(result.usage) ? result.usage : undefined;
+  const u = result && isRecord(result.usage) ? result.usage : undefined;
   const promptTokens = firstToken(u?.promptTokens, u?.prompt_tokens, u?.input_tokens, result?.promptTokens);
   const completionTokens = firstToken(u?.completionTokens, u?.completion_tokens, u?.output_tokens, result?.completionTokens);
   const totalTokens =
@@ -96,9 +71,7 @@ function effectTokens(result: Record<string, unknown> | undefined) {
   const cacheReadTokens = firstToken(u?.cacheReadTokens, u?.cache_read_input_tokens, result?.cacheReadTokens);
   const cacheCreationTokens = firstToken(u?.cacheCreationTokens, u?.cache_creation_input_tokens, result?.cacheCreationTokens);
   const normalizedTotalInputTokens = firstToken(
-    u?.normalizedTotalInputTokens,
-    u?.cache_total_input_tokens,
-    result?.normalizedTotalInputTokens,
+    u?.normalizedTotalInputTokens, u?.cache_total_input_tokens, result?.normalizedTotalInputTokens,
   );
   const hitRatio =
     typeof u?.cacheHitRate === 'number' && Number.isFinite(u.cacheHitRate)
@@ -106,14 +79,9 @@ function effectTokens(result: Record<string, unknown> | undefined) {
       : normalizedTotalInputTokens !== null && normalizedTotalInputTokens > 0 && cacheReadTokens !== null
         ? cacheReadTokens / normalizedTotalInputTokens
         : null;
-  const audit = result && isObject(result.servedModelAudit) ? result.servedModelAudit : undefined;
+  const audit = result && isRecord(result.servedModelAudit) ? result.servedModelAudit : undefined;
   return {
-    promptTokens,
-    completionTokens,
-    totalTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    normalizedTotalInputTokens,
+    promptTokens, completionTokens, totalTokens, cacheReadTokens, cacheCreationTokens, normalizedTotalInputTokens,
     cacheHitRate: hitRatio !== null && hitRatio >= 0 && hitRatio <= 1 ? hitRatio : null,
     fallbackHop: tokenCount(audit?.fallbackHop),
     fallbackReason: typeof audit?.fallbackReason === 'string' ? audit.fallbackReason : null,
@@ -122,30 +90,21 @@ function effectTokens(result: Record<string, unknown> | undefined) {
 }
 
 function projectTurnToolSummary(input: {
-  readonly turnId: FactId;
-  readonly sessionId: FactId;
-  readonly caseId: string;
-  readonly classroom?: boolean;
-  readonly value: unknown;
-  readonly manifestFactIds: readonly string[];
+  readonly turnId: FactId; readonly sessionId: FactId; readonly caseId: string;
+  readonly classroom?: boolean; readonly value: unknown; readonly manifestFactIds: readonly string[];
 }) {
-  if (!isObject(input.value) || input.value.action === 'reply_unavailable') return undefined;
+  if (!isRecord(input.value) || input.value.action === 'reply_unavailable') return undefined;
   const { model, reportedModel, trace, evidenceIds, reads, writes, workspaceBasis } = input.value;
   const tools = Array.isArray(trace) ? trace.filter((i): i is string => typeof i === 'string').map(projectArtifactMountTrace) : [];
   const basisSet = new Set<string>(input.manifestFactIds);
   if (Array.isArray(evidenceIds)) for (const id of evidenceIds) if (typeof id === 'string') basisSet.add(id);
   for (const list of [reads, workspaceBasis]) {
-    if (Array.isArray(list)) for (const item of list) if (isObject(item) && typeof item.id === 'string') basisSet.add(item.id);
+    if (Array.isArray(list)) for (const item of list) if (isRecord(item) && typeof item.id === 'string') basisSet.add(item.id);
   }
   return {
-    turnId: input.turnId,
-    sessionId: input.sessionId,
-    caseId: input.caseId,
+    turnId: input.turnId, sessionId: input.sessionId, caseId: input.caseId,
     model: typeof reportedModel === 'string' && reportedModel ? reportedModel : typeof model === 'string' ? model : 'unknown',
-    tools,
-    toolCount: tools.length,
-    basisCount: basisSet.size,
-    writeCount: Array.isArray(writes) ? writes.length : 0,
+    tools, toolCount: tools.length, basisCount: basisSet.size, writeCount: Array.isArray(writes) ? writes.length : 0,
     href: input.classroom ? `/classroom/${input.sessionId}` : `/companion?session=${input.sessionId}`,
   };
 }
@@ -173,37 +132,21 @@ export function projectRetentionHandoff(item: {
 }
 
 async function authorizeResearchTodoSpec(tx: ReadTransaction, rawSpec: unknown, check: ExternalSourceCheck) {
-  if (!isObject(rawSpec)) return undefined;
+  if (!isRecord(rawSpec)) return undefined;
   const spec = rawSpec as {
-    goal?: unknown;
-    workerProfile?: unknown;
-    settingsRevision?: unknown;
+    goal?: unknown; workerProfile?: unknown; settingsRevision?: unknown;
     sourceFactRev?: { id: string; revision: number; accessEpoch: string };
     refs?: { id: string; revision: number; accessEpoch: string }[];
   };
   if (typeof spec.goal !== 'string' || typeof spec.workerProfile !== 'string' || !spec.sourceFactRev) return undefined;
   const readResearch = researchReader(tx);
-  const open = async (id: FactId) => {
-    try {
-      return await readResearch.fact(id, { mode: 'following' });
-    } catch (error) {
-      if (unavailable(error)) return undefined;
-      throw error;
-    }
-  };
-  const settingsFact = await open(factId(stableId('research-settings', tx.learner)));
+  const settingsFact = await openFollowing(readResearch, factId(stableId('research-settings', tx.learner)));
   if (!settingsFact || settingsFact.ref.rev !== spec.settingsRevision) return undefined;
-  try {
-    if (!researchSettings(settingsFact.value).enabled) return undefined;
-  } catch {
-    return undefined;
-  }
+  if (!trySync(() => researchSettings(settingsFact.value).enabled)) return undefined;
   for (const ref of [spec.sourceFactRev, ...(Array.isArray(spec.refs) ? spec.refs : [])]) {
-    const opened = await open(factId(ref.id));
+    const opened = await openFollowing(readResearch, factId(ref.id));
     if (
-      !opened ||
-      opened.ref.rev !== ref.revision ||
-      opened.accessEpoch !== ref.accessEpoch ||
+      !opened || opened.ref.rev !== ref.revision || opened.accessEpoch !== ref.accessEpoch ||
       !(await readable(() => verifyExternalSourceFact(tx, opened, researchPurpose, check, true)))
     )
       return undefined;
@@ -226,15 +169,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     slot: readCurrentQuestionVerification(tx),
   };
 
-  const openFact = async (read: Pick<ReadContext, 'fact'>, id: FactId) => {
-    try {
-      return await read.fact(id, { mode: 'following' });
-    } catch (error) {
-      if (unavailable(error)) return undefined;
-      throw error;
-    }
-  };
-  const factVisible = async (read: Pick<ReadContext, 'fact'>, id: FactId) => Boolean(await openFact(read, id));
+  const factVisible = async (read: Pick<ReadContext, 'fact'>, id: FactId) => Boolean(await openFollowing(read, id));
   const validateTurnManifest = async (rawManifest: unknown) => {
     const manifest = await readable(async () => parseManifest(rawManifest)).catch(() => undefined);
     if (!manifest || (await revalidateManifest(tx, manifest, teachingPurpose)).kind !== 'valid') return undefined;
@@ -278,7 +213,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     readonly href: string;
   }[] = [];
   for (const id of intakeIds) {
-    const fact = await openFact(readStorage, id);
+    const fact = await openFollowing(readStorage, id);
     if (!fact) continue;
     const doc = intakeDocument(fact.value);
     const { mediaType } = doc.original;
@@ -287,7 +222,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     const unclear = drafts?.questions.reduce((c, q) => c + q.unclearSegments.length, 0) ?? 0;
     const failedPage = pageExtractions?.some(p => p.status === 'failed');
     if (status === 'corrected' || status === 'pending' || !(status === 'failed' || failedPage || unclear)) continue;
-    const material = await openFact(readStorage, doc.materialId);
+    const material = await openFollowing(readStorage, doc.materialId);
     if (material?.type !== materialType) continue;
     intakeDecisions.push({
       id: material.ref.id,
@@ -315,7 +250,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     } else if (row.slot_type === 'capture.cloudIntake') {
       if (!isUlidToken(row.slot_key) || !(await factVisible(readStorage, factId(row.slot_key)))) continue;
     } else {
-      const scope = isObject(row.scope_keys) ? row.scope_keys : null;
+      const scope = isRecord(row.scope_keys) ? row.scope_keys : null;
       const refs = scope
         ? (['paperId', 'attemptId', 'questionId', 'sourceId'] as const).flatMap(k => (isUlidToken(scope[k]) ? [factId(scope[k])] : []))
         : [];
@@ -392,7 +327,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     };
   });
   const externalHandoffs = await collectHandoffs(externalRows, async row => {
-    const selId = isObject(row.data) && typeof row.data.id === 'string' ? row.data.id : null;
+    const selId = isRecord(row.data) && typeof row.data.id === 'string' ? row.data.id : null;
     const opened = selId
       ? await readActiveExternalSelectionSummary(
           tx,
@@ -416,15 +351,9 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
   const foregroundHandoffs = await collectHandoffs(digestResult.digests, async item => {
     let href = '/companion';
     if (isUlidToken(item.id)) {
-      const turnFact = await openFact(readTeaching, factId(item.id));
-      if (turnFact?.type === 'activity.studyTurn') {
-        try {
-          const turn = studyTurn(turnFact.value);
-          if (turn.classroom) href = `/classroom/${turn.sessionId}`;
-        } catch {
-          /* keep default */
-        }
-      }
+      const turnFact = await openFollowing(readTeaching, factId(item.id));
+      const turn = turnFact?.type === 'activity.studyTurn' ? trySync(() => studyTurn(turnFact.value)) : undefined;
+      if (turn?.classroom) href = `/classroom/${turn.sessionId}`;
     }
     return {
       id: item.id,
@@ -442,13 +371,10 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     const receipt = parseEffectResult(row.result);
     const noteId = receipt?.prepNoteId;
     if (!isUlidToken(noteId)) return;
-    const note = await openFact(readStorage, factId(noteId));
+    const note = await openFollowing(readStorage, factId(noteId));
     if (
-      !note ||
-      note.type !== 'activity.workspaceEntry' ||
-      !isObject(note.value) ||
-      typeof note.value.title !== 'string' ||
-      !note.value.title.trim()
+      !note || note.type !== 'activity.workspaceEntry' ||
+      !isRecord(note.value) || typeof note.value.title !== 'string' || !note.value.title.trim()
     )
       return;
     const ranAt = receipt?.ranAtMs;
@@ -481,14 +407,9 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     if (!isUlidToken(row.slot_key)) continue;
     const turnId = factId(row.slot_key);
     const manifestFactIds = await validateTurnManifest(row.manifest);
-    const turnFact = manifestFactIds ? await openFact(readTeaching, turnId) : undefined;
-    if (!manifestFactIds || turnFact?.type !== 'activity.studyTurn') continue;
-    let parsed;
-    try {
-      parsed = studyTurn(turnFact.value);
-    } catch {
-      continue;
-    }
+    const turnFact = manifestFactIds ? await openFollowing(readTeaching, turnId) : undefined;
+    const parsed = manifestFactIds && turnFact?.type === 'activity.studyTurn' ? trySync(() => studyTurn(turnFact.value)) : undefined;
+    if (!manifestFactIds || !parsed) continue;
     const view = projectTurnToolSummary({
       turnId,
       sessionId: factId(parsed.sessionId),
@@ -523,41 +444,15 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
 
   const settledMicros = Number(budgetUsage.settled);
   type PendingPropKind =
-    | 'knowledge_edge'
-    | 'graph_evolution'
-    | 'knowledge_entity'
-    | 'textbook_patch'
-    | 'question_draft'
-    | 'question_meta'
-    | 'other';
+    | 'knowledge_edge' | 'graph_evolution' | 'knowledge_entity' | 'textbook_patch' | 'question_draft' | 'question_meta' | 'other';
   const pendingProposals: {
-    readonly id: FactId | string;
-    readonly kind: PendingPropKind;
-    readonly commandType: string;
-    readonly status: 'pending';
-    readonly title: string;
-    readonly summary: string;
-    readonly targetId: FactId | null;
-    readonly createdTick: Tick;
-    readonly actions: {
-      readonly accept?: AiProposalAction;
-      readonly reject?: AiProposalAction;
-      readonly inspect?: { readonly method: 'GET'; readonly path: string };
-    };
+    readonly id: FactId | string; readonly kind: PendingPropKind; readonly commandType: string; readonly status: 'pending';
+    readonly title: string; readonly summary: string; readonly targetId: FactId | null; readonly createdTick: Tick;
+    readonly actions: AiProposalActions;
   }[] = [];
   const pushProp = (
-    id: FactId | string,
-    kind: PendingPropKind,
-    commandType: string,
-    title: string,
-    summary: string,
-    targetId: FactId | null,
-    createdTick: Tick,
-    actions: {
-      readonly accept?: AiProposalAction;
-      readonly reject?: AiProposalAction;
-      readonly inspect?: { readonly method: 'GET'; readonly path: string };
-    } = {},
+    id: FactId | string, kind: PendingPropKind, commandType: string, title: string, summary: string,
+    targetId: FactId | null, createdTick: Tick, actions: AiProposalActions = {},
   ) => pendingProposals.push({ id, kind, commandType, status: 'pending', title, summary, targetId, createdTick, actions });
   const graphCommandSet = new Set<string>(graphProposalCommands);
 
@@ -598,12 +493,11 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     }
     if (
       (row.type !== 'content.correctQuestion' && row.type !== 'content.saveQuestion') ||
-      !isObject(row.input) ||
-      !isUlidToken(row.input.id)
+      !isRecord(row.input) || !isUlidToken(row.input.id)
     )
       continue;
     const { patch, expectedRev } = row.input;
-    if (!isObject(patch) || !('response_schema' in patch || 'assessment_contract' in patch)) continue;
+    if (!isRecord(patch) || !('response_schema' in patch || 'assessment_contract' in patch)) continue;
     const targetId = factId(row.input.id);
     try {
       const q = await inspectBankQuestion(readBankQuestion, targetId);
