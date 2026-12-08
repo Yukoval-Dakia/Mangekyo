@@ -206,9 +206,15 @@ export function textbookSpeechGate(purposes?: readonly string[]): SpeechGate {
     return { ok: true, policy: { purpose: 'turn_only', cacheAudio: false } };
   }
   if (!purposes?.some(purpose => purpose === 'teaching' || purpose === 'all')) {
-    return { ok: false, message: '这页教材目前只保存在本机，还没有开放朗读。可在「我 → 控制与隐私」开启伴学后再听。' };
+    return { ok: false, message: '这页教材目前只保存在本机，还没有开放朗读。可在「我 → 偏好与隐私」开启伴学后再听。' };
   }
   return { ok: true, policy: { cacheAudio: true } };
+}
+
+function speechFailureMessage(message?: string): string {
+  if (/(?:尚未配置|未配置|没有配置|尚未启用|未启用|已停用|tts_unconfigured|tts_disabled|api\s?key|鉴权未通过)/iu.test(message ?? ''))
+    return '尚未配置云端语音：前往「我 → 偏好与隐私 → 云端语音」完成配置后即可开启伴读。';
+  return message?.trim() || '云端语音暂时不可用，已切为静音文字跟读。';
 }
 
 export function createCloudSpeechTransport(): SpeechTransport {
@@ -356,14 +362,8 @@ export class TextbookSpeechSession {
   }
 
   private fail(message?: string): void {
-    this.hush();
-    this.items = [];
-    this.options = null;
-    this.index = 0;
-    this.activeValue = null;
-    this.hooks.onActive(null);
-    this.setStatus('idle');
-    this.hooks.onError(message ?? '云端语音暂时不可用，已切为静音文字跟读。');
+    this.stop();
+    this.hooks.onError(speechFailureMessage(message));
   }
 }
 

@@ -1,7 +1,7 @@
 @layer surfaces {
   .chat-layout { display: grid; gap: 20px; align-items: start; }
-  .personal-chat { min-width: 0; background: transparent; padding: 4px 0 24px; border-radius: 0; }
-  .personal-chat .turns { padding: 0; }
+  .personal-chat { --companion-composer-clearance: 120px; min-width: 0; background: transparent; padding: 4px 0 24px; border-radius: 0; }
+  .personal-chat .chat-thread { padding-bottom: var(--companion-composer-clearance); }
   .chat-thread,
   .chat-thread p,
   .chat-history span { overflow-wrap: anywhere; }
@@ -180,8 +180,7 @@
   }
   @media (max-width: 839px) {
     .chat-layout { grid-template-columns: minmax(0, 1fr); }
-    .personal-chat { padding-bottom: 24px; }
-    .personal-chat .chat-thread { padding-bottom: 120px; }
+    .personal-chat { --companion-composer-clearance: calc(152px + env(safe-area-inset-bottom)); padding-bottom: 24px; }
     .personal-chat .chat-composer { padding: 10px 12px; gap: 6px; border-radius: var(--shape-lg-inc); }
     .personal-chat .chat-composer textarea { min-height: 44px; }
   }

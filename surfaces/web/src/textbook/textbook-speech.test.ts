@@ -119,6 +119,7 @@ describe('MAN-98 D06 用途守卫', () => {
     const gate = textbookSpeechGate(['storage']);
     expect(gate.ok).toBe(false);
     expect(gate.ok ? '' : gate.message).toContain('本机');
+    expect(gate.ok ? '' : gate.message).toContain('偏好与隐私');
     expect(textbookSpeechGate(undefined).ok).toBe(false);
   });
 
@@ -249,4 +250,26 @@ describe('MAN-98 块队列状态机与瞬时插话', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('MAN-134 guides missing cloud speech to 偏好与隐私 without a browser fallback', async () => {
+  const errors: string[] = [];
+  const { transport } = fakeTransport();
+  transport.play = () => Promise.resolve({ ok: false, message: '尚未配置云端语音合成服务，请前往「我 → 设置」配置。' });
+  const session = new TextbookSpeechSession(transport, { onActive: () => {}, onStatus: () => {}, onError: m => errors.push(m) });
+  session.start(items, options);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(errors).toEqual(['尚未配置云端语音：前往「我 → 偏好与隐私 → 云端语音」完成配置后即可开启伴读。']);
+});
+
+it('MAN-134 keeps transient cloud speech failures distinct from missing configuration', async () => {
+  const errors: string[] = [];
+  const { transport } = fakeTransport();
+  transport.play = () => Promise.resolve({ ok: false, message: '语音服务请求较多，请稍后再试。' });
+  const session = new TextbookSpeechSession(transport, { onActive: () => {}, onStatus: () => {}, onError: m => errors.push(m) });
+  session.start(items, options);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(errors).toEqual(['语音服务请求较多，请稍后再试。']);
 });

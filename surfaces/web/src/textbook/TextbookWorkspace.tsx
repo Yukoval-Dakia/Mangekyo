@@ -507,7 +507,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             )}
           </header>
           {page && !page.purpose?.some(v => v === 'teaching' || v === 'all') && (
-            <p className="field-help">本章节尚未开放给伴学，可在「我 → 控制与隐私」统一开启。</p>
+            <p className="field-help">本章节尚未开放给伴学，可在「我 → 偏好与隐私」统一开启。</p>
           )}
           {draft && edit && (
             <section className="tb-draft" ref={form} aria-label="本机草稿">
