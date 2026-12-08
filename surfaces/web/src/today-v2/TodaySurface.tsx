@@ -491,9 +491,14 @@ export function TodaySurface({
                   : plan.budgetBasis || '今天已按你的学习规则设为休息日，不会计入任何欠账。'}
               </p>
             }
-            actions={restRule
-              ? <Button variant="tonal" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>
-              : <Button variant="tonal" href="/me?section=memory" onNavigate={onNavigate}>查看或调整学习规则</Button>}
+            actions={
+              <>
+                <Button variant="tonal" href="/textbooks" onNavigate={onNavigate}>临时想翻 5 分钟</Button>
+                {restRule
+                  ? <Button variant="text" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>
+                  : <Button variant="text" href="/me?section=memory" onNavigate={onNavigate}>查看或调整学习规则</Button>}
+              </>
+            }
           />
         ) : (
           <>

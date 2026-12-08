@@ -70,34 +70,26 @@ type ExamDate = { readonly date: string; readonly ref: string; readonly priority
 
 const PHASE_META: Readonly<Record<CampaignPhase, { label: string; description: string; policy: CampaignStateView['policy'] }>> = {
   steady: {
-    label: '日常稳步',
-    description: '按当前节奏推进，保留适量新内容与巩固练习。',
-    policy: {
-      maxNewLoad: 'normal',
-      focusKinds: ['review', 'practice', 'lesson'],
-      suppressHeavyNewTasks: false,
-      prioritizeCheatsheetAndArchetypes: false,
-    },
+    label: '日常稳步', description: '按当前节奏推进，保留适量新内容与巩固练习。',
+    policy: { maxNewLoad: 'normal', focusKinds: ['review', 'practice', 'lesson'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: false },
   },
   sprint: {
-    label: '考前冲刺',
-    description: '聚焦考试范围内的高频母题、急救卡与限时模拟，收紧新增负荷。',
-    policy: {
-      maxNewLoad: 'restricted',
-      focusKinds: ['archetype', 'first-aid', 'timed'],
-      suppressHeavyNewTasks: false,
-      prioritizeCheatsheetAndArchetypes: true,
-    },
+    label: '考前聚焦', description: '距考 4–14 天：收敛新内容，主攻高频失分点、母题与错题回炉。',
+    policy: { maxNewLoad: 'restricted', focusKinds: ['archetype', 'first-aid', 'timed'], suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: true },
   },
   decompress: {
-    label: '考后复盘减压',
-    description: '先复盘预料内与意外失分，暂缓高负荷新任务，恢复稳定节奏。',
-    policy: {
-      maxNewLoad: 'paused',
-      focusKinds: ['recovery', 'review', 'reflection'],
-      suppressHeavyNewTasks: true,
-      prioritizeCheatsheetAndArchetypes: false,
-    },
+    label: '考后复盘减压', description: '先复盘预料内与意外失分，暂缓高负荷新任务，恢复稳定节奏。',
+    policy: { maxNewLoad: 'paused', focusKinds: ['recovery', 'review', 'reflection'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: false },
+  },
+};
+const TAPER_META = {
+  taper: {
+    label: '考前减量', description: '考前 72 小时减量：只做短平快保分回看，暂停推新课。',
+    policy: { maxNewLoad: 'paused' as const, focusKinds: ['first-aid', 'review'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true },
+  },
+  quiet: {
+    label: '考前安静夜', description: '考前 24 小时安静回看：只留真实错因防雷卡，安心休息。',
+    policy: { maxNewLoad: 'paused' as const, focusKinds: ['first-aid'], suppressHeavyNewTasks: true, prioritizeCheatsheetAndArchetypes: true },
   },
 };
 const HEAVY_KINDS = new Set(['exam', 'simulation', 'mock', 'timed', 'lesson', 'practice', 'drill']);
@@ -143,13 +135,14 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
   let phase: CampaignPhase = 'steady';
   let source: CampaignStateView['source'] = 'default';
   const campaignRule = (input.rules ?? []).findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign');
+  const inTaperWindow = daysToExam !== null && daysToExam <= 3;
   if (input.manualOverride != null) {
     phase = phaseOf(input.manualOverride);
     source = 'manual';
-  } else if (campaignRule) {
+  } else if (campaignRule && !(inTaperWindow && campaignRule.campaign === 'steady')) {
     phase = phaseOf(campaignRule.campaign);
     source = 'rule';
-  } else if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 7)) {
+  } else if (daysToExam !== null && daysToExam <= windowDays(input.sprintWindowDays, 14)) {
     phase = 'sprint';
     source = 'deadline';
   } else if (daysSinceExam !== null && daysSinceExam >= 1 && daysSinceExam <= windowDays(input.decompressWindowDays, 2)) {
@@ -158,12 +151,9 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
   }
 
   const active = phase === 'sprint' ? upcoming : phase === 'decompress' ? previous : (upcoming ?? previous);
+  const meta = phase === 'sprint' && inTaperWindow ? (daysToExam <= 1 ? TAPER_META.quiet : TAPER_META.taper) : PHASE_META[phase];
   return {
-    phase,
-    source,
-    ...PHASE_META[phase],
-    daysToExam,
-    daysSinceExam,
+    phase, source, ...meta, daysToExam, daysSinceExam,
     ...(active ? { activeExamRef: active.ref, activeExamDate: active.date } : {}),
   };
 }

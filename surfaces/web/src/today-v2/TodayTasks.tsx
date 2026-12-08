@@ -331,21 +331,24 @@ export function TodayReentryCard({
 }) {
   const solidCount = reentryPlan.buckets.likelyStillSolid.length;
   const fadedCount = reentryPlan.buckets.likelyFaded.length;
-  // A long-break card with nothing to show (brand-new or emptied library) is noise, not a welcome.
+  const solidNames = reentryPlan.buckets.likelyStillSolid.map(b => b.title).filter(Boolean).slice(0, 2);
+  const fadedNames = reentryPlan.buckets.likelyFaded.map(b => b.title).filter(Boolean).slice(0, 2);
   if (solidCount + fadedCount + reentryPlan.probeItems.length + reentryPlan.suppressedOverdueCount === 0) return null;
+  const bucketCue = [
+    solidNames.length ? `还稳着：${solidNames.join('、')}` : '',
+    fadedNames.length ? `值得 5 分钟热身：${fadedNames.join('、')}` : '',
+  ].filter(Boolean).join(' · ');
   return (
     <FocusCard
       tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览"
-      chips={
-        <>
-          {solidCount + fadedCount > 0 && <Chip tone="sage">已稳 {solidCount} · 待回温 {fadedCount}</Chip>}
-          {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
-        </>
-      }
+      chips={<>
+        {solidCount + fadedCount > 0 && <Chip tone="sage">已稳 {solidCount} · 待回温 {fadedCount}</Chip>}
+        {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
+      </>}
     >
       <p className="tv2-muted">
         <strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> —{' '}
-        {maxMinutes !== undefined
+        {bucketCue ? `${bucketCue}。` : maxMinutes !== undefined
           ? `今天只安排至多 1 件 ${maxMinutes} 分钟内的小事，其余按真实状态慢慢来；想休息时随时可停，没有任何欠账。`
           : reentryPlan.reassuranceMessage}
       </p>
@@ -387,12 +390,7 @@ export function TomorrowWarmupCard({
       actions={
         isLocked
           ? (canUnlock && onUnlock ? <Button variant="text" size="sm" disabled={locked} onClick={onUnlock}>取消锁定</Button> : null)
-          : (
-              <>
-                <Button variant="tonal" size="sm" disabled={locked} onClick={onLock}>锁为明早开场</Button>
-                <Button variant="text" size="sm" onClick={onDismiss}>明天再说</Button>
-              </>
-            )
+          : (<><Button variant="tonal" size="sm" disabled={locked} onClick={onLock}>锁为明早开场</Button><Button variant="text" size="sm" onClick={onDismiss}>明天再说</Button></>)
       }
     >
       <div className="tv2-signoff-copy">
@@ -415,23 +413,15 @@ export function PostExamRecoveryCard({
   return (
     <FocusCard
       tone="low" ariaLabel="考后恢复" title="考后安静恢复"
-      chips={
-        <>
-          <Chip tone="sage">考后温和归因 · 零愧疚</Chip>
-          {plannedConcessions.length > 0 && <Chip tone="sage">计划内放行 {plannedConcessions.length} 项</Chip>}
-          {unexpectedGaps.length > 0 && <Chip tone="amber">核心盘失分 {unexpectedGaps.length} 项</Chip>}
-        </>
-      }
-      actions={
-        (originalHref || correction) ? (
-          <>
-            {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
-            {correction && (
-              <Button variant="tonal" size="sm" disabled={offline} onClick={() => onOpenCorrection(correction.href)}>订正一题</Button>
-            )}
-          </>
-        ) : undefined
-      }
+      chips={<>
+        <Chip tone="sage">考后温和归因 · 零愧疚</Chip>
+        {plannedConcessions.length > 0 && <Chip tone="sage">计划内放行 {plannedConcessions.length} 项</Chip>}
+        {unexpectedGaps.length > 0 && <Chip tone="amber">核心盘失分 {unexpectedGaps.length} 项</Chip>}
+      </>}
+      actions={(originalHref || correction) ? (<>
+        {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
+        {correction && <Button variant="tonal" size="sm" disabled={offline} onClick={() => onOpenCorrection(correction.href)}>订正一题</Button>}
+      </>) : undefined}
     >
       {plannedConcessions.length > 0 && (
         <p className="tv2-focus-why">
