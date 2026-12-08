@@ -44,6 +44,8 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     const key = vocabStudyKey(lang, head);
     const correct = await memorize.encounter({ requestId: 'wavee-enc-correct', key: head, lang, day, signal: { outcome: 'correct', hintUsed: false, latencyMs: 900, taskMode: 'recognize', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
     expect([correct.key, correct.level]).toEqual([key, 2]);
+    const learnedAfterCorrect = await memorize.overview(new URLSearchParams({ day }));
+    expect(learnedAfterCorrect.decks.find((deck: { id: string }) => deck.id === commit.deckId)).toMatchObject({ learned: 1 });
     const relearned = await memorize.encounter({ requestId: 'wavee-enc-wrong', key: head, lang, day, signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 4000, taskMode: 'cloze', sourceOrigin: 'imported' }, deletionWatermark: await watermark() }, await watermark());
     expect(relearned.level).toBe(0);
     // 幂等：同 requestId 重放 encounter 不重复追加（vocabEncounter 仍只有 2 条 fact/rev，0 条 vocabSchedule）。

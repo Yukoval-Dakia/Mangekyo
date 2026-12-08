@@ -68,7 +68,11 @@ export function projectVocabDeckPractice(input: {
   return {
     id: `vocab-deck:${input.day}`, topic: isQa ? (qaTitles.length === 1 ? qaTitles[0]! : '记忆卡复习') : '词汇记忆',
     kind: 'review', minutes: 5, input: 'tap',
-    title: count > 0 ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张关联记忆卡' : '个刚在阅读/错题里遇到的词'}` : `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（5 分钟一组）`,
+    title: count === 0
+      ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（5 分钟一组）`
+      : count === chosen.length
+        ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张关联记忆卡' : '个刚在阅读/错题里遇到的词'}`
+        : `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（含 ${count} ${isQa ? '张' : '个'}刚在阅读/错题里遇到的${isQa ? '卡片' : ''}）`,
     durationBasis: '一组记忆卡约 5 分钟，按客观表现排程。', open: { kind: 'vocab', id: 'session', rev: 1 },
     reason: count > 0 ? `${count} ${isQa ? '张卡片' : '个词'}刚出现在你的阅读或错题里。` : `按记忆排程到期与新${isQa ? '卡' : '词'}混合编排。`,
     evidence: chosen.map(w => w.key), delayImpact: '',
