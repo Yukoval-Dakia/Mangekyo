@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type JsonObject, type ToolError, type ToolErrorCode } from '@mangekyo/kernel';
 import {
-  createToolResultArchive, safeSlice, ToolRegistry,
+  createToolResultArchive, openToolResultSpec, safeSlice, ToolRegistry,
   type ToolAccess, type ToolExecutionOutput, type ToolImage, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { pythonCodeError, runCalculation, type CalculationArtifact, type CalculationInput } from './agent-tools.ts';
@@ -601,6 +601,7 @@ export function publishLearningWithArchive(
     tool,
     handle,
     bytes,
+    totalChars: output.length,
     ...(JSON.stringify(header).length <= 200 ? { head: header } : {}),
     ...(Array.isArray(parsed?.warnings) && parsed.warnings.length ? { warning_count: parsed.warnings.length } : {}),
     ...meta,
@@ -736,33 +737,29 @@ export function buildLearningToolSpecs(
     },
   };
   const openResultSpec: ToolSpec = {
-    name: 'open_tool_result',
-    description: '按本轮句柄读取工具原始结果的一段。',
+    name: openToolResultSpec.name,
+    description: openToolResultSpec.description,
     access: 'read',
     journaled: false,
     validateArgs: false,
-    label: '展开工具结果',
-    parameters: {
-      type: 'object',
-      properties: { handle: textSchema, start: { type: 'integer', minimum: 0 } },
-      required: ['handle'],
-      additionalProperties: false,
-    },
+    label: openToolResultSpec.label,
+    parameters: openToolResultSpec.parameters,
     recoveryTarget: a => (typeof a.handle === 'string' ? a.handle : ''),
     async execute(args, ctx) {
-      if (Object.keys(args).some(k => k !== 'handle' && k !== 'start') || typeof args.handle !== 'string')
-        return badArgs('open_tool_result', '请传本轮的结果句柄及可选起始位置。');
+      const allowed = new Set(['handle', 'start', 'length', 'query']);
+      if (Object.keys(args).some(k => !allowed.has(k)) || typeof args.handle !== 'string')
+        return badArgs('open_tool_result', '请传本轮结果句柄及可选 start、length 或 query。');
       const accessRes = await handlesFor(ctx.archive, [args.handle], 'open_tool_result', ctx.step);
       if (!accessRes.ok) return failOut(accessRes);
       const entry = accessRes.handles[args.handle]!;
       if (entry.mediaType) {
-        return args.start === undefined
+        return args.start === undefined && args.length === undefined && args.query === undefined
           ? {
               content: formatLearningResult({ ok: true, data: { handle: args.handle } }),
               image: { mediaType: entry.mediaType, data: entry.value },
               summary: '读取工具结果',
             }
-          : badArgs('open_tool_result', '图像句柄不接受分页位置。');
+          : badArgs('open_tool_result', '图像句柄不接受分页或查询参数。');
       }
       const opened = ctx.archive.open(args);
       emitMeta(ctx.callId, {

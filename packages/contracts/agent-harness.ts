@@ -164,9 +164,23 @@ export function canonicalJson(value: unknown, depth = 0): string {
   return `{${entries.join(',')}}`;
 }
 
+export type WrapUpReason = 'doom_loop' | 'budget' | 'final_round';
+
+export function buildWrapUpInstruction(reason: WrapUpReason): string {
+  const cause = reason === 'doom_loop'
+    ? '连续触发重复调用/翻页熔断，本轮工具调用已强制关闭。'
+    : reason === 'budget'
+      ? '本轮工具调用预算已用尽，工具调用已关闭。'
+      : '本轮已进入最终收口轮次，工具调用已关闭。';
+  return `${cause}严禁再输出任何工具调用协议标签（如 <｜DSML｜...>、<｜tool▁call▁begin｜>、<function_calls>、<invoke>）、伪调用 JSON 或未渲染的原始 HTML/JS 代码；请直接基于已有上下文，用清晰自然的语言给出完整可读的回答。`;
+}
+
 export type DoomLoopConfig = Readonly<{
   maxIdenticalCalls?: number;
   maxConsecutiveToolErrors?: number;
+  maxOpensPerHandle?: number;
+  maxSameOpenRepeat?: number;
+  maxTripsBeforeWrapUp?: number;
 }>;
 
 export type DoomLoopState = {
@@ -176,20 +190,30 @@ export type DoomLoopState = {
   signatureRounds: Record<string, number>;
   consecutiveErrorTool: string;
   consecutiveToolErrors: number;
+  tripCount?: number;
+  handleOpens?: Record<string, number>;
+  openSignatures?: Record<string, number>;
 };
 
 export function createDoomLoopState(): DoomLoopState {
   return {
     lastSignature: '', lastRound: -1, consecutiveIdentical: 0,
     signatureRounds: {}, consecutiveErrorTool: '', consecutiveToolErrors: 0,
+    tripCount: 0, handleOpens: {}, openSignatures: {},
   };
 }
 
-export type DoomLoopCheck = Readonly<{ tripped: boolean; reason?: string; count: number }>;
+export type DoomLoopCheck = Readonly<{
+  tripped: boolean;
+  reason?: string;
+  count: number;
+  tripCount?: number;
+  disableTools?: boolean;
+}>;
 
 /**
  * Evaluate whether the model is trapped in a doom loop across rounds
- * (repeating identical `(tool, canonicalArgs)` across rounds or failing repeatedly on the same tool).
+ * (including `open_tool_result` repeated-offset / per-handle cap, identical calls, or consecutive errors).
  */
 export function checkAndRecordDoomLoop(
   state: DoomLoopState,
@@ -199,6 +223,35 @@ export function checkAndRecordDoomLoop(
   isError: boolean,
   config?: DoomLoopConfig,
 ): DoomLoopCheck {
+  const maxTrips = config?.maxTripsBeforeWrapUp ?? 2;
+  const trip = (count: number, reason: string): DoomLoopCheck => {
+    const nextTrips = (state.tripCount ?? 0) + 1;
+    state.tripCount = nextTrips;
+    return { tripped: true, count, reason, tripCount: nextTrips, disableTools: nextTrips >= maxTrips };
+  };
+
+  if (tool === 'open_tool_result' && !isError) {
+    const handle = typeof args.handle === 'string' ? args.handle.trim() : '';
+    const start = typeof args.start === 'number' && Number.isSafeInteger(args.start) ? args.start : 0;
+    const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+    const handleOpens = (state.handleOpens ??= {});
+    const openSignatures = (state.openSignatures ??= {});
+    const openKey = `${handle}:${start}:${query}`;
+    const sameOpen = (openSignatures[openKey] = (openSignatures[openKey] ?? 0) + 1);
+    const totalForHandle = handle ? (handleOpens[handle] = (handleOpens[handle] ?? 0) + 1) : sameOpen;
+    const maxSame = config?.maxSameOpenRepeat ?? 2;
+    const maxPerHandle = config?.maxOpensPerHandle ?? 4;
+    state.consecutiveToolErrors = 0;
+    state.consecutiveErrorTool = '';
+    if (sameOpen >= maxSame) {
+      return trip(sameOpen, `工具 open_tool_result 对同一位置 (${handle}@${start}) 重复读取 ${sameOpen} 次，触发防死循环熔断；请使用 query 关键词定位或基于已有内容直接收口。`);
+    }
+    if (handle && totalForHandle > maxPerHandle) {
+      return trip(totalForHandle, `工具 open_tool_result 对句柄 ${handle} 已达单句柄读取上限（${maxPerHandle} 次），触发翻页熔断；请停止翻页并直接回答。`);
+    }
+    return { tripped: false, count: totalForHandle, tripCount: state.tripCount ?? 0 };
+  }
+
   const maxIdentical = config?.maxIdenticalCalls ?? 3;
   const maxErrors = config?.maxConsecutiveToolErrors ?? 4;
   const sig = `${tool}:${canonicalJson(args).slice(0, 400)}`;
@@ -221,20 +274,87 @@ export function checkAndRecordDoomLoop(
 
   if (state.consecutiveIdentical >= maxIdentical || totalRounds >= maxIdentical + 1) {
     const count = Math.max(state.consecutiveIdentical, totalRounds);
-    return {
-      tripped: true,
-      count,
-      reason: `工具 ${tool} 已以相同参数跨 ${count} 轮重复调用，触发防死循环熔断；请换用其他参数、工具或基于已有信息直接收口。`,
-    };
+    return trip(count, `工具 ${tool} 已以相同参数跨 ${count} 轮重复调用，触发防死循环熔断；请换用其他参数、工具或基于已有信息直接收口。`);
   }
   if (isError && state.consecutiveToolErrors >= maxErrors) {
-    return {
-      tripped: true,
-      count: state.consecutiveToolErrors,
-      reason: `工具 ${tool} 连续失败 ${state.consecutiveToolErrors} 次，触发防死循环熔断；请停止重复调用并说明当前阻塞。`,
-    };
+    return trip(state.consecutiveToolErrors, `工具 ${tool} 连续失败 ${state.consecutiveToolErrors} 次，触发防死循环熔断；请停止重复调用并说明当前阻塞。`);
   }
-  return { tripped: false, count: totalRounds };
+  return { tripped: false, count: totalRounds, tripCount: state.tripCount ?? 0 };
+}
+
+export function splitsUtf16Surrogate(text: string, offset: number): boolean {
+  if (offset <= 0 || offset >= text.length) return false;
+  const left = text.charCodeAt(offset - 1), right = text.charCodeAt(offset);
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
+}
+
+export type ArchivedRangeMatch = Readonly<{ line: number; offset: number; text: string }>;
+
+export type OpenArchivedRangeResult =
+  | { readonly ok: false; readonly field: 'start' | 'length' | 'query'; readonly message: string }
+  | {
+      readonly ok: true;
+      readonly handle: string;
+      readonly start: number;
+      readonly end: number;
+      readonly totalChars: number;
+      readonly truncated: boolean;
+      readonly text: string;
+      readonly matchedLines?: readonly ArchivedRangeMatch[];
+    };
+
+export function openArchivedTextRange(
+  handle: string,
+  value: string,
+  args: Record<string, unknown>,
+): OpenArchivedRangeResult {
+  const rawLength = args.length ?? 4000;
+  if (typeof rawLength !== 'number' || !Number.isSafeInteger(rawLength) || rawLength < 1 || rawLength > 8000) {
+    return { ok: false, field: 'length', message: 'length 必须是 1 到 8000 之间的整数。' };
+  }
+  const rawQuery = args.query;
+  if (rawQuery !== undefined && (typeof rawQuery !== 'string' || !rawQuery.trim() || rawQuery.length > 200)) {
+    return { ok: false, field: 'query', message: 'query 必须是非空字符串且不超过 200 字符。' };
+  }
+  const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+  let matchedLines: ArchivedRangeMatch[] | undefined;
+  let defaultStart = 0;
+  if (query) {
+    const needle = query.toLowerCase();
+    const lines = value.split('\n');
+    const hits: ArchivedRangeMatch[] = [];
+    let offset = 0;
+    for (let i = 0; i < lines.length && hits.length < 12; i += 1) {
+      const lineText = lines[i]!;
+      const idx = lineText.toLowerCase().indexOf(needle);
+      if (idx !== -1) {
+        const hitOffset = offset + idx;
+        if (hits.length === 0) defaultStart = Math.max(0, hitOffset - 120);
+        const winStart = Math.max(0, idx - 80);
+        const snippet = lineText.slice(winStart, winStart + 240);
+        hits.push({ line: i + 1, offset: hitOffset, text: snippet });
+      }
+      offset += lineText.length + 1;
+    }
+    matchedLines = hits;
+  }
+  if (splitsUtf16Surrogate(value, defaultStart)) defaultStart += 1;
+  const start = args.start ?? defaultStart;
+  if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start > value.length || splitsUtf16Surrogate(value, start)) {
+    return { ok: false, field: 'start', message: '请使用返回的下一段位置。' };
+  }
+  let end = Math.min(start + rawLength, value.length);
+  if (splitsUtf16Surrogate(value, end)) end -= 1;
+  return {
+    ok: true,
+    handle,
+    start,
+    end,
+    totalChars: value.length,
+    truncated: end < value.length,
+    text: value.slice(start, end),
+    ...(matchedLines ? { matchedLines } : {}),
+  };
 }
 
 export type ArchivedHandleSnapshot = Readonly<{

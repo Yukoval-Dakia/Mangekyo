@@ -1,7 +1,17 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { splitsUtf16Surrogate } from '@mangekyo/contracts/agent-harness';
 import { LlmTransportError, type Completion } from '@mangekyo/executor-llm-transport';
 import { isRecord } from '@mangekyo/kernel';
 
 export { isRecord };
+
+export const sha256Hex = (value: string): string => createHash('sha256').update(value).digest('hex');
+
+export const normalizeRequestId = (preferred: string | undefined, prefix: string): string =>
+  (preferred ?? `${prefix}-${randomUUID()}`).replace(/[^\x21-\x7e]/g, '').slice(0, 480) || `${prefix}-${randomUUID()}`;
+
+export const definedProps = <T extends Record<string, unknown>>(obj: T): { [K in keyof T]?: Exclude<T[K], undefined> } =>
+  Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (!a.length || a.length !== b.length) return 0;
@@ -44,14 +54,10 @@ export function mapTransportErrorToAgentError(error: unknown, fallbackMessage = 
   return new AgentError('model_failed', error instanceof Error ? error.message : fallbackMessage, { cause: error });
 }
 
-/** Surrogate-pair safe string slicing so UTF-16 characters are never torn at boundary. */
 export function safeSlice(text: string, maxLength: number): string {
   if (maxLength <= 0 || !text) return '';
   if (text.length <= maxLength) return text;
-  let end = maxLength;
-  const code = text.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  return text.slice(0, end);
+  return text.slice(0, splitsUtf16Surrogate(text, maxLength) ? maxLength - 1 : maxLength);
 }
 
 export function cleanText(value: unknown, maxLength = 4_000): string {
@@ -116,14 +122,12 @@ export class UsageAggregator {
 
   add(completion: Pick<Completion, 'model' | 'usage'>): void {
     const u = completion.usage;
-    this.addRaw({
-      ...(typeof completion.model === 'string' && completion.model ? { reportedModel: completion.model } : {}),
-      ...(u?.prompt_tokens !== undefined ? { inputTokens: u.prompt_tokens } : {}),
-      ...(u?.completion_tokens !== undefined ? { outputTokens: u.completion_tokens } : {}),
-      ...(u?.cache_read_input_tokens !== undefined ? { cacheReadTokens: u.cache_read_input_tokens } : {}),
-      ...(u?.cache_creation_input_tokens !== undefined ? { cacheCreationTokens: u.cache_creation_input_tokens } : {}),
-      ...(u?.cache_total_input_tokens !== undefined ? { normalizedTotalInputTokens: u.cache_total_input_tokens } : {}),
-    });
+    this.addRaw(definedProps({
+      reportedModel: typeof completion.model === 'string' && completion.model ? completion.model : undefined,
+      inputTokens: u?.prompt_tokens, outputTokens: u?.completion_tokens,
+      cacheReadTokens: u?.cache_read_input_tokens, cacheCreationTokens: u?.cache_creation_input_tokens,
+      normalizedTotalInputTokens: u?.cache_total_input_tokens,
+    }));
   }
 
   addRaw(usage: Partial<AgentUsage>): void {

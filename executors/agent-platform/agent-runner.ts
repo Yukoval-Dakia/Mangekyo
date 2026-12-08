@@ -1,19 +1,22 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
-  checkAndRecordDoomLoop, createDoomLoopState,
+  buildWrapUpInstruction, checkAndRecordDoomLoop, createDoomLoopState,
   type AgentRoundTelemetry, type ArchivedHandleSnapshot, type CompactionCheckpoint,
   type DoomLoopConfig, type DoomLoopState, type SteeringAdapter, type SteeringChannel,
-  type SteeringEntry, type SteeringKind, type StreamEventSink, type ToolCallTelemetry,
+  type SteeringEntry, type SteeringKind, type StreamEventSink, type ToolCallTelemetry, type WrapUpReason,
 } from '@mangekyo/contracts/agent-harness';
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
   checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, LlmTransportError, profileFor, providerEndpoint, providerIdentifier,
-  providerProtocol, publicAssistantContent, resolveModelMaxOutputTokens, verifyTeachingModel,
+  providerProtocol, resolveModelMaxOutputTokens, sanitizeProtocolMarkup, verifyTeachingModel,
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
   type ProviderTurn, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageCommittedContextWindow, type ContextCompactor } from './context-manager.ts';
-import { AgentError, isRecord, mapTransportErrorToAgentError, safeSlice, UsageAggregator, type AgentUsage } from './sanitize-kit.ts';
+import {
+  AgentError, definedProps, isRecord, mapTransportErrorToAgentError, normalizeRequestId,
+  safeSlice, sha256Hex, UsageAggregator, type AgentUsage,
+} from './sanitize-kit.ts';
 import type { SkillRegistry } from './skill-registry.ts';
 import {
   callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch, invokeDiscoveredTool,
@@ -32,10 +35,14 @@ type RegisteredTurn = {
 export class TurnSteeringRegistry {
   private readonly turns = new Map<string, RegisteredTurn>();
 
-  registerTurn(turnId: string, adapter?: SteeringAdapter): SteeringChannel {
+  private ensureTurn(turnId: string, adapter?: SteeringAdapter): RegisteredTurn {
     let entry = this.turns.get(turnId);
     if (!entry) this.turns.set(turnId, (entry = { steerQueue: [], followUpQueue: [], seenIds: new Set(), adapter }));
     else if (adapter && !entry.adapter) entry.adapter = adapter;
+    return entry;
+  }
+  registerTurn(turnId: string, adapter?: SteeringAdapter): SteeringChannel {
+    this.ensureTurn(turnId, adapter);
     return this.channelFor(turnId);
   }
   unregisterTurn(turnId: string): void { this.turns.delete(turnId); }
@@ -46,11 +53,8 @@ export class TurnSteeringRegistry {
   ): Promise<{ readonly accepted: boolean; readonly deduplicated?: boolean }> {
     const clean = text.trim();
     if (!clean) return { accepted: false };
-    let turn = this.turns.get(turnId);
-    if (!turn) {
-      if (!options?.allowPreRegister) return { accepted: false };
-      this.turns.set(turnId, (turn = { steerQueue: [], followUpQueue: [], seenIds: new Set(), adapter: undefined }));
-    }
+    const turn = this.turns.get(turnId) ?? (options?.allowPreRegister ? this.ensureTurn(turnId) : undefined);
+    if (!turn) return { accepted: false };
     if (turn.seenIds.has(id)) return { accepted: true, deduplicated: true };
     turn.seenIds.add(id);
     const entry: SteeringEntry = { id, text: clean, kind, createdAt: Date.now() };
@@ -58,12 +62,10 @@ export class TurnSteeringRegistry {
     await turn.adapter?.enqueue?.(turnId, entry);
     return { accepted: true };
   }
-  enqueueSteer(turnId: string, id: string, text: string, options?: { readonly allowPreRegister?: boolean }) {
-    return this.enqueue(turnId, 'steer', id, text, options);
-  }
-  enqueueFollowUp(turnId: string, id: string, text: string, options?: { readonly allowPreRegister?: boolean }) {
-    return this.enqueue(turnId, 'follow_up', id, text, options);
-  }
+  enqueueSteer = (turnId: string, id: string, text: string, options?: { readonly allowPreRegister?: boolean }) =>
+    this.enqueue(turnId, 'steer', id, text, options);
+  enqueueFollowUp = (turnId: string, id: string, text: string, options?: { readonly allowPreRegister?: boolean }) =>
+    this.enqueue(turnId, 'follow_up', id, text, options);
 
   channelFor(turnId: string): SteeringChannel {
     const drain = async (kind: SteeringKind): Promise<readonly SteeringEntry[]> => {
@@ -71,9 +73,8 @@ export class TurnSteeringRegistry {
       if (!turn) return [];
       const queue = kind === 'steer' ? turn.steerQueue : turn.followUpQueue;
       const out = queue.splice(0, queue.length);
-      if (turn.adapter?.poll) {
-        for (const item of await turn.adapter.poll(turnId, kind)) {
-          if (turn.seenIds.has(item.id)) continue;
+      for (const item of (await turn.adapter?.poll?.(turnId, kind)) ?? []) {
+        if (!turn.seenIds.has(item.id)) {
           turn.seenIds.add(item.id);
           out.push(item);
         }
@@ -118,6 +119,7 @@ export type AgentTurnState = {
   toolCallCount: number; nudges: number; midFlowRetries: number; continuations?: number; toolsEnabled: boolean;
   activeDiscoveredTools: string[]; activatedSkills?: string[]; archivedResults?: Record<string, ArchivedHandleSnapshot>;
   doomLoop?: DoomLoopState; compaction?: CompactionCheckpoint; roundTelemetry?: AgentRoundTelemetry[];
+  wrapUpReason?: WrapUpReason; protocolLeakRetries?: number;
   inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number;
   reportedModel?: string; lastText: string; lastTruncated: boolean; usedTools: boolean; readonly startedAtMs: number;
 };
@@ -196,10 +198,13 @@ export class ThinkingFlusher {
   }
 }
 
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-
-function wireMessagesFor(messages: readonly AgentTurnMessage[], protocol: 'openai' | 'anthropic'): unknown[] {
-  if (protocol === 'anthropic') return [...messages];
+function wireMessagesFor(
+  messages: readonly AgentTurnMessage[], protocol: 'openai' | 'anthropic', wrapUpReason?: WrapUpReason,
+): unknown[] {
+  const wrapUp = wrapUpReason
+    ? { role: 'system' as const, content: buildWrapUpInstruction(wrapUpReason), cache: 'dynamic' as const }
+    : undefined;
+  if (protocol === 'anthropic') return wrapUp ? [...messages, wrapUp] : [...messages];
   const out: unknown[] = [];
   let pendingImages: ChatContentPart[] = [];
   let lastUserIdx = -1;
@@ -231,6 +236,7 @@ function wireMessagesFor(messages: readonly AgentTurnMessage[], protocol: 'opena
       }
     } else out.push(msg);
   }
+  if (wrapUp) out.push(wrapUp);
   return out;
 }
 
@@ -252,13 +258,18 @@ const isFatalToolError = (error: unknown, signal?: AbortSignal): boolean =>
 
 const cloneState = (state: AgentTurnState): AgentTurnState => ({
   ...state,
-  messages: [...state.messages],
-  trace: [...state.trace],
-  activeDiscoveredTools: [...state.activeDiscoveredTools],
-  ...(state.activatedSkills ? { activatedSkills: [...state.activatedSkills] } : {}),
-  ...(state.archivedResults ? { archivedResults: { ...state.archivedResults } } : {}),
-  ...(state.doomLoop ? { doomLoop: { ...state.doomLoop, signatureRounds: { ...state.doomLoop.signatureRounds } } } : {}),
-  ...(state.roundTelemetry ? { roundTelemetry: [...state.roundTelemetry] } : {}),
+  messages: [...state.messages], trace: [...state.trace], activeDiscoveredTools: [...state.activeDiscoveredTools],
+  ...definedProps({
+    activatedSkills: state.activatedSkills ? [...state.activatedSkills] : undefined,
+    archivedResults: state.archivedResults ? { ...state.archivedResults } : undefined,
+    roundTelemetry: state.roundTelemetry ? [...state.roundTelemetry] : undefined,
+    doomLoop: state.doomLoop ? {
+      ...state.doomLoop,
+      signatureRounds: { ...state.doomLoop.signatureRounds },
+      ...(state.doomLoop.handleOpens ? { handleOpens: { ...state.doomLoop.handleOpens } } : {}),
+      ...(state.doomLoop.openSignatures ? { openSignatures: { ...state.doomLoop.openSignatures } } : {}),
+    } : undefined,
+  }),
 });
 
 export async function runAgentStep<TInput, TOutput>(
@@ -268,7 +279,7 @@ export async function runAgentStep<TInput, TOutput>(
   const profile = profileFor(options.provider), protocol = providerProtocol(options.provider), endpoint = providerEndpoint(options.provider);
   const capabilities = options.provider.capabilities ?? inferModelCapabilities(profile.model);
   const turnId = stateInput?.turnId ?? options.turnId ?? `${spec.id}-${randomUUID()}`;
-  const baseRequestId = (options.requestId ?? turnId).replace(/[^\x21-\x7e]/g, '').slice(0, 480) || `${spec.id}-${randomUUID()}`;
+  const baseRequestId = normalizeRequestId(options.requestId ?? turnId, spec.id);
 
   const registry = options.steeringRegistry ?? globalTurnSteeringRegistry;
   const ownsRegistration = !options.steering && !registry.hasTurn(turnId);
@@ -315,11 +326,7 @@ export async function runAgentStep<TInput, TOutput>(
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
     const { reportedModel, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage.finish(now());
-    if (reportedModel) state.reportedModel = reportedModel;
-    if (inputTokens !== undefined) state.inputTokens = inputTokens;
-    if (outputTokens !== undefined) state.outputTokens = outputTokens;
-    if (cacheReadTokens !== undefined) state.cacheReadTokens = cacheReadTokens;
-    if (cacheCreationTokens !== undefined) state.cacheCreationTokens = cacheCreationTokens;
+    Object.assign(state, definedProps({ reportedModel, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }));
   };
 
   const thinkingFlusher = new ThinkingFlusher({
@@ -327,17 +334,22 @@ export async function runAgentStep<TInput, TOutput>(
     ...(options.sink?.onThinking ? { onThinking: options.sink.onThinking } : {}),
   });
 
-  const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number, includeFollowUp = false) => {
-    const run = async () => ({ steers: await steering.pollSteer(), followUps: includeFollowUp ? await steering.pollFollowUp() : [] });
+  const runLedgerJson = async (index: number, provider: string, digestInput: unknown, run: () => Promise<unknown>): Promise<unknown> => {
     if (!options.effectLedger || (!options.steering && !options.turnId)) return run();
     const raw = await options.effectLedger.runEffect(
-      {
-        index: roundBase + Math.max(stride - 1, toolCount + 1), provider: 'turn:steer', model: profile.model,
-        requestDigest: hash(JSON.stringify({ round, messages: state.messages.length, includeFollowUp })),
-      },
+      { index, provider, model: profile.model, requestDigest: sha256Hex(JSON.stringify(digestInput)) },
       async () => JSON.stringify(await run()),
     );
-    const parsed: unknown = JSON.parse(raw);
+    return JSON.parse(raw);
+  };
+
+  const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number, includeFollowUp = false) => {
+    const parsed = await runLedgerJson(
+      roundBase + Math.max(stride - 1, toolCount + 1),
+      'turn:steer',
+      { round, messages: state.messages.length, includeFollowUp },
+      async () => ({ steers: await steering.pollSteer(), followUps: includeFollowUp ? await steering.pollFollowUp() : [] }),
+    );
     if (Array.isArray(parsed)) return { steers: parsed as SteeringEntry[], followUps: [] };
     if (!isRecord(parsed)) return { steers: [], followUps: [] };
     return {
@@ -347,12 +359,9 @@ export async function runAgentStep<TInput, TOutput>(
   };
 
   const pollFollowUpWithLedger = async (roundBase: number, round: number): Promise<readonly SteeringEntry[]> => {
-    if (!options.effectLedger || (!options.steering && !options.turnId)) return steering.pollFollowUp();
-    const raw = await options.effectLedger.runEffect(
-      { index: roundBase + Math.max(stride - 2, 2), provider: 'turn:follow_up', model: profile.model, requestDigest: hash(JSON.stringify({ turnId, round })) },
-      async () => JSON.stringify(await steering.pollFollowUp()),
+    const parsed = await runLedgerJson(
+      roundBase + Math.max(stride - 2, 2), 'turn:follow_up', { turnId, round }, () => steering.pollFollowUp(),
     );
-    const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as SteeringEntry[]) : [];
   };
   const runJournaledTool = async (
@@ -360,7 +369,7 @@ export async function runAgentStep<TInput, TOutput>(
   ): Promise<ToolExecutionOutput> => {
     if (!options.effectLedger || !journaled) return run();
     const raw = await options.effectLedger.runEffect(
-      { index: stepIndex, provider: `tool:${name}`, model: profile.model, requestDigest: hash(JSON.stringify({ name, args, round })) },
+      { index: stepIndex, provider: `tool:${name}`, model: profile.model, requestDigest: sha256Hex(JSON.stringify({ name, args, round })) },
       async () => JSON.stringify(await run()),
     );
     const parsed: unknown = JSON.parse(raw);
@@ -376,9 +385,7 @@ export async function runAgentStep<TInput, TOutput>(
 
     const prepared = spec.transformContext ? await spec.transformContext([...state.messages], state) : [...state.messages];
     const committed = await manageCommittedContextWindow(prepared, {
-      capabilities, round: state.round,
-      ...(state.compaction ? { checkpoint: state.compaction } : {}),
-      ...(compactor ? { compactor } : {}),
+      capabilities, round: state.round, ...definedProps({ checkpoint: state.compaction, compactor }),
     });
     const compactedThisRound = committed.compactedMessages > 0 && committed.checkpoint !== undefined;
     if (compactedThisRound && committed.checkpoint) {
@@ -388,17 +395,16 @@ export async function runAgentStep<TInput, TOutput>(
     const managed = committed.messages;
     for (const h of hookList) await h.beforeModelCall?.({ round: state.round, messages: managed, state });
 
-    const wireMessages = wireMessagesFor(managed, protocol);
+    const wrapUpReason = !allowTools && state.usedTools ? (state.wrapUpReason ?? 'final_round') : undefined;
+    const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason);
     const explicitCap = spec.resolveMaxTokens?.(state, input) ?? options.maxTokens ?? spec.maxTokens;
     const body = JSON.stringify({
-      model: profile.model,
-      max_tokens: resolveModelMaxOutputTokens(options.provider, { ...(explicitCap !== undefined ? { explicitCap } : {}), messages: wireMessages }),
-      stream: true,
+      model: profile.model, stream: true, messages: wireMessages,
+      max_tokens: resolveModelMaxOutputTokens(options.provider, { ...definedProps({ explicitCap }), messages: wireMessages }),
       ...(protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
       ...(profile.reasoningEffort !== 'default' ? { reasoning_effort: profile.reasoningEffort } : {}),
       ...(spec.cacheTtl ? { cache_ttl: spec.cacheTtl } : {}),
-      ...(allowTools ? { tools: definitions, ...(spec.parallelToolCalls !== undefined ? { parallel_tool_calls: spec.parallelToolCalls } : {}) } : {}),
-      messages: wireMessages,
+      ...(allowTools ? { tools: definitions, ...definedProps({ parallel_tool_calls: spec.parallelToolCalls }) } : {}),
     });
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {
@@ -409,10 +415,10 @@ export async function runAgentStep<TInput, TOutput>(
       thinkingFlusher.beginRound();
       const hooks: ProviderHooks = {
         allowTools,
-        ...(dispatchEachRequest && dispatch ? { dispatchRequest: dispatch } : {}),
-        ...(options.ttftMs !== undefined ? { ttftMs: options.ttftMs } : {}),
-        ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : {}),
-        ...(options.sink?.onRetry ? { onRetry: options.sink.onRetry } : {}),
+        ...definedProps({
+          dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
+          ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
+        }),
         onActivity: markActivity,
         model: reported => {
           const valid = spec.verifyModelFamily
@@ -446,7 +452,7 @@ export async function runAgentStep<TInput, TOutput>(
           if (sawTools) return;
           markActivity();
           await thinkingFlusher.flush();
-          const cleaned = publicAssistantContent(rawText).trimStart();
+          const cleaned = sanitizeProtocolMarkup(rawText).trimStart();
           const visible = spec.transformStreamText ? spec.transformStreamText(cleaned) : cleaned;
           if (options.sink?.onProgress && Date.now() - lastProgressAt >= 80 && visible !== lastProgressText && visible.trim() && visible.length <= maxReplyChars) {
             lastProgressText = visible;
@@ -475,32 +481,33 @@ export async function runAgentStep<TInput, TOutput>(
       await thinkingFlusher.flush();
       if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
       const completion = rawResult as Completion;
-      const rawContent = 'content' in completion && typeof completion.content === 'string' ? publicAssistantContent(completion.content).trim() : '';
+      const rawProviderText = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
+      const rawContent = sanitizeProtocolMarkup(rawProviderText).trim();
       const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
+      const sharedMeta = definedProps({
+        reportedModel: roundReportedModel,
+        reasoningContent: completion.reasoningContent,
+        usage: completion.usage,
+      });
       if ('truncated' in completion && completion.truncated) {
-        return JSON.stringify({
-          truncated: true, ...(content ? { content } : {}),
-          ...(roundReportedModel ? { reportedModel: roundReportedModel } : {}),
-          ...(completion.reasoningContent ? { reasoningContent: completion.reasoningContent } : {}),
-          ...(completion.usage ? { usage: completion.usage } : {}),
-        });
+        return JSON.stringify({ truncated: true, ...(content ? { content } : {}), ...sharedMeta });
       }
       const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
+      const protocolSwallowed = !toolCalls.length && rawProviderText.trim().length > 0 && content.trim().length === 0;
       if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
         const tail = content.slice(emittedDelta.length);
         emittedDelta = content;
         await options.sink.onTextDelta(tail);
       }
       return JSON.stringify({
-        ...(roundReportedModel ? { reportedModel: roundReportedModel } : {}),
-        ...(completion.usage ? { usage: completion.usage } : {}),
+        ...sharedMeta,
         ...(toolCalls.length ? { toolCalls } : { content }),
+        ...(protocolSwallowed ? { protocolSwallowed: true } : {}),
         ...(completion.providerTurn ? { providerTurn: completion.providerTurn } : {}),
-        ...(completion.reasoningContent ? { reasoningContent: completion.reasoningContent } : {}),
       });
     };
 
-    const requestDigest = hash(JSON.stringify({ endpoint, body }));
+    const requestDigest = sha256Hex(JSON.stringify({ endpoint, body }));
     const raw = options.effectLedger
       ? await options.effectLedger.runEffect({ index: roundBase, provider: endpoint, model: profile.model, requestDigest, ...(options.effectMetadata ?? {}) }, executeInvoke)
       : await executeInvoke(`${baseRequestId}-${requestTag}`);
@@ -508,7 +515,7 @@ export async function runAgentStep<TInput, TOutput>(
     const parsed = JSON.parse(raw) as {
       rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; reportedModel?: string;
       usage?: Completion['usage']; toolCalls?: FunctionCall[]; calls?: FunctionCall[];
-      content?: string; message?: string; providerTurn?: ProviderTurn; reasoningContent?: string;
+      content?: string; message?: string; protocolSwallowed?: boolean; providerTurn?: ProviderTurn; reasoningContent?: string;
     };
     if (parsed.rejectedHttpStatus !== undefined) {
       try { checkProviderOutcome(parsed); } catch (outcomeErr) {
@@ -523,6 +530,7 @@ export async function runAgentStep<TInput, TOutput>(
     const totalIn = parsed.usage?.cache_total_input_tokens ?? parsed.usage?.prompt_tokens, cacheRead = parsed.usage?.cache_read_input_tokens;
     return {
       truncated: parsed.truncated === true, content: parsed.content ?? parsed.message ?? '',
+      protocolSwallowed: parsed.protocolSwallowed === true,
       toolCalls: parsed.toolCalls ?? parsed.calls ?? [], providerTurn: parsed.providerTurn, reasoningContent: parsed.reasoningContent,
       roundMeta: {
         startedAtMs: roundStartedAt, ttftMs: firstActivityAt !== undefined ? Math.max(0, firstActivityAt - roundStartedAt) : undefined,
@@ -540,12 +548,10 @@ export async function runAgentStep<TInput, TOutput>(
   ) => {
     const telemetry: AgentRoundTelemetry = {
       round, startedAtMs: meta.startedAtMs, durationMs: Math.max(0, now() - meta.startedAtMs), toolCalls,
-      ...(meta.ttftMs !== undefined ? { ttftMs: meta.ttftMs } : {}),
-      ...(meta.inputTokens !== undefined ? { inputTokens: meta.inputTokens } : {}),
-      ...(meta.outputTokens !== undefined ? { outputTokens: meta.outputTokens } : {}),
-      ...(meta.cacheReadTokens !== undefined ? { cacheReadTokens: meta.cacheReadTokens } : {}),
-      ...(meta.cacheCreationTokens !== undefined ? { cacheCreationTokens: meta.cacheCreationTokens } : {}),
-      ...(meta.cacheHitRate !== undefined ? { cacheHitRate: meta.cacheHitRate } : {}),
+      ...definedProps({
+        ttftMs: meta.ttftMs, inputTokens: meta.inputTokens, outputTokens: meta.outputTokens,
+        cacheReadTokens: meta.cacheReadTokens, cacheCreationTokens: meta.cacheCreationTokens, cacheHitRate: meta.cacheHitRate,
+      }),
       ...(meta.compacted ? { compacted: true } : {}),
       ...(meta.prunedTools > 0 ? { prunedTools: meta.prunedTools } : {}),
       ...(activated.length > 0 ? { activatedSkills: [...activated] } : {}),
@@ -554,6 +560,14 @@ export async function runAgentStep<TInput, TOutput>(
     for (const h of hookList) await h.afterModelCall?.({ round, telemetry, state });
   };
 
+  const closeTools = (reason: WrapUpReason, overwrite = false) => {
+    state.toolsEnabled = false;
+    if (overwrite || !state.wrapUpReason) state.wrapUpReason = reason;
+  };
+  const handleLoopCheck = (check: ReturnType<typeof checkAndRecordDoomLoop>) => {
+    if (check.disableTools) closeTools('doom_loop', true);
+    return check;
+  };
   const finishTurn = async (): Promise<AgentStepResult<TOutput>> => {
     completedTurn = true;
     const finalState = cloneState(state);
@@ -561,7 +575,7 @@ export async function runAgentStep<TInput, TOutput>(
   };
 
   try {
-    while (state.round < maxRounds) {
+    while (state.round < maxRounds + Math.min(1, state.protocolLeakRetries ?? 0)) {
       if (options.signal?.aborted) throw new AgentError('aborted', '智能体运行已取消。');
       const round = state.round;
       roundActivatedSkills.length = 0;
@@ -573,7 +587,9 @@ export async function runAgentStep<TInput, TOutput>(
       };
       const activeSet = new Set(state.activeDiscoveredTools);
       const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet) : [];
-      const finalWrapUp = maxRounds >= 2 && round === maxRounds - 1 && state.usedTools;
+      const finalWrapUp = (maxRounds >= 2 && round >= maxRounds - 1 && state.usedTools) || round >= maxRounds;
+      if (finalWrapUp && state.usedTools) state.wrapUpReason ??= 'final_round';
+      if (state.toolCallCount >= toolCallBudget && state.usedTools) state.wrapUpReason ??= 'budget';
       const allowTools = state.toolsEnabled && !finalWrapUp && definitions.length > 0 && state.toolCallCount < toolCallBudget;
 
       let turn: Awaited<ReturnType<typeof invokeModelRound>>;
@@ -615,7 +631,7 @@ export async function runAgentStep<TInput, TOutput>(
         }
         state.usedTools = true;
         state.toolCallCount += Math.min(turn.toolCalls.length, remainingBudget);
-        if (turn.toolCalls.length >= remainingBudget) state.toolsEnabled = false;
+        if (turn.toolCalls.length >= remainingBudget) closeTools('budget');
 
         state.messages.push({
           role: 'assistant', content: turn.content || null, tool_calls: turn.toolCalls,
@@ -641,12 +657,12 @@ export async function runAgentStep<TInput, TOutput>(
 
           const makeCtx = (stepIndex: number): ToolContext => ({
             round, step: stepIndex, callId: call.id, priorRead: priorRead ?? Promise.resolve(), archive,
-            ...(options.signal ? { signal: options.signal } : {}),
-            ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
+            ...definedProps({ signal: options.signal, effectLedger: options.effectLedger }),
           });
           const toolFail = (code: Parameters<typeof createToolError>[0], msg: string, summary: string, extra?: Parameters<typeof createToolError>[2]) =>
             ({ content: JSON.stringify(createToolError(code, msg, extra)), summary, isError: true as const });
 
+          let preTripped = false;
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
             if (overBudget) return toolFail('limit_exceeded', '本轮工具预算已达上限，请直接基于已有结果完成答复。', '工具预算已满');
             if (!parsedArgs) return toolFail('invalid_args', '工具参数必须是合法的 JSON 对象。', '工具参数无效', { field: 'arguments' });
@@ -654,9 +670,10 @@ export async function runAgentStep<TInput, TOutput>(
               const decision = await h.beforeToolCall?.({ round, name, args: parsedArgs, state });
               if (decision?.block) return toolFail('access_revoked', decision.reason, `钩子拦截 · ${name}`);
             }
-            if (doomLoopCfg !== false && state.doomLoop && name !== 'open_tool_result') {
-              const preLoop = checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, false, doomLoopCfg);
-              if (preLoop.tripped) return toolFail('limit_exceeded', preLoop.reason ?? '触发防死循环熔断。', `死循环熔断 · ${name}`);
+            if (doomLoopCfg !== false && state.doomLoop) {
+              const preLoop = handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, false, doomLoopCfg));
+              preTripped = preLoop.tripped;
+              if (preTripped) return toolFail('limit_exceeded', preLoop.reason ?? '触发防死循环熔断。', `死循环熔断 · ${name}`);
             }
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
@@ -701,8 +718,8 @@ export async function runAgentStep<TInput, TOutput>(
           const emitEnd = async (result: ToolExecutionOutput & { summary: string }) => {
             const durationMs = Math.max(0, now() - startedAt);
             const meta = parseToolOutcomeMeta(result.content, result.isError);
-            if (meta.status === 'error' && doomLoopCfg !== false && state.doomLoop && parsedArgs) {
-              checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, true, doomLoopCfg);
+            if (!preTripped && meta.status === 'error' && doomLoopCfg !== false && state.doomLoop && parsedArgs) {
+              handleLoopCheck(checkAndRecordDoomLoop(state.doomLoop, round, name, parsedArgs, true, doomLoopCfg));
             }
             roundToolTelemetry.push({ id: stepId, name, durationMs, status: meta.status, ...(meta.errorCode ? { errorCode: meta.errorCode } : {}) });
             for (const h of hookList) await h.afterToolCall?.({ round, name, args: parsedArgs ?? {}, result, durationMs, state });
@@ -766,33 +783,42 @@ export async function runAgentStep<TInput, TOutput>(
       }
 
       await recordRoundTelemetry(round, turn.roundMeta, [], []);
-      const appendAndContinue = (userTexts: readonly string[], assistantContent?: string) => {
-        if (assistantContent) state.messages.push({ role: 'assistant', content: assistantContent });
-        for (const content of userTexts) state.messages.push({ role: 'user', content });
-        return stepOrContinue(0);
-      };
-      if (turn.truncated && maxContinuations > 0 && (state.continuations ?? 0) < maxContinuations && turn.content.trim()) {
+      let nextTurn: { texts: readonly string[]; assistant?: string } | null = null;
+      if (turn.protocolSwallowed) {
+        if ((state.protocolLeakRetries ?? 0) >= 1) {
+          throw new AgentError('model_failed', '模型未能生成可读回复（检测到原始协议标记泄漏），请重试本轮。');
+        }
+        state.protocolLeakRetries = (state.protocolLeakRetries ?? 0) + 1;
+        closeTools('final_round');
+        state.lastText = '';
+        nextTurn = { texts: ['上一轮输出仅包含内部工具调用协议标记，未产出可读正文。工具调用已关闭，严禁输出任何协议标签或原始代码，请直接用清晰自然的中文回答。'] };
+      } else if (turn.truncated && maxContinuations > 0 && (state.continuations ?? 0) < maxContinuations && turn.content.trim()) {
         state.continuations = (state.continuations ?? 0) + 1;
-        const next = appendAndContinue(['上一轮输出因长度上限被截断，请紧接刚才的结尾继续补完剩余内容，不要重复已输出部分。'], safeSlice(turn.content, 16_000));
-        if (next) return next;
-        continue;
+        nextTurn = {
+          texts: ['上一轮输出因长度上限被截断，请紧接刚才的结尾继续补完剩余内容，不要重复已输出部分。'],
+          assistant: safeSlice(turn.content, 16_000),
+        };
+      } else {
+        const polled = await pollSteerWithLedger(roundBase, round, 0, !spec.needsMoreWork);
+        if (polled.steers.length > 0) {
+          nextTurn = { texts: polled.steers.map(s => s.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
+        } else {
+          const nudge = state.nudges < maxNudges ? ((await spec.needsMoreWork?.(state, input)) ?? null) : null;
+          if (nudge) {
+            state.nudges += 1;
+            nextTurn = { texts: [nudge], ...(turn.content.trim() ? { assistant: safeSlice(turn.content, 4_000) } : {}) };
+          } else {
+            const followUps = spec.needsMoreWork ? await pollFollowUpWithLedger(roundBase, round) : polled.followUps;
+            if (followUps.length > 0) {
+              nextTurn = { texts: followUps.map(e => e.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
+            }
+          }
+        }
       }
-      const polled = await pollSteerWithLedger(roundBase, round, 0, !spec.needsMoreWork);
-      if (polled.steers.length > 0) {
-        const next = appendAndContinue(polled.steers.map(s => s.text), turn.content.trim() ? turn.content : undefined);
-        if (next) return next;
-        continue;
-      }
-      const nudge = state.nudges < maxNudges ? ((await spec.needsMoreWork?.(state, input)) ?? null) : null;
-      if (nudge) {
-        state.nudges += 1;
-        const next = appendAndContinue([nudge], turn.content.trim() ? safeSlice(turn.content, 4_000) : undefined);
-        if (next) return next;
-        continue;
-      }
-      const followUps = spec.needsMoreWork ? await pollFollowUpWithLedger(roundBase, round) : polled.followUps;
-      if (followUps.length > 0) {
-        const next = appendAndContinue(followUps.map(e => e.text), turn.content.trim() ? turn.content : undefined);
+      if (nextTurn) {
+        if (nextTurn.assistant) state.messages.push({ role: 'assistant', content: nextTurn.assistant });
+        for (const content of nextTurn.texts) state.messages.push({ role: 'user', content });
+        const next = stepOrContinue(0);
         if (next) return next;
         continue;
       }

@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
-import { validateJsonSchemaArgs, type ArchivedHandleSnapshot } from '@mangekyo/contracts/agent-harness';
+import {
+  openArchivedTextRange, splitsUtf16Surrogate, validateJsonSchemaArgs, type ArchivedHandleSnapshot,
+} from '@mangekyo/contracts/agent-harness';
 import { createToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/contracts/tool-error';
 import { isRecord, rrfFuse } from '@mangekyo/kernel';
-import { cosineSimilarity, safeSlice } from './sanitize-kit.ts';
+import { cosineSimilarity, safeSlice, sha256Hex } from './sanitize-kit.ts';
 
 export type ToolAccess = 'read' | 'serial' | readonly string[];
 export type EffectLedgerRequest = {
@@ -110,19 +111,13 @@ export async function executeToolBatch<Call, Result>(
 
 export type ArchivedHandleEntry = ArchivedHandleSnapshot;
 
-function splitsSurrogate(text: string, offset: number): boolean {
-  if (offset <= 0 || offset >= text.length) return false;
-  const left = text.charCodeAt(offset - 1), right = text.charCodeAt(offset);
-  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff;
-}
-
 export type ToolResultArchive = ReturnType<typeof createToolResultArchive>;
 
 export function createToolResultArchive(initial?: Readonly<Record<string, ArchivedHandleEntry>>) {
   const values = new Map<string, ArchivedHandleEntry>(initial ? Object.entries(initial) : undefined);
 
   function store(kind: 'res' | 'calc', step: number, value: string, mediaType?: ToolImage['mediaType']): string {
-    const handle = `@${kind}_${step.toString(36)}_${createHash('sha256').update(value).digest('hex').slice(0, 16)}`;
+    const handle = `@${kind}_${step.toString(36)}_${sha256Hex(value).slice(0, 16)}`;
     values.set(handle, { step, value, ...(mediaType ? { mediaType } : {}) });
     return handle;
   }
@@ -134,11 +129,11 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
     if (bytes <= thresholdBytes) return { content: output };
     const handleId = store(tool === 'run_calculation' || tool === 'python' ? 'calc' : 'res', step, output);
     let headEnd = Math.min(600, output.length);
-    if (splitsSurrogate(output, headEnd)) headEnd--;
+    if (splitsUtf16Surrogate(output, headEnd)) headEnd--;
     let tailStart = Math.max(headEnd, output.length - 300);
-    if (splitsSurrogate(output, tailStart)) tailStart++;
+    if (splitsUtf16Surrogate(output, tailStart)) tailStart++;
     const next = { tool: 'open_tool_result', args: { handle: handleId, start: headEnd } };
-    const summary = { ok: true, archived: true, tool, handle: handleId, bytes, next };
+    const summary = { ok: true, archived: true, tool, handle: handleId, bytes, totalChars: output.length, next };
     const content = JSON.stringify({ ...summary, preview: { head: output.slice(0, headEnd), tail: output.slice(tailStart) } });
     return { content, preview: JSON.stringify(summary) };
   }
@@ -147,29 +142,35 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
     const ref = typeof args.handle === 'string' ? args.handle : '';
     const entry = values.get(ref);
     if (!entry) return toolErrorOut('not_found', '请使用本轮工具结果中提供的句柄。', { field: 'handle' });
-    const { value } = entry;
-    const start = args.start ?? 0;
-    if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0 || start > value.length || splitsSurrogate(value, start)) {
-      return toolErrorOut('invalid_args', '请使用返回的下一段位置。', { field: 'start' });
-    }
-    let end = Math.min(start + 2800, value.length);
-    if (splitsSurrogate(value, end)) end--;
+    const range = openArchivedTextRange(ref, entry.value, args);
+    if (!range.ok) return toolErrorOut('invalid_args', range.message, { field: range.field });
+    const { start, end, totalChars, truncated, text, matchedLines } = range;
+    const len = typeof args.length === 'number' ? args.length : 4000;
     return {
       content: JSON.stringify({
-        handle: ref, start, text: value.slice(start, end),
-        ...(end < value.length ? { next: { tool: 'open_tool_result', args: { handle: ref, start: end } } } : {}),
+        handle: ref, start, end, totalChars, truncated, text,
+        ...(matchedLines ? { matchedLines } : {}),
+        ...(truncated ? { next: { tool: 'open_tool_result', args: { handle: ref, start: end, length: len } } } : {}),
       }),
-      preview: JSON.stringify({ archived: true, handle: ref, start }),
-      delivery: { step: entry.step, output: value, start, end },
+      preview: JSON.stringify({ archived: true, handle: ref, start, end, totalChars, truncated }),
+      delivery: { step: entry.step, output: entry.value, start, end },
     };
   }
 
   return { store, handle, snapshot, publish, open };
 }
 
-export const openToolResultSpec: ToolSpec<{ handle: string; start?: number }> = {
-  name: 'open_tool_result', description: '按本轮句柄读取工具原始结果的一段。', access: 'read', label: '展开工具结果',
-  parameters: { type: 'object', properties: { handle: { type: 'string' }, start: { type: 'integer', minimum: 0 } }, required: ['handle'], additionalProperties: false },
+export const openToolResultSpec: ToolSpec<{ handle: string; start?: number; length?: number; query?: string }> = {
+  name: 'open_tool_result',
+  description: '按本轮句柄读取工具原始结果，支持 start、length（≤8000）或 query 关键词定位。',
+  access: 'read', label: '展开工具结果',
+  parameters: {
+    type: 'object', required: ['handle'], additionalProperties: false,
+    properties: {
+      handle: { type: 'string' }, start: { type: 'integer', minimum: 0 },
+      length: { type: 'integer', minimum: 1, maximum: 8000 }, query: { type: 'string', minLength: 1, maxLength: 200 },
+    },
+  },
   summarizeArgs: args => (typeof args.handle === 'string' ? args.handle : undefined),
   recoveryTarget: args => (typeof args.handle === 'string' ? args.handle : ''),
   execute: async (args, ctx) => ctx.archive.open(args),
@@ -260,7 +261,7 @@ export function createMcpToolSpecs(
       if (!server.allowedTools.includes(tool.name)) continue;
       catalogBytes += Buffer.byteLength(JSON.stringify(tool));
       if (specs.length >= 96 || catalogBytes > 256 * 1024) break;
-      const suffix = createHash('sha256').update(JSON.stringify([server.id, tool.name])).digest('hex').slice(0, 12);
+      const suffix = sha256Hex(JSON.stringify([server.id, tool.name])).slice(0, 12);
       const wire = 'mcp_' + tool.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 45) + '_' + suffix;
       specs.push({
         name: wire, description: tool.description, parameters: tool.inputSchema, access: 'serial',
@@ -270,7 +271,7 @@ export function createMcpToolSpecs(
           const invoke = () => port.callTool(server, tool.name, args);
           const value = ctx.effectLedger
             ? JSON.parse(await ctx.effectLedger.runEffect(
-                { index: ctx.step, provider: `tool:mcp:${server.id}`, model: options?.model ?? 'mcp', requestDigest: createHash('sha256').update(JSON.stringify({ wire, args, round: ctx.round })).digest('hex') },
+                { index: ctx.step, provider: `tool:mcp:${server.id}`, model: options?.model ?? 'mcp', requestDigest: sha256Hex(JSON.stringify({ wire, args, round: ctx.round })) },
                 async () => JSON.stringify(await invoke()),
               ))
             : await invoke();
@@ -308,17 +309,13 @@ const callDiscoveredToolSpec: ToolSpec = {
   name: callDiscoveredToolName,
   description: '调用经 find_tools 在本轮发现并授权的工具。传入准确工具名与其参数对象。',
   parameters: {
-    type: 'object',
+    type: 'object', required: ['tool'], additionalProperties: false,
     properties: {
       tool: { type: 'string', minLength: 1, maxLength: 200, description: 'find_tools 返回的工具名' },
       arguments: { type: 'object', description: '按 find_tools 返回的参数定义填写的 JSON 对象' },
     },
-    required: ['tool'],
-    additionalProperties: false,
   },
-  access: 'serial',
-  journaled: false,
-  label: '调用已发现工具',
+  access: 'serial', journaled: false, label: '调用已发现工具',
   async execute() { throw new Error('代理工具必须通过本轮发现与授权入口调用。'); },
 };
 
@@ -383,10 +380,8 @@ export class ToolRegistry {
           name: 'find_tools',
           description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
           parameters: {
-            type: 'object',
+            type: 'object', required: ['query'], additionalProperties: false,
             properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
-            required: ['query'],
-            additionalProperties: false,
           },
         },
       });
@@ -395,24 +390,18 @@ export class ToolRegistry {
   }
 
   async findTools(query: unknown): Promise<{ readonly matchedNames: readonly string[]; readonly content: string; readonly summary: string }> {
+    const reply = (payload: unknown, summary: string, matchedNames: readonly string[] = []) => ({
+      matchedNames, content: JSON.stringify(payload), summary,
+    });
     if (typeof query !== 'string' || query.length > maximumQuery || !query.trim()) {
-      return {
-        matchedNames: [],
-        content: JSON.stringify(createToolError('invalid_args', '查询需填写任务关键词或准确工具名，最多 500 个字符。', { field: 'query' })),
-        summary: '查找工具 · 参数错误',
-      };
+      return reply(createToolError('invalid_args', '查询需填写任务关键词或准确工具名，最多 500 个字符。', { field: 'query' }), '查找工具 · 参数错误');
     }
-
     const trimmed = query.trim();
     const resident = [...this.specs.values()].filter(s => s.discoverable !== true);
     const exactResident = resident.find(s => s.name === trimmed);
     if (exactResident) {
       this.emptyFindToolsCount = 0;
-      return {
-        matchedNames: [],
-        content: JSON.stringify({ ok: true, data: { tool: exactResident.name, available: true, parameters: exactResident.parameters } }),
-        summary: '查找工具',
-      };
+      return reply({ ok: true, data: { tool: exactResident.name, available: true, parameters: exactResident.parameters } }, '查找工具');
     }
     const lowerQuery = trimmed.toLowerCase();
     const looseResident = this.residentHints
@@ -420,9 +409,7 @@ export class ToolRegistry {
       : undefined;
 
     const catalog = this.discoverableSpecs().map(spec => {
-      const declarationVersion = createHash('sha256')
-        .update(JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }))
-        .digest('hex');
+      const declarationVersion = sha256Hex(JSON.stringify({ name: spec.name, description: spec.description, parameters: spec.parameters }));
       const pKeys = paramKeys(spec.parameters);
       const nameWords = words(spec.name), paramWords = words(pKeys), descriptionWords = words(spec.description);
       const allWords = new Set([...nameWords, ...paramWords, ...descriptionWords]);
@@ -498,17 +485,13 @@ export class ToolRegistry {
     if (picked.length === 0) {
       if (looseResident) {
         this.emptyFindToolsCount = 0;
-        return { matchedNames: [], content: JSON.stringify({ ok: true, data: { tool: looseResident.name, available: true } }), summary: '查找工具' };
+        return reply({ ok: true, data: { tool: looseResident.name, available: true } }, '查找工具');
       }
       this.emptyFindToolsCount += 1;
       if (this.maxEmptyFindTools !== undefined && this.emptyFindToolsCount >= this.maxEmptyFindTools) {
-        return {
-          matchedNames: [],
-          content: JSON.stringify(createToolError('limit_exceeded', '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', {
-            next: { tool: 'find_tools', args: { query: 'save_belief' } },
-          })),
-          summary: '查找工具 · 已收敛',
-        };
+        return reply(createToolError('limit_exceeded', '本轮工具查找已两次无匹配，请直接使用已开放的常驻工具答复。', {
+          next: { tool: 'find_tools', args: { query: 'save_belief' } },
+        }), '查找工具 · 已收敛');
       }
     } else this.emptyFindToolsCount = 0;
 
@@ -519,16 +502,10 @@ export class ToolRegistry {
         : name.length || description.length ? { by: 'keywords' as const, name: name.slice(0, 4), description: description.slice(0, 4) }
         : { by: 'semantic' as const },
     }));
-    return {
-      matchedNames: picked.map(p => p.entry.spec.name),
-      content: JSON.stringify({
-        items,
-        message: items.length
-          ? '匹配工具已获本轮授权。请用 call_discovered_tool 调用：tool 传返回的 name，arguments 按 parameters 定义填写。'
-          : '本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。',
-      }),
-      summary: `查找工具 · ${items.length ? `${items.length} 项匹配` : '无匹配'}`,
-    };
+    const message = items.length
+      ? '匹配工具已获本轮授权。请用 call_discovered_tool 调用：tool 传返回的 name，arguments 按 parameters 定义填写。'
+      : '本轮没有匹配的已授权工具。可换用更具体的任务词或准确工具名，也可用当前工具继续。';
+    return reply({ items, message }, `查找工具 · ${items.length ? `${items.length} 项匹配` : '无匹配'}`, picked.map(p => p.entry.spec.name));
   }
 }
 

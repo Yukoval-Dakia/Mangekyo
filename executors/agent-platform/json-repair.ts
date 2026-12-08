@@ -174,21 +174,16 @@ export function salvageTruncatedArray(
 
     for (let i = objStart; i < source.length; i++) {
       const ch = source[i]!;
-      if (phase === 'colon') {
-        if (ch === ':') {
+      if (phase !== 'scan') {
+        if (/\s/.test(ch)) continue;
+        if (phase === 'colon' && ch === ':') {
           phase = 'array';
           continue;
         }
-        if (/\s/.test(ch)) continue;
-        phase = 'scan';
-        targetKeyStart = -1;
-      }
-      if (phase === 'array') {
-        if (ch === '[') {
+        if (phase === 'array' && ch === '[') {
           targetArrayStart = i;
           break;
         }
-        if (/\s/.test(ch)) continue;
         phase = 'scan';
         targetKeyStart = -1;
       }
