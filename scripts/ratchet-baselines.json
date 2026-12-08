@@ -71,7 +71,9 @@
     "smuggledHostFiles": 0,
     "modulePortsBags": 0,
     "studioServiceLocatorCalls": 0,
-    "overlongCodeLines": 0
+    "overlongCodeLines": 0,
+    "runtimeHostLayerViolations": 24,
+    "moduleRootSubpathExports": 41
   },
   "semanticTargets": {
     "fakeModuleExports": 0,
@@ -80,6 +82,8 @@
     "smuggledHostFiles": 0,
     "modulePortsBags": 0,
     "studioServiceLocatorCalls": 0,
-    "overlongCodeLines": 0
+    "overlongCodeLines": 0,
+    "runtimeHostLayerViolations": 0,
+    "moduleRootSubpathExports": 0
   }
 }
