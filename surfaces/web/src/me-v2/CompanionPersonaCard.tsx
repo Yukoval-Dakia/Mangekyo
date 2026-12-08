@@ -10,6 +10,10 @@ type CompanionPersona = {
   note?: string;
 };
 type PersonaResponse = { persona: CompanionPersona };
+type AutonomyResponse = { decision?: { readiness?: string; calmLabel?: string; overriddenByLearner?: boolean } };
+const AUTONOMY_OVERRIDE_KEY = 'mangekyo.autonomyOverride';
+const readAutonomyOverride = (): 'auto' | 'full_support' =>
+  typeof window !== 'undefined' && window.localStorage?.getItem(AUTONOMY_OVERRIDE_KEY) === 'full_support' ? 'full_support' : 'auto';
 
 const SELECT_FIELDS = [
   { key: 'tone', label: '语气', options: [['warm', '温暖平等'], ['direct', '直截了当'], ['calm', '沉稳克制'], ['playful', '轻松风趣']] },
@@ -17,11 +21,17 @@ const SELECT_FIELDS = [
   { key: 'hintPacing', label: '提示节奏', options: [['socratic', '追问引导'], ['gradual', '阶梯渐进'], ['direct', '精炼直给']] },
 ] as const;
 
-function personaSummary(persona: CompanionPersona): string {
-  const labels = SELECT_FIELDS.map(f => f.options.find(([v]) => v === persona[f.key])?.[1] ?? '');
-  const parts = [`称呼「${persona.addressAs.trim() || '你'}」`, ...labels.filter(Boolean)];
-  if (persona.note?.trim()) parts.push(persona.note.trim());
-  return `当前风格：${parts.join(' · ')}（保存后立即生效于同伴、课堂与活教材）。`;
+function optionLabel(field: (typeof SELECT_FIELDS)[number], value: string): string {
+  return field.options.find(([v]) => v === value)?.[1] ?? field.options[0]![1];
+}
+
+/** 用自然中文描述同伴风格，不向学生暴露内部 Prompt 拼接语法。 */
+export function personaSummaryText(persona: Pick<CompanionPersona, 'addressAs' | 'tone' | 'strictness' | 'hintPacing'>): string {
+  const tone = optionLabel(SELECT_FIELDS[0], persona.tone);
+  const strictness = optionLabel(SELECT_FIELDS[1], persona.strictness);
+  const pacing = optionLabel(SELECT_FIELDS[2], persona.hintPacing);
+  const addressAs = persona.addressAs.trim() || '你';
+  return `同伴会以「${tone}」的语气称呼你为「${addressAs}」，讲解时${strictness}，提示节奏为${pacing}。保存后立即生效于同伴、课堂与活教材。`;
 }
 
 export function CompanionPersonaCard() {
@@ -29,6 +39,8 @@ export function CompanionPersonaCard() {
     addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual', note: '',
   });
   const [status, setStatus] = useState({ loading: true, saving: false, saved: '', error: '' });
+  const [autonomyOverride, setAutonomyOverride] = useState<'auto' | 'full_support'>(() => readAutonomyOverride());
+  const [autonomyLabel, setAutonomyLabel] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,6 +53,26 @@ export function CompanionPersonaCard() {
       .finally(() => { if (!controller.signal.aborted) setStatus(s => ({ ...s, loading: false })); });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const qs = autonomyOverride === 'full_support' ? '?override=full_support' : '';
+    api<AutonomyResponse>(`/learner/autonomy-readiness${qs}`, { signal: controller.signal, cache: 'no-store' })
+      .then(res => {
+        if (!controller.signal.aborted) setAutonomyLabel(res.decision?.calmLabel ?? '');
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [autonomyOverride]);
+
+  function toggleAutonomyOverride() {
+    const next = autonomyOverride === 'full_support' ? 'auto' : 'full_support';
+    setAutonomyOverride(next);
+    try {
+      if (next === 'full_support') window.localStorage?.setItem(AUTONOMY_OVERRIDE_KEY, 'full_support');
+      else window.localStorage?.removeItem(AUTONOMY_OVERRIDE_KEY);
+    } catch { /* ignore storage restrictions */ }
+  }
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -94,10 +126,18 @@ export function CompanionPersonaCard() {
           <input value={persona.note ?? ''} maxLength={90} disabled={disabled} placeholder="例如：先用生活类比开场，少用感叹号" onChange={e => setPersona(p => ({ ...p, note: e.currentTarget.value }))} />
         </label>
         <div className="me-v2-card-head">
-          <p className="me-v2-foot">{personaSummary(persona)}</p>
+          <p className="me-v2-foot">{personaSummaryText(persona)}</p>
           <Button type="submit" variant="filled" size="sm" disabled={disabled}>{status.saving ? '保存中…' : '保存风格'}</Button>
         </div>
       </form>
+      <div className="me-v2-card-head" aria-label="支架放手节奏">
+        <p className="me-v2-foot">
+          当前引导深度：{autonomyOverride === 'full_support' ? '已切到完整帮助（随时可恢复自动放手）' : autonomyLabel || '随近期独立作答自动调节支架'}
+        </p>
+        <Button type="button" variant="text" size="sm" onClick={toggleAutonomyOverride}>
+          {autonomyOverride === 'full_support' ? '恢复自动放手' : '需要完整帮助'}
+        </Button>
+      </div>
     </SurfaceCard>
   );
 }

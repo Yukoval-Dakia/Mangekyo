@@ -1,24 +1,20 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon, type IconName } from '../icons';
 import { CarePauseHiddenContext } from '../research';
 import { Button, ConnectedGroup, SurfaceCard } from '../ui';
-import { CampaignModeCard } from './CampaignModeCard';
-import { CompanionPersonaCard } from './CompanionPersonaCard';
 import { DataSovereigntyPanel } from './DataSovereigntyPanel';
+import { FacultyDeskCard } from './FacultyDeskCard';
 import { GoalsPanel } from './GoalsPanel';
+import { RhythmPanel } from './RhythmPanel';
 import { ME_SECTIONS, sectionFromSearch, type MeSection, type MeSurfaceProps } from './types';
 
-const StrategicDirectorPanel = lazy(() =>
-  import('./StrategicDirectorPanel').then(m => ({ default: m.StrategicDirectorPanel })));
 const SECTION_ICONS: Record<MeSection, IconName> = { memory: 'book', goals: 'today', privacy: 'lock' };
 const sectionHref = (section: MeSection) => (section === 'memory' ? '/me/memory' : `/me?section=${section}`);
 
 export function MeSurface(props: MeSurfaceProps) {
   const [internal, setInternal] = useState<MeSection>(() => sectionFromSearch(location.search));
   const headRef = useRef<HTMLElement>(null);
-  const search = typeof location !== 'undefined' ? location.search : '';
 
-  useEffect(() => { setInternal(sectionFromSearch(location.search)); }, [search]);
   useEffect(() => {
     const sync = () => setInternal(sectionFromSearch(location.search));
     window.addEventListener('popstate', sync);
@@ -56,8 +52,7 @@ export function MeSurface(props: MeSurfaceProps) {
 
       <div className="me-v2-content">
         {section === 'memory' && (
-          <div className="me-v2-stack" aria-label="学情与对账">
-            <CompanionPersonaCard />
+          <div className="me-v2-stack" aria-label="学情进展">
             {props.renderMemoryOverview
               ? props.renderMemoryOverview()
               : <p className="me-v2-empty-inline">暂时无法打开学情与记忆概览。</p>}
@@ -74,10 +69,10 @@ export function MeSurface(props: MeSurfaceProps) {
         )}
 
         {section === 'goals' && (
-          <div className="me-v2-stack">
+          <div className="me-v2-stack" aria-label="目标与教研团">
+            <FacultyDeskCard />
             <GoalsPanel library={props.library} onOpenGoalEditor={props.onOpenGoalEditor} />
-            <CampaignModeCard recommendation={props.campaignRecommendation} onCampaignChange={props.onCampaignChange} />
-            <Suspense fallback={null}><StrategicDirectorPanel /></Suspense>
+            <RhythmPanel campaignRecommendation={props.campaignRecommendation} onCampaignChange={props.onCampaignChange} />
             <SurfaceCard as="section" className="me-v2-card">
               <div className="me-v2-card-head">
                 <div>
@@ -94,7 +89,7 @@ export function MeSurface(props: MeSurfaceProps) {
           <CarePauseHiddenContext.Provider value={true}>
             <DataSovereigntyPanel
             settings={props.settings} onOpenSettings={props.onOpenSettings}
-            renderNotionSettings={props.renderNotionSettings} renderErasure={props.renderErasure} onNavigate={props.onNavigate}
+            renderErasure={props.renderErasure} onNavigate={props.onNavigate}
           />
           </CarePauseHiddenContext.Provider>
         )}

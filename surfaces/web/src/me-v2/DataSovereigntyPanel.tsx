@@ -4,7 +4,9 @@ import { Icon } from '../icons';
 import { purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose } from '../intake-purpose';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, SurfaceCard } from '../ui';
 import { WorkspaceAccessPanel } from '../workspace-access';
+import { ResearchSettings } from '../research';
 import { AboutUpdatesPanel } from './AboutUpdatesPanel';
+import { CompanionPersonaCard } from './CompanionPersonaCard';
 import { ModelBudgetPanel } from './ModelBudgetPanel';
 import type { DataSovereigntyPanelProps } from './types';
 
@@ -172,11 +174,10 @@ function DataExportCard() {
   );
 }
 
-export function DataSovereigntyPanel({ settings, onOpenSettings, renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
+export function DataSovereigntyPanel({ settings, onOpenSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
   const params = new URLSearchParams(location.search);
   const initial = params.get('section');
   const [open, setOpen] = useState({ data: initial === 'data', models: initial === 'models', about: initial === 'about' });
-  const [notionReturn] = useState(() => params.has('notion'));
 
   useEffect(() => {
     const sync = () => {
@@ -190,24 +191,23 @@ export function DataSovereigntyPanel({ settings, onOpenSettings, renderNotionSet
   return (
     <div className="me-v2-stack">
       <CareSafetyCard />
+      <CompanionPersonaCard />
       <DataPurposeCard />
       <DataExportCard />
       <div className="me-v2-disclosures">
-        <Disclosure open={open.models} onOpenChange={v => setOpen(p => ({ ...p, models: v }))} summary={<><strong>模型与后台整理</strong><span>配置同伴模型、任务分流与自动备课开关。</span></>}>
+        <Disclosure open={open.models} onOpenChange={v => setOpen(p => ({ ...p, models: v }))} summary={<><strong>模型配置</strong><span>查看同伴模型与任务分流，或打开学习设置调整。</span></>}>
           <div className="me-v2-disclosure-body"><ModelBudgetPanel settings={settings} onOpenSettings={onOpenSettings} onNavigate={onNavigate} /></div>
         </Disclosure>
         <Disclosure open={open.data} onOpenChange={v => setOpen(p => ({ ...p, data: v }))} summary={<><strong>学习记录授权</strong><span>查看同伴能用哪些记录，或随时撤回教学授权。</span></>}>
           <div className="me-v2-disclosure-body"><WorkspaceAccessPanel onNavigate={onNavigate} /></div>
         </Disclosure>
-        {renderNotionSettings && (
-          <Disclosure defaultOpen={notionReturn} summary={<><strong>Notion 连接</strong><span>授权同伴只读你指定的 Notion 笔记。</span></>}>
-            <div className="me-v2-disclosure-body">{renderNotionSettings()}</div>
-          </Disclosure>
-        )}
         <Disclosure summary={<><strong>原件删除进度</strong><span>查看已发起的永久删除请求与清理状态。</span></>}>
           <div className="me-v2-disclosure-body">
             {renderErasure ? <div className="me-v2-slot">{renderErasure()}</div> : <p className="me-v2-empty-inline">暂时无法查看原件删除请求。</p>}
           </div>
+        </Disclosure>
+        <Disclosure summary={<><strong>后台整理</strong><span>自动备课、整理频率与分析资料保留期，集中一处管理。</span></>}>
+          <div className="me-v2-disclosure-body"><ResearchSettings /></div>
         </Disclosure>
         <Disclosure open={open.about} onOpenChange={v => setOpen(p => ({ ...p, about: v }))} summary={<><strong>版本与安全更新</strong><span>查看当前版本、检查更新与安全回退。</span></>}>
           <div className="me-v2-disclosure-body"><AboutUpdatesPanel /></div>

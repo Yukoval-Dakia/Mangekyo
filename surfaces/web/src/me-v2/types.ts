@@ -14,9 +14,9 @@ export type CampaignRecommendation = {
 };
 
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
-  { id: 'memory', label: '学情与对账', hint: 'AI 预测校准成绩单、实测/推估脉络原位反驳、静默成长镜与有效教法。' },
-  { id: 'goals', label: '目标与节奏', hint: '当前学习目标、备考节奏与学习背景。' },
-  { id: 'privacy', label: '控制与隐私', hint: '安心暂停、数据用途、模型配置、外部连接器与版本更新。' },
+  { id: 'memory', label: '学情进展', hint: '掌握度总览、真实成长镜与经实证对你有效的讲法。' },
+  { id: 'goals', label: '目标与教研团', hint: '学习目标、备考节奏、教研团待审提议与 AI 透明度。' },
+  { id: 'privacy', label: '偏好与隐私', hint: '同伴表达风格、数据主权、永久删除与模型配置。' },
 ];
 
 export const isMeSection = (value: string | null | undefined): value is MeSection =>
@@ -40,7 +40,6 @@ export type MeSurfaceProps = {
   onOpenGoalEditor?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
   renderMemoryOverview?: (() => ReactNode) | undefined;
-  renderNotionSettings?: (() => ReactNode) | undefined;
   renderErasure?: (() => ReactNode) | undefined;
   campaignRecommendation?: CampaignRecommendation | undefined;
   onCampaignChange?: ((mode: CampaignMode) => void) | undefined;
@@ -53,6 +52,7 @@ export type CampaignModeCardProps = {
 };
 export type DataSovereigntyPanelProps = Pick<
   MeSurfaceProps,
-  'settings' | 'onOpenSettings' | 'onNavigate' | 'renderNotionSettings' | 'renderErasure'
+  'settings' | 'onOpenSettings' | 'onNavigate' | 'renderErasure'
 >;
 export type ModelBudgetPanelProps = Pick<MeSurfaceProps, 'settings' | 'onOpenSettings' | 'onNavigate'>;
+export type RhythmPanelProps = Pick<MeSurfaceProps, 'campaignRecommendation' | 'onCampaignChange'>;

@@ -49,7 +49,6 @@ const ClassroomStart = lazyNamed(() => import('./classroom-start'), 'ClassroomSt
 const ClassroomRoom = lazyNamed(() => import('./classroom'), 'ClassroomRoom');
 const ClassroomPdfPrint = lazyNamed(() => import('./workbook-v2/ClassroomPdfPrint'), 'ClassroomPdfPrint');
 const SettingsDialog = lazyNamed(() => import('./settings'), 'SettingsDialog');
-const NotionSettings = lazyNamed(() => import('./notion-settings'), 'NotionSettings');
 const TextbookAccessDialog = lazyNamed(() => import('./workspace-access'), 'TextbookAccessDialog');
 const StarterLesson = lazyNamed(() => import('./starter'), 'StarterLesson');
 const StarterPractice = lazyNamed(() => import('./starter'), 'StarterPractice');
@@ -451,9 +450,6 @@ function App() {
         onOpenGoalEditor={() => open('goal')} onOpenSettings={() => open('settings')}
         renderMemoryOverview={() => (
           <Suspense fallback={<p role="status">正在加载记忆网络…</p>}><MemoryOverviewPanel settings={settings.data} onNavigate={navigate} /></Suspense>
-        )}
-        renderNotionSettings={() => (
-          <Suspense fallback={<p role="status">正在加载 Notion 设置…</p>}><NotionSettings /></Suspense>
         )}
         renderErasure={() => <ErasureRequestsList onNavigate={navigate} />}
       />
