@@ -7,8 +7,8 @@ import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import {
   buildCompanionCounterexampleCitation, cardKindMeta, clozeChunks, clozeMatches, clozeSegments,
-  deterministicShuffle, effectiveMode, maskedRecognitionExample, resolvedCardKind,
-  safeSourceContextHref, shouldOfferCompanionCounterexample,
+  deterministicShuffle, effectiveMode, maskRecognitionGloss, maskedRecognitionExample, resolvedCardKind,
+  safeSourceContextHref, shouldOfferCompanionCounterexample, summarizeSessionProgress,
 } from './session-model';
 import type { useMemorizeSession } from './useMemorizeSession';
 import './memorize.css';
@@ -381,12 +381,13 @@ export function SessionStage({
     wrong: struggled || entry?.outcome === 'incorrect', revealed: entry?.outcome === 'revealed',
   });
   const taskCallbacks = { onMistake: () => setStruggled(true), onAnswered: () => setAnswered(true) };
+  const progressView = summarizeSessionProgress(cards, progress, index);
 
   return (
     <section className="recite" aria-label="记忆会话">
       <header className="recite-top recite-top--compact">
-        <span className="recite-progress">{session.source?.label ?? '记忆'} · {index + 1} / {cards.length}</span>
-        <i className="recite-bar" style={{ width: `${(index / cards.length) * 100}%` }} />
+        <span className="recite-progress">{session.source?.label ?? '记忆'} · {progressView.label}</span>
+        <i className="recite-bar" style={{ width: `${progressView.percent}%` }} />
       </header>
       <div className="recite-main">
         <div className="recite-head">
@@ -395,6 +396,7 @@ export function SessionStage({
             <span className="m3-chip" data-tone={card.origin === 'personal' ? 'amber' : 'neutral'}>
               {ORIGIN_LABEL[card.origin]} · {MODE_LABEL[mode]}
             </span>
+            {progressView.isRevisit && <span className="m3-chip" data-tone="amber">回队巩固</span>}
             {(card.lapseStreak ?? 0) >= 2 && <span className="m3-chip" data-tone="amber">易混反复 ×{card.lapseStreak}</span>}
             {card.sourceContext && (contextHref ? (
               <a
@@ -411,7 +413,7 @@ export function SessionStage({
               {card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}
             </h1>
           )}
-          {mode === 'recognize' && <div className="recite-definition"><FormulaText text={card.gloss} /></div>}
+          {mode === 'recognize' && <div className="recite-definition"><FormulaText text={maskRecognitionGloss(card)} /></div>}
           <h2 className="recite-task">{headline}</h2>
         </div>
         {mode === 'recall' && <RecallTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}

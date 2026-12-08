@@ -4,7 +4,7 @@ export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | '
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
 export type MemorizeOrigin = 'personal' | 'imported';
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
-export type MemorizeDeckKind = 'vocab' | 'qa';
+export type MemorizeDeckKind = 'vocab' | 'qa' | 'mixed';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 export type ObjectiveMemorizeSignal = {
   readonly outcome: MemorizeOutcome; readonly hintUsed: boolean; readonly latencyMs: number;
@@ -48,7 +48,11 @@ export function classifyMemorizeDeck(entries: readonly { readonly head: string; 
   const sample = entries.slice(0, 30);
   if (!sample.length) return 'vocab';
   const qaCount = sample.filter(isQaMemorizeCard).length;
-  return qaCount > 0 && qaCount * 2 >= sample.length ? 'qa' : 'vocab';
+  if (qaCount > 0 && qaCount * 2 >= sample.length) return 'qa';
+  const zhCount = sample.filter(e => e.lang === 'zh' || /\p{Script=Han}/u.test(e.head)).length;
+  const enCount = sample.length - zhCount;
+  const mixedLang = zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= sample.length;
+  return (qaCount > 0 && qaCount * 5 >= sample.length) || mixedLang ? 'mixed' : 'vocab';
 }
 export function classifyMemorizeCardKind(
   card: { readonly head: string; readonly gloss?: string; readonly lang?: 'en' | 'zh'; readonly phonetic?: string },

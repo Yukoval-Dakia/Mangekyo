@@ -134,5 +134,13 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     expect(recallEnc.signal.taskMode).toBe('recall');
     expect(isVocabScheduleDue({ dueDay: '2026-12-10' }, '2026-12-09')).toBe(false);
     expect(isVocabScheduleDue({ dueDay: '2026-12-09' }, '2026-12-09')).toBe(true);
+
+    const mixedHistoryEn = [
+      ...Array.from({ length: 10 }, (_, i) => ({ head: `洋务运动第${i + 1}项核心主张是什么？`, gloss: '师夷长技以自强', lang: 'zh' as const })),
+      ...Array.from({ length: 15 }, (_, i) => ({ head: `ambiguous${i}`, gloss: 'adj. 模棱两可的', lang: 'en' as const })),
+    ];
+    expect(classifyMemorizeDeck(mixedHistoryEn)).toBe('mixed');
+    expect(classifyMemorizeCardKind(mixedHistoryEn[0]!, 'mixed')).toBe('fact');
+    expect(classifyMemorizeCardKind(mixedHistoryEn[12]!, 'mixed')).toBe('vocab');
   });
 });

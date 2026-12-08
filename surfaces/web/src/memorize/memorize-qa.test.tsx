@@ -4,7 +4,9 @@ import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-
 import type { MemorizeOutcome, SessionCard } from './api';
 import { AnkiImportDialog } from './AnkiImportDialog';
 import { SessionStage } from './SessionStage';
-import { summarizeTodayMemorize } from './session-model';
+import {
+  advanceQueue, maskRecognitionGloss, summarizeSessionProgress, summarizeTodayMemorize,
+} from './session-model';
 import { VocabLibraryPanel } from '../materials-v2/VocabLibraryPanel';
 import { ReadyMemorizeItem } from '../today-v2/TodayTasks';
 
@@ -170,5 +172,89 @@ describe('MAN-104 interactive DOM: science Q&A flip-card, FormulaText import pre
     expect(todayCard.container.textContent).not.toContain('词汇记忆');
     expect(todayCard.container.querySelector('a')?.getAttribute('href')).toBe('/memorize/session?deck=01ARZ3NDEKTSV4RRFFQ69G5FAV&from=/today');
     await todayCard.unmount();
+  });
+
+  it('MAN-131: masks answer word in recognize gloss, advances requeue progress monotonically, and labels mixed decks honestly', async () => {
+    const ambiguousCard: SessionCard = {
+      key: 'ambiguous',
+      head: 'ambiguous',
+      lang: 'en',
+      gloss: "adj. 模棱两可的；含糊不清的 — The author's attitude remains subtly ambiguous. Ambiguous phrasing misleads.",
+      origin: 'imported',
+      mode: 'recognize',
+      distractors: ['mitigate', 'pragmatic', 'ephemeral'],
+    };
+    expect(maskRecognitionGloss(ambiguousCard)).not.toMatch(/ambiguous/i);
+    expect(maskRecognitionGloss(ambiguousCard)).toContain('____');
+    expect(maskRecognitionGloss({ head: 'mitigate', gloss: 'v. 减轻 — Policies mitigating flood risk.', lang: 'en' })).not.toMatch(/mitigat/i);
+
+    const view = await mountComponent(
+      <SessionStage session={makeSession([ambiguousCard])} fromHref="/today" onExit={vi.fn()} />,
+    );
+    const defText = view.container.querySelector('.recite-definition')?.textContent ?? '';
+    expect(defText).toContain('____');
+    expect(defText.toLowerCase()).not.toContain('ambiguous');
+    await view.unmount();
+
+    const deck8: SessionCard[] = Array.from({ length: 8 }, (_, i) => ({
+      key: `w${i}`, head: `word${i}`, lang: 'en', gloss: `释义 ${i}`, origin: 'imported', mode: 'recognize',
+      distractors: ['d1', 'd2', 'd3'],
+    }));
+    let cards: readonly SessionCard[] = deck8;
+    let progress = new Map();
+    let idx = 0;
+    const seenLabels: string[] = [];
+    const seenPercents: number[] = [];
+    for (let step = 0; step < 5; step++) {
+      const s = summarizeSessionProgress(cards, progress, idx);
+      seenLabels.push(s.label);
+      seenPercents.push(s.percent);
+      const next = advanceQueue(cards, progress, idx, 'revealed');
+      cards = next.cards;
+      progress = new Map(next.progress);
+      idx = next.next ?? idx;
+    }
+    expect(seenLabels).toEqual([
+      '1 / 8',
+      '2 / 8 · 1 张稍后再见',
+      '3 / 8 · 2 张稍后再见',
+      '4 / 8 · 3 张稍后再见',
+      '5 / 8 · 4 张稍后再见',
+    ]);
+    for (let i = 1; i < seenPercents.length; i++) expect(seenPercents[i]!).toBeGreaterThan(seenPercents[i - 1]!);
+
+    // After missing remaining 3 cards, revisit pass shows 回队巩固 chip and decreases remaining count
+    for (let step = 0; step < 3; step++) {
+      const next = advanceQueue(cards, progress, idx, 'revealed');
+      cards = next.cards;
+      progress = new Map(next.progress);
+      idx = next.next ?? idx;
+    }
+    const revisit = summarizeSessionProgress(cards, progress, idx);
+    expect(revisit.isRevisit).toBe(true);
+    expect(revisit.label).toBe('回队巩固 · 剩 8 张');
+    const revisitView = await mountComponent(
+      <SessionStage session={makeSession(cards, { card: cards[idx]!, index: idx, progress })} fromHref="/today" onExit={vi.fn()} />,
+    );
+    expect(revisitView.container.textContent).toContain('回队巩固');
+    expect(revisitView.container.querySelector('.recite-progress')?.textContent).toContain('回队巩固 · 剩 8 张');
+    await revisitView.unmount();
+
+    apiMocks.fetchMemorize.mockResolvedValueOnce({
+      day: '2026-12-09',
+      personal: [],
+      decks: [
+        { id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', title: '高三历史+英语混合包', lang: 'mixed', entryCount: 25, mediaCount: 0, enabled: true, learned: 4, dueCount: 21, deckKind: 'mixed', hasAudio: false, hasExamples: true },
+      ],
+    });
+    const lib = await mountComponent(<VocabLibraryPanel />);
+    await flushMicrotasks(8);
+    const mixedCard = lib.container.querySelector('.vocab-deck')?.textContent ?? '';
+    expect(mixedCard).toContain('混合卡包');
+    expect(mixedCard).toContain('中英混合');
+    expect(mixedCard).toContain('25 张');
+    expect(mixedCard).not.toContain('25 词');
+    expect(mixedCard).toContain('已过卡 4/25');
+    await lib.unmount();
   });
 });

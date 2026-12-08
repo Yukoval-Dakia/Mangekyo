@@ -17,7 +17,7 @@ export type ParsedVocabEntry = {
   readonly mediaKeys: readonly string[]; readonly tags: readonly string[];
 };
 export type AnkiParseResult = {
-  readonly deckName: string; readonly lang: 'en' | 'zh';
+  readonly deckName: string; readonly lang: 'en' | 'zh' | 'mixed';
   readonly entries: readonly ParsedVocabEntry[]; readonly media: readonly VocabMediaRef[];
   readonly stats: { readonly total: number; readonly merged: number; readonly skipped: number };
   readonly warnings: readonly string[];
@@ -635,8 +635,11 @@ function finishResult(
   const skipped = extraSkipped + Math.max(0, merged.length - capped.length);
   if (merged.length > entriesCap) warnings.push(`词条超过 ${entriesCap} 条上限，已截断。`);
   const zhCount = capped.filter(entry => entry.lang === 'zh').length;
+  const enCount = capped.length - zhCount;
+  const lang: 'en' | 'zh' | 'mixed' =
+    zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= capped.length ? 'mixed' : zhCount >= enCount ? 'zh' : 'en';
   return {
-    deckName: (deckName.trim() || '导入词书').slice(0, 200), lang: zhCount * 2 >= capped.length ? 'zh' : 'en',
+    deckName: (deckName.trim() || '导入词书').slice(0, 200), lang,
     entries: capped, media, stats: { total, merged: mergedCount, skipped }, warnings,
     ...(mapping ? { mapping } : {}),
   };

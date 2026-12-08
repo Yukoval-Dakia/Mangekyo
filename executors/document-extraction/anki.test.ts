@@ -104,6 +104,13 @@ it('decodes gb18030 tsv, csv with header and quoted cells, and dash txt', () => 
   expect(csv.entries[0]).toMatchObject({ head: 'cat', gloss: 'a small pet', example: 'The cat sat, quietly.' });
   const txt = parseVocabImport('v.txt', Buffer.from('ephemeral - lasting a short time\n'));
   expect(txt.entries[0]).toMatchObject({ head: 'ephemeral', gloss: 'lasting a short time' });
+  const mixedLines = [
+    ...Array.from({ length: 10 }, (_, i) => `辛亥革命第${i + 1}条历史意义是什么？\t推翻君主专制制度`),
+    ...Array.from({ length: 15 }, (_, i) => `word${i + 1}\t释义 ${i + 1}`),
+  ].join('\n');
+  const mixed = parseVocabImport('history-en.tsv', Buffer.from(mixedLines + '\n'));
+  expect(mixed.entries).toHaveLength(25);
+  expect(mixed.lang).toBe('mixed');
 });
 
 it('rejects zip/zstd bombs, corrupt archives and unsupported files with status codes', () => {

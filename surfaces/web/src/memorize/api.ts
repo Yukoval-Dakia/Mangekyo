@@ -5,7 +5,7 @@ export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | '
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
 export type MemorizeOrigin = 'personal' | 'imported';
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
-export type MemorizeDeckKind = 'vocab' | 'qa';
+export type MemorizeDeckKind = 'vocab' | 'qa' | 'mixed';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 
 export type SessionCard = {
@@ -33,7 +33,7 @@ export type SessionCard = {
 export type MemorizeDeckSummary = {
   readonly id: string;
   readonly title: string;
-  readonly lang: 'en' | 'zh';
+  readonly lang: 'en' | 'zh' | 'mixed';
   readonly entryCount: number;
   readonly mediaCount: number;
   readonly enabled: boolean;
@@ -49,7 +49,7 @@ type CardFields = { readonly head: string; readonly gloss: string; readonly exam
 export type ImportPreview = {
   readonly previewToken: string;
   readonly deckName: string;
-  readonly lang: 'en' | 'zh';
+  readonly lang: 'en' | 'zh' | 'mixed';
   readonly counts: { readonly total: number; readonly merged: number; readonly skipped: number; readonly kept: number };
   readonly warnings: readonly string[];
   readonly sample: readonly (CardFields & { readonly hasAudio: boolean })[];

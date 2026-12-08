@@ -37,7 +37,11 @@ export function classifyMemorizeDeck(
   const sample = entries.slice(0, 30);
   if (!sample.length) return 'vocab';
   const qaCount = sample.filter(isQaMemorizeCard).length;
-  return qaCount > 0 && qaCount * 2 >= sample.length ? 'qa' : 'vocab';
+  if (qaCount > 0 && qaCount * 2 >= sample.length) return 'qa';
+  const zhCount = sample.filter(e => e.lang === 'zh' || /\p{Script=Han}/u.test(e.head)).length;
+  const enCount = sample.length - zhCount;
+  const mixedLang = zhCount > 0 && enCount > 0 && Math.min(zhCount, enCount) * 5 >= sample.length;
+  return (qaCount > 0 && qaCount * 5 >= sample.length) || mixedLang ? 'mixed' : 'vocab';
 }
 
 export function resolvedCardKind(card: Pick<SessionCard, 'head' | 'gloss' | 'lang' | 'phonetic' | 'kind' | 'origin' | 'mode'>): MemorizeCardKind {
@@ -70,16 +74,16 @@ export function summarizeTodayMemorize(overview: Overview | undefined, hasSchedu
   }
   if (personalCount === 0 && enabledDecks.length === 1) {
     const deck = enabledDecks[0]!;
-    const isQa = deck.deckKind === 'qa';
+    const isCardDeck = deck.deckKind === 'qa' || deck.deckKind === 'mixed';
     return {
       count, minutes, href: `/memorize/session?deck=${encodeURIComponent(deck.id)}&from=/today`,
-      chipLabel: isQa ? '记忆卡' : '词书复习',
-      focusTitle: `复习「${deck.title}」· ${count} ${isQa ? '张' : '词'}`,
-      focusWhy: isQa ? `已加入今日编排，共 ${count} 张到期记忆卡待核对。` : `已加入今日编排，共 ${count} 个词条待复习。`,
-      rowTitle: deck.title, rowWhy: `${count} ${isQa ? '张记忆卡' : '词'}待复习，约 ${minutes} 分钟，趁遗忘前过一遍。`,
+      chipLabel: isCardDeck ? '记忆卡' : '词书复习',
+      focusTitle: `复习「${deck.title}」· ${count} ${isCardDeck ? '张' : '词'}`,
+      focusWhy: isCardDeck ? `已加入今日编排，共 ${count} 张到期记忆卡待核对。` : `已加入今日编排，共 ${count} 个词条待复习。`,
+      rowTitle: deck.title, rowWhy: `${count} ${isCardDeck ? '张记忆卡' : '词'}待复习，约 ${minutes} 分钟，趁遗忘前过一遍。`,
     };
   }
-  const hasQa = enabledDecks.some(d => d.deckKind === 'qa');
+  const hasQa = enabledDecks.some(d => d.deckKind === 'qa' || d.deckKind === 'mixed');
   return {
     count, minutes, href: '/memorize/session?plan=today&from=/today', chipLabel: hasQa ? '记忆复习' : '词句复习',
     focusTitle: hasQa ? `复习 ${count} 张今日到期记忆卡` : `复习 ${count} 条今日待背词句`,
@@ -139,6 +143,47 @@ export function clozeSegments(card: SessionCard): readonly { readonly blank: boo
   const at = card.lang === 'zh' ? example.indexOf(target) : example.toLowerCase().indexOf(target.toLowerCase());
   if (at < 0) return [{ blank: false, text: example }];
   return [{ blank: false, text: example.slice(0, at) }, { blank: true, text: example.slice(at, at + target.length) }, { blank: false, text: example.slice(at + target.length) }].filter(s => s.text !== '');
+}
+
+export function summarizeSessionProgress(
+  cards: readonly SessionCard[],
+  progress: ReadonlyMap<string, CardProgress>,
+  index: number,
+): { readonly label: string; readonly percent: number; readonly isRevisit: boolean; readonly requeuedPending: number } {
+  const total = cards.length;
+  if (!total) return { label: '0 / 0', percent: 0, isRevisit: false, requeuedPending: 0 };
+  const current = cards[index];
+  const isRevisit = Boolean(current && progress.get(current.key)?.requeued);
+  const requeuedPending = cards.slice(index).filter(c => progress.get(c.key)?.requeued).length;
+  const remaining = Math.max(1, total - index);
+  const firstPassStep = Math.min(total, index + requeuedPending + 1);
+  const label = isRevisit
+    ? `回队巩固 · 剩 ${remaining} 张`
+    : requeuedPending > 0
+      ? `${firstPassStep} / ${total} · ${requeuedPending} 张稍后再见`
+      : `${Math.min(total, index + 1)} / ${total}`;
+  const percent = Math.min(98, Math.round(((index + requeuedPending * 0.5) / total) * 100));
+  return { label, percent, isRevisit, requeuedPending };
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 'lang'>): string {
+  const head = card.head.trim();
+  if (!card.gloss || !head) return card.gloss;
+  if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
+    return head.length >= 2 ? card.gloss.replaceAll(head, '____') : card.gloss;
+  }
+  const tokens = head.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1 && /^[A-Za-z][A-Za-z'-]{1,}$/.test(head)) {
+    const stem = head.length >= 4 && head.endsWith('e')
+      ? `${escapeRe(head.slice(0, -1))}(?:e|es|ed|ing|ly|r|rs)?`
+      : head.length >= 4 && head.endsWith('y')
+        ? `${escapeRe(head.slice(0, -1))}(?:y|ies|ied|ying|ily)?`
+        : `${escapeRe(head)}(?:s|es|ed|d|ing|ly|er|est)?`;
+    return card.gloss.replace(new RegExp(`(?<![A-Za-z])${stem}(?![A-Za-z])`, 'gi'), '____');
+  }
+  return card.gloss.replace(new RegExp(`(?<![A-Za-z])${tokens.map(escapeRe).join('\\s+')}(?![A-Za-z])`, 'gi'), '____');
 }
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
