@@ -18,13 +18,15 @@
     border-radius: var(--shape-md); padding: 10px 12px; font: inherit; min-width: 0; max-width: 100%;
   }
   .tb-topbar {
-    position: sticky; top: 0; z-index: 15; display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: var(--top-bar-height, 60px); z-index: 14; display: flex; align-items: center; justify-content: space-between;
     gap: 10px 14px; flex-wrap: wrap; padding: 10px clamp(14px, 2.6vw, 28px);
-    background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--surface-card-ring);
+    background: var(--surface); border-bottom: 1px solid var(--surface-card-ring);
   }
+  .product-shell[data-focus] .tb-topbar { top: 0; }
   .tb-topbar-left, .tb-topbar-actions, .tb-meta, .tb-actions, .tb-inline-signals, .tb-callout-head,
-  .tb-step-controls, .tb-concept-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .tb-step-controls, .tb-concept-strip, .tb-speech { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .tb-speech { gap: 6px; }
+  .tb-speech-hint { font-size: var(--type-meta); color: var(--on-surface-variant); max-width: 32ch; }
   .tb-crumb-back, .tb-bar-btn {
     display: inline-flex; align-items: center; border-radius: var(--shape-full);
     font-size: var(--type-body-sm); text-decoration: none;
@@ -99,6 +101,13 @@
   }
   .tb-blocks article[data-block-id]:is(:hover, :focus-within) {
     background: color-mix(in srgb, var(--surface-container-low) 52%, transparent);
+  }
+  .tb-blocks article[data-block-id].is-speaking {
+    background: color-mix(in srgb, var(--primary-container) 30%, transparent);
+    box-shadow: inset 3px 0 0 var(--primary); scroll-margin-top: 96px;
+  }
+  .tb-blocks article[data-block-id].is-speaking:is(:hover, :focus-within) {
+    background: color-mix(in srgb, var(--primary-container) 38%, transparent);
   }
   .tb-margin-tools {
     position: absolute; top: 4px; inset-inline-end: 4px; z-index: 6; display: inline-flex; align-items: center; gap: 2px;

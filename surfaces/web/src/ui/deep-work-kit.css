@@ -43,12 +43,11 @@
     padding: 5px 4px 5px 10px; min-width: 160px; outline: none;
   }
   .dw-ask-confirm { padding: 5px 12px; color: var(--on-surface-variant); }
-  .dw-diff, .dw-triage {
+  .dw-diff {
     display: grid; min-width: 0; border: 1px solid var(--outline-variant); background: var(--surface-container-low);
+    gap: 8px; padding: 12px 14px; margin: 8px 0; border-radius: var(--shape-lg);
   }
-  .dw-diff { gap: 8px; padding: 12px 14px; margin: 8px 0; border-radius: var(--shape-lg); }
-  .dw-triage { gap: 12px; padding: 16px; border-radius: var(--shape-xl); }
-  .dw-diff-head, .dw-triage-head {
+  .dw-diff-head {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--type-meta);
     color: var(--on-surface-variant);
   }
@@ -61,20 +60,14 @@
   .dw-diff-body ins {
     background: color-mix(in srgb, var(--secondary-container) 62%, transparent); color: var(--on-surface); text-decoration: none;
   }
-  .dw-diff-actions, .dw-triage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .dw-diff-actions button, .dw-triage-actions button {
+  .dw-diff-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .dw-diff-actions button {
     padding: 6px 12px; border-radius: var(--shape-md); border: 1px solid var(--outline-variant);
     background: var(--surface-container-lowest); color: var(--on-surface); font-size: var(--type-body-sm); cursor: pointer;
   }
-  .dw-diff-actions button:first-child, .dw-triage-actions button:first-child {
+  .dw-diff-actions button:first-child {
     background: var(--primary); border-color: var(--primary); color: var(--on-primary);
   }
-  .dw-triage-head label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-  .dw-triage-card {
-    padding: 14px; border-radius: var(--shape-lg); background: var(--surface-container-lowest);
-    border: 1px solid var(--outline-variant); display: grid; gap: 6px;
-  }
-  .dw-triage-card p, .dw-triage-empty { margin: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
 
   @media (max-width: 839px) {
     .dw-hover-card {
@@ -83,9 +76,9 @@
     }
   }
   @media (pointer: coarse), (max-width: 839px) {
-    .dw-ask-bar, .dw-diff-actions button, .dw-triage-actions button, .dw-triage-head label { min-height: 44px; }
+    .dw-ask-bar, .dw-diff-actions button { min-height: 44px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .dw-hover-card, .dw-ask-bar, .dw-diff, .dw-triage-card { animation: none !important; transition: opacity 120ms ease !important; }
+    .dw-hover-card, .dw-ask-bar, .dw-diff { animation: none !important; transition: opacity 120ms ease !important; }
   }
 }

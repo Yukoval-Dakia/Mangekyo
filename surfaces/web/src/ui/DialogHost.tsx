@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../icons';
 import { ErrorBoundary } from './ErrorBoundary';
 import { isImeComposing } from './ime';
@@ -61,6 +62,8 @@ export function DialogHost({
   const isSide = variant === 'side';
   const embedded = useContext(EmbeddedDialogContext) && isSide;
   const docked = useDesktopDock(isSide && dockable && !embedded);
+  const [portalReady, setPortalReady] = useState(false);
+  useEffect(() => { setPortalReady(true); }, []);
 
   useEffect(() => {
     if (embedded) return;
@@ -158,7 +161,7 @@ export function DialogHost({
     const cls = ['m3-sheet', mobileMode === 'bottom-sheet' ? 'm3-sheet--bottom' : '', docked ? 'm3-sheet--docked' : '', className ?? '']
       .filter(Boolean).join(' ');
     const scrimVisible = (showScrim || (Boolean(dockable) && !docked)) && !docked;
-    return (
+    const sheetNode = (
       <>
         {scrimVisible && <div className="m3-scrim" data-open={open} onClick={() => dismissible && onClose()} aria-hidden="true" />}
         <aside
@@ -171,6 +174,9 @@ export function DialogHost({
         </aside>
       </>
     );
+    return !docked && portalReady && typeof document !== 'undefined' && document.body
+      ? createPortal(sheetNode, document.body)
+      : sheetNode;
   }
 
   const inIme = () => ime.current.composing || performance.now() - ime.current.endedAt < 120;

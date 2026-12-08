@@ -3,6 +3,7 @@ import {
   api, assistPersonalTextbook, formatLearnerError, issueGraphQuickPaper, linkTextbookConcept, requestId, unlinkTextbookConcept,
   type TextbookLinkedConcept,
 } from '../api';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
 import { navigateSpa } from '../shared/safe-navigation';
 import { parseQuickPaperResponse } from '../shared/safe-values';
@@ -11,7 +12,7 @@ import { isImeComposing } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
-import { BlockTree, BodyView, Fields, blockNames, extractBlockThoughtPin, newBodies, type TextbookAssistAction } from './blocks.tsx';
+import { BlockTree, BodyView, Fields, blockNames, buildThoughtPinEdit, extractBlockThoughtPin, newBodies, type TextbookAssistAction } from './blocks.tsx';
 import { fromHash, link, type Address, type Block, type Edit, type Page } from './contract.ts';
 import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
@@ -23,6 +24,10 @@ import {
   openReadingAid, ReadingTocRail, readingAidTriggerId, useReadingAidBlock, useReadingAidLinks, type TocHeading,
 } from './ReadingOrbitRail.tsx';
 import { TextbookPulse } from './TextbookPulse';
+import {
+  TextbookSpeechSession, createCloudSpeechTransport, normalizeTextbookBlockForSpeech, syncCanvasSpeechStep,
+  textbookSpeechGate, trackCanvasSpeechSteps, type SpeechQueueItem, type SpeechStatus,
+} from './textbook-speech.ts';
 import { useEditor } from './useEditor.ts';
 import './textbook.css';
 
@@ -214,6 +219,36 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const [pickerAnchor, setPickerAnchor] = useState<string | null | undefined>(undefined);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
+  const [speech, setSpeech] = useState<{ status: SpeechStatus; anchor: SpeechQueueItem | null; hint: string }>({
+    status: 'idle', anchor: null, hint: '',
+  });
+  const speaking = useRef<HTMLElement | null>(null);
+  const voice = useMemo(() => new TextbookSpeechSession(createCloudSpeechTransport(), {
+    onActive: anchor => setSpeech(prev => ({ ...prev, anchor })),
+    onStatus: status => setSpeech(prev => ({ ...prev, status })),
+    onError: hint => setSpeech(prev => ({ ...prev, status: 'idle', hint })),
+  }), []);
+
+  useEffect(() => trackCanvasSpeechSteps(), []);
+  useEffect(() => () => voice.stop(), [voice]);
+  useEffect(() => {
+    voice.stop();
+    setSpeech({ status: 'idle', anchor: null, hint: '' });
+  }, [voice, page?.id, page?.rev, page?.accessEpoch]);
+  useEffect(() => subscribeDeletionWatermark(() => voice.stop()), [voice]);
+  useEffect(() => {
+    speaking.current?.classList.remove('is-speaking');
+    speaking.current = null;
+    if (!speech.anchor) return;
+    const article = [...(container.current?.querySelectorAll<HTMLElement>('article[data-block-id]') ?? [])]
+      .find(node => node.dataset.blockId === speech.anchor?.blockId);
+    if (!article) return;
+    article.classList.add('is-speaking');
+    article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    syncCanvasSpeechStep(article, speech.anchor.stepIndex);
+    speaking.current = article;
+  }, [speech.anchor]);
+  useEffect(() => () => speaking.current?.classList.remove('is-speaking'), []);
 
   useEffect(() => { setConcepts(page?.linkedConcepts ?? []); }, [page]);
   const conceptTitles = useMemo(() => new Map(concepts.map(c => [c.id, c.title])), [concepts]);
@@ -291,14 +326,19 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         rethickenedByClock: false, inlineMeta: pin ? { thoughtPin: pin } : {}, tripwireMaskCount: 0,
       });
     });
-    const toc: TocHeading[] = page ? outline(page.blocks).entries.slice(0, 24).map(({ block: b, depth }) => {
-      const st = page.pulse?.initial.get(b.id)?.[0]?.state;
+    const allEntries = page ? outline(page.blocks).entries : [];
+    const keyEntries = allEntries.filter(({ block: b }) =>
+      b.body.kind === 'interaction' ||
+      (b.body.kind === 'text' && /^#{1,4}\s|^>\s*\[!(?:example|experiment|theorem|summary|warning|tip|pitfall)\]/i.test(b.body.text.trim())),
+    );
+    const toc: TocHeading[] = (keyEntries.length >= 2 ? keyEntries : allEntries).slice(0, 24).map(({ block: b, depth }) => {
+      const st = page?.pulse?.initial.get(b.id)?.[0]?.state;
       const entry = tocEntryText(b.body);
       return {
         id: 'tb-' + b.id, title: entry.title, ...(entry.isFormula ? { isFormula: true } : {}),
         depth, ...(st && st !== 'unknown' ? { retention: STATE_RETENTION[st] } : {}),
       };
-    }) : [];
+    });
     return {
       elasticMap: map, blockMeta: meta, pageExcerpt: excerpts.join('\n'),
       readMinutes: Math.max(1, Math.round(chars / 320)), interactiveCount: labs, tocItems: toc,
@@ -311,6 +351,53 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const aidAddress = page && blockId ? { sourceId: page.id, rev: page.rev, blockId } : undefined;
   const links = useReadingAidLinks(aidAddress);
   const compare = aidAddress && links?.comparison ? { address: aidAddress, refs: links.comparison } : undefined;
+
+  const speechQueue = (from?: string) => {
+    if (!page) return [];
+    const ids = page.blocks.map(block => block.id);
+    const start = from ? Math.max(0, ids.indexOf(from)) : 0;
+    return page.blocks.slice(start).flatMap(block => normalizeTextbookBlockForSpeech(block));
+  };
+  const startSpeech = () => {
+    if (!page || !ready || pinned) return;
+    const gate = textbookSpeechGate(page.purpose);
+    if (!gate.ok) {
+      setSpeech(prev => ({ ...prev, hint: gate.message }));
+      return;
+    }
+    const items = speechQueue(speech.anchor?.blockId ?? blockId ?? address.block);
+    if (!items.length) {
+      setSpeech(prev => ({ ...prev, hint: '这页还没有可以朗读的正文。' }));
+      return;
+    }
+    setSpeech(prev => ({ ...prev, hint: gate.policy.cacheAudio ? '' : '隐私模式：语音只在内存中播放，不留缓存。' }));
+    voice.start(items, { cacheScope: `${page.id}:${page.rev}:${page.accessEpoch ?? ''}`, policy: gate.policy });
+  };
+  const interruptSpeech = () => {
+    const at = voice.interrupt();
+    if (!at || !page) return;
+    const block = page.blocks.find(item => item.id === at.blockId);
+    openDeskLens('companion', {
+      title: page.title, conceptId: page.id, conceptTitle: page.title, itemId: at.blockId,
+      summary: `段落摘要：${block ? blockTitle(block.body).slice(0, 72) : '当前段落'}`,
+      anchorText: at.text.slice(0, 180),
+      prompt: '我从这一段暂停下来，想先问清楚再继续听。',
+    });
+  };
+  const pinSpeechSegment = async () => {
+    const at = speech.anchor;
+    const block = at && page?.blocks.find(item => item.id === at.blockId);
+    if (!page || !at || !block || pinned || !editable || busy) return;
+    const pinEdit = buildThoughtPinEdit(block, at.text);
+    const inverse: Edit = block.body.kind === 'text'
+      ? { kind: 'rewrite', blockId: block.id, body: block.body }
+      : { kind: 'delete_block', blockId: pinEdit.blockId };
+    if (!await ed.quickCommit(pinEdit, block.body.kind === 'text' ? block : null)) return;
+    showUndoToast({
+      phase: 'success', message: '已把这一段钉回图钉', undoLabel: '撤销',
+      onUndo: async () => { await ed.quickCommit(inverse, null); },
+    });
+  };
   const blocks = page && (
     <TextbookZoomProvider value={{ zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta }}>
       <BlockTree
@@ -351,6 +438,22 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         </div>
         <TextbookZoomRail zoomLevel={zoomLevel} onZoomChange={setZoomLevel} />
         <div className="tb-topbar-actions">
+          <div className="tb-speech" role="group" aria-label="语音伴读">
+            {speech.status === 'playing' ? (
+              <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" onClick={interruptSpeech}>暂停 · 插话</button>
+            ) : (
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!ready || pinned}
+                title="只朗读屏幕上的教材，不写入掌握度"
+                onClick={() => speech.status === 'interrupted' ? voice.resume() : startSpeech()}>
+                {speech.status === 'interrupted' ? '继续伴读' : '伴读'}
+              </button>
+            )}
+            {speech.status === 'interrupted' && speech.anchor && (
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!editable || busy}
+                onClick={() => void pinSpeechSegment()}>钉回该段</button>
+            )}
+            {speech.hint && <span className="tb-speech-hint" role="status">{speech.hint}</span>}
+          </div>
           <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" disabled={!page} onClick={() => page && openDeskLens(
             'companion', { title: page.title, conceptId: page.id, conceptTitle: page.title, summary: pageExcerpt.slice(0, 180) },
           )}>问同伴</button>

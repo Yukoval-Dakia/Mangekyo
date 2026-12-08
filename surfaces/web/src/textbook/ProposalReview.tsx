@@ -2,36 +2,49 @@ import { useState } from 'react';
 import { api, ApiError } from '../api';
 import { Disclosure } from '../ui';
 import { ReadState, useResource } from '../workspace';
-import { BodyView } from './blocks';
+import { InlineDiffView } from '../ui/DeepWorkKit';
 import { link, type Block } from './contract';
 import { blockTitle } from './outline';
-import { InlineDiffView } from '../ui/DeepWorkKit';
 import './proposal-review.css';
 
 type Reference = { id: string; rev: number }; type Position = { block: Block; siblingIndex: number };
 const states = { proposed: '待确认', applied: '已应用', rejected: '已拒绝', conflict: '版本冲突' };
-type Summary = { proposalId: string; base: Reference; status: keyof typeof states };
+type Summary = { proposalId: string; base: Reference; status: keyof typeof states; createdAtMs?: number };
 const editLabels = { rewrite: '改写', insert: '新增', move: '移动', insert_after: '插入', replace_anchor: '替换片段', delete_block: '删除' };
 type Item = { edit: { kind: keyof typeof editLabels; blockId: string }; before: Position | null }
   & ({ state: 'ready'; after: Position | null } | { state: 'invalid'; reason: string });
 type Proposal = Summary & { items: Item[]; blockIds: string[]; result: Reference | null };
+type Props = { id: string; rev: number; proposalId: string; onDecision?: () => void };
+
+const TTL_MS = 14 * 86_400_000;
+const ULID_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+export function proposalCreatedAtMs(proposalId: string, explicitMs?: number | null): number | null {
+  if (typeof explicitMs === 'number' && Number.isFinite(explicitMs) && explicitMs >= 0) return explicitMs;
+  if (!/^[0-9A-HJKMNP-TV-Z]{26}$/.test(proposalId)) return null;
+  let ms = 0;
+  for (const ch of proposalId.slice(0, 10)) ms = ms * 32 + ULID_ALPHABET.indexOf(ch);
+  return ms >= Date.parse('2020-01-01T00:00:00Z') && ms <= Date.now() + 86_400_000 ? ms : null;
+}
+export const isProposalExpired = (id: string, explicitMs: number | null | undefined, nowMs: number) => {
+  const created = proposalCreatedAtMs(id, explicitMs);
+  return created !== null && nowMs - created > TTL_MS;
+};
 
 function proposalsPath(id: string) { return '/textbooks/' + encodeURIComponent(id) + '/proposals'; }
+const keyOf = (item: Item) => item.edit.blockId;
+const textOf = (position: Position | null) => (position ? blockTitle(position.block.body) : '');
+const reasonFor = (item: Item) => item.state === 'invalid' ? item.reason
+  : item.edit.kind === 'insert' || item.edit.kind === 'insert_after' ? '同伴建议在这里补充一段新内容。'
+  : item.edit.kind === 'delete_block' ? '同伴建议移除这一段，让正文更聚焦。'
+  : item.edit.kind === 'move' ? '同伴建议调整这一段的位置。'
+  : '同伴依据你最近的学习痕迹改写了这一段。';
 
-function Version({ title, position }: { title: string; position: Position | null }) {
-  const body = position?.block.body; const source = body?.kind === 'image' ? body.source : body?.kind === 'reference' ? body.target : null;
-  return <div className="proposal-version"><small>{title}</small>{position ? <><BodyView body={position.block.body} />
-    {source && <small>来源内容 · {
-      source.anchor.kind === 'block' ? source.anchor.blockId : source.anchor.kind === 'path' ? source.anchor.path.join(' / ') : '全文'}</small>}
-    <small>{position.block.parentId ? '父块 ' + position.block.parentId : '页内顶层'} · 第 {position.siblingIndex + 1} 项</small>
-    </> : <p>无此块</p>}</div>;
-}
-
-type Props = { id: string; rev: number; proposalId: string; onDecision?: () => void };
 function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
   const path = proposalsPath(id) + '/' + encodeURIComponent(proposalId);
   const resource = useResource<Proposal>(path);
-  const [selected, select] = useState<string[]>([]);
+  const [choices, setChoices] = useState<Readonly<Record<string, 'accept' | 'keep'>>>({});
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [busy, pending] = useState(false);
   const [error, report] = useState('');
   const isValid = (v: Proposal) => v.proposalId === proposalId && v.base.id === id && v.base.rev === rev
@@ -39,60 +52,66 @@ function ProposalReview({ id, rev, proposalId, onDecision }: Props) {
     && (v.status !== 'applied' || (v.result?.id === id && v.result.rev > rev));
   const data = resource.data && isValid(resource.data) ? resource.data : undefined;
   const loadError = error || (resource.error || (resource.data && !data) ? '无法读取这份教材建议。' : '');
+  const items = data?.items ?? [];
+  const expandedKey = activeKey && items.some(item => keyOf(item) === activeKey) ? activeKey : (items.find(i => !choices[keyOf(i)]) ?? items[0])?.edit.blockId;
 
-  async function decide() {
+  async function decide(item: Item, accept: boolean) {
     if (busy || data?.status !== 'proposed') return;
+    const next = { ...choices, [keyOf(item)]: accept ? ('accept' as const) : ('keep' as const) };
+    setChoices(next);
+    const remaining = items.filter(row => !next[keyOf(row)]);
+    setActiveKey(remaining[0] ? keyOf(remaining[0]) : keyOf(item));
+    if (remaining.length > 0) return;
     pending(true);
     report('');
     try {
-      const result = await api<Proposal>(path, { method: 'POST', body: { blockIds: selected } });
+      const accepted = items.filter(row => next[keyOf(row)] === 'accept').map(keyOf);
+      const result = await api<Proposal>(path, { method: 'POST', body: { blockIds: accepted } });
       if (!isValid(result)) throw new Error('提议回执与教材版本不符。');
       resource.replace(result);
       onDecision?.();
     } catch (cause) {
-      if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) {
-        onDecision?.();
-        resource.reload();
-      } else {
-        report(cause instanceof ApiError ? cause.message : '无法确认处理结果，请重新读取。');
-      }
-    } finally {
-      pending(false);
-    }
+      if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) { onDecision?.(); resource.reload(); }
+      else report(cause instanceof ApiError ? cause.message : '无法确认处理结果，请重新读取。');
+    } finally { pending(false); }
   }
-  const checked = data?.status === 'applied' || data?.status === 'rejected' ? data.blockIds : selected;
-  return <section className="proposal-review" aria-label="教材块差异">
+
+  return <section className="proposal-review" aria-label="教材修改建议">
     {loadError && <p role="alert">{loadError} <button className="text-button" onClick={() => { report(''); resource.reload(); }}>重新读取</button></p>}
     {!data && !loadError && <p role="status">正在读取建议…</p>}
     {data && <><div role="status"><strong>{states[data.status]}</strong></div>
       {data.status === 'conflict' && <p>教材已有更新。 <button type="button" className="text-button" onClick={resource.reload}>重读建议</button>{' '}<a href={'/textbooks/page' + link({ id })}>对照当前版</a></p>}
-      {data.items.map(item => { const key = item.edit.blockId; return <section className="proposal-item" key={key}>
-          <label><input type="checkbox" checked={checked.includes(key)} disabled={busy || item.state !== 'ready' || data.status !== 'proposed'}
-            onChange={event => select(event.target.checked ? [...selected, key] : selected.filter(id => id !== key))} />
-            <strong>{editLabels[item.edit.kind]}块 · {key}</strong></label>
-          <div className="proposal-diff"><Version title="原文" position={item.before} />
-            {item.state === 'ready' ? <Version title="建议" position={item.after} /> :
-              <div className="proposal-version"><small>无法应用</small><p>{item.reason}</p></div>}</div>
-          {item.state === 'ready' && data.status === 'proposed' && <InlineDiffView
-            before={item.before ? blockTitle(item.before.block.body) : ''} after={item.after ? blockTitle(item.after.block.body) : ''}
-            sticky={Boolean((item.before?.block as { sticky?: boolean } | undefined)?.sticky)}
-            onAccept={() => select(prev => prev.includes(key) ? prev : [...prev, key])} onReject={() => select(prev => prev.filter(id => id !== key))} />}
-        </section>; })}
-      {data.status === 'proposed' && <button className="primary-button" disabled={busy} onClick={decide}>
-        {busy ? '正在提交…' : selected.length ? '接受选中的 ' + selected.length + ' 项' : '拒绝全部建议'}</button>}
+      {items.map(item => data.status !== 'proposed' || keyOf(item) === expandedKey ? <section className="proposal-item" key={keyOf(item)}>
+        <strong>{editLabels[item.edit.kind]}建议</strong>
+        <InlineDiffView before={textOf(item.before)} after={item.state === 'ready' ? textOf(item.after) : ''} reason={reasonFor(item)}
+          sticky={Boolean((item.before?.block as { sticky?: boolean } | undefined)?.sticky)}
+          acceptLabel="采纳这一处" rejectLabel="保留我的原样"
+          {...(data.status === 'proposed' ? { onReject: () => void decide(item, false),
+            ...(item.state === 'ready' ? { onAccept: () => void decide(item, true) } : {}) } : {})} />
+        {choices[keyOf(item)] && <p className="field-help" role="status">{choices[keyOf(item)] === 'accept' ? '已采纳这一处。' : '已保留你的原文。'}</p>}
+      </section> : null)}
+      {data.status === 'proposed' && items.length > 1 && <div className="proposal-dots" role="tablist" aria-label="其余修改建议">
+        {items.map((item, index) => <button key={keyOf(item)} type="button" role="tab" aria-selected={keyOf(item) === expandedKey}
+          className={'proposal-dot' + (keyOf(item) === expandedKey ? ' proposal-dot-active' : '')}
+          aria-label={`第 ${index + 1} 处修改建议`} onClick={() => setActiveKey(keyOf(item))} />)}
+      </div>}
       {data.status === 'applied' && data.result && <a className="tonal-button" href={'/textbooks/page' + link(data.result)}>打开更新后的教材</a>}
     </>}</section>;
 }
 
 export function ProposalDetails({ label = '查看教材修改建议', ...props }: Props & { label?: string }) {
   const [open, toggle] = useState(false);
+  if (isProposalExpired(props.proposalId, null, Date.now())) return null;
   return <Disclosure className="proposal-details" onOpenChange={toggle} summary={label}>{open && <ProposalReview {...props} />}</Disclosure>;
 }
 
-export function PageProposals({ id }: { id: string }) { const list = useResource<{ proposals: Summary[] }>(proposalsPath(id));
-  if (list.error || !list.data) return <ReadState resource={list} />; if (!list.data.proposals.length) return null;
+export function PageProposals({ id }: { id: string }) {
+  const list = useResource<{ proposals: Summary[] }>(proposalsPath(id));
+  if (list.error || !list.data) return <ReadState resource={list} />;
+  const visible = list.data.proposals.filter(p => !isProposalExpired(p.proposalId, p.createdAtMs ?? null, Date.now()));
+  if (!visible.length) return null;
   return <section className="page-proposals"><h2>同伴修改建议</h2>
-    {list.data.proposals.map(p => <ProposalDetails key={p.proposalId} id={id} rev={p.base.rev} proposalId={p.proposalId}
+    {visible.map(p => <ProposalDetails key={p.proposalId} id={id} rev={p.base.rev} proposalId={p.proposalId}
       label={states[p.status] + ' · 修改建议'} onDecision={list.reload} />)}
   </section>;
 }

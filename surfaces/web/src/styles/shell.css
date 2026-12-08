@@ -446,7 +446,7 @@ a.mk-cite-badge:hover { background: var(--primary); color: var(--on-primary); }
   .drawer-switch { min-height: 44px; padding: 0 12px; gap: 5px; }
   .drawer-switch-label { display: none; }
   .app-top-bar .icon-button { width: 44px; min-height: 44px; }
-  .page-body { padding: 16px 16px calc(92px + env(safe-area-inset-bottom)); }
+  .page-body { padding: 16px 16px calc(var(--mobile-bar-height) + 88px + env(safe-area-inset-bottom)); }
   .product-shell[data-focus] .page-body { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   .subhead h2 { font-size: 19px; }
   .filter-row { gap: 5px; }
