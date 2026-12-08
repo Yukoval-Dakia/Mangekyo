@@ -71,10 +71,13 @@ const readStringArray = (raw: unknown): string[] =>
 function buildInitialDocState(view: InteractiveArtifact, externalState?: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const base: Record<string, unknown> = {};
   if (view.version === 2) {
+    if (view.presets?.[0]?.values) Object.assign(base, view.presets[0].values);
     for (const sec of view.sections) {
       for (const n of sec.nodes) {
-        if (n.kind === 'plot' && n.sliders) for (const s of n.sliders) base[s.id] = s.initial;
-        else if (n.kind === 'micro_canvas' && n.initialState) Object.assign(base, n.initialState);
+        if (n.kind === 'plot') {
+          if (n.presets?.[0]?.values) Object.assign(base, n.presets[0].values);
+          if (n.sliders) for (const s of n.sliders) base[s.id] = s.initial;
+        } else if (n.kind === 'micro_canvas' && n.initialState) Object.assign(base, n.initialState);
       }
     }
   }
@@ -484,7 +487,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
 
   return (
     <article className="av-sheet" data-version={view.version}>
-      {!hideTitle && <h2>{view.title}</h2>}
+      {!hideTitle && <h2><MathText text={view.title} /></h2>}
       {view.version === 2 && view.presets && view.presets.length > 0 && (
         <div className="av-doc-presets" role="group" aria-label="场景预设">
           {view.presets.map(preset => (

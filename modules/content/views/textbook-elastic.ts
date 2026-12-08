@@ -106,7 +106,7 @@ export function isApproachingOrPastCrossing(crossingAt: string | undefined, asOf
 function buildCollapsedInvariantLine(block: TextbookBlock, meta: BlockInlineMetadata): string {
   if (meta.thoughtPin) return meta.thoughtPin;
   const raw = extractBlockSummaryText(block.body).replace(/\[(?:pin|book|anchor|margin):[^\]]+\]/gu, '').trim();
-  return truncateChars((raw.split(/\r?\n/)[0] ?? raw) || '已稳不变量锚点', 64);
+  return truncateChars((raw.split(/\r?\n/)[0] ?? raw) || '本节核心要点', 64);
 }
 
 export function projectElasticTextbook(input: ElasticProjectionInput): ElasticTextbookProjection {

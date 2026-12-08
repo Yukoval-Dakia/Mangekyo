@@ -4,6 +4,7 @@ import 'katex/dist/katex.min.css';
 import MathText from '../math-text.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { isRecord, safeParseJson } from '../shared/safe-values.ts';
+import { openDeskLens } from '../shell/desk-lens-events';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { link, type Block, type Body, type Edit, type Page } from './contract.ts';
@@ -11,22 +12,42 @@ import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidg
 import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
 import { BlockPulseMarks } from './TextbookPulse';
 
+export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
+export type PedagogicalCalloutKind = 'intuition' | 'example' | 'pitfall' | 'check';
+export interface PedagogicalCheckOption { readonly label: string; readonly text: string; readonly correct: boolean }
+export interface PedagogicalCallout {
+  readonly kind: PedagogicalCalloutKind; readonly title: string; readonly body: string;
+  readonly steps?: readonly { readonly title?: string; readonly content: string }[];
+  readonly pitfallRows?: readonly { readonly label: string; readonly value: string }[];
+  readonly options?: readonly PedagogicalCheckOption[]; readonly explanation?: string;
+}
+
 export const blockNames = {
-  text: '正文', list: '列表', table: '表格', formula: '公式',
-  image: '原图', reference: '引用', related: '关联视图', interaction: '交互图解',
+  text: '段落', list: '列表', table: '表格', formula: '公式',
+  image: '插图', reference: '出处', related: '关联内容', interaction: '互动实验',
 };
 export const newBodies = {
-  text: { kind: 'text', text: '' },
-  list: { kind: 'list', order: 'bullet' },
-  formula: { kind: 'formula', latex: '' },
-  table: { kind: 'table', rows: [['', ''], ['', '']] },
+  text: { kind: 'text', text: '' }, list: { kind: 'list', order: 'bullet' },
+  formula: { kind: 'formula', latex: '' }, table: { kind: 'table', rows: [['', ''], ['', '']] },
 } satisfies Record<string, Body>;
 
-const CALC_IMAGE_RE = /!\[([^\]]*)\]\((\/api\/calc-artifacts\/[0-9A-HJKMNP-TV-Z]{26})\)/g;
+const CALC_IMAGE_SPLIT_RE = /(!\[[^\]]*\]\(\/api\/calc-artifacts\/[0-9A-HJKMNP-TV-Z]{26}\))/g;
+const CALC_IMAGE_ONE_RE = /^!\[([^\]]*)\]\((\/api\/calc-artifacts\/[0-9A-HJKMNP-TV-Z]{26})\)$/;
 const CALC_BINDING_RE = /\n?<!--\s*calcBinding:[^>]*-->/g;
 const INLINE_PIN_RE = /\[pin:([^\]]+)\]/u;
-const STRIP_INLINE_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
-const PIN_MAX_CHARS = 60;
+const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
+const CALLOUT_HEAD_RE = /^>\s*\[!(intuition|example|pitfall|check)\][ \t]*(.*)$/i;
+const PITFALL_ROW_RE = /^(?:[-*•]\s*)?(触发|误区|陷阱|核对)[：:]\s*(.+)$/;
+const STEP_SPLIT_RE = /^(?:---step---\s*(.*)|#{2,4}\s*(第\s*[0-9一二三四五六七八九十]+\s*步.*)|\[!step\][ \t]*(.*))$/i;
+const CHECK_OPT_RE = /^[-*+]\s*\[([ xX✓])\]\s*(.+)$/;
+const CHECK_EXPLAIN_RE = /^(?:\*\*)?(?:解析|要点|答案)(?:\*\*)?[：:]\s*(.*)$/;
+const KICKERS: Record<PedagogicalCalloutKind, string> = {
+  intuition: '直觉锚点', example: '分步例题', pitfall: '易错提醒', check: '随读微检验',
+};
+const ASSIST_ITEMS: readonly [TextbookAssistAction, string][] = [
+  ['analogy', '换个更直觉的例子'], ['interactive_lab', '插一个可拖动图解'], ['micro_check', '出一道随读微检验'],
+];
+const PIN_MAX = 60;
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
 const KEY_DIRS: Readonly<Record<string, 'up' | 'down' | 'in' | 'out'>> = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowRight: 'in', ArrowLeft: 'out',
@@ -37,9 +58,9 @@ export function extractBlockThoughtPin(body: Body): string | null {
 }
 
 export function buildThoughtPinEdit(block: Block, pinText: string | null, newId: () => string = () => crypto.randomUUID()): Edit {
-  const sanitized = pinText ? [...pinText.replace(/[\r\n\]]+/gu, ' ').trim()].slice(0, PIN_MAX_CHARS).join('') : '';
+  const sanitized = pinText ? [...pinText.replace(/[\r\n\]]+/gu, ' ').trim()].slice(0, PIN_MAX).join('') : '';
   if (block.body.kind === 'text') {
-    const bare = block.body.text.replace(STRIP_INLINE_PIN_RE, '').trim();
+    const bare = block.body.text.replace(STRIP_PIN_RE, '').trim();
     const text = sanitized ? (bare ? `[pin:${sanitized}] ${bare}` : `[pin:${sanitized}]`) : bare || block.body.text;
     return { kind: 'rewrite', blockId: block.id, body: { kind: 'text', text } };
   }
@@ -49,34 +70,158 @@ export function buildThoughtPinEdit(block: Block, pinText: string | null, newId:
   };
 }
 
+export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null {
+  const lines = raw.replace(CALC_BINDING_RE, '').replace(STRIP_PIN_RE, '').trim().split(/\r?\n/);
+  const head = lines[0]?.match(CALLOUT_HEAD_RE);
+  if (!head) return null;
+  const kind = head[1]!.toLowerCase() as PedagogicalCalloutKind;
+  const title = (head[2] ?? '').trim() || KICKERS[kind];
+  const rest = lines.slice(1).map(l => l.replace(/^>[ \t]?/, ''));
+  if (kind === 'intuition') return { kind, title, body: rest.join('\n').trim() };
+  if (kind === 'pitfall') {
+    const pitfallRows: { label: string; value: string }[] = [];
+    const prose = rest.filter(l => {
+      const m = l.trim().match(PITFALL_ROW_RE);
+      if (m) pitfallRows.push({ label: m[1]!, value: m[2]!.trim() });
+      return !m;
+    });
+    return { kind, title, body: prose.join('\n').trim(), ...(pitfallRows.length ? { pitfallRows } : {}) };
+  }
+  if (kind === 'example') {
+    const stem: string[] = [];
+    const rawSteps: { title?: string; lines: string[] }[] = [];
+    for (const line of rest) {
+      const m = line.trim().match(STEP_SPLIT_RE);
+      if (m) {
+        const st = (m[1] || m[2] || m[3] || '').trim();
+        rawSteps.push({ ...(st ? { title: st } : {}), lines: [] });
+      } else (rawSteps.length ? rawSteps[rawSteps.length - 1]!.lines : stem).push(line);
+    }
+    const steps = rawSteps.map(s => ({ ...(s.title ? { title: s.title } : {}), content: s.lines.join('\n').trim() }))
+      .filter(s => s.content || s.title);
+    return { kind, title, body: stem.join('\n').trim(), ...(steps.length ? { steps } : {}) };
+  }
+  const stem: string[] = [];
+  const options: PedagogicalCheckOption[] = [];
+  const explain: string[] = [];
+  let inExplain = false;
+  for (const line of rest) {
+    const t = line.trim();
+    const exp = !inExplain ? t.match(CHECK_EXPLAIN_RE) : null;
+    if (exp) { inExplain = true; if (exp[1]?.trim()) explain.push(exp[1].trim()); }
+    else if (inExplain) explain.push(line);
+    else {
+      const opt = t.match(CHECK_OPT_RE);
+      if (opt) {
+        options.push({
+          label: String.fromCharCode(65 + options.length),
+          text: opt[2]!.trim().replace(/^[A-H][.、)]\s*/, ''), correct: opt[1] !== ' ',
+        });
+      } else stem.push(line);
+    }
+  }
+  const explanation = explain.join('\n').trim();
+  return {
+    kind, title, body: stem.join('\n').trim(),
+    ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}),
+  };
+}
+
+function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCallout }) {
+  const [revealed, setRevealed] = useState(0);
+  const [picked, setPicked] = useState<number | null>(null);
+  const [openExplain, setOpenExplain] = useState(false);
+  const kicker = KICKERS[callout.kind];
+  const steps = callout.steps ?? [];
+  const options = callout.options ?? [];
+  return (
+    <section className={`tb-callout tb-callout--${callout.kind}`} aria-label={callout.title}>
+      <div className="tb-callout-head">
+        <span className="tb-callout-kicker">{kicker}</span>
+        {callout.title && callout.title !== kicker && (
+          <strong className="tb-callout-title"><MathText text={callout.title} /></strong>
+        )}
+      </div>
+      {callout.body && <div className="tb-callout-body"><MathText text={callout.body} /></div>}
+      {callout.pitfallRows && (
+        <dl className="tb-pitfall-rows">{callout.pitfallRows.map((row, idx) => (
+          <div key={idx} className="tb-pitfall-row"><dt>{row.label}</dt><dd><MathText text={row.value} /></dd></div>
+        ))}</dl>
+      )}
+      {callout.kind === 'example' && steps.length > 0 && (
+        <div className="tb-steps">
+          {steps.slice(0, revealed).map((step, idx) => (
+            <div key={idx} className="tb-step-card">
+              <span className="tb-step-num">{step.title || `第 ${idx + 1} 步`}</span>
+              <div className="tb-callout-body"><MathText text={step.content} /></div>
+            </div>
+          ))}
+          <div className="tb-step-controls">
+            <button type="button" className={`m3-btn m3-btn--${revealed < steps.length ? 'tonal' : 'text'} m3-btn--sm`}
+              onClick={() => setRevealed(c => (c < steps.length ? c + 1 : 0))}>
+              {revealed === 0 ? `先想 3 秒，看第 1 步（共 ${steps.length} 步）`
+                : revealed < steps.length ? `继续看第 ${revealed + 1} 步` : '收起解题步骤'}
+            </button>
+            {revealed > 0 && revealed < steps.length && (
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={() => setRevealed(steps.length)}>全部展开</button>
+            )}
+          </div>
+        </div>
+      )}
+      {callout.kind === 'check' && options.length > 0 && (
+        <div className="tb-choices" role="group" aria-label="微检验选项">
+          {options.map((opt, idx) => (
+            <button key={opt.label} type="button" className="tb-choice-btn" aria-pressed={picked === idx}
+              data-state={picked === null ? undefined : opt.correct ? 'correct' : picked === idx ? 'wrong' : undefined}
+              onClick={() => setPicked(idx)}>
+              <span className="tb-choice-key">{opt.label}</span>
+              <span className="tb-choice-text"><MathText text={opt.text} /></span>
+            </button>
+          ))}
+          {picked !== null && (
+            <div className="tb-check-feedback" data-tone={options[picked]?.correct ? 'sage' : 'amber'} role="status">
+              <strong>{options[picked]?.correct ? '答对了' : '再对照一下'}</strong>
+              {callout.explanation && <div className="tb-check-explain"><MathText text={callout.explanation} /></div>}
+            </div>
+          )}
+        </div>
+      )}
+      {callout.kind === 'check' && !options.length && callout.explanation && (
+        <div className="tb-step-controls">
+          <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" onClick={() => setOpenExplain(v => !v)}>
+            {openExplain ? '收起要点解析' : '查看要点解析'}
+          </button>
+          {openExplain && <div className="tb-check-explain"><MathText text={callout.explanation} /></div>}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function renderTextWithCalcImages(text: string) {
-  const cleaned = text.replace(CALC_BINDING_RE, '').replace(STRIP_INLINE_PIN_RE, '');
-  const matches = [...cleaned.matchAll(CALC_IMAGE_RE)];
-  if (!matches.length) return <div className="tb-text"><MathText text={cleaned} /></div>;
-  let cursor = 0;
-  const nodes: ReactNode[] = [];
-  matches.forEach((m, idx) => {
-    const start = m.index ?? 0;
-    const before = cleaned.slice(cursor, start);
-    if (before.trim()) nodes.push(<MathText key={`t-${idx}`} text={before} />);
-    const alt = m[1] || '计算图表';
-    nodes.push(
-      <figure key={`i-${idx}`} className="calc-artifact-figure">
-        <img src={m[2]!} alt={alt} className="calc-artifact-img" loading="lazy" />
-        <figcaption className="calc-artifact-caption">{alt}</figcaption>
-      </figure>,
-    );
-    cursor = start + m[0].length;
-  });
-  if (cleaned.slice(cursor).trim()) nodes.push(<MathText key="tail" text={cleaned.slice(cursor)} />);
-  return <div className="tb-text">{nodes}</div>;
+  const callout = parsePedagogicalCallout(text);
+  if (callout) return <PedagogicalCalloutView callout={callout} />;
+  const cleaned = text.replace(CALC_BINDING_RE, '').replace(STRIP_PIN_RE, '');
+  const parts = cleaned.split(CALC_IMAGE_SPLIT_RE);
+  if (parts.length === 1) return <div className="tb-text"><MathText text={cleaned} /></div>;
+  return (
+    <div className="tb-text">{parts.map((part, idx) => {
+      const img = idx % 2 === 1 ? part.match(CALC_IMAGE_ONE_RE) : null;
+      if (!img) return part.trim() ? <MathText key={idx} text={part} /> : null;
+      const alt = img[1] || '计算图表';
+      return (
+        <figure key={idx} className="calc-artifact-figure">
+          <img src={img[2]!} alt={alt} className="calc-artifact-img" loading="lazy" />
+          <figcaption className="calc-artifact-caption">{alt}</figcaption>
+        </figure>
+      );
+    })}</div>
+  );
 }
 
 const readBridgeState = (key: string) => {
-  try {
-    const p = safeParseJson(sessionStorage.getItem(key));
-    return isRecord(p) ? p : undefined;
-  } catch { return undefined; }
+  try { const p = safeParseJson(sessionStorage.getItem(key)); return isRecord(p) ? p : undefined; }
+  catch { return undefined; }
 };
 
 function BlockResourceLink({ page, block }: { page: Page; block: Block }) {
@@ -86,27 +231,23 @@ function BlockResourceLink({ page, block }: { page: Page; block: Block }) {
     if (!id) return <a className="text-button" href={recordHref(page.id)}>查看关联材料</a>;
     return (
       <div className="tb-embed-resource">
-        <img
-          src={`/api/calc-artifacts/${encodeURIComponent(id)}`} alt={b.alt || '教材插图'} className="calc-artifact-img"
-          loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }}
-        />
+        <img src={`/api/calc-artifacts/${encodeURIComponent(id)}`} alt={b.alt || '教材插图'} className="calc-artifact-img"
+          loading="lazy" onError={e => { e.currentTarget.style.display = 'none'; }} />
         <a className="text-button" href={recordHref(id)}>查看原图记录</a>
       </div>
     );
   }
   if (b.kind === 'reference') {
     const id = b.target?.fact?.id;
-    return <a className="text-button" href={recordHref(id ?? page.id)}>{id ? '打开引用记录' : '查看来源记录'}</a>;
+    return <a className="text-button" href={recordHref(id ?? page.id)}>{id ? '打开出处记录' : '查看来源记录'}</a>;
   }
-  if (b.kind === 'related') {
-    const ids = b.allOf.map(c => c.id).filter(Boolean);
-    return (
-      <a className="text-button" href={ids[0] ? recordHref(ids[0]) : '/materials'}>
-        查看关联{b.target === 'work' ? '旧作' : '题目'}（{ids.length}）
-      </a>
-    );
-  }
-  return null;
+  if (b.kind !== 'related') return null;
+  const ids = b.allOf.map(c => c.id).filter(Boolean);
+  return (
+    <a className="text-button" href={ids[0] ? recordHref(ids[0]) : '/materials'}>
+      查看关联{b.target === 'work' ? '旧作' : '题目'}（{ids.length}）
+    </a>
+  );
 }
 
 export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
@@ -114,37 +255,26 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
 }) {
   if (body.kind === 'text') return renderTextWithCalcImages(body.text);
   if (body.kind === 'formula') {
-    return (
-      <div
-        className="tb-formula"
-        dangerouslySetInnerHTML={{
-          __html: katex.renderToString(body.latex, { displayMode: true, trust: false, throwOnError: false, maxSize: 10 }),
-        }}
-      />
-    );
+    const html = katex.renderToString(body.latex, { displayMode: true, trust: false, throwOnError: false, maxSize: 10 });
+    return <div className="tb-formula" dangerouslySetInnerHTML={{ __html: html }} />;
   }
   if (body.kind === 'table') {
-    return (
-      <div className="tb-grid">
-        <table><tbody>{body.rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table>
-      </div>
-    );
+    return <div className="tb-grid"><table><tbody>{body.rows.map((r, i) => (
+      <tr key={i}>{r.map((c, j) => <td key={j}><MathText text={c} /></td>)}</tr>
+    ))}</tbody></table></div>;
   }
   if (body.kind === 'interaction') {
     const mountId = `tb-${pageId ?? 'page'}-${blockId ?? 'blk'}-v${pageRev ?? 1}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96);
     const stateKey = `mangekyo:tb-bridge:${pageId ?? 'page'}:${blockId ?? 'blk'}`;
     return (
       <div className="tb-interaction-block">
-        <ArtifactView
-          view={body.view} mount={{ mountId, stateRev: pageRev ?? 1 }} bridgeState={readBridgeState(stateKey)}
-          readOnly={Boolean(pinned)} onAction={() => undefined}
-          onBridgeStateChange={patch => {
-            if (!pinned) {
-              try { sessionStorage.setItem(stateKey, JSON.stringify({ ...(readBridgeState(stateKey) ?? {}), ...patch })); }
-              catch { /* ignore */ }
-            }
-          }}
-        />
+        <div className="tb-interaction-head">互动实验 · 拖动滑块亲自试一试</div>
+        <ArtifactView view={body.view} mount={{ mountId, stateRev: pageRev ?? 1 }} bridgeState={readBridgeState(stateKey)}
+          readOnly={Boolean(pinned)} onAction={() => undefined} onBridgeStateChange={patch => {
+            if (pinned) return;
+            try { sessionStorage.setItem(stateKey, JSON.stringify({ ...(readBridgeState(stateKey) ?? {}), ...patch })); }
+            catch { /* ignore */ }
+          }} />
       </div>
     );
   }
@@ -154,24 +284,19 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
 export function Fields({ body, change }: { body: Body; change: (body: Body) => void }) {
   if (body.kind === 'text' || body.kind === 'formula') {
     return (
-      <label className="field">
-        {blockNames[body.kind]}
-        <textarea
-          aria-label={blockNames[body.kind]}
-          value={body.kind === 'text' ? body.text : body.latex}
-          onChange={e => change(body.kind === 'text' ? { kind: 'text', text: e.target.value } : { kind: 'formula', latex: e.target.value })}
-        />
+      <label className="field">{blockNames[body.kind]}
+        <textarea aria-label={blockNames[body.kind]} value={body.kind === 'text' ? body.text : body.latex} onChange={e => change(
+          body.kind === 'text' ? { kind: 'text', text: e.target.value } : { kind: 'formula', latex: e.target.value },
+        )} />
       </label>
     );
   }
   if (body.kind === 'list') {
     return (
-      <label className="field">
-        条目标记
+      <label className="field">条目标记
         <select aria-label="条目标记" value={body.order}
           onChange={e => change({ kind: 'list', order: e.target.value === 'number' ? 'number' : 'bullet' })}>
-          <option value="bullet">圆点</option>
-          <option value="number">编号</option>
+          <option value="bullet">圆点</option><option value="number">编号</option>
         </select>
       </label>
     );
@@ -179,27 +304,13 @@ export function Fields({ body, change }: { body: Body; change: (body: Body) => v
   if (body.kind === 'table') {
     return (
       <>
-        <div className="tb-grid">
-          <table>
-            <tbody>
-              {body.rows.map((row, i) => (
-                <tr key={i}>
-                  {row.map((cell, j) => (
-                    <td key={j}>
-                      <input
-                        aria-label={`第 ${i + 1} 行第 ${j + 1} 列`} value={cell}
-                        onChange={e => change({
-                          ...body,
-                          rows: body.rows.map((r, ri) => (ri === i ? r.map((v, ci) => (ci === j ? e.target.value : v)) : r)),
-                        })}
-                      />
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <div className="tb-grid"><table><tbody>{body.rows.map((row, i) => (
+          <tr key={i}>{row.map((cell, j) => (
+            <td key={j}><input aria-label={`第 ${i + 1} 行第 ${j + 1} 列`} value={cell} onChange={e => change({
+              ...body, rows: body.rows.map((r, ri) => (ri === i ? r.map((v, ci) => (ci === j ? e.target.value : v)) : r)),
+            })} /></td>
+          ))}</tr>
+        ))}</tbody></table></div>
         <button onClick={() => change({ ...body, rows: [...body.rows, body.rows[0]!.map(() => '')] })}>添加行</button>
         <button onClick={() => change({ ...body, rows: body.rows.map(r => [...r, '']) })}>添加列</button>
       </>
@@ -239,26 +350,31 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
 }
 
 export function BlockTree({
-  page, editable, pinned, stage, onQuickCommit, busy = false, expandAll = false, elasticBlocks, readingComparison,
+  page, editable, pinned, stage, onQuickCommit, onAssist, assistingBlockId,
+  busy = false, expandAll = false, elasticBlocks, readingComparison,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
-  onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>; busy?: boolean; expandAll?: boolean;
+  onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
+  onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
+  assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean;
   elasticBlocks?: ReadonlyMap<string, ElasticBlockView>; readingComparison?: { blockId: string; trigger: ReactNode };
 }) {
   const tree = outline(page.blocks).children;
-  const [pinOpenId, setPinOpenId] = useState<string | null>(null);
+  const [panel, setPanel] = useState<{ id: string; kind: 'pin' | 'assist' | 'menu' } | null>(null);
   const [pinDraft, setPinDraft] = useState('');
   const commitPin = async (block: Block, nextText: string | null) => {
     if (!onQuickCommit || busy) return;
-    const ok = await onQuickCommit(buildThoughtPinEdit(block, nextText), block.body.kind === 'text' ? block : null);
-    if (ok) setPinOpenId(null);
+    if (await onQuickCommit(buildThoughtPinEdit(block, nextText), block.body.kind === 'text' ? block : null)) setPanel(null);
   };
   const copySource = async (text: string) => {
     const ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
-    showUndoToast(ok
-      ? { phase: 'success', message: '已复制块源码', durationMs: 3000 }
+    showUndoToast(ok ? { phase: 'success', message: '已复制段落源码', durationMs: 3000 }
       : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 });
   };
+  const closeAnd = (fn: () => void) => () => { setPanel(null); fn(); };
+  const insertText = (parentId: string | null, beforeId: string | null) =>
+    stage({ kind: 'insert', blockId: crypto.randomUUID(), parentId, beforeId, body: newBodies.text }, null);
+
   function row(block: Block) {
     const move = (dir: 'up' | 'down' | 'in' | 'out') => {
       const p = placement(block, page, dir);
@@ -267,97 +383,96 @@ export function BlockTree({
     const children = tree.get(block.id) ?? [];
     const currentPin = extractBlockThoughtPin(block.body);
     const isPinned = Boolean(currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
-    const pinOpen = pinOpenId === block.id;
+    const openKind = panel?.id === block.id ? panel.kind : null;
+    const assisting = assistingBlockId === block.id;
     const List = block.body.kind === 'list' && block.body.order === 'number' ? 'ol' : 'ul';
     return (
       <li key={block.id}>
-        <article
-          tabIndex={-1} id={'tb-' + block.id} data-block-id={block.id} data-thought-pinned={isPinned ? 'true' : undefined}
+        <article tabIndex={-1} id={'tb-' + block.id} data-block-id={block.id} data-thought-pinned={isPinned ? 'true' : undefined}
           onKeyDown={e => {
             const dir = e.target === e.currentTarget && e.altKey && editable ? KEY_DIRS[e.key] : undefined;
-            if (dir) {
-              e.preventDefault();
-              move(dir);
-            }
-          }}
-        >
-          <div className="tb-blockhead">
-            <span>{blockNames[block.body.kind]}</span>
-            {currentPin && !elasticBlocks?.get(block.id)?.inlineMeta.thoughtPin && (
-              <span className="tb-elastic-pin">📌 {currentPin}</span>
+            if (dir) { e.preventDefault(); move(dir); }
+          }}>
+          <div className="tb-margin-tools" data-active={openKind || assisting ? 'true' : undefined}>
+            <button type="button" className="tb-tool-btn" onClick={() => openDeskLens('companion', {
+              title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockTitle(block.body).slice(0, 140),
+            })}>问同伴</button>
+            {editable && onAssist && (
+              <Disclosure className="tb-popover" variant="inline" summary={assisting ? '补强中…' : 'AI 补强'}
+                triggerClassName="tb-tool-btn" open={openKind === 'assist'}
+                onOpenChange={o => setPanel(o ? { id: block.id, kind: 'assist' } : null)}>
+                <div className="tb-menu">{ASSIST_ITEMS.map(([act, label]) => (
+                  <button key={act} type="button" disabled={busy || Boolean(assistingBlockId)}
+                    onClick={closeAnd(() => void onAssist(block, act))}>{label}</button>
+                ))}</div>
+              </Disclosure>
             )}
-            <BlockPulseMarks blockId={block.id} />
-            {readingComparison?.blockId === block.id && readingComparison.trigger}
             {editable && onQuickCommit && (
-              <button
-                type="button" className="tb-pin-btn" aria-pressed={isPinned} disabled={busy}
+              <button type="button" className="tb-tool-btn tb-pin-btn" aria-pressed={isPinned} disabled={busy}
                 aria-label={isPinned ? '编辑或取消思维图钉' : '钉上思维图钉（防覆写保护）'}
+                title={isPinned ? '已钉住 · 编辑或取消思维图钉' : '思维图钉 · 保护你的笔记不被覆写'}
                 onClick={() => {
-                  if (pinOpen) setPinOpenId(null);
-                  else {
-                    setPinDraft(currentPin ?? '');
-                    setPinOpenId(block.id);
-                  }
-                }}
-              >{isPinned ? '📌 已钉住' : '📌 思维图钉'}</button>
+                  if (openKind === 'pin') setPanel(null);
+                  else { setPinDraft(currentPin ?? ''); setPanel({ id: block.id, kind: 'pin' }); }
+                }}>📌</button>
             )}
-            <Disclosure className="tb-popover" variant="inline" summary="•••" triggerLabel={'块操作 ' + block.id}>
+            <Disclosure className="tb-popover" variant="inline" summary="⋯" triggerLabel={'更多操作 ' + block.id}
+              triggerClassName="tb-tool-btn" open={openKind === 'menu'}
+              onOpenChange={o => setPanel(o ? { id: block.id, kind: 'menu' } : null)}>
               <div className="tb-menu">
-                <button type="button" onClick={() => void copySource(blockSource(block, children))}>复制源码</button>
-                <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>定位此块</a>
+                <button type="button" onClick={closeAnd(() => void copySource(blockSource(block, children)))}>复制源码</button>
+                <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>定位此段</a>
                 <a href={link({ id: page.id, block: block.id, rev: page.rev })}>固定版本链接</a>
                 {editable && (
                   <>
                     {block.body.kind in newBodies && (
-                      <button onClick={() => stage({ kind: 'rewrite', blockId: block.id, body: block.body }, block)}>
+                      <button onClick={closeAnd(() => stage({ kind: 'rewrite', blockId: block.id, body: block.body }, block))}>
                         编辑{blockNames[block.body.kind]}
                       </button>
                     )}
-                    <button onClick={() => stage({
-                      kind: 'insert', blockId: crypto.randomUUID(), parentId: block.id, beforeId: null, body: newBodies.text,
-                    }, null)}>添加子块</button>
-                    <button onClick={() => {
+                    <button onClick={closeAnd(() => insertText(block.id, null))}>添加子段落</button>
+                    <button onClick={closeAnd(() => {
                       const s = tree.get(block.parentId)!;
-                      stage({
-                        kind: 'insert', blockId: crypto.randomUUID(), parentId: block.parentId,
-                        beforeId: s[s.indexOf(block) + 1]?.id ?? null, body: newBodies.text,
-                      }, null);
-                    }}>在下方插入</button>
+                      insertText(block.parentId, s[s.indexOf(block) + 1]?.id ?? null);
+                    })}>在下方插入</button>
                     {(['up', 'down', 'in', 'out'] as const).map((dir, i) => (
-                      <button key={dir} disabled={!placement(block, page, dir)} onClick={() => move(dir)}>
+                      <button key={dir} disabled={!placement(block, page, dir)} onClick={closeAnd(() => move(dir))}>
                         {['上移', '下移', '缩进', '提升一级'][i]}
                       </button>
                     ))}
-                    <button type="button" onClick={() => stage({ kind: 'delete_block', blockId: block.id }, block)}>删除此块</button>
+                    <button type="button" onClick={closeAnd(() => stage({ kind: 'delete_block', blockId: block.id }, block))}>
+                      删除此段
+                    </button>
                   </>
                 )}
-                <a href={`${recordHref(page.id)}?block=${encodeURIComponent(block.id)}`}>查看关联与反链</a>
+                <a href={`${recordHref(page.id)}?block=${encodeURIComponent(block.id)}`}>查看出处与反链</a>
                 <a href={`/companion?record=${encodeURIComponent(`page:${page.id}:${page.rev}`)}&block=${encodeURIComponent(block.id)}`}>
-                  反馈此块有误 / 问同伴
+                  反馈有误 / 问同伴
                 </a>
               </div>
             </Disclosure>
           </div>
-          {pinOpen && editable && onQuickCommit && (
-            <form className="tb-pin-bar" aria-label="思维图钉批注" onSubmit={e => {
-              e.preventDefault();
-              void commitPin(block, pinDraft.trim() || '自留保护');
-            }}>
-              <input
-                type="text" maxLength={PIN_MAX_CHARS} aria-label="思维图钉口诀或批注"
+          <div className="tb-inline-signals">
+            {currentPin && !elasticBlocks?.get(block.id)?.inlineMeta.thoughtPin && <span className="tb-pin-badge">📌 {currentPin}</span>}
+            <BlockPulseMarks blockId={block.id} />
+            {readingComparison?.blockId === block.id && readingComparison.trigger}
+          </div>
+          {openKind === 'pin' && editable && onQuickCommit && (
+            <form className="tb-pin-bar" aria-label="思维图钉批注"
+              onSubmit={e => { e.preventDefault(); void commitPin(block, pinDraft.trim() || '自留保护'); }}>
+              <input type="text" maxLength={PIN_MAX} aria-label="思维图钉口诀或批注"
                 placeholder="一句话口诀/批注（留空即默认防覆写钉住）" value={pinDraft} disabled={busy}
-                onChange={e => setPinDraft(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Escape') setPinOpenId(null); }}
-              />
+                onChange={e => setPinDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setPanel(null); }} />
               <button type="submit" className="tb-primary" disabled={busy}>{busy ? '钉住中…' : '钉住'}</button>
               {currentPin && <button type="button" disabled={busy} onClick={() => void commitPin(block, null)}>取消图钉</button>}
-              <button type="button" disabled={busy} onClick={() => setPinOpenId(null)}>收起</button>
+              <button type="button" disabled={busy} onClick={() => setPanel(null)}>收起</button>
             </form>
           )}
           <ElasticBlockChrome block={elasticBlocks?.get(block.id)} expandAll={expandAll}>
             <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
             <BlockResourceLink page={page} block={block} />
           </ElasticBlockChrome>
+          {assisting && <p className="tb-assist-status" role="status">教研团正在补强这一节…</p>}
         </article>
         {children.length > 0 && <List className={block.body.kind === 'list' ? 'tb-items' : 'tb-nested'}>{children.map(row)}</List>}
       </li>

@@ -4,14 +4,14 @@ export const REF_ROLES = { work: '我的旧作', question: '关联题目', citat
 export const relatedLabel = (target: 'work' | 'question') => (target === 'work' ? '相关旧作' : '相关题目');
 
 const MATH_TOKEN_RE = /(\$\$[^$]+\$\$|\$[^$\n]+\$|\\\([^)\n]+\\\)|\\\[[^\]]+\\\])/g;
-const STRIP_MD_PREFIX_RE = /^\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/;
+const STRIP_MD_PREFIX_RE = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/;
+const STRIP_PIN_RE = /\[pin:[^\]]+\]\s*/gu;
+const STRIP_CALLOUT_RE = /^\[!(?:intuition|example|pitfall|check|step)\]\s*/i;
 
 function truncatePreservingMath(raw: string, maxChars = 44): string {
-  const parts = raw.split(MATH_TOKEN_RE);
   let out = '';
   let visible = 0;
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i] ?? '';
+  for (const [i, part] of raw.split(MATH_TOKEN_RE).entries()) {
     if (!part) continue;
     if (i % 2 === 1) {
       const est = Math.min(10, Math.max(2, part.length - 2));
@@ -29,17 +29,15 @@ function truncatePreservingMath(raw: string, maxChars = 44): string {
 
 export function tocEntryText(body: Body): { readonly title: string; readonly isFormula?: true } {
   if (body.kind === 'formula') {
-    const expr = body.latex.trim().replace(/^\$+|\$+$/g, '').replace(/\s+/g, ' ');
-    return { title: expr || '公式', isFormula: true };
+    return { title: body.latex.trim().replace(/^\$+|\$+$/g, '').replace(/\s+/g, ' ') || '公式', isFormula: true };
   }
   if (body.kind === 'text') {
     const firstLine = body.text
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/<!--[\s\S]*?-->/g, '').replace(STRIP_PIN_RE, '').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .split(/\r?\n/)
-      .map(line => line.replace(STRIP_MD_PREFIX_RE, '').replace(/\*\*|__/g, '').trim())
+      .map(l => l.replace(STRIP_MD_PREFIX_RE, '').replace(STRIP_CALLOUT_RE, '').replace(/\*\*|__/g, '').trim())
       .find(Boolean) ?? '';
-    return { title: truncatePreservingMath(firstLine) || '正文' };
+    return { title: truncatePreservingMath(firstLine) || '段落' };
   }
   return { title: truncatePreservingMath(blockTitle(body).replace(/\s+/g, ' ').trim()) };
 }
@@ -53,7 +51,7 @@ export function blockTitle(body: Body): string {
     case 'list': return body.order === 'number' ? '步骤列表' : '要点列表';
     case 'related': return `${relatedLabel(body.target)} · ${body.allOf.map(c => c.id).join('、')}`;
     case 'reference': return REF_ROLES[body.role];
-    case 'interaction': return typeof body.view.title === 'string' && body.view.title.trim() ? body.view.title : '交互图解';
+    case 'interaction': return typeof body.view.title === 'string' && body.view.title.trim() ? body.view.title : '互动实验';
   }
 }
 

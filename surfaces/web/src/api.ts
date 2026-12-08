@@ -448,6 +448,14 @@ export const generatePersonalTextbook = (
   input: GenerateTextbookInput, options?: Pick<DurableJobOptions<GenerateTextbookResponse>, 'signal' | 'onJob'>,
 ): Promise<GenerateTextbookResponse> =>
   runJobWithFallback('textbook_generate', '/textbooks/generate', input.requestId, input as unknown as Record<string, unknown>, options);
+export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
+export type TextbookAssistResponse = {
+  id: string; rev: number; insertedBlockId: string;
+  action: TextbookAssistAction; undo_token: string; page?: Record<string, unknown>;
+};
+export const assistPersonalTextbook = (
+  pageId: string, input: { requestId: string; blockId: string; action: TextbookAssistAction; note?: string },
+) => api<TextbookAssistResponse>(`/textbooks/${encodeURIComponent(pageId)}/assist`, { method: 'POST', body: input });
 export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
   if (response.source === 'variant_pool') return '秒开 · 命中题库未曝光同族变式';
   const verified = response.questions.filter(q => q.verification?.status === 'verified');

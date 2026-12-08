@@ -1,30 +1,42 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BlockTree, buildThoughtPinEdit, extractBlockThoughtPin } from './blocks.tsx';
+import {
+  BlockTree,
+  BodyView,
+  buildThoughtPinEdit,
+  extractBlockThoughtPin,
+  parsePedagogicalCallout,
+} from './blocks.tsx';
 import type { Block, Page } from './contract.ts';
 import {
   ElasticBlockChrome,
+  TEXTBOOK_ZOOM_LEVELS,
   TextbookZoomProvider,
   TextbookZoomRail,
+  readingModeCode,
   resolveBlockZoomPresentation,
   type ElasticBlockView,
 } from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
+import { tocEntryText } from './outline.ts';
+import { ReadingTocRail } from './ReadingOrbitRail.tsx';
+
+const FORBIDDEN_JARGON_RE = /\bZ[0-3]\b|Alt\+3\/2\/1\/0|连续变焦|已稳不变量锚点|临近遗忘阈值|收折为不变量|母工作台|添加块|data-zoom-level/;
 
 const samplePage: Page = {
   id: '01ARZ3NDEKTSV4RRFFQ69G5TB1',
   rev: 3,
   title: '动量守恒与弹性碰撞',
   blocks: [
-    { id: 'b1', parentId: null, body: { kind: 'formula', latex: 'p_1 + p_2 = p_1\' + p_2\'' } },
+    { id: 'b1', parentId: null, body: { kind: 'formula', latex: "p_1 + p_2 = p_1' + p_2'" } },
     { id: 'b2', parentId: null, body: { kind: 'text', text: '[pin:先判合外力为零再列式] 动量守恒条件推导' } },
     { id: 'b3', parentId: null, body: { kind: 'text', text: '完全非弹性碰撞动能损失说明' } },
   ],
   minefield: {
     pitfalls: [
       { id: 'c1', title: '动量守恒条件', detail: '容易忽略桌面摩擦外力导致误用守恒。' },
-      { id: 'c2', title: '临界碰撞', detail: '临近遗忘阈值，考前建议先做一次原位抽背巩固。' },
+      { id: 'c2', title: '临界碰撞', detail: '近期易忘，考前建议先遮盖抽背一次巩固。' },
     ],
     mistakeCrystals: [
       {
@@ -39,45 +51,40 @@ const samplePage: Page = {
   },
 };
 
-describe('MAN-55 Living Textbook UI: 5-second minefield crystals & 1-click thought pin', () => {
-  it('renders real mistake crystals with source count and deduplicates pitfalls/pins in ExamMinefieldPanel', () => {
+describe('MAN-61 Living Textbook 2.0: Exam scan panel & 1-click thought pin', () => {
+  it('renders warm exam scan headings, mistake crystals, deduplicates pitfalls/pins, and purges jargon', () => {
     const html = renderToStaticMarkup(createElement(ExamMinefieldPanel, { page: samplePage }));
+    expect(html).toContain('考前速览 · 动量守恒与弹性碰撞');
+    expect(html).toContain('一眼过核心结论与你的易错点，随时开启遮盖抽背。');
+    expect(html).toContain('核心结论与公式');
+    expect(html).toContain('个人易错与思维图钉');
     expect(html).toContain('错因晶体 · 动量守恒条件');
-    expect(html).toContain('容易忽略桌面摩擦外力导致误用守恒。');
     expect(html).toContain('4 次真实错题沉淀');
     expect(html).toContain('临界碰撞');
     expect(html).toContain('思维图钉');
-    expect(html).toContain('先判合外力为零再列式');
-    // Deduplicated crystal rule appears once
     expect(html.match(/容易忽略桌面摩擦外力导致误用守恒。/g)).toHaveLength(1);
-    // Deduplicated inline/server thought pin appears once
     expect(html.match(/先判合外力为零再列式/g)).toHaveLength(1);
+    expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 
-  it('provides 1-click thought pin controls on editable blocks and builds sticky pin edits', () => {
+  it('provides whisper-quiet floating margin tools, AI assist trigger, and 1-click thought pins', () => {
     const textBlock: Block = samplePage.blocks[2]!;
     const pinnedBlock: Block = samplePage.blocks[1]!;
     const formulaBlock: Block = samplePage.blocks[0]!;
 
     expect(extractBlockThoughtPin(pinnedBlock.body)).toBe('先判合外力为零再列式');
     expect(extractBlockThoughtPin(textBlock.body)).toBeNull();
-
-    const addPin = buildThoughtPinEdit(textBlock, '共速时动能损失最大');
-    expect(addPin).toEqual({
+    expect(buildThoughtPinEdit(textBlock, '共速时动能损失最大')).toEqual({
       kind: 'rewrite',
       blockId: 'b3',
       body: { kind: 'text', text: '[pin:共速时动能损失最大] 完全非弹性碰撞动能损失说明' },
     });
-
-    const unpin = buildThoughtPinEdit(pinnedBlock, null);
-    expect(unpin).toEqual({
+    expect(buildThoughtPinEdit(pinnedBlock, null)).toEqual({
       kind: 'rewrite',
       blockId: 'b2',
       body: { kind: 'text', text: '动量守恒条件推导' },
     });
-
-    const formulaPin = buildThoughtPinEdit(formulaBlock, '动量是矢量注意正方向', () => 'pin-child-1');
-    expect(formulaPin).toEqual({
+    expect(buildThoughtPinEdit(formulaBlock, '动量是矢量注意正方向', () => 'pin-child-1')).toEqual({
       kind: 'insert',
       blockId: 'pin-child-1',
       parentId: 'b1',
@@ -92,92 +99,72 @@ describe('MAN-55 Living Textbook UI: 5-second minefield crystals & 1-click thoug
         pinned: false,
         stage: () => undefined,
         onQuickCommit: async () => true,
+        onAssist: async () => undefined,
       }),
     );
-    expect(html).toContain('📌 已钉住');
-    expect(html).toContain('📌 思维图钉');
+    expect(html).toContain('tb-margin-tools');
+    expect(html).toContain('问同伴');
+    expect(html).toContain('AI 补强');
     expect(html).toContain('data-thought-pinned="true"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('📌 先判合外力为零再列式');
+    expect(html).not.toContain('tb-blockhead');
+    expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 });
 
-describe('MAN-58 Living Textbook Z3→Z0 continuous zoom', () => {
-  it('resolves block presentation across all 4 zoom levels Z3 → Z2 → Z1 → Z0', () => {
-    const z3 = resolveBlockZoomPresentation(3, 'expanded', 'formula');
-    expect(z3).toMatchObject({
-      zoomLevel: 3,
-      mode: 'minefield_only',
-      showBody: false,
-      showCollapsedInvariant: true,
-      showAnchorsAndPins: true,
-      showProvenanceAndDiffs: false,
-      enableInlineDeepPractice: false,
-    });
+describe('MAN-61 Living Textbook 2.0: Human-language reading modes & elastic chrome', () => {
+  it('resolves all 4 reading modes with semantic codes and zero internal jargon', () => {
+    expect(TEXTBOOK_ZOOM_LEVELS.map(m => [m.level, m.code, m.label])).toEqual([
+      [3, 'scan', '考前速览'],
+      [2, 'outline', '脉络骨架'],
+      [1, 'guided', '顺手精读'],
+      [0, 'full', '全部展开'],
+    ]);
+    expect(readingModeCode(3)).toBe('scan');
+    expect(readingModeCode(2)).toBe('outline');
+    expect(readingModeCode(1)).toBe('guided');
+    expect(readingModeCode(0)).toBe('full');
 
-    const z2Formula = resolveBlockZoomPresentation(2, 'collapsed', 'formula');
-    expect(z2Formula).toMatchObject({
-      zoomLevel: 2,
-      mode: 'skeleton_anchor',
-      showBody: true,
-      showCollapsedInvariant: false,
-      showAnchorsAndPins: true,
+    expect(resolveBlockZoomPresentation(3, 'expanded', 'formula')).toMatchObject({
+      zoomLevel: 3, mode: 'minefield_only', showBody: false, showCollapsedInvariant: true,
+    });
+    expect(resolveBlockZoomPresentation(2, 'collapsed', 'formula')).toMatchObject({
+      zoomLevel: 2, mode: 'skeleton_anchor', showBody: true, showCollapsedInvariant: false,
     });
     expect(resolveBlockZoomPresentation(2, 'expanded', 'heading').showBody).toBe(true);
-    const z2Prose = resolveBlockZoomPresentation(2, 'expanded', 'text');
-    expect(z2Prose).toMatchObject({
-      zoomLevel: 2,
-      mode: 'skeleton_collapsed',
-      showBody: false,
-      showCollapsedInvariant: true,
-      showAnchorsAndPins: true,
+    expect(resolveBlockZoomPresentation(2, 'expanded', 'text')).toMatchObject({
+      zoomLevel: 2, mode: 'skeleton_collapsed', showBody: false, showCollapsedInvariant: true,
     });
-
-    const z1Collapsed = resolveBlockZoomPresentation(1, 'collapsed', 'text');
-    expect(z1Collapsed).toMatchObject({
-      zoomLevel: 1,
-      mode: 'elastic_collapsed',
-      showBody: false,
-      showCollapsedInvariant: true,
-      showProvenanceAndDiffs: false,
+    expect(resolveBlockZoomPresentation(1, 'collapsed', 'text')).toMatchObject({
+      zoomLevel: 1, mode: 'elastic_collapsed', showBody: false, showCollapsedInvariant: true,
     });
-    const z1Rethickening = resolveBlockZoomPresentation(1, 'rethickening', 'text');
-    expect(z1Rethickening).toMatchObject({
-      zoomLevel: 1,
-      mode: 'elastic_expanded',
-      showBody: true,
-      showCollapsedInvariant: false,
+    expect(resolveBlockZoomPresentation(1, 'rethickening', 'text')).toMatchObject({
+      zoomLevel: 1, mode: 'elastic_expanded', showBody: true, showCollapsedInvariant: false,
     });
-
-    const z0 = resolveBlockZoomPresentation(0, 'collapsed', 'text');
-    expect(z0).toMatchObject({
-      zoomLevel: 0,
-      mode: 'deep_expanded',
-      showBody: true,
-      showCollapsedInvariant: false,
-      showAnchorsAndPins: true,
-      showProvenanceAndDiffs: true,
-      enableInlineDeepPractice: true,
+    expect(resolveBlockZoomPresentation(0, 'collapsed', 'text')).toMatchObject({
+      zoomLevel: 0, mode: 'deep_expanded', showBody: true, showProvenanceAndDiffs: true, enableInlineDeepPractice: true,
     });
   });
 
-  it('renders Z3→Z0 zoom rail detents and applies Z2 skeleton collapse & Z0 provenance chrome', () => {
-    const railHtml = renderToStaticMarkup(
-      createElement(TextbookZoomRail, { zoomLevel: 2, onZoomChange: () => undefined }),
-    );
-    expect(railHtml).toContain('Z3 雷区');
-    expect(railHtml).toContain('Z2 骨架');
-    expect(railHtml).toContain('Z1 弹性');
-    expect(railHtml).toContain('Z0 深究');
-    expect(railHtml).toContain('Alt+3/2/1/0');
+  it('renders sleek segmented mode pill and clean elastic chrome without internal codes', () => {
+    const railHtml = renderToStaticMarkup(createElement(TextbookZoomRail, { zoomLevel: 2, onZoomChange: () => undefined }));
+    expect(railHtml).toContain('考前速览');
+    expect(railHtml).toContain('脉络骨架');
+    expect(railHtml).toContain('顺手精读');
+    expect(railHtml).toContain('全部展开');
+    expect(railHtml).not.toContain('type="range"');
+    expect(railHtml).not.toMatch(FORBIDDEN_JARGON_RE);
 
     const elasticBlock: ElasticBlockView = {
       blockId: 'b2',
       parentId: null,
       outlineIndex: 1,
       layer: 'skill_scaffold',
-      depth: 'expanded',
+      depth: 'rethickening',
       collapsedInvariantLine: '合外力为零时系统总动量守恒',
       derivationBadgeLabel: '母源',
-      rethickenedByClock: false,
+      rethickenedByClock: true,
       inlineMeta: {
         thoughtPin: '先判合外力为零再列式',
         faultInhibitionAnchor: { trigger: '碰撞题', trap: '漏掉桌面摩擦', check: '画系统隔离受力图' },
@@ -186,7 +173,7 @@ describe('MAN-58 Living Textbook Z3→Z0 continuous zoom', () => {
     };
     const meta = new Map([['b2', { kind: 'text', summary: '动量守恒条件推导' }]]);
 
-    const z2Html = renderToStaticMarkup(
+    const outlineHtml = renderToStaticMarkup(
       createElement(TextbookZoomProvider, {
         value: { zoomLevel: 2, pageId: samplePage.id, pageTitle: samplePage.title, blockMeta: meta },
         children: createElement(ElasticBlockChrome, {
@@ -195,12 +182,27 @@ describe('MAN-58 Living Textbook Z3→Z0 continuous zoom', () => {
         }),
       }),
     );
-    expect(z2Html).toContain('合外力为零时系统总动量守恒');
-    expect(z2Html).toContain('先判合外力为零再列式');
-    expect(z2Html).toContain('漏掉桌面摩擦');
-    expect(z2Html).not.toContain('冗长正文推导段落');
+    expect(outlineHtml).toContain('data-reading-mode="outline"');
+    expect(outlineHtml).toContain('合外力为零时系统总动量守恒');
+    expect(outlineHtml).toContain('先判合外力为零再列式');
+    expect(outlineHtml).toContain('漏掉桌面摩擦');
+    expect(outlineHtml).not.toContain('冗长正文推导段落');
+    expect(outlineHtml).not.toMatch(FORBIDDEN_JARGON_RE);
 
-    const z0Html = renderToStaticMarkup(
+    const guidedHtml = renderToStaticMarkup(
+      createElement(TextbookZoomProvider, {
+        value: { zoomLevel: 1, pageId: samplePage.id, pageTitle: samplePage.title, blockMeta: meta },
+        children: createElement(ElasticBlockChrome, {
+          block: elasticBlock,
+          children: createElement('p', null, '重点展开推导'),
+        }),
+      }),
+    );
+    expect(guidedHtml).toContain('近期易忘 · 已展开细节');
+    expect(guidedHtml).toContain('重点展开推导');
+    expect(guidedHtml).not.toMatch(FORBIDDEN_JARGON_RE);
+
+    const fullHtml = renderToStaticMarkup(
       createElement(TextbookZoomProvider, {
         value: { zoomLevel: 0, pageId: samplePage.id, pageTitle: samplePage.title, blockMeta: meta },
         children: createElement(ElasticBlockChrome, {
@@ -209,8 +211,112 @@ describe('MAN-58 Living Textbook Z3→Z0 continuous zoom', () => {
         }),
       }),
     );
-    expect(z0Html).toContain('完整深究推导与反例');
-    expect(z0Html).toContain('查看出处与反链');
-    expect(z0Html).toContain('透镜溯源');
+    expect(fullHtml).toContain('data-reading-mode="full"');
+    expect(fullHtml).toContain('完整深究推导与反例');
+    expect(fullHtml).toContain('出处溯源');
+    expect(fullHtml).toContain('侧栏对读');
+    expect(fullHtml).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+});
+
+describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', () => {
+  it('parses and renders intuition callouts even with inline thought pins, and cleans TOC titles', () => {
+    const raw = '[pin:抓内力抵消] > [!intuition] 冰面滑车直觉\n> 两辆滑车互相推开时，内力成对抵消。';
+    const parsed = parsePedagogicalCallout(raw);
+    expect(parsed).toEqual({
+      kind: 'intuition',
+      title: '冰面滑车直觉',
+      body: '两辆滑车互相推开时，内力成对抵消。',
+    });
+    const html = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: raw } }));
+    expect(html).toContain('tb-callout--intuition');
+    expect(html).toContain('直觉锚点');
+    expect(html).toContain('冰面滑车直觉');
+    expect(html).toContain('两辆滑车互相推开时，内力成对抵消。');
+
+    expect(tocEntryText({ kind: 'text', text: raw }).title).toBe('冰面滑车直觉');
+    expect(tocEntryText({ kind: 'text', text: '   ' }).title).toBe('段落');
+  });
+
+  it('parses and renders non-spoiler progressive worked examples with steps hidden initially', () => {
+    const raw = [
+      '> [!example] 光滑轨道弹性碰撞',
+      '> 质量 m 的小球以 v0 撞向静止的 2m 小球。',
+      '> ---step---',
+      '> 第一步：列动量守恒方程。',
+      '> ---step---',
+      '> 第二步：联立动能守恒解得反弹速度。',
+    ].join('\n');
+    const parsed = parsePedagogicalCallout(raw);
+    expect(parsed?.kind).toBe('example');
+    expect(parsed?.steps).toHaveLength(2);
+
+    const html = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: raw } }));
+    expect(html).toContain('tb-callout--example');
+    expect(html).toContain('光滑轨道弹性碰撞');
+    expect(html).toContain('质量 m 的小球以 v0 撞向静止的 2m 小球。');
+    expect(html).toContain('先想 3 秒，看第 1 步（共 2 步）');
+    // Non-spoiler: step answers must NOT appear before learner reveals them
+    expect(html).not.toContain('列动量守恒方程');
+    expect(html).not.toContain('联立动能守恒解得反弹速度');
+  });
+
+  it('parses and renders structured pitfall alerts and 1-tap micro-checks without spoiling answers', () => {
+    const pitfallRaw = [
+      '> [!pitfall] 桌面摩擦外力陷阱',
+      '> 触发：题目写着粗糙桌面',
+      '> 陷阱：直接套用动量守恒',
+      '> 核对：先画隔离受力图检查合外力',
+    ].join('\n');
+    const pitfall = parsePedagogicalCallout(pitfallRaw);
+    expect(pitfall?.pitfallRows).toHaveLength(3);
+    const pitfallHtml = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: pitfallRaw } }));
+    expect(pitfallHtml).toContain('tb-callout--pitfall');
+    expect(pitfallHtml).toContain('易错提醒');
+    expect(pitfallHtml).toContain('先画隔离受力图检查合外力');
+
+    const checkRaw = [
+      '> [!check] 合外力不为零时的近似',
+      '> 碰撞瞬间存在微小摩擦时能否近似守恒？',
+      '> - [x] 内力远大于外力且时间极短时可近似守恒',
+      '> - [ ] 只要有摩擦就绝不能用',
+      '> 解析：比较冲量大小即可判断近似条件。',
+    ].join('\n');
+    const check = parsePedagogicalCallout(checkRaw);
+    expect(check?.options).toHaveLength(2);
+    expect(check?.options?.[0]).toMatchObject({ label: 'A', correct: true });
+    expect(check?.options?.[1]).toMatchObject({ label: 'B', correct: false });
+    expect(check?.explanation).toBe('比较冲量大小即可判断近似条件。');
+
+    const checkHtml = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: checkRaw } }));
+    expect(checkHtml).toContain('tb-callout--check');
+    expect(checkHtml).toContain('随读微检验');
+    expect(checkHtml).toContain('内力远大于外力且时间极短时可近似守恒');
+    expect(checkHtml).toContain('只要有摩擦就绝不能用');
+    // Non-spoiler: explanation stays hidden until learner taps an option
+    expect(checkHtml).not.toContain('比较冲量大小即可判断近似条件。');
+
+    const openCheckRaw = '> [!check] 思考题\n> 为什么完全非弹性碰撞损失的动能最大？\n> 解析：共速时相对速度为零。';
+    const openCheckHtml = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: openCheckRaw } }));
+    expect(openCheckHtml).toContain('查看要点解析');
+    expect(openCheckHtml).not.toContain('共速时相对速度为零');
+
+    const headingStep = parsePedagogicalCallout('> [!example] 分步拆解\n> 题干\n> ### 第 1 步：画受力图\n> 标出内力与外力');
+    expect(headingStep?.steps).toEqual([{ title: '第 1 步：画受力图', content: '标出内力与外力' }]);
+
+    const tocHtml = renderToStaticMarkup(
+      createElement(ReadingTocRail, {
+        items: [{ id: 'tb-b1', title: '动量守恒', retention: 0.85 }],
+        fontSize: 'md',
+        narrow: false,
+        onFontSize: () => undefined,
+        onNarrowChange: () => undefined,
+      }),
+    );
+    expect(tocHtml).toContain('本章脉络');
+    expect(tocHtml).toContain('A-');
+    expect(tocHtml).toContain('A+');
+    expect(tocHtml).toContain('窄栏');
+    expect(tocHtml).not.toMatch(FORBIDDEN_JARGON_RE);
   });
 });

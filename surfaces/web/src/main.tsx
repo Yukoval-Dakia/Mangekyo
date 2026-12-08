@@ -139,7 +139,7 @@ const EXACT_BREADCRUMBS: Record<string, string[]> = {
   '/materials/workspace': ['材料', '学习记录'],
   '/materials/riding': ['材料', '示例讲义'],
   '/textbooks': ['材料', '教材'],
-  '/textbooks/page': ['材料', '教材编辑'],
+  '/textbooks/page': ['材料', '活教材'],
   '/intake': ['材料', '交入'],
   '/review': ['材料', '错题回看'],
   '/notes': ['材料', '笔记'],
@@ -169,7 +169,7 @@ function resolveBreadcrumb(path: string, search: string, paperFromToday: boolean
   if (exact) return exact;
   if (path.startsWith('/materials/records/')) return ['材料', '记录详情'];
   if (path.startsWith('/materials/saved/')) return ['材料', '已存材料'];
-  if (path.startsWith('/textbooks/')) return ['材料', '教材编辑'];
+  if (path.startsWith('/textbooks/')) return ['材料', '活教材'];
   if (path === '/papers' || path.startsWith('/papers/')) return [paperFromToday ? '今天' : '材料', '试卷'];
   if (path.startsWith('/practice/')) return ['材料', '练习'];
   if (path.startsWith('/classroom/')) return ['课堂'];

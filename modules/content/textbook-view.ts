@@ -1,6 +1,6 @@
 import { factId, matchKernelError, type CommandReceipt, type FactId, type FactSnapshot, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
 import { assetBodyReference, assetType, parseAsset } from './views/asset-contract.ts';
-import { compact, isPlainObject, key, purposeList } from './views/parse.ts';
+import { compact, isPlainObject, key, purposeList, safeSlice } from './views/parse.ts';
 import { isPurposeWidenedContinuation, openTextbookReference, textbookPageFrom, textbookPageType, type TextbookBasis, type TextbookBlockBody } from './views/textbook-page.ts';
 
 type ReferenceWitness = Awaited<ReturnType<typeof openTextbookReference>> & { readonly blockId: string };
@@ -12,6 +12,7 @@ export type TextbookPageView = {
 export type TextbookSummary = {
   readonly updatedAt?: string; readonly updateSource?: 'goal' | 'mistakes' | 'material';
   readonly form?: 'full' | 'cheatsheet' | 'note'; readonly subject?: string; readonly exerciseCount?: number;
+  readonly blockCount?: number; readonly interactiveCount?: number; readonly excerpt?: string;
   readonly kind: 'textbook' | 'legacyNote'; readonly id: string; readonly rev: number;
   readonly title: string; readonly purpose: readonly string[]; readonly readOnly: boolean;
 };
@@ -19,9 +20,43 @@ export type TextbookWriteReceipt = CommandReceipt & {
   readonly requestId: string; readonly clientEditSeq: number; readonly id: string; readonly expectedRev: number | null; readonly rev: number;
 };
 
+function shelfExcerpt(blocks: ReturnType<typeof textbookPageFrom>['blocks']): string | undefined {
+  for (const { body } of blocks) {
+    const raw = body.kind === 'text' ? body.text : body.kind === 'formula' ? body.latex : '';
+    if (!raw) continue;
+    for (const line of raw.split(/\r?\n/)) {
+      const cleaned = line
+        .replace(/\[(?:pin|book|anchor|margin):[^\]]+\]/gu, '')
+        .replace(/^\s*>\s*\[![a-z_-]+\]\s*/i, '')
+        .replace(/^\s*>\s?/, '')
+        .replace(/^\s*#+\s*/, '')
+        .replace(/\*\*|__|`/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned && cleaned !== '---step---') {
+        return Array.from(cleaned).length > 88 ? `${safeSlice(cleaned, 87)}…` : cleaned;
+      }
+    }
+  }
+  return undefined;
+}
+
+const KNOWN_SUBJECTS = new Set(['数学', '物理', '化学', '生物', '英语', '语文', '历史', '地理', '政治', '信息', '计算机']);
+function inferShelfSubject(page: ReturnType<typeof textbookPageFrom>): string | undefined {
+  const tagHit = page.tags?.find(t => KNOWN_SUBJECTS.has(t.trim()));
+  if (tagHit) return tagHit.trim();
+  const prefix = page.title.match(/^([\u4e00-\u9fa5A-Za-z]{2,6})\s*[·・:：]/u)?.[1]?.trim();
+  return prefix && KNOWN_SUBJECTS.has(prefix) ? prefix : undefined;
+}
+
 export const textbookShelfPage = (page: ReturnType<typeof textbookPageFrom>): Partial<TextbookSummary> => ({
   form: page.tags?.includes('cheatsheet') ? 'cheatsheet' : page.tags?.includes('live-textbook') ? 'full' : 'note',
-  ...compact({ updatedAt: page.updatedAt || undefined, updateSource: page.updateSource }),
+  blockCount: page.blocks.length,
+  interactiveCount: page.blocks.filter(b => b.body.kind === 'interaction').length,
+  ...compact({
+    updatedAt: page.updatedAt || undefined, updateSource: page.updateSource,
+    subject: inferShelfSubject(page), excerpt: shelfExcerpt(page.blocks),
+  }),
 });
 
 export class TextbookConflictError extends Error {
