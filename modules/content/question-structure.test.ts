@@ -3,7 +3,7 @@ import type { Revision } from '@mangekyo/kernel';
 import { parseAsset, questionSolutionFields, type QuestionAsset } from './views/asset-contract.ts';
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, normalizeStoredLatex, normalizeStoredText,
-  numberParagraphs, partLabel, partOrderFromScope, projectSharedMaterialBlock, type StructureBankRow,
+  numberParagraphs, partLabel, partOrderFromScope, projectSharedMaterialBlock, truncateSafeMath, type StructureBankRow,
 } from './question-structure.ts';
 
 const question = (value: Record<string, unknown>): QuestionAsset =>
@@ -86,4 +86,21 @@ it('reads part order from edge scope and derives labels from prompts', () => {
   expect(partLabel('（2）下列对文本的理解', 9)).toBe('(2)');
   expect(partLabel('无标号题干', 4)).toBe('(4)');
   expect(backgroundSummary(buildQuestionStructure({ asset: stem }), 10)).toBe('阅读下面的文字，完成…');
+});
+
+it('truncates summaries safely at LaTeX math boundaries without splitting formulas', () => {
+  expect(truncateSafeMath('已知函数 $f(x) = \\frac{x^2+1}{x-1}$ 在区间上单调', 15)).toBe('已知函数…');
+  expect(truncateSafeMath('求极限 $$\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1$$ 的值', 12)).toBe('求极限…');
+  expect(truncateSafeMath('已知 $a=1$ 和 $b=2$ 的和', 12)).toBe('已知 $a=1$ 和…');
+  expect(truncateSafeMath('已知 \\(f(x) = x^2 + 1\\) 的极值', 12)).toBe('已知…');
+  expect(truncateSafeMath('推导 \\[E = mc^2 + p^2c^2\\] 结论', 10)).toBe('推导…');
+  expect(truncateSafeMath('$$\\frac{a+b+c}{d+e+f}$$ 后续文字', 10)).toBe('$$\\frac{a+b+c}{d+e+f}$$…');
+  expect(truncateSafeMath('$$\\frac{a+b+c}{d+e+f}$$', 10)).toBe('$$\\frac{a+b+c}{d+e+f}$$');
+  expect(truncateSafeMath('价格 \\$100 且 $x^2 + y^2 = 1$ 成立', 16)).toBe('价格 \\$100 且…');
+  const mathAsset = question({
+    title: '微积分',
+    promptBlockId: 'prompt',
+    blocks: [{ id: 'prompt', parentId: null, body: { kind: 'text', text: '设函数 $f(x)=\\int_0^x e^{-t^2}dt$ 求导数。' } }],
+  });
+  expect(backgroundSummary(buildQuestionStructure({ asset: mathAsset }), 16)).toBe('设函数…');
 });

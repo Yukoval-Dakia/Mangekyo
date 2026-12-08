@@ -3,7 +3,7 @@
   .wbv2-back-link { display: inline-flex; align-items: center; min-height: 36px; }
   .wbv2 {
     color: var(--on-surface); font-size: var(--type-body); line-height: var(--type-body-leading);
-    max-width: 100%; min-width: 0; display: grid; gap: 18px; padding-bottom: 18px;
+    max-width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-bottom: 18px;
   }
 
   /* 1. 通用排布、标题与弱化文案 */
@@ -154,7 +154,14 @@
   .wbv2-reading-work { min-width: 0; display: grid; gap: 14px; }
   .wbv2-reading-nav { border: 1px solid var(--outline-variant); border-radius: var(--shape-lg); background: var(--surface-container-lowest); padding: 12px 14px; display: grid; gap: 8px; }
   .wbv2-reading-nav ul, .wbv2-material-anchors ul, .wbv2-time-value-legend, .wbv2-bt-list, .wbv2-code-list { list-style: none; margin: 0; padding: 0; }
-  .wbv2-reading-nav ul, .wbv2-bt-list, .wbv2-code-list, .wbv2-variant, .wbv2-bottom-dock, .wbv2-code-editor-wrap { display: grid; gap: 8px; min-width: 0; }
+  .wbv2-reading-nav ul, .wbv2-bt-list, .wbv2-code-list, .wbv2-variant, .wbv2-code-editor-wrap { display: grid; gap: 8px; min-width: 0; }
+  .wbv2-bottom-dock {
+    position: sticky; inset-block-end: calc(12px + var(--shell-bottom-nav-h) + env(safe-area-inset-bottom)); z-index: 20;
+    display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; pointer-events: none;
+  }
+  .wbv2-bottom-dock > * { pointer-events: auto; }
+  .wbv2-bottom-dock .m3-floating-bar { position: static; }
+  .wbv2-dock-pos { font-size: var(--type-meta); font-weight: 660; color: var(--on-surface-variant); padding-inline: 4px; white-space: nowrap; }
   .wbv2-reading-jump {
     width: 100%; display: flex; align-items: baseline; gap: 10px; text-align: left;
     border: 0; border-radius: var(--shape-lg); background: var(--surface-container-low);
@@ -213,8 +220,25 @@
     .wbv2-split-passage { margin-bottom: 0; }
   }
 
-  /* 4. 作答输入、结构化槽位与拓扑画板 */
-  .wbv2-answer { margin-top: 14px; }
+  /* 4. 作答输入、选择题卡片、结构化槽位与拓扑画板 */
+  .wbv2-answer { margin-top: 14px; display: grid; gap: 10px; }
+  .wbv2-choices { display: grid; gap: 8px; }
+  .wbv2-choice {
+    display: flex; align-items: baseline; gap: 10px; width: 100%; text-align: left; padding: 11px 14px; min-height: 44px;
+    border-radius: var(--shape-lg); border: 1.5px solid var(--outline-variant); background: var(--surface-container-lowest);
+    color: var(--on-surface); cursor: pointer;
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), border-color var(--dur-effects-fast) var(--motion-effects-fast);
+  }
+  .wbv2-choice:hover:not(:disabled) { background: var(--surface-container-low); border-color: var(--primary); }
+  .wbv2-choice[data-selected] { background: var(--secondary-container); border-color: var(--primary); color: var(--on-secondary-container); }
+  .wbv2-choice:disabled { opacity: 0.55; cursor: default; }
+  .wbv2-choice-key {
+    flex: none; min-width: 24px; height: 24px; border-radius: var(--shape-full); display: inline-flex; align-items: center;
+    justify-content: center; font-size: 13px; font-weight: 700; background: var(--surface-container); color: var(--on-surface-variant);
+  }
+  .wbv2-choice[data-selected] .wbv2-choice-key { background: var(--primary); color: var(--on-primary); }
+  .wbv2-choice-text { min-width: 0; flex: 1; line-height: 1.55; }
+  .wbv2-choice-text p { margin: 0; }
   .wbv2-bank-slots { margin-top: 14px; display: grid; gap: 12px; }
   .wbv2-bank-slot-label { display: grid; gap: 6px; font-size: var(--type-body-sm); font-weight: 620; color: var(--on-surface-variant); }
   .wbv2-bank-slot-numeric { display: grid; grid-template-columns: minmax(0, 1fr) minmax(100px, 0.42fr); gap: 8px; }
@@ -252,8 +276,9 @@
   .wbv2-board-note { margin: 8px 0 0; font-size: var(--type-body-sm); color: var(--on-info-container); background: var(--info-container); border-radius: var(--shape-md); padding: 8px 12px; }
 
   /* 5. 演草、手写图附件、L0 口诀与答题节奏 */
-  .wbv2-workdesk, .wbv2-lateral-bar { margin-top: 8px; display: grid; gap: 8px; }
-  .wbv2-scratch-drawer { padding: 10px 12px; border-radius: var(--shape-lg); background: var(--surface-container-low); border: 1px solid var(--outline-variant); }
+  .wbv2-workdesk { margin-top: 8px; display: grid; gap: 8px; }
+  .wbv2-scratch-drawer { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--shape-lg); background: var(--surface-container-low); border: 1px solid var(--outline-variant); }
+  .wbv2-scratch-head { display: flex; align-items: center; gap: 6px; }
   .wbv2-attach { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--outline-variant); }
   .wbv2-attach-title { font-size: var(--type-meta); font-weight: 600; color: var(--on-surface-variant); display: inline-flex; align-items: center; gap: 6px; }
   .wbv2-attach-title svg { width: 15px; height: 15px; }

@@ -10,16 +10,48 @@ export interface CommandPaletteItem {
   readonly subtitle: string;
   readonly href: string;
 }
-const KIND_LABELS: Record<string, string> = {
-  textbook: '教材',
-  concept: '概念',
-  classroom: '课堂',
-  paper: '试卷',
-  question: '题目',
-  material: '材料',
-  mistake: '错题',
-  action: '快捷',
+export const KIND_LABELS: Readonly<Record<string, string>> = {
+  textbook: '教材', concept: '概念', classroom: '课堂', paper: '试卷',
+  question: '题目', material: '材料', mistake: '错题', note: '笔记', action: '快捷',
 };
+const LATEX_SYMBOLS: Readonly<Record<string, string>> = {
+  times: '×', cdot: '·', div: '÷', pm: '±', mp: '∓', le: '≤', leq: '≤', ge: '≥', geq: '≥',
+  neq: '≠', ne: '≠', approx: '≈', infty: '∞', pi: 'π', alpha: 'α', beta: 'β', gamma: 'γ',
+  delta: 'δ', Delta: 'Δ', theta: 'θ', lambda: 'λ', mu: 'μ', omega: 'ω', Omega: 'Ω',
+  sum: '∑', int: '∫', to: '→', rightarrow: '→', leftarrow: '←', in: '∈', subset: '⊂',
+};
+const TEX_ESCAPE_RE = new RegExp('\\\\\\\\(?=[A-Za-z()\\[\\]])', 'g');
+
+export function sanitizePaletteLatex(raw: string): string {
+  if (!raw) return '';
+  let text = raw.replace(TEX_ESCAPE_RE, '\\').replace(/\$\$([\s\S]*?)\$\$/g, ' $1 ')
+    .replace(/\\\[([\s\S]*?)\\\]/g, ' $1 ').replace(/\\\(([\s\S]*?)\\\)/g, ' $1 ')
+    .replace(/(?<!\\)\$([^$]+?)(?<!\\)\$/g, ' $1 ')
+    .replace(/(?<!\\)(?:\$\$|\$|\\\(|\\\[)[^$\n]*$/, '');
+  for (let i = 0; i < 3; i += 1) {
+    text = text.replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2')
+      .replace(/\\sqrt\s*\{([^{}]*)\}/g, '√($1)')
+      .replace(/\\(?:text|mathrm|mathbf|mathit|operatorname)\s*\{([^{}]*)\}/g, '$1');
+  }
+  return text.replace(/\\(?:left|right)\b/g, '')
+    .replace(/\\([A-Za-z]+)\b/g, (_, name: string) => LATEX_SYMBOLS[name] ?? '')
+    .replace(/\\[,;:! ]/g, ' ').replace(/\\([${}%&_#])/g, '$1').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function dedupeCommandPaletteItems(items: readonly CommandPaletteItem[]): CommandPaletteItem[] {
+  const seenIds = new Set<string>();
+  const seenConcepts = new Set<string>();
+  return items.filter(item => {
+    if (seenIds.has(item.id)) return false;
+    seenIds.add(item.id);
+    if (item.kind === 'concept') {
+      const key = sanitizePaletteLatex(item.title).toLowerCase();
+      if (key && seenConcepts.has(key)) return false;
+      if (key) seenConcepts.add(key);
+    }
+    return true;
+  });
+}
 const OFFLINE_ITEMS: readonly CommandPaletteItem[] = (
   [
     ['action:listen-only', 'action', '今天只听不考', '切换到只听讲不测验模式', '/today?mode=roam'],
@@ -32,16 +64,8 @@ const OFFLINE_ITEMS: readonly CommandPaletteItem[] = (
   ] as const
 ).map(([id, kind, title, subtitle, href]) => ({ id, kind, title, subtitle, href }));
 
-export function CommandPalette({
-  open,
-  onClose,
-  onNavigate,
-  onAction,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onNavigate: (href: string) => void;
-  onAction?: (id: string) => void;
+export function CommandPalette({ open, onClose, onNavigate, onAction }: {
+  open: boolean; onClose: () => void; onNavigate: (href: string) => void; onAction?: (id: string) => void;
 }) {
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<readonly CommandPaletteItem[]>(OFFLINE_ITEMS);
@@ -67,7 +91,7 @@ export function CommandPalette({
     const timer = window.setTimeout(
       () => {
         void api<{ items: CommandPaletteItem[] }>(`/bus/query?q=${encodeURIComponent(query)}`, { signal: ctrl.signal })
-          .then(res => !ctrl.signal.aborted && setItems(res.items.length ? res.items : fallback()))
+          .then(res => !ctrl.signal.aborted && setItems(res.items.length ? dedupeCommandPaletteItems(res.items) : fallback()))
           .catch(() => !ctrl.signal.aborted && setItems(fallback()));
       },
       query ? 120 : 0,
@@ -109,39 +133,31 @@ export function CommandPalette({
       <div className="cmd-palette" role="dialog" aria-modal="true" aria-label="全局命令面板">
         <div className="cmd-palette-input-row">
           <input
-            ref={inputRef}
-            className="cmd-palette-input"
-            type="search"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="cmd-palette-listbox"
-            aria-activedescendant={items[active] ? `cmd-opt-${active}` : undefined}
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="搜索教材、课堂、概念、试卷或快捷操作…"
-            aria-label="搜索命令与学习对象"
+            ref={inputRef} className="cmd-palette-input" type="search" role="combobox" aria-expanded="true"
+            aria-controls="cmd-palette-listbox" aria-activedescendant={items[active] ? `cmd-opt-${active}` : undefined}
+            value={query} onChange={e => setQuery(e.target.value)} onKeyDown={onKeyDown}
+            placeholder="搜索教材、课堂、概念、试卷或快捷操作…" aria-label="搜索命令与学习对象"
           />
           <kbd className="cmd-palette-kbd">Esc</kbd>
         </div>
         <ul ref={listRef} id="cmd-palette-listbox" className="cmd-palette-list" role="listbox">
-          {items.map((item, idx) => (
-            <li
-              id={`cmd-opt-${idx}`}
-              key={item.id}
-              role="option"
-              aria-selected={idx === active}
-              className={idx === active ? 'cmd-palette-item is-active' : 'cmd-palette-item'}
-              onMouseEnter={() => setActive(idx)}
-              onClick={() => pick(item)}
-            >
-              <span className="cmd-palette-kind">{KIND_LABELS[item.kind] ?? item.kind}</span>
-              <span className="cmd-palette-copy">
-                <strong>{item.title}</strong>
-                <small>{item.subtitle}</small>
-              </span>
-            </li>
-          ))}
+          {items.map((item, idx) => {
+            const title = sanitizePaletteLatex(item.title) || item.title;
+            const subtitle = sanitizePaletteLatex(item.subtitle);
+            return (
+              <li
+                id={`cmd-opt-${idx}`} key={item.id} role="option" aria-selected={idx === active}
+                className={idx === active ? 'cmd-palette-item is-active' : 'cmd-palette-item'}
+                onMouseEnter={() => setActive(idx)} onClick={() => pick(item)}
+              >
+                <span className="cmd-palette-kind">{KIND_LABELS[item.kind] ?? item.kind}</span>
+                <span className="cmd-palette-copy">
+                  <strong>{title}</strong>
+                  {subtitle && subtitle !== title && <small>{subtitle}</small>}
+                </span>
+              </li>
+            );
+          })}
           {!items.length && <li className="cmd-palette-empty">暂无匹配项，可按 Esc 关闭或尝试其他关键词。</li>}
         </ul>
       </div>

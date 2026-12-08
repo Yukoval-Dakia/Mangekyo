@@ -102,33 +102,21 @@ function OriginalsOverview({ materials, onNavigate, vocabCues,
 function TextbooksAndNotesPanel({
   materials, onNavigate, onOpenTextbookAccess, expandOriginals,
 }: {
-  readonly materials: readonly Material[];
-  readonly onNavigate: (href: string) => void;
-  readonly onOpenTextbookAccess?: (() => void) | undefined;
-  readonly expandOriginals: boolean;
+  readonly materials: readonly Material[]; readonly onNavigate: (href: string) => void;
+  readonly onOpenTextbookAccess?: (() => void) | undefined; readonly expandOriginals: boolean;
 }) {
   const vocabCues = useResource<{ cues: Record<string, VocabCueReading> }>(
-    materials.length
-      ? `/materials/vocab-cues?ids=${materials.map(m => encodeURIComponent(m.id)).join(',')}`
-      : null,
+    materials.length ? `/materials/vocab-cues?ids=${materials.map(m => encodeURIComponent(m.id)).join(',')}` : null,
   );
   return (
     <div className="mv2-stack">
       <section aria-label="活教材架">
         <Suspense fallback={<LoadingIndicator label="正在打开教材…" />}>
-          <StudioTextbooks
-            editor={false}
-            openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))}
-            embedded
-          />
+          <StudioTextbooks editor={false} embedded openAccess={() => (onOpenTextbookAccess ? onOpenTextbookAccess() : onNavigate('/textbooks/page'))} />
         </Suspense>
       </section>
-      <Disclosure
-        key={expandOriginals ? 'originals-open' : 'originals-fold'}
-        variant="card"
-        defaultOpen={expandOriginals}
-        summary={`原件与笔记（${materials.length} 份原件）`}
-      >
+      <Disclosure key={expandOriginals ? 'originals-open' : 'originals-fold'} variant="card" defaultOpen={expandOriginals}
+        summary={`原件与笔记（${materials.length} 份原件）`}>
         <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
       </Disclosure>
     </div>
@@ -172,25 +160,15 @@ export function MaterialsPage({
     <MaterialsSurface
       syncUrl historyMode="push" onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
       bankProps={{ onCiteToCompanion: handleBankCite, ...(onPracticeQuestion ? { onPracticeQuestion } : {}), onNavigate }}
-      renderBundle={() => (
-        <ConceptBundleView
-          materials={materials} settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
-        />
-      )}
+      renderBundle={() => <ConceptBundleView materials={materials} settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial} />}
       renderGraph={() => (
-        <KnowledgeGraphView
-          settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
-          onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite} focusNodeId={focusNodeId}
-        />
+        <KnowledgeGraphView settings={settings} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
+          onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite} focusNodeId={focusNodeId} />
       )}
       renderTextbooks={() => (
-        <TextbooksAndNotesPanel
-          materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess} expandOriginals={expandOriginals}
-        />
+        <TextbooksAndNotesPanel materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess} expandOriginals={expandOriginals} />
       )}
-      renderPapers={() => (
-        <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>
-      )}
+      renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
       renderMemorize={() => <VocabLibraryPanel onNavigate={onNavigate} />}
     />
   );

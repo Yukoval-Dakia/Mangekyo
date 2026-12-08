@@ -9,12 +9,12 @@ import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { QuestionContext } from '../reading-drawer.tsx';
 import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBankAnswerRow } from '../shared/safe-values.ts';
-import { setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
+import { PEN_SCRATCH_STATE_EVENT, setDeskLensSpoilerShield, togglePenScratchLayer } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
-import { LateralIntuitionBar, MasterCraftPanel } from './MasterCraftPanel.tsx';
+import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
@@ -40,6 +40,36 @@ const HINT_RUNGS = [
   { key: 'l2', level: 'hint_l2', button: '查看 L2 关键步骤', heading: 'L2 关键步骤' },
   { key: 'solution', level: 'solution', button: '查看 L3 完整解答', heading: 'L3 完整解答' },
 ] as const;
+
+export type ObjectiveChoice = { readonly label: string; readonly text: string };
+const CHOICE_LINE_RE = /^\s*(?:[（(]([A-H])[)）]|([A-H])\s*[.、．)）:：])\s*(.+)$/;
+const INLINE_CHOICE_RE = /(?:^|[^A-Za-z0-9_$])([A-F])[.、．)）]\s*/g;
+const isSeqChoices = (items: readonly ObjectiveChoice[]) =>
+  items.length >= 2 && items.every((item, i) => item.label.charCodeAt(0) === 65 + i);
+
+export function parseObjectiveChoices(prompt: string): readonly ObjectiveChoice[] {
+  const lines = prompt.split(/\r?\n/).reduce<ObjectiveChoice[]>((acc, line) => {
+    const m = CHOICE_LINE_RE.exec(line);
+    const label = (m?.[1] ?? m?.[2] ?? '').toUpperCase();
+    const text = (m?.[3] ?? '').trim();
+    if (text && (acc.length || label === 'A')) acc.push({ label, text });
+    return acc;
+  }, []);
+  if (isSeqChoices(lines)) return lines;
+  const hits = [...prompt.matchAll(INLINE_CHOICE_RE)].filter(
+    m => ((prompt.slice(0, m.index).match(/(?<!\\)\$/g) ?? []).length % 2) === 0,
+  );
+  const start = hits.findIndex(m => m[1] === 'A');
+  const inline: ObjectiveChoice[] = [];
+  for (let i = start; start >= 0 && i < hits.length; i += 1) {
+    const curr = hits[i]!;
+    if (curr[1]!.charCodeAt(0) !== 65 + inline.length) break;
+    const text = prompt.slice(curr.index + curr[0].length, hits[i + 1]?.index ?? prompt.length).trim();
+    if (!text) return [];
+    inline.push({ label: curr[1]!, text });
+  }
+  return isSeqChoices(inline) ? inline : [];
+}
 
 const excerptOf = (prompt: string, max = 60) => {
   const flat = prompt.replace(/\s+/g, ' ').trim();
@@ -330,11 +360,25 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
     paperId, paperRev, index, total, question, answer, onAnswer, feedback, assessment,
     attemptId, attemptRev, submitted, disabled, onCite, hideSharedMaterial = false, scratch = '',
   } = props;
-  const [scratchOpen, setScratchOpen] = useState(false);
+  const [scratchMode, setScratchMode] = useState<'closed' | 'text' | 'pen'>('closed');
   const [stemMarks, setStemMarks] = useState<readonly MarkedSpan[]>([]);
   const [flashShared, setFlashShared] = useState(false);
   const sharedRef = useRef<HTMLElement | null>(null);
+  const selectScratchMode = (next: 'closed' | 'text' | 'pen') => {
+    setScratchMode(next);
+    if (typeof window !== 'undefined') togglePenScratchLayer(next === 'pen');
+  };
   useEffect(() => { setStemMarks([]); }, [question.id, attemptId, paperRev]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPen = (e: Event) => {
+      const open = Boolean((e as CustomEvent<{ open?: boolean }>).detail?.open);
+      setScratchMode(prev => (open ? 'pen' : prev === 'pen' ? 'closed' : prev));
+    };
+    window.addEventListener(PEN_SCRATCH_STATE_EVENT, onPen);
+    return () => window.removeEventListener(PEN_SCRATCH_STATE_EVENT, onPen);
+  }, []);
+  useEffect(() => { if (submitted && scratchMode === 'pen') selectScratchMode('closed'); }, [submitted, scratchMode]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(submitted
@@ -350,6 +394,10 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
   const schemaSlots = question.kind === 'bank' && Array.isArray(question.responseSchema)
     ? extractBankSchemaSlots(question.responseSchema).slots : [];
   const codeQuestion = useMemo(() => detectCodeQuestion(question), [question]);
+  const objectiveChoices = useMemo(
+    () => (question.kind === 'exact' ? parseObjectiveChoices(question.prompt) : []),
+    [question.kind, question.prompt],
+  );
   const isStructuredBank = isStructuredBankSchema(schemaSlots);
   const topologyInputs = question.kind === 'bank' ? question.topologyInputs : undefined;
   const topologyInteraction = question.kind === 'bank' ? question.interaction : undefined;
@@ -488,7 +536,7 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
         <DignityPivotBar
           context="workbook" itemId={question.id} title={qLabel} prompt={question.prompt}
           draft={answer.trim() || scratch.trim()} paperId={paperId} paperRev={paperRev ?? 1}
-          disabled={Boolean(disabled)} onDefer={props.onDefer} onOpenPenScratch={() => setScratchOpen(true)}
+          disabled={Boolean(disabled)} hidePenScratch onDefer={props.onDefer}
           onPromptCompanion={onCite ? ({ label, prompt }) => onCite(makeCite(`${qLabel} · ${label}`, prompt, label)) : undefined}
         />
       )}
@@ -520,9 +568,24 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
               disabled={Boolean(disabled)} onAnswer={onAnswer} />
           ) : !(isStructuredBank && artifact) ? (
             <div className="wbv2-answer">
+              {objectiveChoices.length >= 2 && (
+                <div className="wbv2-choices" role="radiogroup" aria-label="选择题选项">
+                  {objectiveChoices.map(choice => {
+                    const selected = answer.trim().toUpperCase() === choice.label;
+                    return (
+                      <button key={choice.label} type="button" role="radio" aria-checked={selected} className="wbv2-choice"
+                        data-selected={selected || undefined} disabled={disabled} onClick={() => onAnswer(question.id, choice.label)}>
+                        <span className="wbv2-choice-key">{choice.label}</span>
+                        <span className="wbv2-choice-text"><MathText text={foldTexEscapes(choice.text)} /></span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {question.kind === 'numeric' || question.kind === 'exact'
                 ? <input type="text" inputMode={question.kind === 'numeric' ? 'decimal' : undefined} value={answer} disabled={disabled}
-                    placeholder="写下你的答案" onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
+                    placeholder={objectiveChoices.length >= 2 ? '可直接点选上方选项，或手工输入答案' : '写下你的答案'}
+                    onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
                 : <textarea rows={4} value={answer} disabled={disabled} placeholder="写下你的解答过程与答案"
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="解答" />}
               {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
@@ -539,17 +602,23 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             <QuestionAttachmentUploader itemId={question.id} disabled={disabled} controller={props.attachmentController}
               renderToolbar={({ count, openPicker }) => (
                 <div className="wbv2-desk-bar" role="toolbar" aria-label="作答辅助工具">
-                  <Button variant={scratchOpen ? 'tonal' : 'outlined'} size="sm" aria-expanded={scratchOpen}
-                    onClick={() => setScratchOpen(o => !o)}>演草纸{scratchLen ? `（${scratchLen} 字）` : ''}</Button>
+                  <Button variant={scratchMode !== 'closed' ? 'tonal' : 'outlined'} size="sm" aria-expanded={scratchMode !== 'closed'}
+                    onClick={() => selectScratchMode(scratchMode === 'closed' ? 'text' : 'closed')}>
+                    {scratchMode === 'pen' ? '关闭手写草稿' : '草稿纸'}{scratchLen ? `（${scratchLen} 字）` : ''}
+                  </Button>
                   <Button variant="outlined" size="sm" disabled={disabled} onClick={openPicker}
                     title="拍照上传或直接按 ⌘/Ctrl+V 粘贴手写过程图">
                     {count > 0 ? `手写过程图（${count}）` : '附手写图 / 粘贴'}
                   </Button>
-                  <span className="wbv2-desk-note">演草仅存本机 · 手写图随卷提交</span>
+                  <span className="wbv2-desk-note">草稿仅存本机 · 手写图随卷提交</span>
                 </div>
               )} />
-            {scratchOpen && (
+            {scratchMode === 'text' && (
               <div className="wbv2-scratch-drawer">
+                <div className="wbv2-scratch-head" role="group" aria-label="草稿模式切换">
+                  <Button variant="tonal" size="sm" aria-pressed="true" onClick={() => selectScratchMode('text')}>文本演草</Button>
+                  <Button variant="outlined" size="sm" aria-pressed="false" onClick={() => selectScratchMode('pen')}>手写草稿</Button>
+                </div>
                 <textarea rows={3} maxLength={4000} value={scratch} disabled={disabled} aria-label="本题演草纸"
                   placeholder="随手推演、列式或记疑点，不计入正式作答（仅保存在这台电脑上）…"
                   onChange={e => props.onScratchChange?.(e.currentTarget.value)} />
@@ -567,9 +636,6 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             <HintLadderDisclosure paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id} ladder={hintLadder}
               disabled={Boolean(disabled)} />
           )}
-          <LateralIntuitionBar paperId={paperId} paperRev={paperRev ?? 1} itemId={question.id}
-            questionTitle={excerptOf(question.prompt, 40)} disabled={Boolean(disabled)}
-            onRequestLateral={({ label, prompt }) => onCite?.(makeCite(label, prompt, `换个视角看·${label}`))} />
         </>
       ) : (
         <>

@@ -41,13 +41,8 @@ export type StructuredSharedMaterialBlock = {
   readonly source: StructuredMaterialSource | null;
 };
 export type StructuredBlock =
-  | StructuredTextBlock
-  | StructuredFormulaBlock
-  | StructuredTableBlock
-  | StructuredImageBlock
-  | StructuredInteractionBlock
-  | StructuredListBlock
-  | StructuredReferenceBlock;
+  | StructuredTextBlock | StructuredFormulaBlock | StructuredTableBlock | StructuredImageBlock
+  | StructuredInteractionBlock | StructuredListBlock | StructuredReferenceBlock;
 export type StructuredPart = {
   readonly id: string;
   readonly rev: number;
@@ -75,12 +70,7 @@ export type SharedMaterialPiece = {
 export type StructureMaterialInput =
   | { readonly kind: 'asset'; readonly asset: QuestionAsset; readonly title: string | null }
   | { readonly kind: 'pieces'; readonly pieces: readonly SharedMaterialPiece[] };
-export type StructurePartInput = {
-  readonly id: string;
-  readonly rev: number;
-  readonly order: number;
-  readonly label: string;
-  readonly title: string;
+export type StructurePartInput = Omit<StructuredPart, 'prompt' | 'blocks' | 'status'> & {
   readonly asset: QuestionAsset;
   readonly status?: string | undefined;
 };
@@ -115,27 +105,21 @@ export const partOrderFromScope = (scope: string): number | null => {
   return match ? Number(match[1]) : null;
 };
 
-export const anchorSentences = (paragraphAnchor: string, text: string): readonly { readonly anchor: string; readonly text: string }[] =>
-  text
-    .split(sentenceDelimiter)
-    .filter(Boolean)
-    .map((piece, i) => ({ anchor: `${paragraphAnchor}s${i + 1}`, text: piece }));
-
 const makeParagraph = (
   number: number,
   text: string,
   sentences?: readonly { readonly anchor: string; readonly text: string }[],
 ): StructuredParagraph => {
   const anchor = `p${String(number).padStart(2, '0')}`;
-  return { number, text, anchor, sentences: sentences ?? anchorSentences(anchor, text) };
+  return {
+    number, text, anchor,
+    sentences: sentences ?? text.split(sentenceDelimiter).filter(Boolean).map((piece, i) => ({ anchor: `${anchor}s${i + 1}`, text: piece })),
+  };
 };
 
 export const numberParagraphs = (text: string): readonly StructuredParagraph[] =>
-  normalizeStoredText(text)
-    .replace(/\r\n?/g, '\n')
-    .split(/\n{2,}/)
-    .map(piece => piece.replace(/\s*\n\s*/g, '').trim())
-    .filter(Boolean)
+  normalizeStoredText(text).replace(/\r\n?/g, '\n').split(/\n{2,}/)
+    .map(piece => piece.replace(/\s*\n\s*/g, '').trim()).filter(Boolean)
     .map((body, i) => makeParagraph(i + 1, body));
 
 function groupBlocksByParent(blocks: readonly Block[], rootId?: string) {
@@ -204,20 +188,19 @@ export function structuredBlocks(
   return children(null);
 }
 
+const makePart = (p: Omit<StructuredPart, 'status'> & { readonly status?: string | undefined }): StructuredPart => ({
+  id: p.id, rev: p.rev, label: p.label, order: p.order, title: p.title, prompt: p.prompt, blocks: p.blocks,
+  ...compact({ status: p.status || undefined }),
+});
+
 export function buildQuestionStructure(input: BuildQuestionStructureInput): QuestionStructure {
   const { asset } = input;
   const parts: StructuredPart[] = [...(input.parts ?? [])]
     .sort((a, b) => a.order - b.order)
     .slice(0, maxParts)
-    .map(p => ({
-      id: p.id,
-      rev: p.rev,
-      label: p.label,
-      order: p.order,
-      title: normalizeStoredText(p.title),
-      prompt: promptOf(p.asset),
-      blocks: structuredBlocks(p.asset),
-      ...compact({ status: p.status || undefined }),
+    .map(p => makePart({
+      id: p.id, rev: p.rev, label: p.label, order: p.order,
+      title: normalizeStoredText(p.title), prompt: promptOf(p.asset), blocks: structuredBlocks(p.asset), status: p.status,
     }));
   return {
     version: questionStructureVersion,
@@ -258,15 +241,9 @@ export function groupQuestionBank(rows: readonly StructureBankRow[]): GroupQuest
       structure: row.structure
         ? {
             ...row.structure,
-            parts: parts.map((p, i) => ({
-              id: p.id,
-              rev: p.rev,
-              order: i + 1,
-              label: partLabel(p.prompt, i + 1),
-              title: p.title,
-              prompt: p.prompt,
-              blocks: p.structure?.blocks ?? [],
-              ...compact({ status: p.status || undefined }),
+            parts: parts.map((p, i) => makePart({
+              id: p.id, rev: p.rev, order: i + 1, label: partLabel(p.prompt, i + 1),
+              title: p.title, prompt: p.prompt, blocks: p.structure?.blocks ?? [], status: p.status,
             })),
           }
         : null,
@@ -275,10 +252,31 @@ export function groupQuestionBank(rows: readonly StructureBankRow[]): GroupQuest
   return { rows: kept, groups, groupedIds };
 }
 
+const MATH_SPAN_RE = new RegExp(
+  '(?<!\\\\)(?:\\$\\$(?:\\\\[\\s\\S]|(?!\\$\\$)[\\s\\S])+?\\$\\$|\\$(?!\\$)(?:\\\\.|[^$\\\\])+\\$|' +
+    '\\\\\\[(?:\\\\[\\s\\S]|(?!\\\\\\])[\\s\\S])+?\\\\\\]|\\\\\\((?:\\\\[\\s\\S]|(?!\\\\\\))[\\s\\S])+?\\\\\\))',
+  'g',
+);
+
+export function truncateSafeMath(text: string, limit: number): string {
+  const value = text.replace(/\s+/g, ' ').trim();
+  if (limit <= 0) return '';
+  if (value.length <= limit) return value;
+  for (const match of value.matchAll(MATH_SPAN_RE)) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start >= limit) break;
+    if (end > limit) {
+      const prefix = start > 0 ? value.slice(0, start).trimEnd() : '';
+      return prefix ? `${prefix}…` : end < value.length ? `${value.slice(0, end)}…` : value;
+    }
+  }
+  return `${value.slice(0, limit).trimEnd()}…`;
+}
+
 export function backgroundSummary(structure: QuestionStructure | null, limit = 120): string {
   if (!structure) return '';
   const material = structure.sharedMaterial?.paragraphs.map(p => p.text).join('');
   const stem = structure.blocks.flatMap(b => (b.kind === 'text' ? [b.text] : [])).join(' ');
-  const value = (material || stem || structure.prompt).replace(/\s+/g, ' ').trim();
-  return value.length > limit ? `${value.slice(0, limit)}…` : value;
+  return truncateSafeMath(material || stem || structure.prompt, limit);
 }

@@ -207,12 +207,18 @@ export function WorkbookBottomDock({
       {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">交卷回执待确认，重试会发送同一次作答。</p>}
       {watermarkNotice}
       <FloatingToolbar ariaLabel="做题操作" className="wbv2-floating-submit">
+        {total > 1 && (
+          <Button variant="text" size="sm" disabled={index <= 0} onClick={() => onGo(index - 1, true)} aria-label="上一题">‹ 上一题</Button>
+        )}
+        {total > 1 && (
+          <span className="wbv2-dock-pos tnum" aria-label={`第 ${index + 1} 题，共 ${total} 题`}>{index + 1} / {total}</span>
+        )}
+        {index < total - 1 && <Button variant="tonal" size="sm" onClick={() => onGo(index + 1, true)}>下一题 ›</Button>}
         {currentId && !frozen && (
           <Button variant={flagged ? 'danger' : 'text'} size="sm" aria-pressed={flagged} onClick={() => onToggleFlag(currentId)}>
             {flagged ? '取消存疑' : '存疑'}
           </Button>
         )}
-        {index < total - 1 && <Button variant="tonal" size="sm" onClick={() => onGo(index + 1, true)}>下一题 ›</Button>}
         <Button variant="filled" loading={busy} disabled={submissionBlocked || preSubmitOpen} onClick={onBeginSubmit}>
           {busy ? '交卷中…' : frozen ? '重试交卷' : '交卷'}
         </Button>

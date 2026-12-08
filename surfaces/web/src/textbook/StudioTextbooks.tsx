@@ -72,8 +72,8 @@ function BookCard({ page }: { page: ShelfPage }) {
 }
 
 export default function StudioTextbooks({
-  editor, openGoal,
-}: { editor: boolean; openAccess?: () => void; embedded?: boolean; openGoal?: () => void }) {
+  editor, openGoal, active = true,
+}: { editor: boolean; openAccess?: () => void; embedded?: boolean; openGoal?: () => void; active?: boolean }) {
   const index = useResource<Shelf>(editor ? '/textbooks' : '/textbooks?shelf=1');
   const [sheet, setSheet] = useState(false);
   const [title, setTitle] = useState('');
@@ -86,33 +86,42 @@ export default function StudioTextbooks({
   const intent = useRef<{ key: string; id: string } | null>(null);
   const kicked = useRef(false);
   const shelf = index.data;
-  const poll = Boolean(!editor && shelf?.enabled && shelf.hasLearningBasis);
+  const hasActiveBgJob = bgJob?.status === 'running';
+  const progress =
+    shelf?.enabled !== false && shelf?.preparing?.title?.trim() && SOURCES[shelf.preparing.reason] ? shelf.preparing : null;
 
   useEffect(() => {
-    if (!poll) return;
-    if (!shelf?.pages.length && !shelf?.preparing && !kicked.current) {
-      kicked.current = true;
-      void api('/research/maintenance/run?automatic=1', { method: 'POST' }).catch(() => undefined);
+    if (!active || editor || !shelf?.enabled || !shelf.hasLearningBasis || shelf.pages.length || progress || hasActiveBgJob || kicked.current) {
+      return;
     }
-    const ms = shelf?.preparing || !shelf?.pages.length ? 2_000 : 10_000;
-    const timer = window.setInterval(() => { if (!document.hidden) index.reload(); }, ms);
-    return () => window.clearInterval(timer);
-  }, [poll, Boolean(shelf?.preparing), Boolean(shelf?.pages.length)]);
+    kicked.current = true;
+    let alive = true;
+    void api('/research/maintenance/run?automatic=1', { method: 'POST' })
+      .then(() => { if (alive) index.reload(); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [active, editor, shelf?.enabled, shelf?.hasLearningBasis, Boolean(shelf?.pages.length), Boolean(progress), hasActiveBgJob]);
 
   useEffect(() => {
-    if (editor) return;
+    if (!active || editor || !progress) return;
+    const timer = window.setInterval(() => { if (!document.hidden) index.reload(); }, 2_000);
+    return () => window.clearInterval(timer);
+  }, [active, editor, Boolean(progress)]);
+
+  useEffect(() => {
+    if (!active || editor) return;
     const ctrl = new AbortController();
     listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, ctrl.signal).then(jobs => {
-      const active = !ctrl.signal.aborted ? jobs[0] : undefined;
-      if (!active) return;
-      setBgJob(active);
-      return subscribeDurableJobEvents<GenerateTextbookResponse>(active.id, undefined, ctrl.signal, 0).then(
+      const activeJob = !ctrl.signal.aborted && jobs[0]?.status === 'running' ? jobs[0] : null;
+      if (!activeJob) { if (!ctrl.signal.aborted) setBgJob(null); return; }
+      setBgJob(activeJob);
+      return subscribeDurableJobEvents<GenerateTextbookResponse>(activeJob.id, undefined, ctrl.signal, 0).then(
         () => { if (!ctrl.signal.aborted) { setBgJob(null); index.reload(); } },
         () => { if (!ctrl.signal.aborted) setBgJob(null); },
       );
     }).catch(() => {});
     return () => ctrl.abort();
-  }, [editor]);
+  }, [active, editor]);
 
   async function submit(kind: 'generate' | 'note', topic: string, conceptId?: string) {
     if (busy || (!topic.trim() && !conceptId)) return;
@@ -150,7 +159,6 @@ export default function StudioTextbooks({
   const visible = pages.filter(p => !activeFilter || subjectOf(p) === activeFilter || FORMS[p.form ?? 'note'] === activeFilter);
   const groups = Map.groupBy(visible, subjectOf);
   const grouped = groups.size > 1 || (!activeFilter && visible.some(p => Boolean(p.subject?.trim())));
-  const progress = shelf?.preparing;
   const bgTopic = typeof bgJob?.input?.topic === 'string' ? bgJob.input.topic.trim() : '';
   const preparingCard = progress && (
     <article className="m3-card tb-book-card tb-spine-0" role="status">
@@ -173,7 +181,7 @@ export default function StudioTextbooks({
         </button>
       </header>
       <ReadState resource={index} />
-      {bgJob && !busy && (
+      {hasActiveBgJob && !busy && (
         <p role="status" className="tb-shelf-status">后台正在撰写章节{bgTopic ? `「${bgTopic}」` : ''}，完成后会自动刷新书架…</p>
       )}
       {filters.length >= 2 && (

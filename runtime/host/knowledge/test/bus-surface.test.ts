@@ -7,6 +7,11 @@ const FORBIDDEN = ['expected', 'gradingKey', 'rubric', 'solution', 'assessment_c
 const Q_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 const TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
 const REV_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAX';
+const ARCH_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAY';
+const PHANTOM_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAZ';
+const LIVE_BASIS_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB0';
+const VALID_TB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
+const MERGED_CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
 
 function fakeDb(facts: readonly StoredFact[]): Db {
   const byId = new Map(facts.map(f => [f.id, f]));
@@ -77,5 +82,50 @@ describe('bus-surface spoiler stripping & query ranking', () => {
       { id: '2', kind: 'textbook', title: '导数', subtitle: '', href: '/b', score: 1 },
     ], '导数');
     expect(ranked[0]?.id).toBe('2');
+  });
+
+  it('filters archived textbooks, broken-basis phantom textbooks, and merged concepts from bus query & preview', async () => {
+    const db = fakeDb([
+      { id: LIVE_BASIS_ID, type: 'activity.textMaterial', rev: 1, data: { title: '力学原件' } },
+      { id: REV_ID, type: 'activity.textMaterial', rev: 1, retracted: true, data: { title: '已撤回原件' } },
+      {
+        id: VALID_TB_ID,
+        type: 'content.textbookPage',
+        rev: 1,
+        data: {
+          title: '牛顿力学活教材',
+          summary: '有效依据的教材',
+          basis: [{ id: LIVE_BASIS_ID, rev: 1, epoch: '1', type: 'activity.textMaterial' }],
+        },
+      },
+      {
+        id: ARCH_TB_ID,
+        type: 'content.textbookPage',
+        rev: 2,
+        data: { title: '牛顿力学归档旧章', summary: '已归档', archived: true },
+      },
+      {
+        id: PHANTOM_TB_ID,
+        type: 'content.textbookPage',
+        rev: 1,
+        data: {
+          title: '牛顿力学幻影教材',
+          summary: '依据已撤回',
+          basis: [{ id: REV_ID, rev: 1, epoch: '1', type: 'activity.textMaterial' }],
+        },
+      },
+      {
+        id: MERGED_CONCEPT_ID,
+        type: 'content.asset',
+        rev: 1,
+        data: { kind: 'concept', title: '牛顿力学旧概念', merged_into: Q_ID },
+      },
+    ]);
+
+    const res = await queryBusSurface(db, '牛顿力学', 16);
+    expect(res.items.map(i => i.id)).toEqual([VALID_TB_ID]);
+    expect(await resolveBusPreview(db, ARCH_TB_ID)).toEqual({ hidden: true, reason: 'not_found' });
+    expect(await resolveBusPreview(db, PHANTOM_TB_ID)).toEqual({ hidden: true, reason: 'not_found' });
+    expect((await resolveBusPreview(db, VALID_TB_ID)).hidden).toBe(false);
   });
 });
