@@ -423,12 +423,12 @@
     font-family: var(--font-mono); font-size: 13.5px; line-height: 1.58; overflow-x: auto; white-space: pre;
   }
   .wbv2-code-textarea { min-height: 168px; tab-size: 2; resize: vertical; }
-  .wbv2-code-stderr { color: var(--on-error-container); max-height: 180px; font-size: 12px; }
+  .wbv2-code-stderr { color: var(--on-surface-variant); max-height: 180px; font-size: 12px; }
   .wbv2-code-zone { padding: 12px 14px; border-radius: var(--shape-md); background: var(--surface-container-low); display: grid; gap: 8px; }
   .wbv2-code-zone h4 { margin: 0; font-size: var(--type-body); font-weight: 680; }
   .wbv2-code-zone--qualitative { border: 1px dashed var(--outline-variant); background: transparent; }
   .wbv2-code-missing { margin: 0; padding: 8px 11px; border-radius: var(--shape-sm); font-size: var(--type-meta); background: var(--tertiary-container); color: var(--on-tertiary-container); }
-  .wbv2-code-error-box { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--shape-md); background: var(--error-container); }
+  .wbv2-code-error-box { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--shape-md); background: var(--surface-container-lowest); }
   .wbv2-code-item { display: grid; gap: 5px; padding: 9px 11px; border-radius: var(--shape-md); background: var(--surface-container-lowest); }
   .wbv2-pitfall-strip, .wbv2-pitfalls {
     display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--shape-lg);
