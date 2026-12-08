@@ -244,18 +244,17 @@ export const readVocabEncounterSchedules = async (tx: ReadTransaction, options?:
 async function readVocabDecks(tx: ReadTransaction, read: ReadContext, day: string, options?: ScheduleOpts) {
   const schedules = await readVocabEncounterSchedules(tx, options);
   return (await readVocabDeckBlocks(tx, read)).map(({ id, rev, deck, entries }) => {
+    const deckKind = classifyMemorizeDeck(entries);
     let learned = 0;
     let dueCount = 0;
     for (const e of entries) {
       const s = schedules.get(vocabStudyKey(e.lang, e.head));
-      if ((s?.level ?? 0) >= 2) learned += 1;
+      if ((s?.level ?? 0) >= (deckKind === 'qa' ? 2 : 1)) learned += 1;
       if (!s || isVocabScheduleDue(s, day)) dueCount += 1;
     }
     return {
       id, rev, title: deck.title, lang: deck.lang, entryCount: deck.entryCount, mediaCount: deck.mediaCount, enabled: deck.enabled,
-      deckKind: classifyMemorizeDeck(entries), learned, dueCount,
-      hasAudio: deck.mediaManifest.some(m => m.kind === 'audio'),
-      hasExamples: entries.some(e => e.example !== undefined),
+      deckKind, learned, dueCount, hasAudio: deck.mediaManifest.some(m => m.kind === 'audio'), hasExamples: entries.some(e => e.example !== undefined),
     };
   });
 }

@@ -72,6 +72,79 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
     }, { postgres: false });
   }, 20_000);
 
+  it('MAN-114: 导入词书 2 对 2 错完成复习后，overview.learned 如实计为 2', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const host = studioHost(db);
+      const deckId = factId(stableId('vocab-deck', 'man114-learned'));
+      const entries = [
+        { head: 'apple', lang: 'en' as const, gloss: '苹果', mediaKeys: [], tags: [] },
+        { head: 'banana', lang: 'en' as const, gloss: '香蕉', mediaKeys: [], tags: [] },
+        { head: 'cherry', lang: 'en' as const, gloss: '樱桃', mediaKeys: [], tags: [] },
+        { head: 'durian', lang: 'en' as const, gloss: '榴莲', mediaKeys: [], tags: [] },
+      ];
+      await host.lockedTx(tx =>
+        tx.withLearnerWrite(async tick => {
+          await seedStudioFact(tx, tick, deckId, vocabDeckType, {
+            title: 'MAN-114 导入词书', lang: 'en', entryCount: entries.length, mediaCount: 0,
+            enabled: true, importedAt: '2026-12-08T00:00:00.000Z', mediaManifest: [],
+          }, ['storage']);
+          await seedStudioFact(tx, tick, vocabDeckChunkId(String(deckId), 0), vocabDeckChunkType, {
+            deckId: String(deckId), index: 0, entries,
+          }, ['storage']);
+        }),
+      );
+      const noCognition = {
+        derive: async () => ({ kind: 'failed' as const, reason: 'test cognition unavailable' }),
+        warmup: () => {},
+        close: async () => {},
+      };
+      const memorize = openMemorize(db, { onFactsChanged: async () => {} }, noCognition);
+      for (const [index, entry] of entries.entries()) {
+        await memorize.encounter({
+          requestId: `man114-encounter-${index}`,
+          key: entry.head,
+          lang: entry.lang,
+          day: '2026-12-08',
+          signal: {
+            outcome: index < 2 ? 'correct' : 'incorrect',
+            hintUsed: false,
+            latencyMs: 900,
+            taskMode: 'recognize',
+            sourceOrigin: 'imported',
+          },
+        }, '0');
+      }
+      const overview = await memorize.overview(new URLSearchParams({ day: '2026-12-08' }));
+      expect(overview.decks.find(deck => deck.id === deckId)).toMatchObject({ learned: 2, entryCount: 4 });
+
+      const qaDeckId = factId(stableId('vocab-deck', 'man114-qa-learned'));
+      const qaEntries = [
+        { head: '法拉第电磁感应定律的表达式是什么？', lang: 'zh' as const, gloss: '$E = -n\\frac{d\\Phi}{dt}$', mediaKeys: [], tags: [] },
+        { head: '楞次定律的内容是什么？', lang: 'zh' as const, gloss: '阻碍磁通量变化', mediaKeys: [], tags: [] },
+      ];
+      await host.lockedTx(tx =>
+        tx.withLearnerWrite(async tick => {
+          await seedStudioFact(tx, tick, qaDeckId, vocabDeckType, {
+            title: 'MAN-114 理科问答卡', lang: 'zh', entryCount: qaEntries.length, mediaCount: 0,
+            enabled: true, importedAt: '2026-12-08T00:00:00.000Z', mediaManifest: [],
+          }, ['storage']);
+          await seedStudioFact(tx, tick, vocabDeckChunkId(String(qaDeckId), 0), vocabDeckChunkType, {
+            deckId: String(qaDeckId), index: 0, entries: qaEntries,
+          }, ['storage']);
+        }),
+      );
+      await memorize.encounter({
+        requestId: 'man114-qa-encounter-0',
+        key: qaEntries[0]!.head,
+        lang: 'zh',
+        day: '2026-12-08',
+        signal: { outcome: 'correct', hintUsed: false, latencyMs: 900, taskMode: 'recall', sourceOrigin: 'imported' },
+      }, '0');
+      const qaOverview = await memorize.overview(new URLSearchParams({ day: '2026-12-08' }));
+      expect(qaOverview.decks.find(deck => deck.id === qaDeckId)).toMatchObject({ deckKind: 'qa', learned: 0, entryCount: 2 });
+    }, { postgres: false });
+  }, 25_000);
+
   it('encounter 保留 conceptId/dripId 并写入 fault_microcard 驱动 Today 同构变式回攻', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const memorize = openMemorize(db);

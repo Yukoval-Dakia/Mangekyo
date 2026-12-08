@@ -65,6 +65,13 @@ describe('memorizeDistractors & composeMemorizeSession', () => {
     expect(cards[0]).toMatchObject({ conceptId: 'kc-anti', dripId: 'drip:att1:kc-anti' });
   });
 
+  it('MAN-114: 混合来源词组的标题与理由分别标明总数 8 和阅读/错题命中数 3', () => {
+    const words = Array.from({ length: 8 }, (_, index) => ({ key: `word${index}`, head: `word${index}`, lang: 'en' as const, origin: 'imported' }));
+    const today = projectVocabDeckPractice({ words, contextHits: ['word0 word1 word2'], day: '2026-12-09' });
+    expect(today?.title).toBe('背 8 个词（含 3 个刚在阅读/错题里遇到的）');
+    expect(today?.reason).toBe('3 个词刚出现在你的阅读或错题里。');
+  });
+
   it('5000 词 Today 聚合与会话组卷耗时 < 150ms（消除 O(N²) 干扰项与正则开销）', () => {
     const words = Array.from({ length: 5000 }, (_, i) => ({
       key: `vocab${i}`, head: `vocab${i}`, lang: 'en' as const, origin: 'imported',

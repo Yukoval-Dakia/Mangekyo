@@ -2,7 +2,7 @@ import type { PlanCandidate } from './today.ts';
 import { instant, integer, object, oneOf, text } from './validation.ts';
 
 export type PendingCorrectionItem = {
-  itemId: string; outcome: 'incorrect' | 'partial'; source: 'attempt' | 'rubric' | 'formal'; corrected: boolean; evidenceRef: string;
+  itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric' | 'formal'; corrected: boolean; evidenceRef: string;
 };
 export type PendingCorrectionSource = {
   paperId: string; paperRev: number; attemptId: string; attemptRev: number;
@@ -17,7 +17,7 @@ function parseItem(input: unknown): PendingCorrectionItem {
   if (typeof row.corrected !== 'boolean') throw new Error('订正闭环标记无效。');
   return {
     itemId: text(row.itemId),
-    outcome: oneOf(row.outcome, ['incorrect', 'partial'] as const),
+    outcome: oneOf(row.outcome, ['correct', 'incorrect', 'partial'] as const),
     source: oneOf(row.source, ['attempt', 'rubric', 'formal'] as const),
     corrected: row.corrected,
     evidenceRef: text(row.evidenceRef),
@@ -53,40 +53,34 @@ export function pendingCorrectionSummary(input: unknown): PendingCorrectionSumma
   return { incorrectCount, partialCount, itemIds, attemptId: text(row.attemptId), attemptRev: integer(row.attemptRev, 1, Number.MAX_SAFE_INTEGER) };
 }
 
-function latestAttempt(a: PendingCorrectionSource, b: PendingCorrectionSource) {
+function compareAttempts(a: PendingCorrectionSource, b: PendingCorrectionSource) {
   const at = Date.parse(a.submittedAt) - Date.parse(b.submittedAt);
-  if (at !== 0) return at > 0 ? a : b;
-  if (a.attemptRev !== b.attemptRev) return a.attemptRev > b.attemptRev ? a : b;
-  return a.attemptId > b.attemptId ? a : b;
+  if (at !== 0) return at;
+  if (a.attemptRev !== b.attemptRev) return a.attemptRev - b.attemptRev;
+  return a.attemptId.localeCompare(b.attemptId);
 }
 
 export function projectPendingCorrectionCandidates(sources: readonly PendingCorrectionSource[]): PlanCandidate[] {
-  const latest = new Map<string, PendingCorrectionSource>();
-  for (const source of sources.map(parseSource)) {
-    const held = latest.get(source.paperId);
-    latest.set(source.paperId, held ? latestAttempt(held, source) : source);
-  }
+  const byPaper = new Map<string, PendingCorrectionSource[]>();
+  for (const source of sources.map(parseSource)) byPaper.set(source.paperId, [...byPaper.get(source.paperId) ?? [], source]);
   const candidates: PlanCandidate[] = [];
-  for (const source of [...latest.values()].sort((a, b) => a.paperId.localeCompare(b.paperId))) {
-    const pending = new Map<string, { outcome: PendingCorrectionItem['outcome']; evidenceRefs: Set<string> }>();
-    for (const item of source.items) {
-      if (item.corrected) continue;
-      const held = pending.get(item.itemId);
-      if (held) {
-        if (item.outcome === 'incorrect') held.outcome = 'incorrect';
-        held.evidenceRefs.add(item.evidenceRef);
-      } else {
-        pending.set(item.itemId, { outcome: item.outcome, evidenceRefs: new Set([item.evidenceRef]) });
-      }
-    }
-    const itemIds = [...pending.keys()].sort((a, b) => a.localeCompare(b));
-    if (!itemIds.length) continue;
-    const items = itemIds.map(id => pending.get(id)!);
-    const incorrectCount = items.filter(i => i.outcome === 'incorrect').length;
+  for (const attempts of byPaper.values()) {
+    attempts.sort(compareAttempts);
+    const source = attempts[attempts.length - 1]!;
+    const latestByItem = new Map<string, { item: PendingCorrectionItem; attempt: PendingCorrectionSource }>();
+    for (const attempt of attempts) for (const item of attempt.items) latestByItem.set(item.itemId, { item, attempt });
+    const items = [...latestByItem.values()]
+      .flatMap(({ item, attempt }) => item.outcome === 'correct' || item.corrected ? [] : [{ item, attempt }])
+      .sort((a, b) => a.item.itemId.localeCompare(b.item.itemId));
+    if (!items.length) continue;
+    const itemIds = items.map(({ item }) => item.itemId);
+    const incorrectCount = items.filter(({ item }) => item.outcome === 'incorrect').length;
     const partialCount = itemIds.length - incorrectCount;
     const reason = incorrectCount > 0 && partialCount > 0
       ? `上次作答有 ${incorrectCount} 道错题与 ${partialCount} 道部分正确待订正。`
       : incorrectCount > 0 ? `上次作答有 ${incorrectCount} 道错题待订正。` : `上次作答有 ${partialCount} 道部分正确待订正。`;
+    const attemptRefs = [...new Set(items.map(({ attempt }) => `${attempt.attemptId}@${attempt.attemptRev}`))].sort();
+    const oldestPending = items.reduce((held, row) => compareAttempts(row.attempt, held.attempt) < 0 ? row : held, items[0]!).attempt;
     candidates.push({
       id: `correction:${source.paperId}@${source.paperRev}`,
       title: source.title.includes('订正') ? source.title : `${source.title} · 错题订正`,
@@ -99,11 +93,13 @@ export function projectPendingCorrectionCandidates(sources: readonly PendingCorr
       input: 'write',
       open: { kind: 'activity', id: source.paperId, rev: source.paperRev },
       reason,
-      evidence: [...new Set([`${source.attemptId}@${source.attemptRev}`, ...items.flatMap(i => [...i.evidenceRefs])])],
+      evidence: [...new Set([...attemptRefs, ...items.map(({ item }) => item.evidenceRef)])],
       delayImpact: '推迟后，已暴露的错题与部分正确失分点会继续悬空，容易在下次同类题重犯。',
       ...(source.goalId === undefined ? {} : { goalId: source.goalId }),
-      pendingCorrection: { incorrectCount, partialCount, itemIds, attemptId: source.attemptId, attemptRev: source.attemptRev },
+      pendingCorrection: {
+        incorrectCount, partialCount, itemIds, attemptId: oldestPending.attemptId, attemptRev: oldestPending.attemptRev,
+      },
     });
   }
-  return candidates;
+  return candidates.sort((a, b) => a.id.localeCompare(b.id));
 }

@@ -88,7 +88,7 @@ export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], re
 }
 
 type PendingCorrectionItem = {
-  itemId: string; outcome: 'incorrect' | 'partial'; source: 'attempt' | 'rubric'; corrected: boolean; evidenceRef: string;
+  itemId: string; outcome: 'correct' | 'incorrect' | 'partial'; source: 'attempt' | 'rubric'; corrected: boolean; evidenceRef: string;
 };
 export type FreshMaterialSource = {
   readonly id: string; readonly rev: number; readonly title: string; readonly savedAt: string;
@@ -120,7 +120,7 @@ export async function collectPendingCorrectionSources(
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
-      if ((outcome !== 'incorrect' && outcome !== 'partial') || seen.has(evidenceRef)) return;
+      if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(evidenceRef)) return;
       seen.add(evidenceRef);
       items.push({
         itemId, outcome, source, evidenceRef,
@@ -145,12 +145,10 @@ export async function collectPendingCorrectionSources(
     for (const grade of settledRubrics?.get(attemptFact.ref.id) ?? []) {
       if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
     }
-    if (items.length) {
-      rows.push({
-        paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
-        title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items,
-      });
-    }
+    rows.push({
+      paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
+      title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items,
+    });
   }
   return rows;
 }
