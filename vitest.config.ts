@@ -5,6 +5,7 @@ export default defineConfig({
     ...(!process.env.CI && { maxWorkers: 2 }),
     include: [
       'kernel/src/**/*.test.ts',
+      'packages/contracts/**/*.test.ts',
       'modules/**/*.test.ts',
       'executors/**/*.test.ts',
       'ops/**/*.test.ts',
@@ -12,6 +13,7 @@ export default defineConfig({
       'scripts/**/*.test.mjs',
       'surfaces/shared/**/*.test.mjs',
       'surfaces/web/src/**/*.test.ts',
+      'surfaces/web/src/**/*.test.tsx',
     ],
     exclude: ['**/node_modules/**', '**/dist/**', '**/*.pg.test.ts'],
   },
