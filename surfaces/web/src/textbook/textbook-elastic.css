@@ -43,6 +43,18 @@
   .tb-pin-bar { margin: 6px 0 10px; padding: 8px 10px; border-radius: var(--shape-md); }
   .tb-pin-bar input { flex: 1 1 200px; min-height: 34px; padding: 6px 10px; font-size: var(--type-body-sm); }
   .tb-deep-provenance { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--outline-variant); }
+  .tb-mastered-bridge {
+    margin: 8px 0 12px; padding: 6px 12px; border-inline-start: 2px solid var(--outline-variant);
+    border-radius: 0 var(--shape-sm) var(--shape-sm) 0; background: color-mix(in srgb, var(--surface-container-low) 65%, transparent);
+    font-size: var(--type-meta); color: var(--on-surface-variant);
+  }
+  .tb-mastered-bridge-toggle {
+    border: 0; background: transparent; padding: 2px 0; color: inherit; font: inherit; text-align: left; cursor: pointer; width: 100%;
+  }
+  .tb-mastered-bridge-toggle:hover { color: var(--on-surface); }
+  .tb-mastered-bridge-body { display: grid; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--outline-variant); }
+  .tb-mastered-bridge-align, .tb-mastered-bridge-core { margin: 0; line-height: 1.55; }
+  .tb-mastered-bridge-ref { margin-inline-start: 8px; font-size: inherit; }
   .tb-workspace main[data-reading-mode="outline"] .tb-blocks article[data-block-id] { padding: 6px 4px; }
   @media (prefers-reduced-motion: reduce) { .tb-mode-btn { transition: none; } }
 }

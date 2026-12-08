@@ -35,16 +35,16 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39175,
+    "runtimeTotal": 39225,
     "surfacesShared": 1935,
-    "surfacesWeb": 52684,
+    "surfacesWeb": 52766,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
       "activity": 12334,
       "capture": 7266,
       "companion": 5965,
-      "content": 12404,
+      "content": 12541,
       "learner": 10951,
       "plan": 8127
     },
