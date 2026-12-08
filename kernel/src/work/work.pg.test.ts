@@ -262,6 +262,9 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
 
   it('isolates and defers routed Todos, fencing a previous dispatch generation', async () => {
     const source = newTodoSource(), route = { deriver: 'scheduled-v1', erasureBasis: [factId(source.id)], settingsFactId: factId(newUlid()) };
+    await write((tx, tick) => tx.insert('facts', {
+      learner_id: learner, id: source.id, type: 'test.original', current_rev: 1, created_tick: tick, changed_tick: tick,
+    }));
     const deferred = { status: 'not_dispatched', reason: 'unavailable', retryAtMs: 10 } as const, decide = vi.fn(async () => deferred);
     const sweep = (now: number, eligible = async () => true) => db.tx({ learner }, tx => checkTodoTriggers(tx, now, eligible, route.deriver));
     const root = (await submitTodo({ ...todoDefaults, dedupKey: 'deferred', sourceFactRev: source, trigger: { kind: 'scheduled', fireAtMs: 5 } }, decide, route))!;

@@ -595,8 +595,9 @@ suite('P0 data integrity regressions (PG18)', () => {
         id: commandId(stableId('host-prim', 'cmd-1')), input: { id: targetId, data: { text: 'v1', tags: [], scope: {} } },
       });
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-        await upsertCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: 'sess-1', stepKey: 'title', label: 'session-title', result: { title: 'A', sourceId: targetId } });
-        await upsertCompletedEffect(tx, tick, { ownerKind: 'session', ownerId: 'sess-1', stepKey: 'title', label: 'session-title', result: { title: 'B', sourceId: targetId } });
+        const titleEffect = { ownerKind: 'session', ownerId: 'sess-1', stepKey: 'title', label: 'session-title', input: targetId } as const;
+        await upsertCompletedEffect(tx, tick, { ...titleEffect, result: { title: 'A', sourceId: targetId } });
+        await upsertCompletedEffect(tx, tick, { ...titleEffect, result: { title: 'B', sourceId: targetId } });
         expect(await patchEffectResult(tx, { ownerId: 'sess-1', stepKey: 'title', label: 'session-title' }, { pinned: true })).toBe(1);
         const eff = (await tx.query<{ result: Record<string, unknown> }>("SELECT result FROM effects WHERE learner_id=$1 AND owner_id='sess-1' AND step_key='title'", [studioLearner])).rows[0];
         expect(eff?.result).toEqual({ title: 'B', sourceId: targetId, pinned: true });

@@ -132,16 +132,6 @@ function factRow(row: unknown, id: FactId): FactRow {
   return { type: row.type, current_rev: row.current_rev, purpose: validatePurpose(row.purpose, 'Fact purpose'), sticky: row.sticky, retracted_rev: row.retracted_rev };
 }
 
-function storedJson(value: unknown): Json {
-  if (isJson(value)) return value;
-  if (typeof value === 'string') {
-    try { return validateJson(JSON.parse(value), 'Stored fact data'); } catch (error) {
-      if (error instanceof Error && error.message === 'Stored fact data must be JSON') throw error;
-      throw new Error('Stored fact data is invalid JSON');
-    }
-  }
-  throw new Error('Stored fact data is invalid');
-}
 async function readFactRow(tx: ReadTransaction, id: FactId): Promise<FactRow | null> {
   const { rows: [row] } = await tx.query<Record<string, unknown>>(
     'SELECT type, current_rev, purpose, sticky, retracted_rev FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id],
@@ -162,7 +152,8 @@ async function readCurrentData(tx: DbTransaction, id: FactId, rev: Revision): Pr
     'SELECT data FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
   );
   if (row === undefined) throw new Error('Current fact revision is missing');
-  return storedJson(row.data);
+  if (!isJson(row.data)) throw new Error('Stored fact data is invalid');
+  return row.data;
 }
 function validateOptions(options: WriteOptions): CommandId {
   if (options.actor !== 'learner' && options.actor !== 'companion') throw new Error('Write actor is invalid');

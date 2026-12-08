@@ -23,4 +23,6 @@ export type CommandRuntimeOptions = {
   readonly bindCommandRead?: (tx: DbTransaction, request: CommandRequest, base: ReadContext) => ReadContext;
   readonly crossModuleWrites?: CrossModuleWrites;
 };
-export type CommandHandler = (request: CommandRequest) => Promise<CommandReceipt>;
+export type CommandHandler = ((request: CommandRequest) => Promise<CommandReceipt>) & {
+  readonly propose?: (request: CommandRequest) => Promise<CommandReceipt>;
+};

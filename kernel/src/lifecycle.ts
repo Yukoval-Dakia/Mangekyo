@@ -118,8 +118,11 @@ export async function eraseOriginal(
   const keys = [scope.learner, request.requestId, request.root] as const;
   const saved = await db.tx(scope, async tx => {
     await lockLearner(tx, tx.learner);
-    const { rows: [prior] } = await tx.query<{ root_id: string; request_id: string; expected_rev: number; generation: string; object_removed: boolean }>(
-      'SELECT * FROM erasure_requests WHERE learner_id=$1 AND (request_id=$2 OR root_id=$3)', keys,
+    const { rows: [prior] } = await tx.query<{
+      root_id: string; request_id: string; expected_rev: number; generation: string; object_removed: boolean;
+    }>(
+      `SELECT root_id, request_id, expected_rev, generation::text, object_removed
+       FROM erasure_requests WHERE learner_id=$1 AND (request_id=$2 OR root_id=$3)`, keys,
     );
     if (prior) {
       if (prior.request_id !== request.requestId || prior.root_id !== request.root || prior.expected_rev !== request.expectedRev) {
@@ -127,8 +130,16 @@ export async function eraseOriginal(
       }
       return prior;
     }
+    await assertUnburned(tx, 'fact', [request.root]);
     const { ids, commandTypes, hasObject = true } = await resolve(tx);
     if (!ids.includes(request.root)) throw new Error('Missing erasure root');
+    const { rows: [root] } = await tx.query<{ current_rev: number }>(
+      'SELECT current_rev FROM facts WHERE learner_id=$1 AND id=$2 AND retracted_rev IS NULL', [tx.learner, request.root],
+    );
+    // A compound erasure may confirm a related fact's revision, which the resolver checks.
+    if (!root || (ids.every(id => id === request.root) && root.current_rev !== request.expectedRev)) {
+      throw new LifecycleError(409, '记录已更新，请刷新后重新确认删除。');
+    }
     return tx.withLearnerWrite(async tick => {
       await tx.insert('erasure_requests', { learner_id: tx.learner, request_id: request.requestId, root_id: request.root, expected_rev: request.expectedRev, generation: tick, object_removed: !hasObject });
       await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);

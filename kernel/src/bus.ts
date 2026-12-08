@@ -1,20 +1,16 @@
 import { createGuidedToolError } from '../../packages/contracts/tool-error.ts';
-import { canonicalJsonString } from './commands/canonical.ts';
 import type { Actor, CommandHandler } from './commands/contracts.ts';
 import { classifyKernelError, readAvailable } from './commands/errors.ts';
 import { listActiveFactsByTypes } from './commands/fact-queries.ts';
-import { findStoredCommand, insertPendingProposal } from './commands/handle.ts';
 import {
   FactReadDeniedError, guardAccess, InvalidReadRequestError, snapshotFactReaders,
   type FactAccessActor, type FactAccessRef,
 } from './commands/reads.ts';
 import { queryOne, queryRows } from './db/insert.ts';
-import { lockLearner } from './db/learner.ts';
 import type { Db, LearnerScope, ReadTransaction, SqlValue } from './db/types.ts';
 import type { FactId, LearnerId, Tick } from './declarations/ids.ts';
 import { stableId } from './declarations/random.ts';
 import type { CommandReceipt, FactSnapshot, Json, JsonObject } from './declarations/types.ts';
-import { assertDeletionWatermark, assertUnburned } from './lifecycle.ts';
 import type {
   BusHandleEntry, BusHandleId, BusMutation, BusMutationOutcome, BusQuery, BusReadResult, BusRef,
   BusResolveOptions, BusWitness, PipelineBus, ToolError, ToolErrorCode,
@@ -147,15 +143,22 @@ export const createToolError = (
 ): ToolError => createGuidedToolError(code, message, next, candidates);
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (!a.length || a.length !== b.length) return 0;
-  let dot = 0, normA = 0, normB = 0;
+  let scaleA = 0, scaleB = 0;
   for (let i = 0; i < a.length; i += 1) {
     const av = a[i]!, bv = b[i]!;
     if (!Number.isFinite(av) || !Number.isFinite(bv)) return 0;
+    scaleA = Math.max(scaleA, Math.abs(av));
+    scaleB = Math.max(scaleB, Math.abs(bv));
+  }
+  if (scaleA === 0 || scaleB === 0) return 0;
+  let dot = 0, normA = 0, normB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const av = a[i]! / scaleA, bv = b[i]! / scaleB;
     dot += av * bv;
     normA += av * av;
     normB += bv * bv;
   }
-  return normA > 0 && normB > 0 ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 export function rrfFuse(rankedLists: readonly (readonly string[])[], k = 60): Map<string, number> {
   const scores = new Map<string, number>();
@@ -442,7 +445,8 @@ export function createBusScope<T, Preset extends string>(
   if (!('db' in host)) return { ...readScope(host, actor, handleStore), openHandle: (id: BusHandleId) => openHandle(host, id) };
   if (!handle) throw new Error('A writable bus requires the host command handler');
   const { db, learner } = host, scope = { learner };
-  const mutate = ({ id, type, input, deletionWatermark }: BusMutation) => handle({
+  const propose = handle.propose;
+  const dispatchMutation = (dispatch: CommandHandler, { id, type, input, deletionWatermark }: BusMutation) => dispatch({
     learner, actor: actor.actor, purpose: actor.purpose, id, type, input,
     ...(deletionWatermark === undefined ? {} : { deletionWatermark }),
   });
@@ -452,7 +456,7 @@ export function createBusScope<T, Preset extends string>(
       tool: 'open_learning', args: command.targetId ? { refs: [command.targetId] } : {},
     },
   ): Promise<BusMutationOutcome<CommandReceipt>> {
-    const isRed = (command.autonomyTier ?? (actor.actor === 'learner' ? 1 : 2)) >= 3 && actor.actor !== 'learner';
+    const isRed = (command.autonomyTier ?? 2) >= 3 && actor.actor !== 'learner';
     try {
       if (command.targetId !== undefined) {
         const target = await db.snapshot(scope, tx => guardAccess(tx, { id: command.targetId!, mode: 'following' }, actor));
@@ -460,31 +464,14 @@ export function createBusScope<T, Preset extends string>(
           return createToolError('version_conflict', 'expected_rev 与当前版本不一致，请先读取最新版本。', fallbackNext);
         }
       }
-      if (isRed) {
-        const envelope = canonicalJsonString({ actor: actor.actor, purpose: actor.purpose, input: command.input });
-        const receipt = await db.tx(scope, async tx => {
-          await lockLearner(tx, learner);
-          if (command.deletionWatermark !== undefined) await assertDeletionWatermark(tx, command.deletionWatermark);
-          await assertUnburned(tx, 'command', [command.id]);
-          const existing = await findStoredCommand(tx, learner, command.id);
-          if (existing) {
-            if (existing.type !== command.type || canonicalJsonString(existing.input as Json) !== envelope) {
-              throw new Error('Command id already exists with a different payload');
-            }
-            return existing.receipt as CommandReceipt;
-          }
-          return insertPendingProposal(tx, {
-            learner, actor: actor.actor, purpose: actor.purpose, id: command.id, type: command.type, input: command.input,
-          });
-        });
-        return {
-          ok: true, autonomy: 'red', confirmationRequired: true, receipt,
-          proposalId: receipt.proposals[0] ?? receipt.commandId, warnings: ['高影响变更需学习者显式确认后执行。'],
-        };
-      }
-      const receipt = await mutate(command);
+      const dispatch = isRed ? propose : handle;
+      if (!dispatch) return createToolError('invalid_args', '当前命令处理器不支持待确认变更。', fallbackNext);
+      const receipt = await dispatchMutation(dispatch, command);
       if (receipt.state === 'proposed') {
-        return { ok: true, autonomy: 'yellow', receipt, proposalId: receipt.proposals[0] ?? receipt.commandId };
+        return {
+          ok: true, autonomy: isRed ? 'red' : 'yellow', receipt, proposalId: receipt.proposals[0] ?? receipt.commandId,
+          ...(isRed && { confirmationRequired: true, warnings: ['高影响变更需学习者显式确认后执行。'] }),
+        };
       }
       if (receipt.state === 'rejected') return createToolError('invalid_args', '变更被策略拒绝。', fallbackNext);
       return { ok: true, autonomy: 'green', receipt, undoToken: receipt.commandId };
@@ -496,7 +483,7 @@ export function createBusScope<T, Preset extends string>(
     query: (filter: BusQuery) => db.snapshot(scope, tx => readScope(tx, actor, handleStore).query(filter)),
     resolve: (refs: readonly BusRef[], preset: Preset, options?: BusResolveOptions) =>
       db.snapshot(scope, tx => readScope(tx, actor, handleStore).resolve(refs, preset, options)),
-    mutate, mutateSafe,
+    mutate: command => dispatchMutation(handle, command), mutateSafe,
     openHandle: (handleId: BusHandleId) => db.snapshot(scope, tx => openHandle(tx, handleId)),
   };
 }

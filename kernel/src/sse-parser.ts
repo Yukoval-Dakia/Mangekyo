@@ -25,13 +25,14 @@ export function formatSseFrame(input: {
   readonly event?: string; readonly id?: string | number; readonly data: unknown; readonly retryMs?: number;
 }): string {
   let out = '';
-  if (input.retryMs !== undefined && Number.isFinite(input.retryMs) && input.retryMs >= 0) out += `retry: ${Math.trunc(input.retryMs)}\n`;
+  const retryMs = input.retryMs ?? -1;
+  if (retryMs >= 0 && Number.isSafeInteger(Math.trunc(retryMs))) out += `retry: ${Math.trunc(retryMs)}\n`;
   if (input.id !== undefined && input.id !== '') {
     const idText = String(input.id).replace(/[\r\n]+/g, '');
     if (idText) out += `id: ${idText}\n`;
   }
   if (input.event) out += `event: ${input.event.replace(/[\r\n]+/g, '')}\n`;
-  const serialized = typeof input.data === 'string' ? input.data : JSON.stringify(input.data);
+  const serialized = typeof input.data === 'string' ? input.data : (JSON.stringify(input.data) ?? '');
   for (const line of serialized.split(/\r\n|\r|\n/)) out += `data: ${line}\n`;
   return `${out}\n`;
 }
@@ -66,7 +67,10 @@ function createFieldAccumulator(options: SseParserOptions) {
       dataLines.push(value);
     } else if (field === 'event') eventName = value || 'message';
     else if (field === 'id' && !value.includes('\0')) eventId = value;
-    else if (field === 'retry' && /^\d+$/.test(value)) retry = Number(value);
+    else if (field === 'retry' && /^\d+$/.test(value)) {
+      const parsed = Number(value);
+      if (Number.isSafeInteger(parsed)) retry = parsed;
+    }
     return null;
   };
   return { acceptLine, takeFrame, hasData: () => dataLines.length > 0 };
