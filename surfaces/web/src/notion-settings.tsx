@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { api, ApiError, formatLearnerError, requestId } from './api';
+import { api, apiFetch, ApiError, formatLearnerError, requestId } from './api';
 import { latestKey, validWatermark, verifyGenerationReceipt } from './deletion-watermark';
 import { publishNotionConnectionChange, subscribeNotionConnection } from './notion-connection-events';
 import { Banner, Button, Chip, Disclosure, LoadingIndicator, ModalDialog, SurfaceCard } from './ui';
@@ -65,7 +65,7 @@ async function readSettings(signal?: AbortSignal): Promise<NotionState> {
   return state;
 }
 async function postWatermarkedCommand(path: string, body: Command['body']): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/notion${path}`, {
+  const response = await apiFetch(`/api/notion${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new ApiError(response.status);

@@ -1,6 +1,7 @@
-import { notifyAuthRequired } from '../api';
+import { apiFetch, notifyAuthRequired } from '../api';
 import {
-  bindDeletionWatermark, latestKey, validWatermark, verifyGenerationReceipt, watermarkHeader,
+  bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
+  type LifecycleTombstone,
 } from '../deletion-watermark';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
@@ -45,7 +46,6 @@ export type SyncResult = {
   legacy?: boolean; failed?: number; failedItems?: readonly FailedOutboxItem[];
 };
 export type PaperCaptureReceipt = { readonly id: string; readonly pageCount: number; readonly deletionWatermark: string };
-type LifecycleTombstone = { readonly id: string; readonly generation: string };
 
 const jsonPost = (path: string, body: unknown): { path: string; init: RequestInit } => ({
   path, init: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
@@ -71,33 +71,6 @@ function shouldPruneForWatermark(
   if (entityIds.length === 0 || newer.length === 0) return true;
   const erased = new Set(newer.map(item => item.id));
   return erased.has(row.id) || entityIds.some(id => erased.has(id));
-}
-
-async function fetchLifecycleState(): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
-  const response = await fetch('/api/lifecycle', { cache: 'no-store' });
-  if (response.status === 401) {
-    notifyAuthRequired();
-    throw new Error('当前操作需要确认访问权限。');
-  }
-  if (!response.ok) throw new Error('无法同步删除水位。');
-  const state = (await response.json()) as { watermark?: unknown; tombstones?: unknown };
-  const validList = Array.isArray(state.tombstones) && state.tombstones.every(
-    (t: { id?: unknown; generation?: unknown } | null) =>
-      Boolean(t) && typeof t?.id === 'string' && validWatermark(t.generation) && BigInt(t.generation) <= BigInt(String(state.watermark)),
-  );
-  if (!validWatermark(state.watermark) || response.headers.get(watermarkHeader) !== state.watermark || !validList) {
-    throw new Error('服务端未确认删除水位。');
-  }
-  const last = localStorage.getItem(latestKey);
-  if (last !== null && (!validWatermark(last) || BigInt(last) > BigInt(state.watermark))) {
-    throw new Error('服务端水位低于本机记录，待发内容已暂停。');
-  }
-  const tombstones = state.tombstones as readonly LifecycleTombstone[];
-  if (last !== state.watermark) {
-    localStorage.setItem(latestKey, state.watermark);
-    if (tombstones.length && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
-  }
-  return { watermark: state.watermark, tombstones };
 }
 
 async function pruneAffectedOutbox(watermark: string, tombstones: readonly LifecycleTombstone[]): Promise<number> {
@@ -270,7 +243,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
     const result: SyncResult = { sent: 0, removed: 0 };
     const failedItems: FailedOutboxItem[] = [];
     const watermarkRetries = new Map<number, number>();
-    let lifecycle = await fetchLifecycleState();
+    let lifecycle = await readLifecycleState();
     result.removed += await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
 
     while (typeof navigator === 'undefined' || navigator.onLine) {
@@ -287,7 +260,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
 
       const original = BigInt(row.deletionWatermark);
       if (original > BigInt(lifecycle.watermark)) {
-        lifecycle = await fetchLifecycleState();
+        lifecycle = await readLifecycleState();
         result.removed += await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
         if (original > BigInt(lifecycle.watermark)) return { ...result, reason: '服务端尚未确认待发项的删除水位。' };
       }
@@ -299,12 +272,12 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
 
       const effectiveWatermark = original < BigInt(lifecycle.watermark) ? lifecycle.watermark : row.deletionWatermark;
       const { path, init } = bodyFor(row, effectiveWatermark);
-      const response = await fetch(path, init);
+      const response = await apiFetch(path, { ...init, emitAuth: false });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
         const errMsg = typeof error?.error === 'string' ? error.error : '服务端未接受这项提交。';
         if (response.status === 409 && error?.code === 'deletion_watermark_stale') {
-          lifecycle = await fetchLifecycleState();
+          lifecycle = await readLifecycleState();
           const swept = await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
           result.removed += swept;
           if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {

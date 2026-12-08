@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, apiFetch } from './api';
 import type { useQuestionPresentation } from './workbook-presentation';
 import {subscribeNotionConnection} from './notion-connection-events';
 
@@ -75,9 +75,9 @@ export function PaperReadingCapsule({ presentation, itemId, entry, onUnavailable
       if (!mounted || sent || !node || !opened || !canSeeText(node)) return;
       sent = true;
       // Once the body has been painted, closing the drawer must not cancel its receipt.
-      void fetch('/api' + path, {
+      void apiFetch('/api' + path, {
         method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...context, phase: 'displayed', displayRef: opened.displayRef }),
+        body: JSON.stringify({ ...context, phase: 'displayed', displayRef: opened.displayRef }), emitAuth: false,
       }).then(async response => {
         if (!response.ok || (await response.json())?.recorded !== true) throw new Error();
       }).catch(() => { if (mounted) onUnavailable(); });

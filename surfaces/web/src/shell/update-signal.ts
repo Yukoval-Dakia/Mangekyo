@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { api, requestId } from '../api';
+import { api, apiFetch, requestId } from '../api';
 import { useLiveResource } from '../ui';
 
 export type ReleaseView = {
@@ -59,7 +59,7 @@ const channel = 'mangekyo:updates';
 const bootKey = 'mangekyo:boot-release';
 
 async function fetchUpdates(signal: AbortSignal): Promise<{ feed?: UpdatesResponse; served: string | null; err: string }> {
-  const commit = await fetch('/today', { method: 'HEAD', cache: 'no-store', signal })
+  const commit = await apiFetch('/today', { method: 'HEAD', cache: 'no-store', signal, emitAuth: false })
     .then(r => r.headers.get('x-mangekyo-web-commit'))
     .catch(() => null);
   if (commit)

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ApiError, formatLearnerError } from '../api';
+import { apiFetch, ApiError, formatLearnerError } from '../api';
 import { synchronizeDeletion, verifyGenerationReceipt, watermarkHeader } from '../deletion-watermark';
 import { Button } from '../ui';
 import { INK_LAYER_OPTIONS, resolveInkLayerStack, type InkLayerMode, type PaperInkSlot } from './paper-overlay';
@@ -21,7 +21,7 @@ export function PdfExportButton(source: { readonly paperId: string } | { readonl
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/papers/export-pdf', {
+      const response = await apiFetch('/api/papers/export-pdf', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(source), signal: AbortSignal.timeout(30_000),
       });
@@ -114,7 +114,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       body.append('file', file);
       if (traceFile) body.append('strokeTrace', traceFile.json);
       if (correctionPass) body.append('pass', 'correction');
-      const response = await fetch('/api/papers/return-pdf', {
+      const response = await apiFetch('/api/papers/return-pdf', {
         method: 'POST', body, headers: { [watermarkHeader]: watermark }, signal: AbortSignal.timeout(60_000),
       });
       await checkPdfResponse(response);

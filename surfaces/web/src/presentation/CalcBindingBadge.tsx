@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CalcArtifactBindingWire, CalcBindingsFreezeVerificationWire } from '@mangekyo/contracts';
+import { apiFetch } from '../api';
 import { isRecord, isUlid } from '../shared/safe-values';
 import './artifact.css';
 
@@ -39,7 +40,7 @@ function CalcArtifactPreview({ binding }: { binding: CalcArtifactBinding }) {
     let objectUrl: string | undefined;
     (async () => {
       try {
-        const res = await fetch(`/api/calc-artifacts/${encodeURIComponent(artifactId)}`, { signal: ctrl.signal, cache: 'no-store' });
+        const res = await apiFetch(`/api/calc-artifacts/${encodeURIComponent(artifactId)}`, { signal: ctrl.signal, cache: 'no-store', emitAuth: false });
         if (!res.ok || res.headers.get('X-Calc-Output-Sha256') !== outputSha256) throw new Error();
         if (mediaKind === 'png_plot') {
           const blob = await res.blob();

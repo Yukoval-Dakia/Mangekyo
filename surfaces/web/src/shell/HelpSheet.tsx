@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { apiFetch } from "../api";
 import { isRecord } from "../shared/safe-values";
 import { Button, DialogHost, useLiveResource } from "../ui";
 
@@ -41,7 +42,7 @@ const formatExpiry = (v: string | null) => {
 };
 
 async function fetchSupport(signal: AbortSignal): Promise<{ card: SupportCard; pause: CarePauseState | null }> {
-  const res = await fetch("/api/care/support", { cache: "no-store", signal });
+  const res = await apiFetch("/api/care/support", { cache: "no-store", signal, emitAuth: false });
   if (!res.ok) throw new Error("fallback");
   const payload = (await res.json()) as SupportResponse;
   return { card: mergeCard(payload.card), pause: parsePause(payload.pause ?? payload.carePause) };
@@ -67,8 +68,8 @@ export function HelpSheet({ onClose }: { onClose: () => void }) {
     setResumeError("");
     setResumeNotice("");
     try {
-      let res = await fetch("/api/care/pause/resume", { method: "POST" });
-      if (res.status === 404 || res.status === 405) res = await fetch("/api/care/pause", { method: "DELETE" });
+      let res = await apiFetch("/api/care/pause/resume", { method: "POST" });
+      if (res.status === 404 || res.status === 405) res = await apiFetch("/api/care/pause", { method: "DELETE" });
       if (!res.ok) throw new Error("暂时无法解除暂停，请联机后重试。");
       const payload = (await res.json().catch(() => null)) as Pick<SupportResponse, "pause" | "carePause"> | null;
       setPauseOverride(parsePause(payload?.pause ?? payload?.carePause) ?? { active: false, scope: pause?.scope ?? "nudges_and_paid_background", expiresAt: null });

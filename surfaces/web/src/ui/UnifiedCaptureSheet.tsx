@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from 'react';
-import { ApiError, formatLearnerError, submissionId } from '../api';
+import { apiFetch, ApiError, formatLearnerError, submissionId } from '../api';
 import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
@@ -184,7 +184,7 @@ export function UnifiedCaptureSheet({
       if (note) form.set('learnerNote', note);
       if (files.length > 1) for (const f of files) form.append('files', f);
       else form.set('file', files[0] ?? new File([trimmed], '交入文本.txt', { type: 'text/plain' }));
-      const response = await fetch('/api/intake', { method: 'POST', body: form, signal: ctrl.signal });
+      const response = await apiFetch('/api/intake', { method: 'POST', body: form, signal: ctrl.signal });
       verifyGenerationReceipt(response, watermark);
       if (!response.ok) {
         const failure = await response.json().catch(() => null);

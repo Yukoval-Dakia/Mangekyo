@@ -1,4 +1,4 @@
-import { api, submissionId } from '../api';
+import { api, apiFetch, submissionId } from '../api';
 import { synchronizeDeletion } from '../deletion-watermark';
 
 export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
@@ -187,7 +187,7 @@ export async function previewVocabImport(file: File): Promise<ImportPreview> {
   form.append('file', file, file.name);
   let res: Response;
   try {
-    res = await fetch('/api/memorize/import/preview', { method: 'POST', body: form });
+    res = await apiFetch('/api/memorize/import/preview', { method: 'POST', body: form });
   } catch {
     throw new Error('上传连接中断（可能服务刚重启或本地文件无法读取），请刷新页面后重试。');
   }
