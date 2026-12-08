@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { api, requestId, type Turn } from './api';
+import { api, apiFetch, requestId, type Turn } from './api';
 import { RecallCards, type RecallTransport } from './recall-cards';
 
 type Kit = NonNullable<Turn['recall']>;
@@ -11,7 +11,7 @@ function recallTransport(sessionId: string): RecallTransport {
     readState: ({ mount }) => api(path + 'state?' + new URLSearchParams(mount)),
     submit: body => api(path + 'submit', { method: 'POST', body }),
     async requestReveal(body) {
-      const response = await fetch('/api' + path + 'reveal', {
+      const response = await apiFetch('/api' + path + 'reveal', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const token = response.headers.get('x-recall-display-token');
@@ -19,7 +19,7 @@ function recallTransport(sessionId: string): RecallTransport {
       return { ...await response.json(), token, requestId: body.requestId };
     },
     async confirmDisplay({ mount, grant }) {
-      const response = await fetch('/api' + path + 'display', {
+      const response = await apiFetch('/api' + path + 'display', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-recall-display-token': grant.token },
         body: JSON.stringify({ mount, revealId: grant.revealId, requestId: grant.requestId, observed: 'mounted-visible' }),
       });

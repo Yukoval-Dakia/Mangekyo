@@ -23,6 +23,6 @@
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
-- `pnpm check:structure`：导入方向、运行时全局禁令、全层反压行（含 `surfaces/web`）、9 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层与 `moduleRootSubpathExports` 模块门面收口）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
+- `pnpm check:structure`：导入方向、运行时全局禁令、全层反压行（含 `surfaces/web`）、10 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口与 `webRawFetchCalls` 前端统一传输）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
 - `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，按层统计测试占比并检查 `surfaces/web` 交互测试覆盖）
 - `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）

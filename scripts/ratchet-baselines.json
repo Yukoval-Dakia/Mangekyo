@@ -36,7 +36,7 @@
     "kernel": 7834,
     "runtimeTotal": 39415,
     "surfacesShared": 1501,
-    "surfacesWeb": 54114,
+    "surfacesWeb": 54111,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
@@ -73,7 +73,8 @@
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 24,
-    "moduleRootSubpathExports": 41
+    "moduleRootSubpathExports": 41,
+    "webRawFetchCalls": 0
   },
   "semanticTargets": {
     "fakeModuleExports": 0,
@@ -84,6 +85,7 @@
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 0,
-    "moduleRootSubpathExports": 0
+    "moduleRootSubpathExports": 0,
+    "webRawFetchCalls": 0
   }
 }

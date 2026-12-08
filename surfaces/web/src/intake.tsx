@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api, notifyAuthRequired, requestId, type Settings } from './api';
+import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
@@ -311,8 +311,7 @@ function OriginalDetails({
       form.set('requestId', requestId());
       form.set('expectedRev', String(metadata.revision));
       for (const f of usable) form.append('files', f);
-      const res = await fetch(`/api/materials/${encodeURIComponent(metadata.id)}/pages`, { method: 'POST', body: form });
-      if (res.status === 401) notifyAuthRequired();
+      const res = await apiFetch(`/api/materials/${encodeURIComponent(metadata.id)}/pages`, { method: 'POST', body: form });
       if (res.status === 409) reload();
       if (APPEND_STATUS_ERRORS[res.status]) return setErr('append', APPEND_STATUS_ERRORS[res.status]!);
       if (!res.ok) {

@@ -42,6 +42,7 @@ const SEMANTIC_RATCHET_KEYS = [
   'overlongCodeLines',
   'runtimeHostLayerViolations',
   'moduleRootSubpathExports',
+  'webRawFetchCalls',
 ];
 
 const RUNTIME_HOST_LAYER_RANK = {
@@ -411,6 +412,29 @@ async function scanModuleRootSubpathExports(moduleDirs) {
   return hits;
 }
 
+function findWebRawFetchCalls(relToRoot, sourceFile) {
+  if (!relToRoot.startsWith('surfaces/web/src/') || relToRoot === 'surfaces/web/src/api.ts') return [];
+  const hits = [];
+  const visit = node => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const isDirect = ts.isIdentifier(callee) && callee.text === 'fetch';
+      const isGlobalProp =
+        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+        ['globalThis', 'window', 'self', 'global'].includes(callee.expression.getText()) &&
+        (ts.isPropertyAccessExpression(callee)
+          ? callee.name.text === 'fetch'
+          : literalText(callee.argumentExpression) === 'fetch');
+      if (isDirect || isGlobalProp) {
+        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: direct fetch() outside surfaces/web/src/api.ts`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
 function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers) {
   const srcParts = relToRoot.split('/');
   if (srcParts[0] !== 'runtime' || srcParts[1] !== 'host' || srcParts.length < 4) return [];
@@ -747,6 +771,7 @@ export async function checkStructure(root) {
       overlongCodeLines: 0,
       runtimeHostLayerViolations: 0,
       moduleRootSubpathExports: 0,
+      webRawFetchCalls: 0,
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -850,6 +875,7 @@ export async function checkStructure(root) {
     overlongCodeLines: [],
     runtimeHostLayerViolations: [],
     moduleRootSubpathExports: await scanModuleRootSubpathExports(moduleDirs),
+    webRawFetchCalls: [],
   };
 
   for (const group of groups) {
@@ -993,6 +1019,7 @@ export async function checkStructure(root) {
         violations.push(v);
       }
       semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
+      semanticHits.webRawFetchCalls.push(...findWebRawFetchCalls(relToRoot, sourceFile));
     }
   }
   if (stats.webLines > webLimit) {
@@ -1325,7 +1352,8 @@ async function main() {
       `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
-      `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}; ` +
+      `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
+      `webRawFetch=${r.webRawFetchCalls}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );

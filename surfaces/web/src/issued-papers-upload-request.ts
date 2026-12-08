@@ -1,4 +1,4 @@
-import { ApiError, requestId } from './api';
+import { ApiError, apiFetch, requestId } from './api';
 import { synchronizeDeletion, validWatermark, verifyGenerationReceipt } from './deletion-watermark';
 
 export const returnPurposes = {
@@ -59,7 +59,7 @@ export async function submitUpload(upload: Upload, intent: UploadIntent): Promis
     ...(upload.retryId ? { retryId: upload.retryId } : {}),
   };
   for (const [k, v] of Object.entries(fields)) form.set(k, v);
-  const response = await fetch('/api/intake', { method: 'POST', body: form });
+  const response = await apiFetch('/api/intake', { method: 'POST', body: form });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
     throw new ApiError(response.status, typeof error?.error === 'string' ? error.error : undefined, typeof error?.code === 'string' ? error.code : undefined);

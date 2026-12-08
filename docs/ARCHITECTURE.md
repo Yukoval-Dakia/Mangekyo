@@ -217,7 +217,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行，长期目标总计 ≤ 35,000 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比并告警 `surfaces/web` 交互测试不足，不再用机械上限抑制有效行为测试。
-- **9 项语义防作弊棘轮（目标全部清零至 `0`）**：
+- **10 项语义防作弊棘轮（目标全部清零至 `0`）**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -227,6 +227,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）超过 220 字符的水平压缩代码行（AST 排除注释与单段长提示词字面量）。
   8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同层互导。
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
+  10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
 - **其他结构守卫**：`approvedPackages` 白名单（禁止私建未审批包）、全层反压行检测（含 `surfaces/web`，禁止 ≥3 条可执行语句挤在同一行）、AST 级 `no-orphan-wiring`（审计命令/推导器/工具/路由可达性）。
 
 ### 6.2 必跑命令与停止信号

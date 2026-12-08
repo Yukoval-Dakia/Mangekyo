@@ -452,5 +452,18 @@ describe('check-structure Gate v2', () => {
     expect(rootExports.ok).toBe(false);
     expect(rootExports.stats.semanticRatchets.moduleRootSubpathExports).toBe(1);
     expect(rootExports.violations.some(v => v.includes('ratchet [moduleRootSubpathExports]'))).toBe(true);
+
+    const allowedWebApi = await check({
+      'surfaces/web/src/api.ts': "export const go = () => fetch('/api/ping');\n",
+    });
+    expect(allowedWebApi.ok).toBe(true);
+    expect(allowedWebApi.stats.semanticRatchets.webRawFetchCalls).toBe(0);
+
+    const rawWebFetch = await check({
+      'surfaces/web/src/widget.tsx': "export const go = () => fetch('/api/ping');\nexport const g2 = () => window.fetch('/api/pong');\n",
+    });
+    expect(rawWebFetch.ok).toBe(false);
+    expect(rawWebFetch.stats.semanticRatchets.webRawFetchCalls).toBe(2);
+    expect(rawWebFetch.violations.some(v => v.includes('ratchet [webRawFetchCalls]'))).toBe(true);
   });
 });

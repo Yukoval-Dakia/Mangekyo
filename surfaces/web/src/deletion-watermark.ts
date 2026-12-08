@@ -1,4 +1,6 @@
+import { apiFetch } from './api';
 import { pruneStaleClientStore } from './offline/client-store';
+export type LifecycleTombstone = { readonly id: string; readonly generation: string };
 // A command keeps its original generation even if another tab observes a deletion.
 export const latestKey = 'mangekyo:lifecycle-watermark';
 const bindingKey = (id:string) => 'mangekyo:command-watermark:'+id;
@@ -19,23 +21,34 @@ export function subscribeDeletionWatermark(change: () => void) {
   };
 }
 
-export async function synchronizeDeletionAndPrune() {
-  const response = await fetch('/api/lifecycle',{cache:'no-store'});
+export async function readLifecycleState(): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
+  const response = await apiFetch('/api/lifecycle', { cache: 'no-store' });
+  if (response.status === 401) throw new Error('当前操作需要确认访问权限。');
   if (!response.ok) throw new Error('无法同步删除水位。');
-  const state = await response.json();
-  if (!validWatermark(state.watermark) || response.headers.get(watermarkHeader) !== state.watermark ||
-      !Array.isArray(state.tombstones) || state.tombstones.some((t: {id?:unknown;generation?:unknown}|null) =>
-        !t || typeof t.id !== 'string' || !validWatermark(t.generation) || BigInt(t.generation) > BigInt(state.watermark)))
+  const state = (await response.json()) as { watermark?: unknown; tombstones?: unknown };
+  const validList = Array.isArray(state.tombstones) && state.tombstones.every(
+    (t: { id?: unknown; generation?: unknown } | null) =>
+      Boolean(t) && typeof t?.id === 'string' && validWatermark(t.generation) && BigInt(t.generation) <= BigInt(String(state.watermark)),
+  );
+  if (!validWatermark(state.watermark) || response.headers.get(watermarkHeader) !== state.watermark || !validList) {
     throw new Error('服务端未确认删除水位。');
-  const last = localStorage.getItem(latestKey);
-  if (last !== null && (!validWatermark(last) || BigInt(last) > BigInt(state.watermark)))
-    throw new Error('服务端水位低于本机记录，待发内容已暂停。');
-  if (last !== state.watermark) {
-    localStorage.setItem(latestKey,state.watermark);
-    if (state.tombstones.length && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
   }
-  const pruned = await pruneStaleClientStore(state.watermark, bindDeletionWatermark).catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
-  return { watermark: state.watermark as string, pruned };
+  const last = localStorage.getItem(latestKey);
+  if (last !== null && (!validWatermark(last) || BigInt(last) > BigInt(state.watermark))) {
+    throw new Error('服务端水位低于本机记录，待发内容已暂停。');
+  }
+  const tombstones = state.tombstones as readonly LifecycleTombstone[];
+  if (last !== state.watermark) {
+    localStorage.setItem(latestKey, state.watermark);
+    if (tombstones.length && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
+  }
+  return { watermark: state.watermark, tombstones };
+}
+
+export async function synchronizeDeletionAndPrune() {
+  const { watermark } = await readLifecycleState();
+  const pruned = await pruneStaleClientStore(watermark, bindDeletionWatermark).catch(() => ({ outbox: 0, frozen: 0, kv: 0 }));
+  return { watermark, pruned };
 }
 
 export async function synchronizeDeletion() {

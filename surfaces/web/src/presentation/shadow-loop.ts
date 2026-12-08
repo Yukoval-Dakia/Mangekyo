@@ -1,4 +1,4 @@
-import { api, apiPost, submissionId } from '../api';
+import { api, apiFetch, apiPost, submissionId } from '../api';
 
 export type ShadowObservationView = {
   readonly id: string;
@@ -37,7 +37,7 @@ export function artifactAssetResolver(sessionId: string) {
   let resolver = assetResolvers.get(sessionId);
   if (!resolver) {
     resolver = async (assetId: string): Promise<Blob | null> => {
-      const res = await fetch(`/api/artifacts/assets/${encodeURIComponent(assetId)}?session=${encodeURIComponent(sessionId)}`);
+      const res = await apiFetch(`/api/artifacts/assets/${encodeURIComponent(assetId)}?session=${encodeURIComponent(sessionId)}`, { emitAuth: false });
       return res.ok ? res.blob() : null;
     };
     assetResolvers.set(sessionId, resolver);

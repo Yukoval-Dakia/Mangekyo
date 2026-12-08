@@ -177,6 +177,16 @@ export const clearAuthSession = async (): Promise<void> => {
   await fetch('/api/auth/session', { method: 'DELETE', credentials: 'same-origin' });
 };
 
+export type ApiFetchOptions = RequestInit & { emitAuth?: boolean };
+
+/** 统一底层 HTTP 传输入口：收口全部浏览器请求与 401 鉴权联动（保留原始 Response 供流式/二进制/自定义头使用）。 */
+export async function apiFetch(input: string, options: ApiFetchOptions = {}): Promise<Response> {
+  const { emitAuth = true, ...init } = options;
+  const response = await fetch(input, init);
+  if (emitAuth && response.status === 401) notifyAuthRequired();
+  return response;
+}
+
 export type ApiRequestOptions = { method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; signal?: AbortSignal; cache?: RequestCache };
 const optSignal = (signal?: AbortSignal) => (signal ? { signal } : {});
 

@@ -1,6 +1,6 @@
 import pcmWorkletUrl from './pcm-stream-player?worker&url';
 import { openPcmPlayer, pcmMediaType, readPcmFrames } from './pcm-stream-player';
-import { api } from '../api';
+import { api, apiFetch } from '../api';
 import { withClientLock } from '../offline/client-store';
 import { observedDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion, validWatermark } from '../deletion-watermark';
 
@@ -100,7 +100,7 @@ export async function hasCachedCloudAudio(text: string, opts: CloudSpeakOptions 
 
 function requestAudio(text: string, opts: CloudSpeakOptions, accept: string, signal?: AbortSignal, voiceConfigId?: string) {
   const { voice, speed, format, instructions, purpose } = opts;
-  return fetch('/api/tts/speak', {
+  return apiFetch('/api/tts/speak', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: accept },
     signal: signal ?? null,

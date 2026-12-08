@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  AUTH_REQUIRED_EVENT,
   api,
+  apiFetch,
   apiJson,
   apiPost,
   describeAuthoringError,
@@ -65,6 +67,25 @@ describe('api transport core & helpers', () => {
     expect(calls[1]?.url).toBe('/api/echo');
     expect(calls[1]?.init?.method).toBe('POST');
     expect(calls[1]?.init?.body).toBe(JSON.stringify({ hello: 'world' }));
+  });
+
+  it('dispatches auth-required on 401 via apiFetch unless emitAuth is false', async () => {
+    const events: Event[] = [];
+    const fakeWindow = { dispatchEvent: (e: Event) => { events.push(e); return true; } };
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+    try {
+      globalThis.fetch = (async () => new Response('unauthorized', { status: 401 })) as typeof fetch;
+      const silent = await apiFetch('/api/probe', { emitAuth: false });
+      expect(silent.status).toBe(401);
+      expect(events).toHaveLength(0);
+
+      const loud = await apiFetch('/api/protected');
+      expect(loud.status).toBe(401);
+      expect(events.map(e => e.type)).toEqual([AUTH_REQUIRED_EVENT]);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true, writable: true });
+    }
   });
 
   it('normalizes HTTP error payloads and status fallbacks into learner-friendly ApiError', async () => {

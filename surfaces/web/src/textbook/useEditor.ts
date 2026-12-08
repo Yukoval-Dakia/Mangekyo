@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, formatLearnerError } from '../api';
+import { api, apiFetch, formatLearnerError } from '../api';
 import { seenKey, type Address, type Block, type Edit, type Page } from './contract.ts';
 import { pulseRows } from './pulse-projection.ts';
 
@@ -51,7 +51,7 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
 
 async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [Edit] }) {
   const { id, clientEditSeq } = request;
-  const res = await fetch('/api/textbooks/' + encodeURIComponent(id), {
+  const res = await apiFetch('/api/textbooks/' + encodeURIComponent(id), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, requestId: `${id}-${clientEditSeq}` }),
   });
