@@ -3,34 +3,17 @@ import type { StructuredSkillSpec } from '../../../executors/agent-platform/stru
 import { embedTextsLocal } from '../../../executors/memory-engine/embedding-client.ts';
 import { readLinkCandidates } from '../../../executors/memory-engine/link-before-create.ts';
 import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared.ts';
+import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot, MissingSlotInputs } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import type { FlywheelScheduleRequest } from '../../../kernel/src/faculty-flywheel-contracts.ts';
 import {
-  commandId,
-  createAuthorizedFactReader,
-  createCommandReadContext,
-  createLearnerHost,
-  derivationId,
-  factId,
-  listFactIds,
-  readAvailable,
-  readRecordedCommand,
-  stableId,
-  type CommandHooks,
-  type Db,
-  type DerivationId,
-  type FactId,
-  type FactSnapshot,
-  type GatherContext,
-  type Json,
-  type LearnerId,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  commandId, createAuthorizedFactReader, createCommandReadContext, createLearnerHost, derivationId, factId, listFactIds,
+  readAvailable, readRecordedCommand, stableId, type CommandHooks, type Db, type DerivationId, type FactId,
+  type FactSnapshot, type GatherContext, type Json, type LearnerId, type ReadContext, type ReadTransaction,
+  type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
@@ -38,23 +21,12 @@ import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/a
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import {
-  interventionLiftType,
-  type ExplicitPairInput,
-  type InterventionLiftV2Input,
-  type LiftExposureInput,
-  type WitnessRef,
+  interventionLiftType, type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
 } from '../../../modules/learner/intervention-lift.ts';
 import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
 import {
-  decideLinkBeforeCreate,
-  linkPlaybookCommand,
-  openReflection,
-  playbook as parsePlaybook,
-  playbookLiftSlotKey,
-  playbookType,
-  playbookValidUntil,
-  proposePlaybookCommand,
-  protectedPlaybook,
+  decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftSlotKey,
+  playbookType, playbookValidUntil, proposePlaybookCommand, protectedPlaybook,
 } from '../../../modules/learner/playbook.ts';
 import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
 import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
@@ -63,27 +35,11 @@ import { endpointDigest, isRequestError, requestError, runAuthorizedModelRoute }
 import { studioHost } from '../core/identity.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import {
-  canonicalInstant,
-  errorMessage,
-  facultyModelBudget,
-  finiteProbability,
-  isRecord,
-  isResearchUnavailable,
-  listLiveFacts,
-  MS_PER_DAY,
-  openTrackedSource,
-  purposeAllows,
-  recheckFactBasis,
-  runBudgetedFacultyEffect,
-  safeInstant,
-  trySync,
+  canonicalInstant, errorMessage, facultyModelBudget, finiteProbability, isRecord, isResearchUnavailable, listLiveFacts,
+  MS_PER_DAY, openTrackedSource, purposeAllows, recheckFactBasis, runBudgetedFacultyEffect, safeInstant, trySync,
 } from './research-shared.ts';
 import {
-  openRetentionTarget,
-  readItemDimensions,
-  readPosttestIssuance,
-  readWorkbookObservation,
-  studioWorkbookEvidence,
+  openRetentionTarget, readItemDimensions, readPosttestIssuance, readWorkbookObservation, studioWorkbookEvidence,
 } from './retention-posttest.ts';
 
 export const liftEvidencePurpose = 'background-research';
@@ -929,32 +885,34 @@ export async function runWeeklyLiftV2(
 ): Promise<{ readonly asOf: string; readonly results: readonly LiftRecomputeResult[]; readonly aborted: boolean }> {
   const asOf = options.asOf ?? (deps.now ?? (() => new Date()))().toISOString();
   const signal = options.signal ?? deps.signal;
-  const results: LiftRecomputeResult[] = [];
-  for await (const playbook of scanLiftCandidates(deps, options.limit ?? deps.maxPlaybooksPerRun ?? 16, signal)) {
-    if (signal?.aborted) {
-      results.push({ status: 'skipped', playbookId: playbook.id, reason: 'aborted' });
-      break;
+  return withActivityProgressPulse(async () => {
+    const results: LiftRecomputeResult[] = [];
+    for await (const playbook of scanLiftCandidates(deps, options.limit ?? deps.maxPlaybooksPerRun ?? 16, signal)) {
+      if (signal?.aborted) {
+        results.push({ status: 'skipped', playbookId: playbook.id, reason: 'aborted' });
+        break;
+      }
+      const key = `${deps.learner}:${playbook.id}:${playbook.version}`;
+      if (inFlight.has(key)) {
+        results.push({ status: 'skipped', playbookId: playbook.id, reason: 'already_running' });
+        continue;
+      }
+      inFlight.add(key);
+      try {
+        results.push(await runLiftRecompute(deps, playbook, { asOf, ...(signal ? { signal } : {}) }));
+      } catch (error) {
+        results.push({
+          status: 'skipped',
+          playbookId: playbook.id,
+          reason: signal?.aborted ? 'aborted' : 'pipeline_incomplete',
+          detail: errorMessage(error),
+        });
+      } finally {
+        inFlight.delete(key);
+      }
     }
-    const key = `${deps.learner}:${playbook.id}:${playbook.version}`;
-    if (inFlight.has(key)) {
-      results.push({ status: 'skipped', playbookId: playbook.id, reason: 'already_running' });
-      continue;
-    }
-    inFlight.add(key);
-    try {
-      results.push(await runLiftRecompute(deps, playbook, { asOf, ...(signal ? { signal } : {}) }));
-    } catch (error) {
-      results.push({
-        status: 'skipped',
-        playbookId: playbook.id,
-        reason: signal?.aborted ? 'aborted' : 'pipeline_incomplete',
-        detail: errorMessage(error),
-      });
-    } finally {
-      inFlight.delete(key);
-    }
-  }
-  return { asOf, results, aborted: signal?.aborted ?? false };
+    return { asOf, results, aborted: signal?.aborted ?? false };
+  }, { ...(signal ? { signal } : {}) });
 }
 
 const distillRawTypes = [
@@ -1025,15 +983,16 @@ export function openPlaybookDistiller(
   enabled: (tx: ReadTransaction) => Promise<boolean>,
 ) {
   const host = studioHost(db);
-  return async (request: FlywheelScheduleRequest): Promise<boolean> => {
-    if (request.budgetUsd <= 0) return false;
-    const active = async (tx: ReadTransaction) => {
-      request.signal.throwIfAborted();
-      if (!(await enabled(tx)) || (await scanForegroundActive(tx)))
-        throw requestError(409, '教法提炼已让路或已暂停。', 'yielded_to_foreground');
-    };
-    const budget = facultyModelBudget(request.budgetUsd);
-    const planned = await runAuthorizedModelRoute(
+  return (request: FlywheelScheduleRequest): Promise<boolean> =>
+    withActivityProgressPulse(async () => {
+      if (request.budgetUsd < 0) return false;
+      const active = async (tx: ReadTransaction) => {
+        request.signal.throwIfAborted();
+        if (!(await enabled(tx)) || (await scanForegroundActive(tx)))
+          throw requestError(409, '教法提炼已让路或已暂停。', 'yielded_to_foreground');
+      };
+      const budget = facultyModelBudget(request.budgetUsd);
+      const planned = await runAuthorizedModelRoute(
       'authoring',
       async (route, audit) => {
         const { sources, facts } = await host.snapshot(async tx => {
@@ -1189,5 +1148,5 @@ export function openPlaybookDistiller(
       });
       return receipt.state === 'done' && receipt.wrote.length > 0;
     });
-  };
+    }, { signal: request.signal });
 }

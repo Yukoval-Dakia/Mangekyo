@@ -67,20 +67,14 @@ export async function acknowledgeStartedWork(db: Db, executionRef: string, lane:
 
 /** Start with a stable executionRef. The receiver treats an existing workflow as successful delivery. */
 export async function relayPending(
-  db: Db,
-  start: (ref: WorkRef, executionRef: string) => Promise<void>,
-  lane: WorkDeliveryLane = 'pending',
+  db: Db, start: (ref: WorkRef, executionRef: string) => Promise<void>, lane: WorkDeliveryLane = 'pending',
 ): Promise<number> {
   const route = deliveryLane(lane);
   const { rows: [last] } = await db.query<{ intent_id: string }>(
-    'SELECT intent_id FROM work_outbox WHERE state=$1 ORDER BY intent_id DESC LIMIT 1',
-    [route.pending],
+    'SELECT intent_id FROM work_outbox WHERE state=$1 ORDER BY intent_id DESC LIMIT 1', [route.pending],
   );
   if (!last) return 0;
-
-  let cursor = '';
-  let priority = -1;
-  let delivered = 0;
+  let cursor = '', priority = -1, delivered = 0;
   const errors: unknown[] = [];
   for (;;) {
     const { rows } = await db.query<{ intent_id: string; priority: number }>(

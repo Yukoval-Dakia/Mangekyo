@@ -6,7 +6,7 @@ import { KnowledgeEdgeBasisError, knowledgeEdgeType, knowledgeEndpointKind, open
 import type { KnowledgeReadAccess } from '@mangekyo/module-content/views/knowledge-reads';
 import { readTextbookBlockConcepts, readTextbookPulseHistory, readTextbookPulseQuestion, type TextbookPulseBlockProof, type TextbookPulseObservation } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
-import type { projectTextbookMastery } from '@mangekyo/module-learner/views/textbook-mastery';
+import type { projectTextbookMastery, TextbookMasteryView } from '@mangekyo/module-learner/views/textbook-mastery';
 import { readActivitySubmissionBirth, readRevisionData, workbookLinkCandidates, workbookWitnessesBy, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { posttestIssuanceType, posttestSubmissionType } from './views/retention-posttest.ts';
 import { sourceReference } from './source-values.ts';
@@ -25,12 +25,11 @@ type PulseEvidenceAnchor = {
 };
 type PulseBacktrace = (input: { paper: { id: string; rev: number }; itemId: string; question: { id: string; rev: number } }) =>
   Promise<readonly { content: { id: string; rev: number }; witnesses: readonly BusWitness[] }[] | null>;
-type PulseMasteryView = {
-  readonly asOf: string;
-  readonly blocks: readonly {
-    readonly page: { readonly id: string; readonly rev: number; readonly accessEpoch: string }; readonly blockId: string;
-    readonly concepts: readonly ({ readonly conceptId: string } & ({ readonly state: 'unknown'; readonly reason?: string } | { readonly state: 'steady' | 'decaying' | 'fragile' }))[];
-  }[];
+type PulseMasteryView = Omit<TextbookMasteryView, 'blocks'> & {
+  readonly blocks: readonly (Omit<TextbookMasteryView['blocks'][number], 'concepts'> & {
+    readonly concepts: readonly (Exclude<TextbookMasteryView['blocks'][number]['concepts'][number], { state: 'unknown' }>
+      | { readonly conceptId: string; readonly state: 'unknown'; readonly reason?: string })[];
+  })[];
 };
 
 class PulseReadDenied extends Error {}
@@ -304,9 +303,13 @@ export async function projectTextbookPulse(input: {
       const candidate = await readTextbookPulseQuestion(candidateReader, {
         conceptId, targetEdges, complete: true, variantEdgeIds: edgeIds('variant_of'), archetypeEdgeIds: edgeIds('instance_of'),
       });
+      const { envPolicy, crossingAt, retrievability, canonicalOrigin } = concept;
       return {
         conceptId: concept.conceptId, state: concept.state,
-        ...(history && question ? { anchor: { kind: history.kind === 'recent-error' ? 'recent-error' : 'prior-stable', href: questionHref(question) } } : {}),
+        ...(envPolicy !== undefined ? { envPolicy } : {}), ...(crossingAt !== undefined ? { crossingAt } : {}),
+        ...(retrievability !== undefined ? { retrievability } : {}), ...(canonicalOrigin !== undefined ? { canonicalOrigin } : {}),
+        ...(history && question
+          ? { anchor: { kind: history.kind === 'recent-error' ? 'recent-error' : 'prior-stable', href: questionHref(question) } } : {}),
         ...(candidate ? { candidate: { key: JSON.stringify([page.id, concept.conceptId, candidate.id, candidate.rev]) } } : {}),
       };
     })),

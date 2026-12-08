@@ -1,49 +1,32 @@
 import { checkQuestionTeachingSources, formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
+import { parseCodeTestSuiteRule } from '@mangekyo/module-content/views/code-sandbox-contract';
 import {
-  alignWorkbookAppealGradePurpose,
-  readWorkbookAppealGrade,
-  workbookAppealGradeId,
-  workbookAppealGradePurposes,
+  alignWorkbookAppealGradePurpose, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradePurposes,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import * as rev from '../../../modules/learner/workbook-review-values.ts';
 import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
 import * as k from '../../../kernel/src/host-api.ts';
+import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import type { AssessmentResult } from '../../../modules/activity/views/assessment-values.ts';
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import {
-  evaluateBankCriterion,
-  frozenWorkbookSubmission,
-  isCodeTestSuiteCriterion,
-  isLocalQuestionCriterion,
+  evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
 } from '../../../modules/activity/question-assessment.ts';
 import {
-  matchingRubricAssessment,
-  scoredFormalOutcome,
-  workbookGradingConstraints,
+  matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints,
 } from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { bankTextRubric } from '../../../modules/activity/workbook-grading-rules.ts';
 import {
-  gradeWorkbook,
-  mayAssessItem,
-  sharedMaterialWitnesses,
-  workbookAssessmentPurpose,
-  workbookFormalAssessmentType,
-  workbookRubricAssessmentType,
-  type WorkbookAssessmentVerdict,
+  gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType,
+  workbookPaper, workbookPaperType, workbookRubricAssessmentType, type WorkbookAssessmentVerdict,
 } from '../../../modules/activity/views/workbook-values.ts';
 import * as hc from '../core/index.ts';
 import {
-  createWitnessTracker,
-  loadWorkbookAttempt,
-  manifestValid,
-  matchesFactVersion,
-  openUnconfirmedHost,
-  optionalFact,
-  verdictFromScore,
-  type FactReader,
+  createWitnessTracker, loadWorkbookAttempt, manifestValid, matchesFactVersion, openUnconfirmedHost, optionalFact,
+  verdictFromScore, type FactReader,
 } from './shared.ts';
 import { readWorkbookAssessment } from './workbook-assessment.ts';
 
@@ -72,7 +55,7 @@ const appealView = (fact: k.FactSnapshot, appeal: Appeal, attemptRev: number, me
 export function openWorkbookAppealHost(
   db: k.Db,
   hooks: k.CommandHooks = hc.createStudioCommandHooks(),
-  options: { readonly runCodeSandbox?: CodeSandboxRunner } = {},
+  options: { readonly runCodeSandbox?: CodeSandboxRunner; readonly learnerModule?: LoadedModule } = {},
 ) {
   const host = openUnconfirmedHost(db);
   const fail = (status: number, message: string): never => {
@@ -84,7 +67,7 @@ export function openWorkbookAppealHost(
     witness: Parameters<typeof rev.bindWorkbookReviewWitness>[1],
     input: k.HostCommandInput,
   ) =>
-    host.boundHandler([await hc.studioModule('learner')], hooks, tx, {
+    host.boundHandler([options.learnerModule ?? (await hc.studioModule('learner'))], hooks, tx, {
       bindCommandRead: (_tx, _req, base) => rev.bindWorkbookReviewWitness(base, witness),
     })(input);
 
@@ -293,10 +276,9 @@ export function openWorkbookAppealHost(
     openTeaching: (tx: k.ReadTransaction, maySend: (fact: k.FactSnapshot) => boolean) => Promise<TeachingBasis | { pending: string }>,
     local?: Evaluation,
   ): Promise<(Evaluation & { verify?: TeachingBasis['verify']; basis?: k.Manifest }) | { pending: string }> {
-    if (local?.model === 'code-sandbox') return local;
+    if (local) return local;
     const route = await hc.resolveAuthorizedProvider({ task: 'assessment', background: true });
     if (!route) return { pending: '尚无可用且获准的评阅模型，申诉待复核。' };
-    if (local) return local;
     const basis = await host.snapshot(tx => openTeaching(tx, route.maySend));
     if ('pending' in basis) return basis;
 
@@ -562,6 +544,54 @@ export function openWorkbookAppealHost(
         hc.parseRequest(() => rev.workbookReviewTarget({ paperId, attemptId, itemId }), '复查请求无效。'),
         watermark,
       ),
+    async runPublicSample(paperId: string, itemId: string, body: Record<string, unknown>) {
+      const answer = typeof body.answer === 'string' ? body.answer : '';
+      if (!answer.trim()) fail(400, '请先编写代码或填写模板槽位后再试跑。');
+      const pid = hc.endpointFactId(paperId, '试卷标识');
+      const opened = await host.snapshot(async tx => {
+        const fact = await optionalFact(host.read(tx, 'storage'), pid);
+        if (!fact || fact.type !== workbookPaperType) return fail(404, '找不到这份试卷。');
+        const paper = workbookPaper(fact.value);
+        const rule = paper.assessmentRelease?.items.find(entry => entry.itemId === itemId);
+        const criterion = rule?.criteria.find(isCodeTestSuiteCriterion);
+        if (!paper.assessmentRelease || !rule || !criterion) return fail(404, '该题未配置代码测试套件。');
+        return { rev: fact.ref.rev, release: paper.assessmentRelease, rule, criterion };
+      });
+      const suite = parseCodeTestSuiteRule(opened.criterion);
+      const publicCases = suite.cases.filter(c => c.hidden !== true);
+      if (!publicCases.length) return { available: true, publicCaseCount: 0, message: '本题暂无公开样例，交卷后将在沙箱自动评测。' };
+      if (!options.runCodeSandbox) {
+        return {
+          available: false,
+          publicCaseCount: publicCases.length,
+          message: '当前未配置隔离代码沙箱执行器，暂无法在交卷前试跑公开样例。',
+        };
+      }
+      const submission = hc.parseRequest(
+        () => frozenWorkbookSubmission(opened.release, { id: pid, rev: opened.rev }, { [itemId]: answer }),
+        '代码作答格式无效。',
+      );
+      const isJsonRecord = (v: unknown): v is Readonly<Record<string, k.Json>> =>
+        typeof v === 'object' && v !== null && !Array.isArray(v);
+      const rawParams = isJsonRecord(opened.criterion.parameters) ? opened.criterion.parameters : {};
+      const rawCases = Array.isArray(rawParams.cases)
+        ? rawParams.cases.filter(entry => !(isJsonRecord(entry) && entry.hidden === true))
+        : [];
+      const publicCriterion = { ...opened.criterion, parameters: { ...rawParams, cases: rawCases } };
+      const outcome = await evaluateCodeSandboxCriterion(
+        { ...opened.rule, criteria: [publicCriterion] },
+        publicCriterion,
+        submission,
+        options.runCodeSandbox,
+      );
+      const message = 'feedback' in outcome && outcome.feedback ? outcome.feedback : 'reason' in outcome ? outcome.reason : undefined;
+      return {
+        available: true,
+        publicCaseCount: publicCases.length,
+        ...('sandboxResult' in outcome && outcome.sandboxResult ? { sandboxResult: outcome.sandboxResult } : {}),
+        ...(message ? { message } : {}),
+      };
+    },
   };
 }
 
@@ -577,5 +607,6 @@ export function workbookAppealRoutePack(
     kit.offline(path + '/self-evaluations', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, hc.endpointRequestId(raw), wm, 'self'));
     kit.offline(path + '/appeals', (raw, wm, [p, a]) => reviews.write(p!, a!, raw, hc.endpointRequestId(raw), wm, 'appeal'));
     kit.offline(path + '/appeals/:item/reevaluate', (_, wm, [p, a, item]) => reviews.reevaluate(p!, a!, item!, wm));
+    kit.post('/api/papers/:ulid/items/:item/code-sample-run', (raw, [p, item]) => reviews.runPublicSample(p!, item!, raw));
   };
 }

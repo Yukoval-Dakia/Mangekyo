@@ -14,19 +14,24 @@ import {
 } from './presentation/session-artifacts';
 import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText,
-  upsertToolStep, type DeltaState, type LiveToolStep,
+  upsertArtifactPreview,
+  upsertToolStep, type DeltaState,
+  type LiveArtifactPreview, type LiveToolStep,
 } from './stream-delta';
 
-export type { LiveToolStep } from './stream-delta';
+export type { LiveArtifactPreview, LiveToolStep } from './stream-delta';
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
 
 type Operation = { allowBackgroundUnderstanding?: boolean | undefined; currentObject?: CurrentObject | undefined } & (
-  | { kind: 'create'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; question?: string; attachment?: StudyAttachment }
-  | { kind: 'answer'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; sessionId: string; parentId: string; answer: string }
+  | { kind: 'create'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; question?: string; attachment?: StudyAttachment;
+    }
+  | { kind: 'answer'; route?: Route | undefined; mcpGrants?: McpGrant[] | undefined; requestId: string; sessionId: string; parentId: string; answer: string;
+    }
 );
 type LiveState = {
   streamingReply?: string | undefined; interruptedReply?: string | undefined; thinkingText?: string | undefined;
-  liveToolSteps: readonly LiveToolStep[]; progressLabel?: string | undefined; reconnecting: boolean;
+  liveToolSteps: readonly LiveToolStep[];
+  liveArtifactPreviews: readonly LiveArtifactPreview[]; progressLabel?: string | undefined; reconnecting: boolean;
 };
 type UiState = {
   cancelling: boolean; conflict: boolean; refreshingConflict: boolean; invalidated: boolean;
@@ -34,8 +39,11 @@ type UiState = {
   problem?: { source: 'read' | 'write'; message: string } | undefined;
 };
 
-const EMPTY_LIVE: LiveState = { liveToolSteps: [], reconnecting: false };
-const CLEAR_STREAM: Partial<LiveState> = { streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], progressLabel: undefined };
+const EMPTY_LIVE: LiveState = { liveToolSteps: [], liveArtifactPreviews: [], reconnecting: false };
+const CLEAR_STREAM: Partial<LiveState> = { streamingReply: undefined, thinkingText: undefined, liveToolSteps: [],
+  liveArtifactPreviews: [],
+  progressLabel: undefined,
+};
 const INITIAL_UI: UiState = {
   cancelling: false, conflict: false, refreshingConflict: false, invalidated: false, busy: false, accountConflict: false,
 };
@@ -67,7 +75,10 @@ function nextProgressDelta(prev: DeltaState | undefined, turn: string, update: S
 function writeErrorMessage(error: unknown, operation: Operation): string {
   if (error instanceof ApiError) {
     if (operation.currentObject && error.status === 403) {
-      return '这条记录当前无法用于教学。可解除关联后继续。要使用这条记录，请在「学习设置 → 学习记录访问」检查记录和模型授权，再从记录重新提问。';
+      return (
+        '这条记录当前无法用于教学。可解除关联后继续。' +
+        '要使用这条记录，请在「我 → 控制与隐私 → 学习记录授权」或「学习设置 → 模型配置」检查授权，再从记录重新提问。'
+      );
     }
     if (error.status === 409) return '请求与已有记录冲突，请核对后重新发送。';
     if (error.status === 422) return '这次对话使用原模型端点，请新建对话以使用当前端点。';
@@ -114,9 +125,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   const knownIds = (id: string) => [...new Set([
     ...(sessionRef.current?.id === id ? sessionRef.current.mounts.map(m => m.mountId) : []),
     ...(lastGrants.current?.session === id ? lastGrants.current.ids : []),
-  ])];
+  ]),
+  ];
 
-  const { permissions, seedHints, bind: bindMounts } = useMountPermissionsTracker(
+  const { permissions, seedHints, bind: bindMounts,
+  } = useMountPermissionsTracker(
     sessionId, active, knownIds,
     (watchedSession, removed, unknown, ids) => {
       lastGrants.current = { session: watchedSession, ids };
@@ -125,8 +138,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const withdrawn = new Set([...latest.withdrawn, ...removed]);
       const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
       setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
-    },
-  );
+    });
 
   const connection = permissions?.connection;
   const visibleSession = session && {
@@ -193,7 +205,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   const queuedSubmissions = JSON.stringify(
     visibleSession?.mounts.flatMap(m => m.assessment?.state === 'queued'
-      ? [[m.turnId, m.mountId, m.assessment.submissionRef.id, m.assessment.submissionRef.rev]] : []) ?? [],
+      ? [[m.turnId, m.mountId, m.assessment.submissionRef.id, m.assessment.submissionRef.rev]] : [],
+    ) ?? [],
   );
 
   useEffect(() => {
@@ -231,7 +244,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       source = undefined;
     };
     const settlePartial = (ready: boolean, fallback?: string): Partial<LiveState> => {
-      const partial = ready ? undefined : (fallback?.trim() || (deltaState?.text || queuedReply || replyRef.current || '').trim() || undefined);
+      const partial = ready ? undefined : fallback?.trim() || (deltaState?.text || queuedReply || replyRef.current || '').trim() || undefined;
       queuedReply = undefined;
       return partial ? { interruptedReply: partial } : ready ? { interruptedReply: undefined } : {};
     };
@@ -270,7 +283,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const stale = status === 409;
       if (stale) setSession(undefined);
       patchLive({ ...CLEAR_STREAM, ...partialPatch, reconnecting: false });
-      patchUi({ invalidated: stale, problem: { source: 'read', message: stale ? '这次对话的依据已更新，请开始新对话。' : '暂时无法读取这次对话。' } });
+      patchUi({ invalidated: stale, problem: { source: 'read', message: stale ? '这次对话的依据已更新，请开始新对话。' : '暂时无法读取这次对话。' },
+      });
     };
     const hydrateOnce = () => {
       if (!didHydrate) {
@@ -281,7 +295,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     const isPendingTurn = (turnId: string) => {
       const prev = sessionRef.current;
       return Boolean(!retiredTurns.has(turnId) && prev?.id === sessionId && prev.status === 'pending' &&
-        prev.currentTurnId === turnId && !prev.turns.some(t => t.turnId === turnId));
+        prev.currentTurnId === turnId && !prev.turns.some(t => t.turnId === turnId),
+      );
     };
 
     async function hydrate(mode: 'stream' | 'complete' | 'assessment', completed?: SessionEvent['session']) {
@@ -377,8 +392,16 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         if (item.kind === 'thinking') {
           queuedThinking += item.delta;
           scheduleFlush();
-        } else {
+        } else if (item.kind === 'tool') {
           setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
+        } else if (item.kind === 'artifact_preview') {
+          setLive(prev => ({
+            ...prev,
+            liveArtifactPreviews: upsertArtifactPreview(prev.liveArtifactPreviews, {
+              id: item.id,
+              view: item.view,
+            }),
+          }));
         }
         hydrateOnce();
       });
@@ -392,7 +415,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         if (previous?.currentTurnId && previous.currentTurnId !== turn) {
           cancelFrame();
           retiredTurns.add(previous.currentTurnId);
-          patchLive({ thinkingText: undefined, liveToolSteps: [] });
+          patchLive({ thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [] });
         }
         const ids = update.authorizedMountIds;
         batch = { id: e.lastEventId, turn, frame: update };
@@ -411,9 +434,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         };
         setSession(batch.order ? authorizeMounts(mounted, turn, batch.order, update, covered) : mounted);
         deltaState = nextProgressDelta(deltaState, turn, update);
-        patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined });
+        patchLive({ progressLabel: update.phase ? PROGRESS_LABELS[update.phase] : undefined, streamingReply: deltaState?.text || undefined,
+          });
         hydrateOnce();
-      }, false);
+      }, false,
+      );
 
       on('artifact-snapshot', e => {
         const input = parseJson<unknown>(e.data);
@@ -437,7 +462,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         }
         patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message });
         void hydrate('complete', update.session);
-      }, false);
+      }, false,
+      );
 
       on('session-error', e => {
         const parsed = parseJson<{ status: number }>(e.data);
@@ -446,7 +472,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         ++readNumber;
         disconnect();
         invalidate(parsed.status);
-      }, false);
+      }, false,
+      );
 
       stream.onerror = () => {
         if (source !== stream || controller.signal.aborted || terminal) return;
@@ -513,10 +540,13 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     setLive(EMPTY_LIVE);
     patchUi({ busy: true, conflict: false, problem: undefined, sendingAnswer: op.kind === 'answer' ? op.answer : op.question });
     try {
-      const common = { allowBackgroundUnderstanding: op.allowBackgroundUnderstanding, currentObject: op.currentObject, route: op.route, mcpGrants: op.mcpGrants, requestId: op.requestId };
+      const common = { allowBackgroundUnderstanding: op.allowBackgroundUnderstanding, currentObject: op.currentObject, route: op.route, mcpGrants: op.mcpGrants, requestId: op.requestId,
+      };
       const result = op.kind === 'create'
-        ? await api<Session>('/sessions', { method: 'POST', body: { ...common, caseId, question: op.question, attachment: op.attachment } })
-        : await api<Session>(`${sessionPath(op.sessionId)}/answers`, { method: 'POST', body: { ...common, answer: op.answer, parentId: op.parentId } });
+        ? await api<Session>('/sessions', { method: 'POST', body: { ...common, caseId, question: op.question, attachment: op.attachment },
+            })
+        : await api<Session>(`${sessionPath(op.sessionId)}/answers`, { method: 'POST', body: { ...common, answer: op.answer, parentId: op.parentId },
+            });
       if (result.caseId !== caseId || (op.kind === 'answer' && result.id !== op.sessionId)) throw new Error('Session identity mismatch');
       remember(sessionKey, result.id);
       if (op.kind === 'create') remember(createKey, null);
@@ -550,23 +580,27 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
   }
 
-  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean): Promise<boolean> {
+  function start(question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean,
+  ): Promise<boolean> {
     if (inFlight.current || retryOperation) return Promise.resolve(false);
     patchUi({ accountConflict: false });
     const text = question?.trim();
-    const id = text ? requestId() : remembered(createKey) ?? requestId();
+    const id = text ? requestId() : (remembered(createKey) ?? requestId());
     if (!text) remember(createKey, id);
-    return perform({ kind: 'create', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}) });
+    return perform({ kind: 'create', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: id, ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}),
+    });
   }
 
-  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string): Promise<boolean> {
+  function send(mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, overrideAnswer?: string,
+  ): Promise<boolean> {
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
     if (!session || session.status !== 'ready' || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || ui.accountConflict) {
       return Promise.resolve(false);
     }
-    return perform({ kind: 'answer', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer });
+    return perform({ kind: 'answer', allowBackgroundUnderstanding, currentObject, route, mcpGrants, requestId: requestId(), sessionId: session.id, parentId, answer,
+    });
   }
 
   async function cancel(): Promise<boolean> {
@@ -577,7 +611,10 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const res = await api<{ cancelled: boolean; session: Session }>(`${sessionPath(activeId)}/cancel`, { method: 'POST' });
       if (res.session) setSession(readSession(res.session, sessionRef.current));
       const partial = replyRef.current?.trim();
-      patchLive({ streamingReply: undefined, progressLabel: undefined, liveToolSteps: [], ...(partial && res.session?.status !== 'ready' ? { interruptedReply: partial } : {}) });
+      patchLive({ streamingReply: undefined, progressLabel: undefined, liveToolSteps: [],
+        liveArtifactPreviews: [],
+        ...(partial && res.session?.status !== 'ready' ? { interruptedReply: partial } : {}),
+      });
       return res.cancelled;
     } catch (error) {
       patchUi({ problem: { source: 'write', message: formatLearnerError(error, '暂时无法停止生成，请稍后再试。') } });

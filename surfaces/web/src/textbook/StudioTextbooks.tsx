@@ -142,7 +142,7 @@ export default function StudioTextbooks({
   if (editor) {
     return (
       <>
-        <a className="back-link" href="/textbooks">
+        <a className="back-link tb-back-link" href="/textbooks">
           ‹ 教材列表
         </a>
         <ReadState resource={index} />

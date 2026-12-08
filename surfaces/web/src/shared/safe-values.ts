@@ -12,9 +12,6 @@ export function readTrimmed(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export const readNonEmptyString = (value: unknown, fallback = ''): string =>
-  typeof value === 'string' && value.trim().length > 0 ? value : fallback;
-
 export function pickString(record: Record<string, unknown>, ...keys: readonly string[]): string | undefined {
   for (const key of keys) {
     const clean = readTrimmed(record[key]);

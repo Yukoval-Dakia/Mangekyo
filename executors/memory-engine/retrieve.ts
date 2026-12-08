@@ -1,48 +1,23 @@
-import { isRecord, listLiveFactRows } from '@mangekyo/kernel';
+import { isRecord, listLiveFactRows, manifestFactInputs, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
-  coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval,
-  type RankingCandidate, type Tier,
+  coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval, type RankingCandidate, type Tier,
 } from './ranking.ts';
-import { recallGraph, type GraphPorts } from './retrieval-graph.ts';
-import { asReadTx, detectPgVector, enableHnswIterativeScan, vectorLiteral, type ConclusionTier, type Point, type RetrievalChannel, type RetrievalTransaction, type StalenessWatermark, type Witness } from './types.ts';
+import { deriveCognitivePprWeights, recallGraph, type GraphPorts } from './retrieval-graph.ts';
+import {
+  asReadTx, detectPgVector, enableHnswIterativeScan, vectorLiteral,
+  type ConclusionTier, type Point, type RetrievalChannel, type RetrievalTransaction, type StalenessWatermark, type Witness,
+} from './types.ts';
 
 export type IndexCandidate = {
-  id: string;
-  rev: number;
-  epoch: string;
-  type: string;
-  tier: Tier;
-  concepts: string[];
-  terms: string;
-  tags: string[];
-  occurredAt: Date | string;
-  lastUsedAt?: Date | string | null;
-  validUntil: Date | string | null;
-  floor: number;
-  hits: number;
-  misses: number;
-  streak: number;
-  basis: string[];
-  lexical: number;
-  recentRank: number | null;
-  examId: string | null;
-  vec?: number[] | null;
-  cosine?: number | null;
-  conclusionTier?: ConclusionTier | null;
-  sourceIds?: string[] | null;
-  sourceMaxTick?: string | null;
-  cognitiveState?: string | null;
-  exposureKind?: string | null;
-  procedureKind?: string | null;
-  stale?: boolean;
+  id: string; rev: number; epoch: string; type: string; tier: Tier; concepts: string[]; terms: string; tags: string[];
+  occurredAt: Date | string; lastUsedAt?: Date | string | null; validUntil: Date | string | null;
+  floor: number; hits: number; misses: number; streak: number; basis: string[]; lexical: number;
+  recentRank: number | null; examId: string | null; vec?: number[] | null; cosine?: number | null;
+  conclusionTier?: ConclusionTier | null; sourceIds?: string[] | null; sourceMaxTick?: string | null;
+  cognitiveState?: string | null; exposureKind?: string | null; procedureKind?: string | null; stale?: boolean;
 };
 
-export type RetrievedPoint = {
-  point: Point;
-  witnesses: readonly Witness[];
-  pedagogy: number;
-  cluster?: string;
-};
+export type RetrievedPoint = { point: Point; witnesses: readonly Witness[]; pedagogy: number; cluster?: string };
 
 type Candidate = RankingCandidate & {
   point: Point;
@@ -316,27 +291,52 @@ async function queryTemporalLane(
   return [...rows];
 }
 
-/** Staleness-Aware Read Guard: O(1) learner clock fast-path + exact raw-fact fallback when unconsolidated ticks exist. */
+type RawCognitionSlot = { readonly value: unknown; readonly manifest: unknown };
+
+/** Staleness-Aware Read Guard: O(1) learner clock fast-path + exact raw-fact fallback + effective cognition@6.1 slots. */
 async function checkStalenessAndRawFallback(
   tx: RetrievalTransaction,
   now: Date,
   held: readonly string[],
   scopeConcepts: readonly string[],
-): Promise<{ watermark: StalenessWatermark; staleFallbackUsed: boolean; rawRows: IndexCandidate[] }> {
-  const { rows: [ticks] } = await tx.query<{ clock: string | null; consolidated_tick: string | null }>(
+): Promise<{
+  watermark: StalenessWatermark; staleFallbackUsed: boolean;
+  rawRows: IndexCandidate[]; cognitionSlots: readonly RawCognitionSlot[];
+}> {
+  const { rows: [ticks] } = await tx.query<{
+    clock: string | null; consolidated_tick: string | null; cognition_slots: unknown;
+  }>(
     `SELECT
        (SELECT clock::text FROM learners WHERE id=$1) AS clock,
        (SELECT COALESCE(MAX(i.source_max_tick), 0)::text FROM retrieval_index i
         WHERE i.learner_id=$1 AND i.cognitive_state IN ('active','disputed','relapse_watch')
-          AND i.fact_type IN ('companion.memoryAssertion','companion.mistakeCrystal') AND i.invalid_at IS NULL) AS consolidated_tick`,
+          AND i.fact_type IN ('companion.memoryAssertion','companion.mistakeCrystal') AND i.invalid_at IS NULL) AS consolidated_tick,
+       (SELECT COALESCE(
+          jsonb_agg(jsonb_build_object('value', t.value, 'manifest', t.manifest) ORDER BY t.effective_tick DESC, t.id),
+          '[]'::jsonb
+        )
+        FROM (
+          SELECT d.id, d.effective_tick, d.value, d.manifest
+          FROM slot_state s JOIN derivations d
+            ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
+          WHERE s.learner_id=$1 AND s.slot_type IN ('predict.forecast','learner.cognition')
+            AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
+            AND NOT d.is_shadow AND d.effective_tick >= d.gather_tick AND d.value->>'kind'='value'
+          ORDER BY d.effective_tick DESC, d.id LIMIT 32
+        ) t) AS cognition_slots`,
     [tx.learner],
   );
+  const cognitionSlots: RawCognitionSlot[] = Array.isArray(ticks?.cognition_slots)
+    ? (ticks.cognition_slots as RawCognitionSlot[]) : [];
   const learnerClock = ticks?.clock ?? '0';
   const consolidatedTick = ticks?.consolidated_tick ?? '0';
   const scopeKey = scopeConcepts.length ? `concepts:${scopeConcepts.slice(0, 3).join(',')}` : 'learner_scope';
   // Fast-path: when learner clock has not advanced past consolidatedTick, zero raw facts can be unconsolidated.
   if (BigInt(consolidatedTick) === 0n || BigInt(learnerClock) <= BigInt(consolidatedTick)) {
-    return { watermark: { scopeKey, consolidatedTick, latestRawTick: consolidatedTick, stale: false }, staleFallbackUsed: false, rawRows: [] };
+    return {
+      watermark: { scopeKey, consolidatedTick, latestRawTick: consolidatedTick, stale: false },
+      staleFallbackUsed: false, rawRows: [], cognitionSlots,
+    };
   }
 
   const { rows: rawRows } = await tx.query<IndexCandidate>(
@@ -361,7 +361,33 @@ async function checkStalenessAndRawFallback(
   const newestRaw = recentRaw.find(r => !heldSet.has(r.id) && BigInt(r.changedTick) > BigInt(consolidatedTick));
   const latestRawTick = newestRaw ? newestRaw.changedTick : consolidatedTick;
   const stale = BigInt(latestRawTick) > BigInt(consolidatedTick);
-  return { watermark: { scopeKey, consolidatedTick, latestRawTick, stale }, staleFallbackUsed: stale, rawRows: [...rawRows] };
+  return {
+    watermark: { scopeKey, consolidatedTick, latestRawTick, stale },
+    staleFallbackUsed: stale, rawRows: [...rawRows], cognitionSlots,
+  };
+}
+
+async function resolveCognitiveWeights(
+  tx: RetrievalTransaction,
+  slots: readonly RawCognitionSlot[],
+  held: ReadonlySet<string>,
+  overrides?: ReadonlyMap<string, number>,
+): Promise<ReadonlyMap<string, number> | undefined> {
+  const authorized: unknown[] = [];
+  const readTx = asReadTx(tx);
+  for (const row of slots) {
+    try {
+      const m = parseManifest(row.manifest);
+      const verdict = await revalidateManifest(readTx, m, 'teaching');
+      if (verdict.kind !== 'valid') continue;
+      const inputs = await manifestFactInputs(readTx, m.inputs);
+      if (inputs.some(bi => held.has(bi.id))) continue;
+      authorized.push(row.value);
+    } catch { /* fail-closed on malformed manifests */ }
+  }
+  const weights = deriveCognitivePprWeights(authorized, overrides);
+  for (const id of held) weights.delete(id);
+  return weights.size ? weights : undefined;
 }
 
 function graphCandidate(clue: { id: string; point: Point; witnesses: readonly Witness[]; concepts: readonly string[]; pprScore?: number }, now: number): Candidate {
@@ -382,11 +408,7 @@ function positiveFallbackScore(row: IndexCandidate, queryGrams: ReadonlySet<stri
 export async function recallStudyCandidates(
   tx: RetrievalTransaction,
   input: {
-    query: string;
-    anchors: readonly string[];
-    maxSoft?: number;
-    tokenBudget?: number;
-    enforceSoftQuotas?: boolean;
+    query: string; anchors: readonly string[]; maxSoft?: number; tokenBudget?: number; enforceSoftQuotas?: boolean;
   },
   ports: RetrievalPorts,
 ) {
@@ -428,28 +450,16 @@ export async function recallStudyCandidates(
     const view = await ports.openCandidate(row);
     const memoryType = row.type === 'companion.memoryAssertion' && view?.point.topic === 'misconception' ? 'misconception' : row.type;
     const candidate: Candidate | undefined = view && !view.witnesses.some(ref => ports.held.has(ref.id)) ? {
-      id: candidateId(row),
-      summary: view.point.text,
-      concepts: row.concepts,
-      memoryType,
-      tier: row.tier,
+      id: candidateId(row), summary: view.point.text, concepts: row.concepts, memoryType, tier: row.tier,
       point: {
-        ...view.point,
-        ...(row.conclusionTier ? { conclusionTier: row.conclusionTier } : {}),
-        ...(row.stale ? { stale: true } : {}),
+        ...view.point, ...(row.conclusionTier ? { conclusionTier: row.conclusionTier } : {}), ...(row.stale ? { stale: true } : {}),
       },
-      witnesses: view.witnesses,
-      occurredAt: new Date(row.occurredAt).getTime(),
+      witnesses: view.witnesses, occurredAt: new Date(row.occurredAt).getTime(),
       ...(row.lastUsedAt ? { lastUsedAt: new Date(row.lastUsedAt).getTime() } : {}),
-      importanceFloor: row.floor,
-      pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? 0.15 : 0)),
-      hits: row.hits,
-      misses: row.misses,
-      missStreak: row.streak,
-      ...(row.conclusionTier ? { conclusionTier: row.conclusionTier } : {}),
-      ...(row.stale ? { stale: true } : {}),
-      ...(pprScore !== undefined ? { pprScore } : {}),
-      ...(view.cluster ? { cluster: view.cluster } : {}),
+      importanceFloor: row.floor, pedagogicalValue: Math.min(1, view.pedagogy + (row.examId ? 0.15 : 0)),
+      hits: row.hits, misses: row.misses, missStreak: row.streak,
+      ...(row.conclusionTier ? { conclusionTier: row.conclusionTier } : {}), ...(row.stale ? { stale: true } : {}),
+      ...(pprScore !== undefined ? { pprScore } : {}), ...(view.cluster ? { cluster: view.cluster } : {}),
       ...(row.validUntil ? { expiresAt: new Date(row.validUntil).toISOString() } : {}),
     } : undefined;
     opened.set(row.id, candidate ?? null);
@@ -484,7 +494,10 @@ export async function recallStudyCandidates(
       ? input.anchors
       : [...new Set([...r2.flatMap(c => c.concepts), ...semanticRows.slice(0, 4).flatMap(r => r.concepts)])].slice(0, 4),
   );
-  const graph = await recallGraph(tx, [...seeds].slice(0, input.anchors.length ? 12 : 4), ports);
+  const cognitiveWeights = await resolveCognitiveWeights(tx, staleness.cognitionSlots, ports.held, ports.cognitiveWeights);
+  const graph = await recallGraph(tx, [...seeds].slice(0, input.anchors.length ? 12 : 4), {
+    ...ports, ...(cognitiveWeights ? { cognitiveWeights } : {}),
+  });
   const graphIds = new Set([...seeds, ...graph.nodeIds]);
   const explained = new Set(graph.clues.flatMap(clue => clue.concepts));
   const hasUnexplainedSignal = (row: IndexCandidate) =>
@@ -531,20 +544,12 @@ export async function recallStudyCandidates(
 
   return {
     graph: graph.graph,
-    ppr: {
-      steps: graph.ppr.steps,
-      damping: graph.ppr.damping,
-      massSum: graph.ppr.massSum,
-      maxRowSumError: graph.ppr.maxRowSumError,
-    },
+    ppr: { steps: graph.ppr.steps, damping: graph.ppr.damping, massSum: graph.ppr.massSum, maxRowSumError: graph.ppr.maxRowSumError },
     hnswUsed: semanticRes.hnswUsed,
     staleFallbackUsed: staleness.staleFallbackUsed,
     watermark: [staleness.watermark] as readonly StalenessWatermark[],
     items: ranked.map(({ candidate, channels }) => ({
-      point: candidate.point,
-      witnesses: candidate.witnesses,
-      concepts: candidate.concepts,
-      channels,
+      point: candidate.point, witnesses: candidate.witnesses, concepts: candidate.concepts, channels,
       ...(candidate.conclusionTier ? { conclusionTier: candidate.conclusionTier } : {}),
       ...(candidate.stale ? { stale: true } : {}),
       ...(candidate.expiresAt ? { expiresAt: candidate.expiresAt } : {}),

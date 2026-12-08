@@ -70,16 +70,14 @@ export async function recordCompletedEffect(tx: DbTransaction, tick: Tick, recor
 /** Insert or overwrite a completed effect receipt (updating result/state/ended_tick on conflict). */
 export async function upsertCompletedEffect(tx: DbTransaction, tick: Tick, spec: CompletedEffectSpec) {
   const row = completedEffectRow(tx.learner, tick, spec);
+  const cols = Object.keys(row);
+  const placeholders = cols.map((_, i) => `$${i + 1}`).join(',');
   await tx.query(
-    `INSERT INTO effects (learner_id, owner_kind, owner_id, step_key, label, input_digest, input,
-       provider_effect_id, state, result, started_tick, ended_tick, budget_route, reserved_usd_micros, actual_usd_micros)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    `INSERT INTO effects (${cols.join(', ')}) VALUES (${placeholders})
      ON CONFLICT (learner_id, owner_kind, owner_id, step_key, label)
      DO UPDATE SET result=EXCLUDED.result, state='done', ended_tick=EXCLUDED.ended_tick,
        input_digest=EXCLUDED.input_digest, input=COALESCE(EXCLUDED.input, effects.input)`,
-    [row.learner_id, row.owner_kind, row.owner_id, row.step_key, row.label, row.input_digest, row.input,
-      row.provider_effect_id, row.state, row.result, row.started_tick, row.ended_tick,
-      row.budget_route, row.reserved_usd_micros, row.actual_usd_micros],
+    Object.values(row),
   );
 }
 
@@ -324,10 +322,7 @@ export async function runEffect(
     }
   };
 
-  let outcome: EffectResult;
-  let encoded: string | null = null;
-  let actual: number | null = null;
-  let invoked: { value: Json } | undefined;
+  let outcome: EffectResult, encoded: string | null = null, actual: number | null = null, invoked: { value: Json } | undefined;
   try {
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
@@ -343,9 +338,7 @@ export async function runEffect(
       try {
         const reported = budget.actualUsdMicros(result);
         if (reported !== null && Number.isSafeInteger(reported) && reported >= 0) actual = reported;
-      } catch {
-        actual = null;
-      }
+      } catch { actual = null; }
     }
     encoded = JSON.stringify(result);
     outcome = { kind: 'done', result };

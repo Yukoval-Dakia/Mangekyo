@@ -378,21 +378,21 @@ export function WorkspaceLibrary() {
   return (
     <>
       <PageTitle title="同伴工作区">
-        <a href="/materials">返回材料</a>
+        <a className="text-button" href="/materials">返回材料</a>
       </PageTitle>
       <form
-        className="library-actions"
+        className="library-actions workspace-search-form"
         onSubmit={e => {
           e.preventDefault();
           setCursor('');
           setQuery(search);
         }}
       >
-        <label className="field">
+        <label className="field workspace-search-query">
           <span>查找题目、教材、学情和概念关系</span>
-          <input value={search} onChange={e => setSearch(e.target.value)} />
+          <input placeholder="输入关键词…" value={search} onChange={e => setSearch(e.target.value)} />
         </label>
-        <label className="field">
+        <label className="field workspace-search-kind">
           <span>类别</span>
           <select
             value={kind}
@@ -409,7 +409,7 @@ export function WorkspaceLibrary() {
             ))}
           </select>
         </label>
-        <button className="text-button">查找</button>
+        <button type="submit" className="tonal-button workspace-search-submit">查找</button>
       </form>
       <ReadState resource={resource} />
       <ul className="read-list">

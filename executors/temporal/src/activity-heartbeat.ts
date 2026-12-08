@@ -32,6 +32,28 @@ export interface ActivityHeartbeatOptions {
   readonly sendHeartbeat?: () => void;
 }
 
+/** Periodically report forward progress while an active long-running task (LLM/extraction/prep) executes. */
+export async function withActivityProgressPulse<T>(
+  run: () => Promise<T>,
+  options: { readonly intervalMs?: number; readonly signal?: AbortSignal } = {},
+): Promise<T> {
+  const intervalMs = Math.max(10, options.intervalMs ?? 12_000);
+  reportActivityProgress();
+  const timer = setInterval(() => {
+    if (options.signal?.aborted) {
+      clearInterval(timer);
+      return;
+    }
+    reportActivityProgress();
+  }, intervalMs);
+  timer.unref();
+  try {
+    return await run();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 /**
  * Progress-gated activity heartbeat: renews liveness while progress was reported within
  * `stallTimeoutMs` and not cancelled; stops heartbeating on stall so `heartbeatTimeout` fires.
@@ -75,19 +97,14 @@ export function opaqueCancelledFailure(message: string): CancelledFailure {
 export async function runGuardedActivity<T>(
   run: (signal: AbortSignal) => Promise<T>,
   options: {
-    readonly intervalMs: number;
-    readonly stallTimeoutMs: number;
-    readonly cancelLabel: string;
-    readonly failureMessage: string;
-    readonly failureType: string;
+    readonly intervalMs: number; readonly stallTimeoutMs: number;
+    readonly cancelLabel: string; readonly failureMessage: string; readonly failureType: string;
   },
 ): Promise<T> {
   const signal = cancellationSignal();
   try {
     return await runWithActivityHeartbeat(() => run(signal), {
-      intervalMs: options.intervalMs,
-      stallTimeoutMs: options.stallTimeoutMs,
-      signal,
+      intervalMs: options.intervalMs, stallTimeoutMs: options.stallTimeoutMs, signal,
     });
   } catch {
     if (cancellationSignal().aborted) throw opaqueCancelledFailure(options.cancelLabel);

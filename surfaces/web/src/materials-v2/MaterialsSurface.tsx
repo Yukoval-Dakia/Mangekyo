@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
 import { Button, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, type ConnectedOption } from '../ui';
 import { useListNavigationMemory } from '../ui/DeepWorkKit';
@@ -26,14 +26,10 @@ const TAB_ALIASES: Readonly<Record<string, CanonicalTabId>> = {
 const toCanonicalTab = (tab: string | null | undefined): CanonicalTabId =>
   (tab && TAB_ALIASES[tab]) || 'papers';
 
-export function isMaterialsTabId(value: string | null | undefined): value is MaterialsTabId {
-  return value === 'papers' || value === 'originals' || value === 'textbooks' || value === 'graph' || value === 'memorize';
-}
-
 export function readMaterialsTabFromSearch(search: string): MaterialsTabId | null {
   const params = new URLSearchParams(search);
   const raw = params.get('tab') ?? params.get('view');
-  return raw ? TAB_ALIASES[raw] ?? null : null;
+  return raw ? (TAB_ALIASES[raw] ?? null) : null;
 }
 
 export function writeMaterialsTabToUrl(tab: MaterialsTabId, mode: 'replace' | 'push' = 'replace'): void {
@@ -83,9 +79,12 @@ export function MaterialsSurface({
   const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
   const activeTriageId = useListNavigationMemory('materials', { triage: '' }).filters.triage || undefined;
   const [visited, setVisited] = useState<ReadonlySet<CanonicalTabId>>(() => new Set([currentTab]));
+  const tabsShellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setVisited(prev => (prev.has(currentTab) ? prev : new Set([...prev, currentTab])));
+    const activeEl = tabsShellRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [currentTab]);
 
   useEffect(() => {
@@ -109,13 +108,20 @@ export function MaterialsSurface({
     if (!isControlled) setInternalTab(nextTab);
     if (syncUrl) writeMaterialsTabToUrl(nextTab, historyMode);
     onTabChange?.(nextTab);
-  }, [historyMode, isControlled, onTabChange, syncUrl]);
+  }, [historyMode, isControlled, onTabChange, syncUrl],
+  );
 
   const renderPanelContent = (tab: CanonicalTabId): ReactNode => {
     if (tab === 'graph') {
-      return renderGraph?.() ?? <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />;
+      return (
+        renderGraph?.() ?? (
+          <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />
+        )
+      );
     }
-    if (tab === 'textbooks') return <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>;
+    if (tab === 'textbooks') return (
+        <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>
+      );
     if (tab === 'memorize') return <div className="mv2-stack">{renderMemorize?.()}</div>;
     return (
       <div className="mv2-papers-stack">
@@ -143,12 +149,14 @@ export function MaterialsSurface({
         </div>
         <div className="mv2-hero-action">
           {headerAction ?? (onCaptureMaterial
-            ? <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
-            : <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>)}
+            ? (
+              <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+            ) : (
+              <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>))}
         </div>
       </header>
 
-      <div className="mv2-tabs-shell">
+      <div className="mv2-tabs-shell" ref={tabsShellRef}>
         <ConnectedGroup options={TAB_OPTIONS} value={currentTab} onChange={selectTab} role="tablist" ariaLabel="材料分区" className="mv2-tabs-group" />
       </div>
 

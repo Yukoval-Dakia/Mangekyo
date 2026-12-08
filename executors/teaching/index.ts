@@ -1,3 +1,4 @@
+import type { InteractiveArtifactV2 } from '@mangekyo/contracts/presentation';
 import type { CompletionUsage, TeachingProvider } from '@mangekyo/executor-llm-transport';
 
 export {
@@ -41,8 +42,13 @@ export type TeachingModelStep = {
   index: number; provider: string; model: string; requestDigest: string; learningMemory?: true; jitContext?: true;
 };
 export type TeachingProgress = { phase: 'thinking' | 'reading' | 'checking' } | { phase: 'replying'; message: string };
-export type LiveToolStep = { id: string; name: string; label: string; summary?: string; status: 'running' | 'done' | 'error'; durationMs?: number };
-export type TeachingActivity = { kind: 'thinking'; delta: string } | { kind: 'tool'; step: LiveToolStep };
+export type LiveToolStep = {
+  id: string; name: string; label: string; summary?: string; status: 'running' | 'done' | 'error'; durationMs?: number;
+};
+export type TeachingActivity =
+  | { kind: 'thinking'; delta: string }
+  | { kind: 'tool'; step: LiveToolStep }
+  | { kind: 'artifact_preview'; id: string; view: InteractiveArtifactV2 };
 export type TeachingDispatch = <T>(send: () => Promise<T>) => Promise<T>;
 export type TeachingDependencies = {
   provider: TeachingProvider;
@@ -51,6 +57,8 @@ export type TeachingDependencies = {
   onTextDelta?: (delta: string) => void | Promise<void>;
   onActivity?: (activity: TeachingActivity) => void | Promise<void>;
   readEvidence: (id: string) => Promise<string | undefined>;
-  runEffect: (step: TeachingModelStep, invoke: (clientRequestId: string, dispatch?: TeachingDispatch) => Promise<string>) => Promise<string>;
+  runEffect: (
+    step: TeachingModelStep,
+    invoke: (clientRequestId: string, dispatch?: TeachingDispatch) => Promise<string>,
+  ) => Promise<string>;
 };
-export const maximumCompanionReplyLength = 12_000;

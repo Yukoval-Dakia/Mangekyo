@@ -36,26 +36,22 @@ export interface ConnectorFetchedSource {
   readonly metadata?: JsonObject;
 }
 
-export interface ConnectorRoot {
-  readonly kind: string;
-  readonly id: string;
-}
+export type ConnectorRoot = { readonly kind: string; readonly id: string };
 
-export interface ConnectorConfirmParams {
+interface ConnectorAccessBase {
   readonly remote?: string;
   readonly root: ConnectorRoot;
-  readonly resourceId: string;
   readonly authorize: () => Promise<unknown>;
   readonly signal?: AbortSignal;
 }
 
-export interface ConnectorFetchParams {
-  readonly remote?: string;
-  readonly root: ConnectorRoot;
+export interface ConnectorConfirmParams extends ConnectorAccessBase {
+  readonly resourceId: string;
+}
+
+export interface ConnectorFetchParams extends ConnectorAccessBase {
   readonly resourceId?: string;
   readonly since?: { readonly resourceId: string; readonly lastEditedTime: string };
-  readonly authorize: () => Promise<unknown>;
-  readonly signal?: AbortSignal;
 }
 
 export interface SourceConnector {
@@ -63,17 +59,15 @@ export interface SourceConnector {
   readonly vault: CredentialVault;
   getAuthStatus(hostHeader?: string): Promise<Record<string, unknown>>;
   saveConfig?(input: Record<string, unknown>, hostHeader?: string): Promise<Record<string, unknown>>;
-  startOAuth?(mode: string, hostHeader: string | undefined, binder?: string, callbackPath?: string): Promise<{ readonly authorizeUrl: string; readonly redirectUri: string }>;
+  startOAuth?(
+    mode: string, hostHeader: string | undefined, binder?: string, callbackPath?: string,
+  ): Promise<{ readonly authorizeUrl: string; readonly redirectUri: string }>;
   completeOAuth?(
-    params: URLSearchParams,
-    binder: string,
-    hostHeader: string | undefined,
-    beforeConnect: (mode: string) => Promise<void>,
-    callbackPath?: string,
+    params: URLSearchParams, binder: string, hostHeader: string | undefined,
+    beforeConnect: (mode: string) => Promise<void>, callbackPath?: string,
   ): Promise<{ readonly ok: true; readonly mode: string } | { readonly ok: false; readonly reason: string }>;
   disconnect?(
-    mode: string,
-    clearLocal: (mode: string) => Promise<void>,
+    mode: string, clearLocal: (mode: string) => Promise<void>,
   ): Promise<{ readonly disconnected: true; readonly revision: string; readonly remoteRevoked: boolean }>;
   normalizeRoot?(input: unknown): ConnectorRoot;
   confirmResourceAccess?(params: ConnectorConfirmParams): Promise<ExternalSourceVerifyOutcome>;

@@ -4,20 +4,9 @@ import type { SliceOmission } from '../evidence-refs.ts';
 import { eventAttributionStatus, formalItemCriteriaV2 } from './evidence-slice-v2.ts';
 import type { CognitionRankedProbe } from './retention.ts';
 import {
-  arr,
-  canonicalErrorStage,
-  compareId,
-  ERROR_STAGE_ORDER,
-  extractReleaseCriteriaByItem,
-  formatErrorStageLabel,
-  isCrisisAttemptData,
-  num as finite,
-  parseTickOptional as parseTick,
-  rec,
-  resolvePaperItemSourceMap,
-  str,
-  ULID_RE,
-  uniqueSorted,
+  arr, canonicalErrorStage, compareId, ERROR_STAGE_ORDER, extractReleaseCriteriaByItem, formatErrorStageLabel,
+  isCrisisAttemptData, num as finite, parseTickOptional as parseTick, rec, resolvePaperItemSourceMap,
+  str, ULID_RE, uniqueSorted,
 } from './mastery.ts';
 
 type Novelty = 'same' | 'isomorphic' | 'transfer';
@@ -25,8 +14,7 @@ type SemanticDims = { readonly representation?: string; readonly context?: strin
 type WidenedOutcome<T> = T extends unknown
   ? Omit<T, 'outcome'> & {
       readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-      readonly fact_ref?: EvidenceEventV2['fact_ref'];
-      readonly item_id?: string;
+      readonly fact_ref?: EvidenceEventV2['fact_ref']; readonly item_id?: string;
       readonly criteria?: readonly CriterionObservationV2[];
       readonly attribution_status?: EvidenceEventV2['attribution_status'];
     }
@@ -34,134 +22,70 @@ type WidenedOutcome<T> = T extends unknown
 
 export type LearnerEvidenceEvent = WidenedOutcome<EvidenceEventV1>;
 export type LearnerEvidenceSliceV1 = Omit<CanonicalEvidenceSliceV1, 'events' | 'omissions'> & {
-  readonly events: readonly LearnerEvidenceEvent[];
-  readonly omissions?: readonly SliceOmission[];
+  readonly events: readonly LearnerEvidenceEvent[]; readonly omissions?: readonly SliceOmission[];
 };
 export type QuestionSelectionRequest = {
-  readonly need?: string;
-  readonly coverage?: readonly string[];
-  readonly conceptIds?: readonly string[];
-  readonly durationMinutes?: number;
-  readonly targetNovelty?: Novelty;
-  readonly errorStageFocus?: readonly string[];
-  readonly excludeQuestionIds?: readonly string[];
-  readonly maxCandidates?: number;
+  readonly need?: string; readonly coverage?: readonly string[]; readonly conceptIds?: readonly string[];
+  readonly durationMinutes?: number; readonly targetNovelty?: Novelty;
+  readonly errorStageFocus?: readonly string[]; readonly excludeQuestionIds?: readonly string[]; readonly maxCandidates?: number;
 };
 export type SelectionBankQuestion = {
-  readonly id: string;
-  readonly rev: number;
-  readonly title: string;
-  readonly prompt: string;
-  readonly status?: string;
-  readonly conceptIds?: readonly string[];
-  readonly estMin?: number;
-  readonly novelty?: Novelty;
+  readonly id: string; readonly rev: number; readonly title: string; readonly prompt: string;
+  readonly status?: string; readonly conceptIds?: readonly string[]; readonly estMin?: number; readonly novelty?: Novelty;
 };
 export type SelectionQuestionMeta = SemanticDims & {
   readonly tags?: readonly {
     readonly kind: 'target_skill' | 'prerequisite' | 'optional_method' | 'discriminator';
-    readonly term: string;
-    readonly scope?: string;
+    readonly term: string; readonly scope?: string;
   }[];
-  readonly solutions?: readonly { readonly method: string }[];
-  readonly estimatedMinutes?: number;
+  readonly solutions?: readonly { readonly method: string }[]; readonly estimatedMinutes?: number;
 };
 export type RecalledSelectionCandidate = SemanticDims & {
-  readonly id: string;
-  readonly rev: number;
-  readonly title: string;
-  readonly prompt: string;
-  readonly conceptIds: readonly string[];
-  readonly novelty: Novelty;
-  readonly estMin: number;
-  readonly semanticScore: number;
-  readonly matchReasons: readonly string[];
+  readonly id: string; readonly rev: number; readonly title: string; readonly prompt: string;
+  readonly conceptIds: readonly string[]; readonly novelty: Novelty; readonly estMin: number;
+  readonly semanticScore: number; readonly matchReasons: readonly string[];
 };
 export type ExposureLockReason = 'attempted' | 'posttest' | 'help_exposed' | 'variant_spoiled' | 'explicit_exclude';
 export type ExposureLock = {
-  readonly questionId: string;
-  readonly reason: ExposureLockReason;
-  readonly reasonLabel: string;
-  readonly spoiledBy?: string;
+  readonly questionId: string; readonly reason: ExposureLockReason; readonly reasonLabel: string; readonly spoiledBy?: string;
 };
 export type UnifiedExposureLockResult = {
-  readonly locks: readonly ExposureLock[];
-  readonly lockIds: readonly string[];
-  readonly lockById: ReadonlyMap<string, ExposureLock>;
+  readonly locks: readonly ExposureLock[]; readonly lockIds: readonly string[]; readonly lockById: ReadonlyMap<string, ExposureLock>;
 };
 export type SelectionProbeSource =
   | { readonly method_version: string; readonly ranked_probes: readonly CognitionRankedProbe[] }
   | { readonly kind: 'unavailable'; readonly reason: string };
 export type SelectedQuestionPlanItem = SemanticDims & {
-  readonly id: string;
-  readonly ref: string;
-  readonly rev: number;
-  readonly title: string;
-  readonly prompt: string;
-  readonly estMin: number;
-  readonly infoGain: number | null;
+  readonly id: string; readonly ref: string; readonly rev: number; readonly title: string; readonly prompt: string;
+  readonly estMin: number; readonly infoGain: number | null;
   readonly reasonCode: 'probe-unknown' | 'reduce-uncertainty' | 'semantic-fallback';
-  readonly reasonLabel: string;
-  readonly uncertainty: null;
-  readonly coveredConcepts: readonly string[];
-  readonly conceptIds: readonly string[];
-  readonly novelty: Novelty;
-  readonly score: number;
-  readonly semanticScore: number;
-  readonly matchReasons: readonly string[];
+  readonly reasonLabel: string; readonly uncertainty: null;
+  readonly coveredConcepts: readonly string[]; readonly conceptIds: readonly string[];
+  readonly novelty: Novelty; readonly score: number; readonly semanticScore: number; readonly matchReasons: readonly string[];
 };
 export type EliminatedQuestionPlanItem = {
-  readonly id: string;
-  readonly rev: number;
-  readonly title: string;
+  readonly id: string; readonly rev: number; readonly title: string;
   readonly reasonCode:
-    | 'exposed_attempted'
-    | 'exposed_posttest'
-    | 'exposed_help'
-    | 'variant_spoiled'
-    | 'explicit_exclude'
-    | 'unmapped_concepts'
-    | 'over_budget'
-    | 'low_info_gain'
-    | 'duplicate_coverage';
-  readonly reasonLabel: string;
-  readonly detail: string;
-  readonly estMin?: number;
-  readonly infoGain?: number | null;
-  readonly exposedBy?: string;
-  readonly conceptIds: readonly string[];
+    | 'exposed_attempted' | 'exposed_posttest' | 'exposed_help' | 'variant_spoiled' | 'explicit_exclude'
+    | 'unmapped_concepts' | 'over_budget' | 'low_info_gain' | 'duplicate_coverage';
+  readonly reasonLabel: string; readonly detail: string;
+  readonly estMin?: number; readonly infoGain?: number | null; readonly exposedBy?: string; readonly conceptIds: readonly string[];
 };
 export type SelectionCoverageStatus = 'covered_high_gain' | 'covered_low_evidence' | 'uncovered_all_exposed' | 'uncovered_no_question';
 export type SelectionCoverageReportEntry = {
-  readonly target: string;
-  readonly conceptId?: string;
-  readonly kind: 'concept' | 'coverage';
-  readonly label: string;
-  readonly status: SelectionCoverageStatus;
-  readonly statusLabel: string;
-  readonly matchedQuestionIds: readonly string[];
-  readonly selectedQuestionIds: readonly string[];
-  readonly detail: string;
+  readonly target: string; readonly conceptId?: string; readonly kind: 'concept' | 'coverage'; readonly label: string;
+  readonly status: SelectionCoverageStatus; readonly statusLabel: string;
+  readonly matchedQuestionIds: readonly string[]; readonly selectedQuestionIds: readonly string[]; readonly detail: string;
 };
 export type SelectionGapKind =
-  | 'zero_question_concept'
-  | 'all_exposed_need_variant'
-  | 'error_stage_unaddressed'
-  | 'budget_shortfall'
-  | 'deriver_unavailable';
+  | 'zero_question_concept' | 'all_exposed_need_variant' | 'error_stage_unaddressed' | 'budget_shortfall' | 'deriver_unavailable';
 export type SelectionGap = {
-  readonly kind: SelectionGapKind;
-  readonly detail: string;
-  readonly target?: string;
-  readonly conceptId?: string;
-  readonly suggestedAction?: 'author_concept_gap' | 'author_mistake_variant';
-  readonly errorStage?: string;
+  readonly kind: SelectionGapKind; readonly detail: string; readonly target?: string; readonly conceptId?: string;
+  readonly suggestedAction?: 'author_concept_gap' | 'author_mistake_variant'; readonly errorStage?: string;
 };
 export type QuestionSelectionPlan = {
-  readonly selected: readonly SelectedQuestionPlanItem[];
-  readonly eliminated: readonly EliminatedQuestionPlanItem[];
-  readonly estimatedMinutes: number;
-  readonly coverageReport: readonly SelectionCoverageReportEntry[];
+  readonly selected: readonly SelectedQuestionPlanItem[]; readonly eliminated: readonly EliminatedQuestionPlanItem[];
+  readonly estimatedMinutes: number; readonly coverageReport: readonly SelectionCoverageReportEntry[];
   readonly gaps: readonly SelectionGap[];
   readonly deriverStatus:
     | { readonly kind: 'ok'; readonly methodVersion: string }

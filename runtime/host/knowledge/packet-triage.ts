@@ -43,15 +43,24 @@ export function openPacketTriageService(deps: PacketTriageServiceDeps = {}) {
       const fact = await host.readOrNull(tx, 'storage', factId(id), { mode: 'following' });
       if (fact?.type !== packetTriageFact.type) return null;
       const record = packetTriageFact.schema.parse(fact.value);
-      return { id, triage: applyTriageUserOverrides(record.base, record.overrides), freshness: record.freshness };
+      const triage = applyTriageUserOverrides(record.base, record.overrides);
+      return {
+        id,
+        triage,
+        freshness: record.freshness,
+        reconciliation: triage.reconciliation ?? null,
+        preflight: triage.preflight ?? null,
+      };
     });
   };
   return {
     async triagePacket(input: PacketTriageInput) {
       const verifierResults = input.verifierResults ?? (deps.errataVerifier ? await deps.errataVerifier(input.items) : undefined);
       const id = stableId('packet-triage', input.packetId);
-      const freshness = input.examSpec ? assessExamSpecFreshness(input.examSpec, deps.now?.() ?? new Date().toISOString()) : null;
-      await save({ id, base: runPacketTriage({ ...input, verifierResults }), freshness });
+      const nowIso = deps.now?.() ?? input.nowIso ?? new Date().toISOString();
+      const base = runPacketTriage({ ...input, verifierResults, nowIso });
+      const freshness = base.examSpecFreshness ?? (input.examSpec ? assessExamSpecFreshness(input.examSpec, nowIso) : null);
+      await save({ id, base, freshness });
       return getPacketTriage(id);
     },
     getPacketTriage,

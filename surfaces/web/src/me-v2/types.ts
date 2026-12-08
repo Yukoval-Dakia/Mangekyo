@@ -14,7 +14,7 @@ export type CampaignRecommendation = {
 };
 
 export const ME_SECTIONS: readonly { id: MeSection; label: string; hint: string }[] = [
-  { id: 'memory', label: '学情与对账', hint: '同伴记住的要点、薄弱脉络、判断校准与有效教法。' },
+  { id: 'memory', label: '学情与对账', hint: 'AI 预测校准成绩单、实测/推估脉络原位反驳、静默成长镜与有效教法。' },
   { id: 'goals', label: '目标与节奏', hint: '当前学习目标、备考节奏与学习背景。' },
   { id: 'privacy', label: '控制与隐私', hint: '安心暂停、数据用途、模型配置、外部连接器与版本更新。' },
 ];

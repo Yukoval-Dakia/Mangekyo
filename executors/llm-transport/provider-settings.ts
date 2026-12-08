@@ -172,29 +172,24 @@ function toolsOf(value: unknown): string[] {
   return tools;
 }
 
+function defaultProviderProfile(baseUrl: unknown, apiKey: unknown): ProviderProfile {
+  return {
+    id: 'default', label: '默认模型', baseUrl: endpoint(baseUrl), protocol: 'openai',
+    model: teachingProfile.model, reasoningEffort: teachingProfile.reasoningEffort,
+    apiKey: apiKey === undefined ? '' : secret(apiKey, '模型密钥'),
+  };
+}
+
 export function defaultExaMcpServer(): McpServer {
   return {
-    id: 'exa-search',
-    label: 'Exa 网络搜索（免密钥）',
-    url: 'https://mcp.exa.ai/mcp',
-    token: '',
-    credentialRevision: 'builtin-exa-v1',
-    allowedTools: ['web_search_exa'],
-    enabled: true,
+    id: 'exa-search', label: 'Exa 网络搜索（免密钥）', url: 'https://mcp.exa.ai/mcp',
+    token: '', credentialRevision: 'builtin-exa-v1', allowedTools: ['web_search_exa'], enabled: true,
   };
 }
 
 export function defaultStored(baseUrl?: string, apiKey?: string): StoredSettings {
   return {
-    providers: [{
-      id: 'default',
-      label: '默认模型',
-      baseUrl: endpoint(baseUrl || defaultBaseUrl),
-      protocol: 'openai',
-      model: teachingProfile.model,
-      reasoningEffort: teachingProfile.reasoningEffort,
-      apiKey: secret(apiKey || '', '模型密钥'),
-    }],
+    providers: [defaultProviderProfile(baseUrl || defaultBaseUrl, apiKey || '')],
     activeProviderId: 'default',
     mcpServers: [defaultExaMcpServer()],
     allowSearch: true,
@@ -282,20 +277,7 @@ export function normalizeSaved(savedValue: unknown): StoredSettings {
       mcpServers: uniqueIds((saved.mcpServers ?? []).map(readMcpServer)),
     };
   }
-  return {
-    ...common,
-    providers: [{
-      id: 'default',
-      label: '默认模型',
-      baseUrl: endpoint(saved.baseUrl),
-      protocol: 'openai',
-      model: teachingProfile.model,
-      reasoningEffort: teachingProfile.reasoningEffort,
-      apiKey: saved.apiKey === undefined ? '' : secret(saved.apiKey, '模型密钥'),
-    }],
-    activeProviderId: 'default',
-    mcpServers: [],
-  };
+  return { ...common, providers: [defaultProviderProfile(saved.baseUrl, saved.apiKey)], activeProviderId: 'default', mcpServers: [] };
 }
 
 export function flatten(stored: StoredSettings, task?: ModelTask, fallbackExaKey = ''): ProviderSettings {
@@ -328,10 +310,7 @@ export function publicSettings(settings: ProviderSettings) {
     ...(settings.routes ? { routes: settings.routes } : {}),
     ...(settings.routeEfforts ? { routeEfforts: settings.routeEfforts } : {}),
     ...(settings.fallbackRoutes ? { fallbackRoutes: settings.fallbackRoutes } : {}),
-    baseUrl: settings.baseUrl,
-    model: settings.model,
-    protocol: settings.protocol,
-    reasoningEffort: settings.reasoningEffort,
+    baseUrl: settings.baseUrl, model: settings.model, protocol: settings.protocol, reasoningEffort: settings.reasoningEffort,
     ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
     activeProviderId: settings.activeProviderId,
     accountRevision: providerAccount(settings)?.accountRevision,
@@ -339,27 +318,17 @@ export function publicSettings(settings: ProviderSettings) {
       id: provider.id,
       ...(provider.vendorId === undefined ? {} : { vendorId: provider.vendorId }),
       ...(provider.vendorName === undefined ? {} : { vendorName: provider.vendorName }),
-      label: provider.label,
-      baseUrl: provider.baseUrl,
-      protocol: provider.protocol,
-      model: provider.model,
-      reasoningEffort: provider.reasoningEffort,
+      label: provider.label, baseUrl: provider.baseUrl, protocol: provider.protocol,
+      model: provider.model, reasoningEffort: provider.reasoningEffort,
       ...(provider.capabilities ? { capabilities: provider.capabilities } : {}),
-      accountRevision: provider.credentialRevision,
-      hasKey: Boolean(provider.apiKey),
+      accountRevision: provider.credentialRevision, hasKey: Boolean(provider.apiKey),
     })),
     mcpServers: settings.mcpServers.map(server => ({
-      id: server.id,
-      ...(server.label === undefined ? {} : { label: server.label }),
-      url: server.url,
-      allowedTools: [...server.allowedTools],
-      enabled: server.enabled,
-      hasToken: Boolean(server.token),
+      id: server.id, ...(server.label === undefined ? {} : { label: server.label }),
+      url: server.url, allowedTools: [...server.allowedTools], enabled: server.enabled, hasToken: Boolean(server.token),
     })),
-    hasKey: Boolean(settings.apiKey),
-    hasExaKey: Boolean(settings.exaApiKey),
-    allowSearch: settings.allowSearch,
-    visualMode: settings.visualMode ?? 'auto',
+    hasKey: Boolean(settings.apiKey), hasExaKey: Boolean(settings.exaApiKey),
+    allowSearch: settings.allowSearch, visualMode: settings.visualMode ?? 'auto',
   };
 }
 

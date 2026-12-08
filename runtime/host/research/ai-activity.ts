@@ -582,7 +582,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     if (graphCommandSet.has(row.type)) continue;
     if (row.type === 'content.reviseTextbookPage') {
       const opened = await openPendingTextbookProposal(readStorage, row.input, isFactUnavailable);
-      if (!opened) continue;
+      if (!opened || opened.updateSource) continue;
       const path = `/api/textbooks/${opened.pageId}/proposals/${row.id}`;
       pushProp(
         row.id,

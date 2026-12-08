@@ -1,44 +1,26 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import {
-  assertPublicUrl as assertSafePublicUrl,
-  cancelBody,
-  HttpValidationError,
-  isPrivateIp,
-  readBoundedText,
+  assertPublicUrl as assertSafePublicUrl, cancelBody, HttpValidationError, isPrivateIp, readBoundedText,
 } from '@mangekyo/executor-connectors';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import { digest } from '@mangekyo/executor-document-extraction/original';
+import { readProposalById, readRecordedCommand } from '../../../kernel/src/commands/index.ts';
 import { sealCandidate, submitCandidate, type CandidateHooks } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  commandId,
-  createCommandReadContext,
-  createPropagationHooks,
-  factId,
-  FactNotFoundError,
-  FactReadDeniedError,
-  type Db,
-  type DbTransaction,
-  type DurableJobManager,
-  type EffectReceipt,
-  type FactSnapshot,
-  type LearnerId,
-  type ReadTransaction,
-  type SlotRef,
+  commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError,
+  isFactUnavailable, listLiveFactRows, mapKernelError,
+  type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
+  type Json, type LearnerId, type ReadTransaction, type SlotRef,
 } from '../../../kernel/src/host-api.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../../kernel/src/work/todos.ts';
 import { workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts';
 import {
-  consumePublicLink,
-  openPublicLink,
-  publicLinkTextLimit,
-  publicLinkWorkKey,
-  type PublicLinkReadRequest,
-  type PublicLinkTransport,
+  consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey, type PublicLinkReadRequest, type PublicLinkTransport,
 } from '../../../modules/capture/public-link.ts';
 import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
@@ -46,15 +28,13 @@ import { readIntakeWorkbookDiagram } from '../../../modules/capture/views/intake
 import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';
 import { publicQuestionImage } from '../../../modules/content/question-public-capture.ts';
 import {
-  assetType,
-  checkQuestionTeachingSources,
-  publicQuestionBlocks,
-  questionAsset,
+  assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
 } from '../../../modules/content/views/asset-contract.ts';
 import { revision } from '../../../modules/content/views/parse.ts';
+import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioLearner } from '../core/identity.ts';
+import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
@@ -72,10 +52,7 @@ const defaultLinkTransport: PublicLinkTransport = {
   recipient: 'studio:public-link',
   async readPublicText(href) {
     const res = await fetch(href, {
-      redirect: 'manual',
-      credentials: 'omit',
-      signal: AbortSignal.timeout(10_000),
-      headers: { accept: 'text/html,text/plain;q=0.9' },
+      redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10_000), headers: { accept: 'text/html,text/plain;q=0.9' },
     });
     const ct = res.headers.get('content-type') ?? '';
     const blocked = (res.status >= 300 && res.status < 400) || [401, 403, 407, 429, 451].includes(res.status);
@@ -84,8 +61,7 @@ const defaultLinkTransport: PublicLinkTransport = {
     }
     const text = (await readBoundedText(res, publicLinkTextLimit))
       .replace(/html/i.test(ct) ? /<(?:head|script|style|noscript)\b[\s\S]*?<\/(?:head|script|style|noscript)>|<[^>]+>/gi : /(?!)/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+      .replace(/\s+/g, ' ').trim();
     return text ? { status: 'readable', text } : { status: 'unreadable' };
   },
 };
@@ -94,10 +70,8 @@ export async function handlePublicLinkRead(
   db: Db,
   input: Record<string, unknown>,
   deps: {
-    readonly learner?: LearnerId;
-    readonly transport?: PublicLinkTransport;
-    readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>;
-    readonly hooks?: CandidateHooks;
+    readonly learner?: LearnerId; readonly transport?: PublicLinkTransport;
+    readonly lookup?: (host: string) => Promise<readonly { readonly address: string }[]>; readonly hooks?: CandidateHooks;
   } = {},
 ) {
   if (input.intent !== undefined && input.intent !== 'read-link') throw requestError(400, '读取链接须由学习者明确请求。');
@@ -106,123 +80,182 @@ export async function handlePublicLinkRead(
   const learner = deps.learner ?? studioLearner;
   const purpose = input.purpose;
   const resolve = deps.lookup ?? (h => dnsLookup(h, { all: true }));
-  const assertPublicUrl = (rawUrl: string) =>
-    assertSafePublicUrl(rawUrl, resolve).catch(error => {
-      if (error instanceof HttpValidationError) throw requestError(error.status, error.message);
-      throw error;
-    });
+  const assertPublicUrl = (rawUrl: string) => assertSafePublicUrl(rawUrl, resolve).catch(error => {
+    if (error instanceof HttpValidationError) throw requestError(error.status, error.message);
+    throw error;
+  });
   const transport = deps.transport ?? defaultLinkTransport;
   const sourceId = endpointFactId(typeof input.sourceId === 'string' ? input.sourceId : '', '链接原件标识');
   const requestId = commandId(stableId('public-link', endpointRequestId(input)));
   const fact = await db
     .snapshot({ learner }, tx => createCommandReadContext(tx, purpose).fact(sourceId, { mode: 'following' }))
     .catch(e => {
-      throw requestError(
-        e instanceof FactNotFoundError ? 404 : e instanceof FactReadDeniedError ? 403 : 400,
-        '链接原件不存在或未获准读取。',
-      );
-    });
+    throw requestError(e instanceof FactNotFoundError ? 404 : e instanceof FactReadDeniedError ? 403 : 400, '链接原件不存在或未获准读取。');
+  });
   const source = fact.type === captureSourceType ? sourceEnvelope(fact.value) : null;
   if (source?.kind !== 'url' || !source.url) throw requestError(400, '目标原件不是公开链接。');
   await assertPublicUrl(source.url);
   const basis: PublicLinkReadRequest = {
-    intent: 'read-link',
-    learner,
-    requestId,
-    target: { id: fact.ref.id, rev: fact.ref.rev },
-    accessEpoch: fact.accessEpoch,
-    purpose,
-    recipient: transport.recipient,
+    intent: 'read-link', learner, requestId, target: { id: fact.ref.id, rev: fact.ref.rev },
+    accessEpoch: fact.accessEpoch, purpose, recipient: transport.recipient,
   };
   const readSource = (tx: ReadTransaction, b: PublicLinkReadRequest) =>
-    createCommandReadContext(tx, b.purpose)
-      .fact(b.target.id, { mode: 'following' })
-      .catch(() => null);
-  const open = () =>
-    db.snapshot({ learner }, tx =>
-      openPublicLink(
-        {
-          ...createCommandReadContext(tx, purpose),
-          slot: async <V>(ref: SlotRef) =>
-            (await readCurrentSlotOutcome<V>(tx, ref, publicLinkDeriver.name, purpose)) ?? Promise.reject(new Error('missing')),
-        },
-        basis,
-        b => readSource(tx, b),
-      ),
-    );
+    createCommandReadContext(tx, b.purpose).fact(b.target.id, { mode: 'following' }).catch(() => null);
+  const open = () => db.snapshot({ learner }, tx =>
+    openPublicLink({
+      ...createCommandReadContext(tx, purpose),
+      slot: async <V>(ref: SlotRef) =>
+        (await readCurrentSlotOutcome<V>(tx, ref, publicLinkDeriver.name, purpose)) ?? Promise.reject(new Error('missing')),
+    }, basis, b => readSource(tx, b)),
+  );
   const hit = await open().catch(() => null);
   if (hit?.kind === 'value') return hit;
   const policy = { deriver: publicLinkDeriver.name, purpose, slot: { type: publicLinkDeriver.slot } };
   const work = await db.tx({ learner }, tx =>
-    tx.withLearnerWrite(tick =>
-      enqueueWork(tx, tick, { slotType: publicLinkDeriver.slot, slotKey: publicLinkWorkKey(basis), deriver: publicLinkDeriver.name }),
-    ),
+    tx.withLearnerWrite(tick => enqueueWork(tx, tick, {
+      slotType: publicLinkDeriver.slot, slotKey: publicLinkWorkKey(basis), deriver: publicLinkDeriver.name,
+    })),
   );
-  const sealed = await sealCandidate(
-    db,
-    work,
-    policy,
-    await gatherSnapshot(db, { learner, purpose }, ctx => publicLinkDeriver.gather(ctx, basis)),
-  );
+  const gathered = await gatherSnapshot(db, { learner, purpose }, ctx => publicLinkDeriver.gather(ctx, basis));
+  const sealed = await sealCandidate(db, work, policy, gathered);
   if (sealed.kind !== 'sealed') throw requestError(409, '链接读取状态已变更，请重试。');
   const authorize = async (tx: DbTransaction) => {
     const live = await createCommandReadContext(tx, purpose).fact(basis.target.id, { mode: 'following' });
     if (live.ref.rev !== basis.target.rev || live.accessEpoch !== basis.accessEpoch) throw requestError(409, '链接原件版本或授权已变更。');
   };
-  const receipts: EffectReceipt[] = (
-    await Promise.all(
-      sealed.plan.effects.map(async effect => {
-        const r = await runEffect(
-          db,
-          { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect },
-          (_p, check) =>
-            consumePublicLink(effect, b => db.snapshot({ learner }, tx => readSource(tx, b)), {
-              recipient: transport.recipient,
-              readPublicText: href =>
-                db
-                  .tx({ learner }, tx => check(tx).then(() => authorize(tx)))
-                  .then(() =>
-                    assertPublicUrl(href).then(
-                      () => transport.readPublicText(href),
-                      () => ({ status: 'restricted' as const }),
-                    ),
-                  ),
-            }),
-          authorize,
-          { manifest: sealed.manifest },
-        );
-        return r.kind === 'done' ? [{ ownerId: sealed.id, request: effect, state: 'done' as const, result: r.result }] : [];
-      }),
-    )
-  ).flat();
-  if (
-    (
-      await submitCandidate(
-        db,
-        work,
-        policy,
-        sealed.id,
-        await publicLinkDeriver.derive({ ...(sealed.plan.data as PublicLinkReadRequest), receipts }),
-        deps.hooks ?? createPropagationHooks([]),
-      )
-    ).kind !== 'effective'
-  ) {
-    throw requestError(409, '链接原件授权或版本在读取期间已变更。');
-  }
+  const receipts: EffectReceipt[] = (await Promise.all(
+    sealed.plan.effects.map(async effect => {
+      const r = await runEffect(
+        db, { learner, ownerKind: 'derivation', ownerId: sealed.id, ...effect },
+        (_p, check) => consumePublicLink(effect, b => db.snapshot({ learner }, tx => readSource(tx, b)), {
+          recipient: transport.recipient,
+          readPublicText: href => db.tx({ learner }, tx => check(tx).then(() => authorize(tx))).then(() =>
+            assertPublicUrl(href).then(() => transport.readPublicText(href), () => ({ status: 'restricted' as const })),
+          ),
+        }),
+        authorize, { manifest: sealed.manifest },
+      );
+      return r.kind === 'done' ? [{ ownerId: sealed.id, request: effect, state: 'done' as const, result: r.result }] : [];
+    }),
+  )).flat();
+  const submitted = await submitCandidate(
+    db, work, policy, sealed.id,
+    await publicLinkDeriver.derive({ ...(sealed.plan.data as PublicLinkReadRequest), receipts }),
+    deps.hooks ?? createPropagationHooks([]),
+  );
+  if (submitted.kind !== 'effective') throw requestError(409, '链接原件授权或版本在读取期间已变更。');
   return open().catch(e => {
     throw requestError(409, e instanceof Error ? e.message : '链接读取状态已变更。');
   });
 }
 
 export interface KnowledgeRouteDeps {
-  readonly db?: Db;
-  readonly iqdb: ReturnType<typeof openIqdb>;
-  readonly textbook: ReturnType<typeof openTextbook>;
-  readonly relationReview: ReturnType<typeof openRelationReview>;
-  readonly organizer: ReturnType<typeof openOrganizer>;
-  readonly packetTriage?: ReturnType<typeof openPacketTriageService>;
-  readonly jobs?: DurableJobManager;
+  readonly db?: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
+  readonly relationReview: ReturnType<typeof openRelationReview>; readonly organizer: ReturnType<typeof openOrganizer>;
+  readonly packetTriage?: ReturnType<typeof openPacketTriageService>; readonly jobs?: DurableJobManager;
   readonly maintenanceShelf?: (empty: boolean) => Promise<Record<string, unknown>>;
+  readonly publicLinkDeps?: Parameters<typeof handlePublicLinkRead>[2];
+}
+
+const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
+const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
+
+function translateProposalError(error: unknown): never {
+  if (error instanceof RequestError) throw error;
+  if (isFactUnavailable(error)) throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
+  throw mapKernelError(error, {
+    proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
+    proposal_decided: () => requestError(409, '提议已被处理。', 'proposal_decided'),
+    revision_conflict: () => requestError(409, '目标事实版本已变化，请刷新后重试。', 'revision_conflict'),
+    duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
+    retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
+    otherwise: () => {
+      if (error instanceof Error) {
+        if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
+        if (/无效|不能|须|需要|最多/.test(error.message)) return requestError(400, error.message, 'invalid_request');
+      }
+      return error;
+    },
+  });
+}
+
+async function handleGardeningPlaybookRetire(
+  db: Db, proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown>,
+) {
+  if (action === 'reject') return { status: 'rejected' as const, proposalId, commandType: 'learner.retirePlaybook' };
+  const rest = proposalId.slice(RETIRE_PLAYBOOK_PREFIX.length);
+  const parts = rest.startsWith('retire-playbook/') ? rest.slice('retire-playbook/'.length).split('/') : [];
+  const rawTarget = parts[0] || (typeof body.playbookId === 'string'
+    ? body.playbookId
+    : Array.isArray(body.targetIds) ? String(body.targetIds[0] ?? '') : '');
+  const playbookId = endpointFactId(rawTarget, '策略标识');
+  const decisionId = commandId(stableId('proposal-decision', 'accept', proposalId));
+  const host = studioHost(db);
+  const state = await host.snapshot(async tx => {
+    const recorded = await readRecordedCommand(tx, decisionId);
+    if (recorded?.state === 'done') return { replayed: recorded.receipt as { commandId?: string; wrote?: unknown } };
+    const [row] = (await listLiveFactRows(tx, { types: ['learner.playbook'] })).filter(r => r.id === playbookId);
+    if (!row) return null;
+    const sticky = (await listLiveFactRows(tx, { types: ['learner.playbook'], stickyOnly: true })).some(r => r.id === playbookId);
+    const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : {};
+    const gov = data.governance && typeof data.governance === 'object' ? (data.governance as Record<string, unknown>) : {};
+    return { rev: row.currentRev, version: typeof data.version === 'number' ? data.version : 1, sticky: sticky || gov.sticky === true };
+  });
+  if (!state) throw requestError(404, '找不到待退场策略或策略已退场。', 'proposal_not_found');
+  if ('replayed' in state) {
+    return {
+      status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook',
+      commandId: state.replayed?.commandId ?? decisionId, wrote: state.replayed?.wrote ?? [],
+    };
+  }
+  if (state.sticky) throw requestError(403, '该策略已设置 sticky 保护，严禁自动退场。', 'red_guardrail');
+  const parsedRev = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : undefined;
+  const expectedRev = typeof body.expectedRev === 'number' ? body.expectedRev : (parsedRev ?? state.rev);
+  if (expectedRev !== state.rev) throw requestError(409, '策略版本已变化，请刷新后重试。', 'revision_conflict');
+  const liftId = parts[2] || (typeof body.liftId === 'string' ? body.liftId : undefined);
+  const version = typeof body.version === 'number' ? body.version : state.version;
+  const receipt = await host.boundHandler([await studioModule('learner')], createStudioCommandHooks({}))({
+    actor: 'learner', purpose: liftId ? 'background-research' : 'storage', type: 'learner.retirePlaybook', id: decisionId,
+    input: (liftId ? { id: playbookId, expectedRev, version, liftId } : { id: playbookId, expectedRev }) as Json,
+  }).catch(translateProposalError);
+  return {
+    status: 'confirmed' as const, proposalId, commandType: 'learner.retirePlaybook', commandId: receipt.commandId, wrote: receipt.wrote,
+  };
+}
+
+export async function handleUnifiedProposalDecision(
+  db: Db, handlers: Pick<KnowledgeRouteDeps, 'relationReview' | 'textbook'>,
+  proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
+) {
+  if (proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) return handleGardeningPlaybookRetire(db, proposalId, action, body);
+  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request');
+  const host = studioHost(db);
+  const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
+  if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
+  if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
+  if (proposal.type === 'content.reviseTextbookPage') {
+    const pageId = proposal.input && typeof proposal.input === 'object' ? (proposal.input as { id?: unknown }).id : undefined;
+    if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
+    const tbScope = { learner: studioLearner, id: pageId };
+    const blockIds = action === 'reject'
+      ? [] : Array.isArray(body.blockIds) ? body.blockIds : (await handlers.textbook.proposal(tbScope, proposalId)).blockIds;
+    return handlers.textbook.proposal(tbScope, proposalId, { blockIds });
+  }
+  const modName = proposal.type.split('.')[0] ?? '';
+  if (!PROPOSAL_MODULES.has(modName)) throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
+  const handle = host.commandHandler([await studioModule(modName)], createStudioCommandHooks({}));
+  const inputObj = proposal.input && typeof proposal.input === 'object' && !Array.isArray(proposal.input)
+    ? (proposal.input as Record<string, unknown>) : {};
+  const purpose = proposal.type === 'learner.retirePlaybook' && inputObj.liftId != null
+    ? 'background-research' : (proposal.purpose || 'storage');
+  const receipt = await handle.decideProposal({
+    learner: studioLearner, id: commandId(stableId('proposal-decision', action, proposalId)),
+    type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
+  }, action === 'accept' ? async (_tx, proposedInput) => proposedInput : async () => null).catch(translateProposalError);
+  return {
+    status: action === 'accept' ? ('confirmed' as const) : ('rejected' as const),
+    proposalId, commandType: proposal.type, commandId: receipt.commandId, wrote: receipt.wrote,
+  };
 }
 
 const optWatermark = (input: Record<string, unknown>) => (input.deletionWatermark !== undefined ? submittedWatermark(input) : undefined);
@@ -264,16 +297,10 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       const shelf = await textbook.list({ learner: studioLearner, shelf: detailed });
       return detailed ? { ...shelf, ...(await maintenanceShelf?.(shelf.pages.length === 0)) } : shelf;
     });
-    post(
-      '/api/textbooks/generate',
-      input => (jobs ? jobs.runAndWait('textbook_generate', input) : textbook.generate({ ...input, learner: studioLearner })),
-      201,
-    );
-    post(
-      '/api/textbooks',
-      ({ requestId, clientEditSeq, page }) => textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }),
-      201,
-    );
+    post('/api/textbooks/generate', input =>
+      (jobs ? jobs.runAndWait('textbook_generate', input) : textbook.generate({ ...input, learner: studioLearner })), 201);
+    post('/api/textbooks', ({ requestId, clientEditSeq, page }) =>
+      textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
     offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));
     getOne('/api/textbooks/:ulid/proposals', id => textbook.proposals(tb(id)));
     get('/api/textbooks/:ulid/proposals/:ulid', ([id, proposalId]) => textbook.proposal(tb(id!), proposalId!));
@@ -298,14 +325,12 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
         };
       const { examTaper, items, protectedItems } = await organizer.today(url.searchParams);
       return {
-        taper: examTaper
-          ? {
-              ...examTaper,
-              reviews: [...protectedItems, ...items.map(i => i.candidate)].flatMap(c =>
-                c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [],
-              ),
-            }
-          : null,
+        taper: examTaper ? {
+          ...examTaper,
+          reviews: [...protectedItems, ...items.map(i => i.candidate)].flatMap(c =>
+            c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [],
+          ),
+        } : null,
         anxious,
       };
     });
@@ -324,8 +349,6 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       else sendJson(res, 200, result.data);
     });
     get('/api/today/commute-audio', (_p, url) => organizer.commuteAudio(url.searchParams));
-    post('/api/today/homework-triage', input => organizer.homeworkTriage(input, optWatermark(input)));
-    post('/api/today/storm', input => organizer.storm(input, optWatermark(input)));
     get('/api/organizer/index', async () => {
       const { tasks, notes } = await organizer.snapshot(false);
       return { tasks, notes: notes.map(({ id, title }) => ({ id, title })) };
@@ -336,12 +359,9 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);
     getOne('/api/materials/packet-triage/:ulid', async id => requireTriage(await packetTriage.getPacketTriage(id)));
     postOne('/api/materials/packet-triage/:ulid/restore', async (id, input) =>
-      requireTriage(
-        await packetTriage.restorePacketItem(id, {
-          itemId: String(input.itemId ?? ''),
-          decision: input.decision === 'skip' ? 'skip' : 'keep',
-        }),
-      ),
+      requireTriage(await packetTriage.restorePacketItem(id, {
+        itemId: String(input.itemId ?? ''), decision: input.decision === 'skip' ? 'skip' : 'keep',
+      })),
     );
 
     if (!deps.db) return;
@@ -349,12 +369,18 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     createStrategicAlignmentRoutePack(openStrategicAlignment(db))(kit);
     createStudioCritiqueRoutePack({ db })(kit);
     createBusSurfaceRoutePack(db)(kit);
+    post('/api/materials/:ulid/public-link', (input, [sourceId]) => handlePublicLinkRead(db, { ...input, sourceId }, deps.publicLinkDeps));
+    post('/api/proposals/:seg/accept', (input, [id]) =>
+      handleUnifiedProposalDecision(db, { relationReview, textbook }, decodeURIComponent(id!), 'accept', input),
+    );
+    post('/api/proposals/:seg/reject', (input, [id]) =>
+      handleUnifiedProposalDecision(db, { relationReview, textbook }, decodeURIComponent(id!), 'reject', input),
+    );
     get('/api/me/context-preview', (_p, { searchParams: sp }) => {
       const p = sp.get('privacyProfile');
       const query = sp.get('query') ?? undefined;
       return previewLearnerContext(db, sp.get('surface'), {
-        privacyProfile: p === 'turn_only' || p === 'ephemeral_24h' ? p : 'standard',
-        ...(query ? { query } : {}),
+        privacyProfile: p === 'turn_only' || p === 'ephemeral_24h' ? p : 'standard', ...(query ? { query } : {}),
       });
     });
     get('/api/erasure/requests', () => listErasureRequests(db));
@@ -362,16 +388,13 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       const [rev, blockId, itemId] = [parseRev(url), url.searchParams.get('blockId'), url.searchParams.get('itemId')];
       if (!id || !rev || Boolean(blockId) === Boolean(itemId)) throw new RequestError(400, '题图需要固定版本与题位或块标识。');
       const send = (png: Buffer) =>
-        res
-          .writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' })
-          .end(png);
-      if (
-        !(await (itemId ? readWorkbookQuestionImage(db, id, rev, itemId, send) : readQuestionImage(db, id, rev, blockId ?? '', send)).catch(
-          () => undefined,
-        ))
-      ) {
-        throw new RequestError(404, '题图暂不可读。');
-      }
+        res.writeHead(200, {
+          'Content-Type': 'image/png', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+        }).end(png);
+      const ok = await (itemId
+        ? readWorkbookQuestionImage(db, id, rev, itemId, send)
+        : readQuestionImage(db, id, rev, blockId ?? '', send)).catch(() => undefined);
+      if (!ok) throw new RequestError(404, '题图暂不可读。');
     });
   };
 }
@@ -380,9 +403,7 @@ const publicImageLimits = { maxInputPixels: 16_000_000, maxCropBytes: 1100 * 102
 const blindDropImageLimits = { maxInputPixels: 64_000_000, maxCropBytes: 32 * 1024 * 1024 };
 
 async function cropImage(
-  bytes: Buffer,
-  mediaType: string,
-  limits: { maxInputPixels: number; maxCropBytes: number },
+  bytes: Buffer, mediaType: string, limits: { maxInputPixels: number; maxCropBytes: number },
   rect: (w: number, h: number) => { left: number; top: number; width: number; height: number },
 ) {
   const size = await readDocumentImage(bytes, mediaType, undefined, limits);
@@ -401,8 +422,7 @@ export async function readIntakeDiagramPng(db: Db, fact: FactSnapshot, draftId: 
   if (!original || original.sha256 !== ref.sha256) return;
   const bytes = await openIntakeObjects(db).readPage(doc.materialId, pageNum, original);
   if (digest(bytes) !== ref.sha256) return;
-  let targetBytes: Buffer = bytes;
-  let targetType = original.mediaType;
+  let [targetBytes, targetType]: [Buffer, string] = [bytes, original.mediaType];
   if (original.mediaType === 'application/pdf') {
     const page = (await rasterizeIntakePdf(bytes, maxIntakePhotoPages))[ref.page - 1];
     if (!page || (ref.rasterSha256 !== undefined && digest(page) !== ref.rasterSha256)) return;
@@ -411,8 +431,7 @@ export async function readIntakeDiagramPng(db: Db, fact: FactSnapshot, draftId: 
   }
   const [left, top, right, bottom] = ref.bbox;
   return cropImage(targetBytes, targetType, blindDropImageLimits, (w, h) => ({
-    left: Math.floor((left * w) / 1000),
-    top: Math.floor((top * h) / 1000),
+    left: Math.floor((left * w) / 1000), top: Math.floor((top * h) / 1000),
     width: Math.ceil((right * w) / 1000) - Math.floor((left * w) / 1000),
     height: Math.ceil((bottom * h) / 1000) - Math.floor((top * h) / 1000),
   }));
@@ -450,8 +469,7 @@ export function readQuestionImage(db: Db, id: string, rev: number, blockId: stri
     if (image.kind === 'intake') return readIntakeDiagramPng(storage, image.document, image.draftId);
     const bytes = await openIntakeObjects(storage).readPage(image.owner, image.page, image.original);
     return cropImage(bytes, image.original.mediaType, publicImageLimits, (w, h) => ({
-      left: Math.ceil(image.bounds.left * w),
-      top: Math.ceil(image.bounds.top * h),
+      left: Math.ceil(image.bounds.left * w), top: Math.ceil(image.bounds.top * h),
       width: Math.floor(image.bounds.right * w) - Math.ceil(image.bounds.left * w),
       height: Math.floor(image.bounds.bottom * h) - Math.ceil(image.bounds.top * h),
     }));

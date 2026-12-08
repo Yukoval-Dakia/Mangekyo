@@ -4,12 +4,11 @@ import { ResearchSettings } from '../research';
 import { callModelName, callRoutingDetails, type AiActivity } from '../shell/aiActivity';
 import { Button, EmptyState, SurfaceCard } from '../ui';
 import { useResource } from '../workspace';
+import { FacultyDeskCard } from './FacultyDeskCard';
 import type { ModelBudgetPanelProps } from './types';
 
 export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelProps) {
   const activity = useResource<AiActivity>('/ai/activity');
-  const playbooks = useResource<{ entries: readonly { status: string }[] }>('/research/playbooks/effectiveness');
-  const mandates = useResource<{ id: string }[]>('/research/standing-directives');
   const calls = activity.data?.usage.recentCalls.filter(call => call.cacheHitRate != null || call.fallbackHop != null).slice(0, 4);
   const companion = settings && forTask(settings, 'companion');
   const active = companion?.providers.find(p => p.id === companion.activeProviderId);
@@ -60,9 +59,7 @@ export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelP
           </ul>
         </SurfaceCard>
       )}
-      {(playbooks.data || mandates.data) && (
-        <p className="me-v2-foot">教研团经验本 {playbooks.data?.entries.length ?? 0} 条，长期嘱托 {mandates.data?.length ?? 0} 条。</p>
-      )}
+      <FacultyDeskCard />
       <SurfaceCard as="article" tone="lowest" className="me-v2-subcard" aria-labelledby="me-v2-background">
         <div className="me-v2-card-head"><h2 id="me-v2-background">后台主动整理</h2></div>
         <ResearchSettings />

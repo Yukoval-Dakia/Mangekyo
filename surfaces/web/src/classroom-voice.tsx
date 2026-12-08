@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
-import { speakLocal, stopActiveSpeech, useLocalSpeech } from './shared/local-speech';
+import { cloudAudioPlayer } from './shared/cloud-tts';
+import { stopActiveSpeech, useLocalSpeech } from './shared/local-speech';
 import { Button } from './ui';
+
+export const ReadAloudPurposeContext = createContext<'turn_only' | undefined>(undefined);
+
+export function playReadAloudChunk(chunk: string, purpose: 'turn_only' | undefined, onEnded: (completed: boolean) => void): boolean {
+  if (typeof Audio === 'undefined') return false;
+  void cloudAudioPlayer.play(chunk, { ...(purpose ? { purpose } : {}), onEnded });
+  return true;
+}
 
 type Recognition = {
   lang: string; interimResults?: boolean; start(): void; stop(): void; abort(): void;
@@ -115,7 +124,10 @@ export function Dictation({ append, compact = false }: { append(text: string): v
   );
 }
 
-export function ReadAloud({ text, compact = false, stepTitle }: { text: string; compact?: boolean | undefined; stepTitle?: string | undefined }) {
+export function ReadAloud({
+  text, compact = false, stepTitle, purpose,
+}: { text: string; compact?: boolean | undefined; stepTitle?: string | undefined; purpose?: 'turn_only' | undefined }) {
+  const effectivePurpose = purpose ?? useContext(ReadAloudPurposeContext);
   const { status, voice, stop: stopHook } = useLocalSpeech(text);
   const [reading, setReading] = useState(false);
   const [notice, report] = useState('');
@@ -138,13 +150,13 @@ export function ReadAloud({ text, compact = false, stepTitle }: { text: string; 
     const s = queue.current;
     const chunk = !s.cancelled && voice ? s.chunks[s.index] : undefined;
     if (!chunk || !voice) return finishQueue();
-    const cancel = speakLocal(chunk, voice, done => {
+    const started = playReadAloudChunk(chunk, effectivePurpose, done => {
       if (s.cancelled) return;
       if (!done) return finishQueue();
       s.index += 1;
       playNext();
     });
-    if (!cancel) finishQueue();
+    if (!started) finishQueue();
   }
 
   function toggle() {

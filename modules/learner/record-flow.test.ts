@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot, projectAgentRecordFlow,
-  projectRecordFlow, summarizeRecordFlowForList, type RawFlowDerivation, type RawFlowFact,
+  buildCognitionInputsFromSnap, collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot,
+  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, summarizeRecordFlowForList,
+  type RawFlowDerivation, type RawFlowFact,
 } from './views/record-flow.ts';
 import { buildConceptAuthoringContext } from './authoring-context.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
@@ -115,4 +116,108 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
   expect(collectSingleConceptFaultWitnesses(snap, new Map([['at1', new Set()]]))).toEqual([]);
   const snapWithDirect=indexRecordFlowSnapshot([...snap.factsById.values(),flowFact('p1','activity.workbookPaper','1',{title:'卷',assessmentRelease:{id:'rel1',items:[{itemId:'i2',criteria:[{criterionId:'cr1',maximum:2,kcLinks:[{kcId:'c2',weight:1,role:'target',source:'authored'}]}]}]}})],[{id:'fa-direct',slotType:'activity.workbookFormalAssessment',slotKey:'at1',value:{result:{submissionRef:{id:'at1'},outcomes:[{itemId:'i2',criterionId:'cr1',outcome:'incorrect',earned:0,maximum:2,errorStage:'execution'}]}}}],);
   expect(collectSingleConceptFaultWitnesses(snapWithDirect,new Map([['at1',new Set(['i2'])]]))).toEqual([{attemptId:'at1',questionId:'q2',conceptId:'c2',conceptTitle:'单调性',errorStage:'execution',witnessKind:'direct_criterion',occurredAt:'2026-11-29T08:00:00Z'},]);
+});
+
+describe('MAN-50 cognition@6.1 mastery projection & unified graph/KLI/exam inputs', () => {
+  it('projects observed mastery, cramming cap, prior_belief, and honest unknown from cognition@6.1 slots', () => {
+    const [cSolid, cCram, cFragile, cPrior, cEmpty] = ['C1', 'C2', 'C3', 'C4', 'C5'].map(u) as [
+      string, string, string, string, string,
+    ];
+    const facts: RawFlowFact[] = [
+      flowFact(cSolid, 'content.asset', '1', { kind: 'concept', title: '二次函数顶点' }),
+      flowFact(cCram, 'content.asset', '1', { kind: 'concept', title: '短期突击概念' }),
+      flowFact(cFragile, 'content.asset', '1', { kind: 'concept', title: '薄弱概念' }),
+      flowFact(cPrior, 'content.asset', '1', { kind: 'concept', title: '先验传导概念' }),
+      flowFact(cEmpty, 'content.asset', '1', { kind: 'concept', title: '无证据概念' }),
+    ];
+    const derivs: RawFlowDerivation[] = [
+      {
+        id: 'd-fc-solid', slotType: 'predict.forecast', slotKey: cSolid, effectiveTick: '50',
+        value: {
+          kind: 'value',
+          value: {
+            method: { id: 'cognition', version: '6.1' },
+            input: { target: { dimensions: { kcId: cSolid } } },
+            estimate: {
+              kind: 'probabilistic', probability: 0.86, masteryProb: 0.91, stabilityDays: 14.5,
+              controlState: { n_indep: 4, cramming_risk: false, s_long: 14.5 },
+            },
+          },
+        },
+      },
+      {
+        id: 'd-cog-raw', slotType: 'learner.cognition', slotKey: 'global', effectiveTick: '51',
+        value: {
+          kind: 'value',
+          value: {
+            method_version: 'cognition@6.1',
+            beliefs_v2: [
+              {
+                kc_id: cCram, state: 'observed', probability: 0.88, r_now: 0.84, stability_days: 1.2,
+                control_state: { n_indep: 3, cramming_risk: true, s_long: 1.2 },
+              },
+              {
+                kc_id: cFragile, state: 'observed', probability: 0.42, r_now: 0.38, stability_days: 0.9,
+                control_state: { n_indep: 2, cramming_risk: false, s_long: 0.9 },
+              },
+              { kc_id: cPrior, state: 'prior_belief', prior_reason: 'fire', probability: 0.67, interval: [0.45, 0.85] },
+            ],
+          },
+        },
+      },
+    ];
+    const snap = indexRecordFlowSnapshot(facts, derivs);
+    expect(projectRecordFlow(cSolid, snap)!.mastery).toEqual({
+      level: 'solid', score: 0.91, retrievability: 0.86, evidenceCount: 4, beliefState: 'observed', stabilityDays: 14.5,
+    });
+    expect(projectRecordFlow(cCram, snap)!.mastery).toMatchObject({ level: 'developing', beliefState: 'observed', score: 0.88 });
+    expect(projectRecordFlow(cFragile, snap)!.mastery).toMatchObject({ level: 'fragile', beliefState: 'observed', retrievability: 0.38 });
+    expect(projectRecordFlow(cPrior, snap)!.mastery).toEqual({
+      level: 'unknown', score: null, retrievability: null, evidenceCount: 0,
+      beliefState: 'prior_belief', priorBelief: { priorReason: 'fire', probability: 0.67, interval: [0.45, 0.85] },
+    });
+    expect(projectRecordFlow(cEmpty, snap)!.mastery).toEqual({
+      level: 'unknown', score: null, retrievability: null, evidenceCount: 0,
+    });
+    const listSummary = summarizeRecordFlowForList([cSolid, cPrior, cEmpty], snap);
+    expect(listSummary[cSolid]?.masteryLevel).toBe('solid');
+    expect(listSummary[cPrior]?.masteryLevel).toBeUndefined();
+    expect(listSummary[cEmpty]?.masteryLevel).toBeUndefined();
+  });
+
+  it('assembles all 5 cognition graph edge kinds, discipline kli_profile, and nearest exam_horizon_days', () => {
+    const [cHist, cWrite, cPrin, cMath, cSub] = ['D1', 'D2', 'D3', 'D4', 'D5'].map(u) as [
+      string, string, string, string, string,
+    ];
+    const [e1, e2, e3, e4, e5, rPast, rNear, rFar] = ['E1', 'E2', 'E3', 'E4', 'E5', 'F1', 'F2', 'F3'].map(u) as [
+      string, string, string, string, string, string, string, string,
+    ];
+    const facts: RawFlowFact[] = [
+      flowFact(cHist, 'content.asset', '1', { kind: 'concept', title: '近代史纲要', subject: '历史' }),
+      flowFact(cWrite, 'content.asset', '1', { kind: 'concept', title: '议论文写作', subject: '语文作文' }),
+      flowFact(cPrin, 'content.asset', '1', { kind: 'concept', title: '边际效用原理', subject: '经济学' }),
+      flowFact(cMath, 'content.asset', '1', { kind: 'concept', title: '复合函数求导', subject: '数学' }),
+      flowFact(cSub, 'content.asset', '1', { kind: 'concept', title: '链式求导子步骤', kli_profile: 'procedural_fluency' }),
+      flowEdge(e1, '2', 'encompasses', 'concept', cMath, 'concept', cSub),
+      flowEdge(e2, '2', 'subskill_of', 'concept', cSub, 'concept', cMath),
+      flowEdge(e3, '2', 'prereq_of', 'concept', cPrin, 'concept', cMath),
+      flowEdge(e4, '2', 'confuses_with', 'concept', cHist, 'concept', cPrin),
+      flowEdge(e5, '2', 'contrasts_with', 'concept', cWrite, 'concept', cHist),
+      flowFact(rPast, 'plan.rule', '3', { kind: 'exam', date: '2026-11-01', title: '已过期考试' }),
+      flowFact(rNear, 'plan.rule', '3', { kind: 'exam', date: '2026-12-15', title: '期中考试' }),
+      flowFact(rFar, 'plan.rule', '3', { kind: 'exam', date: '2027-01-20', title: '期末考试' }),
+    ];
+    const snap = indexRecordFlowSnapshot(facts, []);
+    expect(inferConceptKliProfile(snap.factsById.get(cHist), snap)).toBe('memory_discrimination');
+    expect(inferConceptKliProfile(snap.factsById.get(cWrite), snap)).toBe('open_construction');
+    expect(inferConceptKliProfile(snap.factsById.get(cPrin), snap)).toBe('principle_intuition');
+    expect(inferConceptKliProfile(snap.factsById.get(cMath), snap)).toBe('procedural_fluency');
+    const out = buildCognitionInputsFromSnap(snap, { asOfAt: '2026-12-08T00:00:00.000Z' });
+    expect(out.conceptGraph.edges.map(e => e.kind).sort()).toEqual([
+      'confuses_with', 'contrasts_with', 'encompasses', 'prereq_of', 'subskill_of',
+    ]);
+    expect(out.deadlines.map(d => d.ref)).toEqual([rNear, rFar]);
+    expect(out.examHorizonDays).toBeGreaterThan(7);
+    expect(out.examHorizonDays).toBeLessThan(9);
+  });
 });

@@ -1,4 +1,9 @@
-import type { EvidenceFactRefV2, FactId, ModelCompetitionOutputV1, Revision } from '@mangekyo/kernel';
+import {
+  createCommandReadContext, createPropagationHooks, derivationId, factId, readable, readEffectiveDerivation,
+  readLearnerClock, revalidateManifest, stableId, storeSettledValue,
+  type DbTransaction, type DerivationId, type EvidenceFactRefV2, type FactId, type Manifest,
+  type ManifestInput, type ModelCompetitionOutputV1, type Revision, type Tick,
+} from '@mangekyo/kernel';
 import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '../model-competition.ts';
 
 export { modelCompetitionDeriver, modelCompetitionType };
@@ -11,36 +16,20 @@ export type EvidenceZone = 'camouflage' | 'bifurcation';
 export type ModelCompetitionLoadStatus = 'unknown' | 'suppressed_low_load' | 'relapsed_under_load' | 'inhibited_under_load';
 
 export type ModelCompetitionAttemptSample = {
-  readonly attemptId: FactId;
-  readonly attemptRev: Revision;
-  readonly itemId: string;
-  readonly submittedAt?: string;
-  readonly verdict: 'correct' | 'partial' | 'incorrect';
-  readonly independent: boolean;
-  readonly signature?: string;
-  readonly signatureLabel?: string;
-  readonly zone?: EvidenceZone;
-  readonly loadTier?: LoadTier;
-  readonly timed?: boolean;
-  readonly isExam?: boolean;
-  readonly mixedConcepts?: boolean;
-  readonly questionCount?: number;
-  readonly durationMs?: number;
-  readonly errorStage?: string;
+  readonly attemptId: FactId; readonly attemptRev: Revision; readonly itemId: string; readonly submittedAt?: string;
+  readonly verdict: 'correct' | 'partial' | 'incorrect'; readonly independent: boolean;
+  readonly signature?: string; readonly signatureLabel?: string; readonly zone?: EvidenceZone; readonly loadTier?: LoadTier;
+  readonly timed?: boolean; readonly isExam?: boolean; readonly mixedConcepts?: boolean;
+  readonly questionCount?: number; readonly durationMs?: number; readonly errorStage?: string;
   readonly distractorMatchesModel?: boolean;
 };
 
 export type ModelCompetitionView = {
-  readonly state: 'observed' | 'unknown';
-  readonly loadStatus: ModelCompetitionLoadStatus;
+  readonly state: 'observed' | 'unknown'; readonly loadStatus: ModelCompetitionLoadStatus;
   readonly competingModels: ModelCompetitionOutputV1['competing_models'];
   readonly activeModel?: ModelCompetitionOutputV1['competing_models'][number];
-  readonly camouflageZone: boolean;
-  readonly lowLoadPasses: number;
-  readonly highLoadPasses: number;
-  readonly evidenceRefs: readonly EvidenceFactRefV2[];
-  readonly quietNotice: string;
-  readonly neverProactiveProbe: true;
+  readonly camouflageZone: boolean; readonly lowLoadPasses: number; readonly highLoadPasses: number;
+  readonly evidenceRefs: readonly EvidenceFactRefV2[]; readonly quietNotice: string; readonly neverProactiveProbe: true;
 };
 
 const normalizeSignature = (raw: string | undefined) =>
@@ -136,8 +125,12 @@ export function computeModelCompetition(rawSamples: readonly ModelCompetitionAtt
         countByModel.set(modelId, (countByModel.get(modelId) ?? 0) + 1);
       }
       usedSamples.push(sample);
-      if (load === 'high_load') { highLoadPasses += 1; relapsedUnderLoad = false; }
-      else lowLoadPasses += 1;
+      if (load === 'high_load') {
+        highLoadPasses += 1;
+        relapsedUnderLoad = false;
+      } else {
+        lowLoadPasses += 1;
+      }
     }
   }
 
@@ -187,4 +180,99 @@ export function projectModelCompetitionView(output: ModelCompetitionOutputV1): M
       : '当前自然作答样本还不足以确认稳定的竞争直觉，先按正常节奏练习即可。',
     neverProactiveProbe: true,
   };
+}
+
+export type ModelCompetitionAttemptRef = {
+  readonly id: FactId; readonly rev?: Revision; readonly itemIds?: readonly string[];
+  readonly independentByItem?: Readonly<Record<string, boolean>>;
+  readonly signatureByItem?: Readonly<Record<string, { readonly signature: string; readonly label?: string }>>;
+  readonly zoneByItem?: Readonly<Record<string, EvidenceZone>>;
+  readonly loadTier?: LoadTier | 'low' | 'high';
+};
+export type ModelCompetitionGatherKey = { readonly conceptId: string; readonly attemptRefs?: readonly ModelCompetitionAttemptRef[] };
+export type ModelCompetitionGatherData = { readonly conceptId: string; readonly samples: readonly ModelCompetitionAttemptSample[] };
+
+const WORKBOOK_ATTEMPT_TYPE = 'activity.workbookAttempt';
+const asRec = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+const asVerdict = (v: unknown): 'correct' | 'partial' | 'incorrect' | undefined =>
+  v === 'correct' || v === 'partial' || v === 'incorrect' ? v : undefined;
+const normLoad = (t: ModelCompetitionAttemptRef['loadTier']): LoadTier | undefined =>
+  t === 'high' ? 'high_load' : t === 'low' ? 'low_load' : t;
+
+export function extractModelCompetitionSamples(
+  attemptId: FactId, attemptRev: Revision, raw: unknown, ref: ModelCompetitionAttemptRef,
+): readonly ModelCompetitionAttemptSample[] {
+  const data = asRec(raw);
+  if (!data || !Array.isArray(data.feedback)) return [];
+  const questions = Array.isArray(asRec(data.paper)?.questions) ? (asRec(data.paper)!.questions as unknown[]) : [];
+  const submittedAt = typeof data.submittedAt === 'string' ? data.submittedAt : undefined;
+  const durationMs = typeof data.effectiveDurationMs === 'number' ? data.effectiveDurationMs : undefined;
+  const timed = Boolean(asRec(data.pacing));
+  const allowed = ref.itemIds?.length ? new Set(ref.itemIds) : undefined;
+  const loadTier = normLoad(ref.loadTier);
+  const samples: ModelCompetitionAttemptSample[] = [];
+  for (const entry of data.feedback) {
+    const fb = asRec(entry);
+    if (!fb || typeof fb.questionId !== 'string') continue;
+    const itemId = fb.questionId;
+    if (allowed && !allowed.has(itemId)) continue;
+    const verdict = asVerdict(fb.result);
+    if (!verdict) continue;
+    const errorStage = typeof fb.errorStage === 'string' ? fb.errorStage : undefined;
+    const mapped = ref.signatureByItem?.[itemId];
+    const signature = mapped?.signature ?? (verdict === 'incorrect' && errorStage ? `stage:${errorStage}` : undefined);
+    const signatureLabel = mapped?.label ?? (errorStage ? `常见${errorStage}误区` : undefined);
+    // Fail-closed: assisted or unverified completions NEVER count as inhibition passes.
+    const independent = ref.independentByItem
+      ? ref.independentByItem[itemId] === true
+      : fb.helpLevel === 'independent' || (fb.helpLevel === undefined && data.helpLevel === 'independent');
+    const zone = ref.zoneByItem?.[itemId];
+    samples.push({
+      attemptId, attemptRev, itemId, verdict, independent,
+      ...(submittedAt ? { submittedAt } : {}), ...(signature ? { signature } : {}),
+      ...(signatureLabel ? { signatureLabel } : {}), ...(zone ? { zone } : {}),
+      ...(loadTier ? { loadTier } : {}), ...(timed ? { timed: true } : {}),
+      ...(questions.length > 0 ? { questionCount: questions.length } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}), ...(errorStage ? { errorStage } : {}),
+    });
+  }
+  return samples;
+}
+
+/** Gather authorized attempts, run `learner/model-competition@1`, and commit the effective slot. */
+export async function deriveModelCompetitionSlot(
+  tx: DbTransaction, tick: Tick, key: ModelCompetitionGatherKey, options?: { readonly purpose?: string },
+): Promise<{ readonly derivationId: DerivationId; readonly value: ModelCompetitionOutputV1 } | null> {
+  const authPurpose = options?.purpose ?? 'storage';
+  const inputs: ManifestInput[] = [];
+  const seen = new Set<string>();
+  const read = createCommandReadContext(tx, authPurpose, {
+    onRead(w) {
+      if (w.kind !== 'fact') return;
+      const dedup = `${w.mode}:${w.snapshot.ref.id}:${w.snapshot.ref.rev}:${w.snapshot.accessEpoch}`;
+      if (seen.has(dedup)) return;
+      seen.add(dedup);
+      inputs.push({ kind: 'fact', mode: w.mode, id: w.snapshot.ref.id, rev: w.snapshot.ref.rev, accessEpoch: w.snapshot.accessEpoch });
+    },
+  });
+  const gatherTick = await readLearnerClock(tx);
+  const samples: ModelCompetitionAttemptSample[] = [];
+  for (const ref of key.attemptRefs ?? []) {
+    const id = factId(ref.id);
+    const snap = await readable(() => read.fact(id, ref.rev ? { mode: 'pinned', rev: ref.rev } : { mode: 'following' }));
+    if (!snap || snap.type !== WORKBOOK_ATTEMPT_TYPE) continue;
+    samples.push(...extractModelCompetitionSamples(snap.ref.id, snap.ref.rev, snap.value, ref));
+  }
+  const value = computeModelCompetition(samples);
+  const manifest: Manifest = { version: 1, learner: tx.learner, purpose: authPurpose, gatherTick, inputs };
+  const valid = await revalidateManifest(tx, manifest);
+  if (valid.kind !== 'valid' || valid.freshness !== 'current') return null;
+  const current = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: key.conceptId, requireCurrent: true });
+  const id = derivationId(stableId('learner/model-competition', '1', authPurpose, key.conceptId, tick));
+  await storeSettledValue(tx, tick, {
+    kind: 'publish', previous: current ? derivationId(current.id) : null, slotType: modelCompetitionType,
+    key: key.conceptId, id, deriver: modelCompetitionDeriver, scope: { conceptId: key.conceptId }, value, manifest,
+  }, createPropagationHooks([]));
+  return { derivationId: id, value };
 }

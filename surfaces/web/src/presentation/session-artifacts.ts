@@ -1,7 +1,6 @@
 import {
   isRecord,
-  type Answer, type ArtifactAction, type Interaction, type InteractiveArtifact,
-} from '@mangekyo/contracts/presentation';
+  type Answer, type ArtifactAction, type Interaction, type InteractiveArtifact } from '@mangekyo/contracts/presentation';
 import { compileArtifact, type ArtifactIntentV1, type HostStateV1 } from '../../../shared/presentation/index.ts';
 import { apiPost, sessionPath, type Session } from '../api.ts';
 import { unresolved, type PartialMountPermissions } from './mount-coverage.ts';
@@ -18,6 +17,7 @@ export interface ArtifactSnapshotV1 {
   commandId: string | null; submitted: boolean; assessment?: ArtifactAssessment;
   predicting: boolean; prediction: { id: string; answer: { kind: 'text'; text: string } } | null;
   calcBindings?: readonly CalcArtifactBinding[]; calcVerification?: CalcBindingsFreezeVerification;
+  calcSnapshots?: Readonly<Record<string, unknown>> | undefined;
 }
 export type { ArtifactIntentV1 };
 export interface MountedSession extends Session {
@@ -31,7 +31,7 @@ const isAnswer = (v: unknown): v is Answer =>
   isRecord(v) && (
     (v.kind === 'text' && typeof v.text === 'string') ||
     (v.kind === 'quantity' && typeof v.value === 'number' && typeof v.unit === 'string') ||
-    (v.kind === 'selection' && Array.isArray(v.ids) && v.ids.every((id) => typeof id === 'string'))
+    (v.kind === 'selection' && Array.isArray(v.ids) && v.ids.every(id => typeof id === 'string'))
   );
 
 const isStep = (v: unknown): v is Interaction =>
@@ -64,7 +64,7 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
     typeof submitted !== 'boolean' || typeof predicting !== 'boolean' ||
     (commandId !== null && typeof commandId !== 'string') ||
     !Array.isArray(saved) || saved.length > 128 || !saved.every(isValidEdit) ||
-    !isRecord(unavailable) || !Object.values(unavailable).every((r) => typeof r === 'string') ||
+    !isRecord(unavailable) || !Object.values(unavailable).every(r => typeof r === 'string') ||
     !isValidPrediction(prediction) || !isValidHostState(hostState)
   ) return;
   const assessment = submitted ? decodeAssessment(input.assessment) : undefined;
@@ -74,6 +74,7 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
     unavailable: unavailable as Record<string, string>,
     ...(assessment && { assessment }),
     ...(isRecord(input.bridgeState) ? { bridgeState: input.bridgeState } : {}),
+    ...(isRecord(input.calcSnapshots) ? { calcSnapshots: input.calcSnapshots } : {}),
     ...(Array.isArray(input.calcBindings) ? { calcBindings: input.calcBindings as readonly CalcArtifactBinding[] } : {}),
     ...(isRecord(input.calcVerification) && Array.isArray(input.calcVerification.entries)
       ? { calcVerification: input.calcVerification as CalcBindingsFreezeVerification } : {}),
@@ -82,7 +83,7 @@ function decode(input: unknown, sessionId: string, turnId: string): ArtifactSnap
 
 function accept(mounts: ArtifactSnapshotV1[], withdrawn: ReadonlySet<string>, snapshot: ArtifactSnapshotV1, fromRead = false) {
   if (withdrawn.has(snapshot.mountId)) return mounts;
-  const old = mounts.find((m) => m.mountId === snapshot.mountId);
+  const old = mounts.find(m => m.mountId === snapshot.mountId);
   if (!old) return [...mounts, snapshot];
   if (old.turnId !== snapshot.turnId || snapshot.viewSeq < old.viewSeq || snapshot.stateRev < old.stateRev) return mounts;
   if (snapshot.viewSeq === old.viewSeq) {
@@ -98,16 +99,17 @@ function accept(mounts: ArtifactSnapshotV1[], withdrawn: ReadonlySet<string>, sn
   ) {
     snapshot = { ...snapshot, assessment: old.assessment };
   }
-  return mounts.map((m) => (m === old ? snapshot : m));
+  return mounts.map(m => (m === old ? snapshot : m));
 }
 
 function orderTurnMounts(mounts: ArtifactSnapshotV1[], turnId: string, order: ReadonlyMap<string, number>) {
-  const turnMounts = mounts.filter((m) => m.turnId === turnId);
+  const turnMounts = mounts.filter(m => m.turnId === turnId);
   turnMounts.sort((a, b) => (order.get(a.mountId) ?? Infinity) - (order.get(b.mountId) ?? Infinity));
-  return [...mounts.filter((m) => m.turnId !== turnId), ...turnMounts];
+  return [...mounts.filter(m => m.turnId !== turnId), ...turnMounts];
 }
 
-function dropOrMarkUncertain(id: string, frame: PartialMountPermissions, covered: ReadonlySet<string>, withdrawn: Set<string>, uncertain: Set<string>) {
+function dropOrMarkUncertain(id: string, frame: PartialMountPermissions, covered: ReadonlySet<string>, withdrawn: Set<string>, uncertain: Set<string>,
+) {
   if (unresolved(frame, id, covered)) {
     uncertain.add(id);
     return true;
@@ -117,10 +119,12 @@ function dropOrMarkUncertain(id: string, frame: PartialMountPermissions, covered
   return false;
 }
 
-export function authorizeMounts(session: MountedSession, turnId: string, ids: ReadonlyMap<string, number>, frame: PartialMountPermissions, covered: ReadonlySet<string>): MountedSession {
+export function authorizeMounts(session: MountedSession, turnId: string, ids: ReadonlyMap<string, number>, frame: PartialMountPermissions, covered: ReadonlySet<string>,
+): MountedSession {
   const withdrawn = new Set(session.withdrawn);
   const uncertain = new Set(session.uncertain);
-  const kept = session.mounts.filter((m) =>
+  const kept = session.mounts.filter(
+    m =>
     m.turnId !== turnId || ids.has(m.mountId) || dropOrMarkUncertain(m.mountId, frame, covered, withdrawn, uncertain),
   );
   return { ...session, mounts: orderTurnMounts(kept, turnId, ids), withdrawn, uncertain };
@@ -134,19 +138,21 @@ export function streamSnapshot(previous: MountedSession | undefined, input: unkn
   return mounts === previous.mounts ? previous : { ...previous, mounts };
 }
 
-export function readSession(current: Session, previous?: MountedSession, atRequest?: MountedSession, covered: ReadonlySet<string> = new Set()): MountedSession {
+export function readSession(current: Session, previous?: MountedSession, atRequest?: MountedSession, covered: ReadonlySet<string> = new Set(),
+): MountedSession {
   const same = previous?.id === current.id ? previous : undefined;
-  const authorized = new Set(current.turns.map((t) => t.turnId));
+  const authorized = new Set(current.turns.map(t => t.turnId));
   if (current.currentTurnId && current.status === 'pending') authorized.add(current.currentTurnId);
-  let mounts = (same?.mounts ?? []).filter((m) => authorized.has(m.turnId));
+  let mounts = (same?.mounts ?? []).filter(m => authorized.has(m.turnId));
   const withdrawn = new Set(same?.withdrawn);
   const uncertain = new Set(same?.uncertain);
 
   function read(turnId: string, list: unknown) {
     if (!Array.isArray(list)) return;
-    const incoming = list.map((item) => decode(item, current.id, turnId)).filter((s): s is ArtifactSnapshotV1 => Boolean(s));
+    const incoming = list.map(item => decode(item, current.id, turnId)).filter((s): s is ArtifactSnapshotV1 => Boolean(s));
     const order = new Map(incoming.map((s, i) => [s.mountId, i]));
-    mounts = mounts.filter((m) =>
+    mounts = mounts.filter(
+      m =>
       m.turnId !== turnId || order.has(m.mountId) ||
       (atRequest !== undefined && (!atRequest.mounts.includes(m) || (uncertain.has(m.mountId) && !atRequest.uncertain.has(m.mountId)))) ||
       dropOrMarkUncertain(m.mountId, current, covered, withdrawn, uncertain),
@@ -160,17 +166,18 @@ export function readSession(current: Session, previous?: MountedSession, atReque
   return { ...current, mounts, withdrawn, uncertain };
 }
 
-export function refreshDraftBases(latest: MountedSession, prior: MountedSession, ids: string[], read: MountedSession, confirmed: ReadonlySet<string>): MountedSession {
+export function refreshDraftBases(latest: MountedSession, prior: MountedSession, ids: string[], read: MountedSession, confirmed: ReadonlySet<string>,
+): MountedSession {
   let mounts = latest.mounts;
   const withdrawn = new Set(latest.withdrawn);
   const uncertain = new Set(latest.uncertain);
   const covered = new Set(ids);
   for (const id of ids) {
-    const base = prior.mounts.find((m) => m.mountId === id);
-    if (withdrawn.has(id) || latest.mounts.find((m) => m.mountId === id) !== base || prior.uncertain.has(id) !== latest.uncertain.has(id)) continue;
-    const current = read.mounts.find((m) => m.mountId === id);
+    const base = prior.mounts.find(m => m.mountId === id);
+    if (withdrawn.has(id) || latest.mounts.find(m => m.mountId === id) !== base || prior.uncertain.has(id) !== latest.uncertain.has(id)) continue;
+    const current = read.mounts.find(m => m.mountId === id);
     if (!current) {
-      if (!dropOrMarkUncertain(id, read, covered, withdrawn, uncertain)) mounts = mounts.filter((m) => m !== base);
+      if (!dropOrMarkUncertain(id, read, covered, withdrawn, uncertain)) mounts = mounts.filter(m => m !== base);
       continue;
     }
     if (!confirmed.has(id)) continue;
@@ -183,7 +190,7 @@ export function refreshDraftBases(latest: MountedSession, prior: MountedSession,
       current.stateRev !== base.stateRev || current.viewSeq !== base.viewSeq ||
       current.view.id !== base.view.id || current.view.revision !== base.view.revision ||
       current.predicting !== base.predicting || current.submitted !== base.submitted
-    ) mounts = mounts.map((m) => (m === base ? current : m));
+    ) mounts = mounts.map(m => (m === base ? current : m));
   }
   return { ...latest, mounts, withdrawn, uncertain };
 }
@@ -203,7 +210,7 @@ export async function sendIntent(snapshot: ArtifactSnapshotV1, intent: ArtifactI
 export function receiptSnapshot(previous: MountedSession | undefined, sent: ArtifactSnapshotV1, input: unknown) {
   if (
     !previous || previous.id !== sent.sessionId || previous.uncertain.has(sent.mountId) ||
-    !previous.mounts.some((m) => m.turnId === sent.turnId && m.mountId === sent.mountId) ||
+    !previous.mounts.some(m => m.turnId === sent.turnId && m.mountId === sent.mountId) ||
     !isRecord(input) || input.mountId !== sent.mountId
   ) return previous;
   const next = decode(input, sent.sessionId, sent.turnId);

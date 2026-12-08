@@ -23,6 +23,7 @@ export type SessionCard = {
   readonly backtrace?: readonly string[];
   readonly kind?: MemorizeCardKind;
   readonly conceptId?: string;
+  readonly dripId?: string;
   readonly sourceContext?: MemorizeSourceContext;
   readonly lapseStreak?: number;
   readonly implicitFireCount?: number;
@@ -155,11 +156,15 @@ export function fetchMemorizeSession(
   }>(`/memorize/session?${params}`, optSignal(signal));
 }
 
+export const VOCAB_IMPORT_MAX_BYTES = 64 * 1024 * 1024;
+
 export const postVocabEncounter = (
   input: {
     readonly key: string;
     readonly lang: 'en' | 'zh';
     readonly deckId?: string;
+    readonly conceptId?: string;
+    readonly dripId?: string;
     readonly day: string;
     readonly signal: {
       readonly outcome: MemorizeOutcome;
@@ -175,6 +180,9 @@ export const postVocabEncounter = (
     readonly key: string;
     readonly level: number;
     readonly dueDay: string;
+    readonly conceptId?: string;
+    readonly dripId?: string;
+    readonly stabilizedCardCount?: number;
     readonly lapseStreak?: number;
     readonly rLong?: number;
     readonly rMrr?: number;
@@ -182,10 +190,12 @@ export const postVocabEncounter = (
   }>('/memorize/encounter', input, existingRequestId);
 
 export async function previewVocabImport(file: File): Promise<ImportPreview> {
+  if (file.size > VOCAB_IMPORT_MAX_BYTES) throw new Error('文件超过 64MB 上限。');
   const form = new FormData();
   form.append('file', file, file.name);
   const res = await fetch('/api/memorize/import/preview', { method: 'POST', body: form });
   if (!res.ok) {
+    if (res.status === 413) throw new Error('文件超过 64MB 上限。');
     const failure = await res.json().catch(() => null);
     throw new Error(typeof failure?.error === 'string' ? failure.error : '暂时无法识别这个文件。请确认是 .apkg / .tsv / .csv / .txt。');
   }

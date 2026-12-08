@@ -1,119 +1,51 @@
 import { invokeBackgroundCompletion } from '../../../executors/teaching/authoring-shared.ts';
 import { generateResearchDraft } from '../../../executors/teaching/skills/research-draft-skill.ts';
-import { startOrWakeCoordinator } from '../../../executors/temporal/src/index.ts';
+import { startOrWakeCoordinator, withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import type { FactRevisionBasis } from '../../../kernel/src/declarations/fact-basis.ts';
 import {
-  commandId,
-  createAuthorizedFactReader,
-  createCommandHandler,
-  createCommandReadContext,
-  createPropagationHooks,
-  factId,
-  learnerId,
-  listFactIds,
-  listWorkByFamily,
-  lockLearner,
-  readAvailable,
-  readLearnerClock,
-  withLearnerLock,
-  type BusWitness,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type ReadContext,
-  type ReadTransaction,
-  type Tick,
+  commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
+  factId, learnerId, listFactIds, listWorkByFamily, lockLearner, readAvailable, readLearnerClock, withLearnerLock,
+  type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
+  type ReadContext, type ReadTransaction, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { expireResearchAnalysis, runEffect } from '../../../kernel/src/work/effects.ts';
 import {
-  acknowledgeStartedWork,
-  cancelWork,
-  failWork,
-  finishWork,
-  readReadyWork,
-  readWork,
-  type WorkRef,
-  type WorkRequest,
+  acknowledgeStartedWork, cancelWork, failWork, finishWork, readReadyWork, readWork, type WorkRef, type WorkRequest,
 } from '../../../kernel/src/work/index.ts';
 import { bindWorkPayload } from '../../../kernel/src/work/payload.ts';
 import {
-  cancelResearchTodos,
-  checkTodoTriggers,
-  completeTodo,
-  deferDispatchedTodo,
-  emitTodo,
-  enqueueWork,
-  readLatestTodoUnavailable,
-  readTodo,
-  recordTodoEvent,
-  rememberTodoUnavailable,
-  saveFactWatermark,
-  todoSlot,
-  type TodoDeferral,
-  type TodoSpec,
+  cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo, enqueueWork,
+  readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
+  type TodoDeferral, type TodoSpec,
 } from '../../../kernel/src/work/todos.ts';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '../../../modules/activity/evidence-read.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
 import {
-  sameWorkbookJson,
-  setWorkbookResearchUse,
-  workbookAttempt,
-  workbookAttemptType,
-  workbookPaper,
-  workbookPaperType,
-  WorkbookSourceMismatch,
+  sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
+  workbookPaper, workbookPaperType, WorkbookSourceMismatch,
 } from '../../../modules/activity/views/workbook-values.ts';
 import { memoWorkbookFacts } from '../../../modules/activity/workbook-context-read.ts';
 import {
-  openWorkbookCorrectionTarget,
-  recordWorkbookCorrection,
-  workbookCorrection,
-  workbookCorrectionType,
+  openWorkbookCorrectionTarget, recordWorkbookCorrection, workbookCorrection, workbookCorrectionType,
 } from '../../../modules/activity/workbook-correction.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { activityEvidenceTypes, turnEvidenceType } from '../../../modules/companion/activity-evidence.ts';
 import {
-  coverage,
-  projectResearchOverview,
-  projectReviewTodo,
-  researchDecision,
-  researchTriageRequest,
-  reviewAction,
-  reviewGoal,
-  type TriageSnapshot,
+  coverage, projectResearchOverview, projectReviewTodo, researchDecision, researchTriageRequest,
+  reviewAction, reviewGoal, type TriageSnapshot,
 } from '../../../modules/companion/research-triage-policy.ts';
 import {
-  allowRetentionReview,
-  configureResearch,
-  defaultResearchPace,
-  isWorksheetProfile,
-  publishWorksheet,
-  ResearchBasisChanged,
-  researchEnabled,
-  researchPace,
-  researchPurpose,
-  researchRetentionDays,
-  researchSettingsType,
-  researchWorksheetType,
-  retentionReviewPermission,
-  retentionReviewPermissionType,
-  worksheetDraft,
+  allowRetentionReview, configureResearch, defaultResearchPace, isWorksheetProfile, publishWorksheet,
+  ResearchBasisChanged, researchEnabled, researchPace, researchPurpose, researchRetentionDays,
+  researchSettingsType, researchWorksheetType, retentionReviewPermission, retentionReviewPermissionType, worksheetDraft,
 } from '../../../modules/companion/research.ts';
 import { extractorProfile } from '../../../modules/companion/understanding.ts';
 import {
-  completedWorksheetEvent,
-  planReview,
-  readEligibleReview,
-  reviewDedupKey,
-  summarizeReviewAttempt,
-  worksheetInventoryItem,
+  completedWorksheetEvent, planReview, readEligibleReview, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem,
 } from '../../../modules/companion/worksheet-policy.ts';
 import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '../../../modules/learner/correction-check.ts';
@@ -128,28 +60,13 @@ import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { factExists, listLiveFacts, purposeAllows } from './research-shared.ts';
 import {
-  activeRetentionReview,
-  currentResearchSettings as settings,
-  initialResearchSettings,
-  readWorksheet,
-  readWorksheetById,
-  researchReader,
-  retentionReviewAnchor,
-  retentionReviewPermissionId,
-  reviewAccess,
-  reviewMaterialAvailable,
-  settingsId,
-  whenAvailable,
-  workbookSource,
-  worksheetPublication,
+  activeRetentionReview, currentResearchSettings as settings, initialResearchSettings, readWorksheet, readWorksheetById,
+  researchReader, retentionReviewAnchor, retentionReviewPermissionId, reviewAccess, reviewMaterialAvailable,
+  settingsId, whenAvailable, workbookSource, worksheetPublication,
 } from './research-sources.ts';
 import {
-  discoverUnderstandingTodos,
-  eligibleExtraction,
-  newResearchWatermark,
-  openUnderstandingExtraction,
-  readResearchForeground,
-  type UnderstandingTransport,
+  discoverUnderstandingTodos, eligibleExtraction, newResearchWatermark, openUnderstandingExtraction,
+  readResearchForeground, type UnderstandingTransport,
 } from './research-understanding.ts';
 
 export { researchDecision, reviewGoal };
@@ -290,52 +207,56 @@ export function openResearch(
   };
 
   const advance = async ({ coordinatorRef }: { coordinatorRef: string }, signal: AbortSignal) =>
-    host.tx(async tx => {
-      await lockLearner(tx, tx.learner);
-      const current = await settings(tx);
-      if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
-      signal.throwIfAborted();
-      const now = Date.now();
-      if ((await held(tx, now)) || (await scanForegroundActive(tx)))
-        return { status: 'waiting', recheckAtMs: now + idleRecheckMs } as const;
-      const recipient = understandingTransport?.maySend;
-      const eligible = async (spec: TodoSpec) =>
-        (await (extract && spec.workerProfile === extractorProfile
-          ? eligibleExtraction(tx, spec, recipient)
-          : eligibleBasis(tx, spec, settingsId))) !== null;
-      const due = await checkTodoTriggers(
-        tx,
-        now,
-        (spec, route) =>
-          route === correctionRetestDeriver
-            ? eligibleCorrectionRetest(tx, spec, current.revision, now, correctionAuthority)
-            : eligible(spec),
-        correctionRetestDeriver,
-      );
-      if (due.advanced) return { status: 'advanced' } as const;
-      const waiting = { status: 'waiting', recheckAtMs: Math.min(due.nextAt ?? Infinity, now + idleRecheckMs) } as const;
-      const watermark = await newResearchWatermark(tx);
-      if (watermark) {
-        if (extract) {
-          const todos = await discoverUnderstandingTodos(tx, watermark.reviewed, current.revision, now, recipient);
-          if (todos.length) {
-            await tx.withLearnerWrite(async tick => {
-              for (const spec of todos) await emitTodo(tx, tick, spec, now, eligible);
-            });
-            return { status: 'advanced' } as const;
+    withActivityProgressPulse(
+      () =>
+        host.tx(async tx => {
+          await lockLearner(tx, tx.learner);
+          const current = await settings(tx);
+          if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
+          signal.throwIfAborted();
+          const now = Date.now();
+          if ((await held(tx, now)) || (await scanForegroundActive(tx)))
+            return { status: 'waiting', recheckAtMs: now + idleRecheckMs } as const;
+          const recipient = understandingTransport?.maySend;
+          const eligible = async (spec: TodoSpec) =>
+            (await (extract && spec.workerProfile === extractorProfile
+              ? eligibleExtraction(tx, spec, recipient)
+              : eligibleBasis(tx, spec, settingsId))) !== null;
+          const due = await checkTodoTriggers(
+            tx,
+            now,
+            (spec, route) =>
+              route === correctionRetestDeriver
+                ? eligibleCorrectionRetest(tx, spec, current.revision, now, correctionAuthority)
+                : eligible(spec),
+            correctionRetestDeriver,
+          );
+          if (due.advanced) return { status: 'advanced' } as const;
+          const waiting = { status: 'waiting', recheckAtMs: Math.min(due.nextAt ?? Infinity, now + idleRecheckMs) } as const;
+          const watermark = await newResearchWatermark(tx);
+          if (watermark) {
+            if (extract) {
+              const todos = await discoverUnderstandingTodos(tx, watermark.reviewed, current.revision, now, recipient);
+              if (todos.length) {
+                await tx.withLearnerWrite(async tick => {
+                  for (const spec of todos) await emitTodo(tx, tick, spec, now, eligible);
+                });
+                return { status: 'advanced' } as const;
+              }
+            }
+            const local = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, eligible);
+            if (local?.intent && researchDecision(local) === 'review') {
+              const todo = await modelReviewSpec(tx, local.intent);
+              if (!todo) return waiting;
+              await tx.withLearnerWrite(tick => emitTodo(tx, tick, todo as TodoSpec, now, eligible));
+              return { status: 'advanced' } as const;
+            }
+            await saveFactWatermark(tx, watermark.observed);
           }
-        }
-        const local = await prepareResearchTriage(tx, watermark.reviewed, current.revision, now, eligible);
-        if (local?.intent && researchDecision(local) === 'review') {
-          const todo = await modelReviewSpec(tx, local.intent);
-          if (!todo) return waiting;
-          await tx.withLearnerWrite(tick => emitTodo(tx, tick, todo as TodoSpec, now, eligible));
-          return { status: 'advanced' } as const;
-        }
-        await saveFactWatermark(tx, watermark.observed);
-      }
-      return waiting;
-    });
+          return waiting;
+        }),
+      { signal },
+    );
 
   return {
     read,
@@ -826,7 +747,12 @@ async function executeWorksheet(
   let draft;
   try {
     draft = hasModel
-      ? worksheetDraft(await generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call))
+      ? worksheetDraft(
+          await withActivityProgressPulse(
+            () => generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call),
+            { signal },
+          ),
+        )
       : {
           title: retention ? '独立后测复习单' : `第 ${evidence?.questionNumber ?? 1} 题复习单`,
           steps: ['遮住参考解答，独立重做一遍。', '对照原作与参考思路，标出最早出现偏差的步骤。', '换一道同类题，再检查这个步骤。'],

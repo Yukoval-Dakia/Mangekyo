@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode, runCompanionTurn, selectTeachingSkills, TEACHING_SKILLS } from './index.ts';
+import { buildCompanionTurnMessages } from './companion-tools.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
-import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from '@mangekyo/kernel';
+import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1, type ModelCompetitionOutputV1 } from '@mangekyo/kernel';
 import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
 import { classroomExplanationCraftGuidance, companionGenerativeUiGuidance } from './teaching-skills.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
@@ -94,4 +95,58 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   const demo: InteractiveArtifactV1 = { version: 1, id: 'demo', revision: 'r1', title: '曲线演示', fallback: '演示', sections: [{ id: 's1', title: '直觉', layout: 'stack', nodes: [{ kind: 'text', id: 't1', text: '观察变化' }] }] };
   const practice: InteractiveArtifactV1 = { ...demo, sections: [{ id: 's1', title: '作答', layout: 'stack', nodes: [{ kind: 'note', id: 'n1', label: '写出结论' }, { kind: 'action', id: 'a1', label: '提交', inputs: ['n1'], intent: 'submit' }] }] };
   expect([classifyArtifactPedagogicalRole(demo), classifyArtifactPedagogicalRole(practice)]).toEqual(['intuition_demo', 'graded_practice']);
+});
+
+it('wakes all 6 advanced teaching crafts dynamically via production buildCompanionTurnMessages', () => {
+  const tokenizer = {
+    countTextTokens: (t: string) => Math.max(1, Math.ceil(t.length / 2)),
+    countInputTokens: (f: readonly { content: string }[]) => Math.max(1, Math.ceil(f.map(m => m.content).join('').length / 2)),
+  };
+  const competition: ModelCompetitionOutputV1 = {
+    state: 'observed',
+    competing_models: [
+      { model_id: 'm1', label: '速度越大力越大的亚里士多德直觉', log_likelihood_ratio: 2.8, sprt_state: 'dominant', evidence_count: 3 },
+    ],
+    camouflage_zone: true,
+    low_load_passes: 2,
+    high_load_passes: 0,
+    relapse_state: 'suppressed_low_load',
+    evidence_refs: [],
+    reason: 'relapsed_under_load',
+  };
+  const sys0 = (q: string, extra?: Partial<Parameters<typeof buildCompanionTurnMessages>[3]>) =>
+    String(buildCompanionTurnMessages(q, [{ role: 'user', content: '上一轮' }], '材料', { ...deps, ...extra }, false)[0]?.content);
+
+  const surgery = sys0('为什么匀速直线运动不需要外力维持？', {
+    teachingCraft: { hasCompetingModel: true, conceptualSurgery: { conceptTitle: '牛顿第一定律', competition } },
+  });
+  expect(surgery).toContain('教学技能·安静概念手术');
+  expect(surgery).toContain('速度越大力越大的亚里士多德直觉');
+
+  expect(sys0('能不能换个角度打个比方，让我直观理解电容？')).toContain('教学技能·名师直觉与前30秒');
+  expect(sys0('答案我都看懂了，可第一步怎么想到的，题眼在哪？')).toContain('教学技能·名师直觉与前30秒');
+
+  const spiral = sys0('这道受力分析我该怎么列式？', {
+    jitContext: { version: 1, slots: { bridge: { oldMistake: ev }, misconception: ev }, tokenizer },
+  });
+  expect(spiral).toContain('教学技能·螺旋回望');
+
+  const bridge = sys0('这个守恒式怎么建立？', {
+    jitContext: { version: 1, slots: { bridge: { masteredProblem: ev } }, tokenizer },
+  });
+  expect(bridge).toContain('教学技能·旧知搭桥');
+
+  expect(sys0('这道题用通法稳拿还是用巧解秒杀更合适？')).toContain('双视角对照');
+  expect(sys0('考前时间紧，该补原理还是先止损保分？')).toContain('双视角对照');
+
+  const exam = sys0('这个知识点在高考考纲里考不考，采分点和分值配比是什么？');
+  expect(exam).toContain('教学技能·考纲情报核验');
+  expect(sys0('请帮我看看这道普通计算题。')).not.toContain('教学技能·考纲情报核验');
+
+  const sealed = sys0('考纲考不考这个？请用通法还是巧解？', {
+    teachingCraft: { sealedAssessment: true, hasCompetingModel: true, conceptualSurgery: { conceptTitle: '牛顿第一定律', competition } },
+  });
+  expect(sealed).toContain('静默收敛');
+  expect(sealed).not.toContain('教学技能·');
+  expect(sealed).not.toContain('双视角对照');
 });

@@ -9,7 +9,10 @@
 
   .sc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; max-width: 100%; }
   .sc-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr); gap: 1rem; min-width: 0; }
-  .sc-panel { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; max-width: 100%; }
+  .sc-panel { display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; max-width: 100%;
+  }
+  .sc-panel > .m3-btn {
+    align-self: flex-start; }
 
   .sc-field,
   .sc-select {
@@ -31,5 +34,15 @@
     .sc-root { padding: 1rem 0.75rem; }
     .sc-field,
     .sc-select { font-size: 16px; min-height: 44px; }
+  }
+}
+
+@layer overrides {
+  .sc-tabs .m3-connected-item[aria-selected="true"],
+  .sc-tabs .m3-connected-item[aria-selected="true"]:hover:not(:disabled) {
+    border-radius: var(--shape-full);
+    background: var(--secondary-container);
+    color: var(--on-secondary-container);
+    font-weight: 680;
   }
 }

@@ -1,0 +1,13 @@
+@layer overrides {
+  .mv2-root .m3-state-desc { max-width: 64ch; text-wrap: pretty; }
+
+  @media (max-width: 599px) {
+    .mv2-tabs-group { width: 100%; }
+    .mv2-tabs-group .m3-connected-item { flex: 1 1 auto; padding: 0 10px; gap: 4px; font-size: 13px; }
+  }
+
+  @media (max-width: 440px) {
+    .mv2-tabs-group .m3-connected-item { padding: 0 8px; font-size: 12.5px; }
+    .mv2-tabs-group .m3-connected-item svg { display: none; }
+  }
+}

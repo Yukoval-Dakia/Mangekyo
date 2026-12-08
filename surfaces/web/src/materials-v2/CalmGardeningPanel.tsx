@@ -57,12 +57,32 @@ const CORE_KINDS: readonly CalmGardeningYellowKind[] = [
   'propose_split_coarse_concept',
 ];
 
+function uniqueNames(parts: readonly string[]): string[] {
+  return [...new Set(parts.map(s => s.trim()).filter(Boolean))].slice(0, 16);
+}
+
+export function defaultSplitChildren(
+  proposal: Pick<CalmGardeningYellowProposal, 'title' | 'detail'>,
+): readonly { readonly name: string }[] {
+  const base = proposal.title.replace(/^拆分粗粒度概念[:：]\s*/, '').trim() || proposal.detail?.keepEntityName?.trim() || '核心概念';
+  const natural = uniqueNames(base.split(/[与和及/／·、]+/));
+  return natural.length >= 2 ? natural.map(name => ({ name })) : [{ name: `${base}·基础概念` }, { name: `${base}·综合应用` }];
+}
+
+export function buildSplitConceptChildren(
+  proposal: Pick<CalmGardeningYellowProposal, 'title' | 'detail'>,
+  rawInput?: string,
+): readonly { readonly name: string }[] {
+  return rawInput === undefined ? defaultSplitChildren(proposal) : uniqueNames(rawInput.split(/[\n,，、;；]+/)).map(name => ({ name }));
+}
+
 export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => void) | undefined }) {
   const [plan, setPlan] = useState<GardeningPlanResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [splitDrafts, setSplitDrafts] = useState<Record<string, string>>({});
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -100,8 +120,17 @@ export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => 
     }
   }
 
-  const decide = (p: CalmGardeningYellowProposal, action: 'accept' | 'dismiss') =>
-    runAction(
+  const decide = (p: CalmGardeningYellowProposal, action: 'accept' | 'dismiss') => {
+    let splitPayload: Record<string, unknown> = {};
+    if (action === 'accept' && p.proposalKind === 'propose_split_coarse_concept') {
+      const children = buildSplitConceptChildren(p, splitDrafts[p.proposalId]);
+      if (children.length < 2 || children.length > 16) {
+        setError('拆分概念需要提供 2–16 个子概念名称（用顿号或逗号分隔）。');
+        return Promise.resolve();
+      }
+      splitPayload = { children };
+    }
+    return runAction(
       p.proposalId,
       '/kb/gardening/actions',
       {
@@ -111,10 +140,12 @@ export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => 
         suggestedCommand: p.suggestedCommand,
         targetIds: p.targetIds,
         ...(p.targetRevisions ? { targetRevisions: p.targetRevisions } : {}),
+        ...splitPayload,
       },
       action === 'accept' ? `已确认执行「${p.title}」。` : `已暂不处理「${p.title}」。`,
       '整理建议操作未能完成，请重试。',
     );
+  };
 
   const undoGreen = (item: CalmGardeningGreenAction) => {
     if (!item.undo_token) return;
@@ -177,9 +208,20 @@ export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => 
                     <strong>{proposal.title}</strong>
                   </div>
                   <p>{proposal.summary}</p>
+                  {proposal.proposalKind === 'propose_split_coarse_concept' && (
+                    <input
+                      type="text" className="calm-gardening-split-input" aria-label="拆分后的子概念名称"
+                      placeholder="用顿号或逗号分隔 2–16 个子概念"
+                      value={splitDrafts[proposal.proposalId] ?? defaultSplitChildren(proposal).map(c => c.name).join('、')}
+                      onChange={e => setSplitDrafts(prev => ({ ...prev, [proposal.proposalId]: e.target.value }))}
+                    />
+                  )}
                 </div>
                 <div className="calm-gardening-item-actions">
-                  <Button variant="tonal" size="sm" disabled={busyId !== null} loading={busyId === proposal.proposalId} onClick={() => void decide(proposal, 'accept')}>确认整理</Button>
+                  <Button
+                    variant="tonal" size="sm" disabled={busyId !== null} loading={busyId === proposal.proposalId}
+                    onClick={() => void decide(proposal, 'accept')}
+                  >确认整理</Button>
                   <Button variant="text" size="sm" disabled={busyId !== null} onClick={() => void decide(proposal, 'dismiss')}>暂不处理</Button>
                 </div>
               </li>

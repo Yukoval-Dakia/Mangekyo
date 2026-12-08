@@ -5,11 +5,12 @@ import { api, type OnboardingStatus, type Session, type Settings } from './api';
 import { builtinPackFromRoute } from './builtin-packs';
 import type { CurrentObject } from './current-record';
 import { ErasureRequestsList } from './erasure';
+import { syncVisualModeFromServer } from './presentation/visual-mode';
 import { isUlid } from './shared/safe-values';
 import { AppShell, destinations } from './shell/AppShell';
 import { TodaySurface } from './today-v2';
-import { handleSpaNavigation } from './today-v2/shared';
 import type { Duration, TodayMode } from './today-v2/today-types';
+import { Button } from './ui';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import type { CompanionCitation } from './workbook-v2';
 import { EditDialog, materialPath, ReadState, SavedMaterial, useResource, type ChatLink, type Workspace } from './workspace';
@@ -20,7 +21,7 @@ import { EditDialog, materialPath, ReadState, SavedMaterial, useResource, type C
     const dark = stored === 'dark' || (!stored && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (meta) meta.content = dark ? '#111412' : '#F8F9F5';
+    if (meta) meta.content = dark ? '#0E1210' : '#F3F6F0';
   } catch {
     document.documentElement.dataset.theme = 'light';
   }
@@ -28,8 +29,7 @@ import { EditDialog, materialPath, ReadState, SavedMaterial, useResource, type C
 
 const lazyNamed = <M extends Record<K, ComponentType<any>>, K extends keyof M>(
   load: () => Promise<M>,
-  key: K,
-) => lazy(() => load().then((m) => ({ default: m[key] })));
+  key: K) => lazy(() => load().then(m => ({ default: m[key] })));
 
 const PrintPaper = lazy(() => import('./print-paper'));
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
@@ -69,8 +69,8 @@ function useAiRunning(): boolean {
       controller?.abort();
       const { signal } = (controller = new AbortController());
       void api<{ running?: { state?: string }[] }>('/ai/activity', { signal, cache: 'no-store' })
-        .then((a) => {
-          if (!signal.aborted) setRunning((a.running ?? []).some((i) => i.state === 'running' || i.state === 'queued'));
+        .then(a => {
+          if (!signal.aborted) setRunning((a.running ?? []).some(i => i.state === 'running' || i.state === 'queued'));
         })
         .catch(() => { if (!signal.aborted) setRunning(false); });
     }
@@ -88,7 +88,8 @@ function useAiRunning(): boolean {
   return running;
 }
 
-function TodayActivityRedirect({ kind, id, rev, onNavigate }: {
+function TodayActivityRedirect({ kind, id, rev, onNavigate,
+}: {
   kind: 'activity' | 'pack'; id: string; rev: number; onNavigate: (href: string, replace?: boolean) => void;
 }) {
   const [error, setError] = useState('');
@@ -97,7 +98,7 @@ function TodayActivityRedirect({ kind, id, rev, onNavigate }: {
     const ctrl = new AbortController();
     const q = new URLSearchParams({ kind: 'activity', id, rev: String(rev) });
     void api<{ kind?: string; id?: string; rev?: number; href?: string }>(`/today/open?${q}`, { signal: ctrl.signal })
-      .then((v) => {
+      .then(v => {
         if (ctrl.signal.aborted) return;
         if (v.kind === 'activity' && v.id === id && v.rev === rev && typeof v.href === 'string') {
           const target = new URL(v.href, location.origin);
@@ -112,7 +113,9 @@ function TodayActivityRedirect({ kind, id, rev, onNavigate }: {
       .catch(() => { if (!ctrl.signal.aborted) setError('无法打开这个活动，请返回今天重试。'); });
     return () => ctrl.abort();
   }, [kind, id, rev, onNavigate]);
-  if (error) return <p role="alert">{error} <a href="/today">返回今天</a></p>;
+  if (error) return (
+      <p role="alert">{error} <a href="/today">返回今天</a></p>
+    );
   return <p role="status">正在打开活动…</p>;
 }
 
@@ -146,7 +149,8 @@ const EXACT_BREADCRUMBS: Record<string, string[]> = {
   '/classroom': ['课堂'],
 };
 
-const MATERIALS_GROUPS = ['/materials', '/papers', '/practice', '/intake', '/notes', '/review', '/textbooks', '/memorize', '/studio-critique'];
+const MATERIALS_GROUPS = ['/materials', '/papers', '/practice', '/intake', '/notes', '/review', '/textbooks', '/memorize', '/studio-critique',
+];
 const VALID_DURATIONS = new Set<Duration>(['3min', '5min', '15min', '30min+', '45min+']);
 const readRoute = () => ({ pathname: location.pathname, search: location.search });
 
@@ -233,12 +237,12 @@ function App() {
     paperFromToday || memorizeFromToday ? '/today'
       : path === '/classroom' || path.startsWith('/classroom/') ? '/classroom'
         : path === '/companion' ? '/companion'
-          : MATERIALS_GROUPS.some((g) => path === g || path.startsWith(`${g}/`)) ? '/materials'
+          : MATERIALS_GROUPS.some(g => path === g || path.startsWith(`${g}/`)) ? '/materials'
             : path === '/me' || path === '/me/memory' || path === '/onboarding' ? '/me'
               : '/today';
 
   const surfaceKey = active.slice(1);
-  const section = destinations.find((x) => x.path === active)?.text ?? '今天';
+  const section = destinations.find(x => x.path === active)?.text ?? '今天';
   const breadcrumb = resolveBreadcrumb(path, routeState.search, paperFromToday);
   const [dialog, setDialog] = useState<'settings' | 'textbook-access' | 'material' | 'goal' | null>(null);
   const [textbookVersion, setTextbookVersion] = useState(0);
@@ -256,6 +260,12 @@ function App() {
   const aiRunning = useAiRunning();
 
   useEffect(() => {
+    if (settings.data?.visualMode !== undefined) {
+      syncVisualModeFromServer(settings.data.visualMode);
+    }
+  }, [settings.data?.visualMode]);
+
+  useEffect(() => {
     document.title = `${breadcrumb[breadcrumb.length - 1] ?? section} · Mangekyō`;
   }, [breadcrumb, section]);
 
@@ -264,7 +274,7 @@ function App() {
     setLegacyError(false);
     const c = new AbortController();
     api<Session>(`/sessions/${encodeURIComponent(legacy)}`, { signal: c.signal })
-      .then((s) => {
+      .then(s => {
         if (c.signal.aborted) return;
         const target = ['riding', 'companion'].includes(s.caseId)
           ? `/companion?session=${encodeURIComponent(s.id)}`
@@ -309,7 +319,7 @@ function App() {
   }
 
   function close() {
-    if (path === '/textbooks/page' && (dialog === 'textbook-access' || dialog === 'settings')) setTextbookVersion((n) => n + 1);
+    if (path === '/textbooks/page' && (dialog === 'textbook-access' || dialog === 'settings')) setTextbookVersion(n => n + 1);
     setDialog(null);
     opener.current?.focus();
   }
@@ -317,8 +327,11 @@ function App() {
   let content;
   if (legacy) {
     content = legacyError
-      ? <p>无法打开这次对话。<a href="/companion">返回同伴</a></p>
-      : <p role="status">正在打开对话…</p>;
+      ? (
+      <p>无法打开这次对话。<a href="/companion">返回同伴</a></p>
+    ) : (
+      <p role="status">正在打开对话…</p>
+    );
   } else if (path === '/today') {
     const modeParam = searchParams.get('mode');
     const mode: TodayMode =
@@ -333,13 +346,17 @@ function App() {
       const id = searchParams.get('id')!;
       const rev = Number(searchParams.get('rev'));
       content = kind === 'vocab'
-        ? <VocabRehearsal key={routeKey} id={id} rev={rev} mode={mode} duration={duration} />
-        : <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev} onNavigate={navigate} />;
+        ? (
+          <VocabRehearsal key={routeKey} id={id} rev={rev} mode={mode} duration={duration} />
+        ) : (
+          <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev} onNavigate={navigate} />
+        );
     } else {
       content = (
         <TodaySurface
           key={surfaceKey} mode={mode} {...(duration ? { duration } : {})}
-          emptyLibrary={Boolean(library.data !== undefined && (library.data.materials ?? []).length === 0 && !onboarding.data?.completed && onboarding.data?.needsOnboarding !== false)}
+          emptyLibrary={Boolean(library.data !== undefined && (library.data.materials ?? []).length === 0 && !onboarding.data?.completed && onboarding.data?.needsOnboarding !== false,
+          )}
           onNavigate={navigate} onOpenOnboarding={() => navigate('/onboarding')}
         />
       );
@@ -385,11 +402,17 @@ function App() {
     const id = path.slice('/papers/'.length);
     if (!id) content = <PaperList />;
     else if (id === 'new') {
-      content = !library.data ? <ReadState resource={library} /> : <PaperAuthorPage materials={library.data.materials ?? []} onNavigate={navigate} />;
+      content = !library.data ? (
+        <ReadState resource={library} />
+      ) : (
+        <PaperAuthorPage materials={library.data.materials ?? []} onNavigate={navigate} />
+      );
     } else {
       content = (
         <>
-          {!paperDetail && <a className="text-button" href={`/papers/${id}/print`}>打开打印版</a>}
+          {!paperDetail && (
+            <a className="text-button" href={`/papers/${id}/print`}>打开打印版</a>
+          )}
           <WorkbookSurface key={id} paperId={id} printHref={`/papers/${id}/print`} onCiteToCompanion={citeWorkbookToCompanion} onNavigateQuestion={navigate} modelSettings={settings} />
         </>
       );
@@ -399,18 +422,24 @@ function App() {
   } else if (path === '/studio-critique' || path === '/studio/critique') {
     content = <StudioCritiqueSurface key={surfaceKey} />;
   } else if (path.startsWith('/materials/saved/')) {
-    content = <SavedMaterial library={library} id={path.slice('/materials/saved/'.length)} settings={settings.data} onNavigate={navigate} />;
+    content = (
+      <SavedMaterial library={library} id={path.slice('/materials/saved/'.length)} settings={settings.data} onNavigate={navigate} />
+    );
   } else if (path === '/classroom') {
     content = <ClassroomStart key="classroom" settings={settings.data} onNavigate={navigate} />;
   } else if (path === '/classroom/session' || /^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
-    const id = path === '/classroom/session' ? searchParams.get('id') ?? '' : path.split('/')[2]!;
+    const id = path === '/classroom/session' ? (searchParams.get('id') ?? '') : path.split('/')[2]!;
     const preview = path.endsWith('/print');
     content = isUlid(id) ? (
       <>
-        {!preview && <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>}
+        {!preview && (
+          <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>
+        )}
         <ClassroomPdfPrint key={id} id={id} preview={preview} />
       </>
-    ) : <p role="status">请从课堂选择要继续的课程。</p>;
+    ) : (
+      <p role="status">请从课堂选择要继续的课程。</p>
+    );
   } else if (path === '/companion') {
     content = <Companion key={surfaceKey} chats={chats} settings={settings.data} />;
   } else if (path === '/me' || path === '/me/memory') {
@@ -418,8 +447,12 @@ function App() {
       <MeSurface
         key={surfaceKey} library={library} settings={settings.data} onNavigate={navigate}
         onOpenGoalEditor={() => open('goal')} onOpenSettings={() => open('settings')}
-        renderMemoryOverview={() => <Suspense fallback={<p role="status">正在加载记忆网络…</p>}><MemoryOverviewPanel settings={settings.data} onNavigate={navigate} /></Suspense>}
-        renderNotionSettings={() => <Suspense fallback={<p role="status">正在加载 Notion 设置…</p>}><NotionSettings /></Suspense>}
+        renderMemoryOverview={() => (
+          <Suspense fallback={<p role="status">正在加载记忆网络…</p>}><MemoryOverviewPanel settings={settings.data} onNavigate={navigate} /></Suspense>
+        )}
+        renderNotionSettings={() => (
+          <Suspense fallback={<p role="status">正在加载 Notion 设置…</p>}><NotionSettings /></Suspense>
+        )}
         renderErasure={() => <ErasureRequestsList onNavigate={navigate} />}
       />
     );
@@ -432,7 +465,9 @@ function App() {
             <span className="tv2-muted">地址可能已经变化。</span>
           </div>
         </header>
-        <a className="tv2-btn tv2-btn--primary" href="/today" onClick={(e) => handleSpaNavigation(e, '/today', navigate)}>返回今天</a>
+        <div className="tv2-focus-actions">
+          <Button variant="filled" href="/today" onNavigate={navigate}>返回今天</Button>
+        </div>
       </section>
     );
   }
@@ -441,10 +476,10 @@ function App() {
     <>
       <AppShell
         route={routeKey} active={active} breadcrumb={breadcrumb} settings={settings.data}
-        chats={chats} materials={library.data?.materials ?? []} onNavigate={(href) => navigate(href)}
+        chats={chats} materials={library.data?.materials ?? []} onNavigate={href => navigate(href)}
         onOpenSettings={() => open('settings')} aiActivityRequest={aiActivityRequest}
         running={aiRunning} companionCitation={companionCitation}
-        onSavedMaterial={(href) => { library.reload(); navigate(href); }}
+        onSavedMaterial={href => { library.reload(); navigate(href); }}
       >
         <ErrorBoundary scope="page" resetKey={routeKey} onNavigateHome={() => navigate('/')}>
           <Suspense fallback={<p role="status">正在加载页面…</p>}>{content}</Suspense>
@@ -457,14 +492,14 @@ function App() {
           <SettingsDialog
             onOpenResearch={() => { close(); navigate('/me?section=models'); }}
             onClose={close}
-            onSave={(value) => { settings.replace(value); setNotice('设置已保存。'); }}
+            onSave={value => { settings.replace(value); setNotice('设置已保存。'); }}
           />
         )}
       </Suspense>
       {(dialog === 'material' || dialog === 'goal') && (
         <EditDialog
           kind={dialog} currentGoal={library.data?.goal ?? ''} close={close}
-          saved={(id) => {
+          saved={id => {
             close();
             library.reload();
             if (id) navigate(materialPath(id));
@@ -477,7 +512,8 @@ function App() {
 }
 
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<ErrorBoundary scope="root"><App /></ErrorBoundary>);
+if (root) createRoot(root).render(<ErrorBoundary scope="root"><App /></ErrorBoundary>,
+  );
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/offline-shell.js').catch(() => {});
 }

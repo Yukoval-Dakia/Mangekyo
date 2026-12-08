@@ -1,126 +1,67 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  describeBasisFact,
-  projectAgentRecordFlow,
-  projectRecordFlow,
-  recordFlowAttemptQuestions,
-  type FlowGraphSnapshot,
-  type RawFlowFact,
-  type RecordFlowAttempt,
-  type RecordFlowMasteryLevel,
+  describeBasisFact, projectAgentRecordFlow, projectRecordFlow, recordFlowAttemptQuestions,
+  type FlowGraphSnapshot, type RawFlowFact, type RecordFlowAttempt, type RecordFlowMasteryLevel,
 } from './views/record-flow.ts';
 import { arr, formatErrorStageLabel, rec, str } from './views/mastery.ts';
 
 export type ConceptAuthoringMode = 'full' | 'cheatsheet' | 'concept_gap' | 'mistake_variant';
 export type ConceptAuthoringQuery = {
-  readonly topic?: string;
-  readonly conceptId?: string;
-  readonly sourceQuestionId?: string;
-  readonly attemptId?: string;
-  readonly mode?: ConceptAuthoringMode;
+  readonly topic?: string; readonly conceptId?: string; readonly sourceQuestionId?: string;
+  readonly attemptId?: string; readonly mode?: ConceptAuthoringMode;
 };
 export type AuthoringBasisSnippet = {
-  readonly id: string;
-  readonly rev: number;
-  readonly kind: 'material' | 'external' | 'textbook' | 'note' | 'paper' | 'question';
-  readonly title: string;
-  readonly excerpt: string;
-  readonly originLabel?: string;
+  readonly id: string; readonly rev: number; readonly title: string; readonly excerpt: string;
+  readonly kind: 'material' | 'external' | 'textbook' | 'note' | 'paper' | 'question'; readonly originLabel?: string;
 };
 export type AuthoringMistakeRecord = {
-  readonly attemptId: string;
-  readonly paperId: string;
-  readonly paperTitle: string;
-  readonly itemId: string;
-  readonly questionId?: string;
-  readonly questionPrompt?: string;
-  readonly verdict: string;
-  readonly errorStage?: string;
-  readonly errorStageLabel?: string;
-  readonly summary: string;
-  readonly learnerAnswer?: string;
-  readonly occurredAt: string | null;
+  readonly attemptId: string; readonly paperId: string; readonly paperTitle: string; readonly itemId: string;
+  readonly questionId?: string; readonly questionPrompt?: string; readonly verdict: string;
+  readonly errorStage?: string; readonly errorStageLabel?: string; readonly summary: string;
+  readonly learnerAnswer?: string; readonly occurredAt: string | null;
 };
 export type AuthoringStickingPoint = {
-  readonly kind: 'misconception' | 'discussion';
-  readonly id: string;
-  readonly title: string;
-  readonly excerpt: string;
-  readonly errorStage?: string;
-  readonly errorStageLabel?: string;
-  readonly occurredAt: string | null;
+  readonly kind: 'misconception' | 'discussion'; readonly id: string; readonly title: string; readonly excerpt: string;
+  readonly errorStage?: string; readonly errorStageLabel?: string; readonly occurredAt: string | null;
 };
 export type AuthoringSourceQuestionContext = {
-  readonly id: string;
-  readonly rev: number;
-  readonly prompt: string;
-  readonly answer?: string;
-  readonly explanation?: string;
-  readonly conceptIds: readonly string[];
-  readonly attemptId?: string;
-  readonly itemId?: string;
-  readonly learnerAnswer?: string;
-  readonly verdict?: string;
-  readonly errorStage?: string;
-  readonly errorStageLabel?: string;
-  readonly mistakeSummary?: string;
+  readonly id: string; readonly rev: number; readonly prompt: string;
+  readonly answer?: string; readonly explanation?: string; readonly conceptIds: readonly string[];
+  readonly attemptId?: string; readonly itemId?: string; readonly learnerAnswer?: string; readonly verdict?: string;
+  readonly errorStage?: string; readonly errorStageLabel?: string; readonly mistakeSummary?: string;
 };
 export type AuthoringForgettingTrend = 'stable' | 'fading' | 'urgent' | 'unknown';
 export type ConceptAuthoringOptions = {
-  readonly heldFactIds?: ReadonlySet<string>;
-  readonly assembledContext?: AssembledLearnerContext;
+  readonly heldFactIds?: ReadonlySet<string>; readonly assembledContext?: AssembledLearnerContext;
   readonly goalBasis?: { readonly id: string; readonly title: string; readonly text?: string };
   readonly bootstrapSkeleton?: boolean;
 };
 export type ConceptAuthoringContext = {
-  readonly mode: ConceptAuthoringMode;
-  readonly hasSufficientBasis: boolean;
+  readonly mode: ConceptAuthoringMode; readonly hasSufficientBasis: boolean; readonly topic: string;
   readonly emptyReason?: 'no_matching_concept_or_source' | 'source_question_not_found' | 'no_supporting_materials';
-  readonly topic: string;
   readonly concept?: {
-    readonly id: string;
-    readonly rev: number;
-    readonly title: string;
-    readonly summary?: string;
-    readonly subject?: string;
+    readonly id: string; readonly rev: number; readonly title: string; readonly summary?: string; readonly subject?: string;
   };
   readonly mastery: {
-    readonly level: RecordFlowMasteryLevel;
-    readonly score: number | null;
-    readonly retrievability: number | null;
-    readonly evidenceCount: number;
-    readonly forgettingTrend: AuthoringForgettingTrend;
+    readonly level: RecordFlowMasteryLevel; readonly score: number | null; readonly retrievability: number | null;
+    readonly evidenceCount: number; readonly forgettingTrend: AuthoringForgettingTrend;
   };
   readonly relatedConcepts: readonly { readonly id: string; readonly title: string; readonly relation: string }[];
-  readonly mistakes: readonly AuthoringMistakeRecord[];
-  readonly stickingPoints: readonly AuthoringStickingPoint[];
+  readonly mistakes: readonly AuthoringMistakeRecord[]; readonly stickingPoints: readonly AuthoringStickingPoint[];
   readonly sourceSnippets: readonly AuthoringBasisSnippet[];
   readonly existingTextbookPages: readonly {
-    readonly id: string;
-    readonly rev: number;
-    readonly title: string;
-    readonly excerpt?: string;
+    readonly id: string; readonly rev: number; readonly title: string; readonly excerpt?: string;
   }[];
-  readonly existingQuestionPrompts: readonly string[];
-  readonly sourceQuestion?: AuthoringSourceQuestionContext;
-  readonly witnessFactIds: readonly string[];
-  readonly assembledContext?: AssembledLearnerContext;
+  readonly existingQuestionPrompts: readonly string[]; readonly sourceQuestion?: AuthoringSourceQuestionContext;
+  readonly witnessFactIds: readonly string[]; readonly assembledContext?: AssembledLearnerContext;
 };
 
 type AttemptSelection = {
-  readonly attempt: RawFlowFact;
-  readonly itemId: string;
-  readonly prompt: string;
-  readonly sourceQuestionId: string;
+  readonly attempt: RawFlowFact; readonly itemId: string; readonly prompt: string; readonly sourceQuestionId: string;
 };
 const SNIPPET_KINDS = new Set<AuthoringBasisSnippet['kind']>(['material', 'external', 'textbook', 'note', 'paper', 'question']);
 const ORIGIN_LABELS: Readonly<Record<string, string>> = {
-  material: '原件',
-  external: '外部来源',
-  textbook: '教材',
-  note: '笔记',
-  paper: '试卷',
-  question: '题库',
+  material: '原件', external: '外部来源', textbook: '教材', note: '笔记', paper: '试卷', question: '题库',
 };
 const ANSWER_LABEL = /^(?:参考答案|标准答案|答案)\s*[：:]\s*(.*)$/;
 const RUBRIC_LABEL = /^(?:评分要点|评分标准|解析|解题思路|要点|说明)\s*[：:]\s*(.*)$/;

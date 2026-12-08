@@ -52,9 +52,9 @@ export function checkShape(schema: Schema, value: unknown, path: string): string
   const invalid = (reason: string) => path + ' ' + reason;
   if (schema.oneOf) {
     const kind = isRecord(value) ? value.kind : undefined;
-    const branch = schema.oneOf.find((s) => s.properties?.kind?.const === kind && kind !== undefined);
+    const branch = schema.oneOf.find(s => s.properties?.kind?.const === kind && kind !== undefined);
     if (branch) return checkShape(branch, value, path);
-    if (!schema.oneOf.some((s) => !checkShape(s, value, path))) return invalid('does not match a supported variant');
+    if (!schema.oneOf.some(s => !checkShape(s, value, path))) return invalid('does not match a supported variant');
   } else if (schema.const !== undefined) {
     if (value !== schema.const) return invalid('expected ' + schema.const);
   } else if (schema.enum) {
@@ -294,8 +294,7 @@ export interface ArtifactAction {
   answers: Record<string, Answer>;
 }
 
-const samples = (target: Drawing) =>
-  target.kind !== 'rect' ? [] : [target.x, target.y, target.height].filter((v) => typeof v !== 'number');
+const samples = (target: Drawing) => (target.kind !== 'rect' ? [] : [target.x, target.y, target.height].filter(v => typeof v !== 'number'));
 
 /** Only a fully public, read-only line can participate in a turn drawing. */
 export function drawingStroke(view: Artifact) {
@@ -317,19 +316,17 @@ export function drawingStroke(view: Artifact) {
 }
 
 function checkBindings(view: Artifact): string | undefined {
-  const nodes = view.sections.flatMap((s) => s.nodes);
+  const nodes = view.sections.flatMap(s => s.nodes);
   if (view.drawingId && !drawingStroke(view)) return 'drawingId requires one scene containing one visible line';
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const byId = new Map(nodes.map(n => [n.id, n]));
   const stepTargets = new Set(
-    nodes.flatMap((n) => (n.kind === 'scene' ? n.objects.filter((o) => o.kind === 'stepTarget').map((o) => o.id) : [])),
+    nodes.flatMap(n => (n.kind === 'scene' ? n.objects.filter(o => o.kind === 'stepTarget').map(o => o.id) : [])),
   );
   const seen = new Set<string>();
   const ids = [
     ...view.sections,
     ...nodes,
-    ...nodes.flatMap((n) =>
-      n.kind === 'scene' ? n.objects.map((o) => o.id) : n.kind === 'selection' ? n.items.map((i) => i.id) : [],
-    ),
+    ...nodes.flatMap(n => (n.kind === 'scene' ? n.objects.map(o => o.id) : n.kind === 'selection' ? n.items.map(i => i.id) : [])),
   ];
   for (const entry of ids) {
     const entryId = typeof entry === 'string' ? entry : entry.id;
@@ -341,7 +338,7 @@ function checkBindings(view: Artifact): string | undefined {
   if (view.interaction) {
     const { inputs, operations } = view.interaction;
     for (const input of inputs) domains.set(input.id, new Set(input.values));
-    if (domains.size !== inputs.length || inputs.some((input) => domains.get(input.id)!.size !== input.values.length)) {
+    if (domains.size !== inputs.length || inputs.some(input => domains.get(input.id)!.size !== input.values.length)) {
       return 'duplicate host input or state value';
     }
     for (const op of operations) {
@@ -363,7 +360,8 @@ function checkBindings(view: Artifact): string | undefined {
       valid = Number.isInteger(n.initial) && n.initial < n.values.length && n.values.every((v, i) => !i || v > n.values[i - 1]!);
     }
     if (n.kind === 'action') {
-      valid = new Set(n.inputs).size === n.inputs.length && n.inputs.every((inputId) => {
+      valid = new Set(n.inputs).size === n.inputs.length &&
+        n.inputs.every(inputId => {
         const target = byId.get(inputId);
         return target?.kind === 'range' || target?.kind === 'selection' || target?.kind === 'note';
       });
@@ -378,22 +376,24 @@ function checkBindings(view: Artifact): string | undefined {
         && (domains.get(gate)?.size ?? 0) >= 2;
     }
     if (n.kind === 'selection') {
-      valid = new Set(n.selected).size === n.selected.length && n.selected.every((selId) => n.items.some((i) => i.id === selId));
+      valid = new Set(n.selected).size === n.selected.length && n.selected.every(selId => n.items.some(i => i.id === selId));
     }
     if (n.kind === 'scene') {
       valid = n.objects.every(
-        (o) =>
+        o =>
           (!('source' in o) || range(o.source))
-          && samples(o).every((s) => range(s.source, s.values.length))
-          && (o.kind !== 'rect' || (typeof o.height === 'number' ? o.height >= 0 : o.height.values.every((v) => v >= 0))),
+          &&
+          samples(o).every(s => range(s.source, s.values.length))
+          && (o.kind !== 'rect' || (typeof o.height === 'number' ? o.height >= 0 : o.height.values.every(v => v >= 0))),
       );
     }
     if (n.kind === 'listen') {
-      const lanes = n.lanes.map((laneId) => byId.get(laneId));
+      const lanes = n.lanes.map(laneId => byId.get(laneId));
       const first = lanes[0];
       valid = new Set(n.lanes).size === lanes.length
         && first?.kind === 'selection'
-        && lanes.every((l) => l?.kind === 'selection' && l.layout === 'beats' && l.items.length === first.items.length);
+        &&
+        lanes.every(l => l?.kind === 'selection' && l.layout === 'beats' && l.items.length === first.items.length);
     }
     if (!valid) return 'invalid initial value, geometry or binding at ' + n.id;
   }
@@ -409,12 +409,12 @@ export function validateArtifact(input: unknown): { ok: true; view: Artifact } |
 }
 
 function hasAnsweringInteraction(view: Artifact): boolean {
-  const nodes = view.sections.flatMap((entry) => entry.nodes);
-  const byId = new Map(nodes.map((entry) => [entry.id, entry]));
-  const answerable = new Set(nodes.filter((entry) => entry.kind === 'selection' || entry.kind === 'range').map((entry) => entry.id));
+  const nodes = view.sections.flatMap(entry => entry.nodes);
+  const byId = new Map(nodes.map(entry => [entry.id, entry]));
+  const answerable = new Set(nodes.filter(entry => entry.kind === 'selection' || entry.kind === 'range').map(entry => entry.id));
   if (!answerable.size) return false;
   return nodes.some(
-    (entry) => entry.kind === 'action' && entry.intent === 'submit' && entry.inputs.some((inputId) => answerable.has(inputId) && byId.has(inputId)),
+    entry => entry.kind === 'action' && entry.intent === 'submit' && entry.inputs.some(inputId => answerable.has(inputId) && byId.has(inputId)),
   );
 }
 
@@ -422,16 +422,14 @@ export type ArtifactPedagogicalRole = 'intuition_demo' | 'graded_practice';
 
 /** 区分交互作品的课堂教学职责：`intuition_demo`（无 submit 演示）与 `graded_practice`（含 submit 练习）。 */
 export function classifyArtifactPedagogicalRole(artifact: Artifact): ArtifactPedagogicalRole {
-  const hasSubmit = artifact.sections.some((sectionEntry) =>
-    sectionEntry.nodes.some((entry) => entry.kind === 'action' && entry.intent === 'submit'),
+  const hasSubmit = artifact.sections.some(sectionEntry =>
+    sectionEntry.nodes.some(entry => entry.kind === 'action' && entry.intent === 'submit'),
   );
   return hasSubmit ? 'graded_practice' : 'intuition_demo';
 }
 
 /** Validate one Generative UI interaction artifact against the exact v1 wire contract. */
-export function validateInteractiveArtifactV1(
-  input: unknown,
-): { ok: true; view: InteractiveArtifactV1 } | { ok: false; error: string } {
+export function validateInteractiveArtifactV1(input: unknown): { ok: true; view: InteractiveArtifactV1 } | { ok: false; error: string } {
   const checked = validateArtifact(input);
   if (!checked.ok) return checked;
   if (!hasAnsweringInteraction(checked.view)) {
@@ -710,8 +708,34 @@ const V2_NODE_KINDS = new Set([
   'text', 'steps', 'scene', 'range', 'curve', 'compare', 'selection', 'stepControl', 'note', 'listen',
   'asset', 'shadow', 'action', 'plot', 'graph', 'annotatedText', 'timeline', 'checklist', 'pivot_actions', 'micro_canvas',
 ]);
-const FORBIDDEN_CANVAS_RE =
-  /(?:https?:\/\/|\/\/[a-z0-9.-]+|<script[^>]+src\s*=|\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bnavigator\s*\.\s*sendBeacon\b|\bdocument\s*\.\s*cookie\b|\blocalStorage\b|\bsessionStorage\b|\beval\s*\(|\bnew\s+Function\b|\bimport\s*\()/i;
+const SAFE_SVG_XMLNS_RE = /\bhttp:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink)(?![A-Za-z0-9._~:/?#[\]@!$&()*+,;=-])/gi;
+const FORBIDDEN_CANVAS_CI_RE = new RegExp(
+  [
+    'https?:\\/\\/',
+    '["\'`]\\s*\\/\\/[a-z0-9.-]+',
+    '\\b(?:src|href|action|formaction|poster|data|srcset)\\s*=\\s*["\']?\\s*\\/\\/[a-z0-9.-]+',
+    '\\burl\\s*\\(\\s*["\']?\\s*\\/\\/[a-z0-9.-]+',
+    '<script\\b[^>]*\\bsrc\\s*=',
+    '\\bfetch\\s*\\(',
+    '\\bXMLHttpRequest\\b',
+    '\\bWebSocket\\b',
+    '\\bEventSource\\b',
+    '\\bnavigator\\s*\\.\\s*sendBeacon\\b',
+    '\\bdocument\\s*\\.\\s*cookie\\b',
+    '\\b(?:window|self|globalThis)\\s*\\.\\s*(?:top|parent)\\b',
+    '\\blocalStorage\\b',
+    '\\bsessionStorage\\b',
+    '\\bindexedDB\\b',
+    '\\beval\\s*\\(',
+    '\\bimport\\s*\\(',
+  ].join('|'),
+  'i',
+);
+const FORBIDDEN_CANVAS_CS_RE = /\b(?:new\s+Function\b|Function\s*\()/;
+const hasForbiddenCanvasCode = (text: string): boolean => {
+  const scrubbed = text.replace(SAFE_SVG_XMLNS_RE, ' ');
+  return FORBIDDEN_CANVAS_CI_RE.test(scrubbed) || FORBIDDEN_CANVAS_CS_RE.test(scrubbed);
+};
 const CALC_HANDLE_RE = /^@calc_[a-zA-Z0-9_-]{1,64}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -721,8 +745,8 @@ const hasKey = (v: unknown, key: string, depth = 0): boolean =>
   && !!v
   && typeof v === 'object'
   && (Array.isArray(v)
-    ? v.some((i) => hasKey(i, key, depth + 1))
-    : Object.hasOwn(v, key) || Object.values(v).some((i) => hasKey(i, key, depth + 1)));
+    ? v.some(i => hasKey(i, key, depth + 1))
+    : Object.hasOwn(v, key) || Object.values(v).some(i => hasKey(i, key, depth + 1)));
 
 export function normalizeArtifact(
   raw: unknown,
@@ -852,9 +876,7 @@ export function verifyArtifactSecurityAndBindings(view: InteractiveArtifact): { 
           return { ok: false, error: `micro_canvas ${n.id} exceeds style byte budget` };
         }
         if (
-          FORBIDDEN_CANVAS_RE.test(markup)
-          || (n.script && FORBIDDEN_CANVAS_RE.test(n.script))
-          || (n.style && FORBIDDEN_CANVAS_RE.test(n.style))
+          hasForbiddenCanvasCode(markup) || (n.script && hasForbiddenCanvasCode(n.script)) || (n.style && hasForbiddenCanvasCode(n.style))
         ) {
           return { ok: false, error: `micro_canvas ${n.id} violates CSP or sandbox security rules` };
         }
@@ -866,4 +888,305 @@ export function verifyArtifactSecurityAndBindings(view: InteractiveArtifact): { 
     }
   }
   return { ok: true };
+}
+
+const REACTIVE_PLACEHOLDER_RE = /\{\{([A-Za-z_][A-Za-z0-9_.-]{0,63})(?::\.([0-4])f)?\}\}/g;
+const VALID_JSON_ATOM_RE = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)$/;
+
+function formatReactiveValue(value: unknown, precision?: string): string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '—';
+    if (precision !== undefined) {
+      const fixed = value.toFixed(Number(precision));
+      return /^-0(?:\.0+)?$/.test(fixed) ? fixed.slice(1) : fixed;
+    }
+    const trimmed = value
+      .toFixed(2)
+      .replace(/\.00$/, '')
+      .replace(/(\.\d)0$/, '$1');
+    return trimmed === '-0' ? '0' : trimmed;
+  }
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return '—';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return '—';
+  }
+}
+
+export function interpolateReactiveText(text: string, state: Readonly<Record<string, unknown>>): string {
+  if (!text || !text.includes('{{') || !isRecord(state)) return text;
+  return text.replace(REACTIVE_PLACEHOLDER_RE, (match, key: string, precision?: string) =>
+    Object.hasOwn(state, key) ? formatReactiveValue(state[key], precision) : match,
+  );
+}
+
+function closeIncompleteJsonString(input: string): string {
+  let inStr = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+    }
+  }
+  if (!inStr) return input;
+  let repaired = escaped ? input.slice(0, -1) : input;
+  const unicodeTail = /(\\+)u[0-9a-fA-F]{0,3}$/.exec(repaired);
+  if (unicodeTail && unicodeTail[1]!.length % 2 === 1) {
+    repaired = repaired.slice(0, repaired.length - (unicodeTail[0].length - unicodeTail[1]!.length + 1));
+  }
+  return `${repaired}"`;
+}
+
+function parsePartialJsonObject(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || trimmed.length > 131_072) return undefined;
+  try {
+    const direct: unknown = JSON.parse(trimmed);
+    return isRecord(direct) ? direct : undefined;
+  } catch {
+    // Recover partial JSON prefix below.
+  }
+  const closed = closeIncompleteJsonString(trimmed);
+  const tokens: Array<{ readonly kind: 'punct' | 'str' | 'atom'; readonly text: string }> = [];
+  const stack: Array<'{' | '['> = [];
+  let i = 0;
+  while (i < closed.length) {
+    const ch = closed[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      if (stack.length >= 64) return undefined;
+      stack.push(ch);
+      tokens.push({ kind: 'punct', text: ch });
+      i += 1;
+    } else if (ch === '}' || ch === ']') {
+      const open = stack.pop();
+      if ((ch === '}' && open !== '{') || (ch === ']' && open !== '[')) return undefined;
+      tokens.push({ kind: 'punct', text: ch });
+      i += 1;
+    } else if (ch === ':' || ch === ',') {
+      tokens.push({ kind: 'punct', text: ch });
+      i += 1;
+    } else if (ch === '"') {
+      let j = i + 1;
+      let esc = false;
+      while (j < closed.length) {
+        const c = closed[j]!;
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') break;
+        j += 1;
+      }
+      if (j >= closed.length) return undefined;
+      tokens.push({ kind: 'str', text: closed.slice(i, j + 1) });
+      i = j + 1;
+    } else {
+      let j = i;
+      while (j < closed.length && !/[\s{}\[\]:,"]/.test(closed[j]!)) j += 1;
+      tokens.push({ kind: 'atom', text: closed.slice(i, j) });
+      i = j;
+    }
+  }
+  while (tokens.length > 0) {
+    const last = tokens[tokens.length - 1]!;
+    if (last.kind === 'atom' && !VALID_JSON_ATOM_RE.test(last.text)) {
+      tokens.pop();
+      continue;
+    }
+    if (last.kind === 'punct' && last.text === ',') {
+      tokens.pop();
+      continue;
+    }
+    if (last.kind === 'punct' && last.text === ':') {
+      tokens.pop();
+      if (tokens[tokens.length - 1]?.kind === 'str') tokens.pop();
+      continue;
+    }
+    const prev = tokens[tokens.length - 2];
+    if (stack[stack.length - 1] === '{' && last.kind === 'str' && prev?.kind === 'punct' && (prev.text === '{' || prev.text === ',')) {
+      tokens.pop();
+      continue;
+    }
+    break;
+  }
+  if (!tokens.length) return undefined;
+  let suffix = '';
+  for (let k = stack.length - 1; k >= 0; k--) suffix += stack[k] === '{' ? '}' : ']';
+  try {
+    const parsed: unknown = JSON.parse(tokens.map(t => t.text).join('') + suffix);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizePreviewNode(raw: unknown, fallbackText: string): InteractiveNodeV2 | undefined {
+  if (!isRecord(raw) || !nonEmpty(raw.id) || !nonEmpty(raw.kind)) return undefined;
+  const kind = raw.kind === 'topology' ? 'graph' : raw.kind === 'linkedText' ? 'annotatedText' : raw.kind;
+  if (!V2_NODE_KINDS.has(kind)) return undefined;
+  const next: Record<string, unknown> = { ...raw, kind };
+  const nodeLabel = nonEmpty(next.label) ? next.label : String(next.id);
+  if (kind === 'text') return typeof next.text === 'string' ? (next as unknown as InteractiveNodeV2) : undefined;
+  if (kind === 'steps') {
+    const items = Array.isArray(next.items) ? next.items.filter((x): x is string => typeof x === 'string') : [];
+    return items.length ? ({ ...next, items } as unknown as InteractiveNodeV2) : undefined;
+  }
+  if (kind === 'plot') {
+    if (!isRecord(next.axes) || !Array.isArray(next.series)) return undefined;
+    const series = next.series.filter(
+      s => isRecord(s) && nonEmpty(s.id) && nonEmpty(s.label) && (nonEmpty(s.expr) || Array.isArray(s.data) || nonEmpty(s.fieldRef)),
+    );
+    if (!series.length) return undefined;
+    const sliders = Array.isArray(next.sliders)
+      ? next.sliders.filter(
+          s => isRecord(s) && nonEmpty(s.id) && typeof s.min === 'number' && typeof s.max === 'number' && typeof s.initial === 'number',
+        )
+      : undefined;
+    return { ...next, label: nodeLabel, series, ...(sliders ? { sliders } : {}) } as unknown as InteractiveNodeV2;
+  }
+  if (kind === 'graph') {
+    if (!Array.isArray(next.nodes)) return undefined;
+    const nodes = next.nodes.filter(n => isRecord(n) && nonEmpty(n.id) && nonEmpty(n.label) && !('x' in n) && !('y' in n));
+    if (!nodes.length) return undefined;
+    const edges = Array.isArray(next.edges) ? next.edges.filter(e => isRecord(e) && nonEmpty(e.from) && nonEmpty(e.to)) : [];
+    const layout = next.layout === 'force' || next.layout === 'tree' ? next.layout : 'dag';
+    return { ...next, label: nodeLabel, layout, nodes, edges } as unknown as InteractiveNodeV2;
+  }
+  if (kind === 'compare') {
+    if (!Array.isArray(next.dimensions) || !Array.isArray(next.items)) return undefined;
+    const dimensions = next.dimensions.filter(d => isRecord(d) && nonEmpty(d.id) && nonEmpty(d.label));
+    const items = next.items.filter(it => isRecord(it) && nonEmpty(it.id) && nonEmpty(it.label) && isRecord(it.cells));
+    return dimensions.length && items.length
+      ? ({ ...next, label: nodeLabel, dimensions, items } as unknown as InteractiveNodeV2)
+      : undefined;
+  }
+  if (kind === 'timeline') {
+    const events = Array.isArray(next.events) ? next.events.filter(e => isRecord(e) && nonEmpty(e.id) && nonEmpty(e.title)) : [];
+    return events.length ? ({ ...next, label: nodeLabel, events } as unknown as InteractiveNodeV2) : undefined;
+  }
+  if (kind === 'checklist') {
+    const items = Array.isArray(next.items) ? next.items.filter(it => isRecord(it) && nonEmpty(it.id) && nonEmpty(it.title)) : [];
+    return items.length ? ({ ...next, label: nodeLabel, items } as unknown as InteractiveNodeV2) : undefined;
+  }
+  if (kind === 'annotatedText') {
+    const paragraphs = Array.isArray(next.paragraphs) ? next.paragraphs.filter((p): p is string => typeof p === 'string') : [];
+    const segments = Array.isArray(next.segments) ? next.segments.filter(s => isRecord(s) && nonEmpty(s.spanId)) : [];
+    const format = next.format === 'math' || next.format === 'code' || next.format === 'passage' ? next.format : 'prose';
+    return paragraphs.length ? ({ ...next, label: nodeLabel, format, paragraphs, segments } as unknown as InteractiveNodeV2) : undefined;
+  }
+  if (kind === 'pivot_actions') {
+    const actions = Array.isArray(next.actions)
+      ? next.actions.filter(a => isRecord(a) && nonEmpty(a.id) && nonEmpty(a.label) && nonEmpty(a.actionKind) && isRecord(a.payload))
+      : [];
+    return actions.length ? ({ ...next, actions } as unknown as InteractiveNodeV2) : undefined;
+  }
+  if (kind === 'micro_canvas') {
+    const markup = [next.markup, next.html, next.svg].filter((v): v is string => typeof v === 'string').join('');
+    if (!markup.trim() || hasForbiddenCanvasCode(markup)) return undefined;
+    if (
+      (typeof next.script === 'string' && hasForbiddenCanvasCode(next.script)) ||
+      (typeof next.style === 'string' && hasForbiddenCanvasCode(next.style))
+    )
+      return undefined;
+    return {
+      ...next,
+      label: nodeLabel,
+      fallback: nonEmpty(next.fallback) ? next.fallback : fallbackText,
+    } as unknown as InteractiveNodeV2;
+  }
+  return next as unknown as InteractiveNodeV2;
+}
+
+export function extractStreamingArtifactPreview(rawArgs: string): InteractiveArtifactV2 | undefined {
+  if (typeof rawArgs !== 'string' || !rawArgs.trim()) return undefined;
+  try {
+    const parsed = parsePartialJsonObject(rawArgs);
+    if (!parsed || hasKey(parsed, 'assessment_contract')) return undefined;
+    const rawView = isRecord(parsed.view)
+      ? parsed.view
+      : !Object.hasOwn(parsed, 'view') && (nonEmpty(parsed.title) || Array.isArray(parsed.sections))
+        ? parsed
+        : undefined;
+    if (!rawView) return undefined;
+    const rawTitle = nonEmpty(rawView.title) ? rawView.title : undefined;
+    const simpleSummary = nonEmpty(rawView.simpleSummary) ? rawView.simpleSummary : undefined;
+    const rawFallback = nonEmpty(rawView.fallback) ? rawView.fallback : undefined;
+    const fallbackText = rawFallback || simpleSummary || rawTitle || '正在流式生成交互模块…';
+    const seenIds = new Set<string>();
+    const sections: InteractiveSectionV2[] = [];
+    if (Array.isArray(rawView.sections)) {
+      for (const rawSec of rawView.sections) {
+        if (!isRecord(rawSec) || !nonEmpty(rawSec.id) || seenIds.has(rawSec.id) || !Array.isArray(rawSec.nodes)) continue;
+        const nodes: InteractiveNodeV2[] = [];
+        for (const rawNode of rawSec.nodes) {
+          const clean = sanitizePreviewNode(rawNode, fallbackText);
+          if (!clean || seenIds.has(clean.id)) continue;
+          seenIds.add(clean.id);
+          nodes.push(clean);
+        }
+        if (!nodes.length) continue;
+        seenIds.add(rawSec.id);
+        sections.push({
+          id: rawSec.id,
+          title: nonEmpty(rawSec.title) ? rawSec.title : rawSec.id,
+          layout: rawSec.layout === 'columns' ? 'columns' : 'stack',
+          nodes,
+        });
+      }
+    }
+    const title = rawTitle ?? sections[0]?.title;
+    if (!title) return undefined;
+    if (!sections.length) {
+      sections.push({
+        id: 'streaming-init',
+        title: '正在构建图解',
+        layout: 'stack',
+        nodes: [{ kind: 'text', id: 'streaming-hint', text: simpleSummary || rawFallback || '正在流式生成交互模块…' }],
+      });
+    }
+    const presets = Array.isArray(rawView.presets)
+      ? rawView.presets.filter((p): p is ArtifactPreset => isRecord(p) && nonEmpty(p.id) && nonEmpty(p.label) && isRecord(p.values))
+      : [];
+    const predictGate =
+      isRecord(rawView.predictGate) && nonEmpty(rawView.predictGate.prompt)
+        ? ({
+            prompt: rawView.predictGate.prompt,
+            skippable: true as const,
+            ...(Array.isArray(rawView.predictGate.lockedLayerIds)
+              ? { lockedLayerIds: rawView.predictGate.lockedLayerIds.filter((x): x is string => typeof x === 'string') }
+              : {}),
+          } satisfies PredictGateSpec)
+        : undefined;
+    const detents = Array.isArray(rawView.detents)
+      ? rawView.detents.filter((d): d is number => typeof d === 'number' && Number.isFinite(d))
+      : [];
+    const visualMode: ArtifactVisualMode | undefined =
+      rawView.visualMode === 'auto' || rawView.visualMode === 'rich' || rawView.visualMode === 'simple' ? rawView.visualMode : undefined;
+    return {
+      version: 2,
+      id: nonEmpty(rawView.id) ? rawView.id : 'streaming-preview',
+      revision: nonEmpty(rawView.revision) ? rawView.revision : 'stream',
+      title,
+      fallback: rawFallback || simpleSummary || title,
+      streamingState: 'streaming',
+      ...(simpleSummary ? { simpleSummary } : {}),
+      ...(visualMode ? { visualMode } : {}),
+      ...(detents.length ? { detents } : {}),
+      ...(presets.length ? { presets } : {}),
+      ...(predictGate ? { predictGate } : {}),
+      sections,
+    };
+  } catch {
+    return undefined;
+  }
 }

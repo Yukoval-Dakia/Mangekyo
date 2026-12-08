@@ -1,87 +1,49 @@
 import { randomUUID } from 'node:crypto';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
-  compressChapterEmergencyCard,
-  runRetroactiveReinterpretation,
-  type ChapterEmergencyCardInput,
-  type RetroactiveReinterpretationInput,
+  compressChapterEmergencyCard, runRetroactiveReinterpretation,
+  type ChapterEmergencyCardInput, type RetroactiveReinterpretationInput,
 } from '../../../executors/teaching/skills/living-mine-skill.ts';
 import { proposeKnowledgeMaintenanceWithAgent } from '../../../executors/teaching/skills/maintenance-skill.ts';
 import { gardenQuestionMetadataWithModel } from '../../../executors/teaching/skills/question-meta-garden-skill.ts';
 import { verifyAuthoredQuestionDraft } from '../../../executors/teaching/skills/question-verifier-skill.ts';
 import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
+import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import { applyFactWrites, isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {
-  commandId,
-  createAuthorizedFactReader,
-  factId,
-  isFactNotFound,
-  listFactIds,
-  listLiveFactRows,
-  readLatestCompletedEffect,
-  stableId,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type JsonObject,
-  type LearnerId,
-  type ReadTransaction,
+  commandId, createAuthorizedFactReader, factId, isFactNotFound, listFactIds, listLiveFactRows, readLatestCompletedEffect,
+  stableId, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject,
+  type LearnerId, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import {
-  EffectIdentityMismatch,
-  expireResearchAnalysis,
-  readActiveEffectStatus,
-  recordCompletedEffect,
-  runEffect,
+  EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect,
 } from '../../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { listMemoryHolds } from './research-reads.ts';
 import { researchPurpose } from '../../../modules/companion/research.ts';
 import {
-  checkQuestionTeachingSources,
-  parseAsset,
-  questionPrompt,
-  questionSolutionFields,
+  checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields,
 } from '../../../modules/content/views/asset-contract.ts';
 import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
-  parseQuestionMetaDraft,
-  questionMetaDraftId,
-  questionVerificationKey,
-  questionVerificationType,
-  readQuestionState,
+  parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
 } from '../../../modules/content/views/question-state.ts';
 import {
-  buildAuthoredTextbookCommands,
-  buildCompanionTextbookRevisionProposal,
-  type AuthoringWitnessInput,
+  buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, type AuthoringWitnessInput,
 } from '../../../modules/content/textbook-authoring.ts';
 import { textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
 import {
-  buildMaintenanceContext,
-  chooseTextbookMaintenanceTarget,
-  DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
-  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS,
-  extractMaintenanceInputFromFlow,
-  isMaintenanceCircuitOpen,
-  planMaintenanceActions,
-  textbookMaintenanceTopics,
-  type MaintenanceConceptUse,
-  type MaintenanceEventTrigger,
-  type TextbookMaintenanceTarget,
+  buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
+  DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions,
+  textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type TextbookMaintenanceTarget,
 } from '../../../modules/plan/maintenance-policy.ts';
 import {
-  buildQuestionMetaGardeningProposal,
-  selectQuestionsForMetaGardening,
-  type QuestionGardeningCandidate,
+  buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
 } from '../../../modules/plan/question-meta-gardening.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
@@ -1107,7 +1069,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     inFlight
       ? Promise.resolve(skipMaintenance('in_progress'))
       : ((inFlight = true),
-        run(options).finally(() => {
+        withActivityProgressPulse(() => run(options), { ...(options?.signal ? { signal: options.signal } : {}) }).finally(() => {
           inFlight = false;
           preparing = providerStamp = undefined;
         }));

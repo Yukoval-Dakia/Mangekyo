@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import '../companion.css';
 import { api, sessionPath, type Session, type Settings, type StudyAttachment } from '../api';
 import { useConversation } from '../conversation';
 import { teachingPage, type CurrentObject } from '../current-record';
 import { Icon } from '../icons';
 import { chatRoute } from '../model-route';
+import { formatCanvasStateSummary, TurnArtifactInteractionContext, type TurnArtifactCallbacks } from '../presentation/TurnArtifact';
 import { RecoveryGuide } from '../recovery';
 import { isRecord, isUlid } from '../shared/safe-values';
 import {
@@ -84,6 +85,8 @@ function DrawerThread({
   const [input, setInput, clearInput] = usePersistentDraft(`draft:drawer:${initial?.id ?? chat.sessionId ?? 'new'}`);
   const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const bridgeStatesRef = useRef<Record<string, Readonly<Record<string, unknown>>>>({});
   const activeRoute = settings ? chatRoute(settings, 'companion') : undefined;
   const permitted = useMemo(
     () =>
@@ -114,11 +117,35 @@ function DrawerThread({
       ? (mountsByTurnId.get(chat.session.currentTurnId) ?? EMPTY_MOUNTS)
       : EMPTY_MOUNTS;
 
+  const handlePivotAction = useCallback(
+    (prompt: string) => {
+      const text = prompt.trim();
+      if (!text || pending) return;
+      const summary = formatCanvasStateSummary(bridgeStatesRef.current);
+      const nextText = summary && !text.includes('当前交互画布状态：') ? `${text}\n${summary}` : text;
+      setInput(nextText);
+      textareaRef.current?.focus();
+    },
+    [pending, setInput],
+  );
+  const handleBridgeStateChange = useCallback((mountId: string, patch: Readonly<Record<string, unknown>>) => {
+    bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch };
+  }, []);
+  const turnArtifactCallbacks = useMemo<TurnArtifactCallbacks>(
+    () => ({ onPivotAction: handlePivotAction, onBridgeStateChange: handleBridgeStateChange }),
+    [handlePivotAction, handleBridgeStateChange],
+  );
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!modelReady || pending) return;
-    const composed = [quote, formatStudyObjectCompanionContext(pickedItems, input)].filter(Boolean).join('\n\n');
-    if (!(attachment ? input.trim() : composed)) return;
+    const baseComposed = [quote, formatStudyObjectCompanionContext(pickedItems, input)].filter(Boolean).join('\n\n');
+    if (!(attachment ? input.trim() : baseComposed)) return;
+    const summary = !attachment && chat.sessionId ? formatCanvasStateSummary(bridgeStatesRef.current) : '';
+    const composed =
+      summary && !baseComposed.includes('当前交互画布状态：') && baseComposed.length + 1 + summary.length <= 4000
+        ? `${baseComposed}\n${summary}`
+        : baseComposed;
     pinToBottom();
     const obj = activeFocus?.currentObject ?? extractSingleCurrentObject(pickedItems);
     const ok = attachment
@@ -127,6 +154,7 @@ function DrawerThread({
         ? await chat.send(permitted, activeRoute, obj, true, composed)
         : await chat.start(composed, undefined, permitted, activeRoute, obj, true);
     if (ok) {
+      bridgeStatesRef.current = {};
       clearInput();
       setPickedItems([]);
       if (quote || attachment) onClearQuote();
@@ -154,29 +182,31 @@ function DrawerThread({
           />
         )}
         {turns.length > 0 || pending ? (
-          <ol className="drawer-thread">
-            {turns.map((turn, i) => (
-              <ThreadTurn
-                variant="drawer"
-                key={turn.turnId ?? i}
-                turn={turn}
-                sessionId={chat.sessionId ?? undefined}
-                mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
-                applySnapshot={chat.applySnapshot}
-                onNavigate={onOpenFull}
-                reload={chat.reload}
-              />
-            ))}
-            {pending && (
-              <PendingThreadTurn
-                variant="drawer"
-                chat={chat}
-                progress={chat.reconnecting ? '正在重连…' : chat.progressLabel || '同伴正在处理…'}
-                pendingMounts={pendingMounts}
-                onNavigate={onOpenFull}
-              />
-            )}
-          </ol>
+          <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
+            <ol className="drawer-thread">
+              {turns.map((turn, i) => (
+                <ThreadTurn
+                  variant="drawer"
+                  key={turn.turnId ?? i}
+                  turn={turn}
+                  sessionId={chat.sessionId ?? undefined}
+                  mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
+                  applySnapshot={chat.applySnapshot}
+                  onNavigate={onOpenFull}
+                  reload={chat.reload}
+                />
+              ))}
+              {pending && (
+                <PendingThreadTurn
+                  variant="drawer"
+                  chat={chat}
+                  progress={chat.reconnecting ? '正在重连…' : chat.progressLabel || '同伴正在处理…'}
+                  pendingMounts={pendingMounts}
+                  onNavigate={onOpenFull}
+                />
+              )}
+            </ol>
+          </TurnArtifactInteractionContext.Provider>
         ) : modelReady ? (
           <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" />
         ) : null}
@@ -231,6 +261,7 @@ function DrawerThread({
             />
           )}
           <textarea
+            ref={textareaRef}
             rows={2}
             value={input}
             onChange={e => setInput(e.target.value)}

@@ -3,7 +3,7 @@ import {
   assessExamSpecFreshness, BUILTIN_EXAM_SPEC_PROFILES, createUnknownExamSpec, findBuiltinExamSpec,
   parseExamSpecProfile, reconcileExamSpecSources,
 } from './exam-spec.ts';
-import { type PacketQuestionItem } from './packet-triage.ts';
+import { runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
 import { buildReadingPreflight, verifyVerbatimGrounding } from './reading-preflight.ts';
 import { reconcileChapterSources } from './source-reconciler.ts';
 import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teaching/skills/exam-spec-intel.ts';
@@ -94,6 +94,104 @@ describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Pa
       expect((await reopened.getPacketTriage(out.id))?.triage.struckOut.map(item => item.id)).toEqual(['plus']);
       expect((await reopened.triagePacket(input))?.triage.mustDo.map(item => item.id)).toEqual(['copy']);
       expect((await reopened.restorePacketItem(out.id, { itemId: 'removed' }))?.id).toBe(out.id);
+    }, { postgres: false });
+  }, 20_000);
+
+  it('MAN-55: auto-mounts exam-spec, source-reconciler, and reading-preflight inside PacketTriage & service', async () => {
+    const officialPhysics = findBuiltinExamSpec('浙江', '选考', '物理')!;
+    const coachingSpec = parseExamSpecProfile({
+      region: '浙江',
+      examType: '选考',
+      subject: '物理',
+      status: 'verified',
+      verifiedAt: '2026-10-01',
+      syllabusInScope: ['非惯性系科里奥利力定量求解', '牛顿运动定律与曲线运动'],
+      syllabusExcluded: [],
+      questionStructure: [],
+      promptConventions: [],
+      localRubricRules: [],
+      sources: [{ url: 'https://coach.example.org/phy', title: '机构押题纲要', verifiedAt: '2026-10-01', authorityTier: 'coaching_handout' }],
+    });
+    const triageInput = {
+      packetId: 'packet-40p-physics',
+      title: '浙江选考物理 40 页冲刺大包',
+      nowIso: '2026-11-01T00:00:00.000Z',
+      examSpecCandidates: [coachingSpec, officialPhysics],
+      sourceMaterials: [
+        {
+          id: 'handout-1',
+          title: '机构冲刺讲义',
+          kind: 'coaching_handout' as const,
+          sections: [
+            {
+              heading: '牛顿运动定律与曲线运动',
+              summary: '讲义套路速解',
+              terms: [{ term: '合外力', symbol: 'F_net', definition: '外力代数和' }],
+              scopeStatus: 'optional' as const,
+            },
+            {
+              heading: '非惯性系科里奥利力定量求解',
+              summary: '讲义超纲拓展',
+              scopeStatus: 'required' as const,
+            },
+          ],
+        },
+        {
+          id: 'textbook-1',
+          title: '统编高中物理教材',
+          kind: 'textbook' as const,
+          sections: [
+            {
+              heading: '牛顿运动定律与曲线运动',
+              summary: '教材矢量合成主干',
+              terms: [{ term: '合外力', symbol: 'F合', definition: '各分力的矢量合成' }],
+              scopeStatus: 'required' as const,
+            },
+          ],
+        },
+      ],
+      items: [
+        { id: 'q1', numberLabel: '第1题', stem: '求滑块沿斜面下滑时的加速度大小', kcIds: ['kc-newton', 'kc-unknown'], faultPatternMatched: true },
+        { id: 'q2', numberLabel: '第2题', stem: '利用非惯性系科里奥利力定量求解偏转角', topicTags: ['非惯性系科里奥利力定量求解'] },
+      ],
+      kcMastery: {
+        'kc-newton': { kcId: 'kc-newton', state: 'observed' as const, r_now: 0.38, n_indep: 3 },
+        'kc-unknown': { kcId: 'kc-unknown', state: 'unknown' as const },
+      },
+    };
+
+    const pure = runPacketTriage(triageInput);
+    expect(pure.examSpecFreshness?.status).toBe('fresh');
+    expect(pure.errataMines.map(m => m.id)).toEqual(['q2']);
+    expect(pure.reconciliation?.status).toBe('reconciled');
+    expect(pure.reconciliation?.sourceOrder.map(s => s.kind)).toEqual(['official_syllabus', 'textbook', 'coaching_handout']);
+    expect(pure.reconciliation?.notationDiffs[0]?.recommendedSymbol).toBe('F合');
+    expect(pure.reconciliation?.scopeDiffs.some(d => d.heading.includes('科里奥利力') && d.authoritativeScope === 'excluded')).toBe(true);
+    expect(pure.preflight?.hasPreReadingQuiz).toBe(false);
+    expect(pure.preflight?.collapsible).toBe(true);
+    expect(pure.preflight?.skimRoute.some(s => s.action === 'read_carefully')).toBe(true);
+    expect(pure.preflight?.skimRoute.some(s => s.action === 'reference_only')).toBe(true);
+    expect(pure.preflight?.termDecoder.some(t => t.term === '合外力' && t.symbol === 'F合')).toBe(true);
+    expect(pure.preflight?.prereqMicroPatches.map(p => p.prereqId)).toEqual(['kc-newton']);
+
+    const byQuery = runPacketTriage({
+      packetId: 'packet-query-1',
+      title: '浙江语文阅读包',
+      examSpecQuery: { region: '浙江', examType: '学考', subject: '语文' },
+      items: [{ id: 'y1', stem: '纯文学史年份填空测试', topicTags: ['纯文学史年份填空'] }],
+    });
+    expect(byQuery.errataMines.map(m => m.id)).toEqual(['y1']);
+    expect(byQuery.reconciliation?.scopeDiffs.length).toBeGreaterThan(0);
+
+    await withLearnerDatabase(studioLearner, async db => {
+      const svc = openPacketTriageService({ db, now: () => '2026-11-01T00:00:00.000Z' });
+      const saved = (await svc.triagePacket(triageInput))!;
+      expect(saved.reconciliation?.notationDiffs[0]?.recommendedSymbol).toBe('F合');
+      expect(saved.preflight?.skimRoute.length).toBeGreaterThan(0);
+      expect(saved.freshness?.status).toBe('fresh');
+      const reloaded = (await svc.getPacketTriage(saved.id))!;
+      expect(reloaded.reconciliation?.status).toBe('reconciled');
+      expect(reloaded.preflight?.prereqMicroPatches.map(p => p.prereqId)).toEqual(['kc-newton']);
     }, { postgres: false });
   }, 20_000);
 });

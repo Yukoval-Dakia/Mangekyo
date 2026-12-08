@@ -39,6 +39,12 @@
   .sop-search {
     width: 100%; min-width: 0; border: 0; background: transparent; color: var(--on-surface);
     font: inherit; font-size: var(--type-body); outline: none;
+    outline-offset: 0;
+  }
+  .sop-search:focus,
+  .sop-search:focus-visible {
+    outline: none;
+    outline-offset: 0;
   }
   .sop-tabs { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
   .sop-tab {
@@ -89,5 +95,13 @@
   @media (pointer: coarse), (max-width: 839px) {
     .sop-trigger, .sop-tab { min-height: 40px; }
     .sop-search { font-size: 16px; }
+  }
+}
+
+@layer overrides {
+  .sop-search:focus,
+  .sop-search:focus-visible {
+    outline: none;
+    outline-offset: 0;
   }
 }

@@ -107,29 +107,19 @@ export async function exportLearnerArchive(
 
   const facts: ExportedFact[] = factsResult.rows.map(row => {
     const revisions = revsByFact.get(row.id) ?? [];
-    const current = revisions.find(rev => rev.rev === row.currentRev);
-    return { ...row, value: current?.data ?? null, revisions };
+    return { ...row, value: revisions.find(rev => rev.rev === row.currentRev)?.data ?? null, revisions };
   });
   const derivations = derivationsResult.rows;
   const activeDerivationCount = derivations.filter(d => d.lifecycle === 'effective').length;
   const counts = countsResult.rows[0];
   return {
-    schemaVersion: LEARNER_ARCHIVE_SCHEMA_VERSION,
-    exportedAt,
-    learnerId: learner,
-    deletionWatermark: watermark,
-    omissions: LEARNER_ARCHIVE_OMISSIONS,
+    schemaVersion: LEARNER_ARCHIVE_SCHEMA_VERSION, exportedAt, learnerId: learner,
+    deletionWatermark: watermark, omissions: LEARNER_ARCHIVE_OMISSIONS,
     summary: {
-      factCount: facts.length,
-      revisionCount,
-      derivationCount: derivations.length,
-      activeDerivationCount,
-      historicalDerivationCount: derivations.length - activeDerivationCount,
-      omittedErasedCount: Number(counts?.erased_count ?? 0),
-      omittedRetractedCount: Number(counts?.retracted_count ?? 0),
+      factCount: facts.length, revisionCount, derivationCount: derivations.length,
+      activeDerivationCount, historicalDerivationCount: derivations.length - activeDerivationCount,
+      omittedErasedCount: Number(counts?.erased_count ?? 0), omittedRetractedCount: Number(counts?.retracted_count ?? 0),
     },
-    facts,
-    derivations,
-    recoveryNotes: RECOVERY_NOTES,
+    facts, derivations, recoveryNotes: RECOVERY_NOTES,
   };
 }

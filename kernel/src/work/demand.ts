@@ -14,11 +14,7 @@ type CurrentWork = { id: string; generation: string; deriver: string; state: str
 
 /** Ensure a slot_state row exists without disturbing an existing slot; returns true if inserted. */
 export async function ensureSlotStateRow(
-  tx: DbTransaction,
-  tick: Tick,
-  slotType: string,
-  slotKey: string,
-  scopeKeys: JsonObject | string = {},
+  tx: DbTransaction, tick: Tick, slotType: string, slotKey: string, scopeKeys: JsonObject | string = {},
 ): Promise<boolean> {
   const encoded = typeof scopeKeys === 'string' ? scopeKeys : canonicalJsonString(scopeKeys);
   const { rowCount } = await tx.insert('slot_state', {
@@ -29,11 +25,7 @@ export async function ensureSlotStateRow(
 
 /** Block ready work for one or more slot keys and record the terminal slot error. */
 export async function blockWorkForSlot(
-  tx: DbTransaction,
-  tick: Tick,
-  slotType: string,
-  slotKey: string | readonly string[],
-  lastError: JsonObject,
+  tx: DbTransaction, tick: Tick, slotType: string, slotKey: string | readonly string[], lastError: JsonObject,
 ): Promise<number> {
   const keys = Array.isArray(slotKey) ? slotKey : [slotKey];
   if (!keys.length) return 0;
@@ -52,10 +44,7 @@ export async function blockWorkForSlot(
 
 /** Register demand with the caller's existing learner write lock and tick. */
 export async function requestWork(
-  tx: DbTransaction,
-  tick: Tick,
-  request: WorkRequest,
-  pendingState?: OutboxPendingState,
+  tx: DbTransaction, tick: Tick, request: WorkRequest, pendingState?: OutboxPendingState,
 ): Promise<WorkRef> {
   const { slotType, slotKey, deriver } = request;
   if (slotType === todoSlot) throw new Error('Register working.todo through emitTodo');
@@ -72,10 +61,7 @@ export async function requestWork(
 
 /** Create the catalog entry and enqueue demand in the caller's learner write. */
 export async function requestCatalogedWork(
-  tx: DbTransaction,
-  tick: Tick,
-  request: WorkRequest,
-  scope: string,
+  tx: DbTransaction, tick: Tick, request: WorkRequest, scope: string,
   options: { reuseSlot?: true; pendingState?: OutboxPendingState } = {},
 ): Promise<void> {
   const inserted = await ensureSlotStateRow(tx, tick, request.slotType, request.slotKey, scope);
@@ -84,11 +70,8 @@ export async function requestCatalogedWork(
 
 /** Enqueue a new execution after the caller has fenced the prior generation under the learner lock. */
 export async function writeReadyGeneration(
-  tx: DbTransaction,
-  tick: Tick,
-  request: WorkRequest,
-  current: Pick<CurrentWork, 'id' | 'generation'> | undefined,
-  pendingState?: OutboxPendingState,
+  tx: DbTransaction, tick: Tick, request: WorkRequest,
+  current: Pick<CurrentWork, 'id' | 'generation'> | undefined, pendingState?: OutboxPendingState,
 ): Promise<WorkRef> {
   const { slotType, slotKey, deriver } = request;
   const workId = current?.id ?? newUlid();
@@ -112,11 +95,8 @@ export async function writeReadyGeneration(
 }
 
 export async function enqueueGeneration(
-  tx: DbTransaction,
-  slot: Pick<WorkRequest, 'slotType' | 'slotKey'>,
-  ref: WorkRef,
-  executionRef: string,
-  pendingState: OutboxPendingState = 'pending',
+  tx: DbTransaction, slot: Pick<WorkRequest, 'slotType' | 'slotKey'>,
+  ref: WorkRef, executionRef: string, pendingState: OutboxPendingState = 'pending',
 ) {
   await tx.query(
     `UPDATE slot_state SET pending='queued',
@@ -139,14 +119,10 @@ export const clearWaits = (tx: DbTransaction, workId: string) =>
 
 /** Cancel selected open work, with opt-in cancellation of blocked work in named slot types. */
 export async function cancelPendingWork(
-  tx: DbTransaction,
-  tick: Tick,
-  rows: readonly PendingWorkTarget[],
-  reason: string,
+  tx: DbTransaction, tick: Tick, rows: readonly PendingWorkTarget[], reason: string,
   options: { readonly includeBlockedSlotTypes?: readonly string[] } = {},
 ): Promise<void> {
-  const error = JSON.stringify({ reason });
-  const blockedSlotTypes = options.includeBlockedSlotTypes ?? [];
+  const error = JSON.stringify({ reason }), blockedSlotTypes = options.includeBlockedSlotTypes ?? [];
   for (const row of rows) {
     const updated = await tx.query(
       `UPDATE work SET state='cancelled', revision=revision + CASE WHEN slot_type=$3 THEN 1 ELSE 0 END,
@@ -166,10 +142,8 @@ export async function cancelPendingWork(
 }
 
 export const setPending = (
-  tx: DbTransaction,
-  slot: Pick<WorkRequest, 'slotType' | 'slotKey'>,
-  pending: 'queued' | 'waiting' | 'none',
-  changedTick: Tick | null = null,
+  tx: DbTransaction, slot: Pick<WorkRequest, 'slotType' | 'slotKey'>,
+  pending: 'queued' | 'waiting' | 'none', changedTick: Tick | null = null,
 ) => tx.query(
   `UPDATE slot_state SET pending=$4, changed_tick=COALESCE($5::bigint, changed_tick)
    WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
@@ -177,9 +151,7 @@ export const setPending = (
 );
 
 export async function readCurrentWork(
-  tx: ReadTransaction,
-  ref: WorkRef,
-  states: readonly ('ready' | 'waiting')[],
+  tx: ReadTransaction, ref: WorkRef, states: readonly ('ready' | 'waiting')[],
 ): Promise<WorkRequest | null> {
   if (tx.learner !== ref.learner) return null;
   const { rows: [row] } = await tx.query<WorkRequest>(

@@ -26,15 +26,12 @@ function defaultExport(exports: unknown, filename: string): unknown {
 
 async function declarations(directory: string, kind: 'fact' | 'slot' | 'command' | 'deriver', importModule: ImportModuleFile) {
   let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch (error) {
+  try { entries = await readdir(directory, { withFileTypes: true }); }
+  catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const files = entries
-    .filter(e => e.isFile() && e.name.endsWith('.ts') && !e.name.endsWith('.test.ts'))
-    .map(e => e.name).sort();
+  const files = entries.filter(e => e.isFile() && e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')).map(e => e.name).sort();
   const loaded: Record<string, unknown>[] = [];
   for (const file of files) {
     const filename = path.join(directory, file);
@@ -57,22 +54,18 @@ function index(items: Record<string, unknown>[], label: string) {
 export async function loadModuleDirectory(directory: string, importModule: ImportModuleFile = importFile): Promise<LoadedModule> {
   const moduleFile = path.join(directory, 'module.ts');
   const definition = declarationOf(defaultExport(await importModule(moduleFile), moduleFile), 'module') as unknown as ModuleDefinition;
-  const [facts, slots, commands, derivers] = await Promise.all([
-    declarations(path.join(directory, 'facts'), 'fact', importModule),
-    declarations(path.join(directory, 'slots'), 'slot', importModule),
-    declarations(path.join(directory, 'commands'), 'command', importModule),
-    declarations(path.join(directory, 'derivers'), 'deriver', importModule),
-  ]);
+  const [facts, slots, commands, derivers] = await Promise.all(
+    (['facts', 'slots', 'commands', 'derivers'] as const).map(dir =>
+      declarations(path.join(directory, dir), dir.slice(0, -1) as 'fact' | 'slot' | 'command' | 'deriver', importModule),
+    ),
+  ) as [Record<string, unknown>[], Record<string, unknown>[], Record<string, unknown>[], Record<string, unknown>[]];
   for (const deriver of derivers) {
     if (typeof deriver.slot !== 'string' || !slots.some(candidate => candidate.type === deriver.slot)) {
       throw new Error(`Deriver ${String(deriver.name)} references an undeclared slot`);
     }
   }
   return {
-    definition,
-    facts: index(facts, 'fact type'),
-    slots: index(slots, 'slot type'),
-    commands: index(commands, 'command type'),
-    derivers: index(derivers, 'deriver name'),
+    definition, facts: index(facts, 'fact type'), slots: index(slots, 'slot type'),
+    commands: index(commands, 'command type'), derivers: index(derivers, 'deriver name'),
   };
 }

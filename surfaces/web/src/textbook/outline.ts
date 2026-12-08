@@ -3,6 +3,47 @@ import type { Block, Body } from './contract.ts';
 export const REF_ROLES = { work: '我的旧作', question: '关联题目', citation: '资料来源' } as const;
 export const relatedLabel = (target: 'work' | 'question') => (target === 'work' ? '相关旧作' : '相关题目');
 
+const MATH_TOKEN_RE = /(\$\$[^$]+\$\$|\$[^$\n]+\$|\\\([^)\n]+\\\)|\\\[[^\]]+\\\])/g;
+const STRIP_MD_PREFIX_RE = /^\s*(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/;
+
+function truncatePreservingMath(raw: string, maxChars = 44): string {
+  const parts = raw.split(MATH_TOKEN_RE);
+  let out = '';
+  let visible = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? '';
+    if (!part) continue;
+    if (i % 2 === 1) {
+      const est = Math.min(10, Math.max(2, part.length - 2));
+      if (visible > 0 && visible + est > maxChars) return `${out.trimEnd()}…`;
+      out += part;
+      visible += est;
+      continue;
+    }
+    if (visible + part.length > maxChars) return `${(out + part.slice(0, Math.max(0, maxChars - visible))).trimEnd()}…`;
+    out += part;
+    visible += part.length;
+  }
+  return out.trim();
+}
+
+export function tocEntryText(body: Body): { readonly title: string; readonly isFormula?: true } {
+  if (body.kind === 'formula') {
+    const expr = body.latex.trim().replace(/^\$+|\$+$/g, '').replace(/\s+/g, ' ');
+    return { title: expr || '公式', isFormula: true };
+  }
+  if (body.kind === 'text') {
+    const firstLine = body.text
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .split(/\r?\n/)
+      .map(line => line.replace(STRIP_MD_PREFIX_RE, '').replace(/\*\*|__/g, '').trim())
+      .find(Boolean) ?? '';
+    return { title: truncatePreservingMath(firstLine) || '正文' };
+  }
+  return { title: truncatePreservingMath(blockTitle(body).replace(/\s+/g, ' ').trim()) };
+}
+
 export function blockTitle(body: Body): string {
   switch (body.kind) {
     case 'text': return body.text;

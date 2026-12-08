@@ -1,5 +1,8 @@
 import { useEffect, useState, type RefObject } from 'react';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import { readReadingAids, type ReadingAidAddress, type ReadingAidLinks, type ReadingAidSelection } from '../api';
+import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
 import { captureReadingReturn } from '../shell/ReferenceWorkslot';
 import './reading-orbit.css';
@@ -7,6 +10,7 @@ import './reading-orbit.css';
 export interface TocHeading {
   readonly id: string;
   readonly title: string;
+  readonly isFormula?: boolean;
   readonly depth?: number;
   readonly retention?: number;
 }
@@ -128,7 +132,23 @@ export function ReadingTocRail({
               onClick={() => document.getElementById(item.id)?.focus()}
             >
               <i className={`ro-dot is-${pulseTone(item.retention)}`} aria-hidden="true" />
-              <span>{item.title}</span>
+              {item.isFormula ? (
+                <div
+                  className="ro-toc-title"
+                  dangerouslySetInnerHTML={{
+                    __html: katex.renderToString(item.title, {
+                      displayMode: false,
+                      trust: false,
+                      throwOnError: false,
+                      maxSize: 10,
+                    }),
+                  }}
+                />
+              ) : (
+                <div className="ro-toc-title">
+                  <MathText text={item.title} />
+                </div>
+              )}
             </a>
           </li>
         ))}

@@ -17,6 +17,7 @@ import type { CompanionCitation } from './today-v2';
 import { Icon } from './icons';
 import { Button, ConnectedGroup, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from './ui';
 import { latestKey } from './deletion-watermark';
+import './materials-page.css';
 
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 
@@ -46,7 +47,8 @@ function formatBankCitation(payload: CompanionCitationPayload): CompanionCitatio
   return { title: payload.title, text: lines.join('\n'), topic: kindLabel };
 }
 
-function OriginalsOverview({ materials, onNavigate, vocabCues }: {
+function OriginalsOverview({ materials, onNavigate, vocabCues,
+}: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
   readonly vocabCues: Resource<{ cues: Record<string, VocabCueReading> }> | undefined;
@@ -96,7 +98,8 @@ function OriginalsOverview({ materials, onNavigate, vocabCues }: {
   );
 }
 
-function TextbooksAndNotesPanel({ materials, onNavigate, onOpenTextbookAccess, initialSub }: {
+function TextbooksAndNotesPanel({ materials, onNavigate, onOpenTextbookAccess, initialSub,
+}: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
   readonly onOpenTextbookAccess?: (() => void) | undefined;
@@ -113,7 +116,8 @@ function TextbooksAndNotesPanel({ materials, onNavigate, onOpenTextbookAccess, i
     <div className="mv2-stack">
       <ConnectedGroup
         size="sm" ariaLabel="教材与笔记子视图" value={sub} onChange={setSub}
-        options={[{ value: 'textbooks', label: '个人活教材' }, { value: 'originals', label: '原件与笔记', badge: materials.length || undefined }]}
+        options={[{ value: 'textbooks', label: '个人活教材' }, { value: 'originals', label: '原件与笔记', badge: materials.length || undefined },
+        ]}
       />
       <div hidden={sub !== 'textbooks'}>
         <Suspense fallback={<LoadingIndicator label="正在打开教材…" />}>
@@ -137,7 +141,8 @@ export function MaterialsPage({
   settings?: Settings | undefined;
 }) {
   const handleGraphCite = useCallback((node: KnowledgeGraphNode) => onCiteToCompanion?.(formatGraphCitation(node)), [onCiteToCompanion]);
-  const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => { onCiteToCompanion?.(formatBankCitation(payload)); }, [onCiteToCompanion]);
+  const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => { onCiteToCompanion?.(formatBankCitation(payload)); }, [onCiteToCompanion],
+  );
   const handleSelectQuestion = useCallback(() => { onNavigate('/materials?tab=papers'); }, [onNavigate]);
 
   const [focusNodeId, setFocusNodeId] = useState<string | null>(() =>
@@ -170,7 +175,9 @@ export function MaterialsPage({
       renderTextbooks={() => (
         <TextbooksAndNotesPanel materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess} initialSub={textbookSub} />
       )}
-      renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
+      renderPapers={() => (
+        <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>
+      )}
       renderMemorize={() => <VocabLibraryPanel onNavigate={onNavigate} />}
     />
   );

@@ -16,7 +16,8 @@ import { usePaperAttachments } from './QuestionAttachmentUploader.tsx';
 import { ReadingWorkspace, readingGroupOf, type MaterialFocus } from './ReadingWorkspace.tsx';
 import {
   dispatchFrozenAttempt, draftRaw, draftStorageKey, emptyItem, findIncompleteNumericIndex,
-  priorScratch, readDraft, recoverPaperDraft, retireDraft, sameGeneration, writeDraft, type ItemState, type SittingDraft,
+  priorScratch, readDraft, recoverPaperDraft, retireDraft, sameGeneration, writeDraft,
+  type ItemState, type ItemTiming, type SittingDraft,
 } from './sitting-draft.ts';
 import type {
   CompanionCitation, L0Source, OpenedHintState, PreSubmitPitfall, SavedTakeawayState,
@@ -67,6 +68,7 @@ function WorkbookSession({
   const [attachmentWarning, setAttachmentWarning] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [preSubmit, setPreSubmit] = useState<PreSubmitState>(CLOSED_PRESUBMIT);
+  const [cachedPitfalls, setCachedPitfalls] = useState<readonly PreSubmitPitfall[] | null>(null);
   const [materialFocus, setMaterialFocus] = useState<MaterialFocus | null>(null);
   const [openedHints, setOpenedHints] = useState<Record<string, OpenedHintState>>({});
   const [savedTakeaways, setSavedTakeaways] = useState<Record<string, SavedTakeawayState | null>>({});
@@ -90,6 +92,8 @@ function WorkbookSession({
   const justSubmitted = useRef(false);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const timingRef = useRef<Record<string, ItemTiming>>({});
+  const activeTimerRef = useRef<{ itemId: string; startedAt: number } | null>(null);
 
   const watermark = useDraftWatermark();
   const deletionGeneration = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
@@ -187,6 +191,8 @@ function WorkbookSession({
     clearPendingDraft();
     if (retireRaw) retireDraft(paperId, retireRaw, knownRequestId);
     savedRaw.current = draftRaw(paperId);
+    timingRef.current = {};
+    activeTimerRef.current = null;
     setSitting(null);
     setAttachmentWarning(false);
     setConfirmingDiscard(false);
@@ -227,6 +233,7 @@ function WorkbookSession({
         return;
       }
       if (recovered.recoverable) {
+        timingRef.current = { ...(recovered.recoverable.timing ?? {}) };
         setSitting(recovered.recoverable);
         setAttachmentWarning(recovered.recoverable.hadAttachments === true && !recovered.recoverable.frozen);
         const focused = recovered.recoverable.focusIds.length
@@ -338,15 +345,68 @@ function WorkbookSession({
     return { ...draft, assessmentExcludedIds: [...ids] };
   });
 
+  const flushActiveTiming = useCallback((restart = false) => {
+    const running = activeTimerRef.current;
+    if (!running) return;
+    const now = Date.now();
+    const elapsed = Math.max(0, now - running.startedAt);
+    const prev = timingRef.current[running.itemId] ?? { ms: 0 };
+    timingRef.current[running.itemId] = { ...prev, ms: prev.ms + elapsed };
+    activeTimerRef.current = restart ? { itemId: running.itemId, startedAt: now } : null;
+  }, []);
+
+  useEffect(() => {
+    if (checkingDraft || submittedAttempt || sitting?.frozen || !current) {
+      flushActiveTiming(false);
+      return;
+    }
+    const itemId = current.id;
+    const start = () => {
+      if (document.visibilityState === 'visible' && !activeTimerRef.current) {
+        activeTimerRef.current = { itemId, startedAt: Date.now() };
+      }
+    };
+    const pause = () => { flushActiveTiming(false); };
+    const onVisibility = () => { if (document.visibilityState === 'visible') start(); else pause(); };
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', pause);
+    window.addEventListener('focus', start);
+    window.addEventListener('pagehide', pause);
+    return () => {
+      flushActiveTiming(false);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('focus', start);
+      window.removeEventListener('pagehide', pause);
+    };
+  }, [checkingDraft, submittedAttempt, sitting?.frozen, current?.id, flushActiveTiming]);
+
+  useEffect(() => {
+    if (!paper || paper.sealedPractice || submittedAttempt || checkingDraft) { setCachedPitfalls(null); return; }
+    const controller = new AbortController();
+    void loadPreSubmitPitfalls(paperId, controller.signal)
+      .then(list => { if (!controller.signal.aborted) setCachedPitfalls(list); })
+      .catch(() => { if (!controller.signal.aborted) setCachedPitfalls(null); });
+    return () => controller.abort();
+  }, [paperId, paper?.id, paper?.sealedPractice, submittedAttempt, checkingDraft]);
+
   const go = useCallback((next: number, focus = false) => {
     const target = questions[next];
     if (!target) return;
+    if (!submittedAttempt && current && current.id !== target.id && !sitting?.frozen) {
+      flushActiveTiming(false);
+      const prevEntry = timingRef.current[current.id] ?? { ms: 0 };
+      if (!answered.has(current.id)) timingRef.current[current.id] = { ...prevEntry, skipped: true };
+      const targetEntry = timingRef.current[target.id] ?? { ms: 0 };
+      if (targetEntry.skipped) timingRef.current[target.id] = { ...targetEntry, returned: true };
+    }
     setIndex(next);
     setFocusItemId(focus ? target.id : null);
     if (!submittedAttempt && sitting && !sitting.frozen && !submitLock.current) {
-      saveSitting({ ...sitting, currentId: target.id });
+      saveSitting({ ...sitting, currentId: target.id, timing: { ...timingRef.current } });
     }
-  }, [questions, submittedAttempt, sitting, saveSitting]);
+  }, [questions, current, answered, submittedAttempt, sitting, saveSitting, flushActiveTiming]);
 
   useEffect(() => {
     if (total <= 1) return;
@@ -375,8 +435,10 @@ function WorkbookSession({
         return;
       }
     }
+    flushActiveTiming(false);
+    const timingSnapshot = { ...timingRef.current };
     const consentedIds = gradeWithModel ? modelGradingIds : [];
-    if (!active.frozen && !saveSitting({ ...active, consentedIds, frozen: true }, true)) return;
+    if (!active.frozen && !saveSitting({ ...active, timing: timingSnapshot, consentedIds, frozen: true }, true)) return;
     const frozenRaw = savedRaw.current;
     const isCurrentSitting = () => draftRaw(paperId) === frozenRaw && sameGeneration(active.requestId);
     submitLock.current = true;
@@ -385,10 +447,10 @@ function WorkbookSession({
     setQueuedOffline(false);
     try {
       const outcome = await dispatchFrozenAttempt({
-        paperId, paper, questions, active,
+        paperId, paper, questions, active: { ...active, timing: timingSnapshot },
         itemsByQuestion: attachments.itemsByQuestion,
         checkSnapshot: checkSnapshot.current,
-        consentedIds, frozenRaw, isCurrentSitting,
+        consentedIds, frozenRaw, isCurrentSitting, liveTiming: timingSnapshot,
       });
       if (outcome.kind === 'ok') {
         justSubmitted.current = true;
@@ -413,7 +475,10 @@ function WorkbookSession({
       submitLock.current = false;
       setBusy(false);
     }
-  }, [paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting, saveSitting, flushDraft, questions, paperId, answered.size, modelGradingIds, resetLocalSitting]);
+  }, [
+    paper, watermark.ready, attachments, submittedAttempt, attachmentWarning, sitting,
+    saveSitting, flushDraft, flushActiveTiming, questions, paperId, answered.size, modelGradingIds, resetLocalSitting,
+  ]);
 
   useEffect(() => {
     setPreSubmit(CLOSED_PRESUBMIT);
@@ -430,12 +495,18 @@ function WorkbookSession({
   function beginSubmit() {
     if (sitting?.frozen) { void submit(); return; }
     if (!sitting || !answered.size || busy || preSubmit.open) return;
+    flushActiveTiming(true);
+    const initialAnswers = new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
+    setError('');
+    setActionError('');
+    if (cachedPitfalls !== null) {
+      if (cachedPitfalls.length) checkSnapshot.current ??= initialAnswers;
+      setPreSubmit({ open: true, loading: false, unavailable: false, pitfalls: cachedPitfalls });
+      return;
+    }
     const controller = new AbortController();
     pendingCheck.current = controller;
     setPreSubmit({ open: true, loading: true, unavailable: false, pitfalls: [] });
-    setError('');
-    setActionError('');
-    const initialAnswers = new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
     const finish = (pitfalls: readonly PreSubmitPitfall[], unavailable = false) => {
       if (controller.signal.aborted) return;
       pendingCheck.current = null;
@@ -443,7 +514,7 @@ function WorkbookSession({
       setPreSubmit({ open: true, loading: false, unavailable, pitfalls });
     };
     void loadPreSubmitPitfalls(paperId, controller.signal).then(
-      pitfalls => finish(pitfalls),
+      pitfalls => { setCachedPitfalls(pitfalls); finish(pitfalls); },
       failure => finish([], !(failure instanceof ApiError && failure.status === 404)),
     );
   }
@@ -451,6 +522,8 @@ function WorkbookSession({
   function startRedo(focusIds: string[]) {
     const next = newSitting(focusIds);
     if (!next || !saveSitting(next, true)) return;
+    timingRef.current = {};
+    activeTimerRef.current = null;
     setIndex(0);
     setError('');
     setQueuedOffline(false);
@@ -759,6 +832,25 @@ function WorkbookSession({
             </Disclosure>
           )}
         </>
+      )}
+
+      {!submittedAttempt && !preSubmit.open && answered.size > 0 && cachedPitfalls && cachedPitfalls.length > 0 && (
+        <aside className="wbv2-pitfall-strip" aria-label="卷前防踩坑提醒">
+          <p className="wbv2-pitfall-head">卷前防踩坑提醒（无剧透，可直接交卷）</p>
+          <ul className="wbv2-pitfall-list">
+            {cachedPitfalls.map(pitfall => (
+              <li key={pitfall.text}>
+                <span>{pitfall.text}</span>
+                {pitfall.anchors.map(anchor => (
+                  <Button key={anchor.itemId} variant="text" size="sm" onClick={() => {
+                    if (!checkSnapshot.current) checkSnapshot.current = new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
+                    jumpToQuestion(anchor.itemId);
+                  }}>第 {anchor.number} 题</Button>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </aside>
       )}
 
       {preSubmit.open && !submittedAttempt && (

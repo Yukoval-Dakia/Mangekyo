@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import {
-  classroomPrompt, classroomReply, classroomStart, classroomTurn, seedClassroom, transitionClassroom,
-} from './classroom.ts';
+  classroomPrompt, classroomReply, classroomStart, classroomTurn, seedClassroom, transitionClassroom } from './classroom.ts';
 import {
   applyHandoutPatch, assertSafeArtifactView, buildHandoutFromDrafts, ClassroomConflict,
   ClassroomValidationError, freezeHandoutArchive, handoutBlockToTextbookBlock, projectPublicHandout,
@@ -23,26 +22,33 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
   });
 
   it('allows patching unpresented blocks while strictly freezing presented/answered/archived blocks', () => {
-    const doc=buildHandoutFromDrafts([{id:'b1',kind:'explanation',title:'直觉建立',markdown:'先看现象。'},{id:'b2',kind:'question',title:'随堂真题',snapshot:{prompt:'1+1=?',kind:'short-answer'},gradingKey:{expected:'2',explanation:'基本加法。'}},{id:'b3',kind:'artifact',title:'互动图解',view:sampleArtifact},],{presentFirst:true});
+    const doc=buildHandoutFromDrafts([{id:'b1',kind:'explanation',title:'直觉建立',markdown:'先看现象。'},{id:'b2',kind:'question',title:'随堂真题',snapshot:{prompt:'1+1=?',kind:'short-answer'},gradingKey:{expected:'2',explanation:'基本加法。'},
+        },{id:'b3',kind:'artifact',title:'互动图解',view:sampleArtifact},],{presentFirst:true},
+    );
 
     // Anti-spoiler: public projection strips gradingKey before answering
     const pub = projectPublicHandout(doc);
     expect(pub.blocks[1]?.kind === 'question' && 'gradingKey' in pub.blocks[1]).toBe(false);
 
     // Patching unpresented b2/b3 succeeds
-    const patched=applyHandoutPatch(doc,[{op:'insert',afterBlockId:'b1',block:{id:'b1_ext',kind:'explanation',title:'反例补讲',markdown:'注意边界条件。'}},{op:'skip',targetBlockId:'b3'},],'active');
+    const patched=applyHandoutPatch(doc,[{op:'insert',afterBlockId:'b1',block:{id:'b1_ext',kind:'explanation',title:'反例补讲',markdown:'注意边界条件。'}},{op:'skip',targetBlockId:'b3'},],'active',
+    );
     expect(patched.handout.blocks.map(b => b.id)).toEqual(['b1', 'b1_ext', 'b2', 'b3']);
     expect(patched.handout.blocks[3]?.status).toBe('skipped');
 
     // Hard-reject mutating presented block b1
-    expect(()=>applyHandoutPatch(patched.handout,[{op:'replace',targetBlockId:'b1',block:{kind:'explanation',title:'篡改',markdown:'x'}}],'active')).toThrow(ClassroomConflict);
+    expect(()=>applyHandoutPatch(patched.handout,[{op:'replace',targetBlockId:'b1',block:{kind:'explanation',title:'篡改',markdown:'x'}}],'active',
+      ),
+    ).toThrow(ClassroomConflict);
     expect(() => applyHandoutPatch(patched.handout, [{ op: 'delete', targetBlockId: 'b1' }], 'active')).toThrow(ClassroomConflict);
 
     // Answer question b2 -> freezes status='answered', then rejects insert BEFORE b2 or mutation OF b2
     const answered=recordHandoutQuestionAnswer(patched.handout,'b2',{answer:'2',submissionRef:{id:factId('01K00000000000000000000001'),rev:1 as Revision},submittedAt:'2026-12-05T00:00:00.000Z',});
     expect(answered.block.status).toBe('answered');
     expect(answered.block.answerState?.result).toBe('correct');
-    expect(()=>applyHandoutPatch(answered.handout,[{op:'insert',afterBlockId:'b1',block:{kind:'explanation',title:'插队',markdown:'x'}}],'active')).toThrow(ClassroomConflict);
+    expect(()=>applyHandoutPatch(answered.handout,[{op:'insert',afterBlockId:'b1',block:{kind:'explanation',title:'插队',markdown:'x'}}],'active',
+      ),
+    ).toThrow(ClassroomConflict);
     expect(() => applyHandoutPatch(answered.handout, [{ op: 'skip', targetBlockId: 'b2' }], 'active')).toThrow(ClassroomConflict);
 
     // Bridge state persistence + archive freeze
@@ -50,19 +56,29 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
     const archived = freezeHandoutArchive(withState, '2026-12-05T00:10:00.000Z');
     expect(archived.archivedSnapshot?.rev).toBe(withState.rev);
     expect(() => updateHandoutArtifactState(archived, 'b3', { theta: 45 })).toThrow(ClassroomConflict);
-    expect(() => applyHandoutPatch(archived, [{ op: 'insert', block: { kind: 'explanation', title: '后改', markdown: 'x' } }], 'archived')).toThrow(ClassroomConflict);
+    expect(() => applyHandoutPatch(archived, [{ op: 'insert', block: { kind: 'explanation', title: '后改', markdown: 'x' } }], 'archived'),
+    ).toThrow(ClassroomConflict);
 
     // Direct archive from active without forced extra probes
-    const seeded = seedClassroom(classroomStart({ topic: '全反射', minutes: 15 }), factId('01K00000000000000000000002'), undefined, withState);
+    const seeded = seedClassroom(classroomStart({ topic: '全反射', minutes: 15 }), factId('01K00000000000000000000002'), undefined, withState,
+    );
     const archivedRoom = transitionClassroom(seeded, 'archive', factId('01K00000000000000000000003'));
     expect(archivedRoom.status).toBe('archived');
     expect(archivedRoom.handout?.archivedSnapshot).toBeDefined();
   });
 
   it('maps explanation and GenUI 2.0 artifact blocks cleanly to Textbook blocks and enforces fail-closed security & validation', () => {
-    const doc=buildHandoutFromDrafts([{id:'e1',kind:'explanation',title:'要点',markdown:'核心结论。'},{id:'a1',kind:'artifact',title:'图解',view:sampleArtifact},{id:'q1',kind:'question',title:'审题检验',snapshot:{prompt:'求极值点',kind:'short-answer',masterFirst30s:{problemEye:'先看定义域',candidateOpenings:['求导'],temptingDeadEnd:{trap:'忘检验边界',retreatSignal:'端点值更大'}},},gradingKey:{expected:'x=1',explanation:'导数为零处。'},},]);
+    const doc=buildHandoutFromDrafts([{id:'e1',kind:'explanation',title:'要点',markdown:'核心结论。'},{id:'a1',kind:'artifact',title:'图解',view:sampleArtifact},{id:'q1',kind:'question',title:'审题检验',snapshot:{prompt:'求极值点',kind:'short-answer',masterFirst30s:{problemEye:'先看定义域',candidateOpenings:['求导'],temptingDeadEnd:{trap:'忘检验边界',retreatSignal:'端点值更大'},
+          },},gradingKey:{expected:'x=1',explanation:'导数为零处。'},},]);
     expect(handoutBlockToTextbookBlock(doc.blocks[0]!).body).toMatchObject({ kind: 'text' });
-    expect(handoutBlockToTextbookBlock(doc.blocks[1]!).body).toMatchObject({ kind: 'interaction', view: { id: 'optics_demo' } });
+    expect(handoutBlockToTextbookBlock(doc.blocks[1]!).body).toEqual({
+      kind: 'interaction',
+      view: expect.objectContaining({ id: 'optics_demo' }),
+    });
+    const withBridge = updateHandoutArtifactState(doc, 'a1', { theta: 41.8, n: 1.5 });
+    expect(handoutBlockToTextbookBlock(withBridge.blocks[1]!).body).toMatchObject({ kind: 'interaction', view: { id: 'optics_demo' },
+      bridgeState: { theta: 41.8, n: 1.5 },
+    });
 
     // Pre-submit anti-spoiler: strips both gradingKey and snapshot.masterFirst30s until answered
     const pubBefore = projectPublicHandout(doc);
@@ -73,8 +89,10 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
 
     const explanation = { id: 'e', kind: 'text', text: 'eval() 的入参是一段待解释的字符串。' };
     expect(assertSafeArtifactView({ ...sampleArtifact, sections: [{ id: 's', nodes: [explanation] }] }))
-      .toMatchObject({ sections: [{ nodes: [explanation] }] });
-    expect(() => assertSafeArtifactView({ ...sampleArtifact, sections: [{ id: 's', nodes: [{ id: 'c', kind: 'micro_canvas', script: 'eval()' }] }] }))
+      .toMatchObject({ sections: [{ nodes: [explanation] }],
+    });
+    expect(() => assertSafeArtifactView({ ...sampleArtifact, sections: [{ id: 's', nodes: [{ id: 'c', kind: 'micro_canvas', script: 'eval()' }] }] }),
+    )
       .toThrow(/sandbox/);
     expect(() => assertSafeArtifactView({ version: 99, id: 'x', title: 'y', sections: [] })).toThrow(ClassroomValidationError);
     expect(() => assertSafeArtifactView({ ...sampleArtifact, assessment_contract: { key: 'secret' } })).toThrow(ClassroomValidationError);

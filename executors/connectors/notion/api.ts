@@ -42,12 +42,10 @@ export function notionRecord(input: unknown): Record<string, unknown> {
   if (!isRecord(input)) throw new Error('Notion 记录格式无效。');
   return input;
 }
-
 async function notionHash(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-
 function response({ status, body }: NotionReadResponse, sourceBoundary?: NotionInvalidatedSource) {
   const invalidated = status === 401 ? { kind: 'selection' } as const : status === 403 || status === 404 ? sourceBoundary : undefined;
   if (invalidated) throw new NotionSourceUnavailable('Notion 来源已不可用。', invalidated);
@@ -55,7 +53,6 @@ function response({ status, body }: NotionReadResponse, sourceBoundary?: NotionI
   if (status !== 200) throw new Error(`Notion 读取失败（HTTP ${status}）。`);
   return notionRecord(body);
 }
-
 function pagination(value: NotionReadResponse, seen: Set<string>, sourceBoundary?: NotionInvalidatedSource) {
   const { object, results, has_more, next_cursor, request_status } = response(value, sourceBoundary);
   if (request_status !== undefined && notionRecord(request_status).type === 'incomplete') throw new Error('Notion 查询结果不完整。');
@@ -70,7 +67,6 @@ function pagination(value: NotionReadResponse, seen: Set<string>, sourceBoundary
   }
   return { results, next };
 }
-
 function richText(value: unknown): string {
   if (!Array.isArray(value)) return '';
   return value.map(item => {
@@ -79,10 +75,8 @@ function richText(value: unknown): string {
     return part.plain_text;
   }).join('');
 }
-
-function pageBoundary(root: NotionRoot, pageId: string): NotionInvalidatedSource {
-  return root.kind === 'page' ? { kind: 'selection' } : { kind: 'page', pageId };
-}
+const pageBoundary = (root: NotionRoot, pageId: string): NotionInvalidatedSource =>
+  root.kind === 'page' ? { kind: 'selection' } : { kind: 'page', pageId };
 
 function pageMetadata(value: unknown, root: NotionRoot, expectedId?: string) {
   const page = notionRecord(value);
@@ -190,9 +184,11 @@ function* notionReadChildren(
 
 function rowPropertyText(type: string, value: unknown): string {
   if (type === 'rich_text') return richText(value);
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') return String(value);
-  if (type === 'multi_select' && Array.isArray(value)) return value.map(item => notionRecord(item).name).filter(name => typeof name === 'string').join(', ');
+  if (value == null) return '';
+  if (typeof value !== 'object') return String(value);
+  if (type === 'multi_select' && Array.isArray(value)) {
+    return value.map(item => notionRecord(item).name).filter(n => typeof n === 'string').join(', ');
+  }
   if (type === 'select' || type === 'status') {
     const name = notionRecord(value).name;
     return typeof name === 'string' ? name : '';

@@ -331,16 +331,17 @@ export function composeKnowledgeGraphResponse(
   };
 }
 
-export async function openPendingTextbookProposal(read: KnowledgeReadAccess['read'], input: unknown, isUnavailableError: (error: unknown) => boolean) {
+export async function openPendingTextbookProposal(
+  read: KnowledgeReadAccess['read'], input: unknown, isUnavailableError: (error: unknown) => boolean,
+) {
   try {
     const edit = parseTextbookRevision(input);
-    if (edit.updateSource) return undefined;
     const pageFact = await read.fact(edit.id, { mode: 'following' });
     if (pageFact.type !== textbookPageType || pageFact.ref.rev !== edit.expectedRev) return undefined;
     const page = textbookPageFrom(pageFact);
     if (page.archived) return undefined;
     await checkTextbookBasis(read, page.basis ?? []);
-    return { pageId: pageFact.ref.id, title: page.title, blockCount: edit.edits.length };
+    return { pageId: pageFact.ref.id, title: page.title, blockCount: edit.edits.length, ...compact({ updateSource: edit.updateSource }) };
   } catch (error) {
     if (error instanceof FactNotFoundError || error instanceof AssetBasisError || isUnavailableError(error) ||
         (error instanceof Error && /无效|缺少|冲突|版本/.test(error.message))) return undefined;

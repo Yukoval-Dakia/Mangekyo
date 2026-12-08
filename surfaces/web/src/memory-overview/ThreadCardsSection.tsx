@@ -4,25 +4,61 @@ import { Icon } from '../icons';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
 import { Button, Chip, ConnectedGroup, SurfaceCard, type ChipTone } from '../ui';
 import { MemoryActionBar, useMemoryTask, type KeypointHandlers } from './KeypointsPreviewCard';
-import type { NetworkThread } from './types';
+import { submitCognitiveRebuttal } from './memory-overview-data';
+import type {
+  ConceptBeliefProfile, ConceptBeliefState, ExamDecayNodeView, ExamDecayView,
+  FireFreshnessEdgeView, NetworkThread, RebuttalKind, WeaknessSummaryView,
+} from './types';
 
-type ThreadHandlers = Omit<KeypointHandlers, 'heldIds' | 'sourceLinks'>;
+type ThreadHandlers = Omit<KeypointHandlers, 'heldIds' | 'sourceLinks'> & {
+  onChanged?: (() => void) | undefined;
+  onRebuttal?: (input: Parameters<typeof submitCognitiveRebuttal>[0]) => Promise<string>;
+};
 
 const STATUS_LABEL: Record<NetworkThread['status'], string> = { fragile: '需巩固', shaky: '易混淆', steady: '已稳住', unknown: '待摸底' };
 const STATUS_TONE: Record<NetworkThread['status'], ChipTone> = { fragile: 'danger', shaky: 'amber', steady: 'sage', unknown: 'neutral' };
-const RELATION_LABEL: Record<string, string> = { prereq_of: '先修', targets_concept: '对应', part_of: '属于', contrasts_with: '易混', related_to: '关联' };
+const BELIEF_META: Record<ConceptBeliefState, { label: string; tone: ChipTone }> = {
+  observed: { label: '实测', tone: 'sage' },
+  prior_belief: { label: '由相关题推估', tone: 'amber' },
+  unknown: { label: '尚待实测', tone: 'neutral' },
+};
+const RELATION_LABEL: Record<string, string> = {
+  prereq_of: '先修', targets_concept: '对应', part_of: '属于', contrasts_with: '易混', related_to: '关联',
+};
 const VERDICT_MARK: Record<string, string> = { correct: '✓', incorrect: '×', partial: '◐', unknown: '？' };
 const STAGE_LABEL: Record<string, string> = { reading: '审题', modeling: '建模', strategy: '方法选择', execution: '计算与执行', expression: '表达' };
+const REBUTTAL_ITEMS: readonly { kind: RebuttalKind; label: string; variant: 'tonal' | 'text' }[] = [
+  { kind: 'already_mastered', label: '我其实会了', variant: 'tonal' },
+  { kind: 'guessed_downgrade', label: '这题我是蒙的，请下调', variant: 'tonal' },
+  { kind: 'careless_slip', label: '只是粗心手滑', variant: 'text' },
+];
 
 export function memoryReturnHref(href: string) {
-  const url = new URL(href, location.origin);
+  const origin = typeof location !== 'undefined' ? location.origin : 'http://localhost';
+  const url = new URL(href, origin);
   url.searchParams.set('from', '/me/memory');
   return url.pathname + url.search + url.hash;
 }
 
-function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: ThreadHandlers }) {
-  const [open, setOpen] = useState({ history: false, extras: false, managing: false });
+function CollapseToggle({ open, label, chevron, onClick }: { open: boolean; label: string; chevron?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="mn-collapse-toggle" aria-expanded={open} onClick={onClick}>
+      <span>{label}</span>
+      {chevron && <span className={`mn-chevron ${open ? 'is-open' : ''}`}><Icon name="chevron" /></span>}
+    </button>
+  );
+}
+
+function ThreadCard({
+  thread, profile, decayNode, fireBadge, extraRefs, handlers,
+}: {
+  thread: NetworkThread; profile?: ConceptBeliefProfile | undefined; decayNode?: ExamDecayNodeView | undefined;
+  fireBadge?: string | null | undefined; extraRefs?: readonly { id: string; rev: number; href?: string | undefined }[] | undefined;
+  handlers: ThreadHandlers;
+}) {
+  const [open, setOpen] = useState({ history: false, extras: false, managing: false, evidence: false });
   const [text, setText] = useState('');
+  const [receipt, setReceipt] = useState('');
   const [quickState, setQuickState] = useState<'idle' | 'busy' | 'error'>('idle');
   const { busy, error, setError, run } = useMemoryTask();
   const primary = thread.misconceptions[0];
@@ -30,6 +66,22 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
   const actions = primary ? handlers.hypothesisActions.get(primary.id) : undefined;
   const held = primary?.held ?? false;
   const graphHref = memoryReturnHref(`/materials?tab=graph&focus=${encodeURIComponent(thread.conceptId)}`);
+  const beliefState: ConceptBeliefState = profile?.beliefState ?? (thread.attempts.length > 0 ? 'observed' : 'unknown');
+  const beliefMeta = BELIEF_META[beliefState];
+  const stabilityDays = profile?.stabilityDays ?? null;
+  const effectiveFire = fireBadge ?? profile?.fireBadge ?? null;
+  const evidenceItems = [
+    ...thread.attempts.flatMap(a =>
+      a.href ? [{ key: `att-${a.ordinal}`, label: `第${a.ordinal}次作答原题`, href: a.href, date: a.occurredAt?.slice(0, 10) ?? '' }] : [],
+    ),
+    ...[...(profile?.evidenceRefs ?? []), ...(extraRefs ?? [])].flatMap(r =>
+      r.href ? [{ key: `${r.id}:${r.rev}`, label: '支撑证据原卷', href: r.href, date: '' }] : [],
+    ),
+  ].filter((item, idx, list) => list.findIndex(other => other.href === item.href) === idx);
+  const linkClick = (href: string) => (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!href.startsWith('#') && handlers.onNavigate) handleInternalLinkClick(e, href, handlers.onNavigate, false);
+  };
+  const toggleOpen = (key: keyof typeof open) => setOpen(s => ({ ...s, [key]: !s[key] }));
 
   async function quickPaper() {
     if (quickState === 'busy') return;
@@ -39,43 +91,88 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
       if (res.kind === 'paper') {
         navigateHref(res.href ?? `/papers/${encodeURIComponent(res.paperId)}`, handlers.onNavigate);
         setQuickState('idle');
-      } else {
-        setQuickState('error');
-      }
+      } else setQuickState('error');
     } catch {
       setQuickState('error');
     }
   }
 
+  function handleRebuttal(kind: RebuttalKind) {
+    setReceipt('');
+    void run(async () => {
+      const submit = handlers.onRebuttal ?? submitCognitiveRebuttal;
+      const msg = await submit({
+        kind, conceptId: thread.conceptId, title: thread.title,
+        primaryId: primary?.id, primaryHeld: held, correctAction: actions?.correct,
+      });
+      setReceipt(msg);
+      handlers.onChanged?.();
+    });
+  }
+
+  const rawProj = decayNode?.projectedRetrievability ?? profile?.examProjectedRetrievability ?? null;
+  const projPct = rawProj != null ? Math.round(rawProj * 100) : null;
+  const willCross = (decayNode?.willCrossBeforeTarget ?? profile?.examWillCrossBeforeTarget ?? false) &&
+    !(decayNode?.suppressedByCalmShield ?? false);
+
   return (
     <SurfaceCard as="article" className={`mn-thread is-${thread.status}`} id={`mn-node-${thread.conceptId}`}>
       <header className="mn-thread-head">
-        <h3>
-          <a href={graphHref} onClick={e => { if (handlers.onNavigate) handleInternalLinkClick(e, graphHref, handlers.onNavigate, false); }}>
-            {thread.title}
-          </a>
-        </h3>
-        <Chip tone={STATUS_TONE[thread.status]}>{STATUS_LABEL[thread.status]}</Chip>
+        <h3><a href={graphHref} onClick={linkClick(graphHref)}>{thread.title}</a></h3>
+        <div className="mn-badges">
+          <Chip tone={beliefMeta.tone}>{beliefMeta.label}</Chip>
+          {thread.status !== 'unknown' && <Chip tone={STATUS_TONE[thread.status]}>{STATUS_LABEL[thread.status]}</Chip>}
+        </div>
       </header>
-      <p className="mn-thread-status">{thread.statusText}</p>
+      <p className="mn-thread-status">
+        {beliefState === 'prior_belief' ? '由关联题与先修关系推估，尚未经本题独立实测；你可随时原位纠正。' : thread.statusText}
+      </p>
+
+      {(stabilityDays !== null || projPct !== null || effectiveFire) && (
+        <div className="mn-meta-strip">
+          {stabilityDays !== null && <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天</span>}
+          {projPct !== null && (
+            <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>
+              {willCross ? `考前预计回落至 ${projPct}%` : `考前预计保持 ${projPct}%`}
+            </span>
+          )}
+          {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
+        </div>
+      )}
 
       {thread.attempts.length ? (
         <ol className="mn-timeline">
-          {thread.attempts.map(attempt => {
-            const href = attempt.href ? memoryReturnHref(attempt.href) : undefined;
+          {thread.attempts.map(a => {
+            const href = a.href ? memoryReturnHref(a.href) : undefined;
             return (
-              <li key={attempt.ordinal} className={`mn-attempt is-${attempt.verdict}`}>
-                <span>第{attempt.ordinal}次</span>
-                <span aria-hidden="true">{VERDICT_MARK[attempt.verdict]}</span>
-                {href && <a href={href} onClick={e => { if (handlers.onNavigate) handleInternalLinkClick(e, href, handlers.onNavigate, false); }}>看原题</a>}
-                {attempt.occurredAt && <time dateTime={attempt.occurredAt}>{attempt.occurredAt.slice(0, 10)}</time>}
-                {attempt.errorStage && STAGE_LABEL[attempt.errorStage] && <span className="mn-tag">{STAGE_LABEL[attempt.errorStage]}</span>}
+              <li key={a.ordinal} className={`mn-attempt is-${a.verdict}`}>
+                <span>第{a.ordinal}次</span>
+                <span aria-hidden="true">{VERDICT_MARK[a.verdict]}</span>
+                {href && <a href={href} onClick={linkClick(href)}>看原题</a>}
+                {a.occurredAt && <time dateTime={a.occurredAt}>{a.occurredAt.slice(0, 10)}</time>}
+                {a.errorStage && STAGE_LABEL[a.errorStage] && <span className="mn-tag">{STAGE_LABEL[a.errorStage]}</span>}
               </li>
             );
           })}
         </ol>
-      ) : (
-        <p className="mn-muted">还没有独立作答记录。</p>
+      ) : <p className="mn-muted">还没有独立作答记录。</p>}
+
+      {evidenceItems.length > 0 && (
+        <div>
+          <CollapseToggle open={open.evidence} label={`支撑证据原题（${evidenceItems.length}）`} chevron onClick={() => toggleOpen('evidence')} />
+          {open.evidence && (
+            <ul className="mn-extra-misconceptions">
+              {evidenceItems.map(item => {
+                const target = memoryReturnHref(item.href);
+                return (
+                  <li key={item.key}>
+                    <a href={target} onClick={linkClick(target)}>{item.label}{item.date ? ` · ${item.date}` : ''}</a>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       )}
 
       {primary && (
@@ -83,9 +180,10 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
           <p className="mn-misconception"><span className="mn-tag">错因</span><span>{primary.summary}</span></p>
           {extras.length > 0 && (
             <>
-              <button type="button" className="mn-collapse-toggle" aria-expanded={open.extras} onClick={() => setOpen(s => ({ ...s, extras: !s.extras }))}>
-                <span>{open.extras ? '收起其余错因' : `+ 另有 ${extras.length} 条错因`}</span>
-              </button>
+              <CollapseToggle
+                open={open.extras} label={open.extras ? '收起其余错因' : `+ 另有 ${extras.length} 条错因`}
+                onClick={() => toggleOpen('extras')}
+              />
               {open.extras && <ul className="mn-extra-misconceptions">{extras.map(item => <li key={item.id}>{item.summary}</li>)}</ul>}
             </>
           )}
@@ -97,10 +195,9 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
           {thread.neighbors.map(n => {
             const href = n.href ? memoryReturnHref(n.href) : `#mn-node-${n.id}`;
             return (
-              <a
-                key={`${n.id}:${n.relation}`} className="mn-neighbor-chip" href={href}
-                onClick={e => { if (!href.startsWith('#') && handlers.onNavigate) handleInternalLinkClick(e, href, handlers.onNavigate, false); }}
-              >{RELATION_LABEL[n.relation] ?? '关联'}·{n.title}</a>
+              <a key={`${n.id}:${n.relation}`} className="mn-neighbor-chip" href={href} onClick={linkClick(href)}>
+                {RELATION_LABEL[n.relation] ?? '关联'}·{n.title}
+              </a>
             );
           })}
         </div>
@@ -110,42 +207,44 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
         <div className="mn-neighbors" aria-label="关联标词">
           {thread.studyMarks.map(({ text: markText, href }, i) => {
             const target = memoryReturnHref(href);
-            return (
-              <a key={i} className="mn-neighbor-chip" href={target} onClick={e => { if (handlers.onNavigate) handleInternalLinkClick(e, target, handlers.onNavigate, false); }}>
-                {markText}
-              </a>
-            );
+            return <a key={i} className="mn-neighbor-chip" href={target} onClick={linkClick(target)}>{markText}</a>;
           })}
         </div>
       )}
 
       {!!thread.history?.length && (
         <div className="mn-history">
-          <button type="button" className="mn-collapse-toggle" aria-expanded={open.history} onClick={() => setOpen(s => ({ ...s, history: !s.history }))}>
-            <span>演变记录（{thread.history.length}）</span>
-            <span className={`mn-chevron ${open.history ? 'is-open' : ''}`}><Icon name="chevron" /></span>
-          </button>
+          <CollapseToggle open={open.history} label={`演变记录（${thread.history.length}）`} chevron onClick={() => toggleOpen('history')} />
           <div className="m3e-collapse" data-open={open.history} inert={!open.history}>
             <div className="m3e-collapse-inner"><ul>{thread.history.map((line, i) => <li key={i}>{line}</li>)}</ul></div>
           </div>
         </div>
       )}
 
+      <div className="mn-rebut-bar" role="group" aria-label={`原位反驳：${thread.title}`}>
+        {REBUTTAL_ITEMS.map(item => (
+          <Button key={item.kind} variant={item.variant} size="sm" disabled={busy} onClick={() => handleRebuttal(item.kind)}>
+            {item.label}
+          </Button>
+        ))}
+        <Button variant="text" size="sm" disabled={busy} aria-pressed={held} onClick={() => handleRebuttal('exclude_for_now')}>
+          {held ? '恢复计入' : '先别算这块'}
+        </Button>
+      </div>
+      {receipt && <p className="mn-receipt" role="status">{receipt}</p>}
+
       <footer className="mn-thread-actions">
         <Button variant="tonal" size="sm" loading={quickState === 'busy'} onClick={() => void quickPaper()}>去练 1 题</Button>
         <Button variant="text" size="sm" href={thread.companionHref ?? '/companion?review=1'} onNavigate={handlers.onNavigate}>问同伴</Button>
         {quickState === 'error' && <span className="mn-muted">暂时没有可抽的题。</span>}
         {primary && actions && (
-          <Button
-            variant="text" size="sm" aria-expanded={open.managing}
-            onClick={() => {
-              if (!open.managing) {
-                setText(primary.summary);
-                setError('');
-              }
-              setOpen(s => ({ ...s, managing: !s.managing }));
-            }}
-          >管理这条记忆</Button>
+          <Button variant="text" size="sm" aria-expanded={open.managing} onClick={() => {
+            if (!open.managing) {
+              setText(primary.summary);
+              setError('');
+            }
+            toggleOpen('managing');
+          }}>管理这条记忆</Button>
         )}
       </footer>
 
@@ -163,17 +262,14 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
             />
           </div>
           {actions?.correct && (
-            <form
-              className="mn-inline-edit"
-              onSubmit={e => {
-                e.preventDefault();
-                if (!text.trim()) return;
-                void run(async () => {
-                  await handlers.onCorrect(actions.correct!, text);
-                  setOpen(s => ({ ...s, managing: false }));
-                });
-              }}
-            >
+            <form className="mn-inline-edit" onSubmit={e => {
+              e.preventDefault();
+              if (!text.trim()) return;
+              void run(async () => {
+                await handlers.onCorrect(actions.correct!, text);
+                setOpen(s => ({ ...s, managing: false }));
+              });
+            }}>
               <input value={text} onChange={e => setText(e.target.value)} placeholder="改写这条理解" maxLength={120} />
               <Button type="submit" variant="filled" size="sm" disabled={busy}>更正</Button>
             </form>
@@ -185,13 +281,28 @@ function ThreadCard({ thread, handlers }: { thread: NetworkThread; handlers: Thr
   );
 }
 
-export function ThreadCardsSection({ threads, settings: _settings, ...handlers }: {
-  threads: readonly NetworkThread[];
-  settings?: import('../api').Settings | undefined;
+export function ThreadCardsSection({
+  threads, conceptProfiles, examDecay, fireEdges, weaknessSummary, settings: _settings, ...handlers
+}: {
+  threads: readonly NetworkThread[]; conceptProfiles?: readonly ConceptBeliefProfile[] | undefined;
+  examDecay?: ExamDecayView | undefined; fireEdges?: readonly FireFreshnessEdgeView[] | undefined;
+  weaknessSummary?: WeaknessSummaryView | undefined; settings?: import('../api').Settings | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 } & ThreadHandlers) {
   const [mode, setMode] = useState<'threads' | 'list'>('threads');
-  const visible = threads.filter(t => t.status !== 'unknown');
+  const profileById = new Map((conceptProfiles ?? []).map(p => [p.conceptId, p]));
+  const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
+  const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
+  const weakRefsById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c.evidenceRefs]));
+  const knownIds = new Set(threads.filter(t => t.status !== 'unknown').map(t => t.conceptId));
+  const priorThreads: NetworkThread[] = (conceptProfiles ?? [])
+    .filter(p => p.beliefState === 'prior_belief' && !knownIds.has(p.conceptId))
+    .map(p => ({
+      conceptId: p.conceptId, title: p.title, status: 'unknown',
+      statusText: '由关联题与先修关系推估，尚未经本题独立实测。',
+      attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [],
+    }));
+  const visible = [...threads.filter(t => t.status !== 'unknown'), ...priorThreads];
 
   return (
     <section className="mn-threads" aria-labelledby="mn-threads-title">
@@ -204,23 +315,31 @@ export function ThreadCardsSection({ threads, settings: _settings, ...handlers }
       </div>
       {mode === 'threads' ? (
         <div className="mn-thread-grid">
-          {visible.map(thread => <ThreadCard key={thread.conceptId} thread={thread} handlers={handlers} />)}
+          {visible.map(thread => (
+            <ThreadCard
+              key={thread.conceptId} thread={thread} profile={profileById.get(thread.conceptId)}
+              decayNode={decayById.get(thread.conceptId)} fireBadge={fireByPrereq.get(thread.conceptId)}
+              extraRefs={weakRefsById.get(thread.conceptId)} handlers={handlers}
+            />
+          ))}
           {!visible.length && <p className="mn-empty">还没有形成脉络，先做几道题就会出现证据。</p>}
         </div>
       ) : (
         <ul className="mn-flat-list">
-          {(['fragile', 'shaky', 'steady'] as const).map(status => {
+          {(['fragile', 'shaky', 'steady', 'unknown'] as const).map(status => {
             const group = visible.filter(t => t.status === status);
             if (!group.length) return null;
             return (
               <li key={status}>
-                <h3>{STATUS_LABEL[status]}</h3>
+                <h3>{status === 'unknown' ? '由相关题推估' : STATUS_LABEL[status]}</h3>
                 <ul>
                   {group.map(thread => (
                     <li key={thread.conceptId}>
                       <Button variant="text" size="sm" onClick={() => {
                         setMode('threads');
-                        requestAnimationFrame(() => document.getElementById(`mn-node-${thread.conceptId}`)?.scrollIntoView({ behavior: 'smooth' }));
+                        requestAnimationFrame(() =>
+                          document.getElementById(`mn-node-${thread.conceptId}`)?.scrollIntoView({ behavior: 'smooth' }),
+                        );
                       }}>{thread.title}</Button>
                     </li>
                   ))}

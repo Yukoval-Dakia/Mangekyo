@@ -7,8 +7,8 @@ export type Draft = { base: number; seq: number; original: Block | null; edit: E
 export type ReceiptDetail = { category: string; seq: number; base: number; rev?: number; block: string };
 type WirePage = Omit<Page, 'pulse'> & { kind: string; masteryPulse?: unknown };
 const EDIT_CATEGORIES: Record<Edit['kind'], string> = { rewrite: '改写', insert: '新增', move: '移动', delete_block: '删除' };
-
 const draftKey = (pageId: string) => 'mangekyo.textbook.' + JSON.stringify(['studio', pageId]);
+
 function readDraft(pageId: string): Draft | null {
   const saved = localStorage.getItem(draftKey(pageId));
   if (saved === null) return null;
@@ -16,6 +16,7 @@ function readDraft(pageId: string): Draft | null {
   if (!draft?.edit?.blockId || !Number.isSafeInteger(draft.seq) || !Number.isInteger(draft.base)) throw new Error('无法读取本机草稿');
   return draft;
 }
+
 function nextDraftSeq(pageId: string): number {
   const k = draftKey(pageId) + '.seq';
   const prior = localStorage.getItem(k);
@@ -32,11 +33,7 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
   );
   if (page.kind !== 'textbook') throw new Error('这是一份学习笔记，请从笔记入口打开。');
   if (rev === undefined) {
-    try {
-      localStorage.setItem(seenKey(id), String(page.rev));
-    } catch {
-      /* ignore */
-    }
+    try { localStorage.setItem(seenKey(id), String(page.rev)); } catch { /* ignore */ }
   }
   if (rev !== undefined || !masteryPulse) return page;
   return {
@@ -46,8 +43,7 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
       async read(signal: AbortSignal) {
         const cur = await api<WirePage>('/textbooks/' + encodeURIComponent(id), { signal, cache: 'no-store' });
         return cur.kind === 'textbook' && cur.id === id && cur.rev === page.rev && cur.accessEpoch === page.accessEpoch
-          ? pulseRows(cur, cur.masteryPulse)
-          : new Map();
+          ? pulseRows(cur, cur.masteryPulse) : new Map();
       },
     },
   };
@@ -56,21 +52,18 @@ async function readPage({ id, rev }: Pick<Address, 'id' | 'rev'>): Promise<Page>
 async function revisePage(request: { id: string; expectedRev: number; clientEditSeq: number; edits: [Edit] }) {
   const { id, clientEditSeq } = request;
   const res = await fetch('/api/textbooks/' + encodeURIComponent(id), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...request, requestId: `${id}-${clientEditSeq}` }),
   });
   const result = await res.json();
-  if (
-    res.status === 409 &&
-    result.current &&
-    (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)
-  ) {
+  if (res.status === 409 && result.current &&
+    (result.originalEdit?.clientEditSeq === undefined || result.originalEdit.clientEditSeq === clientEditSeq)) {
     return { kind: 'conflict' as const, page: result.current as Page };
   }
   if (!res.ok) throw new Error(result.error || '教材保存失败。');
-  if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev)
+  if (result.id !== id || result.clientEditSeq !== clientEditSeq || result.expectedRev !== request.expectedRev) {
     throw new Error('教材保存回执与编辑不符。');
+  }
   const cur = await readPage({ id }).catch(() => null);
   return { kind: 'saved' as const, page: cur && cur.rev === result.rev ? cur : await readPage({ id, rev: result.rev }) };
 }
@@ -102,9 +95,7 @@ export function useEditor(address: Address) {
 
   useEffect(() => {
     alive.current = true;
-    return () => {
-      alive.current = false;
-    };
+    return () => { alive.current = false; };
   }, []);
   useEffect(() => {
     let current = true;
@@ -123,9 +114,7 @@ export function useEditor(address: Address) {
         say(formatLearnerError(error, '暂时读不到这页教材，请重试。'));
       }
     })();
-    return () => {
-      current = false;
-    };
+    return () => { current = false; };
   }, [id, rev, pinned, refresh]);
 
   const keep = (value: Draft | null) => {
@@ -134,109 +123,110 @@ export function useEditor(address: Address) {
     syncDraft(value);
   };
   const tryDraft = (fn: () => void, fallback: string) => {
-    try {
-      fn();
-    } catch (e) {
-      say(formatLearnerError(e, fallback));
-    }
+    try { fn(); } catch (e) { say(formatLearnerError(e, fallback)); }
   };
-  const stage = (edit: Edit, original: Block | null) =>
-    tryDraft(() => {
-      const old = active.current;
-      keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
-      say('草稿已存到本机');
-    }, '暂时无法保存本机草稿。');
+  const stage = (edit: Edit, original: Block | null) => tryDraft(() => {
+    const old = active.current;
+    keep({ base: old?.base ?? page!.rev, seq: nextDraftSeq(id), original: old?.original ?? original, edit });
+    say('草稿已存到本机');
+  }, '暂时无法保存本机草稿。');
 
-  async function save() {
-    const sent = active.current;
-    if (!sent || lock.current || sent.base !== page?.rev || !ready || pinned) return;
+  async function commitRevision(opts: {
+    base: number; seq: number; edit: Edit; conflictMsg: string; mismatchMsg: string; errorMsg: string;
+    onSaved: (nextPage: Page) => void;
+  }): Promise<boolean> {
     lock.current = true;
     setBusy(true);
     try {
-      const receipt = await revisePage({ id, expectedRev: sent.base, clientEditSeq: sent.seq, edits: [sent.edit] });
-      if (!alive.current) return;
-      if (receipt.page.id !== id || receipt.page.rev <= sent.base) throw new Error('回执版本不符，保留本机草稿');
+      const receipt = await revisePage({ id, expectedRev: opts.base, clientEditSeq: opts.seq, edits: [opts.edit] });
+      if (!alive.current) return false;
+      if (receipt.page.id !== id || receipt.page.rev <= opts.base) throw new Error(opts.mismatchMsg);
       receiptFor({
-        category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[sent.edit.kind],
-        seq: sent.seq,
-        base: sent.base,
-        rev: receipt.page.rev,
-        block: sent.edit.blockId,
+        category: receipt.kind === 'conflict' ? '版本冲突' : EDIT_CATEGORIES[opts.edit.kind],
+        seq: opts.seq, base: opts.base, rev: receipt.page.rev, block: opts.edit.blockId,
       });
       show(receipt.page);
       if (receipt.kind === 'conflict') {
-        say('草稿已保留，请对照当前版');
-        return;
+        say(opts.conflictMsg);
+        return false;
       }
-      const orig = sent.original;
-      const inverse: Edit | undefined = !orig
-        ? undefined
-        : sent.edit.kind === 'rewrite'
-          ? { kind: 'rewrite', blockId: orig.id, body: orig.body }
-          : sent.edit.kind === 'move'
-            ? { kind: 'move', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig) }
-            : sent.edit.kind === 'delete_block'
-              ? { kind: 'insert', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig), body: orig.body }
-              : undefined;
-      setUndo(inverse ? { rev: receipt.page.rev, edit: inverse } : null);
-      const latest = active.current;
-      if (latest?.seq === sent.seq) {
-        keep(null);
-        setFocus(sent.edit.blockId);
-      } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
-        keep({
-          ...latest,
-          base: receipt.page.rev,
-          original: receipt.page.blocks.find(b => b.id === latest.edit.blockId) ?? null,
-          edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body },
-        });
-      }
-      say('已保存版本 ' + receipt.page.rev);
+      opts.onSaved(receipt.page);
+      return true;
     } catch (error) {
-      if (alive.current) say(formatLearnerError(error, '暂时无法保存修改，本机草稿已保留。'));
+      if (alive.current) say(formatLearnerError(error, opts.errorMsg));
+      return false;
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
     }
   }
 
+  async function save() {
+    const sent = active.current;
+    if (!sent || lock.current || sent.base !== page?.rev || !ready || pinned) return;
+    await commitRevision({
+      base: sent.base, seq: sent.seq, edit: sent.edit,
+      conflictMsg: '草稿已保留，请对照当前版', mismatchMsg: '回执版本不符，保留本机草稿',
+      errorMsg: '暂时无法保存修改，本机草稿已保留。',
+      onSaved: nextPage => {
+        const orig = sent.original;
+        const inverse: Edit | undefined = !orig ? undefined
+          : sent.edit.kind === 'rewrite' ? { kind: 'rewrite', blockId: orig.id, body: orig.body }
+          : sent.edit.kind === 'move'
+            ? { kind: 'move', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig) }
+          : sent.edit.kind === 'delete_block'
+            ? { kind: 'insert', blockId: orig.id, parentId: orig.parentId, beforeId: nextSiblingId(page.blocks, orig), body: orig.body }
+            : undefined;
+        setUndo(inverse ? { rev: nextPage.rev, edit: inverse } : null);
+        const latest = active.current;
+        if (latest?.seq === sent.seq) {
+          keep(null);
+          setFocus(sent.edit.blockId);
+        } else if (latest && latest.edit.kind !== 'move' && latest.edit.kind !== 'delete_block') {
+          keep({
+            ...latest, base: nextPage.rev, original: nextPage.blocks.find(b => b.id === latest.edit.blockId) ?? null,
+            edit: { kind: 'rewrite', blockId: latest.edit.blockId, body: latest.edit.body },
+          });
+        }
+        say('已保存版本 ' + nextPage.rev);
+      },
+    });
+  }
+
+  async function quickCommit(nextEdit: Edit, original: Block | null): Promise<boolean> {
+    if (lock.current || !page || pinned) return false;
+    return commitRevision({
+      base: page.rev, seq: nextDraftSeq(id), edit: nextEdit,
+      conflictMsg: '教材已有更新，请刷新后重试。', mismatchMsg: '回执版本不符',
+      errorMsg: '暂时无法保存思维图钉，请重试。',
+      onSaved: nextPage => {
+        if (original && nextEdit.kind === 'rewrite') {
+          setUndo({ rev: nextPage.rev, edit: { kind: 'rewrite', blockId: original.id, body: original.body } });
+        }
+        say('已保存思维图钉 · 版本 ' + nextPage.rev);
+      },
+    });
+  }
+
   useEffect(() => {
-    if (focus) {
-      document.getElementById('tb-' + focus)?.focus();
-      setFocus('');
-    }
+    if (!focus) return;
+    document.getElementById('tb-' + focus)?.focus();
+    setFocus('');
   }, [focus]);
   const edit = draft?.edit;
   const conflict = draft && page && page.rev !== draft.base;
-  const abandon = () =>
-    tryDraft(() => {
-      keep(null);
-      setFocus(edit?.blockId ?? '');
-      say('已放弃本机草稿');
-    }, '暂时无法放弃本机草稿。');
-  const rebase = () =>
-    page &&
-    draft &&
-    edit &&
-    tryDraft(() => {
-      keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
-      say('已将本机草稿放到当前版，请核对后保存');
-    }, '暂时无法对齐本机草稿。');
+  const abandon = () => tryDraft(() => {
+    keep(null);
+    setFocus(edit?.blockId ?? '');
+    say('已放弃本机草稿');
+  }, '暂时无法放弃本机草稿。');
+  const rebase = () => page && draft && edit && tryDraft(() => {
+    keep({ ...draft, base: page.rev, seq: nextDraftSeq(id), original: page.blocks.find(b => b.id === edit.blockId) ?? null });
+    say('已将本机草稿放到当前版，请核对后保存');
+  }, '暂时无法对齐本机草稿。');
+
   return {
-    page,
-    draft,
-    edit,
-    ready,
-    busy,
-    pinned,
-    conflict,
-    lastReceipt,
-    notice,
-    undo,
-    save,
-    stage,
-    abandon,
-    rebase,
-    reread: () => retry(n => n + 1),
+    page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo,
+    save, quickCommit, stage, abandon, rebase, reread: () => retry(n => n + 1),
   };
 }

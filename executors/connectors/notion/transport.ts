@@ -7,31 +7,35 @@ export type NotionTransportRequest = { readonly method: 'GET' | 'POST'; readonly
 type Requests<T> = Generator<NotionTransportRequest, T, NotionMcpReply> | AsyncGenerator<NotionTransportRequest, T, NotionMcpReply>;
 
 const maximumPayloadBytes = 2 * 1024 * 1024, maximumTextBytes = 1024 * 1024;
+const BAD_REPLY: NotionMcpReply = { status: 502, body: null };
 const ERROR_STATUS: Record<string, number> = {
   object_not_found: 404, page_not_found: 404, restricted_resource: 403, usage_limit_reached: 429, rate_limited: 429,
 };
 
-function errorCodeOf(record: Record<string, unknown>): string | undefined {
-  if (typeof record.code === 'string') return record.code;
-  return isRecord(record.error) && typeof record.error.code === 'string' ? record.error.code : undefined;
-}
+const errorCodeOf = (record: Record<string, unknown>): string | undefined =>
+  typeof record.code === 'string'
+    ? record.code
+    : isRecord(record.error) && typeof record.error.code === 'string' ? record.error.code : undefined;
 
 function parsePayload(raw: string): unknown {
   const trimmed = raw.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try { return JSON.parse(trimmed); } catch { return raw; }
-  }
-  return raw;
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return raw;
+  try { return JSON.parse(trimmed); } catch { return raw; }
+}
+
+function checkedOk(body: unknown): NotionMcpReply {
+  const serialized = typeof body === 'string' ? body : JSON.stringify(body);
+  return Buffer.byteLength(serialized) > maximumPayloadBytes ? BAD_REPLY : { status: 200, body };
 }
 
 function normalizeNotionToolResult(result: unknown): NotionMcpReply {
-  if (!isRecord(result)) return { status: 502, body: null };
+  if (!isRecord(result)) return BAD_REPLY;
   const structured = isRecord(result.structuredContent) ? result.structuredContent : undefined;
   const texts: string[] = [];
   if (Array.isArray(result.content)) {
     for (const block of result.content) {
       if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') continue;
-      if (Buffer.byteLength(block.text) > maximumTextBytes) return { status: 502, body: null };
+      if (Buffer.byteLength(block.text) > maximumTextBytes) return BAD_REPLY;
       texts.push(block.text);
     }
   }
@@ -41,32 +45,30 @@ function normalizeNotionToolResult(result: unknown): NotionMcpReply {
     const code = (structured && errorCodeOf(structured)) ?? (isRecord(parsed) ? errorCodeOf(parsed) : undefined);
     return { status: (code && ERROR_STATUS[code]) || 502, body: null };
   }
-  if (structured && structured.error === undefined) {
-    return Buffer.byteLength(JSON.stringify(structured)) > maximumPayloadBytes ? { status: 502, body: null } : { status: 200, body: structured };
-  }
-  if (!joined.trim()) return { status: 502, body: null };
-  const parsed = parsePayload(joined);
-  return Buffer.byteLength(typeof parsed === 'string' ? parsed : JSON.stringify(parsed)) > maximumPayloadBytes
-    ? { status: 502, body: null } : { status: 200, body: parsed };
+  if (structured && structured.error === undefined) return checkedOk(structured);
+  return joined.trim() ? checkedOk(parsePayload(joined)) : BAD_REPLY;
 }
 
 function verifyPageReply(reply: NotionMcpReply, target: string): NotionMcpReply {
   if (reply.status !== 200) return reply;
   const page = isRecord(reply.body) ? reply.body : {};
   const kind = isRecord(page.metadata) ? page.metadata.type : undefined;
-  if (kind === 'connector' || page.truncated === true || Number(page.unknown_block_count) > 0
-      || (Array.isArray(page.unknown_block_ids) && page.unknown_block_ids.length > 0)) return { status: 502, body: null };
+  if (kind === 'connector' || page.truncated === true || Number(page.unknown_block_count) > 0 ||
+      (Array.isArray(page.unknown_block_ids) && page.unknown_block_ids.length > 0)) return BAD_REPLY;
   let url: URL;
-  try { url = new URL(String(page.url)); } catch { return { status: 502, body: null }; }
+  try { url = new URL(String(page.url)); } catch { return BAD_REPLY; }
   const host = url.hostname, path = url.pathname.split('/').at(-1)?.replaceAll('-', '').toLowerCase();
-  if (url.protocol !== 'https:' || url.username || url.password || url.port
-      || !(host === 'www.notion.so' || host === 'notion.so' || host.endsWith('.notion.site'))
-      || !path?.endsWith(target.replaceAll('-', '')) || typeof page.page_last_edited_at !== 'string'
-      || typeof page.title !== 'string' || typeof page.text !== 'string' || !/<page(?:\s|>)/.test(page.text)
-      || /<(?:page|content)\b[^<>]*\btruncated="true"|<unknown\b/.test(page.text)) return { status: 502, body: null };
+  const validHost = host === 'www.notion.so' || host === 'notion.so' || host.endsWith('.notion.site');
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !validHost ||
+      !path?.endsWith(target.replaceAll('-', '')) || typeof page.page_last_edited_at !== 'string' ||
+      typeof page.title !== 'string' || typeof page.text !== 'string' || !/<page(?:\s|>)/.test(page.text) ||
+      /<(?:page|content)\b[^<>]*\btruncated="true"|<unknown\b/.test(page.text)) return BAD_REPLY;
   return {
     status: 200,
-    body: { object: 'page', id: target, last_edited_time: page.page_last_edited_at, properties: { title: { type: 'title', title: [{ plain_text: page.title }] } } },
+    body: {
+      object: 'page', id: target, last_edited_time: page.page_last_edited_at,
+      properties: { title: { type: 'title', title: [{ plain_text: page.title }] } },
+    },
   };
 }
 

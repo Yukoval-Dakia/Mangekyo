@@ -27,24 +27,16 @@ export type AnkiParseResult = {
 export class VocabImportError extends Error {
   constructor(readonly status: 422 | 413 | 400, message: string) { super(message); }
 }
-
 export class VocabStagingError extends Error {
   constructor(readonly code: 'missing' | 'conflict' | 'expired' | 'invalid', message: string) { super(message); }
 }
-
-export const vocabApkgFileLimit = 50 * 1024 * 1024;
+export const vocabApkgFileLimit = 64 * 1024 * 1024;
 export const vocabMediaCountLimit = 512;
-const unzipTotalLimit = 150 * 1024 * 1024;
-const bombRatio = 100;
-const bombFloor = 10 * 1024 * 1024;
-const mediaFileLimit = 2 * 1024 * 1024;
-const mediaTotalLimit = 100 * 1024 * 1024;
-const entriesCap = 5000;
-const stagingTtlMs = 15 * 60 * 1000;
-const maxZipEntries = 20_000;
-const stagingTokenPattern = /^[0-9a-f]{32}$/;
-const stagingDigestPattern = /^[0-9a-f]{64}$/;
-
+const [unzipTotalLimit, bombRatio, bombFloor] = [200 * 1024 * 1024, 100, 10 * 1024 * 1024];
+const [mediaFileLimit, mediaTotalLimit, entriesCap] = [2 * 1024 * 1024, 100 * 1024 * 1024, 5000];
+const [stagingTtlMs, maxZipEntries] = [15 * 60 * 1000, 20_000];
+const [stagingTokenPattern, stagingDigestPattern] = [/^[0-9a-f]{32}$/, /^[0-9a-f]{64}$/];
+const [phoneticPattern, listCodePattern] = [/^[\[/(][^\]/)]{1,80}[\]/)]$/, /^(?:list|unit|lesson|day|group|part|vol)\s*\d+$/i];
 const audioTypes: Readonly<Record<string, string>> = {
   '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.opus': 'audio/opus',
 };
@@ -52,19 +44,14 @@ const imageTypes: Readonly<Record<string, string>> = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
 };
 const entityMap: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-
 function fail(status: 422 | 413 | 400, message: string): never {
   throw new VocabImportError(status, message);
 }
-
 const rmQuiet = (path: string) => rm(path, { recursive: true, force: true }).catch(() => undefined);
-
-function assertDecompressRatio(compressed: number, uncompressed: number) {
-  if (compressed > 0 && uncompressed > bombFloor && uncompressed / compressed > bombRatio) {
+const assertDecompressRatio = (compressed: number, uncompressed: number) => {
+  if (compressed > 0 && uncompressed > bombFloor && uncompressed / compressed > bombRatio)
     fail(422, '压缩包内容异常，已拒绝导入。');
-  }
-}
-
+};
 function decompressZstd(bytes: Buffer, maxOutputLength: number, errorMessage: string, strict: boolean): Buffer {
   try {
     const out = Buffer.from(zstdDecompressSync(bytes, { maxOutputLength }));
@@ -76,34 +63,28 @@ function decompressZstd(bytes: Buffer, maxOutputLength: number, errorMessage: st
     return bytes;
   }
 }
-
 const extensionOf = (name: string) => {
   const index = name.lastIndexOf('.');
   return index < 0 ? '' : name.slice(index).toLowerCase();
 };
-
 const sanitizeMediaKey = (name: string) =>
   (name.split(/[\\/]/).pop() ?? name).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 96);
-
 /** 与 modules/learner/study-mark.ts 的 studyKey 语义一致；executor 自带实现、不跨包引用。 */
 const studyKey = (lang: 'en' | 'zh', text: string) =>
   (lang === 'en' ? text.toLowerCase() : text).replace(/[\s\p{P}\p{S}]/gu, '');
 
 function decodeEntities(text: string): string {
   return text.replace(/&(#x?[0-9a-fA-F]+|\w+);/g, (whole, body: string) => {
-    if (body.startsWith('#')) {
-      const hex = body[1] === 'x' || body[1] === 'X';
-      const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
-      return Number.isSafeInteger(code) && code > 0 ? String.fromCodePoint(code) : whole;
-    }
-    return entityMap[body] ?? whole;
+    if (!body.startsWith('#')) return entityMap[body] ?? whole;
+    const hex = body[1] === 'x' || body[1] === 'X';
+    const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return Number.isSafeInteger(code) && code > 0 ? String.fromCodePoint(code) : whole;
   });
 }
 
 function stripTagBlock(input: string, tag: string): string {
   const lower = input.toLowerCase();
-  const open = `<${tag}`;
-  const close = `</${tag}`;
+  const [open, close] = [`<${tag}`, `</${tag}`];
   let out = '';
   let cursor = 0;
   for (;;) {
@@ -125,36 +106,45 @@ function cleanHtml(raw: string) {
     if (key) mediaRefs.push(key);
     return ' ';
   };
+  let cloze: ParsedVocabEntry['cloze'];
   source = source
     .replace(/\[sound:([^\]]+)\]/g, (_w, name: string) => pushRef(name))
-    .replace(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi,
-      (_w, dq?: string, sq?: string, bare?: string) => pushRef(dq ?? sq ?? bare ?? ''));
-  let cloze: ParsedVocabEntry['cloze'];
-  source = source.replace(/\{\{c\d+::([^:}]+?)(?:::([^}]*))?\}\}/g, (_w, target: string, hint?: string) => {
-    cloze ??= hint ? { target, hint } : { target };
-    return target;
-  });
-  const text = decodeEntities(
-    source.replace(/<br\b[^>]*\/?>/gi, '\n').replace(/<\/?(?:div|p|li|tr)\b[^>]*>/gi, '\n').replace(/<[^>]+>/g, ''),
-  ).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    .replace(
+      /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi,
+      (_w, dq?: string, sq?: string, bare?: string) => pushRef(dq ?? sq ?? bare ?? ''),
+    )
+    .replace(/\{\{c\d+::([^:}]+?)(?:::([^}]*))?\}\}/g, (_w, rawTarget: string, rawHint?: string) => {
+      const target = rawTarget.trim().slice(0, 200);
+      const hint = rawHint?.trim().slice(0, 200);
+      if (target) cloze ??= hint ? { target, hint } : { target };
+      return rawTarget;
+    });
+  const htmlStripped = source
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<\/?(?:div|p|li|tr|hr|h[1-6])\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  const text = decodeEntities(htmlStripped)
+    .replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
+    .replace(/[\u200b-\u200d\ufeff\x00]/g, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim().replace(/^»\s*/, ''))
+    .filter(Boolean)
+    .join('\n');
   return { text, mediaRefs, ...(cloze ? { cloze } : {}) };
 }
 
 /* ---- protobuf：最小 varint/length-delimited 解码，仅供 Anki media 索引 ---- */
-
 type ProtoReader = { readonly bytes: Uint8Array; offset: number };
 function readVarint(reader: ProtoReader): number {
   let value = 0;
-  let shift = 0;
-  for (;;) {
+  for (let shift = 0; ; shift += 7) {
     if (reader.offset >= reader.bytes.length || shift > 42) fail(422, '牌组媒体索引损坏。');
     const byte = reader.bytes[reader.offset++]!;
     value += (byte & 0x7f) * 2 ** shift;
     if (!(byte & 0x80)) return value;
-    shift += 7;
   }
 }
-
 function readLengthDelimited(reader: ProtoReader): Uint8Array {
   const length = readVarint(reader);
   if (reader.offset + length > reader.bytes.length) fail(422, '牌组媒体索引损坏。');
@@ -162,7 +152,6 @@ function readLengthDelimited(reader: ProtoReader): Uint8Array {
   reader.offset += length;
   return slice;
 }
-
 function skipField(reader: ProtoReader, wire: number) {
   if (wire === 0) readVarint(reader);
   else if (wire === 2) readLengthDelimited(reader);
@@ -170,7 +159,6 @@ function skipField(reader: ProtoReader, wire: number) {
   else if (wire === 5) reader.offset += 4;
   else fail(422, '牌组媒体索引损坏。');
 }
-
 function parseMediaEntryProto(bytes: Uint8Array) {
   const reader: ProtoReader = { bytes, offset: 0 };
   let name = '';
@@ -178,8 +166,7 @@ function parseMediaEntryProto(bytes: Uint8Array) {
   let sha1: Uint8Array | undefined;
   while (reader.offset < bytes.length) {
     const key = readVarint(reader);
-    const field = key >> 3;
-    const wire = key & 7;
+    const [field, wire] = [key >> 3, key & 7];
     if (field === 1 && wire === 2) name = new TextDecoder().decode(readLengthDelimited(reader));
     else if (field === 3 && wire === 2) sha1 = readLengthDelimited(reader);
     else if (field === 255 && wire === 0) legacyIndex = readVarint(reader);
@@ -187,57 +174,48 @@ function parseMediaEntryProto(bytes: Uint8Array) {
   }
   return { name, legacyIndex, sha1 };
 }
-
 function jsonObject(text: unknown): Record<string, unknown> | undefined {
   if (typeof text !== 'string' || !text.trim()) return undefined;
   try {
     const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
   }
 }
-
 /** media 索引：先按 JSON `{index: name}`，失败按 protobuf MediaEntries。返回逻辑文件名 → zip 内条目名。 */
 function parseMediaIndex(input: Buffer, metaHint: Buffer | undefined): Map<string, string> {
   const zstdMagic = input.length >= 4 && input.readUInt32LE(0) === 0xfd2fb528;
   const meta = metaHint ? jsonObject(metaHint.toString('utf8')) : undefined;
   const metaZstd = meta?.zstd === true || meta?.comp === true || meta?.comp === 1;
-  const bytes = zstdMagic || metaZstd
-    ? decompressZstd(input, 16 * 1024 * 1024, '牌组媒体索引解压失败。', zstdMagic) : input;
+  const bytes =
+    zstdMagic || metaZstd ? decompressZstd(input, 16 * 1024 * 1024, '牌组媒体索引解压失败。', zstdMagic) : input;
   const mapping = new Map<string, string>();
   const text = bytes.toString('utf8').trim();
-  if (text.startsWith('{')) {
-    const json = jsonObject(text);
-    if (json) {
-      for (const [index, name] of Object.entries(json)) {
-        if (typeof name === 'string' && name.trim()) mapping.set(name, index);
-      }
-      return mapping;
+  const json = text.startsWith('{') ? jsonObject(text) : undefined;
+  if (json) {
+    for (const [index, name] of Object.entries(json)) {
+      if (typeof name === 'string' && name.trim()) mapping.set(name, index);
     }
+    return mapping;
   }
   const reader: ProtoReader = { bytes, offset: 0 };
   while (reader.offset < bytes.length) {
     const key = readVarint(reader);
-    if ((key >> 3) === 1 && (key & 7) === 2) {
+    if (key >> 3 === 1 && (key & 7) === 2) {
       const entry = parseMediaEntryProto(readLengthDelimited(reader));
-      const zipName = entry.legacyIndex !== undefined
-        ? String(entry.legacyIndex) : entry.sha1 ? Buffer.from(entry.sha1).toString('hex') : undefined;
+      const zipName =
+        entry.legacyIndex !== undefined ? String(entry.legacyIndex) : entry.sha1 ? Buffer.from(entry.sha1).toString('hex') : undefined;
       if (entry.name && zipName) mapping.set(entry.name, zipName);
-    } else {
-      skipField(reader, key & 7);
-    }
+    } else skipField(reader, key & 7);
   }
   return mapping;
 }
-
 /* ---- zip：先扫中央目录 enforcing 配额，再按需用 zlib 硬上限懒解压 ---- */
-
 type ZipScanEntry = {
   readonly name: string; readonly compression: number; readonly compressed: number;
   readonly size: number; readonly localHeaderOffset: number;
 };
-
 function scanZip(bytes: Buffer): ZipScanEntry[] {
   if (bytes.length < 22) fail(400, '压缩包无法读取，文件可能已损坏。');
   let eocd = -1;
@@ -245,8 +223,7 @@ function scanZip(bytes: Buffer): ZipScanEntry[] {
     if (bytes.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) fail(400, '压缩包无法读取，文件可能已损坏。');
-  let entryCount = bytes.readUInt16LE(eocd + 10);
-  let cdOffset = bytes.readUInt32LE(eocd + 16);
+  let [entryCount, cdOffset] = [bytes.readUInt16LE(eocd + 10), bytes.readUInt32LE(eocd + 16)];
   if (eocd >= 20 && bytes.readUInt32LE(eocd - 20) === 0x07064b50) {
     const z64Off = Number(bytes.readBigUInt64LE(eocd - 12));
     if (Number.isSafeInteger(z64Off) && z64Off >= 0 && z64Off + 56 <= bytes.length && bytes.readUInt32LE(z64Off) === 0x06064b50) {
@@ -254,9 +231,8 @@ function scanZip(bytes: Buffer): ZipScanEntry[] {
       cdOffset = Number(bytes.readBigUInt64LE(z64Off + 48));
     }
   }
-  if (!Number.isSafeInteger(entryCount) || entryCount < 0 || entryCount > maxZipEntries || cdOffset > bytes.length) {
+  if (!Number.isSafeInteger(entryCount) || entryCount < 0 || entryCount > maxZipEntries || cdOffset > bytes.length)
     fail(422, '压缩包内容异常，已拒绝导入。');
-  }
   const entries: ZipScanEntry[] = [];
   const seen = new Set<string>();
   let pos = cdOffset;
@@ -276,14 +252,12 @@ function scanZip(bytes: Buffer): ZipScanEntry[] {
   }
   return entries;
 }
-
 function enforceZipQuotas(bytes: Buffer, entries: readonly ZipScanEntry[]) {
-  if (bytes.length > vocabApkgFileLimit) fail(413, '文件超过 50MB 上限。');
+  if (bytes.length > vocabApkgFileLimit) fail(413, '文件超过 64MB 上限。');
   const total = entries.reduce((sum, entry) => sum + entry.size, 0);
-  if (total > unzipTotalLimit) fail(413, '牌组解压后超过 150MB 上限。');
+  if (total > unzipTotalLimit) fail(413, '牌组解压后超过 200MB 上限。');
   assertDecompressRatio(entries.reduce((sum, entry) => sum + entry.compressed, 0), total);
 }
-
 function extractZipFiles(
   bytes: Buffer, scan: readonly ZipScanEntry[], wanted: ReadonlySet<string>, sizeLimit: number, totalLimit = sizeLimit,
 ): Map<string, Buffer> {
@@ -310,9 +284,7 @@ function extractZipFiles(
         if ((error as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE') fail(413, '牌组内容超过大小上限。');
         fail(422, '压缩包内容解压失败。');
       }
-    } else {
-      fail(422, '压缩包内容解压失败。');
-    }
+    } else fail(422, '压缩包内容解压失败。');
     assertDecompressRatio(entry.compressed, data.length);
     actual += data.length;
     if (actual > totalLimit) fail(413, '牌组内容超过大小上限。');
@@ -320,12 +292,9 @@ function extractZipFiles(
   }
   return out;
 }
-
 /* ---- SQLite 集合读取：写临时文件后以只读打开，finally 关闭删除 ---- */
-
 type RawNote = { readonly mid: string; readonly tags: readonly string[]; readonly fields: readonly string[]; readonly deck?: string };
-const sqlKey = (value: unknown) => typeof value === 'string' ? value : String(Number(value));
-
+const sqlKey = (value: unknown) => (typeof value === 'string' ? value : String(Number(value)));
 function fieldNamesFromModel(model: unknown): readonly string[] {
   const flds = model && typeof model === 'object' ? (model as Record<string, unknown>).flds : undefined;
   if (!Array.isArray(flds)) return [];
@@ -337,7 +306,6 @@ function fieldNamesFromModel(model: unknown): readonly string[] {
     .sort((a, b) => a.ord - b.ord)
     .map(field => field.name);
 }
-
 function readCollection(sqlite: Buffer) {
   const directory = mkdtempSync(join(tmpdir(), 'mangekyo-anki-'));
   const path = join(directory, 'collection.sqlite');
@@ -353,10 +321,14 @@ function readCollection(sqlite: Buffer) {
     };
     for (const obj of db.prepare('SELECT type, sql FROM sqlite_master').all() as { type: unknown; sql: unknown }[]) {
       if (obj.type === 'view' || obj.type === 'trigger') fail(422, '牌组数据库包含不受支持的视图或触发器。');
-      if (typeof obj.sql === 'string' && /^\s*create\s+virtual\s+table\b/i.test(obj.sql)) fail(422, '牌组数据库包含不受支持的虚拟表。');
+      if (typeof obj.sql === 'string' && /^\s*create\s+virtual\s+table\b/i.test(obj.sql))
+        fail(422, '牌组数据库包含不受支持的虚拟表。');
     }
     const colRow = db.prepare('SELECT models, decks FROM col LIMIT 1').get() as { models?: unknown; decks?: unknown } | undefined;
-    const loadIndex = <V>(table: string, sql: string, colVal: unknown, fromRow: (r: Record<string, unknown>) => V | undefined, fromJson: (v: unknown) => V | undefined) => {
+    const loadIndex = <V>(
+      table: string, sql: string, colVal: unknown,
+      fromRow: (r: Record<string, unknown>) => V | undefined, fromJson: (v: unknown) => V | undefined,
+    ) => {
       const map = new Map<string, V>();
       for (const row of tryAll<Record<string, unknown>>(table, sql)) {
         const val = fromRow(row);
@@ -370,25 +342,30 @@ function readCollection(sqlite: Buffer) {
       }
       return map;
     };
+    const nonEmptyNames = (v: unknown) => {
+      const n = fieldNamesFromModel(v);
+      return n.length ? n : undefined;
+    };
+    const strName = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
     const models = loadIndex(
       'notetypes', 'SELECT id, config FROM notetypes LIMIT 1000', colRow?.models,
-      r => { const n = fieldNamesFromModel(jsonObject(r.config)); return n.length ? n : undefined; },
-      v => { const n = fieldNamesFromModel(v); return n.length ? n : undefined; },
+      r => nonEmptyNames(jsonObject(r.config)), nonEmptyNames,
     );
     const deckNames = loadIndex(
       'decks', 'SELECT id, name FROM decks LIMIT 1000', colRow?.decks,
-      r => typeof r.name === 'string' && r.name ? r.name : undefined,
-      v => { const n = (v as Record<string, unknown> | null)?.name; return typeof n === 'string' && n ? n : undefined; },
+      r => strName(r.name), v => strName((v as Record<string, unknown> | null)?.name),
     );
     const noteDeck = new Map<string, string>();
     for (const row of tryAll<{ nid: unknown; did: unknown }>('cards', 'SELECT nid, did FROM cards LIMIT 100000')) {
-      const nid = sqlKey(row.nid);
-      const name = deckNames.get(sqlKey(row.did));
+      const [nid, name] = [sqlKey(row.nid), deckNames.get(sqlKey(row.did))];
       if (name && !noteDeck.has(nid)) noteDeck.set(nid, name);
     }
     const notes: RawNote[] = [];
     const counts = new Map<string, number>();
-    for (const row of db.prepare('SELECT id, mid, tags, flds FROM notes LIMIT 20001').all() as { id: unknown; mid: unknown; tags: unknown; flds: unknown }[]) {
+    const noteRows = db.prepare('SELECT id, mid, tags, flds FROM notes LIMIT 20001').all() as {
+      id: unknown; mid: unknown; tags: unknown; flds: unknown;
+    }[];
+    for (const row of noteRows) {
       const deck = noteDeck.get(sqlKey(row.id));
       if (deck) counts.set(deck, (counts.get(deck) ?? 0) + 1);
       notes.push({
@@ -408,9 +385,7 @@ function readCollection(sqlite: Buffer) {
     rmSync(directory, { recursive: true, force: true });
   }
 }
-
 /* ---- tsv/csv/txt 解码与行列解析 ---- */
-
 function decodeTextFile(bytes: Buffer, warnings: string[]): string {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
@@ -428,18 +403,15 @@ function decodeTextFile(bytes: Buffer, warnings: string[]): string {
     }
   }
 }
-
 function parseDelimitedRows(text: string, delimiter: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
-  let quoted = false;
-  let started = false;
+  let [quoted, started] = [false, false];
   const pushRow = () => {
     row.push(cell);
-    cell = '';
     rows.push(row);
-    row = [];
+    [row, cell] = [[], ''];
   };
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i]!;
@@ -449,24 +421,18 @@ function parseDelimitedRows(text: string, delimiter: string): string[][] {
       else cell += ch;
       continue;
     }
-    if (ch === '"' && cell === '' && !started) {
-      quoted = true;
-      started = true;
-    } else if (ch === delimiter) {
+    if (ch === '"' && cell === '' && !started) [quoted, started] = [true, true];
+    else if (ch === delimiter) {
       row.push(cell);
-      cell = '';
-      started = false;
+      [cell, started] = ['', false];
     } else if (ch === '\n') {
       pushRow();
       started = false;
-    } else if (ch !== '\r') {
-      cell += ch;
-    }
+    } else if (ch !== '\r') cell += ch;
   }
   if (cell !== '' || row.length) pushRow();
   return rows.map(cells => cells.map(value => value.trim())).filter(cells => cells.some(Boolean));
 }
-
 function parseTextRows(text: string): string[][] {
   const normalized = text.replace(/\r\n?/g, '\n');
   const firstLine = normalized.split('\n', 1)[0] ?? '';
@@ -482,56 +448,73 @@ function parseTextRows(text: string): string[][] {
     return comma > 0 ? [line.slice(0, comma), line.slice(comma + 1)] : [line];
   });
 }
-
 /* ---- 字段推断、装配、去重 ---- */
-
-const headerWords = new Set(['word', 'term', 'head', 'definition', 'meaning', 'vocab', '词头', '单词', '词汇', '词', '释义', '意思', '例句']);
+const headerWords = new Set([
+  'word', 'term', 'head', 'definition', 'meaning', 'vocab', '词头', '单词', '词汇', '词', '释义', '意思', '例句',
+]);
 const looksLikeHeader = (cells: readonly string[]) =>
   cells.some(cell => headerWords.has(cell.trim().toLowerCase()) || headerWords.has(cell.trim()));
-
 type FieldRole = 'head' | 'gloss' | 'example' | 'phonetic' | 'tags';
 type RoleMap = { head: number; gloss?: number; example?: number; phonetic?: number };
-
-const roleKeywords: readonly [FieldRole, readonly string[]][] = [
-  ['head', ['word', 'term', 'front', 'head', '词头', '单词', '词汇', '正面']],
-  ['gloss', ['definition', 'meaning', 'back', 'gloss', '释义', '意思', '背面', '解释']],
-  ['example', ['example', 'sentence', '例句', '句子']],
-  ['phonetic', ['phonetic', 'pronunciation', '音标', '发音']],
-  ['tags', ['tags', '标签']],
+const roleSpecs: readonly (readonly [FieldRole, readonly string[], readonly string[]])[] = [
+  ['head', ['word', 'term', 'front', 'head', 'vocab', 'expression', '词头', '单词', '词汇', '正面', 'danci', 'cihui'], []],
+  [
+    'gloss',
+    ['definition', 'meaning', 'back', 'gloss', 'jianmin', 'shiyi', 'translation', 'chinese', 'explain', '释义', '简明', '意思'],
+    ['cn', 'zh', 'def', 'mean', 'trans', '背面', '解释', '中文', '翻译'],
+  ],
+  ['example', ['example', 'sentence', 'liju', 'lijv', 'usage', 'context', '例句', '句子', '语境'], ['eg', 'ex']],
+  ['phonetic', ['phonetic', 'pronunciation', 'yinbiao', 'accent', '音标', '发音', '英音', '美音'], ['uk', 'us', 'ipa', 'kk', 'dj']],
+  ['tags', ['tags', '标签'], ['tag', 'list', 'unit', 'group']],
 ];
+const headExcludePattern = /(?:root|etym|audio|sound|image|img|pic|note|family)/;
 
+function matchFieldRole(rawName: string): FieldRole | undefined {
+  const lowered = rawName.trim().toLowerCase();
+  if (!lowered) return undefined;
+  const tokens = lowered.split(/[^a-z0-9\p{Script=Han}]+/u).filter(Boolean);
+  for (const [role, subs, exacts] of roleSpecs) {
+    if (role === 'head' && headExcludePattern.test(lowered)) continue;
+    if (exacts.some(tok => tokens.includes(tok)) || subs.some(word => lowered.includes(word))) return role;
+  }
+  return undefined;
+}
 function inferRolesByName(names: readonly string[], columnCount: number): RoleMap | undefined {
   const byRole = new Map<FieldRole, number>();
   names.slice(0, columnCount).forEach((name, index) => {
-    const lowered = name.trim().toLowerCase();
-    if (!lowered) return;
-    const found = roleKeywords.find(([, words]) => words.some(word => lowered.includes(word)))?.[0];
+    const found = matchFieldRole(name);
     if (found && found !== 'tags' && !byRole.has(found)) byRole.set(found, index);
   });
-  const head = byRole.get('head');
-  const gloss = byRole.get('gloss');
+  const [head, gloss, example, phonetic] = [byRole.get('head'), byRole.get('gloss'), byRole.get('example'), byRole.get('phonetic')];
   if (head === undefined || gloss === undefined) return undefined;
-  const example = byRole.get('example');
-  const phonetic = byRole.get('phonetic');
   return { head, gloss, ...(example !== undefined ? { example } : {}), ...(phonetic !== undefined ? { phonetic } : {}) };
 }
-
 function inferRolesByContent(rows: readonly (readonly string[])[]): RoleMap {
-  const width = Math.max(...rows.map(row => row.length), 1);
-  const column = (index: number) => rows.map(row => row[index] ?? '').filter(Boolean);
+  const sample = rows.slice(0, 60).map(row => row.map(cell => cleanHtml(cell).text));
+  const width = Math.max(...sample.map(row => row.length), 1);
+  const column = (index: number) => sample.map(row => row[index] ?? '').filter(Boolean);
   const isSentence = (value: string) => value.length >= 25 && (/\s/.test(value) || /[。！？]/.test(value));
-  let example: number | undefined;
-  for (let i = 1; i < width; i += 1) {
-    const values = column(i);
-    if (values.length && values.filter(isSentence).length >= Math.ceil(values.length / 2)) { example = i; break; }
-  }
-  let gloss: number | undefined;
-  for (let i = 1; i < width; i += 1) {
-    if (i !== example && column(i).length) { gloss = i; break; }
-  }
-  return { head: 0, ...(gloss !== undefined ? { gloss } : {}), ...(example !== undefined ? { example } : {}) };
+  const findCol = (pred: (vals: readonly string[]) => boolean, ...skip: (number | undefined)[]) => {
+    for (let i = 1; i < width; i += 1) {
+      if (skip.includes(i)) continue;
+      const values = column(i);
+      if (values.length && pred(values)) return i;
+    }
+    return undefined;
+  };
+  const majority = (test: (v: string) => boolean) => (vals: readonly string[]) =>
+    vals.filter(test).length >= Math.ceil(vals.length / 2);
+  const phonetic = findCol(majority(v => phoneticPattern.test(v)));
+  let example = findCol(majority(isSentence), phonetic);
+  let gloss = findCol(() => true, example, phonetic);
+  if (gloss === undefined && example !== undefined) [gloss, example] = [example, undefined];
+  return {
+    head: 0,
+    ...(gloss !== undefined ? { gloss } : {}),
+    ...(example !== undefined ? { example } : {}),
+    ...(phonetic !== undefined ? { phonetic } : {}),
+  };
 }
-
 function buildMapping(roles: RoleMap, names: readonly string[]): NonNullable<AnkiParseResult['mapping']> {
   const label = (index: number | undefined) => (index !== undefined ? names[index] || `第 ${index + 1} 列` : undefined);
   return {
@@ -540,28 +523,65 @@ function buildMapping(roles: RoleMap, names: readonly string[]): NonNullable<Ank
     ...(roles.phonetic !== undefined ? { phonetic: label(roles.phonetic)! } : {}),
   };
 }
-
 const hasHan = (text: string) => /\p{Script=Han}/u.test(text);
-
-function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly string[]): ParsedVocabEntry | undefined {
-  const cleaned = cells.map(cleanHtml);
-  const head = (cleaned[roles.head]?.text ?? '').slice(0, 200).trim();
-  if (!head) return undefined;
-  const field = (idx: number | undefined) => (idx !== undefined ? (cleaned[idx]?.text ?? '').trim() : '');
-  const gloss = field(roles.gloss);
-  const example = field(roles.example);
-  const phonetic = field(roles.phonetic);
-  const cloze = cleaned.map(item => item.cloze).find(Boolean);
-  return {
-    head, lang: hasHan(head) ? 'zh' : 'en', gloss,
-    ...(phonetic ? { phonetic: phonetic.slice(0, 120) } : {}),
-    ...(example ? { example: example.slice(0, 600) } : {}),
-    ...(cloze ? { cloze } : {}),
-    mediaKeys: [...new Set(cleaned.flatMap(item => item.mediaRefs))],
-    tags: tags.slice(0, 24),
-  };
+function trimLinesToCap(text: string, cap: number): string {
+  if (text.length <= cap) return text;
+  let out = '';
+  for (const line of text.split('\n')) {
+    const next = out ? `${out}\n${line}` : line;
+    if (next.length > cap) break;
+    out = next;
+  }
+  return (out || text.slice(0, cap)).trim();
+}
+function cleanGlossAndPhonetic(rawGloss: string, headKey: string, lang: 'en' | 'zh', existingPhonetic: string) {
+  let phonetic = existingPhonetic;
+  const lines = rawGloss.split('\n').map(l => l.trim()).filter(Boolean);
+  let start = lines.length && headKey && studyKey(lang, lines[0]!) === headKey ? 1 : 0;
+  if (start < lines.length && phoneticPattern.test(lines[start]!)) {
+    if (!phonetic) phonetic = lines[start]!;
+    start += 1;
+  }
+  return { gloss: lines.slice(start).join('\n').trim(), phonetic };
+}
+function fallbackGloss(
+  cleaned: readonly ReturnType<typeof cleanHtml>[], roles: RoleMap, lang: 'en' | 'zh', headKey: string, example: string,
+): string {
+  if (example) {
+    const lines = example.split('\n').map(l => l.trim()).filter(Boolean);
+    const chosen = (lang === 'en' ? lines.find(hasHan) : undefined) ?? lines.find(l => studyKey(lang, l) !== headKey);
+    if (chosen) return chosen;
+  }
+  for (let i = 0; i < cleaned.length; i += 1) {
+    if (i === roles.head || i === roles.gloss || i === roles.example || i === roles.phonetic) continue;
+    const text = cleaned[i]!.text.trim();
+    if (text && !phoneticPattern.test(text) && !listCodePattern.test(text) && studyKey(lang, text) !== headKey) return text;
+  }
+  return '';
 }
 
+function assembleEntry(cells: readonly string[], roles: RoleMap, tags: readonly string[]): ParsedVocabEntry | 'empty_head' | 'empty_gloss' {
+  const cleaned = cells.map(cleanHtml);
+  const head = (cleaned[roles.head]?.text ?? '').replace(/\s+/g, ' ').slice(0, 200).trim();
+  if (!head) return 'empty_head';
+  const lang: 'en' | 'zh' = hasHan(head) ? 'zh' : 'en';
+  const headKey = studyKey(lang, head);
+  const field = (idx: number | undefined) => (idx !== undefined ? (cleaned[idx]?.text ?? '').trim() : '');
+  const example = trimLinesToCap(field(roles.example), 600);
+  const parsed = cleanGlossAndPhonetic(field(roles.gloss), headKey, lang, field(roles.phonetic));
+  const gloss = trimLinesToCap(parsed.gloss || fallbackGloss(cleaned, roles, lang, headKey, example), 2000);
+  if (!gloss) return 'empty_gloss';
+  const phonetic = parsed.phonetic.replace(/\s+/g, ' ').slice(0, 120).trim();
+  const cloze = cleaned.map(item => item.cloze).find(Boolean);
+  return {
+    head, lang, gloss,
+    ...(phonetic ? { phonetic } : {}),
+    ...(example ? { example } : {}),
+    ...(cloze ? { cloze } : {}),
+    mediaKeys: [...new Set(cleaned.flatMap(item => item.mediaRefs))].slice(0, 32),
+    tags: tags.map(t => t.trim().slice(0, 64)).filter(Boolean).slice(0, 16),
+  };
+}
 function assembleBatch<T>(
   items: readonly T[],
   partsOf: (item: T) => { fields: readonly string[]; roles: RoleMap; tags: readonly string[] },
@@ -569,21 +589,21 @@ function assembleBatch<T>(
   warnings: string[],
 ) {
   const entries: ParsedVocabEntry[] = [];
-  let emptyHead = 0;
+  let [emptyHead, emptyGloss] = [0, 0];
   for (const item of items) {
     const { fields, roles, tags } = partsOf(item);
     const entry = assembleEntry(fields, roles, tags);
-    if (entry) entries.push(entry);
-    else emptyHead += 1;
+    if (entry === 'empty_head') emptyHead += 1;
+    else if (entry === 'empty_gloss') emptyGloss += 1;
+    else entries.push(entry);
   }
   if (!entries.length) fail(422, emptyMessage);
   if (emptyHead) warnings.push(`${emptyHead} 条词条缺少词头已跳过。`);
-  return { entries, emptyHead };
+  if (emptyGloss) warnings.push(`${emptyGloss} 条词条缺少释义已跳过。`);
+  return { entries, emptyHead: emptyHead + emptyGloss };
 }
-
 const mergeRank = (entry: ParsedVocabEntry) =>
   (entry.mediaKeys.some(key => audioTypes[extensionOf(key)]) ? 4 : 0) + (entry.example ? 2 : 0) + Math.min(entry.gloss.length, 400) / 1000;
-
 function mergeEntries(entries: readonly ParsedVocabEntry[]) {
   const byKey = new Map<string, ParsedVocabEntry>();
   let mergedCount = 0;
@@ -600,13 +620,12 @@ function mergeEntries(entries: readonly ParsedVocabEntry[]) {
       ...(!winner.phonetic && loser.phonetic ? { phonetic: loser.phonetic } : {}),
       ...(!winner.example && loser.example ? { example: loser.example } : {}),
       ...(!winner.cloze && loser.cloze ? { cloze: loser.cloze } : {}),
-      mediaKeys: [...new Set([...winner.mediaKeys, ...loser.mediaKeys])],
-      tags: [...new Set([...winner.tags, ...loser.tags])].slice(0, 24),
+      mediaKeys: [...new Set([...winner.mediaKeys, ...loser.mediaKeys])].slice(0, 32),
+      tags: [...new Set([...winner.tags, ...loser.tags])].slice(0, 16),
     });
   }
   return { merged: [...byKey.values()], mergedCount };
 }
-
 function finishResult(
   deckName: string, entries: readonly ParsedVocabEntry[], total: number, extraSkipped: number,
   media: readonly VocabMediaRef[], warnings: string[], mapping?: AnkiParseResult['mapping'],
@@ -617,47 +636,45 @@ function finishResult(
   if (merged.length > entriesCap) warnings.push(`词条超过 ${entriesCap} 条上限，已截断。`);
   const zhCount = capped.filter(entry => entry.lang === 'zh').length;
   return {
-    deckName: deckName.trim() || '导入词书', lang: zhCount * 2 >= capped.length ? 'zh' : 'en',
+    deckName: (deckName.trim() || '导入词书').slice(0, 200), lang: zhCount * 2 >= capped.length ? 'zh' : 'en',
     entries: capped, media, stats: { total, merged: mergedCount, skipped }, warnings,
     ...(mapping ? { mapping } : {}),
   };
 }
-
 /* ---- 媒体白名单收集 ---- */
-
+const compareZipMediaKey = (a: string, b: string) =>
+  /^\d+$/.test(a) && /^\d+$/.test(b) ? Number(a) - Number(b) : a.localeCompare(b);
 function collectMedia(
   zipBytes: Buffer, scan: readonly ZipScanEntry[], index: ReadonlyMap<string, string>,
   referenced: ReadonlySet<string>, warnings: string[],
 ): VocabMediaRef[] {
   const byZipName = new Map(scan.map(entry => [entry.name, entry]));
   const wanted = new Map<string, { logical: string; entry: ZipScanEntry }>();
-  let oversized = 0;
-  let disallowed = 0;
+  let [oversized, disallowed] = [0, 0];
   for (const logical of referenced) {
     const zipName = index.get(logical) ?? (byZipName.has(logical) ? logical : undefined);
     const entry = zipName ? byZipName.get(zipName) : undefined;
     if (!zipName || !entry) continue;
     const ext = extensionOf(logical);
-    if (!audioTypes[ext] && !imageTypes[ext]) { disallowed += 1; continue; }
-    if (entry.size > mediaFileLimit) { oversized += 1; continue; }
-    if (!wanted.has(zipName)) wanted.set(zipName, { logical, entry });
+    if (!audioTypes[ext] && !imageTypes[ext]) disallowed += 1;
+    else if (entry.size > mediaFileLimit) oversized += 1;
+    else if (!wanted.has(zipName)) wanted.set(zipName, { logical, entry });
   }
   if (oversized) warnings.push(`${oversized} 个媒体文件超过 2MB 已跳过。`);
   if (disallowed) warnings.push(`${disallowed} 个媒体文件类型不支持已跳过。`);
-  if ([...wanted.values()].reduce((sum, { entry }) => sum + entry.size, 0) > mediaTotalLimit) {
-    warnings.push('媒体总量超过 100MB，已跳过全部媒体。');
-    return [];
-  }
   if (!wanted.size) return [];
-  const selected = [...wanted.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, vocabMediaCountLimit);
-  if (wanted.size > selected.length) {
+  const sorted = [...wanted.entries()].sort((a, b) => compareZipMediaKey(a[0], b[0]));
+  const selected = sorted.slice(0, vocabMediaCountLimit);
+  if (sorted.length > selected.length)
     warnings.push(`媒体超过 ${vocabMediaCountLimit} 个上限，已保留前 ${selected.length} 个，其余安全跳过。`);
+  if (selected.reduce((sum, [, { entry }]) => sum + entry.size, 0) > mediaTotalLimit) {
+    warnings.push('选中媒体总量超过 100MB，已跳过全部媒体。');
+    return [];
   }
   const files = extractZipFiles(zipBytes, scan, new Set(selected.map(([zipName]) => zipName)), mediaFileLimit, mediaTotalLimit);
   const media: VocabMediaRef[] = [];
   const usedKeys = new Set<string>();
   for (const [zipName, { logical }] of selected) {
-    if (media.length >= vocabMediaCountLimit) break;
     const bytes = files.get(zipName);
     let key = sanitizeMediaKey(logical);
     if (!bytes?.length || !key) continue;
@@ -672,9 +689,7 @@ function collectMedia(
   }
   return media;
 }
-
 /* ---- 入口：.apkg / 文本 ---- */
-
 function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   const warnings: string[] = [];
   const scan = scanZip(bytes);
@@ -690,13 +705,13 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   const data = readCollection(sqlite);
   if (!data.notes.length) fail(422, '牌组里没有任何词条。');
   const indexNames = ['media', 'meta'].filter(name => names.has(name));
-  const indexFiles = indexNames.length ? extractZipFiles(bytes, scan, new Set(indexNames), unzipTotalLimit) : new Map<string, Buffer>();
-  const mediaIndex = indexFiles.has('media') ? parseMediaIndex(indexFiles.get('media')!, indexFiles.get('meta')) : new Map<string, string>();
+  const idxFiles = indexNames.length ? extractZipFiles(bytes, scan, new Set(indexNames), unzipTotalLimit) : new Map<string, Buffer>();
+  const mediaIndex = idxFiles.has('media') ? parseMediaIndex(idxFiles.get('media')!, idxFiles.get('meta')) : new Map<string, string>();
   const rowsByMid = new Map<string, string[][]>();
   for (const note of data.notes) {
-    let bucket = rowsByMid.get(note.mid);
-    if (!bucket) { bucket = []; rowsByMid.set(note.mid, bucket); }
-    if (bucket.length < 200) bucket.push(note.fields as string[]);
+    const bucket = rowsByMid.get(note.mid) ?? [];
+    if (!rowsByMid.has(note.mid)) rowsByMid.set(note.mid, bucket);
+    if (bucket.length < 60) bucket.push(note.fields as string[]);
   }
   const rolesCache = new Map<string, RoleMap>();
   const rolesOf = (mid: string, width: number) => {
@@ -722,48 +737,46 @@ function parseApkg(filename: string, bytes: Buffer): AnkiParseResult {
   const firstDeck = data.notes.find(note => note.deck)?.deck ?? data.fallbackDeck;
   const deckName = firstDeck ? firstDeck.split('::').pop()! : filename.replace(/\.[^.]+$/, '');
   const firstNote = data.notes.find(note => note.fields.length);
-  const mapping = firstNote ? buildMapping(rolesOf(firstNote.mid, firstNote.fields.length), data.models.get(firstNote.mid) ?? []) : undefined;
+  const firstRoles = firstNote ? rolesOf(firstNote.mid, firstNote.fields.length) : undefined;
+  const mapping = firstRoles ? buildMapping(firstRoles, data.models.get(firstNote!.mid) ?? []) : undefined;
   return finishResult(deckName, cleanedEntries, data.notes.length, emptyHead, media, warnings, mapping);
 }
-
 function parseTextImport(filename: string, bytes: Buffer): AnkiParseResult {
   const warnings: string[] = [];
   let rows = parseTextRows(decodeTextFile(bytes, warnings));
   if (!rows.length) fail(422, '文件里没有可导入的词条。');
   let headerNames: readonly string[] = [];
-  if (rows.length > 1 && looksLikeHeader(rows[0]!)) { headerNames = rows[0]!; rows = rows.slice(1); }
+  if (rows.length > 1 && looksLikeHeader(rows[0]!)) [headerNames, rows] = [rows[0]!, rows.slice(1)];
   if (!rows.length) fail(422, '文件里没有可导入的词条。');
   const width = Math.max(...rows.map(row => row.length));
   const roles = (headerNames.length ? inferRolesByName(headerNames, width) : undefined) ?? inferRolesByContent(rows);
-  const { entries, emptyHead } = assembleBatch(rows, row => ({ fields: row, roles, tags: [] }), '文件里没有可用的词条。', warnings);
-  return finishResult(filename.replace(/\.[^.]+$/, ''), entries, rows.length, emptyHead, [], warnings, buildMapping(roles, headerNames));
+  const batch = assembleBatch(rows, row => ({ fields: row, roles, tags: [] }), '文件里没有可用的词条。', warnings);
+  const mapping = buildMapping(roles, headerNames);
+  return finishResult(filename.replace(/\.[^.]+$/, ''), batch.entries, rows.length, batch.emptyHead, [], warnings, mapping);
 }
-
 export function parseVocabImport(filename: string, bytes: Buffer): AnkiParseResult {
   if (!Buffer.isBuffer(bytes) || !bytes.length) fail(400, '文件内容为空。');
-  if (bytes.length > vocabApkgFileLimit) fail(413, '文件超过 50MB 上限。');
+  if (bytes.length > vocabApkgFileLimit) fail(413, '文件超过 64MB 上限。');
   if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b) return parseApkg(filename, bytes);
   const ext = extensionOf(filename);
   if (ext === '.apkg') fail(400, '压缩包无法读取，文件可能已损坏。');
   if (ext === '.tsv' || ext === '.csv' || ext === '.txt') return parseTextImport(filename, bytes);
   fail(422, '仅支持 .apkg / .tsv / .csv / .txt 词书文件。');
 }
-
 /* ---- 宿主辅助、multipart 解析与明文暂存 ---- */
-
 export function vocabImportPreview(result: AnkiParseResult, previewToken: string) {
+  const audioKeys = new Set(result.media.filter(media => media.kind === 'audio').map(media => media.key));
   return {
     previewToken, deckName: result.deckName, lang: result.lang, warnings: result.warnings, mapping: result.mapping ?? {},
     counts: { total: result.stats.total, merged: result.stats.merged, skipped: result.stats.skipped, kept: result.entries.length },
     sample: result.entries.slice(0, 3).map(entry => ({
       head: entry.head, gloss: entry.gloss,
       ...(entry.example === undefined ? {} : { example: entry.example }),
-      hasAudio: entry.mediaKeys.some(key => result.media.some(media => media.key === key && media.kind === 'audio')),
+      hasAudio: entry.mediaKeys.some(key => audioKeys.has(key)),
       ...(entry.phonetic === undefined ? {} : { phonetic: entry.phonetic }),
     })),
   };
 }
-
 export function vocabImportMedia(input: VocabStagedImport['media']) {
   const sorted = [...input].sort((a, b) => a.key.localeCompare(b.key));
   return {
@@ -773,36 +786,31 @@ export function vocabImportMedia(input: VocabStagedImport['media']) {
     })),
   };
 }
-
 export function vocabMediaMetadata(value: unknown) {
-  const meta = value as { name?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown };
-  if (typeof meta?.name !== 'string' || typeof meta.mediaType !== 'string' || typeof meta.size !== 'number' || typeof meta.sha256 !== 'string') {
+  const m = value as { name?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown };
+  if (typeof m?.name !== 'string' || typeof m.mediaType !== 'string' || typeof m.size !== 'number' || typeof m.sha256 !== 'string')
     throw new VocabStagingError('conflict', '原件的存储归属或内容不匹配。');
-  }
-  return { name: meta.name, mediaType: meta.mediaType, size: meta.size, sha256: meta.sha256 };
+  return { name: m.name, mediaType: m.mediaType, size: m.size, sha256: m.sha256 };
 }
-
 export function vocabImportFailure(error: unknown): { status: number; message: string } | undefined {
   const typed = error as { status?: number; code?: string; message?: string };
   if (typed?.status === 400 || typed?.status === 413 || typed?.status === 422) {
     return { status: typed.status, message: typed.message ?? '导入文件无效。' };
   }
   if (typed?.code === 'missing' || typed?.code === 'conflict' || typed?.code === 'expired') {
-    return { status: typed.code === 'conflict' ? 409 : typed.code === 'expired' ? 410 : 404, message: typed.message ?? '导入暂存无效。' };
+    const status = typed.code === 'conflict' ? 409 : typed.code === 'expired' ? 410 : 404;
+    return { status, message: typed.message ?? '导入暂存无效。' };
   }
   return undefined;
 }
-
-export function safeVocabMediaKey(value: string): string | undefined {
+export const safeVocabMediaKey = (value: string): string | undefined => {
   try { return decodeURIComponent(value); } catch { return undefined; }
-}
-
+};
 export function parseMultipartFile(bytes: Buffer, contentType: string): { readonly filename: string; readonly bytes: Buffer } {
   const match = /multipart\/form-data\s*;\s*boundary=("([^"]+)"|[^;\s]+)/i.exec(contentType);
   if (!match) fail(400, '请求不是有效的 multipart 上传。');
   const boundary = Buffer.from(`--${match[2] ?? match[1]!}`, 'latin1');
-  let cursor = bytes.indexOf(boundary);
-  while (cursor >= 0) {
+  for (let cursor = bytes.indexOf(boundary); cursor >= 0; ) {
     const bodyStart = cursor + boundary.length;
     const next = bytes.indexOf(boundary, bodyStart);
     const part = bytes.subarray(bodyStart, next < 0 ? bytes.length : next);
@@ -824,18 +832,14 @@ export function parseMultipartFile(bytes: Buffer, contentType: string): { readon
   }
   fail(400, 'multipart 请求里没有 file 字段。');
 }
-
 export type VocabStagedImport = {
   readonly token: string; readonly result: Omit<AnkiParseResult, 'media' | 'mapping'>; readonly media: readonly VocabMediaRef[];
 };
-
-function stagingDir(root: string, token: string): string {
+const stagingDir = (root: string, token: string): string => {
   if (!stagingTokenPattern.test(token)) throw new VocabImportError(400, '暂存标识无效。');
   return join(root, `vocabstage-${token}`);
-}
-
+};
 const missingStaging = () => new VocabStagingError('missing', '导入暂存不存在或已过期。');
-
 export async function stageVocabStaging(root: string, result: AnkiParseResult, owner: string): Promise<string> {
   await mkdir(root, { recursive: true, mode: 0o700 });
   const token = randomBytes(16).toString('hex');
@@ -856,7 +860,6 @@ export async function stageVocabStaging(root: string, result: AnkiParseResult, o
     throw error;
   }
 }
-
 export async function readVocabStaging(root: string, token: string, owner: string): Promise<VocabStagedImport> {
   const directory = stagingDir(root, token);
   const marker = await readFile(join(directory, 'store-id'), 'utf8').catch(() => undefined);
@@ -879,22 +882,18 @@ export async function readVocabStaging(root: string, token: string, owner: strin
   }
   return { token, result, media };
 }
-
-export async function discardVocabStaging(root: string, token: string): Promise<void> {
+export const discardVocabStaging = async (root: string, token: string): Promise<void> => {
   await rm(stagingDir(root, token), { recursive: true, force: true });
-}
-
+};
 const stagingSweeps = new Set<string>();
 export async function sweepVocabStaging(root: string): Promise<void> {
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => [] as Dirent[]);
-  for (const entry of entries) {
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [] as Dirent[])) {
     if (!entry.isDirectory() || !/^vocabstage-[0-9a-f]{32}$/.test(entry.name)) continue;
     const directory = join(root, entry.name);
     const meta = jsonObject(await readFile(join(directory, 'meta.json'), 'utf8').catch(() => ''));
     if (!meta || typeof meta.expiresAt !== 'number' || Date.now() >= meta.expiresAt) await rmQuiet(directory);
   }
 }
-
 export function scheduleVocabStagingSweep(root: string) {
   if (stagingSweeps.has(root)) return;
   stagingSweeps.add(root);

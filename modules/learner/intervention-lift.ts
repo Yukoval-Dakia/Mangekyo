@@ -11,19 +11,11 @@ export type WitnessRef = { readonly id: FactId; readonly rev: Revision; readonly
 // cognition@6.1 expected accuracy for exactly that attempt context; the
 // cognitive residue r = y - p_prior removes confounding without any quiz.
 export type LiftAttemptInput = {
-  readonly submission: WitnessRef;
-  readonly occurredAt: string;
-  readonly score: number;
-  readonly pPrior: number;
+  readonly submission: WitnessRef; readonly occurredAt: string; readonly score: number; readonly pPrior: number;
 };
-
 export type LiftExposureInput = {
-  readonly exposure: WitnessRef;
-  readonly exposedAt: string;
-  readonly feedback: 'used' | 'negative';
-  readonly coExposureCount: number;
-  readonly resistanceCount?: number;
-  readonly attempts: readonly LiftAttemptInput[];
+  readonly exposure: WitnessRef; readonly exposedAt: string; readonly feedback: 'used' | 'negative';
+  readonly coExposureCount: number; readonly resistanceCount?: number; readonly attempts: readonly LiftAttemptInput[];
 };
 
 // Lane 2 — explicit prospectively frozen tasks. Unchanged acceptance contract:
@@ -33,39 +25,25 @@ export type LiftExposureInput = {
 export type ExplicitPairInput = {
   readonly intervention: WitnessRef;
   readonly deliveredAt: string;
-  readonly baseline: { readonly submission: WitnessRef; readonly occurredAt: string; readonly score: number | null; readonly independent: boolean } | null;
-  readonly posttest: { readonly submission: WitnessRef; readonly occurredAt: string; readonly score: number | null; readonly independent: boolean; readonly novelty: 'same' | 'isomorphic' | 'transfer' } | null;
+  readonly baseline: {
+    readonly submission: WitnessRef; readonly occurredAt: string; readonly score: number | null; readonly independent: boolean;
+  } | null;
+  readonly posttest: {
+    readonly submission: WitnessRef; readonly occurredAt: string; readonly score: number | null;
+    readonly independent: boolean; readonly novelty: 'same' | 'isomorphic' | 'transfer';
+  } | null;
 };
 
 export type InterventionLiftV2Input = {
-  readonly playbookId: FactId;
-  readonly version: number;
-  readonly strategyId: string;
-  readonly polarity: 'effective' | 'anti_pattern';
-  readonly asOf: string;
-  readonly episodes: readonly LiftExposureInput[];
-  readonly pairs: readonly ExplicitPairInput[];
+  readonly playbookId: FactId; readonly version: number; readonly strategyId: string;
+  readonly polarity: 'effective' | 'anti_pattern'; readonly asOf: string;
+  readonly episodes: readonly LiftExposureInput[]; readonly pairs: readonly ExplicitPairInput[];
 };
-
 export type InterventionLiftV2Summary = {
   readonly verdict: 'verified' | 'demoted' | 'stale_review' | 'inconclusive';
-  readonly muHat: number;
-  readonly probPositive: number;
-  readonly nEff: number;
-  readonly distinctDays: number;
-  readonly eligiblePairs: number;
-  readonly lastEvidenceAt: string | null;
-  readonly computedAt: string;
-  readonly reason: string;
-};
-
-export type InterventionLiftV2Outcome = {
-  readonly playbookId: FactId;
-  readonly version: number;
-  readonly strategyId: string;
-  readonly polarity: 'effective' | 'anti_pattern';
-  readonly summary: InterventionLiftV2Summary;
-  readonly verificationRefs: readonly WitnessRef[];
+  readonly muHat: number; readonly probPositive: number; readonly nEff: number;
+  readonly distinctDays: number; readonly eligiblePairs: number;
+  readonly lastEvidenceAt: string | null; readonly computedAt: string; readonly reason: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -77,32 +55,18 @@ export type InterventionLiftV2Outcome = {
 export type LiftIdentity = { playbookId: FactId; version: number; strategyId: string };
 export type VerificationRef = WitnessRef;
 export type LiftAssessment = {
-  submission: VerificationRef;
-  item: string;
-  occurredAt: string;
-  comparisonKey: string;
+  submission: VerificationRef; item: string; occurredAt: string; comparisonKey: string;
   novelty: 'same' | 'isomorphic' | 'transfer' | 'unknown';
-  independence: 'independent' | 'assisted' | 'unknown';
-  score: number | null;
+  independence: 'independent' | 'assisted' | 'unknown'; score: number | null;
 };
 export type InterventionPair = LiftIdentity & {
-  intervention: VerificationRef;
-  deliveredAt: string;
-  plannedBaselineItem: string;
-  plannedPosttestItem: string;
-  comparisonKey: string;
-  baseline: LiftAssessment | null;
-  posttest: LiftAssessment | null;
+  intervention: VerificationRef; deliveredAt: string; plannedBaselineItem: string; plannedPosttestItem: string;
+  comparisonKey: string; baseline: LiftAssessment | null; posttest: LiftAssessment | null;
 };
 export type LiftInput = LiftIdentity & { asOf: string; interventions: readonly InterventionPair[] };
 export type InterventionLift = LiftIdentity & {
-  verdict: 'positive' | 'negative' | 'inconclusive';
-  pairedMean: number;
-  interval: [number, number];
-  eligible: number;
-  unresolved: number;
-  pending: number;
-  verificationRefs: VerificationRef[];
+  verdict: 'positive' | 'negative' | 'inconclusive'; pairedMean: number; interval: [number, number];
+  eligible: number; unresolved: number; pending: number; verificationRefs: VerificationRef[];
 };
 
 export function interventionLiftKey(playbookId: string, version: number) {

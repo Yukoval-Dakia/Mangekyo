@@ -6,6 +6,7 @@ import { Message } from '../message';
 import { RelationReceipt } from '../relation-receipt';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
 import { StudyCards } from '../study-tools';
+import { ArtifactView } from '../presentation/ArtifactView';
 import { TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps';
@@ -129,12 +130,14 @@ export function PendingThreadTurn({
   chat,
   progress,
   pendingMounts,
+  steers,
   onNavigate,
 }: {
   variant: ThreadVariant;
   chat: ReturnType<typeof useConversation>;
   progress: string;
   pendingMounts: readonly ArtifactSnapshotV1[];
+  steers?: readonly { readonly id: string; readonly text: string }[] | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
   return (
@@ -150,8 +153,37 @@ export function PendingThreadTurn({
         ))}
       <article className={threadClass(variant, 'reply')}>
         <AgentThinkingSteps chat={chat} progress={progress} />
+        {!!steers?.length && (
+          <div className="companion-steer-feed" role="status" aria-label="已发出的中途插话">
+            {steers.map(item => (
+              <p key={item.id} className="companion-steer-note">
+                <strong>中途插话已送达：</strong>
+                {item.text}
+              </p>
+            ))}
+          </div>
+        )}
         {chat.streamingReply && <Message text={chat.streamingReply} streaming onNavigate={onNavigate} />}
-        {pendingMounts.length > 0 && <TurnArtifacts mounts={[...pendingMounts]} apply={chat.applySnapshot} live />}
+        {pendingMounts.length > 0 ? (
+          <TurnArtifacts mounts={[...pendingMounts]} apply={chat.applySnapshot} live />
+        ) : chat.liveArtifactPreviews.length > 0 ? (
+          <div className="live-artifact-previews" aria-live="polite">
+            {chat.liveArtifactPreviews.map(preview => {
+              const safeMountId = `preview_${preview.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}`;
+              return (
+                <div key={preview.id} className="turn-artifact turn-artifact--demo turn-artifact--streaming">
+                  <ArtifactView
+                    view={{ ...preview.view, streamingState: preview.view.streamingState ?? 'streaming' }}
+                    mount={{ mountId: safeMountId, stateRev: 0 }}
+                    sessionId={chat.sessionId ?? undefined}
+                    readOnly={false}
+                    onAction={() => {}}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
       </article>
     </li>
   );

@@ -94,3 +94,16 @@ it('MAN-7 离线刷卡快照刷新 0 丢失 + stoppingLine 温和早停', async 
   expect(restored?.progress.get('mitigate')?.outcome).toBe('correct');
   expect(resolveMemorizeStoppingLine(undefined, restored?.recentAttempts)).toMatchObject({ stopRecommended: true, fatigueEarlyStop: true, reason: 'fatigue_early_stop' });
 });
+
+it('MAN-49: 64MB 词书上传上限校验与错因微卡 conceptId/dripId 透传', async () => {
+  const { VOCAB_IMPORT_MAX_BYTES, previewVocabImport } = await import('./api');
+  expect(VOCAB_IMPORT_MAX_BYTES).toBe(64 * 1024 * 1024);
+  const oversized = { name: 'huge.apkg', size: VOCAB_IMPORT_MAX_BYTES + 1 } as File;
+  await expect(previewVocabImport(oversized)).rejects.toThrow('64MB');
+  const dialogSrc = (await import('./AnkiImportDialog.tsx?raw')).default as string;
+  expect(dialogSrc).toContain('VOCAB_IMPORT_MAX_BYTES');
+  expect(dialogSrc).toContain('64MB');
+  const hookSrc = (await import('./useMemorizeSession.ts?raw')).default as string;
+  expect(hookSrc).toContain('current.conceptId');
+  expect(hookSrc).toContain('current.dripId');
+});

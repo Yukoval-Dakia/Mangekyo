@@ -1,6 +1,7 @@
 import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
+import type { ItemPacing } from '../workbook-pacing.ts';
 import type {
-  AppealView, AttachmentReceipt, AttachmentScope, DualBacktraceResult, L0Source, NearMissVerifyResult,
+  AppealView, AttachmentReceipt, AttachmentScope, CodePublicSampleResult, DualBacktraceResult, L0Source, NearMissVerifyResult,
   OwnWordsConceptWitness, PreSubmitPitfall, QuestionAttachmentsPayload, SelfEvaluationVerdict,
   SelfEvaluationView, TakeawayReview, WorkbookReviewActions, WorkbookV2Detail,
 } from './types.ts';
@@ -80,7 +81,14 @@ export type SubmitAttemptBody = {
   questionAttachments?: QuestionAttachmentsPayload;
   confidence?: Record<string, number>;
   paperRev?: number;
-  preSubmitRevisions?: readonly { readonly draftRequestId: string; readonly paperRev: number; readonly itemId: string; readonly originalAnswer: string | readonly unknown[] | null }[];
+  effectiveDurationMs?: number;
+  pacing?: ItemPacing;
+  preSubmitRevisions?: readonly {
+    readonly draftRequestId: string;
+    readonly paperRev: number;
+    readonly itemId: string;
+    readonly originalAnswer: string | readonly unknown[] | null;
+  }[];
   assessmentConsent?: 'send-question-answer-rubric' | string[];
 };
 export function submitAttempt(paperId: string, body: SubmitAttemptBody) {
@@ -88,6 +96,9 @@ export function submitAttempt(paperId: string, body: SubmitAttemptBody) {
 }
 export function loadPreSubmitPitfalls(paperId: string, signal?: AbortSignal) {
   return getNoStore<readonly PreSubmitPitfall[]>(paperPath(paperId, '/pre-submit-pitfalls'), signal);
+}
+export function runCodePublicSample(paperId: string, itemId: string, body: { answer: string }) {
+  return post<CodePublicSampleResult>(paperPath(paperId, `/items/${enc(itemId)}/code-sample-run`), body);
 }
 
 export function assessRubric(

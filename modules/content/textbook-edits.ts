@@ -3,21 +3,9 @@ import { pushMapValue } from './views/content-guard.ts';
 import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './views/parse.ts';
 import { textbookUpdateSource, type TextbookUpdateSource } from './views/asset-contract.ts';
 import {
-  checkTextbookBasis,
-  checkTextbookTree,
-  locateTextbookBlock,
-  mergeTextbookBasis,
-  parseTextbookBasis,
-  parseTextbookBlockBody,
-  parseTextbookPage,
-  requireTextbookBodyBasis,
-  textbookPageFrom,
-  verifyTextbookBodyReference,
-  type TextbookBasis,
-  type TextbookBlock,
-  type TextbookBlockBody,
-  type TextbookPage,
-  type TextbookReadContext,
+  checkTextbookBasis, checkTextbookTree, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
+  parseTextbookBlockBody, parseTextbookPage, requireTextbookBodyBasis, textbookPageFrom, verifyTextbookBodyReference,
+  type TextbookBasis, type TextbookBlock, type TextbookBlockBody, type TextbookPage, type TextbookReadContext,
 } from './views/textbook-page.ts';
 
 type BlockPlacement = { readonly parentId: string | null; readonly beforeId: string | null };

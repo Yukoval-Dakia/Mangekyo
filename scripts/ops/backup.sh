@@ -4,12 +4,15 @@
 # 产物：带时间戳的归档目录 <backup-root>/<UTC时间戳>/，内含：
 #   - database.dump      pg_dump --format=custom（指定 schema）
 #   - blobs.tar.gz       原件/Blob 目录打包
-#   - manifest.json      schema 版本/迁移水位、文件校验和、备份时间
+#   - config.tar.gz      配置目录（含 /vol/config 与其中加密 vault/，权限 600）
+#   - vault.tar.gz       独立加密凭据库目录打包（如有，权限 600）
+#   - manifest.json      schema 版本/迁移水位、D06 删除水位与墓碑摘要、文件校验和、备份时间
 #   - SHA256SUMS         全部产物校验和
 #
 # 用法：
 #   scripts/ops/backup.sh --schema mangekyo_studio \
 #     (--blob-dir /data/intake | --blob-volume mangekyo_intakedata) \
+#     [--config-dir /data/config] [--vault-dir /data/vault] \
 #     (--env-file deploy/.env | --database-url postgresql://user:pass@host:port/db) \
 #     --backup-root /backups
 #
@@ -18,7 +21,10 @@
 #   --env-file PATH      读取 Compose .env 文件（只读解析，支持 POSTGRES_*/PG*/MANGEKYO_DATABASE_URL；其中 MANGEKYO_DATABASE_URL 最高优先；与 --database-url 互斥）
 #   --database-url URL   PostgreSQL 连接串（与 --env-file 互斥；最高优先；manifest 中密码自动脱敏）
 #   --blob-dir PATH      原件/Blob 根目录（可选；与 --blob-volume 互斥；不存在则跳过）
-#   --blob-volume NAME   原件/Blob Docker 命名卷（可选；与 --blob-dir 互斥；卷内 /intake 不存在则跳过）
+#   --blob-volume NAME   原件/Blob Docker 命名卷（可选；与 --blob-dir 互斥；自动包含 /vol/intake、/vol/config 与加密 vault/）
+#   --config-dir PATH    宿主机配置目录（可选，含 provider.json / workspace-access.json / vault/）
+#   --vault-dir PATH     宿主机独立加密凭据库目录（可选，独立于 --config-dir 时使用）
+#   --d06-fence PATH     独立 D06 防回退水位凭据路径（默认 <backup-root>/.d06-fence.json）
 #   --backup-root PATH   备份根目录（默认 ./backups）
 #   --keep N             保留最近 N 份归档，超出删除最旧（默认 30，0=不清理）
 #   --pg-dump PATH       pg_dump 可执行文件（默认自动探测）
@@ -46,6 +52,9 @@ BLOB_DIR=""
 BLOB_VOLUME=""
 BLOB_DIR_SET=0
 BLOB_VOLUME_SET=0
+CONFIG_DIR="${MANGEKYO_CONFIG_DIR:-}"
+VAULT_DIR="${MANGEKYO_VAULT_DIR:-}"
+D06_FENCE_FILE="${MANGEKYO_D06_FENCE:-}"
 BACKUP_ROOT="./backups"
 KEEP=30
 PG_DUMP=""
@@ -404,6 +413,9 @@ while [[ $# -gt 0 ]]; do
     --env-file) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; ENV_FILE="$2"; ENV_FILE_SET=1; shift 2 ;;
     --blob-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; BLOB_DIR="$2"; BLOB_DIR_SET=1; shift 2 ;;
     --blob-volume) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; BLOB_VOLUME="$2"; BLOB_VOLUME_SET=1; shift 2 ;;
+    --config-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; CONFIG_DIR="$2"; shift 2 ;;
+    --vault-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; VAULT_DIR="$2"; shift 2 ;;
+    --d06-fence) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; D06_FENCE_FILE="$2"; shift 2 ;;
     --backup-root) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; BACKUP_ROOT="$2"; shift 2 ;;
     --keep) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; KEEP="$2"; shift 2 ;;
     --pg-dump) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; PG_DUMP="$2"; shift 2 ;;
@@ -495,8 +507,11 @@ fi
 [[ -s "${DUMP_FILE}" ]] || die "pg_dump 输出为空"
 log "数据库 dump 完成：$(du -h "${DUMP_FILE}" | cut -f1)"
 
-# 2. Blob/原件目录或 Docker 卷打包
+# 2. Blob/原件、配置（/vol/config）与加密凭据库（vault/）打包
 BLOB_ARCHIVE=""
+CONFIG_ARCHIVE=""
+VAULT_ARCHIVE=""
+VAULT_IN_CONFIG=0
 if [[ -n "${BLOB_VOLUME}" ]]; then
   docker volume inspect "${BLOB_VOLUME}" >/dev/null 2>&1 || die "Docker 卷不存在：${BLOB_VOLUME}"
   set +e
@@ -513,6 +528,37 @@ if [[ -n "${BLOB_VOLUME}" ]]; then
   else
     die "无法探测 Docker 卷 ${BLOB_VOLUME}/intake（docker run 退出码 ${blob_probe_status}）"
   fi
+  set +e
+  docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/config || exit 42'
+  config_probe_status=$?
+  set -e
+  if [[ "${config_probe_status}" -eq 0 ]]; then
+    CONFIG_ARCHIVE="${ARCHIVE_DIR}/config.tar.gz"
+    log "打包 Docker 卷 ${BLOB_VOLUME}/config（含加密 vault/）…"
+    (umask 077 && docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" tar -czpf - -C /vol/config . > "${CONFIG_ARCHIVE}")
+    chmod 600 "${CONFIG_ARCHIVE}"
+    if docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/config/vault' >/dev/null 2>&1; then
+      VAULT_IN_CONFIG=1
+    fi
+    log "配置打包完成：$(du -h "${CONFIG_ARCHIVE}" | cut -f1)"
+  elif [[ "${config_probe_status}" -eq 42 ]]; then
+    log "警告：Docker 卷 ${BLOB_VOLUME}/config 不存在，跳过。"
+  else
+    die "无法探测 Docker 卷 ${BLOB_VOLUME}/config（docker run 退出码 ${config_probe_status}）"
+  fi
+  set +e
+  docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/vault || exit 42'
+  vault_probe_status=$?
+  set -e
+  if [[ "${vault_probe_status}" -eq 0 ]]; then
+    VAULT_ARCHIVE="${ARCHIVE_DIR}/vault.tar.gz"
+    log "打包 Docker 卷独立加密凭据库 ${BLOB_VOLUME}/vault …"
+    (umask 077 && docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" tar -czpf - -C /vol/vault . > "${VAULT_ARCHIVE}")
+    chmod 600 "${VAULT_ARCHIVE}"
+    log "Vault 打包完成：$(du -h "${VAULT_ARCHIVE}" | cut -f1)"
+  elif [[ "${vault_probe_status}" -ne 42 ]]; then
+    die "无法探测 Docker 卷 ${BLOB_VOLUME}/vault（docker run 退出码 ${vault_probe_status}）"
+  fi
 elif [[ -n "${BLOB_DIR}" && -d "${BLOB_DIR}" ]]; then
   BLOB_ARCHIVE="${ARCHIVE_DIR}/blobs.tar.gz"
   log "打包原件目录 ${BLOB_DIR} …"
@@ -523,47 +569,88 @@ elif [[ -n "${BLOB_DIR}" ]]; then
   log "警告：blob 目录不存在，跳过：${BLOB_DIR}"
 fi
 
-# 3. 收集 schema 版本/迁移水位
-# 与 pg_dump 共用同一执行通道（USE_DOCKER_PG）：docker 模式一律走
-# docker exec <PG_CONTAINER> psql，本机模式优先本机 psql、无则回退探测容器。
-SCHEMA_VERSION=""
-if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
-  if [[ -z "${PG_CONTAINER}" ]]; then
-    PG_CONTAINER="$(detect_pg_container || true)"
-  fi
-  if [[ -n "${PG_CONTAINER}" ]]; then
-    SCHEMA_VERSION="$(PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
-      psql -tAc "SELECT max(version) FROM ${SCHEMA}.kernel_schema_migrations" \
-      -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null || true)"
-  fi
-elif command -v psql >/dev/null 2>&1; then
-  SCHEMA_VERSION="$(run_local_pg psql -tAc "SELECT max(version) FROM ${SCHEMA}.kernel_schema_migrations" 2>/dev/null || true)"
-else
-  # 本机无 psql：尝试探测容器（pg_dump 探测阶段可能已填充）。
-  if [[ -z "${PG_CONTAINER}" ]]; then
-    PG_CONTAINER="$(detect_pg_container || true)"
-  fi
-  if [[ -n "${PG_CONTAINER}" ]]; then
-    SCHEMA_VERSION="$(PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
-      psql -tAc "SELECT max(version) FROM ${SCHEMA}.kernel_schema_migrations" \
-      -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null || true)"
+if [[ -z "${BLOB_VOLUME}" && -n "${CONFIG_DIR}" ]]; then
+  if [[ -d "${CONFIG_DIR}" ]]; then
+    CONFIG_ARCHIVE="${ARCHIVE_DIR}/config.tar.gz"
+    log "打包配置目录 ${CONFIG_DIR} …"
+    (umask 077 && tar -czpf "${CONFIG_ARCHIVE}" -C "${CONFIG_DIR}" .)
+    chmod 600 "${CONFIG_ARCHIVE}"
+    [[ -d "${CONFIG_DIR}/vault" ]] && VAULT_IN_CONFIG=1
+    log "配置打包完成：$(du -h "${CONFIG_ARCHIVE}" | cut -f1)"
+  else
+    log "警告：配置目录不存在，跳过：${CONFIG_DIR}"
   fi
 fi
+
+if [[ -z "${BLOB_VOLUME}" && -n "${VAULT_DIR}" ]]; then
+  if [[ -d "${VAULT_DIR}" ]]; then
+    VAULT_ARCHIVE="${ARCHIVE_DIR}/vault.tar.gz"
+    log "打包加密凭据库目录 ${VAULT_DIR} …"
+    (umask 077 && tar -czpf "${VAULT_ARCHIVE}" -C "${VAULT_DIR}" .)
+    chmod 600 "${VAULT_ARCHIVE}"
+    log "Vault 打包完成：$(du -h "${VAULT_ARCHIVE}" | cut -f1)"
+  else
+    log "警告：加密凭据库目录不存在，跳过：${VAULT_DIR}"
+  fi
+fi
+
+# 3. 收集 schema 版本/迁移水位与 D06 删除水位/墓碑状态
+# 与 pg_dump 共用同一执行通道（USE_DOCKER_PG）：docker 模式一律走
+# docker exec <PG_CONTAINER> psql，本机模式优先本机 psql、无则回退探测容器。
+run_psql_query() {
+  local sql="$1"
+  if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
+    [[ -n "${PG_CONTAINER}" ]] || PG_CONTAINER="$(detect_pg_container || true)"
+    [[ -n "${PG_CONTAINER}" ]] || return 1
+    PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
+      psql -tAc "${sql}" -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null
+  elif command -v psql >/dev/null 2>&1; then
+    run_local_pg psql -tAc "${sql}" 2>/dev/null
+  else
+    [[ -n "${PG_CONTAINER}" ]] || PG_CONTAINER="$(detect_pg_container || true)"
+    [[ -n "${PG_CONTAINER}" ]] || return 1
+    PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
+      psql -tAc "${sql}" -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null
+  fi
+}
+
+SCHEMA_VERSION="$(run_psql_query "SELECT max(version) FROM ${SCHEMA}.kernel_schema_migrations" || true)"
 SCHEMA_VERSION="$(printf '%s' "${SCHEMA_VERSION}" | tr -d '[:space:]')"
 if ! [[ "${SCHEMA_VERSION}" =~ ^[0-9]+$ ]]; then
   SCHEMA_VERSION=""
 fi
 MIGRATION_WATERMARK="${SCHEMA_VERSION}"
 
-# 4. 生成 manifest.json
+D06_VERIFIED=0
+D06_WATERMARK="0"
+D06_TOMBSTONE_COUNT="0"
+D06_TOMBSTONES_RAW=""
+has_d06_tables="$(run_psql_query "SELECT count(*) FROM information_schema.tables WHERE table_schema='${SCHEMA}' AND table_name IN ('tombstones','erasure_requests')" || true)"
+has_d06_tables="$(printf '%s' "${has_d06_tables}" | tr -d '[:space:]')"
+if [[ "${has_d06_tables}" == "2" ]]; then
+  D06_VERIFIED=1
+  D06_WATERMARK="$(run_psql_query "SELECT GREATEST(COALESCE((SELECT max(generation) FROM ${SCHEMA}.erasure_requests),0), COALESCE((SELECT max(generation) FROM ${SCHEMA}.tombstones),0))" || true)"
+  D06_WATERMARK="$(printf '%s' "${D06_WATERMARK}" | tr -d '[:space:]')"
+  [[ "${D06_WATERMARK}" =~ ^[0-9]+$ ]] || D06_WATERMARK="0"
+  D06_TOMBSTONE_COUNT="$(run_psql_query "SELECT count(*) FROM ${SCHEMA}.tombstones" || true)"
+  D06_TOMBSTONE_COUNT="$(printf '%s' "${D06_TOMBSTONE_COUNT}" | tr -d '[:space:]')"
+  [[ "${D06_TOMBSTONE_COUNT}" =~ ^[0-9]+$ ]] || D06_TOMBSTONE_COUNT="0"
+  D06_TOMBSTONES_RAW="$(run_psql_query "SELECT learner_id || '|' || kind || '|' || id || '|' || generation::text FROM ${SCHEMA}.tombstones ORDER BY learner_id, kind, id, generation" || true)"
+  log "D06 删除水位：${D06_WATERMARK}，墓碑数：${D06_TOMBSTONE_COUNT}"
+fi
+
+# 4. 生成 manifest.json 并单调更新独立 D06 防回退凭据
 # 用 python3 json.dump 序列化：路径/密码含引号、反斜杠、空格等特殊字符时
 # 不会产生非法 JSON；非 ASCII 文案（retention.note）保持 UTF-8 原样。
 MANIFEST="${ARCHIVE_DIR}/manifest.json"
 DUMP_SHA256="$(sha256_file "${DUMP_FILE}")"
 BLOB_SHA256=""
-if [[ -n "${BLOB_ARCHIVE}" ]]; then
-  BLOB_SHA256="$(sha256_file "${BLOB_ARCHIVE}")"
-fi
+CONFIG_SHA256=""
+VAULT_SHA256=""
+[[ -n "${BLOB_ARCHIVE}" ]] && BLOB_SHA256="$(sha256_file "${BLOB_ARCHIVE}")"
+[[ -n "${CONFIG_ARCHIVE}" ]] && CONFIG_SHA256="$(sha256_file "${CONFIG_ARCHIVE}")"
+[[ -n "${VAULT_ARCHIVE}" ]] && VAULT_SHA256="$(sha256_file "${VAULT_ARCHIVE}")"
+[[ -n "${D06_FENCE_FILE}" ]] || D06_FENCE_FILE="${BACKUP_ROOT}/.d06-fence.json"
 MANIFEST_PATH="${MANIFEST}" \
 TIMESTAMP="${TIMESTAMP}" \
 SCHEMA="${SCHEMA}" \
@@ -574,11 +661,23 @@ DUMP_FILE="${DUMP_FILE}" \
 DUMP_SHA256="${DUMP_SHA256}" \
 BLOB_ARCHIVE="${BLOB_ARCHIVE}" \
 BLOB_SHA256="${BLOB_SHA256}" \
+CONFIG_ARCHIVE="${CONFIG_ARCHIVE}" \
+CONFIG_SHA256="${CONFIG_SHA256}" \
+VAULT_ARCHIVE="${VAULT_ARCHIVE}" \
+VAULT_SHA256="${VAULT_SHA256}" \
+VAULT_IN_CONFIG="${VAULT_IN_CONFIG}" \
 BLOB_DIR="${BLOB_DIR:-}" \
 BLOB_VOLUME="${BLOB_VOLUME:-}" \
+CONFIG_DIR="${CONFIG_DIR:-}" \
+VAULT_DIR="${VAULT_DIR:-}" \
+D06_VERIFIED="${D06_VERIFIED}" \
+D06_WATERMARK="${D06_WATERMARK}" \
+D06_TOMBSTONE_COUNT="${D06_TOMBSTONE_COUNT}" \
+D06_TOMBSTONES_RAW="${D06_TOMBSTONES_RAW}" \
+D06_FENCE_FILE="${D06_FENCE_FILE}" \
 KEEP="${KEEP}" \
 python3 - <<'PY'
-import json, os
+import hashlib, json, os
 
 def _int_or_none(value):
     value = value.strip()
@@ -590,11 +689,27 @@ files = {
         "size": os.path.getsize(os.environ["DUMP_FILE"]),
     }
 }
-if os.environ["BLOB_ARCHIVE"]:
-    files["blobs.tar.gz"] = {
-        "sha256": os.environ["BLOB_SHA256"],
-        "size": os.path.getsize(os.environ["BLOB_ARCHIVE"]),
-    }
+for key, path_env, sha_env in (
+    ("blobs.tar.gz", "BLOB_ARCHIVE", "BLOB_SHA256"),
+    ("config.tar.gz", "CONFIG_ARCHIVE", "CONFIG_SHA256"),
+    ("vault.tar.gz", "VAULT_ARCHIVE", "VAULT_SHA256"),
+):
+    archive_path = os.environ[path_env]
+    if archive_path:
+        files[key] = {
+            "sha256": os.environ[sha_env],
+            "size": os.path.getsize(archive_path),
+        }
+
+d06_verified = os.environ["D06_VERIFIED"] == "1"
+tombstone_lines = [line.strip() for line in os.environ["D06_TOMBSTONES_RAW"].splitlines() if line.strip()]
+tombstone_ids = []
+for line in tombstone_lines:
+    parts = line.split("|")
+    if len(parts) >= 4:
+        tombstone_ids.append(f"{parts[0]}:{parts[1]}:{parts[2]}")
+tombstone_digest = hashlib.sha256("\n".join(tombstone_lines).encode("utf-8")).hexdigest() if d06_verified else None
+vault_included = bool(os.environ["VAULT_ARCHIVE"]) or os.environ["VAULT_IN_CONFIG"] == "1"
 
 manifest = {
     "format": "mangekyo-backup-v1",
@@ -606,22 +721,65 @@ manifest = {
     "files": files,
     "blobDir": os.environ["BLOB_DIR"],
     "blobVolume": os.environ["BLOB_VOLUME"],
+    "configDir": os.environ["CONFIG_DIR"],
+    "vaultDir": os.environ["VAULT_DIR"],
+    "vaultIncluded": vault_included,
+    "d06": {
+        "verified": d06_verified,
+        "deletionWatermark": os.environ["D06_WATERMARK"] if d06_verified else None,
+        "tombstoneCount": int(os.environ["D06_TOMBSTONE_COUNT"]) if d06_verified else None,
+        "tombstoneDigest": tombstone_digest,
+        "tombstoneIds": tombstone_ids if d06_verified else [],
+    },
     "retention": {
         "keep": int(os.environ["KEEP"]),
-        "note": "备份含用户原件与学习记录；已离线备份的副本在擦除后标为 unverified，需用户自行清理旧离线归档（D06）",
+        "note": "备份含用户原件、配置与加密凭据库；已离线备份的副本在擦除后标为 unverified，恢复前须校验 D06 删除水位与墓碑防复活（D06）",
     },
 }
 with open(os.environ["MANIFEST_PATH"], "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, ensure_ascii=False, indent=2)
     fh.write("\n")
+
+fence_path = os.environ["D06_FENCE_FILE"]
+if d06_verified and fence_path:
+    prev = {}
+    try:
+        with open(fence_path, "r", encoding="utf-8") as fh:
+            prev = json.load(fh)
+    except Exception:
+        prev = {}
+    schema = os.environ["SCHEMA"]
+    schemas = prev.get("schemas") if isinstance(prev.get("schemas"), dict) else {}
+    cur = schemas.get(schema) if isinstance(schemas.get(schema), dict) else {}
+    prev_wm = int(str(cur.get("deletionWatermark", "0"))) if str(cur.get("deletionWatermark", "0")).isdigit() else 0
+    new_wm = int(os.environ["D06_WATERMARK"])
+    prev_cnt = int(cur.get("tombstoneCount", 0)) if isinstance(cur.get("tombstoneCount"), int) else 0
+    new_cnt = int(os.environ["D06_TOMBSTONE_COUNT"])
+    merged_ids = sorted(set(cur.get("tombstoneIds", [])) | set(tombstone_ids))
+    schemas[schema] = {
+        "deletionWatermark": str(max(prev_wm, new_wm)),
+        "tombstoneCount": max(prev_cnt, new_cnt, len(merged_ids)),
+        "tombstoneIds": merged_ids,
+        "updatedAt": os.environ["TIMESTAMP"],
+    }
+    fence_dir = os.path.dirname(os.path.abspath(fence_path))
+    os.makedirs(fence_dir, exist_ok=True)
+    tmp_path = fence_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1, "schemas": schemas}, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, fence_path)
 PY
 
 # 5. SHA256SUMS
 # 双兼容生成：macOS shasum 与 Linux sha256sum 输出同为 <hash>  <file>，均可被 -c 校验。
 cd "${ARCHIVE_DIR}"
 : > SHA256SUMS
-for sum_file in database.dump $(if [[ -f blobs.tar.gz ]]; then echo blobs.tar.gz; fi) manifest.json; do
-  printf '%s  %s\n' "$(sha256_file "${sum_file}")" "${sum_file}" >> SHA256SUMS
+for sum_file in database.dump blobs.tar.gz config.tar.gz vault.tar.gz manifest.json; do
+  if [[ -f "${sum_file}" ]]; then
+    printf '%s  %s\n' "$(sha256_file "${sum_file}")" "${sum_file}" >> SHA256SUMS
+  fi
 done
 cd - >/dev/null
 

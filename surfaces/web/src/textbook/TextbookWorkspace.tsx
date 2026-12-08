@@ -5,7 +5,7 @@ import { Disclosure } from '../ui/Disclosure';
 import { BlockTree, BodyView, Fields, blockNames, newBodies } from './blocks.tsx';
 import { fromHash, link, type Address, type Block, type Edit } from './contract.ts';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
-import { blockTitle, outline } from './outline.ts';
+import { blockTitle, outline, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
 import {
   openReadingAid,
@@ -68,8 +68,9 @@ export function TextbookWorkspace({ pages }: { pages: PageRef[] }) {
 }
 
 function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
-  const { page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, stage, abandon, rebase, reread } =
-    useEditor(address);
+  const {
+    page, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo, save, quickCommit, stage, abandon, rebase, reread,
+  } = useEditor(address);
   const { id } = address;
   const [minefieldMode, setMinefieldMode] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
@@ -100,6 +101,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     return t ? blockTitle(t.body).slice(0, 24) : key;
   };
   const editable = !pinned && ready && !draft;
+  const calmShield = Boolean(page?.preExamCalmShield || page?.elastic?.suppressDiffs);
   const invalid =
     edit &&
     edit.kind !== 'move' &&
@@ -111,9 +113,11 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         .entries.slice(0, 24)
         .map(({ block: b, depth }) => {
           const st = page.pulse?.initial.get(b.id)?.[0]?.state;
+          const entry = tocEntryText(b.body);
           return {
             id: 'tb-' + b.id,
-            title: blockTitle(b.body).slice(0, 36),
+            title: entry.title,
+            ...(entry.isFormula ? { isFormula: true } : {}),
             depth,
             ...(st && st !== 'unknown' ? { retention: STATE_RETENTION[st] } : {}),
           };
@@ -135,6 +139,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       editable={editable}
       pinned={pinned}
       stage={start}
+      onQuickCommit={quickCommit}
+      busy={busy}
       expandAll={expandAll}
       {...(compare
         ? {
@@ -164,8 +170,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         data-ask-scope=""
         data-page-rev={page?.rev}
         data-reading-source={id}
+        data-narrow={narrow || undefined}
         style={{
-          maxWidth: narrow ? '680px' : undefined,
           fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined,
         }}
       >
@@ -187,7 +193,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             {page.purpose?.some(v => v === 'teaching' || v === 'all') ? (
               <RecordQuestionLink kind="page" record={page} />
             ) : (
-              <p className="field-help">尚未进入伴学范围。可在「学习设置 → 访问与授权」统一核对学习记录开放状态。</p>
+              <p className="field-help">尚未进入伴学范围。可在「学习设置 → 模型配置」或「我 → 控制与隐私」统一核对学习记录开放状态。</p>
             )}
             <button type="button" aria-pressed={minefieldMode} onClick={() => setMinefieldMode(v => !v)}>
               {minefieldMode ? '退出 5 秒雷区视图' : '考前 5 秒雷区视图'}
@@ -321,7 +327,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         ) : (
           blocks
         )}
-        {page && <PageProposals key={page.id} id={page.id} />}
+        {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
         {page && (
           <Disclosure className="tb-receipt" summary={`页面版本与授权回执 · v${page.rev}`}>
             <p>

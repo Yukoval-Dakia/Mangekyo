@@ -1,53 +1,28 @@
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  factId,
-  isFactUnavailable,
-  listFactIds,
-  listRevisionProvenance,
-  parseManifest,
-  type CriterionObservationV2,
-  type EvidenceEventV1,
-  type FactId,
-  type FactSnapshot,
-  type Revision,
-  type Tick,
+  factId, isFactUnavailable, listFactIds, listRevisionProvenance, parseManifest,
+  type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import type { FormalAssessmentValue } from './views/assessment-values.ts';
 import {
-  factBirthTick,
-  mountedWorkbookItemProcess,
-  readActivitySubmissionBirth,
-  readControlledWorkbookHelp,
-  type ActivityEvidenceReadScope,
-  type ActivityFactReader,
-  type WorkbookItemHelpProcess,
+  factBirthTick, mountedWorkbookItemProcess, readActivitySubmissionBirth, readControlledWorkbookHelp,
+  type ActivityEvidenceReadScope, type ActivityFactReader, type WorkbookItemHelpProcess,
 } from './evidence-read.ts';
 import { reopenControlledHelpBasis } from './help-exposure-values.ts';
 import { querySlotDerivations } from './learning-attempt-read.ts';
 import {
-  issuedPosttestPaper,
-  posttestIssuance,
-  posttestIssuanceType,
-  posttestSubmissionType,
-  retentionPaperType,
-  workbookRetentionTarget,
+  issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType,
+  retentionPaperType, workbookRetentionTarget,
 } from './views/retention-posttest.ts';
 import { asReadTx, factRefMeta, isDenialReason, openFactOrNull, optionalRecord, pushToMap, tryOr } from './validation.ts';
 import type { ActivityEvidenceObservation } from './views/evidence.ts';
 import { matchingRubricAssessment, sameAssessmentRef } from './workbook-assessment-values.ts';
 import {
-  sameWorkbookJson,
-  workbookAttempt,
-  workbookAttemptType,
-  workbookFormalAssessmentType,
-  workbookPaper,
-  workbookPaperType,
-  workbookRubricAssessment,
-  workbookRubricAssessmentType,
-  type WorkbookQuestion,
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType,
+  workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookQuestion,
 } from './views/workbook-values.ts';
 
 export type ConceptEvidenceRow = {

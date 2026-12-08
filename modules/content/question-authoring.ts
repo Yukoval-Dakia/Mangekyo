@@ -4,19 +4,7 @@ import { isExtendedQuestionEvaluator, validateExtendedQuestionCriterion } from '
 import { parseEdgeWrite, spoilsNextValues, variantRelations } from './views/knowledge-edge.ts';
 import { contentStableId } from './views/knowledge-entity.ts';
 import {
-  charBigramJaccard,
-  compact,
-  dedupeBy,
-  fields,
-  isPlainObject,
-  key,
-  opt,
-  record,
-  revision,
-  safeSlice,
-  text,
-  tick,
-  ulidPattern,
+  charBigramJaccard, compact, dedupeBy, fields, isPlainObject, key, opt, record, revision, safeSlice, text, tick, ulidPattern,
 } from './views/parse.ts';
 import { questionTagKey, validateQuestionMetaReferences } from './views/question-state.ts';
 import { parseQuestionMetaProposal, parseQuestionWrite } from './views/question-writes.ts';
@@ -331,45 +319,32 @@ export function buildAuthoredQuestionMetaProposal(
     invalid('discriminator', '变式后的两种预测必须分离。');
   }
   const tags: {
-    kind: string;
-    term: string;
-    scope: string;
-    source_ref: string;
+    kind: string; term: string; scope: string; source_ref: string;
     contrast?: { change: string; before: string; after: [string, string] };
   }[] = [
     ...(options.concepts ?? []).map(c => ({
-      kind: 'target_skill',
-      term: safeSlice(c.title?.trim() || c.id, 64),
-      scope: '本题考查目标',
-      source_ref: promptSourceRef,
+      kind: 'target_skill', term: safeSlice(c.title?.trim() || c.id, 64), scope: '本题考查目标', source_ref: promptSourceRef,
     })),
-    ...(disc
-      ? [
-          {
-            kind: 'discriminator',
-            term: disc.term?.trim() || '最小条件辨别',
-            scope: safeSlice(disc.scope?.trim() || '辨别条件改变前后的预测', 240),
-            source_ref: promptSourceRef,
-            contrast: { change: disc.change, before: disc.before, after: [disc.after[0], disc.after[1]] as [string, string] },
-          },
-        ]
-      : []),
+    ...(disc ? [{
+      kind: 'discriminator',
+      term: disc.term?.trim() || '最小条件辨别',
+      scope: safeSlice(disc.scope?.trim() || '辨别条件改变前后的预测', 240),
+      source_ref: promptSourceRef,
+      contrast: { change: disc.change, before: disc.before, after: [disc.after[0], disc.after[1]] as [string, string] },
+    }] : []),
   ];
   const append_metadata = {
-    solutions: [
-      {
-        method: '参考解法',
-        explanation,
-        source_ref: promptSourceRef,
-        ...compact({ steps: steps.length ? steps : undefined, hints: draft.hints?.length ? [...draft.hints] : undefined }),
-      },
-    ],
+    solutions: [{
+      method: '参考解法',
+      explanation,
+      source_ref: promptSourceRef,
+      ...compact({ steps: steps.length ? steps : undefined, hints: draft.hints?.length ? [...draft.hints] : undefined }),
+    }],
     tags: dedupeBy(tags, questionTagKey),
     ...compact({
-      hint_ladder:
-        options.purpose === 'teaching' && draft.hints?.length === 3
-          ? { l1: draft.hints[0]!, l2: draft.hints[1]!, l3: draft.hints[2]!, source_ref: promptSourceRef }
-          : undefined,
+      hint_ladder: options.purpose === 'teaching' && draft.hints?.length === 3
+        ? { l1: draft.hints[0]!, l2: draft.hints[1]!, l3: draft.hints[2]!, source_ref: promptSourceRef }
+        : undefined,
     }),
   };
   return guard('append_metadata', '题目活元信息或来源引用无效。', () => {
@@ -384,10 +359,7 @@ export function buildAuthoredQuestionMetaProposal(
 }
 
 const normalizedPrompt = (value: string) =>
-  value
-    .normalize('NFKC')
-    .toLocaleLowerCase()
-    .replace(/[^\p{L}\p{N}+*/=<>^≠≤≥-]+/gu, '');
+  value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}+*/=<>^≠≤≥-]+/gu, '');
 const similarPrompt = (left: string, right: string) =>
   normalizedPrompt(left) === normalizedPrompt(right) || charBigramJaccard(left, right, normalizedPrompt) >= 0.85;
 
@@ -461,11 +433,7 @@ export async function buildAuthoredQuestionCommands(input: {
         const id = await contentStableId('content.authoredQuestion', requestId, input.mode, String(index), normalizedPrompt(prompt));
         const parent = { id, rev: 1 as Revision, accessEpoch: questionEpoch };
         const entry = {
-          draft,
-          prompt,
-          id,
-          draftIndex,
-          key: String(index + 1),
+          draft, prompt, id, draftIndex, key: String(index + 1),
           conceptIds: draft.conceptIds?.length ? draft.conceptIds : (input.conceptIds ?? []),
         };
         if (draft.parts === undefined) return [entry];
@@ -481,10 +449,9 @@ export async function buildAuthoredQuestionCommands(input: {
             labels.add(label);
             const order = partIndex + 1;
             const childPrompt = `${label} ${authoredText(part.prompt, 'parts.prompt', 8000)}`;
-            const conceptIds =
-              part.conceptIds === undefined
-                ? entry.conceptIds
-                : array(part.conceptIds, 'parts.conceptIds', 16).map(v => factId(authoredText(v, 'parts.conceptIds', 26)));
+            const conceptIds = part.conceptIds === undefined
+              ? entry.conceptIds
+              : array(part.conceptIds, 'parts.conceptIds', 16).map(v => factId(authoredText(v, 'parts.conceptIds', 26)));
             const child: AuthoredQuestionDraftInput = {
               title: safeSlice(`${draft.title?.trim() || safeSlice(prompt, 70)} ${label}`, 240),
               prompt: childPrompt,
@@ -499,16 +466,8 @@ export async function buildAuthoredQuestionCommands(input: {
                 rubric: opt(part.rubric, v => rubricText(v, 'parts.rubric')),
               }),
             };
-            return {
-              draft: child,
-              prompt: childPrompt,
-              id: await contentStableId('content.authoredQuestionPart', id, String(order)),
-              draftIndex,
-              key: `${entry.key}-${order}`,
-              conceptIds,
-              parent,
-              order,
-            };
+            const childId = await contentStableId('content.authoredQuestionPart', id, String(order));
+            return { draft: child, prompt: childPrompt, id: childId, draftIndex, key: `${entry.key}-${order}`, conceptIds, parent, order };
           }),
         );
         return [{ ...entry, isParent: true as const }, ...children];
@@ -545,9 +504,7 @@ export async function buildAuthoredQuestionCommands(input: {
         { id: 'prompt', parentId: null, body: { kind: 'text', text: item.prompt } },
         ...(isParent
           ? []
-          : [
-              { id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${answer}${rubric ? `\n评分要点：${rubric}` : ''}` } },
-            ]),
+          : [{ id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${answer}${rubric ? `\n评分要点：${rubric}` : ''}` } }]),
       ]),
       ...(interaction ? [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }] : []),
       ...(explanation ? [{ id: 'explanation', parentId: null, body: { kind: 'text', text: explanation } }] : []),

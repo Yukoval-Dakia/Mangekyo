@@ -7,6 +7,7 @@ import { isRecord, safeParseJson } from '../shared/safe-values';
 import { Button, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from '../ui';
 import { PageTitle, type Material } from '../workspace';
 import '../workbook.css';
+import './workbook-v2.css';
 
 type SourceQuestionRef = { readonly id: string; readonly rev: number };
 type EditorQuestion = (
@@ -198,7 +199,7 @@ export function PaperAuthorPage({ materials, onNavigate }: { materials: Material
 
   return (
     <>
-      <a className="back-link" href="/papers">
+      <a className="back-link wbv2-back-link" href="/papers">
         ‹ 返回试卷
       </a>
       <PageTitle title="新建试卷" meta="保存后会固定本次练习的题目与评分方式。" />

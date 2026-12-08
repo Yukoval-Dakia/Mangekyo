@@ -1,5 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent, type ReactNode } from 'react';
-import { remember, remembered, type Settings, type StudyAttachment } from '../api';
+import {
+  AUTH_REQUIRED_EVENT,
+  AUTH_RESTORED_EVENT,
+  isAuthRequired,
+  remember,
+  remembered,
+  type Settings,
+  type StudyAttachment,
+} from '../api';
 import type { CurrentObject } from '../current-record';
 import { Icon, Mark, type IconName } from '../icons';
 import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
@@ -8,6 +16,7 @@ import { isSafeInternalHref } from '../shared/safe-navigation';
 import { isImeComposing } from '../ui/ime';
 import { UndoToastHost } from '../ui/UndoToast';
 import type { ChatLink, Material, Resource } from '../workspace';
+import { AuthGate } from './AuthGate';
 import { busy, useUpdates } from './update-signal';
 import { UpdateReadyBar } from './UpdateReadyBar';
 
@@ -59,7 +68,7 @@ export const destinations: { path: string; text: string; icon: IconName }[] = [
 function applyThemeToDocument(theme: 'light' | 'dark') {
   document.documentElement.dataset.theme = theme;
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) meta.content = theme === 'dark' ? '#111412' : '#F8F9F5';
+  if (meta) meta.content = theme === 'dark' ? '#0E1210' : '#F3F6F0';
 }
 
 const FOCUS_ROUTE_RE =
@@ -108,6 +117,8 @@ export function AppShell({
   const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState(false);
+  const [authRequired, setAuthRequired] = useState(() => isAuthRequired());
+  const [authHint, setAuthHint] = useState<string | undefined>(undefined);
   const layersRef = useRef({ paletteOpen, help, captureOpen, drawer });
   layersRef.current = { paletteOpen, help, captureOpen, drawer };
   const seqs = useRef({ ai: 0, cite: 0, propCite: 0 });
@@ -144,6 +155,16 @@ export function AppShell({
       setDrawer('companion');
     };
     const onOpenHelp = () => setHelp(true);
+    const onAuthRequired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) setAuthHint(detail.message);
+      setAuthRequired(true);
+    };
+    const onAuthRestored = () => {
+      setAuthRequired(false);
+      setAuthHint(undefined);
+    };
+    if (isAuthRequired()) setAuthRequired(true);
     const onOpenReference = (event: Event) => {
       const detail = (event as CustomEvent<ReferenceRequest>).detail;
       if (!detail || (!detail.ref && !detail.id && !detail.readingAid)) return;
@@ -181,6 +202,8 @@ export function AppShell({
       if (query && !remembered('theme')) setTheme(query.matches ? 'dark' : 'light');
     };
     const entries: readonly [string, EventListener][] = [
+      [AUTH_REQUIRED_EVENT, onAuthRequired],
+      [AUTH_RESTORED_EVENT, onAuthRestored],
       [CITE_TO_COMPANION_EVENT, onCite],
       [OPEN_HELP_SHEET_EVENT, onOpenHelp],
       [OPEN_REFERENCE_EVENT, onOpenReference],
@@ -428,7 +451,7 @@ export function AppShell({
               </a>
             </nav>
           )}
-          <div key={active} className="page-stage">
+          <div key={route.split(/[?#]/)[0]} className="page-stage">
             {children}
           </div>
         </main>
@@ -479,6 +502,16 @@ export function AppShell({
         {help && <HelpSheet onClose={() => setHelp(false)} />}
       </Suspense>
       <UndoToastHost />
+      {authRequired && (
+        <AuthGate
+          hint={authHint}
+          onUnlocked={() => {
+            setAuthRequired(false);
+            setAuthHint(undefined);
+            window.location.reload();
+          }}
+        />
+      )}
     </div>
   );
 }

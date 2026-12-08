@@ -18,10 +18,11 @@ function projectDecision(decision: FacultyCruiseDecision): FacultyCruiseDecision
       : { status: 'advanced' };
   }
   if (decision?.status !== 'waiting') return undefined;
+  const deferred = decision.weeklyAuditDeferred ? { weeklyAuditDeferred: true as const } : {};
   const { recheckAtMs } = decision;
-  if (recheckAtMs === undefined) return { status: 'waiting' };
+  if (recheckAtMs === undefined) return { status: 'waiting', ...deferred };
   if (!Number.isSafeInteger(recheckAtMs) || recheckAtMs <= 0) return undefined;
-  return { status: 'waiting', recheckAtMs, ...(decision.weeklyAuditDeferred ? { weeklyAuditDeferred: true } : {}) };
+  return { status: 'waiting', recheckAtMs, ...deferred };
 }
 
 export function createFacultyActivity(
@@ -34,18 +35,20 @@ export function createFacultyActivity(
     if (!isFacultyOrchestratorRequest(request)) {
       throw opaqueApplicationFailure('Faculty activity failed', 'InvalidFacultyRequest', true);
     }
-    const decision = await runGuardedActivity(
-      async signal => projectDecision(
-        await advance(facultyOrchestratorRequest(request.orchestratorRef, request.wakeRef, request.wakeHint), signal),
-      ),
-      {
-        intervalMs,
-        stallTimeoutMs,
-        cancelLabel: 'Faculty cruise cancelled',
-        failureMessage: 'Faculty activity failed',
-        failureType: 'FacultyAdvanceFailed',
-      },
+    const forwarded = facultyOrchestratorRequest(
+      request.orchestratorRef,
+      request.wakeRef,
+      request.wakeHint,
+      request.lastSlowWeek,
+      request.cruiseAtMs,
     );
+    const decision = await runGuardedActivity(async signal => projectDecision(await advance(forwarded, signal)), {
+      intervalMs,
+      stallTimeoutMs,
+      cancelLabel: 'Faculty cruise cancelled',
+      failureMessage: 'Faculty activity failed',
+      failureType: 'FacultyAdvanceFailed',
+    });
     if (decision === undefined) {
       throw opaqueApplicationFailure('Faculty activity failed', 'InvalidFacultyDecision', true);
     }

@@ -2,13 +2,22 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Disclosure } from '../research';
 import { DialogHost } from '../ui';
 import { showUndoToast } from '../ui/UndoToast';
-import { commitVocabImport, eraseVocabDeck, previewVocabImport, type ImportCommitResult, type ImportPreview } from './api';
+import {
+  commitVocabImport,
+  eraseVocabDeck,
+  previewVocabImport,
+  VOCAB_IMPORT_MAX_BYTES,
+  type ImportCommitResult,
+  type ImportPreview,
+} from './api';
 
-const STAGE_LINES = ['正在读取文件…', '正在识别牌组与字段…', '正在整理例句与媒体…'];
+const STAGE_LINES = ['正在上传与读取词书文件…', '正在解析牌组数据库与字段…', '正在清洗例句并按需整理音频…'];
+const formatBytes = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 type Step =
   | { readonly kind: 'pick' }
   | { readonly kind: 'preview'; readonly preview: ImportPreview }
-  | { readonly kind: 'done'; readonly result: ImportCommitResult }
+  | { readonly kind: 'done'; readonly result: ImportCommitResult; readonly warnings: readonly string[] }
   | { readonly kind: 'revoked' };
 
 export function AnkiImportDialog({
@@ -71,6 +80,10 @@ export function AnkiImportDialog({
       setError('支持 .apkg / .tsv / .csv / .txt 四种格式。');
       return;
     }
+    if (picked.size > VOCAB_IMPORT_MAX_BYTES) {
+      setError('文件超过 64MB 上限，请精简媒体或拆分牌组后再导入。');
+      return;
+    }
     setFile(picked);
     void analyze(picked);
   }
@@ -82,6 +95,7 @@ export function AnkiImportDialog({
       setStep({
         kind: 'done',
         result: await commitVocabImport({ previewToken: step.preview.previewToken, title: title.trim() || step.preview.deckName, enabled }),
+        warnings: step.preview.warnings,
       });
       onImported();
     }, '导入没有完成。请重试。');
@@ -168,9 +182,9 @@ export function AnkiImportDialog({
               }
             }}
           >
-            <strong>{file ? file.name : '把词书文件拖到这里'}</strong>
-            <span>{file ? '已选择，正在识别' : '或点击选择文件'}</span>
-            <small>支持 Anki 导出的 .apkg，以及 .tsv / .csv / .txt 词表（单文件不超过 50MB）</small>
+            <strong>{file ? `${file.name}（${formatBytes(file.size)}）` : '把词书文件拖到这里'}</strong>
+            <span>{file ? '已选择，正在解析词书内容' : '或点击选择文件'}</span>
+            <small>支持 Anki 导出的 .apkg，以及 .tsv / .csv / .txt 词表（单文件不超过 64MB）</small>
             <input
               ref={inputRef}
               type="file"
@@ -243,18 +257,27 @@ export function AnkiImportDialog({
         </>
       )}
       {step.kind === 'done' && (
-        <div className="vocab-chips" role="status">
-          <span className="m3-chip" data-tone="sage">
-            成功导入 {step.result.entryCount} 条
-          </span>
-          {step.result.merged > 0 && <span className="m3-chip">去重合并 {step.result.merged} 条</span>}
-          {step.result.skipped > 0 && (
-            <span className="m3-chip" data-tone="amber">
-              安全跳过 {step.result.skipped} 条
+        <>
+          <div className="vocab-chips" role="status">
+            <span className="m3-chip" data-tone="sage">
+              成功导入 {step.result.entryCount} 条
             </span>
+            {step.result.merged > 0 && <span className="m3-chip">去重合并 {step.result.merged} 条</span>}
+            {step.result.skipped > 0 && (
+              <span className="m3-chip" data-tone="amber">
+                安全跳过 {step.result.skipped} 条
+              </span>
+            )}
+            {step.result.mediaCount > 0 && <span className="m3-chip">含媒体 {step.result.mediaCount} 个</span>}
+          </div>
+          {step.warnings.length > 0 && (
+            <ul className="vocab-warnings">
+              {step.warnings.slice(0, 4).map((w, at) => (
+                <li key={at}>{w}</li>
+              ))}
+            </ul>
           )}
-          {step.result.mediaCount > 0 && <span className="m3-chip">含媒体 {step.result.mediaCount} 个</span>}
-        </div>
+        </>
       )}
       {step.kind === 'revoked' && <p role="status">已撤回。这本词书没有进入你的学习记录。</p>}
       {error && (

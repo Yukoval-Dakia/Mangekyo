@@ -1,59 +1,48 @@
 import { isDeepStrictEqual } from 'node:util';
-import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
+import { manifestFactInputs, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  createCommandReadContext,
-  FactNotFoundError,
-  factId,
-  isFactUnavailable,
-  listFactsStatus,
-  listLiveFactRows,
-  readable,
-  readAvailable,
-  readFactCommandBirth,
-  readFactOrigin,
-  revalidateManifest,
-  type ConclusionTier,
-  type ExternalSourceCheck,
-  type FactId,
-  type FactSnapshot,
-  type LiveFactRow,
-  type Manifest,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  createCommandReadContext, FactNotFoundError, factId, isFactUnavailable, listFactsStatus, listLiveFactRows,
+  parseManifest, readable, readAvailable, readFactCommandBirth, readFactOrigin, revalidateManifest,
+  type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot, type LiveFactRow,
+  type Manifest, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
 import type { StudyObjectWitness } from '../../../modules/activity/views/current-object.ts';
+import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
+import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '../../../modules/companion/belief.ts';
 import {
-  claimType,
-  claimValue,
-  ClaimInputError,
-  manageClaimCommand,
-  matchesClaimEvidence,
-  type ClaimRef,
+  claimType, claimValue, ClaimInputError, manageClaimCommand, matchesClaimEvidence, type ClaimRef,
 } from '../../../modules/companion/claim.ts';
 import {
-  hiddenMemoryPurpose,
-  manageMemoryAssertionCommand,
-  memoryAssertion,
-  memoryAssertionType,
+  hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType,
 } from '../../../modules/companion/memory-assertion.ts';
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '../../../modules/companion/memory-slice.ts';
 import {
-  citationExcerpt,
-  extractedUnderstanding,
-  inferConclusionTier,
-  isExtractedUnderstanding,
-  reviewUnderstanding,
-  understandingPresentation,
-  understandingProjection,
-  type ExtractedUnderstanding,
+  citationExcerpt, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding,
+  reviewUnderstanding, understandingPresentation, understandingProjection, type ExtractedUnderstanding,
 } from '../../../modules/companion/understanding.ts';
+import { assetType } from '../../../modules/content/views/asset-contract.ts';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import type { CalibrationSummary } from '../../../modules/learner/knowledge-mastery.ts';
+import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '../../../modules/learner/mastery-mirror.ts';
 import type { RefusalBoundary } from '../../../modules/learner/views/cognition.ts';
+import { DAY_MS } from '../../../modules/learner/views/mastery.ts';
+import type { FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
+import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '../../../modules/learner/views/retention.ts';
+import {
+  projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
+} from '../../../modules/learner/weakness-error-summary.ts';
+import {
+  computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge,
+} from '../../../modules/plan/fire-credit.ts';
+import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } from '../../../modules/plan/knowledge-graph-motif.ts';
+import {
+  projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
+} from '../../../modules/plan/metacognitive-patterns.ts';
+import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
+import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, slotType, stableId } from '../core/identity.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';
@@ -62,63 +51,69 @@ import { listMemoryHolds } from '../research/research-reads.ts';
 import { openUnderstandingCitations, readRadarTodo } from '../research/research-understanding.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 
+export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';
+export type ConceptBeliefProfile = {
+  readonly conceptId: FactId; readonly title: string; readonly beliefState: ConceptBeliefState;
+  readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
+  readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
+  readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
+  readonly examWillCrossBeforeTarget: boolean;
+  readonly evidenceRefs: readonly { readonly id: string; readonly rev: number; readonly href?: string }[];
+};
+type MemoryHypothesisItem = {
+  readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick; readonly factType: 'companion.memoryAssertion';
+  readonly kind: string; readonly status: string; readonly text: string; readonly recordedTick: Tick;
+  readonly history?: readonly string[]; readonly scope: unknown; readonly sticky: boolean; readonly ttl: string | null;
+  readonly conclusionTier?: ConclusionTier; readonly cognitiveState?: string; readonly provenanceLabel?: string;
+  readonly sourceIds?: readonly string[]; readonly review: 'supported' | 'contradicted' | 'unresolved' | 'unknown';
+  readonly basis: readonly MemoryBasisEntry[]; readonly actions: MemoryItemActions;
+};
+const EMPTY_FLOW_SNAP: FlowGraphSnapshot = {
+  factsById: new Map(), neighborsById: new Map(), upstreamById: new Map(), downstreamById: new Map(),
+  onboardingTaggedIds: new Set(), attemptsByFact: new Map(), assessmentsByKey: new Map(),
+  assertionsByRef: new Map(), turnsByRef: new Map(), feedbackByTurnId: new Map(),
+  paperIdsByQuestion: new Map(), paperIdsByMaterial: new Map(),
+};
+
 type MemoryCategory = 'preference' | 'claim' | 'state' | 'refusal';
 type MemoryActionSpec = { readonly method: 'POST'; readonly path: string; readonly body: Record<string, unknown> };
 type MemoryRevokeSourceAction = MemoryActionSpec & { readonly sourceId: FactId };
 type MemoryBasisEntry =
   | {
-      readonly kind: 'turn-quote';
-      readonly id: FactId;
-      readonly rev: Revision;
-      readonly accessEpoch: Tick;
-      readonly excerpt: string;
-      readonly start: number;
+      readonly kind: 'turn-quote'; readonly id: FactId; readonly rev: Revision;
+      readonly accessEpoch: Tick; readonly excerpt: string; readonly start: number;
     }
   | { readonly kind: 'scope-object'; readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick; readonly type?: string }
   | {
-      readonly kind: 'activity-citation';
-      readonly id: FactId;
-      readonly rev: Revision;
-      readonly accessEpoch: Tick;
-      readonly anchor: string;
-      readonly direction: 'support' | 'contradict' | 'unresolved';
-      readonly excerpt: string;
+      readonly kind: 'activity-citation'; readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick;
+      readonly anchor: string; readonly direction: 'support' | 'contradict' | 'unresolved'; readonly excerpt: string;
     }
   | { readonly kind: 'learner-declaration'; readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick };
 type MemoryItemActions = {
-  readonly correct?: MemoryActionSpec;
-  readonly forget?: MemoryActionSpec;
-  readonly undo?: MemoryActionSpec;
-  readonly toggleSticky?: MemoryActionSpec;
-  readonly masteredMute?: MemoryActionSpec;
+  readonly correct?: MemoryActionSpec; readonly forget?: MemoryActionSpec; readonly undo?: MemoryActionSpec;
+  readonly toggleSticky?: MemoryActionSpec; readonly masteredMute?: MemoryActionSpec;
   readonly revokeSources?: readonly MemoryRevokeSourceAction[];
 };
 type MemoryOverviewItem = {
-  readonly id: FactId;
-  readonly rev: Revision;
-  readonly accessEpoch: Tick;
-  readonly factType: 'companion.claim' | 'learner.preference';
-  readonly category: MemoryCategory;
-  readonly text: string;
-  readonly origin: 'turn' | 'learner';
-  readonly authority: 'directive' | null;
-  readonly sticky: boolean;
-  readonly scope: unknown;
-  readonly validUntil: string | null;
-  readonly expired: boolean;
-  readonly mayTeach: boolean;
-  readonly refusal: RefusalBoundary | null;
-  readonly recordedTick: Tick;
-  readonly basis: readonly MemoryBasisEntry[];
-  readonly actions: MemoryItemActions;
+  readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick; readonly factType: 'companion.claim' | 'learner.preference';
+  readonly category: MemoryCategory; readonly text: string; readonly origin: 'turn' | 'learner';
+  readonly authority: 'directive' | null; readonly sticky: boolean; readonly scope: unknown;
+  readonly validUntil: string | null; readonly expired: boolean; readonly mayTeach: boolean;
+  readonly refusal: RefusalBoundary | null; readonly recordedTick: Tick;
+  readonly basis: readonly MemoryBasisEntry[]; readonly actions: MemoryItemActions;
 };
 export type MemoryOverviewResponse = Awaited<ReturnType<typeof readMemoryOverview>>;
 
 const LEARNER_PREFERENCE_TYPE = 'learner.preference';
+const tryParse = <T>(fn: () => T): T | undefined => {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+};
 const claimAction = (id: FactId, action: string, extra: Record<string, unknown> = {}): MemoryActionSpec => ({
-  method: 'POST',
-  path: `/api/memory/claims/${id}`,
-  body: { action, ...extra },
+  method: 'POST', path: `/api/memory/claims/${id}`, body: { action, ...extra },
 });
 const claimBaseActions = (id: FactId, rev: Revision, accessEpoch: Tick) => ({
   correct: claimAction(id, 'correct', { rev, accessEpoch }),
@@ -272,46 +267,271 @@ const hypothesisObjectFor = (tx: ReadTransaction, data: ExtractedUnderstanding, 
     },
   );
 
+type OpenFactFn = (read: Pick<ReadContext, 'fact'>, id: FactId) => Promise<FactSnapshot | undefined>;
+
+async function readGlassBoxOverview(
+  tx: ReadTransaction,
+  asOf: string,
+  readStorage: Pick<ReadContext, 'fact'>,
+  readTeaching: Pick<ReadContext, 'fact'>,
+  openFact: OpenFactFn,
+  overrides: {
+    readonly weaknessSummary?: WeaknessAndErrorSummaryView;
+    readonly metacognitivePatterns?: MetacognitivePatternView;
+    readonly lastMirrorShownAt?: string;
+  },
+) {
+  const nowMs = Date.parse(asOf) || Date.now();
+  const [rows, derivations] = await Promise.all([
+    listLiveFactRows(tx, {
+      types: [assetType, knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, planRuleType],
+      order: 'changed_desc',
+    }),
+    readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
+  ]);
+  const concepts = new Map<FactId, { title: string; entityKind: KnowledgeHubKind }>();
+  const qConcepts = new Map<string, FactId[]>();
+  const prereqEdges: VerifiedPrereqEdge[] = [];
+  const attempts: { fact: FactSnapshot; attempt: ReturnType<typeof workbookAttempt> }[] = [];
+  let examDate: string | undefined;
+  const todayDay = microDrillDayFor(asOf);
+
+  for (const row of rows) {
+    const fact = await openFact(readStorage, row.id);
+    if (!fact) continue;
+    if (fact.type === assetType) {
+      const raw = fact.value && typeof fact.value === 'object' ? (fact.value as Record<string, unknown>) : null;
+      const kind = raw?.kind;
+      if (raw && (kind === 'concept' || kind === 'method' || kind === 'archetype') && raw.merged_into == null && raw.mergedInto == null) {
+        const title = String(raw.canonicalName ?? raw.title ?? fact.ref.id).trim() || fact.ref.id;
+        concepts.set(fact.ref.id, { title, entityKind: kind });
+      }
+    } else if (fact.type === knowledgeEdgeType) {
+      const edge = tryParse(() => parseKnowledgeEdge(fact.value));
+      if (!edge) continue;
+      const edgeKind = String(edge.kind);
+      if (edge.kind === 'targets_concept') {
+        const list = qConcepts.get(edge.from.sourceUse.id) ?? [];
+        if (!list.includes(edge.to.sourceUse.id)) list.push(edge.to.sourceUse.id);
+        qConcepts.set(edge.from.sourceUse.id, list);
+      } else if (edgeKind === 'prereq_of' || edgeKind === 'encompasses' || edgeKind === 'subskill_of') {
+        const verified = Boolean(edge.verification && (await openFact(readStorage, edge.verification.id)));
+        prereqEdges.push({
+          edgeId: fact.ref.id, fromConceptId: edge.from.sourceUse.id, toConceptId: edge.to.sourceUse.id,
+          kind: edgeKind, verified, ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
+        });
+      }
+    } else if (fact.type === planRuleType) {
+      const rule = tryParse(() => planRule(fact.value));
+      if (rule?.kind === 'exam' && rule.date >= todayDay && (!examDate || rule.date < examDate)) examDate = rule.date;
+    } else if (fact.type === workbookAttemptType || fact.type === posttestSubmissionType) {
+      const parsed = tryParse(() => workbookAttempt(fact.value));
+      if (parsed) attempts.push({ fact, attempt: parsed });
+    }
+  }
+
+  type FcInfo = {
+    beliefState: ConceptBeliefState; priorBelief: CognitionPriorBeliefMeta | null;
+    retrievability: number | null; stabilityDays: number | null; crossingAt: string | null;
+  };
+  const forecasts = new Map<FactId, FcInfo>();
+  for (const row of derivations) {
+    if (row.value.kind !== 'value') continue;
+    const m = tryParse(() => parseManifest(row.manifest));
+    if (!m || (await revalidateManifest(tx, m, teachingPurpose)).kind !== 'valid') continue;
+    const factsOk = await Promise.all(m.inputs.filter(i => i.kind === 'fact').map(i => openFact(readTeaching, i.id)));
+    if (!factsOk.every(Boolean)) continue;
+    const fc = row.value.value;
+    const est = fc.estimate;
+    const rawKc = (est.kind === 'probabilistic' ? est.bucket?.kcId : undefined) ?? fc.input.target.dimensions?.kcId;
+    if (!rawKc) continue;
+    const kcId = factId(rawKc);
+    if (forecasts.has(kcId) || (!concepts.has(kcId) && !(await openFact(readStorage, kcId)))) continue;
+    if (est.kind === 'probabilistic') {
+      forecasts.set(kcId, {
+        beliefState: 'observed', priorBelief: null, retrievability: est.probability,
+        stabilityDays: typeof est.stabilityDays === 'number' && Number.isFinite(est.stabilityDays) ? est.stabilityDays : null,
+        crossingAt: est.crossingAt ?? null,
+      });
+    } else if (est.kind === 'unknown' && est.priorBelief) {
+      forecasts.set(kcId, {
+        beliefState: 'prior_belief', priorBelief: est.priorBelief,
+        retrievability: est.priorBelief.probability ?? null, stabilityDays: null, crossingAt: null,
+      });
+    }
+  }
+
+  const conceptLabels = Object.fromEntries([...concepts.entries()].map(([id, c]) => [id, c.title]));
+  type AttemptStat = {
+    count: number; latestAt: number; latestOutcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
+    refs: { id: string; rev: number; href?: string }[];
+  };
+  const stats = new Map<FactId, AttemptStat>();
+  const fireEvidence: SynthesisStepEvidence[] = [];
+  const pastWitnesses: MirrorPastWitness[] = [];
+  const presentWitnesses: MirrorPresentWitness[] = [];
+  const weaknessSamples: WeaknessErrorSample[] = [];
+  const metaObservations: MetacognitiveObservation[] = [];
+
+  for (const { fact, attempt } of attempts) {
+    const rawHelp = typeof (fact.value as Record<string, unknown> | null)?.helpLevel === 'string'
+      ? String((fact.value as Record<string, unknown>).helpLevel) : 'independent';
+    const fbByItem = new Map(attempt.feedback.map(f => [f.questionId, f]));
+    const submittedMs = Date.parse(attempt.submittedAt) || 0;
+    const href = `/papers/${attempt.paperId}`;
+    for (const q of attempt.paper.questions) {
+      const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id) ?? [];
+      if (!linked.length) continue;
+      const fb = fbByItem.get(q.id);
+      const outcome = fb?.result === 'correct' || fb?.result === 'incorrect' || fb?.result === 'partial' ? fb.result : 'unknown';
+      const itemHelp = (fb as Record<string, unknown> | undefined)?.helpLevel;
+      const helpStr = typeof itemHelp === 'string' ? itemHelp : rawHelp;
+      const helpLevel = helpStr.includes('solution') ? 'solution_seen' : helpStr.includes('hint') ? 'hinted' : 'independent';
+      const excerpt = (q.prompt || attempt.paper.title || '').trim();
+      for (const cid of linked) {
+        const title = concepts.get(cid)?.title ?? cid;
+        const st = stats.get(cid) ?? { count: 0, latestAt: -1, latestOutcome: 'unknown', refs: [] };
+        if (helpLevel === 'independent' && outcome !== 'unknown') {
+          st.count += 1;
+          if (submittedMs >= st.latestAt) {
+            st.latestAt = submittedMs;
+            st.latestOutcome = outcome;
+          }
+        }
+        if (st.refs.length < 4 && !st.refs.some(r => r.id === fact.ref.id && r.rev === fact.ref.rev)) {
+          st.refs.push({ id: fact.ref.id, rev: fact.ref.rev, href });
+        }
+        stats.set(cid, st);
+        fireEvidence.push({ submissionId: fact.ref.id, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [q.id] });
+        weaknessSamples.push({
+          evidenceRef: { id: fact.ref.id, rev: fact.ref.rev, itemId: q.id, href }, occurredAt: attempt.submittedAt,
+          outcome, conceptId: cid, helpLevel, ...(fb?.errorStage ? { errorStage: fb.errorStage } : {}),
+        });
+        metaObservations.push({
+          id: `${fact.ref.id}:${q.id}`, attemptId: fact.ref.id, itemId: q.id, paperId: attempt.paperId,
+          conceptId: cid, conceptTitle: title, verdict: outcome, helpLevel, occurredAt: attempt.submittedAt,
+          ...(fb?.errorStage ? { errorStage: fb.errorStage } : {}), ...(excerpt ? { promptExcerpt: excerpt } : {}),
+        });
+        const workRefId = `${fact.ref.id}:${q.id}`;
+        if (outcome === 'incorrect' || outcome === 'partial') {
+          pastWitnesses.push({
+            workRefId, conceptId: cid, conceptTitle: title, occurredAt: attempt.submittedAt,
+            stuckExcerpt: excerpt || title, href,
+          });
+        } else if (outcome === 'correct' && helpLevel === 'independent') {
+          presentWitnesses.push({
+            workRefId, conceptId: cid, occurredAt: attempt.submittedAt,
+            independentStepExcerpt: excerpt || title, unprompted: true, href,
+          });
+        }
+      }
+    }
+  }
+
+  const fireSummary = computeFireCredit({ edges: prereqEdges, evidence: fireEvidence, conceptLabels });
+  const fireEdges = projectFireFreshnessEdges(fireSummary, prereqEdges);
+  const fireCreditByPrereq = new Map(fireSummary.credits.map(c => [c.prereqConceptId, c]));
+  const fireBadgeByPrereq = new Map(fireEdges.map(e => [e.prereqConceptId, e.badgeLabel]));
+  const decayInputs: ExamDecayNodeInput[] = [];
+  const drafts = [...new Set<FactId>([...concepts.keys(), ...forecasts.keys()])].map(id => {
+    const fc = forecasts.get(id);
+    const st = stats.get(id);
+    const credit = fireCreditByPrereq.get(id);
+    const beliefState: ConceptBeliefState =
+      fc?.beliefState === 'observed' || (st?.count ?? 0) > 0 ? 'observed'
+        : fc?.beliefState === 'prior_belief' || credit ? 'prior_belief' : 'unknown';
+    const priorBelief: CognitionPriorBeliefMeta | null =
+      beliefState === 'prior_belief'
+        ? (fc?.priorBelief ?? {
+            priorReason: 'fire',
+            probability: Number(Math.min(0.85, Math.max(0.35, credit!.implicitCredit)).toFixed(4)),
+            basisRefs: credit!.sources.map(s => ({ id: s.submissionId, rev: 1 })),
+          })
+        : null;
+    const retrievability = fc?.retrievability ?? priorBelief?.probability ?? null;
+    let stabilityDays = fc?.stabilityDays ?? null;
+    if (stabilityDays === null && fc?.crossingAt && retrievability !== null && retrievability > 0.7) {
+      const deltaDays = (Date.parse(fc.crossingAt) - nowMs) / DAY_MS;
+      const denom = -Math.log(0.7 / retrievability);
+      if (deltaDays > 0 && denom > 0) stabilityDays = Number((deltaDays / denom).toFixed(1));
+    }
+    const status: 'steady' | 'fading' | 'fragile' | 'unknown' =
+      beliefState !== 'observed' ? 'unknown'
+        : st?.latestOutcome === 'incorrect' ? 'fragile'
+          : retrievability !== null && retrievability < 0.6 ? 'fading' : 'steady';
+    const info = concepts.get(id);
+    decayInputs.push({
+      id, title: info?.title ?? id, entityKind: info?.entityKind ?? 'concept',
+      status, retrievability, stabilityDays, crossingAt: fc?.crossingAt ?? null,
+    });
+    return {
+      conceptId: id, title: info?.title ?? id, beliefState, priorBelief, stabilityDays,
+      retrievability, crossingAt: fc?.crossingAt ?? null, independentCount: st?.count ?? 0,
+      fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [], status,
+    };
+  });
+
+  const examTargetDate = examDate ? `${examDate}T09:00:00.000Z` : new Date(nowMs + 14 * DAY_MS).toISOString();
+  const examDecay = projectExamDayDecay(decayInputs, examTargetDate, asOf);
+  const decayById = new Map(examDecay.nodes.map(n => [n.id, n]));
+  const conceptProfiles: ConceptBeliefProfile[] = drafts.map(({ status: _s, ...d }) => ({
+    ...d,
+    examProjectedRetrievability: decayById.get(d.conceptId)?.projectedRetrievability ?? null,
+    examWillCrossBeforeTarget: decayById.get(d.conceptId)?.willCrossBeforeTarget ?? false,
+  }));
+  const weaknessSummary = overrides.weaknessSummary ?? projectWeaknessAndErrorSummary({
+    asOf, errorSamples: weaknessSamples,
+    concepts: drafts.map(d => ({
+      conceptId: d.conceptId, title: d.title, status: d.status, retrievability: d.retrievability,
+      independentAttempts: d.independentCount, evidenceRefs: d.evidenceRefs,
+    })),
+  });
+  const metacognitivePatterns =
+    overrides.metacognitivePatterns ??
+    projectMetacognitivePatterns({ snap: EMPTY_FLOW_SNAP, observations: metaObservations, asOfAt: asOf });
+  const quietMasteryMirror = projectQuietMasteryMirror({
+    pastWitnesses, presentWitnesses, nowIso: asOf,
+    ...(overrides.lastMirrorShownAt ? { lastShownAt: overrides.lastMirrorShownAt } : {}),
+  });
+  return {
+    conceptProfiles,
+    beliefState: Object.fromEntries(conceptProfiles.map(c => [c.conceptId, c.beliefState])) as Record<string, ConceptBeliefState>,
+    stabilityDays: Object.fromEntries(conceptProfiles.filter(c => c.stabilityDays !== null).map(c => [c.conceptId, c.stabilityDays!])),
+    weaknessSummary, metacognitivePatterns, examDecay, fireEdges, quietMasteryMirror,
+  };
+}
+
+const openFactWith = async (read: Pick<ReadContext, 'fact'>, id: FactId) => {
+  try {
+    return await read.fact(id, { mode: 'following' });
+  } catch (error) {
+    if (unavailable(error)) return undefined;
+    throw error;
+  }
+};
+
 export async function readMemoryOverview(
   tx: ReadTransaction,
   asOf: string,
-  {
-    readStorage,
-    readTeaching,
-    check,
-    calibration,
-  }: {
-    readonly readStorage: Pick<ReadContext, 'fact'>;
-    readonly readTeaching: Pick<ReadContext, 'fact'>;
-    readonly check: ExternalSourceCheck;
-    readonly calibration: CalibrationSummary;
+  { readStorage, readTeaching, check, calibration, weaknessSummary, metacognitivePatterns, lastMirrorShownAt }: {
+    readonly readStorage: Pick<ReadContext, 'fact'>; readonly readTeaching: Pick<ReadContext, 'fact'>;
+    readonly check: ExternalSourceCheck; readonly calibration: CalibrationSummary;
+    readonly weaknessSummary?: WeaknessAndErrorSummaryView; readonly metacognitivePatterns?: MetacognitivePatternView;
+    readonly lastMirrorShownAt?: string;
   },
 ) {
   const now = Date.parse(asOf);
-  const openFact = async (read: Pick<ReadContext, 'fact'>, id: FactId) => {
-    try {
-      return await read.fact(id, { mode: 'following' });
-    } catch (error) {
-      if (unavailable(error)) return undefined;
-      throw error;
-    }
-  };
   const openEvidence = async (ref: ClaimRef, excerpt: string, start = 0) => {
-    const fact = await openFact(readTeaching, ref.id);
+    const fact = await openFactWith(readTeaching, ref.id);
     if (!fact || !matchesClaimEvidence(fact, ref, excerpt, start)) return undefined;
-    const origin = await readFactOrigin(tx, ref.id, ref.rev);
-    return origin?.author === 'learner' ? fact : undefined;
+    return (await readFactOrigin(tx, ref.id, ref.rev))?.author === 'learner' ? fact : undefined;
   };
   const maybeRevoke = (src: FactSnapshot): MemoryRevokeSourceAction[] =>
     src.type === 'activity.studyTurn' && !src.purpose.includes('all') && studyTurn(src.value).caseId === 'companion'
-      ? [
-          {
-            sourceId: src.ref.id,
-            method: 'POST',
-            path: `/api/memory/claims/sources/${src.ref.id}/revoke`,
-            body: { expectedRev: src.ref.rev, purpose: 'teaching' },
-          },
-        ]
+      ? [{
+          sourceId: src.ref.id, method: 'POST', path: `/api/memory/claims/sources/${src.ref.id}/revoke`,
+          body: { expectedRev: src.ref.rev, purpose: 'teaching' },
+        }]
       : [];
 
   const [claimRows, preferenceRows, assertionRows] = await Promise.all([
@@ -332,10 +552,10 @@ export async function readMemoryOverview(
   const stickyDirectives: MemoryOverviewItem[] = [];
 
   for (const { id, tick } of claimRows.slice(0, 50)) {
-    const fact = await openFact(readStorage, id);
+    const fact = await openFactWith(readStorage, id);
     const parsed = fact ? parseStoredClaim(fact.value) : undefined;
     if (!fact || !parsed || (parsed.version === 1 && parsed.action === 'forget')) continue;
-    const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFact(readStorage, sourceId));
+    const provenance = await readMemoryClaimOrigin(parsed, sourceId => openFactWith(readStorage, sourceId));
     if (!provenance) continue;
     const { origin } = provenance;
 
@@ -346,22 +566,16 @@ export async function readMemoryOverview(
       const src = parsed.source ? await openEvidence(parsed.source, parsed.quote, 0) : undefined;
       if (!parsed.source || !src) continue;
       basis.push({
-        kind: 'turn-quote',
-        id: parsed.source.id,
-        rev: parsed.source.rev,
-        accessEpoch: parsed.source.accessEpoch,
-        excerpt: parsed.quote,
-        start: 0,
+        kind: 'turn-quote', id: parsed.source.id, rev: parsed.source.rev, accessEpoch: parsed.source.accessEpoch,
+        excerpt: parsed.quote, start: 0,
       });
       revokeSources.push(...maybeRevoke(src));
     } else {
       if (parsed.scope.kind === 'object') {
         for (const ref of parsed.scope.basis) {
-          const obj = await openFact(readTeaching, ref.id);
+          const obj = await openFactWith(readTeaching, ref.id);
           if (
-            !obj ||
-            obj.ref.rev !== ref.rev ||
-            obj.accessEpoch !== ref.accessEpoch ||
+            !obj || obj.ref.rev !== ref.rev || obj.accessEpoch !== ref.accessEpoch ||
             !(await readable(() => verifyExternalSourceFact(tx, obj, 'storage', check, true)))
           ) {
             valid = false;
@@ -394,23 +608,15 @@ export async function readMemoryOverview(
     const birthCommand = fact.ref.rev === 1 ? birthCommands.get(fact.ref.id) : undefined;
     const undoToken = birthCommand ? claimUndoToken(birthCommand, fact.ref.id) : undefined;
     const item: MemoryOverviewItem = {
-      id: fact.ref.id,
-      rev: fact.ref.rev,
-      accessEpoch: fact.accessEpoch,
-      factType: claimType,
-      category,
+      id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, factType: claimType, category,
       text: parsed.version === 0 ? parsed.quote : parsed.text,
       origin: parsed.version === 0 ? 'turn' : (parsed.origin as 'turn' | 'learner'),
       authority: parsed.version === 1 && parsed.authority ? parsed.authority : null,
       sticky: parsed.version === 0 ? true : parsed.sticky,
-      scope:
-        parsed.version === 0
-          ? { kind: 'unknown' }
-          : parsed.scope.kind === 'object'
-            ? { kind: 'object', object: parsed.scope.object }
-            : parsed.scope,
-      validUntil,
-      expired,
+      scope: parsed.version === 0
+        ? { kind: 'unknown' }
+        : parsed.scope.kind === 'object' ? { kind: 'object', object: parsed.scope.object } : parsed.scope,
+      validUntil, expired,
       mayTeach:
         !expired &&
         (fact.purpose.includes('teaching') || fact.purpose.includes('all')) &&
@@ -418,8 +624,7 @@ export async function readMemoryOverview(
           (parsed.scope.kind === 'general' &&
             (parsed.refusal?.reopen_condition.kind !== 'at' || parsed.refusal.reopen_condition.at > asOf))),
       refusal: parsed.version === 1 && parsed.refusal ? parsed.refusal : null,
-      recordedTick: tick,
-      basis,
+      recordedTick: tick, basis,
       actions: {
         ...claimBaseActions(fact.ref.id, fact.ref.rev, fact.accessEpoch),
         ...(undoToken ? { undo: { method: 'POST', path: `/api/memory/claims/${fact.ref.id}/undo`, body: { undo_token: undoToken } } } : {}),
@@ -431,31 +636,15 @@ export async function readMemoryOverview(
   }
 
   for (const row of preferenceRows) {
-    const fact = await openFact(readStorage, row.id);
+    const fact = await openFactWith(readStorage, row.id);
     if (!fact || fact.type !== LEARNER_PREFERENCE_TYPE) continue;
-    let projected;
-    try {
-      projected = understandingProjection(fact);
-    } catch {
-      continue;
-    }
+    const projected = tryParse(() => understandingProjection(fact));
     if (!projected || typeof projected.text !== 'string') continue;
     const item: MemoryOverviewItem = {
-      id: fact.ref.id,
-      rev: fact.ref.rev,
-      accessEpoch: fact.accessEpoch,
-      factType: LEARNER_PREFERENCE_TYPE,
-      category: 'preference',
-      text: projected.text,
-      origin: 'learner',
-      authority: 'directive',
-      sticky: true,
-      scope: projected.scope,
-      validUntil: null,
-      expired: false,
+      id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, factType: LEARNER_PREFERENCE_TYPE,
+      category: 'preference', text: projected.text, origin: 'learner', authority: 'directive', sticky: true,
+      scope: projected.scope, validUntil: null, expired: false, refusal: null, recordedTick: row.createdTick,
       mayTeach: (fact.purpose.includes('teaching') || fact.purpose.includes('all')) && !Object.keys(projected.scope ?? {}).length,
-      refusal: null,
-      recordedTick: row.createdTick,
       basis: [{ kind: 'learner-declaration', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }],
       actions: {},
     };
@@ -463,38 +652,13 @@ export async function readMemoryOverview(
     stickyDirectives.push(item);
   }
 
-  const hypotheses: {
-    readonly id: FactId;
-    readonly rev: Revision;
-    readonly accessEpoch: Tick;
-    readonly factType: 'companion.memoryAssertion';
-    readonly kind: string;
-    readonly status: string;
-    readonly text: string;
-    readonly recordedTick: Tick;
-    readonly history?: readonly string[];
-    readonly scope: unknown;
-    readonly sticky: boolean;
-    readonly ttl: string | null;
-    readonly conclusionTier?: ConclusionTier;
-    readonly cognitiveState?: string;
-    readonly provenanceLabel?: string;
-    readonly sourceIds?: readonly string[];
-    readonly review: 'supported' | 'contradicted' | 'unresolved' | 'unknown';
-    readonly basis: readonly MemoryBasisEntry[];
-    readonly actions: MemoryItemActions;
-  }[] = [];
+  const hypotheses: MemoryHypothesisItem[] = [];
   for (const row of assertionRows) {
-    const fact = await openFact(readStorage, row.id);
+    const fact = await openFactWith(readStorage, row.id);
     if (!fact || fact.type !== memoryAssertionType) continue;
     if (isExtractedUnderstanding(fact.value)) {
-      let data: ExtractedUnderstanding;
-      try {
-        data = extractedUnderstanding(fact.value);
-      } catch {
-        continue;
-      }
-      if (data.belief?.forgotten) continue;
+      const data = tryParse(() => extractedUnderstanding(fact.value));
+      if (!data || data.belief?.forgotten) continue;
       if (data.belief && !(await checkMemoryClaimsCurrent(tx, [row.id], undefined, undefined, true, memoryAssertionType))) continue;
       const objectBasis = data.belief ? await hypothesisObjectFor(tx, data, check) : [];
       if (!objectBasis) continue;
@@ -521,22 +685,14 @@ export async function readMemoryOverview(
         }
       }
       hypotheses.push({
-        id: fact.ref.id,
-        rev: fact.ref.rev,
-        accessEpoch: fact.accessEpoch,
-        factType: memoryAssertionType,
+        id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, factType: memoryAssertionType,
         kind: understandingPresentation(data, sources),
         status: data.belief ? hypothesisStatus(data) : data.sticky ? 'learner-corrected' : 'tentative',
-        text: managed.understanding.text,
-        recordedTick: row.changedTick,
+        text: managed.understanding.text, recordedTick: row.changedTick,
         ...(history.length ? { history } : {}),
-        scope: data.scope,
-        sticky: data.sticky,
-        ttl: data.ttl,
+        scope: data.scope, sticky: data.sticky, ttl: data.ttl,
         conclusionTier: inferConclusionTier({
-          kind: data.kind,
-          sticky: data.sticky,
-          evidence_refs: data.evidence_refs,
+          kind: data.kind, sticky: data.sticky, evidence_refs: data.evidence_refs,
           ...(data.conclusion_tier ? { conclusion_tier: data.conclusion_tier } : {}),
         }),
         cognitiveState: data.cognitive_state ?? (hypothesisStatus(data) === 'disputed' ? 'disputed' : 'active'),
@@ -545,28 +701,18 @@ export async function readMemoryOverview(
         review: reviewResult.kind === 'value' ? reviewResult.value.outcome.kind : 'unknown',
         basis: [
           ...data.evidence_refs.map((ref, idx) => ({
-            kind: 'activity-citation' as const,
-            id: ref.id,
-            rev: ref.rev,
-            accessEpoch: ref.accessEpoch,
-            anchor: ref.anchor,
-            direction: ref.direction,
-            excerpt: citationExcerpt(sources[idx]!, ref) ?? ref.excerpt ?? '',
+            kind: 'activity-citation' as const, id: ref.id, rev: ref.rev, accessEpoch: ref.accessEpoch,
+            anchor: ref.anchor, direction: ref.direction, excerpt: citationExcerpt(sources[idx]!, ref) ?? ref.excerpt ?? '',
           })),
           ...objectBasis.map(item => ({
-            kind: 'scope-object' as const,
-            id: factId(item.id),
-            rev: item.rev as Revision,
-            accessEpoch: item.epoch as Tick,
-            type: item.type,
+            kind: 'scope-object' as const, id: factId(item.id), rev: item.rev as Revision,
+            accessEpoch: item.epoch as Tick, type: item.type,
           })),
         ],
         actions: {
           ...claimBaseActions(fact.ref.id, fact.ref.rev, fact.accessEpoch),
           toggleSticky: claimAction(fact.ref.id, 'toggle_sticky', {
-            rev: fact.ref.rev,
-            accessEpoch: fact.accessEpoch,
-            sticky: !data.sticky,
+            rev: fact.ref.rev, accessEpoch: fact.accessEpoch, sticky: !data.sticky,
           }),
           masteredMute: claimAction(fact.ref.id, 'mastered_mute'),
           ...(!data.sticky && data.undo_token
@@ -575,46 +721,27 @@ export async function readMemoryOverview(
         },
       });
     } else {
-      let legacy;
-      try {
-        legacy = memoryAssertion(fact.value);
-      } catch {
-        continue;
-      }
+      const legacy = tryParse(() => memoryAssertion(fact.value));
+      if (!legacy) continue;
       const basis: MemoryBasisEntry[] = [];
       let allOpen = true;
       for (const ref of legacy.evidence) {
-        const src = await openFact(readStorage, ref.id);
+        const src = await openFactWith(readStorage, ref.id);
         if (!src || src.ref.rev !== ref.rev || src.accessEpoch !== ref.accessEpoch) {
           allOpen = false;
           break;
         }
         basis.push({
-          kind: 'activity-citation',
-          id: ref.id,
-          rev: ref.rev,
-          accessEpoch: ref.accessEpoch,
-          anchor: ref.itemId,
-          direction: ref.direction,
-          excerpt: '',
+          kind: 'activity-citation', id: ref.id, rev: ref.rev, accessEpoch: ref.accessEpoch,
+          anchor: ref.itemId, direction: ref.direction, excerpt: '',
         });
       }
       if (!allOpen) continue;
       hypotheses.push({
-        id: fact.ref.id,
-        rev: fact.ref.rev,
-        accessEpoch: fact.accessEpoch,
-        factType: memoryAssertionType,
-        kind: 'observation',
-        status: 'learner-corrected',
-        text: legacy.text,
-        recordedTick: row.changedTick,
-        scope: legacy.scope,
-        sticky: true,
-        ttl: legacy.scope.validUntil ?? null,
-        review: 'unknown',
-        basis,
-        actions: claimBaseActions(row.id, fact.ref.rev, fact.accessEpoch),
+        id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, factType: memoryAssertionType,
+        kind: 'observation', status: 'learner-corrected', text: legacy.text, recordedTick: row.changedTick,
+        scope: legacy.scope, sticky: true, ttl: legacy.scope.validUntil ?? null, review: 'unknown',
+        basis, actions: claimBaseActions(row.id, fact.ref.rev, fact.accessEpoch),
       });
     }
   }
@@ -627,10 +754,10 @@ export async function readMemoryOverview(
   const nowMs = Date.parse(asOf) || Date.now();
   const heldTargets = await listMemoryHolds(tx);
   const pbRows = (await listLiveFactRows(tx, { types: ['learner.playbook'], order: 'changed_desc' }))
-    .filter(
-      r =>
-        (r.data as Record<string, unknown> | null)?.withdrawn !== true && (r.data as Record<string, unknown> | null)?.withdrawn !== 'true',
-    )
+    .filter(r => {
+      const w = (r.data as Record<string, unknown> | null)?.withdrawn;
+      return w !== true && w !== 'true';
+    })
     .slice(0, 32);
 
   const playbooks = pbRows.map(r => {
@@ -640,23 +767,15 @@ export async function readMemoryOverview(
     const statusRaw = typeof d.status === 'string' ? d.status : 'candidate';
     const status = (
       statusRaw === 'anti_pattern' || statusRaw === 'retired' || counterexamples.length > 0
-        ? 'anti_pattern'
-        : statusRaw === 'verified'
-          ? 'verified'
-          : 'candidate'
+        ? 'anti_pattern' : statusRaw === 'verified' ? 'verified' : 'candidate'
     ) as 'verified' | 'anti_pattern' | 'candidate';
     const reflection = d.reflection && typeof d.reflection === 'object' ? (d.reflection as Record<string, unknown>) : {};
     return {
-      id: r.id,
-      rev: r.currentRev as Revision,
+      id: r.id, rev: r.currentRev as Revision,
       strategyId: typeof d.strategyId === 'string' && d.strategyId.trim() ? d.strategyId.trim() : r.id.slice(0, 8),
-      steps,
-      counterexamples,
-      status,
-      rationale: typeof reflection.rationale === 'string' ? reflection.rationale : '',
+      steps, counterexamples, status, rationale: typeof reflection.rationale === 'string' ? reflection.rationale : '',
       provenanceLabel: status === 'verified' ? 'AI 实证推断' : status === 'anti_pattern' ? '反面教训' : '候选讲法',
-      conclusionTier: 'deductive' as const,
-      held: heldTargets.has(r.id),
+      conclusionTier: 'deductive' as const, held: heldTargets.has(r.id),
     };
   });
   const rules = [...categories.preference, ...categories.refusal, ...categories.claim, ...categories.state.filter(s => !s.expired)].map(
@@ -666,13 +785,16 @@ export async function readMemoryOverview(
       remainingTtlMs: item.validUntil ? Math.max(0, Date.parse(item.validUntil) - nowMs) : null,
     }),
   );
-  return { asOf, categories, stickyDirectives, hypotheses, lanes: { rules, growth: hypotheses, playbooks }, calibration };
+  const glassBox = await readGlassBoxOverview(tx, asOf, readStorage, readTeaching, openFactWith, {
+    ...(weaknessSummary ? { weaknessSummary } : {}),
+    ...(metacognitivePatterns ? { metacognitivePatterns } : {}),
+    ...(lastMirrorShownAt ? { lastMirrorShownAt } : {}),
+  });
+  return { asOf, categories, stickyDirectives, hypotheses, lanes: { rules, growth: hypotheses, playbooks }, calibration, ...glassBox };
 }
 
 export async function readActiveMisconceptionConceptIds(
-  tx: ReadTransaction,
-  readStorage: Pick<ReadContext, 'fact'>,
-  check: ExternalSourceCheck,
+  tx: ReadTransaction, readStorage: Pick<ReadContext, 'fact'>, check: ExternalSourceCheck,
 ): Promise<ReadonlySet<string>> {
   const active = new Set<string>();
   const rows = (await listLiveFactRows(tx, { types: [memoryAssertionType], order: 'changed_desc' }))
@@ -682,20 +804,9 @@ export async function readActiveMisconceptionConceptIds(
     })
     .slice(0, 64);
   for (const row of rows) {
-    let fact: FactSnapshot;
-    try {
-      fact = await readStorage.fact(row.id, { mode: 'following' });
-    } catch (error) {
-      if (unavailable(error)) continue;
-      throw error;
-    }
-    let data: ExtractedUnderstanding;
-    try {
-      data = extractedUnderstanding(fact.value);
-    } catch {
-      continue;
-    }
-    if (!data.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
+    const fact = await openFactWith(readStorage, row.id);
+    const data = fact ? tryParse(() => extractedUnderstanding(fact.value)) : undefined;
+    if (!fact || !data || !data.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
     if (!(await checkMemoryClaimsCurrent(tx, [row.id], undefined, undefined, true, memoryAssertionType))) continue;
     if (hypothesisStatus(data) === 'disputed' || !(await hypothesisObjectFor(tx, data, check))) continue;
     const sources = await openObjectiveCitations(tx, data.evidence_refs, teachingPurpose, () => true);
@@ -786,11 +897,13 @@ export async function teachingMemoryBasis(
 export async function recoverTurnMemoryReceipts(tx: ReadTransaction, turns: string[]) {
   if (!turns.length) return new Map<string, ReturnType<typeof memoryReceipt>[]>();
   const { rows } = await tx.query<{ turn: string; command: string; id: string; rev: number; action: Parameters<typeof memoryReceipt>[2] }>(
-    `SELECT k.turn,c.id AS command,r.fact_id AS id,r.rev,CASE WHEN f.type=$3 THEN r.data->>'action' WHEN r.data#>>'{belief,forgotten}'='true' THEN 'forget'
-        WHEN r.data#>>'{belief,supersedes,id}' IS NOT NULL THEN 'correct' ELSE 'remember' END AS action
+    `SELECT k.turn,c.id AS command,r.fact_id AS id,r.rev,
+        CASE WHEN f.type=$3 THEN r.data->>'action' WHEN r.data#>>'{belief,forgotten}'='true' THEN 'forget'
+          WHEN r.data#>>'{belief,supersedes,id}' IS NOT NULL THEN 'correct' ELSE 'remember' END AS action
       FROM jsonb_to_recordset($2::jsonb) AS k(turn text,key text,type text)
       JOIN commands c ON c.learner_id=$1 AND c.id=k.key AND c.type=k.type AND c.state='done'
-      JOIN fact_revs r ON r.learner_id=c.learner_id AND r.command_id=c.id AND r.rev=1 AND r.author='companion' JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id
+      JOIN fact_revs r ON r.learner_id=c.learner_id AND r.command_id=c.id AND r.rev=1 AND r.author='companion'
+      JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id
       WHERE c.input->>'actor'='companion' AND c.input->>'purpose'=$5 AND (c.type<>$6 OR c.input#>>'{input,turn}'=k.turn)
         AND ((f.type=$3 AND r.data->>'version'='1' AND r.data#>>'{evidence_refs,0,id}'=k.turn)
           OR (f.type=$4 AND c.type=$6 AND r.data->>'version'='2' AND r.data#>>'{belief,turn}'=k.turn))

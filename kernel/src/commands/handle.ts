@@ -82,7 +82,7 @@ function checkReplay(command: StoredCommand, request: CommandRequest): CommandRe
   return receipt as CommandReceipt;
 }
 
-const findStoredCommand = async (query: Pick<Db, 'query'>, learner: LearnerId, id: CommandId) =>
+export const findStoredCommand = async (query: Pick<Db, 'query'>, learner: LearnerId, id: CommandId) =>
   (await query.query<StoredCommand>('SELECT type, input, state, receipt FROM commands WHERE learner_id=$1 AND id=$2', [learner, id])).rows[0];
 
 async function beginCommand(tx: DbTransaction, request: CommandRequest, declaration: CommandDeclaration) {
@@ -102,15 +102,28 @@ const insertCommand = (tx: DbTransaction, request: CommandRequest, state: Comman
     input: canonicalJsonString(inputEnvelope(request)), state, receipt: JSON.stringify(receipt), tick,
   });
 
+export async function insertPendingProposal(tx: DbTransaction, request: CommandRequest): Promise<CommandReceipt> {
+  const receipt: CommandReceipt = { commandId: request.id, state: 'proposed', wrote: [], proposals: [request.id] };
+  await tx.withLearnerWrite(async tick => {
+    await insertCommand(tx, request, 'proposed', receipt, tick);
+    await tx.insert('proposals', {
+      learner_id: request.learner, command_id: request.id, source_derivation_id: null,
+      input: canonicalJsonString(request.input), state: 'pending', created_tick: tick, decided_tick: null, error: null,
+    });
+  });
+  return receipt;
+}
+
 function extractProposalBasisRefs(input: Json): readonly ProposalBasisRef[] {
   if (!isJsonRecord(input)) return [];
-  const refs: ProposalBasisRef[] = [];
-  const seen = new Set<string>();
+  const refs: ProposalBasisRef[] = [], seen = new Set<string>();
+  const rec = (value: unknown) => isJsonRecord(value) ? value : undefined;
   const pushRef = (value: unknown): void => {
-    if (!isJsonRecord(value) || typeof value.id !== 'string' || !factIdPattern.test(value.id)) return;
-    const id = factId(value.id);
-    const rev = typeof value.rev === 'number' && Number.isSafeInteger(value.rev) && value.rev >= 1 ? (value.rev as Revision) : undefined;
-    const rawEpoch = value.accessEpoch !== undefined ? value.accessEpoch : value.epoch;
+    const obj = rec(value);
+    if (!obj || typeof obj.id !== 'string' || !factIdPattern.test(obj.id)) return;
+    const id = factId(obj.id);
+    const rev = typeof obj.rev === 'number' && Number.isSafeInteger(obj.rev) && obj.rev >= 1 ? (obj.rev as Revision) : undefined;
+    const rawEpoch = obj.accessEpoch !== undefined ? obj.accessEpoch : obj.epoch;
     let accessEpoch: Tick | undefined;
     if (rawEpoch !== undefined) {
       if (typeof rawEpoch === 'string' && tickPattern.test(rawEpoch)) accessEpoch = rawEpoch as Tick;
@@ -122,26 +135,26 @@ function extractProposalBasisRefs(input: Json): readonly ProposalBasisRef[] {
     seen.add(key);
     refs.push({ id, ...(rev !== undefined ? { rev } : {}), ...(accessEpoch !== undefined ? { accessEpoch } : {}) });
   };
-  const pushList = (value: unknown): void => { if (Array.isArray(value)) for (const entry of value) pushRef(entry); };
-  pushList(input.basis);
-  pushList(input.sourceUses);
-  pushList(input.evidence_refs);
+  const pushList = (value: unknown): void => {
+    if (Array.isArray(value)) for (const entry of value) pushRef(entry);
+  };
+  for (const key of ['basis', 'sourceUses', 'evidence_refs']) pushList(input[key]);
   pushRef(input.verification);
-  if (isJsonRecord(input.edge)) {
-    pushList(input.edge.sourceUses);
-    if (isJsonRecord(input.edge.from)) pushRef(input.edge.from.sourceUse);
-    if (isJsonRecord(input.edge.to)) pushRef(input.edge.to.sourceUse);
+  const edge = rec(input.edge);
+  if (edge) {
+    pushList(edge.sourceUses);
+    pushRef(rec(edge.from)?.sourceUse);
+    pushRef(rec(edge.to)?.sourceUse);
   }
-  if (isJsonRecord(input.page)) pushList(input.page.basis);
-  if (isJsonRecord(input.resolution)) pushList(input.resolution.sourceUses);
-  if (Array.isArray(input.children)) {
-    for (const child of input.children) if (isJsonRecord(child) && isJsonRecord(child.resolution)) pushList(child.resolution.sourceUses);
-  }
+  pushList(rec(input.page)?.basis);
+  pushList(rec(input.resolution)?.sourceUses);
+  if (Array.isArray(input.children)) for (const child of input.children) pushList(rec(rec(child)?.resolution)?.sourceUses);
   if (Array.isArray(input.reattachments)) {
     for (const entry of input.reattachments) {
-      if (!isJsonRecord(entry)) continue;
-      pushRef(entry.edge);
-      pushList(entry.evidence);
+      const item = rec(entry);
+      if (!item) continue;
+      pushRef(item.edge);
+      pushList(item.evidence);
     }
   }
   return refs;
@@ -154,11 +167,10 @@ async function validateProposalBasis(tx: ReadTransaction, request: CommandReques
   await assertUnburned(tx, 'fact', uniqueIds);
   if (request.purpose !== 'storage') {
     for (const ref of refs) {
+      const epoch = ref.accessEpoch !== undefined ? { accessEpoch: ref.accessEpoch } : {};
       await guardAccess(
         tx,
-        ref.rev !== undefined
-          ? { id: ref.id, mode: 'pinned', rev: ref.rev, ...(ref.accessEpoch !== undefined ? { accessEpoch: ref.accessEpoch } : {}) }
-          : { id: ref.id, mode: 'following', ...(ref.accessEpoch !== undefined ? { accessEpoch: ref.accessEpoch } : {}) },
+        ref.rev !== undefined ? { id: ref.id, mode: 'pinned', rev: ref.rev, ...epoch } : { id: ref.id, mode: 'following', ...epoch },
         { purpose: request.purpose, maySend: () => true },
       );
     }
@@ -170,11 +182,15 @@ async function validateProposalBasis(tx: ReadTransaction, request: CommandReques
     if (!status) throw new FactNotFoundError(`Fact ${ref.id} does not exist for this learner`);
     if (status.retractedRev !== null) throw new FactReadDeniedError('retracted', `Fact ${ref.id} is retracted`);
     if (ref.rev !== undefined && ref.rev > status.currentRev) throw new FactNotFoundError(`Fact ${ref.id} has no revision ${ref.rev}`);
-    if (ref.accessEpoch !== undefined && status.accessEpoch !== ref.accessEpoch) throw new FactReadDeniedError('changed', `Fact ${ref.id} witness no longer matches`);
+    if (ref.accessEpoch !== undefined && status.accessEpoch !== ref.accessEpoch) {
+      throw new FactReadDeniedError('changed', `Fact ${ref.id} witness no longer matches`);
+    }
   }
 }
 
-async function saveProposal(db: Db, request: CommandRequest, declaration: CommandDeclaration, hooks: CommandRuntimeOptions['hooks']): Promise<CommandReceipt> {
+async function saveProposal(
+  db: Db, request: CommandRequest, declaration: CommandDeclaration, hooks: CommandRuntimeOptions['hooks'],
+): Promise<CommandReceipt> {
   return db.tx({ learner: request.learner }, async tx => {
     const replay = await beginCommand(tx, request, declaration);
     if (replay) return replay;
@@ -185,15 +201,7 @@ async function saveProposal(db: Db, request: CommandRequest, declaration: Comman
     declaration.schema.parse(request.input);
     await validateProposalBasis(tx, request);
     await hooks.beforeProposal?.(tx, request);
-    const receipt: CommandReceipt = { commandId: request.id, state: 'proposed', wrote: [], proposals: [request.id] };
-    await tx.withLearnerWrite(async tick => {
-      await insertCommand(tx, request, 'proposed', receipt, tick);
-      await tx.insert('proposals', {
-        learner_id: request.learner, command_id: request.id, source_derivation_id: null,
-        input: canonicalJsonString(request.input), state: 'pending', created_tick: tick, decided_tick: null, error: null,
-      });
-    });
-    return receipt;
+    return insertPendingProposal(tx, request);
   });
 }
 
@@ -207,7 +215,19 @@ export async function readCommandProposals(tx: ReadTransaction, type: string, ma
   )).rows;
 }
 
+export type StoredProposal = Proposal & { readonly type: string; readonly purpose: string };
+
+export async function readProposalById(tx: ReadTransaction, id: CommandId): Promise<StoredProposal | undefined> {
+  return (await tx.query<StoredProposal>(
+    `SELECT p.command_id AS id, c.type, p.input, p.state, COALESCE(c.input->>'purpose', 'storage') AS purpose
+     FROM proposals p JOIN commands c ON (c.learner_id,c.id)=(p.learner_id,p.command_id)
+     WHERE p.learner_id=$1 AND p.command_id=$2`,
+    [tx.learner, id],
+  )).rows[0];
+}
+
 export const readRecordedCommand = (tx: ReadTransaction, id: CommandId) => findStoredCommand(tx, tx.learner, id);
+export { UNDO_COMMAND_TYPE, undoCommand, type UndoCommandInput, type UndoCommandReceipt } from './undo.ts';
 
 async function declaredWrites(
   tx: DbTransaction, request: CommandRequest, command: CommandModule, input: Json, bindRead: CommandRuntimeOptions['bindCommandRead'],
@@ -225,24 +245,25 @@ async function commitCommand(
   decide?: { readonly proposalId: CommandId; readonly state: 'confirmed' | 'rejected' },
 ): Promise<CommandReceipt> {
   return tx.withLearnerWrite(async tick => {
-    const changes = decide?.state === 'rejected'
+    const rejected = decide?.state === 'rejected';
+    const changes = rejected
       ? []
       : await applyFactWrites(tx, tick, writes, { actor: request.actor, purpose: request.purpose, commandId: request.id }, writeTarget);
-    const scopedPurposeChanges = changes.flatMap(({ ref, scopedPurpose }) => scopedPurpose === undefined ? [] : [{ id: ref.id, rev: ref.rev, purpose: scopedPurpose }]);
+    const scopedPurposeChanges = changes.flatMap(({ ref, scopedPurpose }) =>
+      scopedPurpose === undefined ? [] : [{ id: ref.id, rev: ref.rev, purpose: scopedPurpose }],
+    );
     const receipt: CommandReceipt = {
-      commandId: request.id,
-      state: decide?.state === 'rejected' ? 'rejected' : 'done',
-      wrote: changes.map(change => change.ref),
-      proposals: [],
-      ...(scopedPurposeChanges.length ? { scopedPurposeChanges } : {}),
-      ...(decide ? { output: request.input } : {}),
+      commandId: request.id, state: rejected ? 'rejected' : 'done', wrote: changes.map(change => change.ref), proposals: [],
+      ...(scopedPurposeChanges.length ? { scopedPurposeChanges } : {}), ...(decide ? { output: request.input } : {}),
     };
     await insertCommand(tx, request, receipt.state, receipt, tick);
-    if (decide?.state !== 'rejected') await options.hooks.onFactsChanged(tx, tick, changes);
-    if (decide) await tx.query(
-      'UPDATE proposals SET state=$3, decided_tick=$4 WHERE learner_id=$1 AND command_id=$2',
-      [request.learner, decide.proposalId, decide.state, tick],
-    );
+    if (!rejected) await options.hooks.onFactsChanged(tx, tick, changes);
+    if (decide) {
+      await tx.query(
+        'UPDATE proposals SET state=$3, decided_tick=$4 WHERE learner_id=$1 AND command_id=$2',
+        [request.learner, decide.proposalId, decide.state, tick],
+      );
+    }
     return receipt;
   });
 }

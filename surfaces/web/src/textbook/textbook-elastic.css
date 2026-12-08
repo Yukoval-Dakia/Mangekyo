@@ -1,57 +1,35 @@
 @layer surfaces {
   .tb-elastic-collapsed {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 10px 14px;
-    border: 1px solid var(--outline-variant);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid var(--outline-variant);
   }
   .tb-elastic-invariant {
-    flex: 1 1 220px;
-    font-size: var(--type-body);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    flex: 1 1 220px; font-size: var(--type-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .tb-elastic-block { display: grid; gap: 8px; min-width: 0; }
   .tb-elastic-block[data-elastic-state="rethickening"] { padding-inline-start: 12px; border-inline-start: 3px solid var(--primary); }
   .tb-elastic-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    font-size: var(--type-meta);
-    color: var(--on-surface-variant);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--type-meta); color: var(--on-surface-variant);
   }
   .tb-elastic-pin { color: var(--on-surface); font-weight: 500; }
   .tb-elastic-fold { justify-self: start; }
   .tb-elastic-anchor {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding: 8px 12px;
-    border-radius: var(--shape-md);
-    background: var(--surface-container-low);
-    font-size: var(--type-body-sm);
-    color: var(--on-surface-variant);
+    display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--shape-md);
+    background: var(--surface-container-low); font-size: var(--type-body-sm); color: var(--on-surface-variant);
   }
-  .tb-minefield {
-    display: grid;
-    gap: 12px;
-    margin: 14px 0;
-    padding: 14px 16px;
-    border: 1px solid var(--outline-variant);
-  }
+  .tb-minefield { display: grid; gap: 12px; margin: 14px 0; padding: 14px 16px; border: 1px solid var(--outline-variant); }
   .tb-minefield h4 { margin: 0 0 6px; font-size: var(--type-title-md); }
-  .tb-minefield > header {
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--outline-variant);
-    justify-content: space-between;
-  }
+  .tb-minefield > header { padding-bottom: 12px; border-bottom: 1px solid var(--outline-variant); justify-content: space-between; }
   .tb-minefield > header p { margin: 4px 0 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
   .tb-minefield ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 8px; }
   .tb-minefield li { font-size: var(--type-body-sm); line-height: 1.6; overflow-wrap: anywhere; }
   .tb-minefield li button { margin-inline-start: 6px; }
   .tb-minefield em { color: var(--on-surface-variant); font-style: normal; font-size: var(--type-meta); }
+  .tb-crystal-meta { margin-inline-start: 4px; }
+  .tb-pin-btn { min-height: 30px; padding: 3px 10px; font-size: var(--type-meta); border-radius: var(--shape-full); }
+  .tb-pin-btn[aria-pressed="true"] { background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 600; }
+  .tb-pin-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin: 6px 0 10px; padding: 8px 10px; border-radius: var(--shape-md); background: var(--surface-container-low);
+  }
+  .tb-pin-bar input { flex: 1 1 200px; min-height: 34px; padding: 6px 10px; font-size: var(--type-body-sm); }
 }

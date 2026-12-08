@@ -1,14 +1,10 @@
-import type { LivingMineMetricBucketWire, LivingMineMetricKeyWire, LivingMineRadarHandleWire, LivingMineRadarWire } from '@mangekyo/kernel';
 import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import type { MaintenanceAssetTemplateId } from './research-draft-skill.ts';
 import { sanitizeTextbookSections, type AuthoredTextbookDraft } from './textbook-author-skill.ts';
 
 export {
-  MAINTENANCE_ASSET_TEMPLATES,
-  maintenanceAssetInstructions,
-  maintenanceAssetTask,
-  type MaintenanceAssetTemplateId,
+  MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetInstructions, maintenanceAssetTask, type MaintenanceAssetTemplateId,
 } from './research-draft-skill.ts';
 export type MaintenanceAssetPlanning = { readonly profile: 'kb_gardener'; readonly priority: 'P1'; readonly maxProposalsPerRun: number };
 export const MAINTENANCE_ASSET_PLANNING: Readonly<Record<MaintenanceAssetTemplateId, MaintenanceAssetPlanning>> = Object.freeze(
@@ -18,10 +14,6 @@ export const MAINTENANCE_ASSET_PLANNING: Readonly<Record<MaintenanceAssetTemplat
     next_horizon_hook: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),
   }),
 );
-export type LivingMineMetricKey = LivingMineMetricKeyWire;
-export type LivingMineRadarHandle = LivingMineRadarHandleWire;
-export type LivingMineMetricBucket = LivingMineMetricBucketWire;
-export type LivingMineRadar = LivingMineRadarWire;
 export const ALLOWED_LIVE_REINTERPRETATION_SLOTS = ['derived_error_analysis', 'metacognitive_link', 'reinterpretation_note'] as const;
 export type LiveReinterpretationSlot = (typeof ALLOWED_LIVE_REINTERPRETATION_SLOTS)[number];
 export type RetroactivePattern = {

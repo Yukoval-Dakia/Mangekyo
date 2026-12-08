@@ -1,33 +1,12 @@
 import {
-  isJson,
-  learnerId,
-  parseFactRevisionBasis,
-  type Asset as KernelAsset,
-  type FactId,
-  type FactRef,
-  type FactRevisionBasis,
-  type FactSnapshot,
-  type JsonObject,
-  type ReadContext,
-  type Revision,
+  isJson, learnerId, parseFactRevisionBasis,
+  type Asset as KernelAsset, type FactId, type FactRef, type FactRevisionBasis,
+  type FactSnapshot, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
-  choice,
-  compact,
-  dedupeBy,
-  fields,
-  hasPurpose,
-  jsonDeepEqual,
-  key,
-  list,
-  opt,
-  optionalKey,
-  pageId,
-  record,
-  revision,
-  text,
+  choice, compact, dedupeBy, fields, hasPurpose, jsonDeepEqual, key, list, opt, optionalKey, pageId, record, revision, text,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
 
@@ -65,7 +44,7 @@ export type TextbookBlockBody =
       readonly target: 'question' | 'work';
       readonly allOf: readonly { readonly field: 'knowledge' | 'method' | 'condition'; readonly id: string }[];
     }
-  | { readonly kind: 'interaction'; readonly view: JsonObject };
+  | { readonly kind: 'interaction'; readonly view: JsonObject; readonly bridgeState?: JsonObject };
 export type BlockBody = TextbookBlockBody | { readonly kind: 'sharedMaterial'; readonly source: AssetReference };
 type TypedBody = { readonly kind: string };
 export type Block<Body extends TypedBody = BlockBody> = { readonly id: string; readonly parentId: string | null; readonly body: Body };
@@ -316,10 +295,14 @@ export function parseTextbookBlockBody(input: unknown): TextbookBlockBody {
       return { kind: 'related', target: choice(value.target, ['question', 'work'] as const, '关联视图目标'), allOf };
     }
     case 'interaction': {
-      fields(value, 'kind', 'view');
+      fields(value, 'kind', 'view', 'bridgeState');
       const view = objectData(value.view);
       if (containsForbiddenKey(view, 'assessment_contract')) throw new Error('交互块不得包含服务端评分契约。');
-      return { kind: 'interaction', view };
+      const bridgeState = value.bridgeState !== undefined ? objectData(value.bridgeState) : undefined;
+      if (bridgeState && containsForbiddenKey(bridgeState, 'assessment_contract')) {
+        throw new Error('交互状态不得包含服务端评分契约。');
+      }
+      return { kind: 'interaction', view, ...(bridgeState && Object.keys(bridgeState).length ? { bridgeState } : {}) };
     }
     default:
       throw new Error('教材块类型无效。');

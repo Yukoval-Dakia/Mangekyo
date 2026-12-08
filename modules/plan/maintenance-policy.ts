@@ -19,216 +19,116 @@ export type MaintenanceEventTrigger = 'goal_established' | 'material_ingested' |
 export type MaintenanceConceptUse = { readonly id: string; readonly rev: number; readonly accessEpoch: string };
 export type MaintenanceEdgeInput = { readonly fromId: string; readonly toId: string; readonly kind: string };
 export type MaintenanceSignalInput = {
-  readonly id: string;
-  readonly kind: MaintenanceSignalKind;
-  readonly title: string;
-  readonly excerpt: string;
-  readonly tick?: string;
+  readonly id: string; readonly kind: MaintenanceSignalKind; readonly title: string; readonly excerpt: string; readonly tick?: string;
 };
 export type MaintenanceContextConcept = {
-  readonly id: string;
-  readonly title: string;
-  readonly summary?: string;
-  readonly masteryLevel: MaintenanceMasteryLevel;
-  readonly attemptCount: number;
-  readonly errorStages: readonly string[];
-  readonly linkedQuestionCount?: number;
+  readonly id: string; readonly title: string; readonly summary?: string; readonly masteryLevel: MaintenanceMasteryLevel;
+  readonly attemptCount: number; readonly errorStages: readonly string[]; readonly linkedQuestionCount?: number;
 };
 export type MaintenanceConceptInput = MaintenanceContextConcept & {
-  readonly rev?: number;
-  readonly accessEpoch?: string;
-  readonly updatedTick?: string;
+  readonly rev?: number; readonly accessEpoch?: string; readonly updatedTick?: string;
 };
 export type MaintenanceTextbookPageInput = {
-  readonly id: string;
-  readonly rev?: number;
-  readonly accessEpoch?: string;
-  readonly title: string;
-  readonly excerpt?: string;
-  readonly conceptIds: readonly string[];
-  readonly updatedTick?: string;
+  readonly id: string; readonly rev?: number; readonly accessEpoch?: string; readonly title: string;
+  readonly excerpt?: string; readonly conceptIds: readonly string[]; readonly updatedTick?: string;
 };
 export type TextbookMaintenanceTarget = {
-  readonly title: string;
-  readonly conceptIds: readonly string[];
-  readonly sourceIds: readonly string[];
+  readonly title: string; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[];
   readonly reason: 'goal' | 'mistakes' | 'material';
-  readonly goalId?: string;
-  readonly goalRevision?: number;
-  readonly pageId?: string;
+  readonly goalId?: string; readonly goalRevision?: number; readonly pageId?: string;
 };
 export type MaintenanceBuildInput = {
-  readonly currentDate: string;
-  readonly nowMs: number;
-  readonly carePaused?: boolean;
+  readonly currentDate: string; readonly nowMs: number; readonly carePaused?: boolean;
   readonly textbookTarget?: TextbookMaintenanceTarget;
-  readonly lastRunAtMs?: number | null;
-  readonly lastRunTick?: string | bigint | null;
-  readonly latestSignalTick?: string | bigint | null;
-  readonly lastTrigger?: MaintenanceTrigger | null;
-  readonly lastBasisDigest?: string | null;
-  readonly zeroOutputStreak?: number;
-  readonly lastFailureCode?: string | null;
-  readonly eventTrigger?: MaintenanceEventTrigger | null;
-  readonly consecutiveIdleRuns?: number;
-  readonly idleRunsToday?: number;
-  readonly concepts: readonly MaintenanceConceptInput[];
-  readonly edges: readonly MaintenanceEdgeInput[];
-  readonly recentSignals: readonly MaintenanceSignalInput[];
-  readonly textbookPages?: readonly MaintenanceTextbookPageInput[];
+  readonly lastRunAtMs?: number | null; readonly lastRunTick?: string | bigint | null;
+  readonly latestSignalTick?: string | bigint | null; readonly lastTrigger?: MaintenanceTrigger | null;
+  readonly lastBasisDigest?: string | null; readonly zeroOutputStreak?: number;
+  readonly lastFailureCode?: string | null; readonly eventTrigger?: MaintenanceEventTrigger | null;
+  readonly consecutiveIdleRuns?: number; readonly idleRunsToday?: number;
+  readonly concepts: readonly MaintenanceConceptInput[]; readonly edges: readonly MaintenanceEdgeInput[];
+  readonly recentSignals: readonly MaintenanceSignalInput[]; readonly textbookPages?: readonly MaintenanceTextbookPageInput[];
 };
 export type MaintenanceContextOptions = {
-  readonly minIntervalMs?: number;
-  readonly idleCooldownMs?: number;
-  readonly idleMaxCooldownMs?: number;
-  readonly maxIdleRunsPerDay?: number;
-  readonly maxConsecutiveIdleRuns?: number;
-  readonly maxConcepts?: number;
-  readonly maxSignals?: number;
-  readonly force?: boolean;
+  readonly minIntervalMs?: number; readonly idleCooldownMs?: number; readonly idleMaxCooldownMs?: number;
+  readonly maxIdleRunsPerDay?: number; readonly maxConsecutiveIdleRuns?: number;
+  readonly maxConcepts?: number; readonly maxSignals?: number; readonly force?: boolean;
 };
 export type MaintenanceContext = {
-  readonly currentDate: string;
-  readonly trigger: MaintenanceTrigger;
-  readonly basisDigest: string;
-  readonly eventTrigger?: MaintenanceEventTrigger;
-  readonly textbookTarget?: TextbookMaintenanceTarget;
-  readonly concepts: readonly MaintenanceContextConcept[];
-  readonly edges: readonly MaintenanceEdgeInput[];
+  readonly currentDate: string; readonly trigger: MaintenanceTrigger; readonly basisDigest: string;
+  readonly eventTrigger?: MaintenanceEventTrigger; readonly textbookTarget?: TextbookMaintenanceTarget;
+  readonly concepts: readonly MaintenanceContextConcept[]; readonly edges: readonly MaintenanceEdgeInput[];
   readonly recentSignals: readonly MaintenanceSignalInput[];
-  readonly textbookPages?: readonly {
-    readonly id: string;
-    readonly title: string;
-    readonly excerpt?: string;
-    readonly conceptIds: readonly string[];
-  }[];
+  readonly textbookPages?: readonly Pick<MaintenanceTextbookPageInput, 'id' | 'title' | 'excerpt' | 'conceptIds'>[];
 };
 export type SuggestedTextbookPage = {
-  readonly mode: 'full' | 'cheatsheet';
-  readonly title: string;
-  readonly conceptIds: readonly string[];
-  readonly basis: string;
-  readonly sourceIds: readonly string[];
+  readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly conceptIds: readonly string[];
+  readonly basis: string; readonly sourceIds: readonly string[];
 };
 export type SuggestedMaintenanceEdge = {
-  readonly fromId: string;
-  readonly toId: string;
-  readonly kind: MaintenanceEdgeKind;
-  readonly rationale: string;
+  readonly fromId: string; readonly toId: string; readonly kind: MaintenanceEdgeKind; readonly rationale: string;
 };
 export type SuggestedPrepNote = {
-  readonly title: string;
-  readonly focusConceptIds: readonly string[];
-  readonly summary: string;
-  readonly actionSteps: readonly string[];
+  readonly title: string; readonly focusConceptIds: readonly string[];
+  readonly summary: string; readonly actionSteps: readonly string[];
 };
 export type SuggestedTextbookUpdate = {
-  readonly pageId: string;
-  readonly conceptIds?: readonly string[];
-  readonly changeSummary: string;
-  readonly rationale: string;
-  readonly suggestedAddition?: string;
+  readonly pageId: string; readonly conceptIds?: readonly string[];
+  readonly changeSummary: string; readonly rationale: string; readonly suggestedAddition?: string;
 };
 export type SuggestedMaintenanceQuestion = {
-  readonly conceptId: string;
-  readonly prompt: string;
-  readonly answer: string;
-  readonly explanation: string;
-  readonly difficulty?: 'foundation' | 'standard' | 'challenge';
-  readonly errorStage?: string;
-  readonly rationale: string;
+  readonly conceptId: string; readonly prompt: string; readonly answer: string; readonly explanation: string;
+  readonly difficulty?: 'foundation' | 'standard' | 'challenge'; readonly errorStage?: string; readonly rationale: string;
 };
 export type MaintenanceProposal = {
-  readonly shouldAct: boolean;
-  readonly rationale: string;
-  readonly suggestedEdges: readonly SuggestedMaintenanceEdge[];
-  readonly suggestedPrepNote?: SuggestedPrepNote;
-  readonly suggestedTextbookUpdates?: readonly SuggestedTextbookUpdate[];
+  readonly shouldAct: boolean; readonly rationale: string; readonly suggestedEdges: readonly SuggestedMaintenanceEdge[];
+  readonly suggestedPrepNote?: SuggestedPrepNote; readonly suggestedTextbookUpdates?: readonly SuggestedTextbookUpdate[];
   readonly suggestedTextbookPages?: readonly SuggestedTextbookPage[];
   readonly suggestedQuestions?: readonly SuggestedMaintenanceQuestion[];
 };
 export type PlannedKnowledgeEdgeProposal = {
-  readonly commandType: 'content.createKnowledgeEdge';
-  readonly dedupKey: string;
-  readonly fromId: string;
-  readonly toId: string;
-  readonly kind: MaintenanceEdgeKind;
-  readonly rationale: string;
+  readonly commandType: 'content.createKnowledgeEdge'; readonly dedupKey: string;
+  readonly fromId: string; readonly toId: string; readonly kind: MaintenanceEdgeKind; readonly rationale: string;
   readonly payload: {
     readonly purpose: 'storage' | 'teaching';
     readonly edge: {
-      readonly kind: MaintenanceEdgeKind;
-      readonly scope: string;
+      readonly kind: MaintenanceEdgeKind; readonly scope: string;
       readonly from: { readonly kind: 'concept'; readonly sourceUse: MaintenanceConceptUse };
       readonly to: { readonly kind: 'concept'; readonly sourceUse: MaintenanceConceptUse };
       readonly sourceUses: readonly [MaintenanceConceptUse, MaintenanceConceptUse];
     };
   };
 };
-export type PlannedPrepNote = {
-  readonly dedupKey: string;
-  readonly title: string;
-  readonly focusConceptIds: readonly string[];
-  readonly basis: readonly MaintenanceConceptUse[];
-  readonly summary: string;
-  readonly actionSteps: readonly string[];
+export type PlannedPrepNote = SuggestedPrepNote & {
+  readonly dedupKey: string; readonly basis: readonly MaintenanceConceptUse[];
 };
-export type PlannedTextbookUpdate = {
-  readonly commandType: 'content.reviseTextbookPage';
-  readonly dedupKey: string;
-  readonly pageId: string;
-  readonly pageUse: MaintenanceConceptUse;
-  readonly basis: readonly MaintenanceConceptUse[];
-  readonly changeSummary: string;
-  readonly rationale: string;
-  readonly suggestedAddition?: string;
+export type PlannedTextbookUpdate = Omit<SuggestedTextbookUpdate, 'conceptIds'> & {
+  readonly commandType: 'content.reviseTextbookPage'; readonly dedupKey: string;
+  readonly pageUse: MaintenanceConceptUse; readonly basis: readonly MaintenanceConceptUse[];
 };
 export type PlannedTextbookCreation = {
-  readonly dedupKey: string;
-  readonly mode: 'full' | 'cheatsheet';
-  readonly title: string;
-  readonly conceptIds: readonly string[];
-  readonly target: TextbookMaintenanceTarget;
+  readonly dedupKey: string; readonly mode: 'full' | 'cheatsheet'; readonly title: string;
+  readonly conceptIds: readonly string[]; readonly target: TextbookMaintenanceTarget;
 };
-export type PlannedQuestionDraft = {
-  readonly dedupKey: string;
-  readonly conceptId: string;
-  readonly conceptUse: MaintenanceConceptUse;
-  readonly prompt: string;
-  readonly answer: string;
-  readonly explanation: string;
-  readonly difficulty?: 'foundation' | 'standard' | 'challenge';
-  readonly errorStage?: string;
-  readonly rationale: string;
+export type PlannedQuestionDraft = SuggestedMaintenanceQuestion & {
+  readonly dedupKey: string; readonly conceptUse: MaintenanceConceptUse;
 };
 export type MaintenanceActionPlan = {
-  readonly shouldAct: boolean;
-  readonly rationale: string;
-  readonly edgeProposals: readonly PlannedKnowledgeEdgeProposal[];
-  readonly prepNote: PlannedPrepNote | null;
-  readonly textbookUpdates: readonly PlannedTextbookUpdate[];
-  readonly textbookCreations: readonly PlannedTextbookCreation[];
-  readonly questionDrafts: readonly PlannedQuestionDraft[];
-  readonly rejectedCount: number;
+  readonly shouldAct: boolean; readonly rationale: string;
+  readonly edgeProposals: readonly PlannedKnowledgeEdgeProposal[]; readonly prepNote: PlannedPrepNote | null;
+  readonly textbookUpdates: readonly PlannedTextbookUpdate[]; readonly textbookCreations: readonly PlannedTextbookCreation[];
+  readonly questionDrafts: readonly PlannedQuestionDraft[]; readonly rejectedCount: number;
 };
 export type PlanMaintenanceOptions = {
-  readonly conceptUses?: ReadonlyMap<string, MaintenanceConceptUse>;
-  readonly purpose?: 'storage' | 'teaching';
-  readonly maxEdges?: number;
-  readonly pageUses?: ReadonlyMap<string, MaintenanceConceptUse>;
-  readonly maxTextbookUpdates?: number;
-  readonly maxQuestionDrafts?: number;
+  readonly conceptUses?: ReadonlyMap<string, MaintenanceConceptUse>; readonly purpose?: 'storage' | 'teaching';
+  readonly maxEdges?: number; readonly pageUses?: ReadonlyMap<string, MaintenanceConceptUse>;
+  readonly maxTextbookUpdates?: number; readonly maxQuestionDrafts?: number;
 };
 export type TextbookLearningGoal = { id: string; rev: number; text: string };
 
 const VALID_EDGE_KINDS = new Set<MaintenanceEdgeKind>(['prereq_of', 'related_to']);
 const MATERIAL_TYPES = new Set(['capture.source', 'activity.textMaterial', 'activity.intakeDocument']);
 const SIGNAL_PRIORITY: Readonly<Record<MaintenanceSignalKind, number>> = {
-  misconception: 4,
-  attempt: 3,
-  material: 3,
-  discussion: 2,
-  concept: 1,
+  misconception: 4, attempt: 3, material: 3, discussion: 2, concept: 1,
 };
 
 const toBigIntTick = (v: string | bigint | null | undefined): bigint =>

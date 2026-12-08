@@ -76,11 +76,32 @@ export function facultyOrchestratorRequest(
   wakeRef?: string,
   wakeHint?: FacultyWakeHint,
   lastSlowWeek?: number,
+  cruiseAtMs?: number,
 ): FacultyOrchestratorRequest {
   return {
     orchestratorRef,
     ...(wakeRef === undefined ? {} : { wakeRef }),
     ...(wakeHint === undefined ? {} : { wakeHint }),
     ...(lastSlowWeek === undefined ? {} : { lastSlowWeek }),
+    ...(cruiseAtMs === undefined ? {} : { cruiseAtMs }),
+  };
+}
+
+export function planFacultyCruiseStep(
+  orchestratorRef: string,
+  pendingWakes: FacultyPendingWake[],
+  lastSlowWeek: number,
+  week: number,
+  nowMs: number,
+  directDurableJobs: boolean,
+): { readonly request: FacultyOrchestratorRequest; readonly slowDue: boolean; readonly ranSlow: boolean } {
+  const wake = pendingWakes.shift();
+  const slowDue = lastSlowWeek < week && !wake?.hint;
+  const wakeHint = slowDue ? ({ beat: 'slow', source: 'timer' } as const) : wake?.hint;
+  const cruiseAtMs = directDurableJobs ? Math.floor(nowMs / 300_000) * 300_000 : undefined;
+  return {
+    request: facultyOrchestratorRequest(orchestratorRef, wake?.ref, wakeHint, undefined, cruiseAtMs),
+    slowDue,
+    ranSlow: slowDue || wakeHint?.beat === 'slow',
   };
 }

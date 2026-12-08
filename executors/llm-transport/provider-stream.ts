@@ -25,7 +25,8 @@ export type CompletionUsage = {
  */
 export type ProviderTurn = { protocol: 'anthropic'; content: unknown[] };
 export type Completion = { id?: unknown; model?: unknown; providerTurn?: ProviderTurn; usage?: CompletionUsage } &
-  ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
+  (
+  | { truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
   /** Starts each HTTP attempt, including transport retries, through the caller's send authorization. */
   dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>;
@@ -34,6 +35,7 @@ export type ProviderHooks = {
   content?: (text: string) => Promise<void>;
   thinking?: (delta: string) => void | Promise<void>;
   toolCallsStart?: (call?: { id: string; name: string }) => void | Promise<void>;
+  toolCallDelta?: (info: { id: string; name: string; arguments: string }) => void | Promise<void>;
   /** Fired on every incoming response chunk / stream activity to reset the idle watchdog. */
   onActivity?: () => void;
   /** Optional single-round TTFT override (ms). Defaults to DEFAULT_TTFT_MS. */
@@ -99,7 +101,7 @@ function collectCalls(calls: FunctionCall[], chunks: unknown, streamed: boolean)
     if (!Number.isInteger(index) || index < 0 || index >= maximumToolCalls || (chunk.type && chunk.type !== 'function')) {
       throw new Error('Invalid tool call');
     }
-    const call = calls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } };
+    const call = (calls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
     for (const part of [chunk.id, chunk.function?.name, chunk.function?.arguments]) {
       if (part !== undefined && typeof part !== 'string') throw new Error('Invalid tool argument');
     }
@@ -181,13 +183,13 @@ export async function readProviderCompletion(response: Response, hooks: Provider
       throw new Error('Invalid completion');
     }
     const completion = value && typeof value === 'object' && !Array.isArray(value)
-      ? value as {
-        id?: unknown;
-        model?: unknown;
-        error?: unknown;
-        usage?: unknown;
-        choices?: { finish_reason?: string; message?: { role?: string; content?: unknown; tool_calls?: unknown; function_call?: unknown } }[];
-      }
+      ? (value as {
+          id?: unknown; model?: unknown; error?: unknown; usage?: unknown;
+          choices?: {
+            finish_reason?: string;
+            message?: { role?: string; content?: unknown; tool_calls?: unknown; function_call?: unknown };
+          }[];
+        })
       : null;
     const usage = completionUsage(completion?.usage);
     const choice = Array.isArray(completion?.choices) ? completion.choices[0] : undefined;
@@ -275,6 +277,20 @@ export async function readProviderCompletion(response: Response, hooks: Provider
       if (!notifiedToolCalls && !fired) {
         notifiedToolCalls = true;
         await hooks.toolCallsStart?.();
+      }
+      if (hooks.toolCallDelta && Array.isArray(delta.tool_calls)) {
+        const updated = new Set<number>();
+        for (const item of delta.tool_calls as Array<{ index?: number; function?: { arguments?: string } }>) {
+          if (typeof item?.index === 'number' && typeof item.function?.arguments === 'string' && item.function.arguments.length > 0) {
+            updated.add(item.index);
+          }
+        }
+        for (const idx of updated) {
+          const call = calls[idx];
+          if (call?.id && call.function.name) {
+            await hooks.toolCallDelta({ id: call.id, name: call.function.name, arguments: call.function.arguments });
+          }
+        }
       }
     }
     if (typeof delta?.content === 'string' && delta.content.length) {

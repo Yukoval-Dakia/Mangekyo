@@ -271,7 +271,9 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
   if (model !== undefined && model !== null) hooks.model?.(model);
   if (!Array.isArray(message.content) || message.content.length > maximumBlocks) throw new Error('Invalid completion');
   const rawUsage = asRecord(message.usage);
-  const usage = anthropicUsage(rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens);
+  const usage = anthropicUsage(
+    rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens,
+  );
   const stop = message.stop_reason;
   if (stop === 'max_tokens') {
     let partial = '';
@@ -297,7 +299,9 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
       throw new Error('Unexpected completion channel');
     }
   }
-  return finalizeAnthropicCompletion({ id: message.id, model, stopReason: stop, content, calls, providerContent: message.content, usage, allowTools: hooks.allowTools });
+  return finalizeAnthropicCompletion({
+    id: message.id, model, stopReason: stop, content, calls, providerContent: message.content, usage, allowTools: hooks.allowTools,
+  });
 }
 
 function tokenCount(value: unknown): number | undefined {
@@ -429,9 +433,12 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
           rawContent[index] = { ...rawContent[index]!, text: block.text };
           await appendText(delta.text);
         } else if (delta.type === 'input_json_delta') {
-          if (block.type !== 'tool_use' || block.complete || typeof delta.partial_json !== 'string') throw new Error('Invalid completion event');
+          if (block.type !== 'tool_use' || block.complete || typeof delta.partial_json !== 'string') {
+            throw new Error('Invalid completion event');
+          }
           block.json += delta.partial_json;
           if (block.json.length > maximumArguments) throw new Error('Tool call too large');
+          if (delta.partial_json.length > 0) await hooks.toolCallDelta?.({ id: block.id, name: block.name, arguments: block.json });
         } else if (delta.type === 'thinking_delta') {
           if (block.type !== 'thinking' || typeof delta.thinking !== 'string') throw new Error('Invalid completion event');
           block.thinking += delta.thinking;
@@ -502,12 +509,8 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
 }
 
 export async function requestAnthropicCompletion(
-  endpoint: string,
-  body: string,
-  apiKey: string | undefined,
-  clientRequestId: string,
-  hooks: ProviderHooks,
-  externalSignal?: AbortSignal,
+  endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
+  hooks: ProviderHooks, externalSignal?: AbortSignal,
 ): Promise<AnthropicResult> {
   let parsed: unknown;
   try {
@@ -524,5 +527,7 @@ export async function requestAnthropicCompletion(
   });
   if (apiKey) headers.set('x-api-key', apiKey);
   if (asRecord(parsed)?.cache_ttl === '1h') headers.set('anthropic-beta', 'extended-cache-ttl-2025-04-11');
-  return postWatchedCompletion(endpoint, headers, JSON.stringify(requestBody), hooks, externalSignal, readAnthropicCompletion, 'invalid anthropic response');
+  return postWatchedCompletion(
+    endpoint, headers, JSON.stringify(requestBody), hooks, externalSignal, readAnthropicCompletion, 'invalid anthropic response',
+  );
 }

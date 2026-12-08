@@ -6,28 +6,10 @@ import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../k
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  commandId,
-  createCommandReadContext,
-  createPropagationHooks,
-  factId,
-  FactNotFoundError,
-  guardAccess,
-  isFactNotFound,
-  isFactReadDenied,
-  listCompletedEffects,
-  readSlotStatus,
-  revalidateManifest,
-  stableId,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type EvidenceEventV1,
-  type FactId,
-  type Json,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, guardAccess,
+  isFactNotFound, isFactReadDenied, listCompletedEffects, readLearnerClock, readSlotStatus, revalidateManifest,
+  stableId, type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json,
+  type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -108,15 +90,11 @@ import {
 import { findUnexposedVariantInPool } from '../../../modules/content/views/variant-pool.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import {
-  assignSelectionEventNovelty,
-  buildUnifiedExposureLocks,
-  finalizeQuestionSelection,
-  recallSelectionCandidates,
-  sanitizeSelectionPlan,
-  type QuestionSelectionPlan,
-  type SelectionQuestionMeta,
+  assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
+  recallSelectionCandidates, sanitizeSelectionPlan, type QuestionSelectionPlan,
+  type SelectionProbeSource, type SelectionQuestionMeta,
 } from '../../../modules/learner/views/question-selection.ts';
-import type { FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
+import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
 import { foldingInputsFromSnapshots } from '../../../modules/plan/archetype-folding-input.ts';
 import {
   clientRequest,
@@ -466,6 +444,7 @@ export function openIqdb(
           const selectionRequest = resolvedConceptIds.length ? { ...input, conceptIds: resolvedConceptIds } : input;
           return {
             snap: authorizedSnap,
+            clockWatermark: await readLearnerClock(tx),
             selectionRequest,
             keywordRefs: selectBankQuestions(input, questions),
             candidates: recallSelectionCandidates(selectionRequest, { snap: authorizedSnap, questions, questionMetas: metas }),
@@ -479,15 +458,74 @@ export function openIqdb(
         const hasReceipt =
           (await host.snapshot(tx => listCompletedEffects(tx, { ownerKind: 'session', ownerId: proposalId, label: PROPOSAL_LABEL }))).rows
             .length > 0;
+        let infoGain: SelectionProbeSource = {
+          kind: 'unavailable',
+          reason: hasReceipt ? '已复用提案回执。' : '未配置推导器。',
+        };
+        if (!hasReceipt && authoring?.pythonHost) {
+          const asOfAt = new Date().toISOString();
+          const targetConceptIds = [
+            ...(prepared.selectionRequest.conceptIds ?? []),
+            ...prepared.candidates.flatMap(c => c.conceptIds),
+          ];
+          const cogInputs = buildCognitionInputsFromSnap(prepared.snap, { conceptIds: targetConceptIds, asOfAt });
+          const { slice } = buildSelectionEvidenceSlice({
+            clockWatermark: prepared.clockWatermark,
+            asOfAt,
+            budgetMin: prepared.selectionRequest.durationMinutes ?? null,
+            deadlines: cogInputs.deadlines,
+            exposureLocks: prepared.exposureLocks,
+            candidates: prepared.candidates,
+            snap: prepared.snap,
+            maxInputBytes: 200 * 1024,
+          });
+          if (!slice.candidate_pool.length) {
+            infoGain = { kind: 'unavailable', reason: '无已映射知识点的候选题。' };
+          } else {
+            const wireSlice = {
+              schema_version: 'v2' as const,
+              clock_watermark: slice.clock_watermark,
+              as_of_at: slice.as_of_at,
+              authorization: { purpose: [purpose], recipient_id: PROPOSAL_LABEL, inputs: [] },
+              concept_graph: cogInputs.conceptGraph,
+              events: slice.events,
+              ...(slice.omissions?.length ? { omissions: slice.omissions } : {}),
+              constraints: {
+                ...slice.constraints,
+                ...(cogInputs.examHorizonDays !== null ? { exam_horizon_days: cogInputs.examHorizonDays } : {}),
+              },
+              candidate_pool: slice.candidate_pool,
+            };
+            try {
+              const res = await authoring.pythonHost.derive('learner/cognition@6.1', wireSlice, { priorBundle: 'shipped' });
+              if (res.kind === 'ok' && res.outcome.kind === 'value') {
+                const val = rec(res.outcome.value);
+                if (Array.isArray(val.ranked_probes)) {
+                  type ProbeList = Extract<SelectionProbeSource, { readonly ranked_probes: unknown }>['ranked_probes'];
+                  infoGain = {
+                    method_version: typeof val.method_version === 'string' ? val.method_version : 'cognition@6.1',
+                    ranked_probes: val.ranked_probes as ProbeList,
+                  };
+                }
+              } else {
+                infoGain = {
+                  kind: 'unavailable',
+                  reason: res.kind === 'failed'
+                    ? res.reason
+                    : res.outcome.kind === 'unknown' ? res.outcome.reason : '信息增益推导结果无效。',
+                };
+              }
+            } catch (err) {
+              infoGain = { kind: 'unavailable', reason: err instanceof Error ? err.message : '信息增益推导失败。' };
+            }
+          }
+        }
         const livePlan = finalizeQuestionSelection({
           request: prepared.selectionRequest,
           candidates: prepared.candidates,
           exposureLocks: prepared.exposureLocks,
           snap: prepared.snap,
-          infoGain: {
-            kind: 'unavailable',
-            reason: !hasReceipt && authoring?.pythonHost ? 'information-gain deriver retired' : '未配置推导器。',
-          },
+          infoGain,
         });
         const blocked = new Set([
           ...prepared.candidates.filter(c => c.conceptIds.length).map(c => c.id),

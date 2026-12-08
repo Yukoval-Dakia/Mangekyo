@@ -75,11 +75,83 @@ const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textb
   [textbookPageType, 'textbook'],
 ]);
 export type PaperStudioCommand = (type: string, data: k.Json, id?: k.CommandId, deletionWatermark?: string) => Promise<void>;
+export type PaperProcessExtractor = (
+  original: Parameters<typeof extractIntakePaperProcess>[0],
+  options: {
+    readonly page: number;
+    readonly allowedIndices?: readonly number[];
+    readonly visionConfig: NonNullable<Awaited<ReturnType<typeof hc.resolveVisionIntakeConfig>>>;
+    readonly signal?: AbortSignal;
+    readonly fetch?: typeof fetch;
+    readonly decode: typeof paperProcessDecoders;
+  },
+) => Promise<PaperProcessPage | undefined>;
+export type CapturePaperOptions = {
+  readonly resolveVisionConfig?: typeof hc.resolveVisionIntakeConfig;
+  readonly extractPaperProcess?: PaperProcessExtractor;
+  readonly syncVisionDefault?: boolean;
+};
 
-export function openCapturePapers(db: k.Db, capture: LoadedModule, activity: LoadedModule, hooks: k.CommandHooks) {
+export function openCapturePapers(
+  db: k.Db, capture: LoadedModule, activity: LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions = {},
+) {
   const host = hc.studioHost(db);
   const classrooms = openClassrooms(db, activity, hooks);
+  const resolveVision = options.resolveVisionConfig ?? hc.resolveVisionIntakeConfig;
+  const extractProcess = options.extractPaperProcess ?? extractIntakePaperProcess;
+  const pendingVision = new Map<string, Promise<void>>();
+  const visionState = new Map<string, 'pending' | 'ready' | 'failed'>();
   const stale = () => new hc.RequestError(409, '卷面、题目发放状态或回收依据已变化。');
+  const scheduleVisionJob = (
+    id: k.FactId,
+    cmdTag: string,
+    runExtract: () => Promise<PaperProcessPage | undefined>,
+    opts: {
+      readonly authorize?: (tx: k.ReadTransaction) => Promise<void>;
+      readonly expectedRev?: number;
+      readonly skipIfPresent?: boolean;
+    } = {},
+  ) => {
+    visionState.set(id, 'pending');
+    const job = (async () => {
+      try {
+        const process = await runExtract();
+        if (!process) {
+          visionState.set(id, 'failed');
+          return;
+        }
+        const scope = externalScope(db, { readOnly: true });
+        await host.lockedTx(async tx => {
+          await opts.authorize?.(tx);
+          const live = await learnerRead(tx, scope.check(tx)).fact(id, { mode: 'following' });
+          if (live.type !== captureSourceType) return;
+          if (opts.expectedRev !== undefined && live.ref.rev !== opts.expectedRev) return;
+          const env = sourceEnvelope(live.value);
+          if (opts.skipIfPresent && env.paperProcess?.length) return;
+          const nextEnv = sourceEnvelope({ ...env, paperProcess: [process] });
+          await tx.withLearnerWrite(async tick => {
+            const nextRev = await k.appendDirectFactRevision(tx, tick, {
+              id, expectedRev: live.ref.rev, kind: 'value', data: nextEnv as unknown as k.Json,
+              purpose: live.purpose, sticky: false,
+              commandId: k.commandId(hc.stableId(cmdTag, id, String(live.ref.rev))),
+              author: 'companion',
+            });
+            if (nextRev !== null) {
+              const change = { ref: { learner: tx.learner, id, rev: nextRev }, factType: captureSourceType, kind: 'correct' as const };
+              await hooks.onFactsChanged(tx, tick, [change]);
+            }
+          });
+        });
+        visionState.set(id, 'ready');
+      } catch {
+        visionState.set(id, 'failed');
+      } finally {
+        pendingVision.delete(id);
+      }
+    })();
+    pendingVision.set(id, job);
+    return job;
+  };
   const parseInput = <T>(parse: () => T) => hc.parseRequest(parse, '纸面请求格式无效。');
   async function classroomSnapshot(tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) {
     const print = classroomPdfContent(await classrooms.printInSnapshot(tx, id, check));
@@ -423,10 +495,12 @@ export function openCapturePapers(db: k.Db, capture: LoadedModule, activity: Loa
         install: () => Promise<void>;
         bytes?: Buffer;
         signal?: AbortSignal | undefined;
+        syncVision?: boolean;
       },
     ) => {
       const { source, purpose: selectedPurpose, ...assignment } = selection;
       const { id, rev: sourceRev } = source;
+      const retryId = assignment.retryId ?? k.factId(hc.stableId('paper-return-retry', assignment.issuanceId, String(assignment.page), id));
       const check = async (tx: k.ReadTransaction) => {
         await assertDeletionWatermark(tx, upload.deletionWatermark);
         await assertUnburned(tx, 'fact', [id]);
@@ -457,28 +531,32 @@ export function openCapturePapers(db: k.Db, capture: LoadedModule, activity: Loa
       const authorize = async (tx: k.ReadTransaction) => {
         if ((await reviewBasis(tx)).witness !== basis?.witness) throw stale();
       };
-      const visionConfig = basis?.allowed.length ? await hc.resolveVisionIntakeConfig() : null;
-      const extracted =
-        basis && upload.bytes && visionConfig
-          ? await paperRequest(() => {
-              const fence = new AbortController();
-              const signal = upload.signal ? AbortSignal.any([upload.signal, fence.signal]) : fence.signal;
-              const fetch = hc.guardedVisionFetch(
-                host,
-                async tx => {
-                  await authorize(tx);
-                  if (await readRecordedCommand(tx, upload.command)) throw stale();
-                },
-                signal,
-                fence,
-              );
-              return extractIntakePaperProcess(
-                { ...upload.original, bytes: upload.bytes! },
-                { page: assignment.page, allowedIndices: basis.allowed, visionConfig, signal, fetch, decode: paperProcessDecoders },
-              );
-            })
-          : undefined;
-      return write(
+      const visionConfig = basis?.allowed.length ? await resolveVision() : null;
+      const syncVision = upload.syncVision ?? options.syncVisionDefault ?? false;
+      const runVision = (imageBytes: Buffer, signal?: AbortSignal, allowExistingCommand = false) => {
+        const fence = new AbortController();
+        const combined = signal ? AbortSignal.any([signal, fence.signal]) : fence.signal;
+        const guardedFetch = hc.guardedVisionFetch(
+          host,
+          async tx => {
+            await authorize(tx);
+            if (!allowExistingCommand && (await readRecordedCommand(tx, upload.command))) throw stale();
+          },
+          combined,
+          fence,
+        );
+        return extractProcess(
+          { ...upload.original, bytes: imageBytes },
+          {
+            page: assignment.page, allowedIndices: basis!.allowed, visionConfig: visionConfig!,
+            signal: combined, fetch: guardedFetch, decode: paperProcessDecoders,
+          },
+        );
+      };
+      const extracted = syncVision && basis && upload.bytes && visionConfig
+        ? await paperRequest(() => runVision(upload.bytes!, upload.signal, false))
+        : undefined;
+      const persisted = await write(
         async (read, command, tx) => {
           await check(tx);
           const prior = await readRecordedCommand(tx, upload.command);
@@ -488,10 +566,7 @@ export function openCapturePapers(db: k.Db, capture: LoadedModule, activity: Loa
           await command(
             captureSourceCommand,
             paperOps.paperReturnCaptureInput(
-              id,
-              assignment,
-              upload.original,
-              upload.title,
+              id, assignment, upload.original, upload.title,
               previous ? previous.recordedAt : new Date().toISOString(),
               selectedPurpose,
               previous ? previous.paperProcess?.[0] : extracted,
@@ -502,19 +577,68 @@ export function openCapturePapers(db: k.Db, capture: LoadedModule, activity: Loa
           await readIssuance(tx, read, assignment.issuanceId);
           const { run, receipt } = await collect(read, command, { ...assignment, source });
           const target = paperOps.paperRun(run.value).pages.find(page => page.number === assignment.page);
-          if (target?.source.id !== id || target.source.rev !== sourceRev)
+          if (target?.source.id !== id || target.source.rev !== sourceRev) {
             throw new hc.RequestError(409, '这页已回收。请使用原请求或另起一次作答。');
-          if (!prior) {
-            try {
-              await upload.install();
-            } catch {
-              throw new hc.RequestError(500, '拍回原件未能保存。');
-            }
           }
-          return paperOps.paperReturnUploadReceipt(receipt, id, sourceRev, upload.title, source, !prior);
+          if (!prior) {
+            try { await upload.install(); } catch { throw new hc.RequestError(500, '拍回原件未能保存。'); }
+          }
+          const uploadReceipt = paperOps.paperReturnUploadReceipt(receipt, id, sourceRev, upload.title, source, !prior);
+          return { receipt: uploadReceipt, prior: Boolean(prior), hasProcess: Boolean(previous?.paperProcess?.length || extracted) };
         },
         { issuances: [assignment.issuanceId] },
       );
+      if (!syncVision && !persisted.prior && basis && upload.bytes && visionConfig) {
+        const imageBytes = Buffer.from(upload.bytes);
+        scheduleVisionJob(id, `paper-return-vision:${assignment.page}`, () => runVision(imageBytes, undefined, true), {
+          authorize, expectedRev: sourceRev, skipIfPresent: true,
+        });
+        return { ...persisted.receipt, retryId, visionStatus: 'pending' as const };
+      }
+      const status = persisted.hasProcess ? ('ready' as const) : (visionState.get(id) ?? ('skipped' as const));
+      return { ...persisted.receipt, retryId, visionStatus: status };
+    },
+    retryPageVision: async (sourceId: k.FactId, retryOpts: { bytes?: Buffer; syncVision?: boolean } = {}) => {
+      const id = k.factId(sourceId);
+      const scope = externalScope(db, { readOnly: true });
+      const info = await paperRequest(() =>
+        scope.read(async (tx, external) => {
+          const read = learnerRead(tx, external);
+          const live = await read.fact(id, { mode: 'following' });
+          if (live.type !== captureSourceType) throw new hc.RequestError(404, '找不到拍回原件。');
+          const env = sourceEnvelope(live.value);
+          const assignment = env.paperReturn;
+          const original = assignment ? env.originals[assignment.original] : undefined;
+          if (env.kind !== 'paper-return' || !assignment || !original) throw new hc.RequestError(404, '原件不是有效纸卷拍回。');
+          if (!live.purpose.includes('learning') && !live.purpose.includes('teaching') && !live.purpose.includes('all')) {
+            throw new hc.RequestError(403, '原件未授权视觉识别用途。');
+          }
+          const issued = await read.fact(assignment.issuanceId, { mode: 'following' });
+          const { printed } = await openIssued(tx, read, assignment.issuanceId, issued);
+          const allowed = printed.questionAnchors.filter(q => q.pages.includes(assignment.page)).map(q => q.number);
+          return { assignment, original, allowed };
+        }),
+      );
+      const retryId = info.assignment.retryId
+        ?? k.factId(hc.stableId('paper-return-retry', info.assignment.issuanceId, String(info.assignment.page), id));
+      const visionConfig = info.allowed.length ? await resolveVision() : null;
+      if (!visionConfig) return { sourceId: id, page: info.assignment.page, retryId, visionStatus: 'skipped' as const };
+      const bytes = retryOpts.bytes ? Buffer.from(retryOpts.bytes) : await hc.openIntakeObjects(db).readPage(id, 1, info.original);
+      const job = scheduleVisionJob(id, 'paper-return-vision-retry', () =>
+        extractProcess(
+          { ...info.original, bytes },
+          { page: info.assignment.page, allowedIndices: info.allowed, visionConfig, decode: paperProcessDecoders },
+        ),
+      );
+      if (retryOpts.syncVision) {
+        await job;
+        return { sourceId: id, page: info.assignment.page, retryId, visionStatus: visionState.get(id) ?? ('failed' as const) };
+      }
+      return { sourceId: id, page: info.assignment.page, retryId, visionStatus: 'pending' as const };
+    },
+    waitForPendingVision: async (sourceId?: k.FactId) => {
+      if (sourceId) await pendingVision.get(sourceId);
+      else await Promise.all([...pendingVision.values()]);
     },
     collect: (body: Record<string, unknown>) => {
       const data = parseInput(() => paperOps.collectPaperInput(body));

@@ -31,9 +31,7 @@ export type Trigger =
   | { readonly kind: 'always' };
 
 export function defineSlot<Key extends JsonObject, Candidate, Presented = Candidate>(definition: {
-  readonly type: string;
-  readonly key: (input: Key) => string;
-  readonly triggers: readonly Trigger[];
+  readonly type: string; readonly key: (input: Key) => string; readonly triggers: readonly Trigger[];
   readonly policy: 'eager' | 'lazy';
   readonly accept?: (ctx: Pick<CommandContext, 'learner'>, candidate: Outcome<Candidate>, current: DerivationSnapshot<Candidate> | null) =>
     { readonly ok: true } | { readonly ok: false; readonly reason: string };
@@ -58,10 +56,7 @@ export function defineSlot<Key extends JsonObject, Candidate, Presented = Candid
 export type SlotDefinition = ReturnType<typeof defineSlot>;
 
 export function defineCommand<Input, Read = undefined, Writes extends readonly FactWrite[] = readonly FactWrite[]>(definition: {
-  readonly type: string;
-  readonly schema: ValueSchema<Input>;
-  readonly destructive: boolean;
-  readonly requiredPurpose?: string;
+  readonly type: string; readonly schema: ValueSchema<Input>; readonly destructive: boolean; readonly requiredPurpose?: string;
   readonly read?: (ctx: CommandContext) => Promise<Read> | Read;
   readonly write: (ctx: CommandContext, input: Input, read: Read) => Writes | Promise<Writes>;
 }) {
@@ -75,9 +70,7 @@ export function defineCommand<Input, Read = undefined, Writes extends readonly F
 export type CommandDefinition = ReturnType<typeof defineCommand>;
 
 export function defineDeriver<Key, Input extends Json, Value>(definition: {
-  readonly name: string;
-  readonly version: string;
-  readonly slot: string;
+  readonly name: string; readonly version: string; readonly slot: string;
   readonly gather: (ctx: GatherContext, slotKey: Key) => Promise<GatherInput<Input> | Waiting> | GatherInput<Input> | Waiting;
   readonly derive: (input: Input) => Promise<Outcome<Value>> | Outcome<Value>;
 }) {

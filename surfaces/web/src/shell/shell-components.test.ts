@@ -1,9 +1,18 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import type { Turn } from '../api.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  apiJson,
+  AUTH_REQUIRED_EVENT,
+  AUTH_RESTORED_EVENT,
+  createAuthSession,
+  isAuthRequired,
+  type Turn,
+} from '../api.ts';
+import { MaterialOriginal, type IntakeMetadata } from '../intake.tsx';
 import type { ChatLink, Resource } from '../workspace.tsx';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps.tsx';
+import { AuthGate } from './AuthGate.tsx';
 import {
   callModelName,
   callRoutingDetails,
@@ -194,5 +203,61 @@ describe('inline-citations & aiActivity helpers', () => {
       modelNames: ['gpt-5', 'claude-sonnet'],
       countedCalls: 2,
     });
+  });
+
+  it('renders AuthGate, dispatches auth events on 401/session pair, and renders unseal action for sealed exams', async () => {
+    const gateHtml = renderToStaticMarkup(createElement(AuthGate, { onUnlocked() {} }));
+    expect(gateHtml).toContain('设备配对登录');
+    expect(gateHtml).toContain('配对并解锁');
+
+    const sealedReceipt: IntakeMetadata = {
+      id: ULID_A,
+      title: '【考后封存】物理期中卷',
+      revision: 1,
+      purposePreset: 'save_only',
+      teaching: false,
+      text: '',
+      characterCount: 0,
+      truncated: false,
+      fullText: null,
+      extraction: { status: 'failed', method: 'learner', error: '按所选用途仅保留原件，未安排识别。', warnings: [], pages: null, truncated: false, characterCount: 0 },
+      original: { name: 'midterm.jpg', mediaType: 'image/jpeg', size: 1024, sha256: 'a'.repeat(64) },
+      corrected: false,
+      intakeStatus: 'ready',
+      canRetryVision: false,
+    };
+    const intakeHtml = renderToStaticMarkup(createElement(MaterialOriginal, { id: ULID_A, receipt: sealedReceipt }));
+    expect(intakeHtml).toContain('我准备好了，解封复盘');
+    expect(intakeHtml).not.toContain('没有自动抽取到文字');
+
+    const dispatched: string[] = [];
+    const origWindow = globalThis.window;
+    const origFetch = globalThis.fetch;
+    vi.stubGlobal('window', {
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev.type);
+        return true;
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/api/auth/session'
+          ? new Response(JSON.stringify({ authenticated: true, required: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          : new Response(JSON.stringify({ error: '需要有效访问令牌。' }), { status: 401, headers: { 'Content-Type': 'application/json' } }),
+      ),
+    );
+    try {
+      await expect(apiJson('/settings')).rejects.toMatchObject({ status: 401 });
+      expect(isAuthRequired()).toBe(true);
+      expect(dispatched).toContain(AUTH_REQUIRED_EVENT);
+      await createAuthSession('valid-token');
+      expect(isAuthRequired()).toBe(false);
+      expect(dispatched).toContain(AUTH_RESTORED_EVENT);
+    } finally {
+      vi.unstubAllGlobals();
+      if (origWindow) globalThis.window = origWindow;
+      globalThis.fetch = origFetch;
+    }
   });
 });

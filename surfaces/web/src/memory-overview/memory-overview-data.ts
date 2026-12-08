@@ -2,58 +2,48 @@ import { api, ApiError, requestId } from '../api';
 import { safeInternalHref } from '../shared/safe-navigation';
 import { isRecord } from '../shared/safe-values';
 import type {
-  CalibrationSummary,
-  GardeningHealth,
-  MemoryActionSpec,
-  MemoryItemActions,
-  MemoryNetworkView,
-  MemoryOverviewResponse,
-  NetworkDirective,
-  NetworkThread,
+  CalibrationCurveBinView, CalibrationSummary, ConceptBeliefProfile, ConceptBeliefState, ExamDecayView,
+  FireFreshnessEdgeView, GardeningHealth, MemoryActionSpec, MemoryItemActions, MemoryNetworkView,
+  MemoryOverviewResponse, MetacognitivePatternsView, NetworkDirective, NetworkThread,
+  QuietMasteryMirrorView, RebuttalKind, RetentionComparisonReport, WeaknessEvidenceRefView, WeaknessSummaryView,
 } from './types';
 
 const ACTION_KEYS = ['correct', 'forget', 'undo', 'toggleSticky', 'masteredMute'] as const;
 const CLAIM_PATH_RE = /^\/api\/memory\/claims\/[0-9A-HJKMNP-TV-Z]{26}(?:\/undo)?$/;
 
-function isActionSpec(value: unknown): value is MemoryActionSpec {
-  return isRecord(value) && value.method === 'POST' && typeof value.path === 'string' &&
-    CLAIM_PATH_RE.test(value.path) && isRecord(value.body);
-}
+const asArray = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
+const num = (v: unknown, fallback = 0) => Number(v) || fallback;
+const finiteNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const sanitizeHref = (href: unknown) => safeInternalHref(href) ?? undefined;
+const beliefStateOf = (v: unknown): ConceptBeliefState => (v === 'observed' || v === 'prior_belief' ? v : 'unknown');
+
+const isActionSpec = (v: unknown): v is MemoryActionSpec =>
+  isRecord(v) && v.method === 'POST' && typeof v.path === 'string' && CLAIM_PATH_RE.test(v.path) && isRecord(v.body);
 
 function sanitizeActions(value: unknown): MemoryItemActions {
   if (!isRecord(value)) return {};
   const actions: MemoryItemActions = {};
-  for (const key of ACTION_KEYS) {
-    if (isActionSpec(value[key])) actions[key] = value[key];
-  }
+  for (const key of ACTION_KEYS) if (isActionSpec(value[key])) actions[key] = value[key];
   return actions;
 }
 
-const asArray = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
-const sanitizeHref = (href: unknown) => safeInternalHref(href) ?? undefined;
-
 function sanitizeThread(raw: NetworkThread): NetworkThread {
-  const companionHref = sanitizeHref(raw.companionHref);
   return {
     ...raw,
     status: raw.status === 'fragile' || raw.status === 'shaky' || raw.status === 'steady' ? raw.status : 'unknown',
-    ...(companionHref ? { companionHref } : { companionHref: undefined }),
+    companionHref: sanitizeHref(raw.companionHref),
     studyMarks: asArray<{ text: string; href: string }>(raw.studyMarks).flatMap(m => {
-      const h = sanitizeHref(m?.href);
-      return h && typeof m.text === 'string' ? [{ text: m.text, href: h }] : [];
+      const href = sanitizeHref(m?.href);
+      return href && typeof m.text === 'string' ? [{ text: m.text, href }] : [];
     }),
-    attempts: asArray<NetworkThread['attempts'][number]>(raw.attempts).map((a, i) => {
-      const h = sanitizeHref(a.href);
-      return { ...a, ordinal: a.ordinal ?? i + 1, ...(h ? { href: h } : { href: undefined }) };
-    }),
-    misconceptions: asArray<NetworkThread['misconceptions'][number]>(raw.misconceptions).map(m => {
-      const h = sanitizeHref(m.href);
-      return { ...m, held: Boolean(m.held), ...(h ? { href: h } : { href: undefined }) };
-    }),
-    neighbors: asArray<NetworkThread['neighbors'][number]>(raw.neighbors).map(n => {
-      const h = sanitizeHref(n.href);
-      return { ...n, ...(h ? { href: h } : { href: undefined }) };
-    }),
+    attempts: asArray<NetworkThread['attempts'][number]>(raw.attempts).map((a, i) => ({
+      ...a, ordinal: a.ordinal ?? i + 1, href: sanitizeHref(a.href),
+    })),
+    misconceptions: asArray<NetworkThread['misconceptions'][number]>(raw.misconceptions).map(m => ({
+      ...m, held: Boolean(m.held), href: sanitizeHref(m.href),
+    })),
+    neighbors: asArray<NetworkThread['neighbors'][number]>(raw.neighbors).map(n => ({ ...n, href: sanitizeHref(n.href) })),
     evidenceHrefs: asArray<string>(raw.evidenceHrefs).filter(h => typeof h === 'string'),
   };
 }
@@ -70,7 +60,7 @@ function sanitizeNetwork(raw: unknown): MemoryNetworkView | undefined {
       .filter(k => isRecord(k) && typeof k.text === 'string' && (k.lane === 'hard' || k.lane === 'soft'))
       .map(k => ({ ...k, sourceRefs: asArray(k.sourceRefs), truncated: Boolean(k.truncated) })),
     keypointOmissions: asArray(raw.keypointOmissions),
-    graph: { nodeCount: Number(graph.nodeCount) || 0, edgeCount: Number(graph.edgeCount) || 0, capped: Boolean(graph.capped) },
+    graph: { nodeCount: num(graph.nodeCount), edgeCount: num(graph.edgeCount), capped: Boolean(graph.capped) },
     manageActions: asArray<{ id: string; actions?: unknown }>(raw.manageActions)
       .filter(e => isRecord(e) && typeof e.id === 'string')
       .map(e => ({ id: e.id, actions: sanitizeActions(e.actions) })),
@@ -82,12 +72,105 @@ function sanitizeNetwork(raw: unknown): MemoryNetworkView | undefined {
         .filter(d => isRecord(d) && d.id && (d.kind === 'goal' || d.kind === 'preference' || d.kind === 'refusal'))
         .map(d => ({
           ...d, held: Boolean(d.held),
-          ...(isActionSpec(d.correct) ? { correct: d.correct } : { correct: undefined }),
-          ...(isActionSpec(d.forget) ? { forget: d.forget } : { forget: undefined }),
+          correct: isActionSpec(d.correct) ? d.correct : undefined,
+          forget: isActionSpec(d.forget) ? d.forget : undefined,
         })),
     },
-    unknowns: { count: Number(unknowns.count) || 0, items: asArray(unknowns.items) },
-    recentActivity: { corrections: Number(activity.corrections) || 0, forgotten: Number(activity.forgotten) || 0 },
+    unknowns: { count: num(unknowns.count), items: asArray(unknowns.items) },
+    recentActivity: { corrections: num(activity.corrections), forgotten: num(activity.forgotten) },
+  };
+}
+
+function sanitizeWeakRefs(raw: unknown): WeaknessEvidenceRefView[] {
+  return asArray<WeaknessEvidenceRefView>(raw)
+    .filter(r => isRecord(r) && typeof r.id === 'string' && typeof r.rev === 'number')
+    .map(r => ({
+      id: r.id, rev: r.rev,
+      ...(typeof r.itemId === 'string' ? { itemId: r.itemId } : {}),
+      ...(sanitizeHref(r.href) ? { href: sanitizeHref(r.href) } : {}),
+    }));
+}
+
+function sanitizeConceptProfiles(raw: unknown): ConceptBeliefProfile[] {
+  return asArray<ConceptBeliefProfile>(raw)
+    .filter(p => isRecord(p) && typeof p.conceptId === 'string' && typeof p.title === 'string')
+    .map(p => {
+      const prob = isRecord(p.priorBelief) ? finiteNum(p.priorBelief.probability) : null;
+      return {
+        conceptId: p.conceptId, title: p.title, beliefState: beliefStateOf(p.beliefState),
+        priorBelief: isRecord(p.priorBelief) && typeof p.priorBelief.priorReason === 'string'
+          ? { priorReason: p.priorBelief.priorReason, ...(prob !== null ? { probability: prob } : {}) } : null,
+        stabilityDays: finiteNum(p.stabilityDays), retrievability: finiteNum(p.retrievability),
+        crossingAt: typeof p.crossingAt === 'string' ? p.crossingAt : null,
+        independentCount: num(p.independentCount), fireBadge: typeof p.fireBadge === 'string' ? p.fireBadge : null,
+        examProjectedRetrievability: finiteNum(p.examProjectedRetrievability),
+        examWillCrossBeforeTarget: Boolean(p.examWillCrossBeforeTarget),
+        evidenceRefs: sanitizeWeakRefs(p.evidenceRefs).map(({ id, rev, href }) => ({ id, rev, ...(href ? { href } : {}) })),
+      };
+    });
+}
+
+function sanitizeWeaknessSummary(raw: unknown): WeaknessSummaryView | undefined {
+  if (!isRecord(raw) || (raw.status !== 'ready' && raw.status !== 'insufficient_evidence')) return undefined;
+  return {
+    asOf: str(raw.asOf), status: raw.status, sampleCount: num(raw.sampleCount),
+    neededCount: num(raw.neededCount, 2), summary: str(raw.summary),
+    topErrorStages: asArray<WeaknessSummaryView['topErrorStages'][number]>(raw.topErrorStages)
+      .filter(s => isRecord(s) && typeof s.label === 'string')
+      .map(s => ({ ...s, count: num(s.count), evidenceRefs: sanitizeWeakRefs(s.evidenceRefs) })),
+    priorityConcepts: asArray<WeaknessSummaryView['priorityConcepts'][number]>(raw.priorityConcepts)
+      .filter(c => isRecord(c) && typeof c.conceptId === 'string' && typeof c.title === 'string')
+      .map(c => ({ ...c, retrievability: finiteNum(c.retrievability), evidenceRefs: sanitizeWeakRefs(c.evidenceRefs) })),
+  };
+}
+
+function sanitizeMetacognitive(value: Record<string, unknown>): MetacognitivePatternsView | undefined {
+  const nested = isRecord(value.metacognitivePatterns) ? value.metacognitivePatterns : null;
+  if (!nested && !Array.isArray(value.metacognitiveHabits) && !Array.isArray(value.masteryIllusionAlerts)) return undefined;
+  const pick = <T>(key: string) => {
+    const top = asArray<T>(value[key]);
+    return top.length ? top : asArray<T>(nested?.[key]);
+  };
+  return {
+    metacognitiveHabits: pick<MetacognitivePatternsView['metacognitiveHabits'][number]>('metacognitiveHabits')
+      .filter(h => isRecord(h) && typeof h.label === 'string'),
+    masteryIllusionAlerts: pick<MetacognitivePatternsView['masteryIllusionAlerts'][number]>('masteryIllusionAlerts')
+      .filter(a => isRecord(a) && typeof a.counterexampleTarget === 'string'),
+    suppressedSingletonsCount: num(value.suppressedSingletonsCount ?? nested?.suppressedSingletonsCount),
+  };
+}
+
+function sanitizeMirror(raw: unknown): QuietMasteryMirrorView | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.status === 'cooldown' && typeof raw.nextEligibleAt === 'string') {
+    return { status: 'cooldown', nextEligibleAt: raw.nextEligibleAt, remainingDays: num(raw.remainingDays, 1) };
+  }
+  if (raw.status === 'no_eligible_pair') {
+    const reason = raw.reason === 'gap_too_short' || raw.reason === 'not_unprompted' ? raw.reason : 'missing_witness';
+    return { status: 'no_eligible_pair', reason };
+  }
+  if (raw.status !== 'ready' || !isRecord(raw.card)) return undefined;
+  const c = raw.card;
+  if (!isRecord(c.past) || !isRecord(c.present)) return undefined;
+  const { past, present } = c;
+  const pHref = sanitizeHref(past.href);
+  const nHref = sanitizeHref(present.href);
+  return {
+    status: 'ready',
+    card: {
+      id: String(c.id ?? ''), conceptId: String(c.conceptId ?? ''), conceptTitle: String(c.conceptTitle ?? ''),
+      generatedAt: String(c.generatedAt ?? ''), weeksAgo: num(c.weeksAgo, 2),
+      past: {
+        workRefId: String(past.workRefId ?? ''), occurredAt: String(past.occurredAt ?? ''),
+        weeksAgoLabel: String(past.weeksAgoLabel ?? ''), stuckExcerpt: String(past.stuckExcerpt ?? ''),
+        ...(pHref ? { href: pHref } : {}),
+      },
+      present: {
+        workRefId: String(present.workRefId ?? ''), occurredAt: String(present.occurredAt ?? ''),
+        independentStepExcerpt: String(present.independentStepExcerpt ?? ''), ...(nHref ? { href: nHref } : {}),
+      },
+      badges: [], toneVerified: true,
+    },
   };
 }
 
@@ -97,33 +180,105 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   const recentCal = asArray<CalibrationSummary['recent'][number]>(cal.recent);
   const total = Number.isSafeInteger(cal.totalReconciliations) ? Number(cal.totalReconciliations) : recentCal.length;
   const confirmed = Number.isSafeInteger(cal.confirmed) ? Number(cal.confirmed) : recentCal.filter(r => r.status === 'confirmed').length;
-  const network = sanitizeNetwork(value.memoryNetwork);
   const rawG = isRecord(value.gardening) ? value.gardening : null;
   const gardening: GardeningHealth | undefined = rawG ? {
-    hotCount: Number(rawG.hotCount) || 0, weeklyCount: Number(rawG.weeklyCount) || 0, pendingConflicts: Number(rawG.pendingConflicts) || 0,
+    hotCount: num(rawG.hotCount), weeklyCount: num(rawG.weeklyCount), pendingConflicts: num(rawG.pendingConflicts),
     recent: asArray<GardeningHealth['recent'][number]>(rawG.recent)
       .filter(r => r?.actionId && r?.undoToken)
       .map(r => ({ ...r, title: r.title || '自动整理', undone: Boolean(r.undone), canUndo: Boolean(r.canUndo) && !r.undone })),
   } : undefined;
-  const lanes = isRecord(value.lanes)
-    ? { rules: asArray(value.lanes.rules), playbooks: asArray<NonNullable<MemoryOverviewResponse['lanes']>['playbooks'][number]>(value.lanes.playbooks) }
-    : undefined;
+  type Playbook = NonNullable<MemoryOverviewResponse['lanes']>['playbooks'][number];
   return {
-    asOf: typeof value.asOf === 'string' && value.asOf ? value.asOf : new Date().toISOString(),
+    asOf: str(value.asOf) || new Date().toISOString(),
     calibration: {
-      status: cal.status === 'available' ? 'available' : 'unknown',
-      totalReconciliations: total, confirmed,
-      missed: Number.isSafeInteger(cal.missed) ? Number(cal.missed) : Math.max(0, total - confirmed),
-      recent: recentCal,
+      status: cal.status === 'available' ? 'available' : 'unknown', totalReconciliations: total, confirmed,
+      missed: Number.isSafeInteger(cal.missed) ? Number(cal.missed) : Math.max(0, total - confirmed), recent: recentCal,
     },
-    ...(lanes ? { lanes } : {}),
-    ...(network ? { memoryNetwork: network } : {}),
-    ...(gardening ? { gardening } : {}),
+    lanes: isRecord(value.lanes) ? { rules: asArray(value.lanes.rules), playbooks: asArray<Playbook>(value.lanes.playbooks) } : undefined,
+    memoryNetwork: sanitizeNetwork(value.memoryNetwork),
+    gardening,
+    conceptProfiles: Array.isArray(value.conceptProfiles) ? sanitizeConceptProfiles(value.conceptProfiles) : undefined,
+    beliefState: isRecord(value.beliefState)
+      ? Object.fromEntries(Object.entries(value.beliefState).map(([k, v]) => [k, beliefStateOf(v)])) : undefined,
+    stabilityDays: isRecord(value.stabilityDays)
+      ? Object.fromEntries(Object.entries(value.stabilityDays).flatMap(([k, v]) => (finiteNum(v) !== null ? [[k, Number(v)]] : [])))
+      : undefined,
+    weaknessSummary: sanitizeWeaknessSummary(value.weaknessSummary),
+    metacognitivePatterns: sanitizeMetacognitive(value),
+    examDecay: isRecord(value.examDecay) && Array.isArray(value.examDecay.nodes) ? (value.examDecay as ExamDecayView) : undefined,
+    fireEdges: Array.isArray(value.fireEdges)
+      ? asArray<FireFreshnessEdgeView>(value.fireEdges).filter(e => isRecord(e) && typeof e.prereqConceptId === 'string') : undefined,
+    quietMasteryMirror: sanitizeMirror(value.quietMasteryMirror),
   };
 }
 
-export async function fetchMemoryOverview(path = '/memory/overview'): Promise<MemoryOverviewResponse> {
-  return normalizeOverview(await api<unknown>(path, { cache: 'no-store' }));
+export const fetchMemoryOverview = async (path = '/memory/overview'): Promise<MemoryOverviewResponse> =>
+  normalizeOverview(await api<unknown>(path, { cache: 'no-store' }));
+
+export async function fetchRetentionComparisons(path = '/retention/comparisons'): Promise<RetentionComparisonReport | null> {
+  try {
+    const raw = await api<unknown>(path, { cache: 'no-store' });
+    if (!isRecord(raw)) return null;
+    const card = (v: unknown) => {
+      const r = isRecord(v) ? v : {};
+      return {
+        eligible: num(r.eligible), scored: num(r.scored),
+        brier: finiteNum(r.brier), calibrationError: finiteNum(r.calibrationError),
+      };
+    };
+    return {
+      verdict: str(raw.verdict, 'insufficient_sample'), verdictReason: str(raw.verdictReason),
+      calibrationCurve: asArray<CalibrationCurveBinView>(raw.calibrationCurve).filter(b => isRecord(b) && typeof b.label === 'string'),
+      nextEvidenceNeeded: num(raw.nextEvidenceNeeded), recorded: card(raw.recorded), shadow: card(raw.shadow),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type CalibrationScorecardSummary = {
+  state: 'ready' | 'reconciled_only' | 'empty'; headline: string; sampleCount: number;
+  meanPredictedPct: number | null; observedRatePct: number | null; ecePct: number | null; brier: number | null;
+  bars: readonly { label: string; predictedPct: number; observedPct: number; count: number }[];
+};
+
+export function summarizeCalibrationScorecard(
+  report: RetentionComparisonReport | null | undefined,
+  fallback?: CalibrationSummary,
+): CalibrationScorecardSummary {
+  const bins = report?.calibrationCurve ?? [];
+  const useRec = bins.some(b => b.recordedCount > 0 && b.recordedMeanPredicted !== null && b.recordedObservedRate !== null);
+  const bars = bins.flatMap(b => {
+    const [count, pred, obs] = useRec
+      ? [b.recordedCount, b.recordedMeanPredicted, b.recordedObservedRate]
+      : [b.shadowCount, b.shadowMeanPredicted, b.shadowObservedRate];
+    return count && pred !== null && obs !== null
+      ? [{ label: b.label, predictedPct: Math.round(pred * 100), observedPct: Math.round(obs * 100), count }] : [];
+  });
+  const totalCount = bars.reduce((sum, b) => sum + b.count, 0);
+  if (totalCount > 0) {
+    const meanPredictedPct = Math.round(bars.reduce((s, b) => s + b.predictedPct * b.count, 0) / totalCount);
+    const observedRatePct = Math.round(bars.reduce((s, b) => s + b.observedPct * b.count, 0) / totalCount);
+    const card = useRec ? report?.recorded : report?.shadow;
+    return {
+      state: 'ready', sampleCount: totalCount, meanPredictedPct, observedRatePct, bars,
+      headline: `过去一段时间，系统说有 ${meanPredictedPct}% 把握的地方，你实际做对了 ${observedRatePct}%。`,
+      ecePct: card?.calibrationError != null ? Number((card.calibrationError * 100).toFixed(1)) : null,
+      brier: card?.brier != null ? Number(card.brier.toFixed(3)) : null,
+    };
+  }
+  const n = fallback?.status === 'available' ? fallback.confirmed + fallback.missed : 0;
+  if (n > 0 && fallback) {
+    const hitPct = Math.round((fallback.confirmed / n) * 100);
+    return {
+      state: 'reconciled_only', sampleCount: n, meanPredictedPct: null, observedRatePct: hitPct, ecePct: null, brier: null, bars: [],
+      headline: `过去 ${n} 次独立复测对账中，系统判断命中 ${fallback.confirmed} 次（${hitPct}%），落空 ${fallback.missed} 次。`,
+    };
+  }
+  return {
+    state: 'empty', sampleCount: 0, meanPredictedPct: null, observedRatePct: null, ecePct: null, brier: null, bars: [],
+    headline: '做完几轮复测后，这里会公开我预测得准不准。',
+  };
 }
 
 export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
@@ -136,16 +291,44 @@ export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
   }
 }
 
+const postSpec = (path: string, body: Record<string, unknown>) => runActionSpec({ method: 'POST', path, body }).then(() => {});
 export const postGardeningUndo = (actionId: string, undoToken: string) =>
-  runActionSpec({ method: 'POST', path: '/api/kb/gardening/undo', body: { actionId, undo_token: undoToken, requestId: requestId() } }).then(() => {});
-
+  postSpec('/api/kb/gardening/undo', { actionId, undo_token: undoToken, requestId: requestId() });
 export const postMemoryHold = (id: string, held: boolean) =>
-  runActionSpec({ method: 'POST', path: `/api/memory/claims/${encodeURIComponent(id)}`, body: { action: held ? 'hold' : 'unhold', requestId: requestId() } }).then(() => {});
-
+  postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: held ? 'hold' : 'unhold', requestId: requestId() });
 export const postMasteredMute = (id: string) =>
-  runActionSpec({ method: 'POST', path: `/api/memory/claims/${encodeURIComponent(id)}`, body: { action: 'mastered_mute', requestId: requestId() } }).then(() => {});
-
+  postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: 'mastered_mute', requestId: requestId() });
 export const postMemoryPreference = (body: Record<string, unknown>, id?: string) =>
-  runActionSpec({ method: 'POST', path: id ? `/api/memory/preferences/${encodeURIComponent(id)}` : '/api/memory/preferences', body }).then(() => {});
+  postSpec(id ? `/api/memory/preferences/${encodeURIComponent(id)}` : '/api/memory/preferences', body);
 
-export const memoryOverviewDefaults = { fetchOverview: fetchMemoryOverview };
+export async function submitCognitiveRebuttal(input: {
+  kind: RebuttalKind; conceptId: string; title: string;
+  primaryId?: string | undefined; primaryHeld?: boolean | undefined; correctAction?: MemoryActionSpec | undefined;
+}): Promise<string> {
+  const targetId = input.primaryId ?? input.conceptId;
+  if (input.kind === 'already_mastered') {
+    await postMasteredMute(targetId);
+    return `已记录「我其实会了」：暂不再反复提醒「${input.title}」，相关掌握度与今日安排已重算。`;
+  }
+  if (input.kind === 'exclude_for_now') {
+    const nextHeld = !input.primaryHeld;
+    await postMemoryHold(targetId, nextHeld);
+    return nextHeld
+      ? `已暂不计入「${input.title}」：已移出当前提醒与复习安排，随时可恢复。`
+      : `已恢复计入「${input.title}」：相关掌握度与今日安排已重算。`;
+  }
+  const isGuess = input.kind === 'guessed_downgrade';
+  const text = isGuess
+    ? `【反向纠偏·蒙对请下调】「${input.title}」上次作答有猜测成分，请下调掌握度并在后续练习中重新核验。`
+    : `【归因纠正·粗心手滑】「${input.title}」该次失误属于粗心手滑而非概念盲区，无需从零重讲。`;
+  if (input.correctAction) {
+    await runActionSpec({ ...input.correctAction, body: { ...input.correctAction.body, text, requestId: requestId() } });
+  } else {
+    await postMemoryPreference({ requestId: requestId(), text });
+  }
+  return isGuess
+    ? `已记录你的纠正：已下调「${input.title}」并标为待复测，相关掌握度与今日安排已重算。`
+    : `已记录「只是粗心手滑」：不将「${input.title}」归为概念盲区，相关掌握度与今日安排已重算。`;
+}
+
+export const memoryOverviewDefaults = { fetchOverview: fetchMemoryOverview, fetchComparisons: fetchRetentionComparisons };

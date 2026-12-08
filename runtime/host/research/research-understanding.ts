@@ -1,20 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import {
-  commandId,
-  createAuthorizedFactReader,
-  factId,
-  isFactUnavailable,
-  listLiveFactRows,
-  parseManifest,
-  revalidateManifest,
-  stableId,
-  type Db,
-  type FactSnapshot,
-  type Json,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, parseManifest, revalidateManifest,
+  stableId, type Db, type FactSnapshot, type Json, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/effects.ts';
@@ -27,28 +16,15 @@ import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/a
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import {
-  activityEvidenceTypes,
-  admittedActivityFragments,
-  bindLinkedCitationRead,
-  citeQuestion,
-  hasLinkedAttempt,
-  questionOrigin,
-  turnEvidenceType,
+  activityEvidenceTypes, admittedActivityFragments, bindLinkedCitationRead, citeQuestion, hasLinkedAttempt,
+  questionOrigin, turnEvidenceType,
 } from '../../../modules/companion/activity-evidence.ts';
 import { ClaimInputError, claimType } from '../../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
 import { researchPurpose } from '../../../modules/companion/research.ts';
 import {
-  conversationExtractionInstructions,
-  extractedUnderstanding,
-  extractionGoal,
-  extractionInstructions,
-  extractionKey,
-  extractorProfile,
-  extractUnderstandings,
-  opensCitation,
-  publishUnderstandingCommand,
-  reviewUnderstanding,
+  conversationExtractionInstructions, extractedUnderstanding, extractionGoal, extractionInstructions, extractionKey,
+  extractorProfile, extractUnderstandings, opensCitation, publishUnderstandingCommand, reviewUnderstanding,
   type ActivityCitation,
 } from '../../../modules/companion/understanding.ts';
 import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
@@ -56,15 +32,8 @@ import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diag
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import {
-  claimUndoToken,
-  confirmedTeachingMethod,
-  learningToolsMethod,
-  methodName,
-  modelRecipientKey,
-  purpose as teachingPurpose,
-  slotType as teachingSlotType,
-  studioHost,
-  studioLearner,
+  claimUndoToken, confirmedTeachingMethod, learningToolsMethod, methodName, modelRecipientKey,
+  purpose as teachingPurpose, slotType as teachingSlotType, studioHost, studioLearner,
 } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
@@ -514,28 +483,30 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
       const { todo, source, prior, input } = prepared;
       const readOutput = (raw: string) => extractUnderstandings(raw, source, todo.spec.expiresAtMs - WINDOW_MS, prior);
       const instructions = source.quoteOnly ? conversationExtractionInstructions : extractionInstructions;
-      const effect = await runEffect(
-        db,
-        {
-          ...scope,
-          ownerKind: 'derivation',
-          ownerId: todoId,
-          stepKey: 'extraction-v1',
-          label: 'model:' + route,
-          input: { instructions, input, ...(source.basisDigest ? { basis: source.basisDigest } : {}) },
-        },
-        (effId, checkDispatch) =>
-          host.startLockedEffect(
-            async tx => {
-              await checkDispatch(tx);
-              await matches(tx);
-              const response = transport.sample({ instructions, input, providerEffectId: effId });
-              void response.catch(() => {});
-              return response;
-            },
-            async response => readOutput(await response),
-          ),
-        matches,
+      const effect = await withActivityProgressPulse(() =>
+        runEffect(
+          db,
+          {
+            ...scope,
+            ownerKind: 'derivation',
+            ownerId: todoId,
+            stepKey: 'extraction-v1',
+            label: 'model:' + route,
+            input: { instructions, input, ...(source.basisDigest ? { basis: source.basisDigest } : {}) },
+          },
+          (effId, checkDispatch) =>
+            host.startLockedEffect(
+              async tx => {
+                await checkDispatch(tx);
+                await matches(tx);
+                const response = transport.sample({ instructions, input, providerEffectId: effId });
+                void response.catch(() => {});
+                return response;
+              },
+              async response => readOutput(await response),
+            ),
+          matches,
+        ),
       );
       if (effect.kind !== 'done') {
         await failTodoWork(ref, todoId);

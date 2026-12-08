@@ -124,22 +124,6 @@ export function useQuestionPresentation(itemId: string) {
   };
 }
 
-export function QuestionCalcBindings({
-  itemId,
-  bindings,
-  verification,
-}: {
-  itemId: string;
-  bindings?: readonly CalcArtifactBinding[] | undefined;
-  verification?: CalcBindingsFreezeVerification | undefined;
-}) {
-  const presentation = useQuestionPresentation(itemId);
-  const resolvedBindings = bindings && bindings.length > 0 ? bindings : presentation?.calcBindings;
-  const resolvedVerification = verification ?? presentation?.calcVerification;
-  if ((!resolvedBindings || resolvedBindings.length === 0) && !resolvedVerification) return null;
-  return <CalcBindingStrip bindings={resolvedBindings} verification={resolvedVerification} label="题目冻结计算产物" />;
-}
-
 type Receipt = {key: string; permit?: string; error?: string};
 const validRev = (rev?: number): rev is number => rev !== undefined && Number.isSafeInteger(rev) && rev > 0;
 

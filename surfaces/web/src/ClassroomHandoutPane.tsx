@@ -11,7 +11,8 @@ import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
-const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待讲', presented: '已呈现 · 冻结', answered: '已作答 · 冻结', skipped: '已跳过' };
+const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待讲', presented: '已呈现 · 冻结', answered: '已作答 · 冻结', skipped: '已跳过',
+};
 const KIND_LABEL: Record<HandoutBlock['kind'], string> = { explanation: '讲解', question: '真题', artifact: '交互图解' };
 const ASK_LABEL: Record<HandoutBlock['kind'], string> = { question: '就此题追问', artifact: '就此交互追问', explanation: '就此段追问' };
 const VERDICT_LABEL: Record<string, { label: string; tone: 'sage' | 'amber' | 'neutral' }> = {
@@ -32,7 +33,8 @@ export interface ClassroomHandoutPaneProps {
   readonly archiving: boolean;
 }
 
-function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftChange, onSubmit }: {
+function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftChange, onSubmit,
+}: {
   block: QuestionBlock; archived: boolean; draft: string; busy: boolean; disabled: boolean;
   onDraftChange: (value: string) => void; onSubmit: () => void;
 }) {
@@ -63,7 +65,9 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
             <strong>你的作答：</strong><span>{block.answerState.answer}</span>
             {verdict && <Chip tone={verdict.tone}>{verdict.label}</Chip>}
           </div>
-          {block.answerState.expected && <div className="classroom-review-row"><strong>参考答案：</strong><MathText text={block.answerState.expected} /></div>}
+          {block.answerState.expected && (
+            <div className="classroom-review-row"><strong>参考答案：</strong><MathText text={block.answerState.expected} /></div>
+          )}
           <MasterCraftPanel cleanSolution={block.answerState.explanation ?? null} masterFirst30s={block.snapshot.masterFirst30s ?? null} heading="解析与审题视角" />
         </div>
       ) : (
@@ -73,7 +77,8 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
   );
 }
 
-export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving }: ClassroomHandoutPaneProps) {
+export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
+}: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
   const archived = room.status === 'archived' || Boolean(handout.archivedSnapshot);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
@@ -84,6 +89,24 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
   const [localBridgeStates, setLocalBridgeStates] = useState<Record<string, Record<string, unknown>>>({});
   const pendingBridgeRef = useRef<Map<string, Record<string, unknown>>>(new Map());
   const bridgeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const outlineChipsRef = useRef<HTMLDivElement | null>(null);
+  const [outlineFadeRight, setOutlineFadeRight] = useState(false);
+
+  const updateOutlineFade = useCallback(() => {
+    const el = outlineChipsRef.current;
+    if (!el) return;
+    setOutlineFadeRight(el.scrollWidth - el.clientWidth - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    updateOutlineFade();
+    const el = outlineChipsRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateOutlineFade);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [handout.blocks.length, updateOutlineFade]);
 
   const flushBridgeState = useCallback(async (blockId?: string) => {
     for (const id of blockId ? [blockId] : [...pendingBridgeRef.current.keys()]) {
@@ -100,7 +123,8 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
         onRoomUpdated(await saveHandoutBlockState(room.id, id, patch));
       } catch { /* non-blocking background sync */ }
     }
-  }, [archived, onRoomUpdated, room.id]);
+  }, [archived, onRoomUpdated, room.id],
+  );
 
   useEffect(() => () => void flushBridgeState(), [flushBridgeState]);
   useEffect(() => {
@@ -135,8 +159,10 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
       await flushBridgeState();
       onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
       return `「${block.title}」已原位提交并记入正式学习记录。`;
-    }, '提交作答失败，请重试。');
-  }, [draftAnswers, flushBridgeState, onRoomUpdated, room.id, runBlockAction]);
+    }, '提交作答失败，请重试。',
+      );
+  }, [draftAnswers, flushBridgeState, onRoomUpdated, room.id, runBlockAction],
+  );
 
   const handleBridgeState = useCallback((blockId: string, patch: Readonly<Record<string, unknown>>) => {
     if (archived) return;
@@ -144,22 +170,28 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
     setLocalBridgeStates(prev => ({ ...prev, [blockId]: { ...(prev[blockId] ?? {}), ...patch } }));
     const existing = bridgeTimersRef.current.get(blockId);
     if (existing) clearTimeout(existing);
-    bridgeTimersRef.current.set(blockId, setTimeout(() => void flushBridgeState(blockId), 300));
-  }, [archived, flushBridgeState]);
+    bridgeTimersRef.current.set(blockId, setTimeout(() => void flushBridgeState(blockId), 300),
+      );
+  }, [archived, flushBridgeState],
+  );
 
   const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
     if (receipt.classroom) onRoomUpdated(receipt.classroom);
     setDistilledLinks(prev => ({ ...prev, [block.id]: receipt.href }));
     return `「${block.title}」已一键沉淀进你的个人活教材。`;
-  }, '沉淀进教材失败，请重试。'), [onRoomUpdated, room.id, runBlockAction]);
+  }, '沉淀进教材失败，请重试。',
+      ), [onRoomUpdated, room.id, runBlockAction],
+  );
 
   const handleSkipUnpresented = useCallback((block: HandoutBlock) => {
     if (archived || block.status !== 'unpresented') return Promise.resolve();
     return runBlockAction(block.id, async () => {
       onRoomUpdated(await patchClassroomHandout(room.id, room.rev, [{ op: 'skip', targetBlockId: block.id }]));
-    }, '无法跳过该讲义块。');
-  }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
+    }, '无法跳过该讲义块。',
+      );
+  }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction],
+  );
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
 
@@ -170,7 +202,12 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
           <strong>活讲义 · 第 {handout.rev} 版</strong>
           <span>{doneCount}/{handout.blocks.length} 块已学{archived ? ' · 已归档冻结' : ''}</span>
         </div>
-        <div className="classroom-outline-chips">
+        <div
+          ref={outlineChipsRef}
+          className="classroom-outline-chips"
+          data-fade-right={outlineFadeRight || undefined}
+          onScroll={updateOutlineFade}
+        >
           {handout.blocks.map((blk, i) => (
             <button
               key={blk.id} type="button" className="classroom-outline-pill" data-status={blk.status} data-focused={focusedBlockId === blk.id || undefined}
@@ -186,7 +223,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
       </nav>
 
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
-      {archived && <Banner tone="sage">本课已收课归档：讲义版本、题干快照、作答与交互状态均已严格冻结，后续题库或教材修订不会改动本课回放。</Banner>}
+      {archived && (
+        <Banner tone="sage">本课已收课归档：讲义版本、题干快照、作答与交互状态均已严格冻结，后续题库或教材修订不会改动本课回放。</Banner>
+      )}
 
       <ol className="classroom-handout-blocks">
         {handout.blocks.map((block, index) => {
@@ -211,7 +250,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 {block.kind === 'explanation' && (
                   <div className="classroom-block-body">
                     <MathText text={block.markdown} />
-                    {matchedPattern && index === 0 && <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>}
+                    {matchedPattern && index === 0 && (
+                      <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>
+                    )}
                   </div>
                 )}
                 {block.kind === 'question' && (
@@ -233,7 +274,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                   </div>
                 )}
                 <footer className="classroom-block-actions">
-                  {!archived && <Button variant="text" size="sm" onClick={() => onFocusBlock(block)}>{ASK_LABEL[block.kind]}</Button>}
+                  {!archived && (
+                    <Button variant="text" size="sm" onClick={() => onFocusBlock(block)}>{ASK_LABEL[block.kind]}</Button>
+                  )}
                   {distillHref ? (
                     <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>已沉淀 · 查看教材</Button>
                   ) : (

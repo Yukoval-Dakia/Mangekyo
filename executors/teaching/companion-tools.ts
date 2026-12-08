@@ -1,22 +1,11 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  createMcpToolSpecs,
-  formatCurrentDatePrompt,
-  PromptComposer,
-  type AgentTurnMessage,
-  type EffectLedgerPort,
-  type McpPort,
-  type ToolSpec,
+  createMcpToolSpecs, formatCurrentDatePrompt, PromptComposer,
+  type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
-  profileFor,
-  providerEndpoint,
-  publicAssistantContent,
-  requestCompletion,
-  TeachingError,
-  verifyTeachingModel,
-  type CompletionUsage,
+  profileFor, providerEndpoint, publicAssistantContent, requestCompletion, TeachingError, verifyTeachingModel, type CompletionUsage,
 } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, pythonCodeError, type PythonAttemptsRead } from './agent-tools.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
@@ -26,34 +15,20 @@ import { firstTurnJitMessages, type FirstTurnJitContext } from './first-turn-jit
 import type { TeachingDependencies } from './index.ts';
 import { collectAllowedCitationIds } from './inline-citations.ts';
 import {
-  adaptWorkspaceResult,
-  buildLearningToolSpecs,
-  narrowWorkspaceDefinitions,
-  residentTaskHints,
-  saveBeliefDefinition,
-  toolCallSummary,
-  toolDisplayLabel,
-  type DeliveredToolRange,
-  type LearningTools,
+  adaptWorkspaceResult, buildLearningToolSpecs, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
+  toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import { pythonAttemptSelection } from './python-attempt-selection.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import {
-  companionGenerativeUiGuidance,
-  companionToolDiscipline,
-  composeCompanionSystemPrompt,
-  teachCompanionPrompt,
-  type TeachingCraftSignals,
+  companionGenerativeUiGuidance, companionToolDiscipline, companionVisualModeGuidance,
+  composeCompanionSystemPrompt, inferTeachingCraftSignals, teachCompanionPrompt, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { learningToolError } from './tool-error.ts';
 import type { TurnWorkspaceWitness } from './turn-witness.ts';
 import {
-  editHandoutBlocksTool,
-  memoryToolDefinitions,
-  workspaceDefinitions,
-  type ReceiveStudyImage,
-  type WorkspaceTools,
+  editHandoutBlocksTool, memoryToolDefinitions, workspaceDefinitions, type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
@@ -257,12 +232,12 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       | { tools: Awaited<ReturnType<typeof discoverMcpTools>>; stateful: boolean }
       | Awaited<ReturnType<typeof discoverMcpTools>>
       | null;
-    if (!snap) throw new TeachingError('provider_unavailable', `无法读取 MCP 服务 ${server.id} 的工具列表，请检查设置后重新发送。`);
+    if (!snap) continue;
     const stateful = Array.isArray(snap) || snap.stateful;
     const list = Array.isArray(snap) ? snap : snap.tools;
-    if (server.allowedTools.some(n => !list.some(t => t.name === n)))
-      throw new TeachingError('provider_configuration', `MCP 服务 ${server.id} 当前没有提供全部已选工具，请核对工具名称。`);
-    discoveredByServer.push({ server, tools: list, stateful });
+    const allowed = list.filter(t => server.allowedTools.includes(t.name));
+    if (allowed.length === 0) continue;
+    discoveredByServer.push({ server, tools: allowed, stateful });
   }
   const mcpPort: McpPort = {
     discoverTools: s => discoverMcpTools(s as McpServer, cfg.connections),
@@ -573,66 +548,54 @@ export function buildCompanionTurnMessages(
       })
     : publicHistory;
   const toolsOpen = unified || Boolean(workspace || deps.memoryTools);
+  const hasCurrentObject = Boolean(deps.currentLearningObject || jitContext?.slots.anchor || deps.teachingCraft?.hasCurrentObject);
+  const hasContextMaterial = Boolean(material?.trim() || deps.learningMemory?.trim() || deps.classroomEvidence?.trim());
+  const craftSignals = inferTeachingCraftSignals({
+    question,
+    publicHistory,
+    jitSlots: jitContext?.slots,
+    hasLearningTools: unified,
+    hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
+    hasCurrentObject,
+    hasContextMaterial,
+    override: deps.teachingCraft,
+  });
   const layer0 = prepare
     ? deps.tools || unified
       ? prepareAgentLesson
       : prepareLesson
-    : composeCompanionSystemPrompt(
-        {
-          signals: {
-            question,
-            hasLearningTools: unified,
-            hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
-            hasCurrentObject: Boolean(deps.currentLearningObject),
-            ...deps.teachingCraft,
-          },
-          hasWorkspace: Boolean(workspace),
-          toolsOpen,
-        },
-        companionCrisisGuidance,
-      );
+    : composeCompanionSystemPrompt({ signals: craftSignals, hasWorkspace: Boolean(workspace), toolsOpen }, companionCrisisGuidance);
   const cacheTopology = Boolean(
     deps.learningTools?.freezeDiscoveredTools || deps.assembledContext || deps.currentLearningObject || deps.editHandoutBlocks,
   );
-  const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => ({
-    role: 'system',
-    content,
-    ...(cache ? { cache } : {}),
-  });
+  const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
+    { role: 'system', content, ...(cache ? { cache } : {}) }
+  );
   const baseLayer0 = `${layer0}${prepare ? `\n\n${companionCrisisGuidance}` : ''}`;
+  const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
+  const visualNote = companionVisualModeGuidance(deps.provider.visualMode);
+  const visualMsgs = deps.provider.visualMode === 'simple'
+    ? (visualNote ? [sys(visualNote)] : [])
+    : [...(hasPresentation ? [sys(companionGenerativeUiGuidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
   const systemMessages: AgentTurnMessage[] = [
     ...(cacheTopology
       ? [sys(baseLayer0, 'static'), sys(formatCurrentDatePrompt(), 'dynamic')]
       : [sys(`${baseLayer0}\n\n${formatCurrentDatePrompt()}`)]),
     ...(deps.teachCompanion && !prepare ? [sys(teachCompanionPrompt)] : []),
-    ...(deps.learningTools?.definitions.save_method_template
-      ? [
-          sys(
-            '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
-          ),
-        ]
-      : []),
-    ...(unified
-      ? [
-          sys(
-            `需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context${deps.learningTools?.definitions.mount_artifact ? '、mount_artifact' : ''}、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。`,
-          ),
-        ]
-      : []),
-    sys(
-      toolsOpen
-        ? companionToolDiscipline
-        : '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。',
-    ),
-    ...(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool ? [sys(companionGenerativeUiGuidance)] : []),
-    ...(deps.editHandoutBlocks
-      ? [
-          sys(
-            '随堂讲义可以用 find_tools 查找 edit_handout_blocks，再经 call_discovered_tool 调整尚未呈现的后续讲义块。严禁改写已呈现或已作答的冻结块、强塞变式题或多余微探针。',
-            'dynamic',
-          ),
-        ]
-      : []),
+    ...(deps.learningTools?.definitions.save_method_template ? [sys(
+      '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
+    )] : []),
+    ...(unified ? [sys(
+      `需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context${deps.learningTools?.definitions.mount_artifact ? '、mount_artifact' : ''}、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。`,
+    )] : []),
+    sys(toolsOpen
+      ? companionToolDiscipline
+      : '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。'),
+    ...visualMsgs,
+    ...(deps.editHandoutBlocks ? [sys(
+      '随堂讲义可以用 find_tools 查找 edit_handout_blocks，再经 call_discovered_tool 调整尚未呈现的后续讲义块。严禁改写已呈现或已作答的冻结块、强塞变式题或多余微探针。',
+      'dynamic',
+    )] : []),
     ...(!unified && deps.memoryTools
       ? [sys('明确的记住、更正、遗忘或拒绝用 save_belief(category=directive)，逐字引用本轮原话；实证假设用 category=hypothesis。')]
       : []),

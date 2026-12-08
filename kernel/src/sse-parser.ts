@@ -40,14 +40,8 @@ export function formatSseFrame(input: { readonly event?: string; readonly id?: s
 }
 
 function createFieldAccumulator(options: SseParserOptions) {
-  const maxFrameBytes = options.maxFrameBytes ?? Number.POSITIVE_INFINITY;
-  const ignoreEmptyData = options.ignoreEmptyData ?? false;
-  let eventName = 'message';
-  let eventId: string | undefined;
-  let retry: number | undefined;
-  let dataLines: string[] = [];
-  let frameBytes = 0;
-
+  const maxFrameBytes = options.maxFrameBytes ?? Number.POSITIVE_INFINITY, ignoreEmptyData = options.ignoreEmptyData ?? false;
+  let eventName = 'message', eventId: string | undefined, retry: number | undefined, dataLines: string[] = [], frameBytes = 0;
   const reset = () => {
     eventName = 'message';
     eventId = undefined;
@@ -61,7 +55,9 @@ function createFieldAccumulator(options: SseParserOptions) {
       return null;
     }
     const data = dataLines.join('\n');
-    const frame: SseFrame = { event: eventName, data, ...(eventId !== undefined ? { id: eventId } : {}), ...(retry !== undefined ? { retry } : {}) };
+    const frame: SseFrame = {
+      event: eventName, data, ...(eventId !== undefined ? { id: eventId } : {}), ...(retry !== undefined ? { retry } : {}),
+    };
     reset();
     return ignoreEmptyData && !data.trim() ? null : frame;
   };
@@ -88,30 +84,27 @@ export function createSseParser(onFrame: SseFrameCallback, options: SseParserOpt
   const maxLineBytes = options.maxLineBytes ?? options.maxFrameBytes ?? Number.POSITIVE_INFINITY;
   const acc = createFieldAccumulator(options);
   let line = '', lineBytes = 0, pendingCr = false, stopped = false;
-
-  const emitLine = async (completed: string) => {
-    const frame = acc.acceptLine(completed);
+  const emitFrame = async (frame: SseFrame | null) => {
     if (frame && (await onFrame(frame)) === true) stopped = true;
   };
-  const takeLine = () => {
+  const emitLine = () => {
     const completed = line;
     line = '';
     lineBytes = 0;
-    return completed;
+    return emitFrame(acc.acceptLine(completed));
   };
   const appendPart = (piece: string) => {
     lineBytes += utf8Bytes(piece);
     if (lineBytes > maxLineBytes) throw new SseParseError('line_too_large', 'SSE line exceeds byte limit');
     line += piece;
   };
-
   async function feed(chunk: string): Promise<boolean> {
     let segStart = 0;
     for (let i = 0; i < chunk.length && !stopped; i++) {
       const ch = chunk[i]!;
       if (pendingCr) {
         pendingCr = false;
-        await emitLine(takeLine());
+        await emitLine();
         if (stopped) return true;
         if (ch === '\n') {
           segStart = i + 1;
@@ -122,38 +115,32 @@ export function createSseParser(onFrame: SseFrameCallback, options: SseParserOpt
         if (i > segStart) appendPart(chunk.slice(segStart, i));
         segStart = i + 1;
         if (ch === '\r') pendingCr = true;
-        else await emitLine(takeLine());
+        else await emitLine();
       }
     }
     if (!stopped && segStart < chunk.length) appendPart(chunk.slice(segStart));
     return stopped;
   }
-
   async function flush(flushOptions: { readonly strictEof?: boolean } = {}): Promise<void> {
     if (stopped) return;
     if (pendingCr) {
       pendingCr = false;
-      await emitLine(takeLine());
+      await emitLine();
       if (stopped) return;
     }
     if (flushOptions.strictEof) {
       if (line.trim() || acc.hasData()) throw new SseParseError('incomplete_event', 'Incomplete SSE event at end of stream');
       return;
     }
-    if (line !== '') {
-      await emitLine(takeLine());
-      if (stopped) return;
-    }
-    const trailing = acc.takeFrame();
-    if (trailing && (await onFrame(trailing)) === true) stopped = true;
+    if (line !== '') await emitLine();
+    if (!stopped) await emitFrame(acc.takeFrame());
   }
   return { feed, flush, isStopped: () => stopped };
 }
 
 export function parseSseText(raw: string, options: SseParserOptions = {}): SseFrame[] {
   const maxLineBytes = options.maxLineBytes ?? options.maxFrameBytes ?? Number.POSITIVE_INFINITY;
-  const acc = createFieldAccumulator(options);
-  const frames: SseFrame[] = [];
+  const acc = createFieldAccumulator(options), frames: SseFrame[] = [];
   for (const currentLine of raw.split(/\r\n|\r|\n/)) {
     if (utf8Bytes(currentLine) > maxLineBytes) throw new SseParseError('line_too_large', 'SSE line exceeds byte limit');
     const frame = acc.acceptLine(currentLine);
@@ -167,8 +154,7 @@ export function parseSseText(raw: string, options: SseParserOptions = {}): SseFr
 export async function readSseFrames(response: Response, onFrame: SseFrameCallback, options: ReadSseOptions = {}): Promise<void> {
   if (!response.body) throw new SseParseError('missing_body', 'SSE response has no body');
   const maxStreamBytes = options.maxStreamBytes ?? Number.POSITIVE_INFINITY;
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
   const parser = createSseParser(onFrame, options);
   let totalBytes = 0;
   const onAbort = () => { void reader.cancel().catch(() => undefined); };

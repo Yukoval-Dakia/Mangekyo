@@ -8,9 +8,9 @@ import MathText from '../math-text.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBankAnswerRow } from '../shared/safe-values.ts';
+import { QuestionContext } from '../reading-drawer.tsx';
 import { Button, Chip } from '../ui';
-import { QuestionCalcBindings } from '../workbook-presentation.tsx';
-import { recordHintExposure } from './api.ts';
+import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { LateralIntuitionBar, MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
@@ -486,7 +486,20 @@ export function FocusedQuestionCard({
         </MarkLayer>
       </div>
       <StructuredBlocks blocks={structuredBlocksFromUnknown(question.blocks)} />
-      <QuestionCalcBindings itemId={question.id} />
+      <QuestionContext
+        itemId={question.id}
+        readingContext={question.readingContext}
+        historical={submitted}
+        referencesAllowed={submitted}
+        source={
+          submitted && question.sourceQuestionRef
+            ? ({
+                id: question.sourceQuestionRef.id,
+                rev: question.sourceQuestionRef.rev,
+              } as Parameters<typeof QuestionContext>[0]['source'])
+            : undefined
+        }
+      />
 
       {!submitted && onCite && (
         <div className="wbv2-scaffold" role="group" aria-label="卡步微支架">
@@ -524,7 +537,14 @@ export function FocusedQuestionCard({
       {!submitted ? (
         <>
           {codeQuestion ? (
-            <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} onRawAnswerChange={encoded => onAnswer(question.id, encoded)} submitted={false} disabled={disabled} />
+            <CodeSandboxCard
+              spec={codeQuestion}
+              rawAnswer={answer}
+              onRawAnswerChange={encoded => onAnswer(question.id, encoded)}
+              submitted={false}
+              disabled={disabled}
+              onRunPublicSample={encoded => runCodePublicSample(paperId, question.id, { answer: encoded })}
+            />
           ) : isStructuredBank && !artifact ? (
             <StructuredSlotEditors question={question} schemaSlots={schemaSlots} answer={answer} disabled={Boolean(disabled)} onAnswer={onAnswer} />
           ) : !(isStructuredBank && artifact) ? (

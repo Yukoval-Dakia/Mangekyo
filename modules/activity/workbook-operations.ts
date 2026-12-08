@@ -1,93 +1,38 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  commandId,
-  derivationId,
-  factId,
-  FactNotFoundError,
-  isJson,
-  listLiveFactRows,
-  type CommandId,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type JsonObject,
-  type ReadContext,
-  type Revision,
+  commandId, derivationId, factId, FactNotFoundError, isJson, listLiveFactRows,
+  type CommandId, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { materialType, storagePurpose, textMaterial } from './library-values.ts';
 import { practiceCustodyType } from './sealed-practice.ts';
 import {
-  asReadTx,
-  asRecords,
-  compareCreatedId,
-  isPositiveRevision,
-  openFactOrNull,
-  optionalRecord,
-  sameJsonValue,
-  tryFactId,
+  asReadTx, asRecords, compareCreatedId, isPositiveRevision, openFactOrNull, optionalRecord, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { completedLegacyRubric, legacyRubricInput, rubricAssessmentIdentity, sameWorkbookDraft } from './workbook-assessment-values.ts';
 import {
-  buildWorkbookAttachmentSourceEnvelope,
-  parseWorkbookAttachmentSource,
-  prepareWorkbookAttachmentUpload,
-  readWorkbookQuestionAttachments,
-  uniqueWorkbookAttachmentIds,
-  workbookAttachmentErrorStatus,
-  workbookAttachmentRecordedAt,
-  workbookAttachmentUrl,
-  type WorkbookAttachmentUploadInput,
-  type WorkbookAttachmentUploadReceipt,
-  type WorkbookQuestionAttachments,
+  buildWorkbookAttachmentSourceEnvelope, parseWorkbookAttachmentSource, prepareWorkbookAttachmentUpload,
+  readWorkbookQuestionAttachments, uniqueWorkbookAttachmentIds, workbookAttachmentErrorStatus,
+  workbookAttachmentRecordedAt, workbookAttachmentUrl,
+  type WorkbookAttachmentUploadInput, type WorkbookAttachmentUploadReceipt, type WorkbookQuestionAttachments,
 } from './views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
-  openWorkbookCorrectionTarget,
-  readWorkbookCorrections,
-  sameWorkbookCorrectionAttempt,
-  workbookCorrectionItems,
-  workbookCorrectionTarget,
-  workbookCorrectionType,
+  openWorkbookCorrectionTarget, readWorkbookCorrections, sameWorkbookCorrectionAttempt,
+  workbookCorrectionItems, workbookCorrectionTarget, workbookCorrectionType,
 } from './workbook-correction.ts';
 import {
-  authorizeWorkbookPresentation,
-  recordWorkbookPresentationCommand,
-  workbookPresentation,
-  WorkbookPresentationError,
+  authorizeWorkbookPresentation, recordWorkbookPresentationCommand, workbookPresentation, WorkbookPresentationError,
 } from './workbook-presentation.ts';
 import {
-  checkWorkbookPacingItems,
-  gradeWorkbook,
-  independentlyAuthoredPaper,
-  saveWorkbookPaperCommand,
-  submitWorkbookAttemptCommand,
-  workbookAssessmentRequest,
-  workbookAssessmentResult,
-  workbookAttempt,
-  workbookAttemptRequest,
-  workbookAttemptType,
-  workbookBankReference,
-  workbookDraft,
-  workbookPaper,
-  workbookPaperType,
-  workbookQuestionsView,
-  workbookRequestId,
-  WorkbookRevisionMismatch,
-  workbookRubricAssessmentType,
-  workbookRubricAssessmentVersion,
-  WorkbookSourceMismatch,
-  type WorkbookAnswer,
-  type WorkbookAssessmentRequest,
-  type WorkbookAttempt,
-  type WorkbookAttemptRequest,
-  type WorkbookDetail,
-  type WorkbookDraft,
-  type WorkbookPaper,
-  type WorkbookQuestionView,
-  type WorkbookRubricAssessmentView,
-  type WorkbookRubricQuestion,
-  type WorkbookSourceView,
+  checkWorkbookPacingItems, gradeWorkbook, independentlyAuthoredPaper, saveWorkbookPaperCommand,
+  submitWorkbookAttemptCommand, workbookAssessmentRequest, workbookAssessmentResult, workbookAttempt,
+  workbookAttemptRequest, workbookAttemptType, workbookBankReference, workbookDraft, workbookPaper,
+  workbookPaperType, workbookQuestionsView, workbookRequestId, WorkbookRevisionMismatch,
+  workbookRubricAssessmentType, workbookRubricAssessmentVersion, WorkbookSourceMismatch,
+  type WorkbookAnswer, type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookAttemptRequest,
+  type WorkbookDetail, type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
+  type WorkbookRubricAssessmentView, type WorkbookRubricQuestion, type WorkbookSourceView,
 } from './views/workbook-values.ts';
 import { projectWorkbookDetail, type readWorkbookAttempts } from './workbook-views.ts';
 
@@ -745,11 +690,7 @@ export async function selectWorkbookRubricAssessment(ports: {
   const assessmentId = factId(ports.stableId(...rubricAssessmentIdentity(ports.attemptId, question)));
   const reads = ports.read();
   const inputFor = (id: FactId, rev: Revision, accessEpoch: string) => ({
-    kind: 'fact' as const,
-    id,
-    rev,
-    accessEpoch,
-    mode: 'following' as const,
+    kind: 'fact' as const, id, rev, accessEpoch, mode: 'following' as const,
   });
   const manifestInputs = [];
   for (const source of [ports.paperId, ports.attemptId]) {
@@ -784,32 +725,20 @@ export async function selectWorkbookRubricAssessment(ports: {
   };
 }
 
-export function validateWorkbookRubricRoute({
-  request,
-  inputRoute,
-  settings,
-  routeMatches,
-  fail,
-}: {
+export function validateWorkbookRubricRoute(params: {
   request: WorkbookAssessmentRequest;
   inputRoute: unknown;
   settings: { readonly allowSearch: boolean; readonly baseUrl: string };
   routeMatches: (route: unknown) => boolean;
   fail: WorkbookFail;
 }) {
-  if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
-  if (request.providerBaseUrl !== settings.baseUrl || !routeMatches(inputRoute)) fail(409, '模型端点已经变化，请重新确认本次批改。');
+  if (params.request.publicSearchQuery && !params.settings.allowSearch) params.fail(400, '请在设置中启用公开检索。');
+  if (params.request.providerBaseUrl !== params.settings.baseUrl || !params.routeMatches(params.inputRoute)) {
+    params.fail(409, '模型端点已经变化，请重新确认本次批改。');
+  }
 }
 
-export const buildWorkbookRubricEffectInput = ({
-  attemptId,
-  paperId,
-  question,
-  request,
-  baseUrl,
-  step,
-  generation,
-}: {
+export const buildWorkbookRubricEffectInput = (params: {
   attemptId: FactId;
   paperId: FactId;
   question: WorkbookRubricQuestion;
@@ -818,30 +747,22 @@ export const buildWorkbookRubricEffectInput = ({
   step: { readonly index: number; readonly model: string; readonly requestDigest: string };
   generation: string;
 }) => ({
-  stepKey: `rubric:${question.id}:${generation}:${step.index}`,
+  stepKey: `rubric:${params.question.id}:${params.generation}:${params.step.index}`,
   label: 'workbook-rubric',
   input: {
     assessmentVersion: workbookRubricAssessmentVersion,
-    attemptId,
-    paperId,
-    questionId: question.id,
-    rubricVersion: question.rubricVersion,
-    consent: request.consent,
-    provider: baseUrl,
-    model: step.model,
-    requestDigest: step.requestDigest,
+    attemptId: params.attemptId,
+    paperId: params.paperId,
+    questionId: params.question.id,
+    rubricVersion: params.question.rubricVersion,
+    consent: params.request.consent,
+    provider: params.baseUrl,
+    model: params.step.model,
+    requestDigest: params.step.requestDigest,
   },
 });
 
-export function validateWorkbookRubricPreSend({
-  sameProvider,
-  sameApiKey,
-  isSearchStep,
-  allowSearch,
-  sameExaKey,
-  manifestValid,
-  fail,
-}: {
+export function validateWorkbookRubricPreSend(params: {
   sameProvider: boolean;
   sameApiKey: boolean;
   isSearchStep: boolean;
@@ -850,9 +771,9 @@ export function validateWorkbookRubricPreSend({
   manifestValid: boolean;
   fail: WorkbookFail;
 }) {
-  if (!sameProvider || !sameApiKey) fail(409, '模型配置已变化，请重新确认批改。');
-  if (isSearchStep && (!allowSearch || !sameExaKey)) fail(409, '公开检索授权已撤回。');
-  if (!manifestValid) fail(409, '批改依据已经变化。');
+  if (!params.sameProvider || !params.sameApiKey) params.fail(409, '模型配置已变化，请重新确认批改。');
+  if (params.isSearchStep && (!params.allowSearch || !params.sameExaKey)) params.fail(409, '公开检索授权已撤回。');
+  if (!params.manifestValid) params.fail(409, '批改依据已经变化。');
 }
 
 export function unwrapWorkbookRubricEffect(effect: {

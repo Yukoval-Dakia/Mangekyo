@@ -11,6 +11,10 @@ vi.mock('node:child_process', async importOriginal => {
   const original = await importOriginal<typeof import('node:child_process')>();
   return { ...original, spawn: vi.fn(original.spawn) };
 });
+vi.mock('node:dns/promises', async importOriginal => {
+  const original = await importOriginal<typeof import('node:dns/promises')>();
+  return { ...original, lookup: vi.fn(async () => [{ address: '104.18.32.7', family: 4 }]) };
+});
 const OK_ENVELOPE = '\n__MANGEKYO_RESULT__' + JSON.stringify({ status: 'ok', stdout: 'done', stderr: '', files: {}, images: {} }) + '\n';
 
 function fakeDockerChild(closeCode: number | null, stdoutText = '') {

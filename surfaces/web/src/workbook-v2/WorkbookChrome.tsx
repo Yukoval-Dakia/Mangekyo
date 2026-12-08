@@ -152,16 +152,21 @@ export function WorkbookSubmitConfirm({
       {answeredCount < total && <p>还有 {total - answeredCount} 题留空。</p>}
       {(loading || unavailable) && <p role="status">{loading ? '正在自检，可以现在交卷。' : '这次自检暂时不可用，仍可交卷。'}</p>}
       {pitfalls.length > 0 && (
-        <ul>
-          {pitfalls.map(pitfall => (
-            <li key={pitfall.text}>
-              {pitfall.text}{' '}
-              {pitfall.anchors.map(anchor => (
-                <Button key={anchor.itemId} variant="text" size="sm" onClick={() => onJumpToItem(anchor.itemId)}>第 {anchor.number} 题</Button>
-              ))}
-            </li>
-          ))}
-        </ul>
+        <div className="wbv2-pitfalls" role="region" aria-label="卷前防踩坑自检">
+          <p className="wbv2-pitfall-head">卷前防踩坑自检（无剧透，可直接交卷）</p>
+          <ul className="wbv2-pitfall-list">
+            {pitfalls.map(pitfall => (
+              <li key={pitfall.text}>
+                <span>{pitfall.text}</span>
+                {pitfall.anchors.map(anchor => (
+                  <Button key={anchor.itemId} variant="text" size="sm" onClick={() => onJumpToItem(anchor.itemId)}>
+                    第 {anchor.number} 题
+                  </Button>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {modelGradingIdsCount > 0 ? (
         <p>模型批改会把 {modelGradingIdsCount} 道已选题的题目、共用阅读材料、评分要求、你的作答和手写图发给{modelName ? ` ${modelName} ` : '已选模型'}。选择「只保存作答」时，这些题只记录答案。</p>

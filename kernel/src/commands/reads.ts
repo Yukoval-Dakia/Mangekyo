@@ -22,11 +22,12 @@ export type FactReadDenial = 'purpose' | 'retracted' | 'recipient' | 'changed';
 export type SlotReadFailure = 'not_found' | 'erased' | 'invalid' | 'denied' | 'learner_mismatch';
 export type SlotReadMode = 'pinned' | 'following' | 'asof';
 
+const hasMarker = (sym: symbol, val: unknown) => val instanceof Error && Reflect.get(val, sym) === true;
 const deniedFact = Symbol.for('@mangekyo/kernel.read-error.fact-denied.v1');
 export class FactReadDeniedError extends Error {
   readonly [deniedFact] = true;
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return super[Symbol.hasInstance](value) || (this === FactReadDeniedError && value instanceof Error && Reflect.get(value, deniedFact) === true);
+    return super[Symbol.hasInstance](value) || (this === FactReadDeniedError && hasMarker(deniedFact, value));
   }
   constructor(readonly reason: FactReadDenial, message: string) { super(message); }
 }
@@ -35,7 +36,7 @@ const slotReadErrorMarker = Symbol.for('@mangekyo/kernel.read-error.slot-read.v1
 export class SlotReadError extends Error {
   readonly [slotReadErrorMarker] = true;
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return super[Symbol.hasInstance](value) || (this === SlotReadError && value instanceof Error && Reflect.get(value, slotReadErrorMarker) === true);
+    return super[Symbol.hasInstance](value) || (this === SlotReadError && hasMarker(slotReadErrorMarker, value));
   }
   constructor(readonly reason: SlotReadFailure, message: string) { super(message); }
 }
@@ -63,23 +64,20 @@ type SlotDerivationRow = {
   readonly manifest: unknown; readonly key_erased: boolean; readonly last_erased: boolean;
 };
 
-function requirePurpose(purpose: string): string {
-  if (typeof purpose !== 'string' || !purpose.length) throw new InvalidReadRequestError('Read purpose must be a non-empty string');
-  return purpose;
-}
-function requireFactId(id: FactId): FactId {
-  if (typeof id !== 'string' || !factIdPattern.test(id)) throw new InvalidReadRequestError('Fact id must be a ULID');
-  return id;
-}
-function requireRevision(rev: Revision): number {
-  if (typeof rev !== 'number' || !Number.isSafeInteger(rev) || rev < 1) throw new InvalidReadRequestError('Fact revision must be a positive integer');
-  return rev;
-}
+const failReq = (message: string): never => { throw new InvalidReadRequestError(message); };
+const requirePurpose = (purpose: string): string =>
+  typeof purpose === 'string' && purpose.length ? purpose : failReq('Read purpose must be a non-empty string');
+const requireFactId = (id: FactId): FactId =>
+  typeof id === 'string' && factIdPattern.test(id) ? id : failReq('Fact id must be a ULID');
+const requireRevision = (rev: Revision): number =>
+  typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 1 ? rev : failReq('Fact revision must be a positive integer');
 function parseFactOptions(options: FactReadOptions): ParsedFactOptions {
-  if (options === null || typeof options !== 'object') throw new InvalidReadRequestError('Fact read options must be an object');
-  if (options.mode === 'following') return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
+  if (options === null || typeof options !== 'object') failReq('Fact read options must be an object');
+  if (options.mode === 'following') {
+    return { mode: 'following', ...(options.requirePurpose === undefined ? {} : { requirePurpose: options.requirePurpose }) };
+  }
   if (options.mode === 'pinned') return { mode: 'pinned', rev: requireRevision(options.rev) };
-  throw new InvalidReadRequestError('Fact read mode must be pinned or following');
+  return failReq('Fact read mode must be pinned or following');
 }
 function toTick(value: string | bigint | number): Tick {
   if (typeof value === 'bigint' && value >= 0n) return value.toString() as Tick;
@@ -113,57 +111,52 @@ async function readFact(tx: ReadTransaction, purpose: string, id: FactId, option
   return projectFactRow(tx, purpose, checkedId, parsed, options, row);
 }
 
+const failRead = (r: FactReadDenial, m: string): never => { throw new FactReadDeniedError(r, m); };
 function projectFactRow(
   tx: ReadTransaction, purpose: string, factId: FactId,
   parsed: ParsedFactOptions, options: FactReadOptions, fact: FactRow | undefined,
 ): FactSnapshot {
   if (fact === undefined) throw new FactNotFoundError(`Fact ${factId} does not exist for this learner`);
-  if (fact.retracted_rev !== null) throw new FactReadDeniedError('retracted', `Fact ${factId} is retracted`);
+  if (fact.retracted_rev !== null) failRead('retracted', `Fact ${factId} is retracted`);
   const targetRev = parsed.mode === 'following' ? fact.current_rev : parsed.rev;
   if (fact.rev === null) {
     if (parsed.mode === 'pinned') throw new FactNotFoundError(`Fact ${factId} has no revision ${targetRev}`);
     throw new Error(`Fact ${factId} current revision ${targetRev} is missing`);
   }
-  if (fact.kind !== 'value') throw new FactReadDeniedError('retracted', `Fact ${factId} revision ${targetRev} is a retraction`);
+  if (fact.kind !== 'value') failRead('retracted', `Fact ${factId} revision ${targetRev} is a retraction`);
   const currentPurpose = toPurposeList(fact.purpose, 'facts.purpose');
   const revisionPurpose = toPurposeList(fact.revision_purpose, 'fact_revs.purpose');
   const required = options.requirePurpose === undefined ? purpose : requirePurpose(options.requirePurpose);
   if (![purpose, required].every(use => purposeAllows(currentPurpose, use) && purposeAllows(revisionPurpose, use))) {
-    throw new FactReadDeniedError('purpose', `Fact ${factId} does not allow read purpose ${purpose}`);
+    failRead('purpose', `Fact ${factId} does not allow read purpose ${purpose}`);
   }
   if (!isJson(fact.data)) throw new Error(`Fact ${factId} revision ${targetRev} data is not valid JSON`);
+  const eq = parsed.mode === 'following' && fact.equivalent_rev < fact.rev
+    ? { equivalentSince: { purpose, rev: fact.equivalent_rev as Revision } }
+    : {};
   return {
     ref: { learner: tx.learner, id: factId, rev: fact.rev as Revision },
-    type: fact.type,
-    accessEpoch: toTick(fact.access_epoch),
-    ...(parsed.mode === 'following' && fact.equivalent_rev < fact.rev ? { equivalentSince: { purpose, rev: fact.equivalent_rev as Revision } } : {}),
-    value: fact.data,
-    purpose: revisionPurpose,
+    type: fact.type, accessEpoch: toTick(fact.access_epoch), ...eq, value: fact.data, purpose: revisionPurpose,
   };
 }
-
-function requireSlotType(slotType: string): string {
-  if (typeof slotType !== 'string' || !slotTypePattern.test(slotType)) throw new InvalidReadRequestError('Slot type is invalid');
-  return slotType;
-}
+const requireSlotType = (slotType: string): string =>
+  typeof slotType === 'string' && slotTypePattern.test(slotType) ? slotType : failReq('Slot type is invalid');
 function requireSlotRef(ref: SlotRef): SlotRef {
-  if (ref === null || typeof ref !== 'object') throw new InvalidReadRequestError('Slot reference must be an object');
-  if (typeof ref.learner !== 'string' || !ref.learner.length) throw new InvalidReadRequestError('Slot learner must be a non-empty string');
+  if (ref === null || typeof ref !== 'object') failReq('Slot reference must be an object');
+  if (typeof ref.learner !== 'string' || !ref.learner.length) failReq('Slot learner must be a non-empty string');
   requireSlotType(ref.type);
-  if (typeof ref.key !== 'string') throw new InvalidReadRequestError('Slot key must be a string');
+  if (typeof ref.key !== 'string') failReq('Slot key must be a string');
   return ref;
 }
 function requireSlotMode(options: { readonly mode: SlotReadMode }): SlotReadMode {
-  if (options === null || typeof options !== 'object') throw new InvalidReadRequestError('Slot read options must be an object');
+  if (options === null || typeof options !== 'object') failReq('Slot read options must be an object');
   if (options.mode === 'pinned' || options.mode === 'following' || options.mode === 'asof') return options.mode;
-  throw new InvalidReadRequestError('Slot read mode must be pinned, following, or asof');
+  return failReq('Slot read mode must be pinned, following, or asof');
 }
 function encodeRangeScope(scope: JsonObject): string {
-  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) throw new InvalidReadRequestError('Range scope must be a JSON object');
-  try {
-    return canonicalJsonString(scope);
-  } catch (error) {
-    throw new InvalidReadRequestError(error instanceof Error ? `Range scope must be canonical JSON: ${error.message}` : 'Range scope must be canonical JSON');
+  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) failReq('Range scope must be a JSON object');
+  try { return canonicalJsonString(scope); } catch (error) {
+    return failReq(error instanceof Error ? `Range scope must be canonical JSON: ${error.message}` : 'Range scope must be canonical JSON');
   }
 }
 function terminalSlotDenial(lastError: unknown): 'denied' | 'unavailable' | undefined {
@@ -182,14 +175,14 @@ function parseOutcome<Value>(raw: unknown, id: string): Outcome<Value> {
 
 async function hasTombstonedFacts(tx: ReadTransaction, ids: readonly string[]): Promise<boolean> {
   if (!ids.length) return false;
-  const { rows } = await tx.query<{ present: number }>(
-    `SELECT 1 AS present FROM tombstones WHERE learner_id=$1 AND kind='fact' AND id=ANY($2::text[]) LIMIT 1`, [tx.learner, ids],
-  );
-  return rows.length > 0;
+  const sql = `SELECT 1 AS present FROM tombstones WHERE learner_id=$1 AND kind='fact' AND id=ANY($2::text[]) LIMIT 1`;
+  return (await tx.query<{ present: number }>(sql, [tx.learner, ids])).rows.length > 0;
 }
 
 async function readLearnerWatermark(tx: ReadTransaction): Promise<Tick> {
-  const { rows: [row] } = await tx.query<{ clock: string | bigint | number }>('SELECT clock::text AS clock FROM learners WHERE id=$1', [tx.learner]);
+  const { rows: [row] } = await tx.query<{ clock: string | bigint | number }>(
+    'SELECT clock::text AS clock FROM learners WHERE id=$1', [tx.learner],
+  );
   if (!row) throw new Error(`Learner ${tx.learner} does not exist`);
   return toTick(row.clock);
 }
@@ -197,40 +190,43 @@ async function readLearnerWatermark(tx: ReadTransaction): Promise<Tick> {
 async function validateSlotDerivation<Value>(
   tx: ReadTransaction, purpose: string, slotType: string, watermark: Tick, row: SlotDerivationRow,
 ): Promise<DerivationSnapshot<Value>> {
-  if (row.key_erased) throw new SlotReadError('erased', `Slot ${slotType}:${row.slot_key} has been erased`);
+  const fail = (reason: SlotReadFailure, msg: string): never => { throw new SlotReadError(reason, msg); };
+  const label = `Slot ${slotType}:${row.slot_key}`;
+  if (row.key_erased) fail('erased', `${label} has been erased`);
   const denial = terminalSlotDenial(row.last_error);
-  if (denial) throw new SlotReadError('denied', `Slot ${slotType}:${row.slot_key} is ${denial}`);
+  if (denial) fail('denied', `${label} is ${denial}`);
   if (row.current_id === null) {
-    throw row.last_erased
-      ? new SlotReadError('erased', `Slot ${slotType}:${row.slot_key} derivation has been erased`)
-      : new SlotReadError('not_found', `Slot ${slotType}:${row.slot_key} has no current derivation`);
+    const why = row.last_erased ? 'derivation has been erased' : 'has no current derivation';
+    fail(row.last_erased ? 'erased' : 'not_found', `${label} ${why}`);
   }
-  if (row.derivation_id === null) throw new SlotReadError('not_found', `Slot ${slotType}:${row.slot_key} current derivation is missing`);
-  if (row.value === null) throw new SlotReadError('erased', `Derivation ${row.derivation_id} payload has been erased`);
+  if (row.derivation_id === null) throw new SlotReadError('not_found', `${label} current derivation is missing`);
+  const dLabel = `Derivation ${row.derivation_id}`;
+  if (row.value === null) throw new SlotReadError('erased', `${dLabel} payload has been erased`);
   if (row.is_shadow === true || row.lifecycle !== 'effective' || row.selection_ended_tick !== null ||
       row.invalidated_tick !== null || row.effective_tick === null || row.gather_tick === null ||
       BigInt(row.effective_tick) < BigInt(row.gather_tick) || BigInt(row.effective_tick) > BigInt(watermark)) {
-    throw new SlotReadError('invalid', `Derivation ${row.derivation_id} is not an active effective derivation`);
+    fail('invalid', `${dLabel} is not an active effective derivation`);
   }
   let manifest: ReturnType<typeof parseManifest>;
-  try {
-    manifest = parseManifest(row.manifest);
-  } catch (error) {
-    throw new SlotReadError('invalid', error instanceof Error ? `Derivation ${row.derivation_id} manifest is invalid: ${error.message}` : `Derivation ${row.derivation_id} manifest is invalid`);
+  try { manifest = parseManifest(row.manifest); } catch (error) {
+    fail('invalid', error instanceof Error ? `${dLabel} manifest is invalid: ${error.message}` : `${dLabel} manifest is invalid`);
   }
-  if (manifest.learner !== tx.learner) throw new SlotReadError('learner_mismatch', `Derivation ${row.derivation_id} belongs to another learner`);
-  if (manifest.gatherTick !== row.gather_tick) throw new SlotReadError('invalid', `Derivation ${row.derivation_id} gather tick does not match manifest`);
-
-  const factInputs = await manifestFactInputs(tx, manifest.inputs);
+  if (manifest!.learner !== tx.learner) fail('learner_mismatch', `${dLabel} belongs to another learner`);
+  if (manifest!.gatherTick !== row.gather_tick) fail('invalid', `${dLabel} gather tick does not match manifest`);
+  const factInputs = await manifestFactInputs(tx, manifest!.inputs);
   if (factInputs.length && await hasTombstonedFacts(tx, [...new Set(factInputs.map(input => input.id))])) {
-    throw new SlotReadError('erased', `Derivation ${row.derivation_id} depends on an erased fact`);
+    fail('erased', `${dLabel} depends on an erased fact`);
   }
-  const ownVerdict = await revalidateManifest(tx, manifest, manifest.purpose);
-  if (ownVerdict.kind === 'invalid') throw new SlotReadError('invalid', `Derivation ${row.derivation_id} inputs are no longer valid: ${ownVerdict.reason}`);
-  if (purpose !== manifest.purpose && (await revalidateManifest(tx, manifest, purpose)).kind === 'invalid') {
-    throw new SlotReadError('denied', `Derivation ${row.derivation_id} does not allow read purpose ${purpose}`);
+  const ownVerdict = await revalidateManifest(tx, manifest!, manifest!.purpose);
+  if (ownVerdict.kind === 'invalid') fail('invalid', `${dLabel} inputs are no longer valid: ${ownVerdict.reason}`);
+  if (purpose !== manifest!.purpose && (await revalidateManifest(tx, manifest!, purpose)).kind === 'invalid') {
+    fail('denied', `${dLabel} does not allow read purpose ${purpose}`);
   }
-  return { id: derivationId(row.derivation_id), slot: { learner: tx.learner, type: slotType, key: row.slot_key }, outcome: parseOutcome<Value>(row.value, row.derivation_id) };
+  return {
+    id: derivationId(row.derivation_id),
+    slot: { learner: tx.learner, type: slotType, key: row.slot_key },
+    outcome: parseOutcome<Value>(row.value, row.derivation_id),
+  };
 }
 
 async function readSlot<Value>(tx: ReadTransaction, purpose: string, ref: SlotRef): Promise<DerivationSnapshot<Value>> {
@@ -277,9 +273,8 @@ async function readRange<Value>(tx: ReadTransaction, purpose: string, slotType: 
 }
 
 export function createCommandReadContext(tx: ReadTransaction, purpose: string, options?: CommandReadContextOptions): ReadContext {
-  const checkedPurpose = requirePurpose(purpose);
+  const checkedPurpose = requirePurpose(purpose), onRead = options?.onRead;
   const actor = { purpose: checkedPurpose, maySend: () => true };
-  const onRead = options?.onRead;
   const factReaderOptions = onRead
     ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) }
     : undefined;
@@ -287,8 +282,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
     fact: <Value = Json>(id: FactId, readOptions: FactReadOptions) =>
       guardAccess(tx, { ...readOptions, id }, actor, factReaderOptions) as Promise<FactSnapshot<Value>>,
     slot: async <Value = Json>(ref: SlotRef, readOptions: { readonly mode: SlotReadMode }) => {
-      const mode = requireSlotMode(readOptions);
-      const snapshot = await readSlot<Value>(tx, checkedPurpose, ref);
+      const mode = requireSlotMode(readOptions), snapshot = await readSlot<Value>(tx, checkedPurpose, ref);
       onRead?.({ kind: 'slot', snapshot: snapshot as DerivationSnapshot, mode });
       return snapshot;
     },

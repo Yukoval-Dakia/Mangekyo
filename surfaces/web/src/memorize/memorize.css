@@ -6,21 +6,13 @@
   .memorize-list li { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid var(--outline-variant); }
   .memorize-list em { font-style: normal; color: var(--on-surface-variant); font-size: var(--type-meta); }
   .memorize-box, .backtrace-box { padding: 14px 16px; margin: 10px 0; }
-  .memorize-box h3, .memorize-box h4 { margin: 6px 0 2px; font-size: var(--type-title-md); }
+  .memorize-box :is(h3, h4) { margin: 6px 0 2px; font-size: var(--type-title-md); }
   .recite-meta-row, .vocab-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
   .recite-math, .recite-math p { display: inline; margin: 0; }
 
   .recite-top, .backtrace-top {
-    position: sticky;
-    top: 0;
-    z-index: 3;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 54px;
-    padding: 0 4px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--outline-variant);
+    position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between;
+    min-height: 54px; padding: 0 4px; background: var(--surface); border-bottom: 1px solid var(--outline-variant);
   }
   .recite-back { min-height: 44px; padding: 0 14px; }
   .recite-progress { font-variant-numeric: tabular-nums; color: var(--on-surface-variant); font-size: var(--type-body-sm); }
@@ -29,14 +21,8 @@
   .recite-head h1 { font-size: var(--type-display); margin: 0; }
   .recite-definition { margin: 4px 0 8px; color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.55; }
   .recite-sentence {
-    margin: 12px 0;
-    padding: 14px 16px;
-    border-inline-start: 3px solid var(--primary);
-    border-radius: var(--shape-lg);
-    background: var(--surface-container-low);
-    font-size: 17px;
-    line-height: 1.68;
-    overflow-wrap: anywhere;
+    margin: 12px 0; padding: 14px 16px; border-inline-start: 3px solid var(--primary); border-radius: var(--shape-lg);
+    background: var(--surface-container-low); font-size: 17px; line-height: 1.68; overflow-wrap: anywhere;
   }
   .recite-sentence[lang="zh"] { font-family: var(--font-serif); font-size: 19px; line-height: 1.75; }
   .recite-sentence mark { background: transparent; color: var(--primary); font-weight: 700; }
@@ -56,19 +42,9 @@
   .mark-layer { position: relative; }
   .mark-layer [data-mark-text] { display: contents; }
   .mark-selection-menu {
-    position: fixed;
-    transform: translateX(-50%);
-    z-index: 52;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 5px 8px;
-    border-radius: var(--shape-full);
-    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--outline-variant));
-    background: var(--surface-container-high);
-    color: var(--on-surface);
-    box-shadow: var(--elevation-3);
-    white-space: nowrap;
+    position: fixed; transform: translateX(-50%); z-index: 52; display: inline-flex; align-items: center; gap: 4px;
+    padding: 5px 8px; border-radius: var(--shape-full); border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--outline-variant));
+    background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-3); white-space: nowrap;
   }
   .mark-hl-dots { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
   .mark-hl-dot { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--on-surface) 22%, transparent); cursor: pointer; }
@@ -96,16 +72,8 @@
   .recite-task { font-size: var(--type-body); font-weight: 500; color: var(--on-surface-variant); margin: 10px 0 4px; }
   .recite-choices { display: grid; gap: 10px; margin: 14px 0; }
   .recite-choice, .recite-chunk {
-    min-height: 52px;
-    padding: 12px 16px;
-    border-radius: var(--shape-lg);
-    border: 1px solid var(--outline-variant);
-    background: var(--surface-container-lowest);
-    color: var(--on-surface);
-    font-size: 1.02rem;
-    text-align: start;
-    cursor: pointer;
-    overflow-wrap: anywhere;
+    min-height: 52px; padding: 12px 16px; border-radius: var(--shape-lg); border: 1px solid var(--outline-variant);
+    background: var(--surface-container-lowest); color: var(--on-surface); font-size: 1.02rem; text-align: start; cursor: pointer; overflow-wrap: anywhere;
   }
   .recite-chunk { min-height: 48px; min-width: 64px; padding: 8px 18px; }
   .recite-choice:hover:not(:disabled), .recite-chunk:hover { background: var(--surface-container-low); }
@@ -144,17 +112,8 @@
   .vocab-menu-button { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: var(--shape-full); border: 0; background: transparent; color: var(--on-surface-variant); cursor: pointer; }
   .vocab-menu-button:hover { background: var(--surface-container); }
   .vocab-menu-pop {
-    position: absolute;
-    inset-inline-end: 0;
-    top: 44px;
-    z-index: 5;
-    width: min(280px, calc(100vw - 48px));
-    padding: 8px;
-    border-radius: var(--shape-lg);
-    background: var(--surface-container-high);
-    box-shadow: var(--elevation-3);
-    display: grid;
-    gap: 2px;
+    position: absolute; inset-inline-end: 0; top: 44px; z-index: 5; width: min(280px, calc(100vw - 48px));
+    padding: 8px; border-radius: var(--shape-lg); background: var(--surface-container-high); box-shadow: var(--elevation-3); display: grid; gap: 2px;
   }
   .vocab-menu-pop button { min-height: 44px; padding: 8px 12px; border: 0; border-radius: var(--shape-md); background: transparent; text-align: start; font-size: var(--type-body-sm); cursor: pointer; color: var(--on-surface); }
   .vocab-menu-pop button:hover { background: var(--surface-container-low); }
@@ -162,7 +121,7 @@
   .vocab-danger-link { border: 0; background: transparent; cursor: pointer; padding: 8px; }
   .vocab-drop { display: grid; place-items: center; gap: 4px; padding: 26px 18px; border: 2px dashed var(--outline); border-radius: var(--shape-lg-inc); background: var(--surface-container-low); text-align: center; cursor: pointer; }
   .vocab-drop[data-dragging="true"] { border-color: var(--primary); background: var(--secondary-container); }
-  .vocab-drop span, .vocab-drop small { color: var(--on-surface-variant); font-size: var(--type-body-sm); }
+  .vocab-drop :is(span, small) { color: var(--on-surface-variant); font-size: var(--type-body-sm); }
   .vocab-drop--library { margin: 8px 0; }
   .vocab-stage-line { margin: 10px 0; color: var(--primary); font-size: var(--type-body-sm); }
   .vocab-dialog-foot--stack { display: flex; flex-direction: column; gap: 8px; width: 100%; }

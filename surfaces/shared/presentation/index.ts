@@ -1,6 +1,8 @@
 export {
   artifactSchema,
   drawingStroke,
+  extractStreamingArtifactPreview,
+  interpolateReactiveText,
   MICRO_CANVAS_CSP,
   MICRO_CANVAS_MAX_BYTES,
   MICRO_CANVAS_MAX_NODES,
@@ -43,4 +45,3 @@ export {
 } from '../../../kernel/src/presentation-contract.ts';
 export * from './mount.ts';
 export * from './compiler.ts';
-export * from './skeletons.ts';

@@ -21,9 +21,10 @@ export async function* readFactCollection(
   );
   for (const row of rows) {
     const id = factId(row.id);
-    const value = await readAvailable(() => options.pinTypes?.includes(row.type)
-      ? read.fact(id, { mode: 'pinned', rev: row.current_rev })
-      : read.fact(id, { mode: 'following' }));
+    const mode = options.pinTypes?.includes(row.type)
+      ? ({ mode: 'pinned', rev: row.current_rev } as const)
+      : ({ mode: 'following' } as const);
+    const value = await readAvailable(() => read.fact(id, mode));
     if (value) yield value;
   }
 }

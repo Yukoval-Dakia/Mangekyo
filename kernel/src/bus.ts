@@ -1,15 +1,19 @@
 import { createGuidedToolError } from '../../packages/contracts/tool-error.ts';
+import { canonicalJsonString } from './commands/canonical.ts';
 import type { Actor, CommandHandler } from './commands/contracts.ts';
 import { classifyKernelError, readAvailable } from './commands/errors.ts';
 import { listActiveFactsByTypes } from './commands/fact-queries.ts';
+import { findStoredCommand, insertPendingProposal } from './commands/handle.ts';
 import {
   FactReadDeniedError, guardAccess, InvalidReadRequestError, snapshotFactReaders,
   type FactAccessActor, type FactAccessRef,
 } from './commands/reads.ts';
+import { lockLearner } from './db/learner.ts';
 import type { Db, LearnerScope, ReadTransaction } from './db/types.ts';
 import type { FactId, LearnerId, Tick } from './declarations/ids.ts';
 import { stableId } from './declarations/random.ts';
-import type { CommandReceipt, FactSnapshot, JsonObject } from './declarations/types.ts';
+import type { CommandReceipt, FactSnapshot, Json, JsonObject } from './declarations/types.ts';
+import { assertDeletionWatermark, assertUnburned } from './lifecycle.ts';
 import type {
   BusHandleEntry, BusHandleId, BusMutation, BusMutationOutcome, BusQuery, BusReadResult, BusRef,
   BusResolveOptions, BusWitness, PipelineBus, ToolError, ToolErrorCode,
@@ -18,39 +22,46 @@ import type {
 export { guardAccess } from './commands/reads.ts';
 
 type Project<T> = (snapshot: FactSnapshot) => T | undefined;
-type BusActor<T, Preset extends string> = FactAccessActor & { readonly actor: Actor; readonly defaultPreset: Preset; readonly presets: ReadonlyMap<Preset, Project<T>> };
+type BusActor<T, Preset extends string> = FactAccessActor & {
+  readonly actor: Actor; readonly defaultPreset: Preset; readonly presets: ReadonlyMap<Preset, Project<T>>;
+};
 type StoredHandle = { entry: BusHandleEntry; witness: BusWitness };
 type EdgeWitnessRef = FactAccessRef & { readonly rev: number; readonly accessEpoch: Tick };
-type EdgeHopSpec = { readonly edgeType?: string; readonly kinds?: readonly string[]; readonly maxHops?: 1 | 2; readonly allows?: (fact: FactSnapshot) => boolean };
+type EdgeHopSpec = {
+  readonly edgeType?: string; readonly kinds?: readonly string[];
+  readonly maxHops?: 1 | 2; readonly allows?: (fact: FactSnapshot) => boolean;
+};
+type VecProbe = { readonly has_tbl: boolean; readonly has_half: boolean; readonly ext: string | null; readonly has_iter: boolean };
 
 const ALLOWED_QUERY_KEYS = new Set(['types', 'limit', 'textQuery', 'vector', 'edgeHop', 'spoilerFilter']);
-const RRF_K = 60;
-const DEFAULT_EDGE_TYPE = 'content.knowledgeEdge';
-const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const EPOCH_RE = /^(0|[1-9][0-9]{0,18})$/;
-
+const RRF_K = 60, DEFAULT_EDGE_TYPE = 'content.knowledgeEdge';
+const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/, EPOCH_RE = /^(0|[1-9][0-9]{0,18})$/, IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const currentValues = `FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)`;
 const currentForPurpose = `f.learner_id=$1 AND f.retracted_rev IS NULL AND r.kind='value'
   AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
   AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE (t.learner_id,t.id,t.kind)=(f.learner_id,f.id,'fact'))`;
-
-const jsonbLexicalSql = (excludeIndexed: boolean) => `SELECT f.id ${currentValues}
-  CROSS JOIN LATERAL (
-    SELECT MAX(CASE WHEN strpos(t.value,$4)>0 THEN 2 ELSE 1 END) AS score
-    FROM jsonb_path_query(r.data,'strict $.** ? (@.type() == "string")') val
-    CROSS JOIN LATERAL (VALUES (lower(val #>> '{}'))) t(value)
-    WHERE strpos(t.value,$4)>0 OR EXISTS (SELECT 1 FROM unnest($5::text[]) token WHERE strpos(t.value,token)>0)
-  ) match
-  WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND match.score IS NOT NULL
-    ${excludeIndexed ? 'AND NOT EXISTS (SELECT 1 FROM retrieval_index ri WHERE ri.learner_id=f.learner_id AND ri.fact_id=f.id AND (ri.invalid_at IS NULL OR ri.invalid_at > now()))' : ''}
-  ORDER BY match.score DESC,f.id LIMIT $6`;
+const embJoin = `FROM retrieval_embeddings e
+  JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(e.learner_id,e.fact_id,e.rev)
+  JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)`;
 
 async function lexicalCandidateIds(
   tx: ReadTransaction, types: readonly string[], purpose: string, query: string, tokens: readonly string[], limit: number,
 ): Promise<FactId[]> {
   const lower = query.toLowerCase();
-  const queryJsonb = async (excludeIndexed: boolean, max: number) =>
-    (await tx.query<{ id: FactId }>(jsonbLexicalSql(excludeIndexed), [tx.learner, types, purpose, lower, tokens, max])).rows.map(row => row.id);
+  const excludeSql =
+    'AND NOT EXISTS (SELECT 1 FROM retrieval_index ri WHERE ri.learner_id=f.learner_id' +
+    ' AND ri.fact_id=f.id AND (ri.invalid_at IS NULL OR ri.invalid_at > now()))';
+  const queryJsonb = async (excludeIndexed: boolean, max: number) => (await tx.query<{ id: FactId }>(
+    `SELECT f.id ${currentValues} CROSS JOIN LATERAL (
+       SELECT MAX(CASE WHEN strpos(t.value,$4)>0 THEN 2 ELSE 1 END) AS score
+       FROM jsonb_path_query(r.data,'strict $.** ? (@.type() == "string")') val
+       CROSS JOIN LATERAL (VALUES (lower(val #>> '{}'))) t(value)
+       WHERE strpos(t.value,$4)>0 OR EXISTS (SELECT 1 FROM unnest($5::text[]) token WHERE strpos(t.value,token)>0)
+     ) match WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND match.score IS NOT NULL
+       ${excludeIndexed ? excludeSql : ''}
+     ORDER BY match.score DESC,f.id LIMIT $6`,
+    [tx.learner, types, purpose, lower, tokens, max],
+  )).rows.map(row => row.id);
   const { rows: [idx] } = await tx.query<{ present: boolean }>(`SELECT to_regclass('retrieval_index') IS NOT NULL AS present`);
   if (!idx?.present) return queryJsonb(false, limit);
   const tsQuery = [...new Set(tokens.map(t => t.replace(/[^\p{L}\p{N}]+/gu, '')).filter(Boolean))].map(t => `${t}:*`).join(' | ');
@@ -59,8 +70,9 @@ async function lexicalCandidateIds(
      JOIN facts f ON (f.learner_id,f.id)=(i.learner_id,i.fact_id)
      JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
      WHERE i.learner_id=$1 AND i.fact_type=ANY($2::text[]) AND (i.invalid_at IS NULL OR i.invalid_at > now())
-       AND ${currentForPurpose}
-       AND ${useTsv ? "i.search_tsv @@ to_tsquery('simple',$6)" : '(strpos(lower(i.alias_text),$4)>0 OR EXISTS (SELECT 1 FROM unnest($6::text[]) tok WHERE strpos(lower(i.alias_text),tok)>0))'}
+       AND ${currentForPurpose} AND ${useTsv
+         ? "i.search_tsv @@ to_tsquery('simple',$6)"
+         : '(strpos(lower(i.alias_text),$4)>0 OR EXISTS (SELECT 1 FROM unnest($6::text[]) tok WHERE strpos(lower(i.alias_text),tok)>0))'}
      ORDER BY (CASE WHEN strpos(lower(i.alias_text),$4)>0 THEN 2 ELSE 1 END) DESC, i.fact_id LIMIT $5`,
     [tx.learner, types, purpose, lower, limit, useTsv ? tsQuery : tokens],
   )).rows.map(row => row.id);
@@ -69,29 +81,73 @@ async function lexicalCandidateIds(
   return ids.length >= limit ? ids : [...ids, ...await queryJsonb(true, limit - ids.length)];
 }
 
+async function semanticCandidates(
+  tx: ReadTransaction, types: readonly string[], purpose: string, vector: readonly number[], limit: number,
+): Promise<Map<FactId, number>> {
+  const scores = new Map<FactId, number>();
+  const addScore = (id: FactId, s: number) => {
+    if (s > 0 && s > (scores.get(id) ?? 0)) scores.set(id, s);
+  };
+  const { rows: [probe] } = await tx.query<VecProbe>(
+    `SELECT to_regclass('retrieval_embeddings') IS NOT NULL AS has_tbl,
+       EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('retrieval_embeddings')
+         AND attname='vec_half' AND NOT attisdropped) AS has_half,
+       (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='vector' LIMIT 1) AS ext,
+       EXISTS (SELECT 1 FROM pg_settings WHERE name='hnsw.iterative_scan') AS has_iter`,
+  ).catch(() => ({ rows: [] as VecProbe[] }));
+  if (probe?.has_tbl && probe.has_half && probe.ext && IDENT_RE.test(probe.ext) && vector.length === 512) {
+    if (probe.has_iter) await tx.query('SET LOCAL hnsw.iterative_scan = relaxed_order').catch(() => {});
+    const op = `e.vec_half OPERATOR(${probe.ext}.<=>) $4::${probe.ext}.halfvec(512)`;
+    const { rows } = await tx.query<{ id: FactId; score: number }>(
+      `SELECT e.fact_id AS id, GREATEST(0::real, (1 - (${op}))::real) AS score ${embJoin}
+       WHERE e.learner_id=$1 AND f.type=ANY($2::text[]) AND e.vec_half IS NOT NULL AND ${currentForPurpose}
+       ORDER BY ${op} ASC LIMIT $5`,
+      [tx.learner, types, purpose, `[${vector.join(',')}]`, limit],
+    );
+    for (const r of rows) addScore(r.id, r.score);
+  } else if (probe?.has_tbl) {
+    const { rows } = await tx.query<{ id: FactId; vec: number[] }>(
+      `SELECT e.fact_id AS id, e.vec ${embJoin}
+       WHERE e.learner_id=$1 AND f.type=ANY($2::text[]) AND e.dim=$4 AND ${currentForPurpose}
+       ORDER BY f.changed_tick DESC, e.fact_id LIMIT $5`,
+      [tx.learner, types, purpose, vector.length, Math.min(256, Math.max(limit * 4, 64))],
+    );
+    for (const r of rows) addScore(r.id, cosineSimilarity(vector, r.vec));
+  }
+  if (scores.size < limit) {
+    const excl = probe?.has_tbl
+      ? 'AND NOT EXISTS (SELECT 1 FROM retrieval_embeddings re WHERE (re.learner_id,re.fact_id,re.rev)=(f.learner_id,f.id,f.current_rev))'
+      : '';
+    const { rows } = await tx.query<{ id: FactId; score: number }>(
+      `SELECT f.id, (sim.dot/sqrt(sim.norm*sim.query_norm))::real AS score ${currentValues}
+       CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(r.data->'embedding')='array' THEN r.data->'embedding'
+         WHEN jsonb_typeof(r.data#>'{embedding,vector}')='array' THEN r.data#>'{embedding,vector}'
+         WHEN jsonb_typeof(r.data#>'{entity,embedding}')='array' THEN r.data#>'{entity,embedding}' ELSE '[]'::jsonb END)) e(vec)
+       CROSS JOIN LATERAL (
+         SELECT count(*) AS dim,sum(k.x*q.val) AS dot,sum(k.x*k.x) AS norm,sum(q.val*q.val) AS query_norm
+         FROM jsonb_array_elements(e.vec) WITH ORDINALITY a(val,i) JOIN unnest($4::numeric[]) WITH ORDINALITY q(val,i) USING (i)
+         CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(a.val)='number' THEN (a.val #>> '{}')::numeric END)) k(x)
+         WHERE k.x IS NOT NULL
+       ) sim
+       WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND jsonb_array_length(e.vec)=cardinality($4::numeric[])
+         ${excl} AND sim.dim=cardinality($4::numeric[]) AND sim.dot>0
+       ORDER BY sim.dot/sqrt(sim.norm*sim.query_norm) DESC,f.id LIMIT $5`,
+      [tx.learner, types, purpose, vector, limit - scores.size],
+    );
+    for (const r of rows) if (!scores.has(r.id)) addScore(r.id, r.score);
+  }
+  return scores;
+}
+
 async function candidateFactIds(
   tx: ReadTransaction, types: readonly string[], purpose: string,
   query: string, tokens: readonly string[], vector: readonly number[] | undefined, limit: number,
 ) {
   const lexical = query ? lexicalCandidateIds(tx, types, purpose, query, tokens, limit) : undefined;
-  const semantic = vector?.length && vector.every(Number.isFinite) ? tx.query<{ id: FactId }>(
-    `SELECT f.id ${currentValues}
-     CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(r.data->'embedding')='array' THEN r.data->'embedding'
-       WHEN jsonb_typeof(r.data#>'{entity,embedding}')='array' THEN r.data#>'{entity,embedding}' ELSE '[]'::jsonb END)) e(vec)
-     CROSS JOIN LATERAL (
-       SELECT count(*) AS dim,sum(k.x*q.val) AS dot,sum(k.x*k.x) AS norm,sum(q.val*q.val) AS query_norm
-       FROM jsonb_array_elements(e.vec) WITH ORDINALITY a(val,i)
-       JOIN unnest($4::numeric[]) WITH ORDINALITY q(val,i) USING (i)
-       CROSS JOIN LATERAL (VALUES (CASE WHEN jsonb_typeof(a.val)='number' THEN (a.val #>> '{}')::numeric END)) k(x)
-       WHERE k.x IS NOT NULL
-     ) sim
-     WHERE ${currentForPurpose} AND f.type=ANY($2::text[]) AND jsonb_array_length(e.vec)=cardinality($4::numeric[])
-       AND sim.dim=cardinality($4::numeric[]) AND sim.dot>0
-     ORDER BY sim.dot/sqrt(sim.norm*sim.query_norm) DESC,f.id LIMIT $5`,
-    [tx.learner, types, purpose, vector, limit],
-  ).then(res => res.rows.map(row => row.id)) : undefined;
-  const [lexIds, semIds] = await Promise.all([lexical, semantic]);
-  return [...(lexIds ?? []), ...(semIds ?? [])];
+  const semantic = vector?.length && vector.every(Number.isFinite)
+    ? semanticCandidates(tx, types, purpose, vector, limit) : undefined;
+  const [lexIds, semScores] = await Promise.all([lexical, semantic]);
+  return { ids: [...(lexIds ?? []), ...(semScores ? semScores.keys() : [])], semScores: semScores ?? new Map<FactId, number>() };
 }
 
 async function incidentEdgeIds(tx: ReadTransaction, type: string, purpose: string, frontier: readonly FactId[], kinds: readonly string[]) {
@@ -139,7 +195,9 @@ const asVector = (v: unknown): readonly number[] | undefined => Array.isArray(v)
 const asFactId = (v: unknown): FactId | undefined => typeof v === 'string' && ULID_RE.test(v) ? v as FactId : undefined;
 const extractEmbedding = (v: unknown) => {
   const rec = asRecord(v);
-  return rec ? asVector(rec.embedding) ?? asVector(asRecord(rec.entity)?.embedding) : undefined;
+  return rec
+    ? asVector(rec.embedding) ?? asVector(asRecord(rec.embedding)?.vector) ?? asVector(asRecord(rec.entity)?.embedding)
+    : undefined;
 };
 
 function tokenizeQuery(query: string): string[] {
@@ -362,10 +420,8 @@ function readScope<T, Preset extends string>(tx: ReadTransaction, actor: BusActo
     const tokens = tokenizeQuery(text);
     const lexical: { id: FactId; score: number }[] = [], semantic: typeof lexical = [];
     const candidates = new Map<FactId, { item: T; witness: BusWitness }>();
-    const ids = new Set([
-      ...await candidateFactIds(tx, filter.types, actor.purpose, text, tokens, filter.vector, candidateLimit),
-      ...(hopped?.neighborIds.slice(0, candidateLimit) ?? []),
-    ]);
+    const candidateRes = await candidateFactIds(tx, filter.types, actor.purpose, text, tokens, filter.vector, candidateLimit);
+    const ids = new Set([...candidateRes.ids, ...(hopped?.neighborIds.slice(0, candidateLimit) ?? [])]);
     await reader.preloadFollowing([...ids]);
     for (const id of ids) {
       await readAvailable(async () => {
@@ -374,7 +430,9 @@ function readScope<T, Preset extends string>(tx: ReadTransaction, actor: BusActo
         const { item, witness } = projectFact(snapshot, 'following', project, filter.spoilerFilter);
         const textScore = text ? lexicalOverlapScore(JSON.stringify(item), text, tokens) : 0;
         const embedding = filter.vector?.length ? extractEmbedding(snapshot.value) : undefined;
-        const vectorScore = filter.vector && embedding ? cosineSimilarity(filter.vector, embedding) : 0;
+        const vectorScore = filter.vector
+          ? (embedding ? cosineSimilarity(filter.vector, embedding) : (candidateRes.semScores.get(id) ?? 0))
+          : 0;
         if (textScore > 0) lexical.push({ id, score: textScore });
         if (vectorScore > 0) semantic.push({ id, score: vectorScore });
         if (textScore > 0 || vectorScore > 0 || neighborIds.has(id)) candidates.set(id, { item, witness });
@@ -417,15 +475,35 @@ export function createBusScope<T, Preset extends string>(
     command: BusMutation,
     fallbackNext: { readonly tool: string; readonly args: JsonObject } = { tool: 'open_learning', args: command.targetId ? { refs: [command.targetId] } : {} },
   ): Promise<BusMutationOutcome<CommandReceipt>> {
-    if ((command.autonomyTier ?? (actor.actor === 'learner' ? 1 : 2)) >= 3 && actor.actor !== 'learner') {
-      return { ok: true, autonomy: 'red', confirmationRequired: true, warnings: ['高影响变更需学习者显式确认后执行。'] };
-    }
+    const isRed = (command.autonomyTier ?? (actor.actor === 'learner' ? 1 : 2)) >= 3 && actor.actor !== 'learner';
     try {
       if (command.targetId !== undefined) {
         const target = await db.snapshot(scope, tx => guardAccess(tx, { id: command.targetId!, mode: 'following' }, actor));
         if (command.expectedRev !== undefined && target.ref.rev !== command.expectedRev) {
           return createToolError('version_conflict', 'expected_rev 与当前版本不一致，请先读取最新版本。', fallbackNext);
         }
+      }
+      if (isRed) {
+        const envelope = canonicalJsonString({ actor: actor.actor, purpose: actor.purpose, input: command.input });
+        const receipt = await db.tx(scope, async tx => {
+          await lockLearner(tx, learner);
+          if (command.deletionWatermark !== undefined) await assertDeletionWatermark(tx, command.deletionWatermark);
+          await assertUnburned(tx, 'command', [command.id]);
+          const existing = await findStoredCommand(tx, learner, command.id);
+          if (existing) {
+            if (existing.type !== command.type || canonicalJsonString(existing.input as Json) !== envelope) {
+              throw new Error('Command id already exists with a different payload');
+            }
+            return existing.receipt as CommandReceipt;
+          }
+          return insertPendingProposal(tx, {
+            learner, actor: actor.actor, purpose: actor.purpose, id: command.id, type: command.type, input: command.input,
+          });
+        });
+        return {
+          ok: true, autonomy: 'red', confirmationRequired: true, receipt,
+          proposalId: receipt.proposals[0] ?? receipt.commandId, warnings: ['高影响变更需学习者显式确认后执行。'],
+        };
       }
       const receipt = await mutate(command);
       if (receipt.state === 'proposed') return { ok: true, autonomy: 'yellow', receipt, proposalId: receipt.proposals[0] ?? receipt.commandId };

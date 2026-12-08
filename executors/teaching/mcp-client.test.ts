@@ -79,3 +79,17 @@ it('reuses one remote session across tools, rejects disallowed tools, and never 
   await expect(callMcpTool(cfg, 'write', { value: 1 })).rejects.toThrow('HTTP 500');
   expect([failing.requests.filter(r => r.rpc === 'tools/call').length, failing.requests.at(-1)?.method]).toEqual([1, 'DELETE']);
 });
+
+it('degrades gracefully when an enabled MCP server fails tool discovery at turn start', async () => {
+  const broken = { id: 'offline-exa', url: 'https://198.18.18.185/mcp', allowedTools: ['web_search_exa'] } satisfies McpServer;
+  const result = await runCompanionTurn('今晚写了 30 分钟数学大卷', [], undefined, {
+    provider: { baseUrl: 'https://unused.invalid' },
+    tools: { mcpServers: [broken] },
+    async runEffect(step) {
+      if (step.index === 20_000 || step.index === 30_000) return 'null';
+      if (step.index === 0) return JSON.stringify({ message: '已记下你的进度，继续加油。' });
+      throw new Error(`unexpected effect step ${step.index}`);
+    },
+  });
+  expect(result.message).toBe('已记下你的进度，继续加油。');
+});

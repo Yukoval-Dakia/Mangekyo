@@ -43,10 +43,6 @@ export function showUndoToast(input: Omit<UndoToastItem, 'id'> & { id?: string }
   return id;
 }
 
-export function updateUndoToast(id: string, patch: Partial<Omit<UndoToastItem, 'id'>>) {
-  if (currentToast && currentToast.id === id) showUndoToast({ ...currentToast, ...patch, id });
-}
-
 export async function runOptimisticUndoAction<T>(options: {
   readonly pendingMessage: string; readonly successMessage: string | ((result: T) => string);
   readonly errorMessage?: string | ((error: unknown) => string); readonly applyOptimistic?: () => void;

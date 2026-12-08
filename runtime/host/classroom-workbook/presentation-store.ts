@@ -15,57 +15,30 @@ import artifactAssessmentSlotDef from '../../../modules/activity/slots/artifact-
 import { studyTurn } from '../../../modules/activity/values.ts';
 import type { AssessmentPublicationTarget } from '../../../modules/activity/views/assessment-publication.ts';
 import {
-  assessmentRelease,
-  assessmentSubmission,
-  formalAssessmentValue,
-  type AssessmentRelease,
-  type AssessmentRevisionRef,
-  type AssessmentSubmission,
+  assessmentRelease, assessmentSubmission, formalAssessmentValue,
+  type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
 } from '../../../modules/activity/views/assessment-values.ts';
 import {
-  evaluateSentenceBreaks,
-  qualifySentenceBreakAssessment,
-  sentenceBreakRelease,
-  sentenceBreakWitness,
+  evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness,
   type SentenceBreakPublicationEvidence,
 } from '../../../modules/companion/sentence-break-assessment.ts';
 import { artifactMount } from '../../../modules/content/artifact.ts';
 import * as cb from '../../../modules/content/calc-artifact-binding.ts';
 import {
-  artifactIntentCommandId,
-  handleArtifactIntent,
-  projectArtifactMountState,
-  projectArtifactSubmission,
+  artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from '../../../surfaces/shared/presentation/artifact-intent.ts';
 import {
-  compileArtifact,
-  savedArtifactCheckpoints,
-  sentenceBreakQuestion,
-  type Artifact,
-  type ArtifactAction,
-  type ArtifactIntentV1,
-  type InteractiveArtifact,
+  compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
+  type Artifact, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,
 } from '../../../surfaces/shared/presentation/index.ts';
 import * as hc from '../core/index.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import { assertClassroomAction } from './classroom.ts';
 import {
-  asRecord,
-  externalScope,
-  isPositiveInt,
-  openFact,
-  parseUlid,
-  scanTypedFacts,
-  sendPrivateBinary,
-  sha256Canonical,
-  type FactReader,
+  asRecord, externalScope, isPositiveInt, openFact, parseUlid, scanTypedFacts, sendPrivateBinary, sha256Canonical, type FactReader,
 } from './shared.ts';
 import {
-  assessmentExecutionFailed,
-  assessmentInputsBlocked,
-  readFormalAssessment,
-  registerFormalAssessment,
-  type AssessmentScope,
+  assessmentExecutionFailed, assessmentInputsBlocked, readFormalAssessment, registerFormalAssessment, type AssessmentScope,
 } from './workbook-assessment.ts';
 
 export { resolveSavePageWithCalcArtifacts } from '../../../executors/teaching/calc-artifacts.ts';
@@ -141,13 +114,10 @@ async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: s
   );
   if (!projected.ok) throw new MountUnavailable(projected.code);
   const release = data.assessment ? assessmentRelease(data.assessment.release) : undefined;
-  const verifiedCalc =
-    data.calcBindings !== undefined
-      ? await verifyStoredCalcBindings(
-          hc.createExternalSourceReader(tx, { purpose: hc.purpose, check, remoteOnly: true }),
-          data.calcBindings,
-        )
-      : undefined;
+  const calcReader =
+    data.calcBindings !== undefined ? hc.createExternalSourceReader(tx, { purpose: hc.purpose, check, remoteOnly: true }) : undefined;
+  const verifiedCalc = calcReader ? await verifyStoredCalcBindings(calcReader, data.calcBindings) : undefined;
+  const calcSnapshots = calcReader && verifiedCalc ? await hydrateCalcSnapshots(calcReader, verifiedCalc.bindings) : undefined;
   const snapshot = {
     ...projected.snapshot,
     hostState,
@@ -155,6 +125,7 @@ async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: s
     predicting,
     unavailable,
     ...(verifiedCalc ? { calcBindings: verifiedCalc.bindings, calcVerification: verifiedCalc.verification } : {}),
+    ...(calcSnapshots ? { calcSnapshots } : {}),
     prediction: prediction ? { id: prediction.id, ...(release ? { rev: 1 } : {}), answer: prediction.action.answers.estimate } : null,
     ...(release ? { questionRef: release.releaseRef } : {}),
     ...(release && submissionEvent
@@ -737,6 +708,86 @@ export async function verifyStoredCalcBindings(
   return bindings
     ? { bindings, verification: cb.verifyCalcBindingsFrozen(bindings, await readCalcBindingCurrents(read, bindings)) }
     : undefined;
+}
+
+const MAX_CALC_SNAPSHOT_BYTES = 65_536;
+
+function fitPrefixBytes(len: number, build: (count: number) => unknown, maxBytes: number): unknown {
+  let lo = 0, hi = len, best: unknown;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = build(mid);
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= maxBytes) {
+      best = mid > 0 ? candidate : undefined;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return best;
+}
+
+function truncateCalcPayload(payload: unknown, maxBytes: number): unknown {
+  const serialized = JSON.stringify(payload);
+  if (serialized === undefined) return undefined;
+  if (Buffer.byteLength(serialized, 'utf8') <= maxBytes) return payload;
+  if (typeof payload === 'string') {
+    const chars = Array.from(payload);
+    return fitPrefixBytes(chars.length, n => chars.slice(0, n).join(''), maxBytes);
+  }
+  if (Array.isArray(payload)) return fitPrefixBytes(payload.length, n => payload.slice(0, n), maxBytes);
+  if (payload && typeof payload === 'object') {
+    const rec = payload as Record<string, unknown>;
+    if (Array.isArray(rec.x) && Array.isArray(rec.y)) {
+      const xs = rec.x, ys = rec.y;
+      return fitPrefixBytes(Math.min(xs.length, ys.length), n => ({ ...rec, x: xs.slice(0, n), y: ys.slice(0, n) }), maxBytes);
+    }
+    for (const key of ['points', 'data'] as const) {
+      const list = rec[key];
+      if (Array.isArray(list)) return fitPrefixBytes(list.length, n => ({ ...rec, [key]: list.slice(0, n) }), maxBytes);
+    }
+  }
+  return undefined;
+}
+
+export async function hydrateCalcSnapshots(
+  read: FactReader, bindings: readonly cb.CalcArtifactBinding[],
+): Promise<Record<string, unknown> | undefined> {
+  const out: Record<string, unknown> = {};
+  let remaining = MAX_CALC_SNAPSHOT_BYTES;
+  for (const binding of bindings) {
+    if (remaining < 16) break;
+    if (binding.mediaKind !== 'table_json' && binding.mediaKind !== 'series_json') continue;
+    try {
+      const fact = await read.fact(binding.artifactId, { mode: 'pinned', rev: binding.artifactRev });
+      if (fact.type !== calcArtifactFactType) continue;
+      await verifyTransitiveWitnesses(read, fact.value);
+      if ((await calcOutputDigest(fact.value)) !== binding.outputSha256) continue;
+      const stored = asRecord(fact.value) as Partial<StoredCalcArtifact>;
+      let payload: unknown;
+      if (typeof stored.content === 'string') {
+        const trimmed = stored.content.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try { payload = JSON.parse(trimmed); } catch { /* fall back to table or raw text */ }
+        }
+        payload ??= binding.mediaKind === 'table_json' && Array.isArray(stored.table) ? stored.table : stored.content;
+      } else if (Array.isArray(stored.table)) payload = stored.table;
+      if (payload === undefined) continue;
+      cb.assertNoSpoilerKeys(payload, '验算快照');
+      const bounded = truncateCalcPayload(payload, remaining);
+      if (bounded === undefined) continue;
+      remaining -= Buffer.byteLength(JSON.stringify(bounded), 'utf8');
+      out[binding.handle] = bounded;
+    } catch (error) {
+      if (
+        isCalcUnavailableError(error) ||
+        error instanceof CalcBindingUnavailableError ||
+        error instanceof cb.CalcArtifactSpoilerError
+      ) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 export async function persistTurnCalcArtifacts(

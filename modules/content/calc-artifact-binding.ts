@@ -15,22 +15,39 @@ export class CalcArtifactSpoilerError extends Error {
   override name = 'CalcArtifactSpoilerError';
 }
 
-export type CalcSeriesSummary = NonNullable<CalcArtifactBindingWire['seriesSummary']>;
-export type CalcArtifactBinding = Omit<CalcArtifactBindingWire, 'artifactId' | 'artifactRev'> & { readonly artifactId: FactId; readonly artifactRev: Revision };
+export type CalcArtifactBinding = Omit<CalcArtifactBindingWire, 'artifactId' | 'artifactRev'> & {
+  readonly artifactId: FactId;
+  readonly artifactRev: Revision;
+};
 export type CalcArtifactCurrentSnapshot = { readonly artifactId: FactId; readonly artifactRev: Revision; readonly outputSha256: string };
 export type CalcBindingFreezeStatus = CalcBindingsFreezeVerificationWire['status'];
-export type CalcBindingVerificationEntry = Omit<CalcBindingsFreezeVerificationWire['entries'][number], 'artifactId' | 'frozenRev' | 'currentRev'> & {
-  readonly artifactId: FactId; readonly frozenRev: Revision; readonly currentRev?: Revision;
+export type CalcBindingVerificationEntry = Omit<
+  CalcBindingsFreezeVerificationWire['entries'][number],
+  'artifactId' | 'frozenRev' | 'currentRev'
+> & {
+  readonly artifactId: FactId;
+  readonly frozenRev: Revision;
+  readonly currentRev?: Revision;
 };
-export type CalcBindingsFreezeVerification = Omit<CalcBindingsFreezeVerificationWire, 'entries'> & { readonly entries: readonly CalcBindingVerificationEntry[] };
+export type CalcBindingsFreezeVerification = Omit<CalcBindingsFreezeVerificationWire, 'entries'> & {
+  readonly entries: readonly CalcBindingVerificationEntry[];
+};
 
 const forbiddenKeySet: ReadonlySet<string> = new Set(calcSpoilerForbiddenKeys.map(k => k.toLowerCase()));
 const handleScanPattern = /(?<![A-Za-z0-9._%+-])@calc_[a-zA-Z0-9_-]+/g;
 
+const statisticalRegressionPattern = new RegExp(
+  '线性回归|曲线拟合|最小二乘|回归方程|回归直线|拟合直线|多项式拟合|指数拟合|对数拟合|散点拟合|拟合|linear[ _-]?regression|curve[ _-]?fit',
+  'i',
+);
+const electronicsPattern = /(?:\b(?:ne|lm)?555\b|三极管|晶体管|transistor)/i;
+const electronicsSignalPattern = /电平|输出|迟滞|翻转|导通|截止|饱和|引脚|output|pin|hysteresis/i;
+const directFitPattern = /最小二乘|线性拟合|拟合直线|least[ _-]?squares|linear[ _-]?fit/i;
+
 export function requiresSandboxCalculation(view: JsonObject, prediction: string | null): boolean {
   const joined = JSON.stringify([view, prediction]).normalize('NFKC');
-  const electronics = /(?:\b(?:ne|lm)?555\b|三极管|晶体管|transistor)/i.test(joined) && /电平|输出|迟滞|翻转|导通|截止|饱和|引脚|output|pin|hysteresis/i.test(joined);
-  return electronics || /最小二乘|线性拟合|拟合直线|least[ _-]?squares|linear[ _-]?fit/i.test(joined) || (/实验|测量|描点/.test(joined) && /拟合|回归/.test(joined));
+  const electronics = electronicsPattern.test(joined) && electronicsSignalPattern.test(joined);
+  return electronics || directFitPattern.test(joined) || (/实验|测量|描点/.test(joined) && statisticalRegressionPattern.test(joined));
 }
 
 function walkValue(
@@ -50,7 +67,7 @@ function walkValue(
   seen.delete(value);
 }
 
-const assertNoSpoilerKeys = (value: unknown, label: string, skipKeys?: ReadonlySet<string>) =>
+export const assertNoSpoilerKeys = (value: unknown, label: string, skipKeys?: ReadonlySet<string>) =>
   walkValue(value, label, new Set(), skipKeys, {
     key: k => { if (forbiddenKeySet.has(k.toLowerCase())) throw new CalcArtifactSpoilerError(`${label}包含禁止的剧透字段：${k}。`); },
   });
@@ -69,13 +86,20 @@ export function parseCalcArtifactBinding(input: unknown): CalcArtifactBinding {
     fields(s, 'pointCount', 'unit', 'xLabel', 'yLabel');
     return Object.freeze(compact({
       pointCount: nonNegInt(s.pointCount, '数据序列点数'),
-      unit: opt(s.unit, v => text(v, '数据单位')), xLabel: opt(s.xLabel, v => text(v, '横轴标签')), yLabel: opt(s.yLabel, v => text(v, '纵轴标签')),
+      unit: opt(s.unit, v => text(v, '数据单位')),
+      xLabel: opt(s.xLabel, v => text(v, '横轴标签')),
+      yLabel: opt(s.yLabel, v => text(v, '纵轴标签')),
     }));
   });
   return Object.freeze(compact({
-    handle, artifactId: pageId(row.artifactId), artifactRev: revision(row.artifactRev), outputSha256,
-    producer: 'python_calculation_sandbox' as const, mediaKind: choice(row.mediaKind, calcMediaKinds, '验算工件媒体类型'),
-    frozenAtIso: requireIso(row.frozenAtIso, '验算绑定冻结时间'), seriesSummary,
+    handle,
+    artifactId: pageId(row.artifactId),
+    artifactRev: revision(row.artifactRev),
+    outputSha256,
+    producer: 'python_calculation_sandbox' as const,
+    mediaKind: choice(row.mediaKind, calcMediaKinds, '验算工件媒体类型'),
+    frozenAtIso: requireIso(row.frozenAtIso, '验算绑定冻结时间'),
+    seriesSummary,
   }));
 }
 
@@ -94,7 +118,8 @@ export function extractCalcHandlesFromView(view: JsonObject): readonly string[] 
 }
 
 export function attachCalcBindingsToInteractionView(
-  view: JsonObject, bindings: readonly CalcArtifactBinding[],
+  view: JsonObject,
+  bindings: readonly CalcArtifactBinding[],
 ): JsonObject & { readonly calcBindings: readonly CalcArtifactBinding[] } {
   record(view);
   assertNoSpoilerKeys(view, '课堂交互视图', new Set(['calcBindings']));
@@ -106,7 +131,8 @@ export function attachCalcBindingsToInteractionView(
   }
   const missing = extractCalcHandlesFromView(view).filter(handle => !byHandle.has(handle));
   if (missing.length > 0) throw new Error(`课堂交互视图引用了未绑定的验算句柄：${missing.join(', ')}。`);
-  return Object.freeze({ ...(structuredClone(view) as Record<string, Json>), calcBindings: Object.freeze(parsedBindings) }) as JsonObject & { readonly calcBindings: readonly CalcArtifactBinding[] };
+  const merged = { ...(structuredClone(view) as Record<string, Json>), calcBindings: Object.freeze(parsedBindings) };
+  return Object.freeze(merged) as JsonObject & { readonly calcBindings: readonly CalcArtifactBinding[] };
 }
 
 export function verifyCalcBindingsFrozen(
@@ -127,16 +153,26 @@ export function verifyCalcBindingsFrozen(
   }
   const entries: CalcBindingVerificationEntry[] = parsedFrozen.map(binding => {
     const current = currentMap.get(binding.artifactId);
-    const base = { handle: binding.handle, artifactId: binding.artifactId, frozenRev: binding.artifactRev, frozenSha256: binding.outputSha256 };
-    if (!current) return Object.freeze({ ...base, status: 'missing_keep_frozen' as const, reason: '当前源工件已缺失，继续保留历史冻结验算绑定。' });
+    const base = {
+      handle: binding.handle, artifactId: binding.artifactId,
+      frozenRev: binding.artifactRev, frozenSha256: binding.outputSha256,
+    };
+    if (!current) {
+      return Object.freeze({ ...base, status: 'missing_keep_frozen' as const, reason: '当前源工件已缺失，继续保留历史冻结验算绑定。' });
+    }
     const drifted = current.artifactRev !== binding.artifactRev || current.outputSha256 !== binding.outputSha256;
+    const reason = drifted
+      ? '当前源工件修订或输出摘要已漂移，继续保留历史冻结验算绑定。'
+      : '冻结验算绑定与当前源工件修订及输出摘要完全一致。';
     return Object.freeze({
       ...base, currentRev: current.artifactRev, currentSha256: current.outputSha256,
-      status: drifted ? 'drifted_keep_frozen' as const : 'exact' as const,
-      reason: drifted ? '当前源工件修订或输出摘要已漂移，继续保留历史冻结验算绑定。' : '冻结验算绑定与当前源工件修订及输出摘要完全一致。',
+      status: drifted ? ('drifted_keep_frozen' as const) : ('exact' as const), reason,
     });
   });
-  const status: CalcBindingFreezeStatus = entries.some(e => e.status === 'missing_keep_frozen') ? 'missing_keep_frozen'
-    : entries.some(e => e.status === 'drifted_keep_frozen') ? 'drifted_keep_frozen' : 'exact';
+  const status: CalcBindingFreezeStatus = entries.some(e => e.status === 'missing_keep_frozen')
+    ? 'missing_keep_frozen'
+    : entries.some(e => e.status === 'drifted_keep_frozen')
+      ? 'drifted_keep_frozen'
+      : 'exact';
   return Object.freeze({ status, preservedFrozen: true as const, entries: Object.freeze(entries) });
 }

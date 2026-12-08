@@ -1,62 +1,33 @@
 import { factId, type FactId } from '@mangekyo/kernel';
 import {
-  choice,
-  compact,
-  dedupeStrings,
-  fields,
-  finiteNumber,
-  list,
-  normalizeTextKey,
-  opt,
-  positiveInt,
-  record,
-  requireIso,
-  text,
+  choice, compact, dedupeStrings, fields, finiteNumber, list, normalizeTextKey, opt, positiveInt, record, requireIso, text,
 } from './views/parse.ts';
 
 export const AUTHORITY_TIERS = ['official_syllabus', 'provincial_exam', 'local_textbook', 'coaching_handout', 'community'] as const;
 export type AuthorityTier = (typeof AUTHORITY_TIERS)[number];
 export const AUTHORITY_TIER_RANK: Readonly<Record<AuthorityTier, number>> = {
-  official_syllabus: 5,
-  provincial_exam: 4,
-  local_textbook: 3,
-  coaching_handout: 2,
-  community: 1,
+  official_syllabus: 5, provincial_exam: 4, local_textbook: 3, coaching_handout: 2, community: 1,
 };
 
 export type ExamSpecSource = {
-  readonly url: string;
-  readonly title: string;
-  readonly verifiedAt: string;
-  readonly authorityTier: AuthorityTier;
-  readonly excerpt?: string | undefined;
+  readonly url: string; readonly title: string; readonly verifiedAt: string;
+  readonly authorityTier: AuthorityTier; readonly excerpt?: string | undefined;
 };
 export type ExamQuestionSlot = {
-  readonly kind: string;
-  readonly label: string;
-  readonly count: number;
-  readonly points: number;
-  readonly weightRatio?: number | undefined;
+  readonly kind: string; readonly label: string; readonly count: number;
+  readonly points: number; readonly weightRatio?: number | undefined;
 };
 export type ExamSpecProfile = {
-  readonly disciplineId?: FactId | undefined;
-  readonly region: string;
-  readonly examType: string;
-  readonly subject: string;
+  readonly disciplineId?: FactId | undefined; readonly region: string; readonly examType: string; readonly subject: string;
   readonly status: 'verified' | 'unknown';
-  readonly syllabusInScope: readonly string[];
-  readonly syllabusExcluded: readonly string[];
+  readonly syllabusInScope: readonly string[]; readonly syllabusExcluded: readonly string[];
   readonly questionStructure: readonly ExamQuestionSlot[];
-  readonly promptConventions: readonly string[];
-  readonly localRubricRules: readonly string[];
+  readonly promptConventions: readonly string[]; readonly localRubricRules: readonly string[];
   readonly sources: readonly ExamSpecSource[];
-  readonly verifiedAt: string | null;
-  readonly staleAfterDays?: number | undefined;
+  readonly verifiedAt: string | null; readonly staleAfterDays?: number | undefined;
 };
 export type ExamSpecFreshness = {
-  readonly status: 'fresh' | 'stale' | 'unknown';
-  readonly ageDays: number | null;
-  readonly warning: string | null;
+  readonly status: 'fresh' | 'stale' | 'unknown'; readonly ageDays: number | null; readonly warning: string | null;
 };
 export type OutOfSyllabusMatch = { readonly outOfSyllabus: boolean; readonly matchedRule: string | null; readonly reason: string | null };
 
@@ -108,20 +79,8 @@ function parseQuestionSlot(input: unknown): ExamQuestionSlot {
 export function parseExamSpecProfile(input: unknown): ExamSpecProfile {
   const v = record(input);
   fields(
-    v,
-    'disciplineId',
-    'region',
-    'examType',
-    'subject',
-    'status',
-    'syllabusInScope',
-    'syllabusExcluded',
-    'questionStructure',
-    'promptConventions',
-    'localRubricRules',
-    'sources',
-    'verifiedAt',
-    'staleAfterDays',
+    v, 'disciplineId', 'region', 'examType', 'subject', 'status', 'syllabusInScope', 'syllabusExcluded',
+    'questionStructure', 'promptConventions', 'localRubricRules', 'sources', 'verifiedAt', 'staleAfterDays',
   );
   const status = choice(v.status, ['verified', 'unknown'] as const, '考纲核验状态');
   const sources = list(v.sources).map(parseExamSpecSource);
@@ -131,40 +90,25 @@ export function parseExamSpecProfile(input: unknown): ExamSpecProfile {
   }
   return compact({
     disciplineId: opt(v.disciplineId, x => factId(text(x, '学科标识'))),
-    region: text(v.region, '考试地区').trim(),
-    examType: text(v.examType, '考试类型').trim(),
-    subject: text(v.subject, '学科名称').trim(),
+    region: text(v.region, '考试地区').trim(), examType: text(v.examType, '考试类型').trim(), subject: text(v.subject, '学科名称').trim(),
     status,
     syllabusInScope: parseStringList(v.syllabusInScope, '考纲范围内条目'),
     syllabusExcluded: parseStringList(v.syllabusExcluded, '考纲排除条目'),
     questionStructure: list(v.questionStructure).map(parseQuestionSlot),
     promptConventions: parseStringList(v.promptConventions, '典型设问口径'),
     localRubricRules: parseStringList(v.localRubricRules, '本地阅卷采分规则'),
-    sources,
-    verifiedAt,
-    staleAfterDays: opt(v.staleAfterDays, x => positiveInt(x, '保鲜周期天数')),
+    sources, verifiedAt, staleAfterDays: opt(v.staleAfterDays, x => positiveInt(x, '保鲜周期天数')),
   });
 }
 
 export const createUnknownExamSpec = (input: {
-  readonly region: string;
-  readonly examType: string;
-  readonly subject: string;
-  readonly disciplineId?: FactId | undefined;
+  readonly region: string; readonly examType: string; readonly subject: string; readonly disciplineId?: FactId | undefined;
 }): ExamSpecProfile =>
   parseExamSpecProfile({
     ...compact({ disciplineId: input.disciplineId }),
-    region: input.region,
-    examType: input.examType,
-    subject: input.subject,
-    status: 'unknown',
-    syllabusInScope: [],
-    syllabusExcluded: [],
-    questionStructure: [],
-    promptConventions: [],
-    localRubricRules: [],
-    sources: [],
-    verifiedAt: null,
+    region: input.region, examType: input.examType, subject: input.subject, status: 'unknown',
+    syllabusInScope: [], syllabusExcluded: [], questionStructure: [], promptConventions: [], localRubricRules: [],
+    sources: [], verifiedAt: null,
   });
 
 const highestAuthorityRank = (spec: ExamSpecProfile) =>

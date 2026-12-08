@@ -4,7 +4,8 @@ import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
-import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt } from '../intake-purpose';
+import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
+} from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { Button } from './Button';
 import { Chip } from './Chip';
@@ -72,7 +73,7 @@ export function UnifiedCaptureSheet({
 
   useEffect(() => () => reqRef.current?.abort(), []);
   useEffect(() => {
-    const urls = files.map((f) => (isPhoto(f) ? URL.createObjectURL(f) : ''));
+    const urls = files.map(f => (isPhoto(f) ? URL.createObjectURL(f) : ''));
     setPreviews(urls);
     return () => { for (const u of urls) if (u) URL.revokeObjectURL(u); };
   }, [files]);
@@ -81,13 +82,13 @@ export function UnifiedCaptureSheet({
     setError('');
     setNotice('');
     if (!incoming.length) return;
-    const valid = incoming.filter((f) => f.size > 0 && f.size <= LIMIT_BYTES);
+    const valid = incoming.filter(f => f.size > 0 && f.size <= LIMIT_BYTES);
     if (valid.length < incoming.length) setError('空文件或超过 25 MB 的文件已略过。');
     if (!valid.length) return;
     if (valid.length === 1 && !isPhoto(valid[0]!)) return setFiles([valid[0]!]);
     const photos = valid.filter(isPhoto);
     if (!photos.length) return setError('多份材料合并仅支持照片；PDF 或文本请单份交入。');
-    setFiles((prev) => {
+    setFiles(prev => {
       const base = prev.every(isPhoto) ? prev : [];
       if (base.length + photos.length > MAX_PAGES) setError(`单次最多合并 ${MAX_PAGES} 页照片，已保留前 ${MAX_PAGES} 张。`);
       return [...base, ...photos].slice(0, MAX_PAGES);
@@ -95,7 +96,7 @@ export function UnifiedCaptureSheet({
   }
 
   function moveFile(idx: number, delta: -1 | 1) {
-    setFiles((cur) => {
+    setFiles(cur => {
       const target = idx + delta;
       if (target < 0 || target >= cur.length) return cur;
       const next = [...cur];
@@ -149,7 +150,7 @@ export function UnifiedCaptureSheet({
       || (files.length === 0 && trimmed ? (LINK_RE.test(trimmed) ? trimmed.slice(0, 240) : trimmed.slice(0, 60)) : '')
       || files[0]?.name.replace(/\.[^.]+$/, '') || '课后速记';
     const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${rawTitle}` : rawTitle;
-    const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, files.map((f) => [f.name, f.size, f.lastModified])]);
+    const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
     if (!batchRef.current || batchRef.current.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
     const id = batchRef.current.id;
     const finish = (result: UnifiedCaptureResult) => {
@@ -164,9 +165,11 @@ export function UnifiedCaptureSheet({
         const learnerNote = note ? { learnerNote: note } : {};
         await enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
           : files[0] ? { ...pending, ...learnerNote, kind: 'file', file: files[0] }
-            : { ...pending, kind: 'material', text: trimmed });
+            : { ...pending, kind: 'material', text: trimmed },
+        );
         clearDraft();
-        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}) });
+        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1, title: finalTitle, ...(note ? { note } : {}),
+        });
         finish({ id, offlineQueued: true, sealedBox });
         return;
       }
@@ -222,7 +225,9 @@ export function UnifiedCaptureSheet({
   const canSubmit = !busy && (Boolean(text.trim()) || files.length > 0);
   const submitButtons = (
     <>
-      {!sealedBox && <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit('save_only')}>仅保存</Button>}
+      {!sealedBox && (
+        <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit('save_only')}>仅保存</Button>
+      )}
       <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit}>
         {busy ? '正在交入…' : sealedBox ? '安全封存' : hasImage ? '交入并识别' : '交入并用于学习'}
       </Button>
@@ -234,8 +239,8 @@ export function UnifiedCaptureSheet({
       id={formId}
       className={`m3-capture-form${dragOver ? ' is-drag-over' : ''}${sealedBox ? ' is-sealed' : ''}`}
       onSubmit={(e: FormEvent) => { e.preventDefault(); void runSubmit(sealedBox ? 'save_only' : 'learning'); }}
-      onDragEnter={(e) => onDrag('enter', e)} onDragOver={(e) => e.preventDefault()}
-      onDragLeave={(e) => onDrag('leave', e)} onDrop={(e) => onDrag('drop', e)}
+      onDragEnter={e => onDrag('enter', e)} onDragOver={e => e.preventDefault()}
+      onDragLeave={e => onDrag('leave', e)} onDrop={e => onDrag('drop', e)}
     >
       <div className="m3-capture-slot1" aria-label="课后 60 秒速记入口">
         <div className="m3-capture-slot1-head">
@@ -243,26 +248,26 @@ export function UnifiedCaptureSheet({
           <span className="m3-capture-slot1-copy">先开口说两句或拍黑板，下课趁热留档</span>
         </div>
         <div className="m3-capture-slot1-actions">
-          <Dictation append={(spoken) => setText((text ? `${text}\n` : '') + spoken)} />
+          <Dictation append={spoken => setText((text ? `${text}\n` : '') + spoken)} />
           <Button variant="tonal" size="sm" icon={<Icon name="document" />} disabled={busy} onClick={() => camRef.current?.click()}>拍黑板 / 拍卷</Button>
-          <Button variant="text" size="sm" disabled={busy} onClick={() => fileRef.current?.click()}>{files.length ? `已选 ${files.length} 份` : '选图 / PDF'}</Button>
-          <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox((v) => !v)}>
+          <Button variant="tonal" size="sm" icon={<Icon name="plus" />} disabled={busy} onClick={() => fileRef.current?.click()}>{files.length ? `已选 ${files.length} 份` : '选图 / PDF'}</Button>
+          <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox(v => !v)}>
             {sealedBox ? '考后情绪封存盒 · 已开启' : '考后情绪封存盒'}
           </button>
         </div>
       </div>
       {sealedBox && <Banner tone="sage">已切为情绪安全封存盒：仅私人保存，不评分、不催练、不触发后台教研，等你心情平复再打开。</Banner>}
       {showTitleInput && (
-        <input className="m3-capture-title" value={title} disabled={busy} maxLength={240} placeholder="给这份材料起个标题（可留空自动生成）" aria-label="材料标题" onChange={(e) => setTitle(e.target.value)} />
+        <input className="m3-capture-title" value={title} disabled={busy} maxLength={240} placeholder="给这份材料起个标题（可留空自动生成）" aria-label="材料标题" onChange={e => setTitle(e.target.value)} />
       )}
       <textarea
         className="m3-capture-input" rows={embedded ? 3 : 4} autoFocus={!embedded} value={text} disabled={busy} maxLength={4000}
-        onChange={(e) => setText(e.target.value)}
+        onChange={e => setText(e.target.value)}
         onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
           const pasted = Array.from(e.clipboardData?.files ?? []);
           if (pasted.length) { e.preventDefault(); addFiles(pasted); }
         }}
-        onKeyDown={(e) => {
+        onKeyDown={e => {
           if (!isImeComposing(e) && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSubmit) {
             e.preventDefault();
             void runSubmit(effectivePurpose);
@@ -271,17 +276,21 @@ export function UnifiedCaptureSheet({
         placeholder={sealedBox ? '把考卷照片或此刻想封存的感受放进来，无需整理…' : '口述要点、贴链接、⌘V 粘图，或直接拖入多页照片 / PDF…'}
         aria-label="交入内容"
       />
-      <input ref={camRef} type="file" hidden accept="image/*" capture="environment" multiple onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-      <input ref={fileRef} type="file" hidden accept={ACCEPTED} multiple onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+      <input ref={camRef} type="file" hidden accept="image/*" capture="environment" multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+      <input ref={fileRef} type="file" hidden accept={ACCEPTED} multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
       {files.length > 0 && (
         <div className="m3-capture-files" aria-label="已附文件">
           {files.map((f, idx) => (
             <div key={`${f.name}-${idx}`} className="m3-capture-pill">
               {previews[idx] && <img src={previews[idx]} alt="" width={28} height={28} />}
               <span>{files.length > 1 ? `${idx + 1}. ` : ''}{f.name}</span>
-              {files.length > 1 && <button type="button" disabled={busy || idx === 0} aria-label={`上移第 ${idx + 1} 页`} onClick={() => moveFile(idx, -1)}>↑</button>}
-              {files.length > 1 && <button type="button" disabled={busy || idx === files.length - 1} aria-label={`下移第 ${idx + 1} 页`} onClick={() => moveFile(idx, 1)}>↓</button>}
-              <button type="button" disabled={busy} aria-label="移除文件" onClick={() => setFiles((cur) => cur.filter((_, i) => i !== idx))}>×</button>
+              {files.length > 1 && (
+                <button type="button" disabled={busy || idx === 0} aria-label={`上移第 ${idx + 1} 页`} onClick={() => moveFile(idx, -1)}>↑</button>
+              )}
+              {files.length > 1 && (
+                <button type="button" disabled={busy || idx === files.length - 1} aria-label={`下移第 ${idx + 1} 页`} onClick={() => moveFile(idx, 1)}>↓</button>
+              )}
+              <button type="button" disabled={busy} aria-label="移除文件" onClick={() => setFiles(cur => cur.filter((_, i) => i !== idx))}>×</button>
             </div>
           ))}
         </div>
@@ -290,8 +299,10 @@ export function UnifiedCaptureSheet({
         <Disclosure variant="card" summary={`本机默认 · ${purposePresets[savedPurpose].label}`}>
           <label>
             用途{' '}
-            <select value={effectivePurpose} disabled={busy} onChange={(e) => setPurposeOverride(e.target.value as IntakePurpose)}>
-              {purposeChoices.map((p) => <option key={p} value={p}>{purposePresets[p].label}</option>)}
+            <select value={effectivePurpose} disabled={busy} onChange={e => setPurposeOverride(e.target.value as IntakePurpose)}>
+              {purposeChoices.map(p => (
+                <option key={p} value={p}>{purposePresets[p].label}</option>
+              ))}
             </select>
           </label>
           <p className="m3-capture-privacy">{purposePresets[effectivePurpose].privacy}</p>
@@ -310,7 +321,8 @@ export function UnifiedCaptureSheet({
       )}
       {receipt && (
         <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
-          <strong>{receipt.state === 'synced' ? (receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件') : (receipt.recognizeOffline ? '已存本机 · 连网后识别' : '已存本机')}</strong>
+          <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件'
+              : receipt.recognizeOffline ? '已存本机 · 连网后识别' : '已存本机'}</strong>
           <span className="m3-capture-receipt-copy">
             {receipt.pageCount && receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
             {receipt.state === 'synced' ? '已收进材料库。' : '在这台设备上，连网后自动同步，可以放心锁屏。'}
@@ -332,7 +344,7 @@ export function UnifiedCaptureSheet({
       {embedded && (
         <div className="m3-capture-footer">
           <span className="m3-capture-hint">⌘/Ctrl + Enter 提交 · 支持多页拍卷（≤{MAX_PAGES}页）</span>
-          {submitButtons}
+          <div className="m3-capture-footer-right">{submitButtons}</div>
         </div>
       )}
     </form>
@@ -345,15 +357,17 @@ export function UnifiedCaptureSheet({
       title={sealedBox ? '考后情绪封存盒' : '快速交入'}
       subtitle={sealedBox ? '先安全收好，不评分也不打扰。' : '课后 60 秒口述/拍黑板、多页拍卷、PDF 或一句话，无需选学科。'}
       className="m3-capture-sheet"
-      footer={(
+      footer={
         <div className="m3-capture-footer">
-          {onNavigate && <Button variant="text" size="sm" disabled={busy} onClick={() => onNavigate('/intake')}>完整交入页</Button>}
+          {onNavigate && (
+            <Button variant="text" size="sm" disabled={busy} onClick={() => onNavigate('/intake')}>完整交入页</Button>
+          )}
           <div className="m3-capture-footer-right">
             <Button variant="text" disabled={busy} onClick={() => !busy && onClose?.()}>取消</Button>
             {submitButtons}
           </div>
         </div>
-      )}
+      }
     >
       {body}
     </DialogHost>

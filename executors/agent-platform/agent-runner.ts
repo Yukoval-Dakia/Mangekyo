@@ -1,44 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
-  checkProviderOutcome,
-  inferModelCapabilities,
-  invokeWatchedCompletion,
-  profileFor,
-  providerEndpoint,
-  providerIdentifier,
-  providerProtocol,
-  publicAssistantContent,
-  resolveModelMaxOutputTokens,
-  verifyTeachingModel,
-  type ChatContentPart,
-  type Completion,
-  type CompletionTransport,
-  type FunctionCall,
-  type ProviderHooks,
-  type ProviderTurn,
-  type TeachingProvider,
+  checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, profileFor, providerEndpoint, providerIdentifier,
+  providerProtocol, publicAssistantContent, resolveModelMaxOutputTokens, verifyTeachingModel,
+  type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
+  type ProviderTurn, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageAgentContextWindow } from './context-manager.ts';
+import { AgentError, isRecord, mapTransportErrorToAgentError, safeSlice, UsageAggregator, type AgentUsage } from './sanitize-kit.ts';
 import {
-  AgentError,
-  isRecord,
-  mapTransportErrorToAgentError,
-  safeSlice,
-  UsageAggregator,
-  type AgentUsage,
-} from './sanitize-kit.ts';
-import {
-  callDiscoveredToolName,
-  createRecoveryGuard,
-  createToolResultArchive,
-  executeToolBatch,
-  invokeDiscoveredTool,
-  type EffectLedgerPort,
-  type ToolContext,
-  type ToolExecutionOutput,
-  type ToolImage,
-  type ToolRegistry,
+  callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch, invokeDiscoveredTool,
+  type EffectLedgerPort, type ToolContext, type ToolExecutionOutput, type ToolImage, type ToolRegistry,
 } from './tool-registry.ts';
 
 export type { EffectLedgerPort, EffectLedgerRequest } from './tool-registry.ts';
@@ -151,12 +123,22 @@ export type AgentTurnMessage =
 
 export type StreamEventSink = {
   readonly onModel?: (model: string) => void | Promise<void>;
-  readonly onProgress?: (progress: { readonly phase: 'thinking' | 'reading' | 'checking' | 'replying'; readonly message?: string }) => void | Promise<void>;
+  readonly onProgress?: (
+    progress: { readonly phase: 'thinking' | 'reading' | 'checking' | 'replying'; readonly message?: string },
+  ) => void | Promise<void>;
   readonly onThinking?: (delta: string) => void | Promise<void>;
   readonly onTextDelta?: (delta: string) => void | Promise<void>;
-  readonly onToolStart?: (info: { readonly id: string; readonly name: string; readonly label: string; readonly summary?: string }) => void | Promise<void>;
-  readonly onToolEnd?: (info: { readonly id: string; readonly name: string; readonly label: string; readonly summary?: string; readonly status: 'done' | 'error'; readonly durationMs: number }) => void | Promise<void>;
-  readonly onRetry?: (info: { readonly attempt: number; readonly maxRetries: number; readonly delayMs: number; readonly reason: string }) => void | Promise<void>;
+  readonly onToolStart?: (
+    info: { readonly id: string; readonly name: string; readonly label: string; readonly summary?: string },
+  ) => void | Promise<void>;
+  readonly onToolCallDelta?: (info: { readonly id: string; readonly name: string; readonly arguments: string }) => void | Promise<void>;
+  readonly onToolEnd?: (info: {
+    readonly id: string; readonly name: string; readonly label: string; readonly summary?: string;
+    readonly status: 'done' | 'error'; readonly durationMs: number;
+  }) => void | Promise<void>;
+  readonly onRetry?: (
+    info: { readonly attempt: number; readonly maxRetries: number; readonly delayMs: number; readonly reason: string },
+  ) => void | Promise<void>;
 };
 
 export type AgentTurnState = {
@@ -409,8 +391,9 @@ export async function runAgentStep<TInput, TOutput>(
 
   const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number): Promise<readonly SteeringEntry[]> => {
     if (!options.effectLedger || (!options.steering && !options.turnId)) return steering.pollSteer();
+    const requestDigest = hash(JSON.stringify({ round, messages: state.messages.length }));
     const raw = await options.effectLedger.runEffect(
-      { index: roundBase + Math.max(stride - 1, toolCount + 1), provider: 'turn:steer', model: profile.model, requestDigest: hash(JSON.stringify({ round, messages: state.messages.length })) },
+      { index: roundBase + Math.max(stride - 1, toolCount + 1), provider: 'turn:steer', model: profile.model, requestDigest },
       async () => JSON.stringify(await steering.pollSteer()),
     );
     const parsed: unknown = JSON.parse(raw);
@@ -418,22 +401,21 @@ export async function runAgentStep<TInput, TOutput>(
   };
 
   const runJournaledTool = async (
-    toolName: string,
-    toolArgs: unknown,
-    round: number,
-    stepIndex: number,
-    journaled: boolean,
+    toolName: string, toolArgs: unknown, round: number, stepIndex: number, journaled: boolean,
     invoke: () => Promise<ToolExecutionOutput>,
   ): Promise<ToolExecutionOutput> => {
     if (!options.effectLedger || !journaled) return invoke();
+    const requestDigest = hash(JSON.stringify({ name: toolName, args: toolArgs, round }));
     const saved = await options.effectLedger.runEffect(
-      { index: stepIndex, provider: `tool:${toolName}`, model: profile.model, requestDigest: hash(JSON.stringify({ name: toolName, args: toolArgs, round })) },
+      { index: stepIndex, provider: `tool:${toolName}`, model: profile.model, requestDigest },
       async () => JSON.stringify(await invoke()),
     );
     return JSON.parse(saved) as ToolExecutionOutput;
   };
 
-  const invokeModelRound = async (roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string) => {
+  const invokeModelRound = async (
+    roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string,
+  ) => {
     const customTransformed = spec.transformContext ? await spec.transformContext(state.messages, state) : state.messages;
     const managed = manageAgentContextWindow(customTransformed, effectiveCapabilities).messages;
     const wire = wireMessagesFor(managed, protocol);
@@ -492,6 +474,12 @@ export async function runAgentStep<TInput, TOutput>(
             await options.sink?.onToolStart?.({ id: `${state.round}:${info.id}`, name: info.name, label });
           }
         },
+        ...(options.sink?.onToolCallDelta
+          ? {
+              toolCallDelta: info =>
+                options.sink?.onToolCallDelta?.({ id: `${state.round}:${info.id}`, name: info.name, arguments: info.arguments }),
+            }
+          : {}),
         async content(text) {
           if (sawTools) return;
           await thinkingFlusher.flush();
@@ -518,7 +506,9 @@ export async function runAgentStep<TInput, TOutput>(
           const deadline = AbortSignal.timeout(remaining);
           turnSignal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
         }
-        return invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, '智能体模型');
+        return invokeWatchedCompletion(
+          endpoint, body, options.provider, clientRequestId, hooks, options.transport, turnSignal, '智能体模型',
+        );
       };
       const rawResult = options.requireDispatch && dispatch && !dispatchEachRequest ? await dispatch(send) : await send();
       await thinkingFlusher.flush();
@@ -532,7 +522,9 @@ export async function runAgentStep<TInput, TOutput>(
         });
       }
       const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
-      const rawContent = 'content' in completion && typeof completion.content === 'string' ? publicAssistantContent(completion.content).trim() : '';
+      const rawContent = 'content' in completion && typeof completion.content === 'string'
+        ? publicAssistantContent(completion.content).trim()
+        : '';
       const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
       if (!toolCalls.length && options.sink?.onTextDelta && content.length > emittedDelta.length && content.startsWith(emittedDelta)) {
         const tail = content.slice(emittedDelta.length);
@@ -547,9 +539,10 @@ export async function runAgentStep<TInput, TOutput>(
       });
     };
 
+    const requestDigest = hash(JSON.stringify({ endpoint, body }));
     const raw = options.effectLedger
       ? await options.effectLedger.runEffect(
-          { index: roundBase, provider: endpoint, model: profile.model, requestDigest: hash(JSON.stringify({ endpoint, body })), ...(options.effectMetadata ?? {}) },
+          { index: roundBase, provider: endpoint, model: profile.model, requestDigest, ...(options.effectMetadata ?? {}) },
           executeInvoke,
         )
       : await executeInvoke(`${baseRequestId}-${requestTag}`);
@@ -660,7 +653,9 @@ export async function runAgentStep<TInput, TOutput>(
           return { call, parsedArgs: isRecord(args) ? args : null };
         });
 
-        const runOneCall = async ({ call, parsedArgs }: typeof calls[number], position: number, priorRead?: Promise<unknown>): Promise<ToolExecutionOutput & { summary: string }> => {
+        const runOneCall = async (
+          { call, parsedArgs }: (typeof calls)[number], position: number, priorRead?: Promise<unknown>,
+        ): Promise<ToolExecutionOutput & { summary: string }> => {
           const name = call.function.name;
           const toolSpec = toolRegistry.get(name);
           const label = toolSpec?.label ?? `调用工具 · ${name}`;
@@ -670,23 +665,16 @@ export async function runAgentStep<TInput, TOutput>(
           await options.sink?.onToolStart?.({ id: stepId, name, label, ...(argSummary ? { summary: argSummary } : {}) });
 
           const makeCtx = (stepIndex: number): ToolContext => ({
-            round,
-            step: stepIndex,
-            callId: call.id,
-            priorRead: priorRead ?? Promise.resolve(),
+            round, step: stepIndex, callId: call.id, priorRead: priorRead ?? Promise.resolve(), archive,
             ...(options.signal ? { signal: options.signal } : {}),
             ...(options.effectLedger ? { effectLedger: options.effectLedger } : {}),
-            archive,
           });
+          const toolFail = (
+            code: 'invalid_args' | 'tool_unavailable', msg: string, summary: string, extra?: Parameters<typeof createToolError>[2],
+          ) => ({ content: JSON.stringify(createToolError(code, msg, extra)), summary, isError: true as const });
 
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
-            if (!parsedArgs) {
-              return {
-                content: JSON.stringify(createToolError('invalid_args', '工具参数必须是合法的 JSON 对象。', { field: 'arguments' })),
-                summary: '工具参数无效',
-                isError: true,
-              };
-            }
+            if (!parsedArgs) return toolFail('invalid_args', '工具参数必须是合法的 JSON 对象。', '工具参数无效', { field: 'arguments' });
             if (name === 'find_tools') {
               const found = await toolRegistry.findTools(parsedArgs.query);
               for (const matched of found.matchedNames) {
@@ -700,20 +688,12 @@ export async function runAgentStep<TInput, TOutput>(
               const targetArgs = parsedArgs.arguments;
               const targetSpec = targetName ? toolRegistry.get(targetName) : undefined;
               if (targetSpec?.discoverable && !activeSet.has(targetName)) {
-                return {
-                  content: JSON.stringify(createToolError('tool_unavailable', `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`, {
-                    next: { tool: 'find_tools', args: { query: targetName } },
-                  })),
-                  summary: `工具未授权 · ${targetName}`,
-                  isError: true,
-                };
+                return toolFail('tool_unavailable', `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`, `工具未授权 · ${targetName}`, {
+                  next: { tool: 'find_tools', args: { query: targetName } },
+                });
               }
               const out = await runJournaledTool(
-                targetName,
-                targetArgs,
-                round,
-                stepIndex,
-                Boolean(targetSpec && targetSpec.journaled !== false),
+                targetName, targetArgs, round, stepIndex, Boolean(targetSpec && targetSpec.journaled !== false),
                 () => invokeDiscoveredTool(toolRegistry, parsedArgs.tool, targetArgs, makeCtx(stepIndex)),
               );
               const summary = out.summary
@@ -725,24 +705,19 @@ export async function runAgentStep<TInput, TOutput>(
               const msg = toolSpec?.discoverable
                 ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。`
                 : `当前回合未开放工具 ${name}。`;
-              return {
-                content: JSON.stringify(createToolError('tool_unavailable', msg, { next: { tool: 'find_tools', args: { query: name } } })),
-                summary: `工具不可用 · ${name}`,
-                isError: true,
-              };
+              return toolFail('tool_unavailable', msg, `工具不可用 · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
             }
             const out = await runJournaledTool(
-              name,
-              parsedArgs,
-              round,
-              stepIndex,
-              name !== 'open_tool_result' && toolSpec.journaled !== false,
+              name, parsedArgs, round, stepIndex, name !== 'open_tool_result' && toolSpec.journaled !== false,
               async () => {
                 const rawOut = await toolSpec.execute(toolSpec.parseArgs ? toolSpec.parseArgs(parsedArgs) : parsedArgs, makeCtx(stepIndex));
                 return typeof rawOut === 'string' ? { content: rawOut } : rawOut;
               },
             );
-            return { ...out, summary: out.summary ?? toolSpec.summarizeResult?.(parsedArgs, out.content) ?? `${label} · ${safeSlice(out.content, 120)}` };
+            const summary = out.summary
+              ?? toolSpec.summarizeResult?.(parsedArgs, out.content)
+              ?? `${label} · ${safeSlice(out.content, 120)}`;
+            return { ...out, summary };
           };
 
           const emitEnd = (status: 'done' | 'error', summary?: string) =>
@@ -752,7 +727,10 @@ export async function runAgentStep<TInput, TOutput>(
 
           try {
             const result = !parsedArgs || name === 'find_tools' || !recovery ? await execInner() : await recovery.run(name, parsedArgs, execInner);
-            await emitEnd(toolResultStatus(result.content, result.isError), argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80));
+            await emitEnd(
+              toolResultStatus(result.content, result.isError),
+              argSummary ?? result.summary.split('\n')[0]?.trim().slice(0, 80),
+            );
             return result;
           } catch (error) {
             await emitEnd('error', argSummary || undefined);
@@ -795,30 +773,30 @@ export async function runAgentStep<TInput, TOutput>(
         continue;
       }
 
+      const appendAndContinue = (userTexts: readonly string[], assistantContent?: string) => {
+        if (assistantContent) state.messages.push({ role: 'assistant', content: assistantContent });
+        for (const content of userTexts) state.messages.push({ role: 'user', content });
+        return stepOrContinue(0);
+      };
+
       const lateSteers = await pollSteerWithLedger(roundBase, round, 0);
       if (lateSteers.length > 0) {
-        if (turn.content.trim()) state.messages.push({ role: 'assistant', content: turn.content });
-        for (const steer of lateSteers) state.messages.push({ role: 'user', content: steer.text });
-        const next = stepOrContinue(0);
+        const next = appendAndContinue(lateSteers.map(s => s.text), turn.content.trim() ? turn.content : undefined);
         if (next) return next;
         continue;
       }
 
-      const nudge = state.nudges < maxNudges ? (await spec.needsMoreWork?.(state, input)) ?? null : null;
+      const nudge = state.nudges < maxNudges ? ((await spec.needsMoreWork?.(state, input)) ?? null) : null;
       if (nudge) {
         state.nudges += 1;
-        if (turn.content.trim()) state.messages.push({ role: 'assistant', content: safeSlice(turn.content, 4_000) });
-        state.messages.push({ role: 'user', content: nudge });
-        const next = stepOrContinue(0);
+        const next = appendAndContinue([nudge], turn.content.trim() ? safeSlice(turn.content, 4_000) : undefined);
         if (next) return next;
         continue;
       }
 
       const followUps = await steering.pollFollowUp();
       if (followUps.length > 0) {
-        if (turn.content.trim()) state.messages.push({ role: 'assistant', content: turn.content });
-        for (const entry of followUps) state.messages.push({ role: 'user', content: entry.text });
-        const next = stepOrContinue(0);
+        const next = appendAndContinue(followUps.map(e => e.text), turn.content.trim() ? turn.content : undefined);
         if (next) return next;
         continue;
       }

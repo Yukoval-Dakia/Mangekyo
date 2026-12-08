@@ -272,16 +272,48 @@ export function formatLearnerError(error: unknown, fallback = '操作暂时没�
   return isUsableLearnerText(cleaned) ? cleaned : fallback;
 }
 
+export const AUTH_REQUIRED_EVENT = 'mangekyo:auth-required';
+export const AUTH_RESTORED_EVENT = 'mangekyo:auth-restored';
+let authRequiredState = false;
+
+export const isAuthRequired = (): boolean => authRequiredState;
+
+export function notifyAuthRequired(message?: string): void {
+  authRequiredState = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<{ message?: string }>(AUTH_REQUIRED_EVENT, { detail: message ? { message } : {} }));
+  }
+}
+
+export async function createAuthSession(token: string): Promise<{ authenticated: boolean; required: boolean }> {
+  const response = await fetch('/api/auth/session', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  if (!response.ok) throw await readApiError(response, '配对令牌不正确，请核对后重试。', false);
+  authRequiredState = false;
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_RESTORED_EVENT));
+  return response.json() as Promise<{ authenticated: boolean; required: boolean }>;
+}
+
+export async function clearAuthSession(): Promise<void> {
+  await fetch('/api/auth/session', { method: 'DELETE', credentials: 'same-origin' });
+}
+
 export type ApiRequestOptions = { method?: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; signal?: AbortSignal; cache?: RequestCache };
 
-async function readApiError(response: Response, fallbackMessage?: string): Promise<ApiError> {
+async function readApiError(response: Response, fallbackMessage?: string, emitAuth = true): Promise<ApiError> {
   const failure = await response.json().catch(() => null);
-  return new ApiError(
+  const error = new ApiError(
     response.status,
     typeof failure?.error === 'string' ? failure.error : fallbackMessage,
     typeof failure?.code === 'string' ? failure.code : undefined,
     typeof failure?.next === 'string' ? failure.next : undefined,
   );
+  if (emitAuth && response.status === 401) notifyAuthRequired(error.message);
+  return error;
 }
 
 /** 统一 JSON 传输核心：处理删除水位校验、JSON 编解码与错误归一化。 */

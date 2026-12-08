@@ -368,7 +368,7 @@ export function Organizer({
                 {materials.map(m => (
                   <button
                     key={m.id}
-                    className="tonal-button"
+                    className="tonal-button organizer-material-pill"
                     type="button"
                     onClick={() => {
                       setSelectedId(null);
@@ -379,7 +379,7 @@ export function Organizer({
                       history.replaceState(history.state, '', url);
                     }}
                   >
-                    {m.title}
+                    <span className="organizer-material-pill-text">{m.title}</span>
                   </button>
                 ))}
               </div>

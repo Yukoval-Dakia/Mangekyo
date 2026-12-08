@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { withLearnerDatabase } from '../test/learner-database.ts';
 import {
   commandId, cosineSimilarity, createBusScope, createCommandHandler, createPropagationHooks, defineCommand, defineFact,
-  defineModule, deriveDeclarationSurface, factId, learnerId, rrfFuse, stableId,
+  defineModule, deriveDeclarationSurface, factId, learnerId, listPendingProposals, rrfFuse, stableId,
   type FactSnapshot, type JsonObject, type Revision,
 } from './index.ts';
 import type { LoadedModule } from './loader.ts';
@@ -130,6 +130,84 @@ describe('Wave G1 unified kernel bus and declaration surface', () => {
       expect((await bus.query({ types: [assetFact.type], textQuery: '分部积分' })).items.map(i => i.id)).toEqual(expect.arrayContaining([conceptId, materialId]));
       expect((await bus.query({ types: [assetFact.type], textQuery: 'quad' })).items[0]?.id).toBe(conceptId);
       expect((await bus.query({ types: [assetFact.type], textQuery: 'uadr' })).items[0]?.id).toBe(conceptId);
+    }, { postgres: false });
+  });
+
+  it('MAN-50: red-light mutateSafe persists proposals and retrieval_embeddings powers vector query', async () => {
+    const assetFact = defineFact({ type: 'content.asset', schema: { parse: (v: unknown) => v as JsonObject } });
+    const saveAsset = defineCommand({
+      type: 'bus.saveAssetVec', requiredPurpose: 'teaching', destructive: false,
+      schema: { parse: (v: unknown) => v as { id: string; data: JsonObject } },
+      write: (_c, i) => [{ kind: 'create', id: factId(i.id), factType: assetFact.type, purpose: ['teaching'], data: i.data }],
+    });
+    const mod: LoadedModule = {
+      ...busMod,
+      facts: new Map([...busMod.facts, [assetFact.type, assetFact]]),
+      commands: new Map<string, Record<string, unknown>>([...busMod.commands, [saveAsset.type, saveAsset]]),
+    };
+    await withLearnerDatabase(learner, async db => {
+      const handle = createCommandHandler(db, { modules: [mod], hooks: createPropagationHooks([]) });
+      const bus = createBusScope(
+        { db, learner },
+        { actor: 'companion', purpose: 'teaching', defaultPreset: 'full', presets, maySend: () => true },
+        handle,
+      );
+      const redTarget = factId(stableId('bus-red', 'item'));
+      const redCmdId = cmd('red-persist-1');
+      // Non-destructive command with autonomyTier=3 STILL persists proposal and does NOT execute unconfirmed.
+      const redRes = await bus.mutateSafe!({
+        id: redCmdId, type: saveItem.type, autonomyTier: 3, input: { id: redTarget, data: { title: '高影响重写' } },
+      });
+      expect(redRes).toMatchObject({
+        ok: true, autonomy: 'red', confirmationRequired: true, proposalId: redCmdId,
+        receipt: { commandId: redCmdId, state: 'proposed', wrote: [], proposals: [redCmdId] },
+      });
+      expect((await bus.query({ types: [itemFact.type] })).items).toEqual([]);
+      const pending = await db.snapshot({ learner }, tx => listPendingProposals(tx));
+      expect(pending.rows.map(r => r.id)).toContain(redCmdId);
+      // Idempotent replay returns same receipt without duplicating proposal.
+      const replay = await bus.mutateSafe!({
+        id: redCmdId, type: saveItem.type, autonomyTier: 3, input: { id: redTarget, data: { title: '高影响重写' } },
+      });
+      expect(replay).toMatchObject({ ok: true, autonomy: 'red', confirmationRequired: true, proposalId: redCmdId });
+      // Destructive red-light proposal persists and can be confirmed end-to-end via handle.decideProposal.
+      await handle({
+        learner, actor: 'learner', purpose: 'teaching',
+        id: cmd('seed-red-del'), type: saveItem.type, input: { id: redTarget, data: { title: '待删目标' } },
+      });
+      const redDelId = cmd('red-retract-1');
+      const redDel = await bus.mutateSafe!({
+        id: redDelId, type: retractItem.type, autonomyTier: 3, input: { id: redTarget, expectedRev: rev1 },
+      });
+      expect(redDel).toMatchObject({ ok: true, autonomy: 'red', confirmationRequired: true, proposalId: redDelId });
+      const decided = await handle.decideProposal(
+        { learner, purpose: 'teaching', id: cmd('decide-red-1'), type: retractItem.type, proposalId: redDelId, selection: 'confirm' },
+        async (_tx, proposed) => proposed,
+      );
+      expect(decided.state).toBe('done');
+      expect((await bus.query({ types: [itemFact.type] })).items).toEqual([]);
+
+      // Vector search via retrieval_embeddings (no inline JSONB embedding on fact!)
+      const c1 = factId(stableId('bus-vec', 'c1'));
+      const c2 = factId(stableId('bus-vec', 'c2'));
+      await handle({
+        learner, actor: 'learner', purpose: 'teaching',
+        id: cmd('vec-c1'), type: saveAsset.type, input: { id: c1, data: { kind: 'concept', title: '电磁感应' } },
+      });
+      await handle({
+        learner, actor: 'learner', purpose: 'teaching',
+        id: cmd('vec-c2'), type: saveAsset.type, input: { id: c2, data: { kind: 'concept', title: '化学平衡' } },
+      });
+      await db.tx({ learner }, async tx => {
+        await tx.insert('retrieval_embeddings', {
+          learner_id: learner, fact_id: c1, rev: 1, model: 'test-m', dim: 3, vec: [0.98, 0.1, 0.0],
+        });
+        await tx.insert('retrieval_embeddings', {
+          learner_id: learner, fact_id: c2, rev: 1, model: 'test-m', dim: 3, vec: [0.05, 0.99, 0.0],
+        });
+      });
+      const vecHit = await bus.query({ types: [assetFact.type], vector: [1, 0, 0], limit: 2 });
+      expect(vecHit.items.map(i => i.id)).toEqual([c1, c2]);
     }, { postgres: false });
   });
 });

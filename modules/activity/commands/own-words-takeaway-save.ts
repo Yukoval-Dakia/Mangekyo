@@ -12,8 +12,9 @@ export default defineCommand({
     const attemptFact = await ctx.read.fact(binding.attempt.id, { mode: 'pinned', rev: binding.attempt.rev });
     if (attemptFact.type !== 'activity.workbookAttempt') throw new Error('口诀必须绑定正式作答。');
     const attempt = workbookAttempt(attemptFact.value);
+    const allowedResults = new Set(['incorrect', 'partial', 'pending', 'self-check']);
     if (attempt.paperId !== binding.paperId || !sameWorkbookJson(attempt.paper, workbookPaper(paperFact.value)) ||
-        !attempt.feedback.some(item => item.questionId === binding.itemId && (item.result === 'incorrect' || item.result === 'partial'))) {
+        !attempt.feedback.some(item => item.questionId === binding.itemId && allowedResults.has(item.result))) {
       throw new Error('口诀题位与实际作答不匹配。');
     }
     if (concept !== undefined) {
