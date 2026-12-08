@@ -237,4 +237,21 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(calls[2]).toMatchObject({ url: '/api/memory/preferences', body: { text: expect.stringContaining('粗心手滑') } });
     expect(calls[3]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'hold' } });
   });
+
+  it('MAN-130: uses updated 目标与教研团 label and keeps closed StatusDrawer hidden & non-focusable', () => {
+    const overview: MemoryOverviewResponse = normalizeOverview({
+      ...SAMPLE_OVERVIEW_RAW,
+      memoryNetwork: {
+        ...SAMPLE_OVERVIEW_RAW.memoryNetwork,
+        directives: { goal: null, items: [] },
+      },
+    });
+    const html = renderToStaticMarkup(
+      createElement(MemoryOverviewPanel, { initialOverview: overview, initialComparisons: null }),
+    );
+    expect(html).toContain('可以在「目标与教研团」页写下。');
+    expect(html).not.toContain('目标与节奏');
+    expect(html).toMatch(/<aside[^>]*aria-hidden="true"[^>]*hidden=""[^>]*inert=""/);
+    expect(html).toMatch(/<button[^>]*aria-label="关闭"[^>]*tabindex="-1"/);
+  });
 });

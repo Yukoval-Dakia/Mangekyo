@@ -101,7 +101,7 @@ export function GoalsPrefsSection({ directives, composeDirectiveSignal = 0, onCo
       <div className="mn-goals-grid">
         <SurfaceCard className="mn-goal-cell" id={directives.goal ? `mn-node-${directives.goal.witnessId}` : undefined}>
           <h3>当前目标</h3>
-          <p>{directives.goal?.text ?? '还没有设定目标，可以在「目标与节奏」页写下。'}</p>
+          <p>{directives.goal?.text ?? '还没有设定目标，可以在「目标与教研团」页写下。'}</p>
           <Button variant="text" size="sm" href="/me?section=goals" onNavigate={onNavigate}>管理目标</Button>
         </SurfaceCard>
         <SurfaceCard className="mn-goal-cell">

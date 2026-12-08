@@ -144,7 +144,7 @@ export function DialogHost({
         <div className="m3-sheet-actions">
           {headerActions}
           <button type="button" className="m3-btn m3-btn--text m3-btn--icon" aria-label="关闭"
-            disabled={!dismissible} onClick={() => dismissible && onClose()}>
+            disabled={!dismissible} tabIndex={open ? undefined : -1} onClick={() => dismissible && onClose()}>
             <Icon name="close" />
           </button>
         </div>
@@ -168,7 +168,7 @@ export function DialogHost({
           ref={asideRef} className={cls} role={docked ? 'complementary' : 'dialog'}
           aria-modal={open ? (String(!docked) as 'true' | 'false') : undefined} tabIndex={-1}
           data-open={open} data-docked={docked || undefined} data-spoiler-shield={dataSpoilerShield ? 'true' : undefined}
-          aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId} aria-hidden={!open} inert={!open}
+          aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : headingId} aria-hidden={!open} hidden={!open} inert={!open}
         >
           {content}
         </aside>

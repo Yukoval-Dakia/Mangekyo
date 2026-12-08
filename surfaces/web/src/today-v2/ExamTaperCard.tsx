@@ -163,9 +163,11 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
       {data.stage !== 'exam_day' && (
         <SurfaceCard as="section" tone="lowest" className="tv2-focus">
           <h2>考前口袋防雷卡</h2>
-          {notes.length > 0 && <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>}
+          {notes.length > 0
+            ? <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
+            : <p className="tv2-focus-why">近期暂无需要特别防雷的错因，安心休息即可。</p>}
           <div className="tv2-focus-actions">
-            <Button variant="tonal" onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
+            <Button variant="tonal" disabled={!notes.length} onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
             <Button variant="outlined" onClick={() => void toggleReconcile()}>{reconcileOpen ? '收起口袋卡核销' : '拍回/勾选口袋卡核销'}</Button>
           </div>
           {reconcileOpen && (
