@@ -134,5 +134,19 @@
   .vocab-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; }
   .vocab-switch-row small { display: block; color: var(--on-surface-variant); font-size: var(--type-meta); margin-top: 2px; }
   .vocab-switch-row input[role="switch"] { flex: none; width: 48px; height: 28px; accent-color: var(--primary); cursor: pointer; }
-  @media (max-width: 599px) { .recite-reveal .primary-button, .recite-play { width: 100%; justify-content: center; } }
+  .recite-top--compact { justify-content: flex-end; min-height: 40px; }
+  .recite-recall { display: grid; gap: 14px; margin: 12px 0; }
+  .recite-recall-front { padding: 18px 20px; font-size: 1.12rem; font-weight: 600; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .recite-recall-prompt { display: grid; gap: 10px; justify-items: start; }
+  .recite-recall-flip { min-height: 48px; }
+  .recite-recall-back { display: grid; gap: 8px; padding: 16px 20px; background: var(--surface-container-low); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .recite-recall-label { font-size: var(--type-meta); font-weight: 600; color: var(--primary); }
+  .recite-recall-answer { font-size: 1.04rem; line-height: 1.7; }
+  .recite-recall-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .vocab-import-dialog { max-height: min(calc(100dvh - 32px), 760px); }
+  .vocab-import-dialog .m3-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .vocab-import-dialog .m3-sheet-body > * { flex: 0 0 auto; }
+  .vocab-import-dialog .vocab-sample { max-height: min(34dvh, 260px); overflow-y: auto; overscroll-behavior: contain; }
+  .vocab-import-dialog .m3-sheet-footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+  @media (max-width: 599px) { .recite-reveal .primary-button, .recite-play, .recite-recall-flip { width: 100%; justify-content: center; } }
 }

@@ -101,3 +101,44 @@ it('MAN-49: 64MB 词书上传上限校验与错因微卡 conceptId/dripId 透传
   expect(hookSrc).toContain('current.conceptId');
   expect(hookSrc).toContain('current.dripId');
 });
+
+it('MAN-104: 理科含 LaTeX 问答卡自动走 recall、AnkiImportDialog 走 FormulaText 与弹窗滚动、Today 汇总启用卡包', async () => {
+  const { classifyMemorizeDeck, effectiveMode, isQaMemorizeCard, summarizeTodayMemorize } = await import('./session-model');
+  const physicsCard = {
+    key: 'faraday', head: '法拉第电磁感应定律的表达式是什么？', lang: 'zh' as const,
+    gloss: '$E = -n\\frac{d\\Phi}{dt}$', origin: 'imported' as const, mode: 'recognize' as const,
+    distractors: ['楞次定律？', '安培力？', '洛伦兹力？'],
+  };
+  expect(isQaMemorizeCard(physicsCard)).toBe(true);
+  expect(effectiveMode(physicsCard)).toBe('recall');
+  expect(classifyMemorizeDeck([physicsCard, { head: '楞次定律的内容是什么？', gloss: '阻碍磁通量变化', lang: 'zh' }])).toBe('qa');
+
+  const vocabCard = {
+    key: 'mitigate', head: 'mitigate', lang: 'en' as const, gloss: 'v. 减轻', phonetic: '/ˈmɪtɪɡeɪt/',
+    origin: 'imported' as const, mode: 'recognize' as const, distractors: ['alleviate', 'aggravate', 'escalate'],
+  };
+  expect(isQaMemorizeCard(vocabCard)).toBe(false);
+  expect(effectiveMode(vocabCard)).toBe('recognize');
+
+  const dialogSrc = (await import('./AnkiImportDialog.tsx?raw')).default as string;
+  expect(dialogSrc).toContain('FormulaText');
+  expect(dialogSrc).toContain('vocab-import-dialog');
+
+  const singleQaSummary = summarizeTodayMemorize({
+    day: '2026-12-09', personal: [],
+    decks: [{ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: '高二物理电磁学', lang: 'zh', entryCount: 4, mediaCount: 0, enabled: true, learned: 0, dueCount: 4, deckKind: 'qa', hasAudio: false, hasExamples: false }],
+  }, false);
+  expect(singleQaSummary).toMatchObject({
+    count: 4, chipLabel: '记忆卡', href: '/memorize/session?deck=01ARZ3NDEKTSV4RRFFQ69G5FAV&from=/today',
+  });
+  expect(singleQaSummary?.focusTitle).toContain('高二物理电磁学');
+  expect(singleQaSummary?.focusTitle).toContain('4 张');
+  expect(summarizeTodayMemorize({
+    day: '2026-12-09', personal: [],
+    decks: [{ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: '高二物理电磁学', lang: 'zh', entryCount: 4, mediaCount: 0, enabled: false, learned: 0, dueCount: 4, deckKind: 'qa', hasAudio: false, hasExamples: false }],
+  }, false)).toBeNull();
+  expect(summarizeTodayMemorize({
+    day: '2026-12-09', personal: [],
+    decks: [{ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: '高二物理电磁学', lang: 'zh', entryCount: 4, mediaCount: 0, enabled: true, learned: 0, dueCount: 4, deckKind: 'qa', hasAudio: false, hasExamples: false }],
+  }, true)).toBeNull();
+});

@@ -1,15 +1,18 @@
 import { stableId } from '@mangekyo/kernel';
-import type { MemorizeTaskMode, SessionCard, SessionRow } from '@mangekyo/module-learner/views/vocab-encounter';
+import {
+  isQaMemorizeCard, isVocabScheduleDue, type MemorizeCardKind, type MemorizeDeckKind,
+  type MemorizeSourceContext, type MemorizeTaskMode, type SessionCard, type SessionRow,
+} from '@mangekyo/module-learner/views/vocab-encounter';
 import type { PlanCandidate } from './today.ts';
+export type { MemorizeCardKind, MemorizeSourceContext };
 type PracticeWord = {
-  readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string; readonly dueLevel?: number;
+  readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string;
+  readonly dueLevel?: number; readonly deckKind?: MemorizeDeckKind; readonly deckTitle?: string;
 };
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
   readonly rLong?: number; readonly rMrr?: number; readonly stabilityDays?: number; readonly crossingAt?: string;
 };
-export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
-export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 export type EnrichedSessionRow = SessionRow & { readonly topic?: string };
 export type EnrichedSessionCard = SessionCard & { readonly topic?: string };
 export type MemorizeSessionOptions = {
@@ -45,12 +48,11 @@ function mixByRatio<T>(due: readonly T[], fresh: readonly T[], size: number, see
       taken.push(item);
     }
   };
-  take(due, Math.min(size, taken.length + Math.ceil((size - taken.length) * 0.6)));
-  take(fresh, size);
-  take(due, size);
+  for (const [pool, cap] of [[due, Math.min(size, taken.length + Math.ceil((size - taken.length) * 0.6))], [fresh, size], [due, size]] as const)
+    take(pool, cap);
   return taken;
 }
-/** 今日 5 分钟词书编排：交集命中优先最多 8；其余按 60% 到期 + 40% 新词补足；不足 3 不投影。 */
+/** 今日 5 分钟记忆编排：交集命中优先最多 8；其余按 60% 到期 + 40% 新卡补足；不足 3 不投影。 */
 export function projectVocabDeckPractice(input: {
   readonly words: readonly PracticeWord[]; readonly contextHits: readonly string[]; readonly day: string;
 }): PlanCandidate | undefined {
@@ -60,11 +62,15 @@ export function projectVocabDeckPractice(input: {
   const chosen = mixByRatio(due, fresh, 8, hits);
   if (chosen.length < 3) return undefined;
   const count = Math.min(hits.length, chosen.length);
+  const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w));
+  const isQa = qaWords.length > 0;
+  const qaTitles = [...new Set(qaWords.map(w => w.deckTitle?.trim()).filter((t): t is string => Boolean(t)))];
   return {
-    id: `vocab-deck:${input.day}`, topic: '词汇记忆', kind: 'review', minutes: 5, input: 'tap',
-    title: count > 0 ? `背 ${chosen.length} 个刚在阅读/错题里遇到的词` : `背 ${chosen.length} 个词（5 分钟一组）`,
+    id: `vocab-deck:${input.day}`, topic: isQa ? (qaTitles.length === 1 ? qaTitles[0]! : '记忆卡复习') : '词汇记忆',
+    kind: 'review', minutes: 5, input: 'tap',
+    title: count > 0 ? `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张关联记忆卡' : '个刚在阅读/错题里遇到的词'}` : `${isQa ? '复习' : '背'} ${chosen.length} ${isQa ? '张记忆卡' : '个词'}（5 分钟一组）`,
     durationBasis: '一组记忆卡约 5 分钟，按客观表现排程。', open: { kind: 'vocab', id: 'session', rev: 1 },
-    reason: count > 0 ? `${count} 个词刚出现在你的阅读或错题里。` : '按记忆排程到期与新词混合编排。',
+    reason: count > 0 ? `${count} ${isQa ? '张卡片' : '个词'}刚出现在你的阅读或错题里。` : `按记忆排程到期与新${isQa ? '卡' : '词'}混合编排。`,
     evidence: chosen.map(w => w.key), delayImpact: '',
   };
 }
@@ -119,15 +125,10 @@ export function composeMemorizeSession(
   const ranked = rows.map(row => {
     const s = schedules.get(row.key);
     const [level, lapseStreak] = [s?.level ?? 0, s?.lapseStreak ?? row.lapseStreak];
-    const mode: MemorizeTaskMode = level >= 4 && row.backtrace !== undefined ? 'transfer'
-      : level >= 3 && row.audioKey !== undefined ? 'shadow'
-      : level >= 2 && (row.example !== undefined || row.cloze !== undefined) ? 'cloze' : 'recognize';
-    const hasR = s && typeof s.rLong === 'number' && typeof s.rMrr === 'number';
-    const isDue = Boolean(s && ((hasR && s.rLong! < s.rMrr!) || (s.crossingAt && s.crossingAt.slice(0, 10) <= day) || s.dueDay <= day));
-    return {
-      ...row, mode, ...(lapseStreak !== undefined && lapseStreak > 0 ? { lapseStreak } : {}),
-      isDue, urgencyGap: hasR ? s.rLong! - s.rMrr! : 0, isNew: s === undefined, hit: Boolean(matcher?.(row)),
-    };
+    const qaCard = isQaMemorizeCard(row) || (row.origin === 'imported' && (row.kind === 'formula' || row.kind === 'fact'));
+    const mode: MemorizeTaskMode = qaCard ? 'recall' : level >= 4 && row.backtrace ? 'transfer' : level >= 3 && row.audioKey ? 'shadow' : level >= 2 && (row.example || row.cloze) ? 'cloze' : 'recognize';
+    const urgencyGap = s && typeof s.rLong === 'number' && typeof s.rMrr === 'number' ? s.rLong - s.rMrr : 0;
+    return { ...row, mode, ...(lapseStreak && lapseStreak > 0 ? { lapseStreak } : {}), isDue: Boolean(s && isVocabScheduleDue(s, day)), urgencyGap, isNew: s === undefined, hit: Boolean(matcher?.(row)) };
   });
   const byUrgency = (a: (typeof ranked)[number], b: (typeof ranked)[number]) =>
     Number(b.isDue) - Number(a.isDue) || a.urgencyGap - b.urgencyGap || (b.lapseStreak ?? 0) - (a.lapseStreak ?? 0);
@@ -135,8 +136,6 @@ export function composeMemorizeSession(
   const chosen = mixByRatio(ranked.filter(c => c.isDue && !c.hit).sort(byUrgency), ranked.filter(c => c.isNew && !c.hit), size, seed);
   const pools = chosen.some(c => c.mode === 'recognize' && c.gloss) ? buildDistractorPools(rows) : undefined;
   return chosen.map(({ isDue: _d, isNew: _n, urgencyGap: _u, hit: _h, ...card }) =>
-    card.mode === 'recognize' && card.gloss
-      ? { ...card, distractors: memorizeDistractors(rows, card.key, card.lang, options?.confusableMap, card, pools) }
-      : card,
+    card.mode === 'recognize' && card.gloss ? { ...card, distractors: memorizeDistractors(rows, card.key, card.lang, options?.confusableMap, card, pools) } : card,
   );
 }

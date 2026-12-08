@@ -4,13 +4,8 @@ import { deleteGuardedValue, readGuardedValue, writeGuardedValue } from '../offl
 import { enqueue, pendingCount, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
 import { fetchMemorizeSession, postVocabEncounter, type MemorizeOutcome } from './api';
 import {
-  advanceQueue,
-  deserializeSessionSnapshot,
-  markHint,
-  memorizeSessionSnapshotKey,
-  resolveMemorizeStoppingLine,
-  serializeSessionSnapshot,
-  type DeserializedSession,
+  advanceQueue, deserializeSessionSnapshot, effectiveMode, markHint, memorizeSessionSnapshotKey,
+  resolveMemorizeStoppingLine, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
 export type SessionLoad = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready' };
@@ -142,7 +137,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         ...(current.deckId ? { deckId: current.deckId } : {}),
         ...(current.conceptId ? { conceptId: current.conceptId } : {}),
         ...(current.dripId ? { dripId: current.dripId } : {}),
-        signal: { outcome, hintUsed, latencyMs: latency, taskMode: current.mode, sourceOrigin: current.origin },
+        signal: { outcome, hintUsed, latencyMs: latency, taskMode: effectiveMode(current), sourceOrigin: current.origin },
       });
       const advanced = advanceQueue(cur.cards, cur.progress, cur.index, outcome);
       const merged = new Map(advanced.progress);

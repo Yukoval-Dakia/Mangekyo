@@ -83,4 +83,36 @@ describe('memorizeDistractors & composeMemorizeSession', () => {
     expect(session[0]?.distractors).toHaveLength(3);
     expect(elapsedMs).toBeLessThan(150);
   });
+
+  it('MAN-104: 理科含 LaTeX 问答卡自动走 recall（零干扰项、不倒置）且今日编排不统称词汇记忆；英文词汇卡零回退', () => {
+    const physicsRows: EnrichedSessionRow[] = [
+      row('法拉第电磁感应定律的表达式是什么', '法拉第电磁感应定律的表达式是什么？', { lang: 'zh', gloss: '$E = -n\\frac{d\\Phi}{dt}$', kind: 'formula' }),
+      row('楞次定律的内容是什么', '楞次定律的内容是什么？', { lang: 'zh', gloss: '感应电流的磁场总是阻碍引起感应电流的磁通量变化', kind: 'fact' }),
+      row('安培力公式', '安培力公式', { lang: 'zh', gloss: '$F = BIL\\sin\\theta$', kind: 'formula' }),
+      row('左手定则与右手定则的区别', '左手定则与右手定则的区别？', { lang: 'zh', gloss: '左手判受力，右手判感应电流方向', kind: 'fact' }),
+    ];
+    const physicsSession = composeMemorizeSession(physicsRows, new Map(), '2026-12-09', 4);
+    expect(physicsSession).toHaveLength(4);
+    expect(physicsSession.every(c => c.mode === 'recall')).toBe(true);
+    expect(physicsSession.every(c => c.distractors === undefined)).toBe(true);
+
+    const physicsToday = projectVocabDeckPractice({
+      words: physicsRows.map(r => ({ key: r.key, head: r.head, lang: 'zh' as const, origin: 'imported', deckKind: 'qa' as const, deckTitle: '高二物理电磁学' })),
+      contextHits: [], day: '2026-12-09',
+    });
+    expect(physicsToday?.topic).toBe('高二物理电磁学');
+    expect(physicsToday?.topic).not.toBe('词汇记忆');
+    expect(physicsToday?.title).toContain('4 张记忆卡');
+
+    const vocabToday = projectVocabDeckPractice({
+      words: [
+        { key: 'mitigate', head: 'mitigate', lang: 'en', origin: 'imported', deckKind: 'vocab', deckTitle: 'TOEFL' },
+        { key: 'alleviate', head: 'alleviate', lang: 'en', origin: 'imported', deckKind: 'vocab', deckTitle: 'TOEFL' },
+        { key: 'aggravate', head: 'aggravate', lang: 'en', origin: 'imported', deckKind: 'vocab', deckTitle: 'TOEFL' },
+      ],
+      contextHits: [], day: '2026-12-09',
+    });
+    expect(vocabToday?.topic).toBe('词汇记忆');
+    expect(vocabToday?.title).toContain('3 个词');
+  });
 });

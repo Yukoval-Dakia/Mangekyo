@@ -4,6 +4,7 @@ import {
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
 } from '../api';
 import { bindDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { summarizeTodayMemorize } from '../memorize/session-model';
 import { enqueue } from '../offline/offline-outbox';
 import { navigateHref } from '../shared/safe-navigation';
 import { citeToCompanionDrawer } from '../shell/AppShell';
@@ -311,8 +312,8 @@ export function TodaySurface({
   ];
   const openEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
   const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
-  const personalCount = memorizeActive ? (memorizeOverview?.personal.length ?? 0) : 0;
-  const personalMinutes = Math.min(10, Math.max(2, Math.ceil(personalCount / 2)));
+  const hasScheduledVocab = openEntries.some(e => e.candidate.open?.kind === 'vocab');
+  const todayMemorize = memorizeActive ? summarizeTodayMemorize(memorizeOverview, hasScheduledVocab) : null;
   const activeDay = !plan.paused && !plan.resting;
   const resumeSnapshot = activeDay ? (reentry ?? plan.reentry ?? null) : null;
   const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
@@ -326,10 +327,10 @@ export function TodaySurface({
     : !activeDay ? 'none'
       : activeRoom ? 'room'
         : openEntries.length > 0 ? 'task'
-          : personalCount > 0 ? 'memorize' : 'none';
+          : todayMemorize ? 'memorize' : 'none';
 
   const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
-  const showMemorizeInList = focusKind !== 'memorize' && activeDay && personalCount > 0;
+  const showMemorizeInList = focusKind !== 'memorize' && activeDay && Boolean(todayMemorize);
   const readyLimit = showMemorizeInList ? 1 : 2;
   const visibleReadyEntries = remainingEntries.slice(0, readyLimit);
   const overflowReadyEntries: ScheduledEntry[] = [
@@ -523,14 +524,14 @@ export function TodaySurface({
             {focusKind === 'task' && openEntries[0] && (
               <FocusTaskCard entry={openEntries[0]} {...taskSharedProps} onSignalFriction={c => recordLocalFriction(c.title)} />
             )}
-            {focusKind === 'memorize' && (
-              <ReadyMemorizeItem count={personalCount} minutes={personalMinutes} featured onNavigate={onNavigate} />
+            {focusKind === 'memorize' && todayMemorize && (
+              <ReadyMemorizeItem summary={todayMemorize} featured onNavigate={onNavigate} />
             )}
             {(showMemorizeInList || visibleReadyEntries.length > 0) && (
               <section className="tv2-section" aria-label="备好任务">
                 <div className="tv2-section-head"><h2>{roamActive ? '今天只听不考 · 轻浏览' : '接下来备好了'}</h2></div>
                 <SegmentedList ariaLabel="备好任务列表">
-                  {showMemorizeInList && <ReadyMemorizeItem count={personalCount} minutes={personalMinutes} onNavigate={onNavigate} />}
+                  {showMemorizeInList && todayMemorize && <ReadyMemorizeItem summary={todayMemorize} onNavigate={onNavigate} />}
                   {renderReadyItems(visibleReadyEntries)}
                 </SegmentedList>
               </section>

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
+import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
 import { Button, CalmEmptyCard, Chip, Disclosure, SegmentedItem, SurfaceCard } from '../ui';
 import { cleanHumanText } from './shared';
@@ -252,18 +253,22 @@ export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, .
 }
 
 export function ReadyMemorizeItem({
-  count, minutes, featured = false, onNavigate,
-}: { count: number; minutes: number; featured?: boolean; onNavigate?: Nav }) {
-  const href = '/memorize/session?deck=personal&from=/today';
+  summary, count, minutes, featured = false, onNavigate,
+}: { summary?: TodayMemorizeSummary; count?: number; minutes?: number; featured?: boolean; onNavigate?: Nav }) {
+  const n = summary?.count ?? count ?? 0;
+  const mins = summary?.minutes ?? minutes ?? 2;
+  const href = summary?.href ?? '/memorize/session?deck=personal&from=/today';
   return featured ? (
     <FocusCard
-      chips={<><Chip tone="sage">词句复习</Chip><Chip>约 {minutes} 分钟</Chip></>}
-      title={`复习 ${count} 条个人词句`} why="这批生词和句子快到遗忘点，顺手过一遍最省力。"
+      chips={<><Chip tone="sage">{summary?.chipLabel ?? '词句复习'}</Chip><Chip>约 {mins} 分钟</Chip></>}
+      title={summary?.focusTitle ?? `复习 ${n} 条个人词句`}
+      why={summary?.focusWhy ?? '这批生词和句子快到遗忘点，顺手过一遍最省力。'}
       actions={<Button variant="filled" trailingIcon={ARROW} href={href} onNavigate={onNavigate}>开始复习</Button>}
     />
   ) : (
     <ReadyRow
-      title="个人词句复习" why={`${count} 条待回看，约 ${minutes} 分钟，趁遗忘前过一遍。`}
+      title={summary?.rowTitle ?? '个人词句复习'}
+      why={summary?.rowWhy ?? `${n} 条待回看，约 ${mins} 分钟，趁遗忘前过一遍。`}
       action={<Button variant="tonal" size="sm" href={href} onNavigate={onNavigate}>开始</Button>}
     />
   );

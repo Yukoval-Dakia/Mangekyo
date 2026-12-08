@@ -46,23 +46,24 @@ function DeckMenu({ deck, onChanged, onError }: {
     }
   }
 
+  const unitLabel = deck.deckKind === 'qa' ? '这个卡包' : '这本词书';
   return (
     <div className="vocab-menu-wrap" ref={wrapRef}>
       <button type="button" className="vocab-menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label={`${deck.title} 的更多操作`} onClick={() => { setOpen(!open); setConfirming(false); }}>
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="12" cy="19" r="1.8" /></svg>
       </button>
       {open && (
-        <div className="vocab-menu-pop" role="dialog" aria-label="词书操作">
+        <div className="vocab-menu-pop" role="dialog" aria-label="卡包操作">
           <button type="button" role="option" aria-selected={deck.enabled} disabled={busy}
             onClick={() => void mutate(() => patchVocabDeck(deck.id, { expectedRev: deck.rev ?? 1, enabled: !deck.enabled }), '这次调整没有保存。请刷新后重试。')}>
             {deck.enabled ? '暂停今日任务编排' : '加入今日任务编排'}
           </button>
-          <p className="vocab-menu-note">用途说明：这本词书只用于你这台设备上的背诵编排与作答记录；整包删除后词条、媒体与学习进度一并清除，不可恢复。</p>
+          <p className="vocab-menu-note">用途说明：{unitLabel}只用于你这台设备上的记忆编排与作答记录；整包删除后卡片、媒体与学习进度一并清除，不可恢复。</p>
           <button type="button" className="vocab-danger" disabled={busy}
             onClick={() => confirming
               ? void mutate(() => eraseVocabDeck(deck.id, { expectedRev: deck.rev ?? 1 }), '删除没有完成。请刷新后重试。')
               : setConfirming(true)}>
-            {confirming ? '再点一次确认整包删除' : '整包删除这本词书'}
+            {confirming ? '再点一次确认整包删除' : `整包删除${unitLabel}`}
           </button>
         </div>
       )}
@@ -108,7 +109,7 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
           <h2>记忆微卡与词书</h2>
           <p className="vocab-block-note">来自错题与教材的记忆微卡和导入词书在这里统一管理，实战做对后也会自动减少重复复习。</p>
         </div>
-        <button type="button" className="primary-button" onClick={() => setImporting(true)}>+ 导入词书</button>
+        <button type="button" className="primary-button" onClick={() => setImporting(true)}>+ 导入词书 / 卡片</button>
       </div>
       <p className="vocab-block-note">支持导入 .apkg / .tsv / .csv / .txt 词书与卡片包</p>
 
@@ -157,20 +158,25 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
                 {decks.map(deck => {
                   const pct = deck.entryCount > 0 ? Math.min(100, Math.round((deck.learned / deck.entryCount) * 100)) : 0;
                   const href = sessionHref(deck.id);
+                  const isQa = deck.deckKind === 'qa';
+                  const dueNote = deck.enabled && (deck.dueCount ?? 0) > 0 ? ` · 今日待复习 ${deck.dueCount} ${isQa ? '张' : '词'}` : '';
                   return (
                     <article key={deck.id} className="m3-card vocab-deck" data-paused={!deck.enabled}>
                       <header className="vocab-deck-head">
+                        {isQa && <span className="m3-chip" data-tone="sage">记忆卡</span>}
                         <span className="m3-chip">{deck.lang === 'zh' ? '中文' : '英语'}</span>
                         {deck.hasAudio && <span className="m3-chip">含音频</span>}
                         {!deck.enabled && <span className="m3-chip" data-tone="amber">已暂停编排</span>}
                         <DeckMenu deck={deck} onChanged={reload} onError={setNotice} />
                       </header>
                       <h4>{deck.title}</h4>
-                      <p className="vocab-deck-meta">{deck.entryCount} 词{deck.hasExamples ? ' · 含例句' : ''}{deck.mediaCount > 0 ? ` · 媒体 ${deck.mediaCount}` : ''}</p>
-                      <div className="vocab-progress" role="progressbar" aria-valuemin={0} aria-valuemax={deck.entryCount} aria-valuenow={deck.learned} aria-label="已在语境认出进度">
+                      <p className="vocab-deck-meta">
+                        {deck.entryCount} {isQa ? '张' : '词'}{deck.hasExamples ? ' · 含例句' : ''}{deck.mediaCount > 0 ? ` · 媒体 ${deck.mediaCount}` : ''}
+                      </p>
+                      <div className="vocab-progress" role="progressbar" aria-valuemin={0} aria-valuemax={deck.entryCount} aria-valuenow={deck.learned} aria-label={isQa ? '已掌握进度' : '已在语境认出进度'}>
                         <i style={{ width: `${pct}%` }} />
                       </div>
-                      <p className="vocab-deck-meta">已在语境认出 {deck.learned}/{deck.entryCount}</p>
+                      <p className="vocab-deck-meta">{isQa ? '已掌握' : '已在语境认出'} {deck.learned}/{deck.entryCount}{dueNote}</p>
                       <a className="tonal-button vocab-start" href={href} onClick={onLink(onNavigate, href)}>开始今日一组</a>
                     </article>
                   );
