@@ -1,5 +1,5 @@
 import type { Artifact, ArtifactAction, InteractiveArtifact } from './index.ts';
-import { isRecord } from './schema.ts';
+import { isRecord } from '../../../packages/contracts/presentation.ts';
 
 export type ArtifactMount = { mountId: string; stateRev: number };
 export interface ArtifactIntentV1 {

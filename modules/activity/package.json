@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "@mangekyo/module-capture": "workspace:*",
     "@mangekyo/module-content": "workspace:*",
