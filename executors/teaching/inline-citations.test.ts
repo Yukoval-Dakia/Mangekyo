@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from './inline-citations.ts';
+import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
 import { companionInlineCitationGuidance } from './teaching-skills.ts';
 import { runCompanionAgent as runStudyAgent } from './skills/companion-skill.ts';
 import { bodyOf, deps, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';

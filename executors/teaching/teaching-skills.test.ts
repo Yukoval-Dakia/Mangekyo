@@ -15,7 +15,7 @@ import {
   classroomExplanationCraftGuidance, companionGenerativeUiGuidance, FEYNMAN_REBUTTAL_PHASES,
   inferFeynmanPhase, isPhaticGreeting, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
 } from './teaching-skills.ts';
-import { sanitizeInlineCitations } from './inline-citations.ts';
+import { sanitizeInlineCitations } from '@mangekyo/presentation-runtime/inline-citations';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import { bodyOf, deps, mockChat, mockSettings, model, providerModel, stubCompanionPorts, watchFetch } from './test/chat.ts';

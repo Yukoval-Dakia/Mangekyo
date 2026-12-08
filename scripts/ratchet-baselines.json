@@ -37,7 +37,7 @@
     "kernel": 7834,
     "runtimeTotal": 39133,
     "surfacesShared": 1474,
-    "surfacesWeb": 53251,
+    "surfacesWeb": 53226,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
@@ -56,7 +56,7 @@
       "llm-transport": 3057,
       "memory-engine": 1747,
       "python-deriver": 968,
-      "teaching": 9552,
+      "teaching": 9508,
       "temporal": 1499
     }
   },

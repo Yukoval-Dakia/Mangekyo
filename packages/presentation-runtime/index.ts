@@ -26,4 +26,5 @@ export * from './normalize.ts';
 export * from './reactive.ts';
 export * from './streaming.ts';
 export * from './interleave.ts';
+export * from './inline-citations.ts';
 export * from './micro-canvas-kit.ts';
