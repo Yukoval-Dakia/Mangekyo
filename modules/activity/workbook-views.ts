@@ -75,10 +75,25 @@ export async function projectWorkbookDetail<Question extends WorkbookQuestionVie
       );
       if (ok) correctionItemIds.push(question.id);
     }
-    const correctedItemIds = correctionItemIds.filter(itemId => data.corrections.get(attemptId)?.some(saved => saved.itemId === itemId && sameWorkbookCorrectionAttempt(saved, fact)));
+    const attemptCorrections = (data.corrections.get(attemptId) ?? []).filter(saved => sameWorkbookCorrectionAttempt(saved, fact));
+    const latestByItem = new Map<string, (typeof attemptCorrections)[number]>();
+    for (const saved of attemptCorrections) latestByItem.set(saved.itemId, saved);
+    const correctedItemIds = correctionItemIds.filter(itemId => {
+      const latest = latestByItem.get(itemId);
+      return Boolean(latest && latest.verdict !== 'incorrect');
+    });
+    const correctionsMap = Object.fromEntries(
+      [...latestByItem].filter(([itemId]) => correctionItemIds.includes(itemId)).map(([itemId, saved]) => [itemId, {
+        id: saved.id, correctedAt: saved.correctedAt,
+        ...(saved.correctedAnswer !== undefined ? { correctedAnswer: saved.correctedAnswer } : {}),
+        ...(saved.verdict !== undefined ? { verdict: saved.verdict } : {}),
+        ...(saved.note !== undefined ? { note: saved.note } : {}),
+      }]),
+    );
     attempts.push({
       ...view, ...(questionAttachments ? { questionAttachments } : {}), rev, ...frozen,
       ...(correctionItemIds.length ? { correctionItemIds } : {}), ...(correctedItemIds.length ? { correctedItemIds } : {}),
+      ...(Object.keys(correctionsMap).length ? { corrections: correctionsMap } : {}),
       ...(formal ? { formalAssessment: appeals?.size ? { ...formal.view, score: currentWorkbookScore(attempt.paper, formal.result, formal.view.score, appeals) ?? null } : formal.view } : {}),
     });
   }

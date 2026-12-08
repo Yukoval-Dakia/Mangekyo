@@ -1,5 +1,8 @@
 import { createCommandReadContext, factId, FactNotFoundError, isFactUnavailable, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
-import { assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, refreshPurposeOnlyTeachingSources } from '@mangekyo/module-content/views/asset-contract';
+import {
+  assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
+  questionSolutionFields, refreshPurposeOnlyTeachingSources,
+} from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
 import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 import { validateBankItem } from './question-assessment.ts';
@@ -80,14 +83,20 @@ export async function inspectStoredBankQuestion(read: Pick<ReadContext, 'fact'>,
   const version = { id: fact.ref.id, rev: fact.ref.rev, recheck: state.recheck };
   const status: 'restricted' | 'draft' | 'needs_verification' = state.restrictions.some(e => e.scope === 'all' || e.scope === use) ? 'restricted'
     : asset.response_schema && asset.assessment_contract ? 'needs_verification' : 'draft';
-  return { public: { id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset), status }, version };
+  return {
+    public: { id: fact.ref.id, rev: fact.ref.rev, title: asset.title, prompt: questionPrompt(asset), status, verificationStatus: 'pending' as const },
+    version,
+  };
 }
 
-export async function inspectBankQuestion(read: ReadContext, id: FactId, pinned?: QuestionRef['rev']) {
+export async function inspectBankQuestion(
+  read: ReadContext, id: FactId, pinned?: QuestionRef['rev'], options?: { readonly allowUnverifiedPractice?: boolean },
+) {
   const fact = await read.fact(id, { mode: 'following' });
   const stored = await inspectStoredBankQuestion(read, fact, pinned);
   if (!stored) return;
-  await checkQuestionTeachingSources(read, questionAsset(fact.value));
+  const asset = questionAsset(fact.value);
+  await checkQuestionTeachingSources(read, asset);
   let status: 'restricted' | 'draft' | 'needs_verification' | 'release_ready' = stored.public.status;
   let reviewed = false;
   if (status === 'needs_verification') {
@@ -103,14 +112,43 @@ export async function inspectBankQuestion(read: ReadContext, id: FactId, pinned?
       if (!(error instanceof FactNotFoundError) && !(error instanceof Error && error.message === '这版题目需要当前有效的独立验收。')) throw error;
     }
   }
-  return { public: { ...stored.public, status }, version: stored.version, reviewed };
+  let practiceReady = status === 'release_ready';
+  if (!practiceReady && options?.allowUnverifiedPractice && !reviewed && status !== 'restricted' && stored.public.prompt.trim()) {
+    const { state } = await readQuestionState(read, fact.ref.id);
+    if (!state.arithmeticPractice) {
+      if (asset.response_schema && asset.assessment_contract) {
+        const ref = { id: fact.ref.id, rev: fact.ref.rev };
+        practiceReady = tryOr(() => {
+          const contract = freezeQuestionAssessment(asset, ref);
+          const item = contract.items[0]!;
+          if (tryOr(() => (validateBankItem(item, contract.releaseRef), true))) return true;
+          const sol = questionSolutionFields(asset);
+          return Boolean(sol.answer || sol.rubric || asset.assessment_contract!.some(c => c.parameters && typeof c.parameters === 'object'));
+        }) ?? false;
+      } else {
+        const sol = questionSolutionFields(asset);
+        practiceReady = Boolean(sol.answer || sol.rubric);
+      }
+    }
+  }
+  const verificationStatus: 'verified' | 'unverified_ai' | 'pending' | 'rejected' =
+    status === 'release_ready' ? 'verified' : reviewed ? 'rejected' : practiceReady ? 'unverified_ai' : 'pending';
+  return {
+    public: { ...stored.public, status, ...(practiceReady ? { practiceReady: true } : {}), verificationStatus },
+    version: stored.version,
+    reviewed,
+  };
 }
 
 export async function inspectPurposeGrantedBankQuestion(storage: Pick<ReadContext, 'fact'>, teaching: ReadContext, fact: FactSnapshot, pinned?: QuestionRef['rev']) {
   const stored = await inspectStoredBankQuestion(storage, fact, pinned);
   if (!stored) return;
   await checkQuestionTeachingSources(teaching, { basis: await refreshPurposeOnlyTeachingSources(storage, questionAsset(fact.value).basis ?? []) });
-  return { ...stored, reviewed: false };
+  return {
+    ...stored,
+    public: { ...stored.public, verificationStatus: 'pending' as const },
+    reviewed: false,
+  };
 }
 
 const isUnavailableFact = (error: unknown) =>
@@ -121,10 +159,11 @@ const isGrantUnavailable = (error: unknown) => isFactUnavailable(error) || basis
 
 export async function inspectTeachingBankQuestion(
   teaching: ReadContext, storage: Pick<ReadContext, 'fact'>, id: FactId, pinned?: QuestionRef['rev'],
+  options?: { readonly allowUnverifiedPractice?: boolean },
 ): Promise<NonNullable<Awaited<ReturnType<typeof inspectBankQuestion>>> | undefined> {
   const fact = await openFactOrNull(storage, id, { mode: 'following' }, isUnavailableFact);
   if (!fact || fact.type !== assetType || !allowsPurpose(fact.purpose, 'teaching')) return;
-  try { return await inspectBankQuestion(teaching, id, pinned); }
+  try { return await inspectBankQuestion(teaching, id, pinned, options); }
   catch (error) {
     if (!basisChanged(error) && !isUnavailableFact(error)) throw error;
     return catchUnavailable(() => inspectPurposeGrantedBankQuestion(storage, teaching, fact, pinned), isGrantUnavailable);
@@ -158,10 +197,14 @@ export function bankProposalView(
   input: ReturnType<typeof parseProposal>, proposalId: string, requested: readonly QuestionRef[],
   selected: readonly NonNullable<Awaited<ReturnType<typeof inspectBankQuestion>>>[],
 ) {
-  const issue = selected.length > 0 && selected.length === requested.length && selected.every(entry => entry.public.status === 'release_ready');
+  const canIssue = (entry: (typeof selected)[number]) => entry.public.status === 'release_ready' || entry.public.practiceReady === true;
+  const issue = selected.length > 0 && selected.length === requested.length && selected.every(canIssue);
   const gaps = [
     'duration_unestimated', ...(input.coverage.length ? ['coverage_unconfirmed'] : []), ...(!requested.length ? ['no_matching_question'] : []),
-    ...(selected.length !== requested.length ? ['question_unavailable'] : []), ...selected.flatMap(({ public: q }) => q.status === 'release_ready' ? [] : [q.status]),
+    ...(selected.length !== requested.length ? ['question_unavailable'] : []),
+    ...selected.flatMap(({ public: q }) =>
+      q.status === 'release_ready' ? [] : q.practiceReady ? ['unverified_ai_question'] : [q.status],
+    ),
   ];
   return {
     ...input, proposalId, questionRefs: selected.map(({ public: { id, rev } }) => ({ id, rev })),

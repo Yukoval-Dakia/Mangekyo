@@ -25,7 +25,7 @@ import {
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount } from './workbook-context-read.ts';
 import {
-  openWorkbookCorrectionTarget, readWorkbookCorrections, sameWorkbookCorrectionAttempt,
+  gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget, readWorkbookCorrections, sameWorkbookCorrectionAttempt,
   workbookCorrectionItems, workbookCorrectionTarget, workbookCorrectionType,
 } from './workbook-correction.ts';
 import {
@@ -257,7 +257,12 @@ export async function loadWorkbookDetail<
 
 export const parseWorkbookCorrectionInput = (paperId: string, attemptId: string, input: Record<string, unknown>) =>
   parseOrInvalid(
-    () => workbookCorrectionTarget({ paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId }),
+    () => workbookCorrectionTarget({
+      paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId,
+      ...(input.correctedAnswer !== undefined ? { correctedAnswer: input.correctedAnswer }
+        : input.answer !== undefined ? { answer: input.answer } : {}),
+      ...(input.note !== undefined ? { note: input.note } : {}),
+    }),
     '订正请求无效。',
   );
 
@@ -265,10 +270,10 @@ export async function runWorkbookCorrection(
   tx: ReadTransaction, data: ReturnType<typeof workbookCorrectionTarget>, attemptId: string,
   formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<Parameters<typeof workbookCorrectionItems>[2]>,
   recordCorrection: (id: FactId, data: ReturnType<typeof workbookCorrectionTarget>) => Promise<{ state: string }>,
-): Promise<{ id: FactId }> {
+): Promise<{ id: FactId; verdict?: string; correctedAnswer?: WorkbookAnswer; note?: string }> {
   try {
     const read = storageRead(tx);
-    const { fact: original, attempt } = await openWorkbookCorrectionTarget(read, data);
+    const { fact: original, attempt, question, index } = await openWorkbookCorrectionTarget(read, data);
     if (!(await historicalWorkbookMount(tx, data.paperId, original, read, isWorkbookUnavailable))) {
       fail(409, '无法确认这次作答的原卷版本。');
     }
@@ -280,13 +285,30 @@ export async function runWorkbookCorrection(
     if (!workbookCorrectionItems(attempt, grades, formal, appeals).includes(data.itemId)) {
       throw new WorkbookSourceMismatch('这道题没有可订正的错题或部分得分结果。');
     }
-    const saved = (await readWorkbookCorrections(await listWorkbookCorrectionIds(tx, data.paperId, original.ref.id), read, isFactUnavailable))
+    const graded = data.correctedAnswer !== undefined ? gradeWorkbookCorrectionAnswer(attempt, question, index, data.correctedAnswer) : undefined;
+    const priorList = (await readWorkbookCorrections(await listWorkbookCorrectionIds(tx, data.paperId, original.ref.id), read, isFactUnavailable))
       .get(original.ref.id)
-      ?.find(r => r.itemId === data.itemId && sameWorkbookCorrectionAttempt(r, original));
-    if (saved) return { id: saved.id };
-    const id = factId(stableId('workbook-correction', original.ref.id, String(original.ref.rev), String(original.accessEpoch), data.itemId));
+      ?.filter(r => r.itemId === data.itemId && sameWorkbookCorrectionAttempt(r, original)) ?? [];
+    const matched = priorList.find(r =>
+      (data.correctedAnswer === undefined && data.note === undefined)
+        ? true
+        : sameJsonValue(r.correctedAnswer ?? null, graded?.correctedAnswer ?? null) && (r.note ?? null) === (data.note ?? null),
+    );
+    if (matched) {
+      return {
+        id: matched.id, ...(matched.verdict !== undefined ? { verdict: matched.verdict } : {}),
+        ...(matched.correctedAnswer !== undefined ? { correctedAnswer: matched.correctedAnswer } : {}),
+        ...(matched.note !== undefined ? { note: matched.note } : {}),
+      };
+    }
+    const keyParts = [original.ref.id, String(original.ref.rev), String(original.accessEpoch), data.itemId];
+    if (priorList.length) keyParts.push(JSON.stringify([graded?.correctedAnswer ?? null, data.note ?? null]));
+    const id = factId(stableId('workbook-correction', ...keyParts));
     if ((await recordCorrection(id, data)).state !== 'done') fail(409, '原订正记录当前不可使用。');
-    return { id };
+    return {
+      id, ...(graded ? { verdict: graded.verdict, correctedAnswer: graded.correctedAnswer } : {}),
+      ...(data.note !== undefined ? { note: data.note } : {}),
+    };
   } catch (error) {
     mapWorkbookReadFailure(error, '找不到订正对应的作答。', '订正对应的卷面或作答已不可用。');
   }

@@ -53,3 +53,19 @@ it('detects PNG/JPEG/WebP magic bytes and validates attachment-backed submission
   expect(stored.questionAttachments?.q1).toEqual([{ originalId, rev: 1 }]);
   expect(() => workbookAttempt({ ...stored, basis: undefined })).toThrow('依据');
 });
+
+it('preserves deduplicated question conceptIds through draft, stored paper, and view', () => {
+  const c1 = factId('01KFS4AAA00000000000000031'), c2 = factId('01KFS4AAA00000000000000032');
+  const draft = workbookDraft({
+    title: '概念绑定卷',
+    questions: [
+      { id: 'q1', kind: 'exact', prompt: '求导', answers: ['2x'], conceptIds: [c1, c2, c1] },
+      { id: 'q2', kind: 'numeric', prompt: '算值', answer: 4, tolerance: 0, conceptIds: [c2] },
+    ],
+  });
+  const paper = workbookPaper({ ...draft, savedAt: '2026-11-20T00:00:00.000Z' });
+  expect(paper.questions[0]?.conceptIds).toEqual([c1, c2]);
+  expect(paper.questions[1]?.conceptIds).toEqual([c2]);
+  expect(workbookQuestionsView(paper).map(q => q.conceptIds)).toEqual([[c1, c2], [c2]]);
+  expect(() => workbookDraft({ title: '错ID', questions: [{ kind: 'exact', prompt: 'x', answers: ['1'], conceptIds: ['bad-id'] }] })).toThrow('知识点标识无效');
+});

@@ -45,7 +45,7 @@ export function formatWorkbookExpected(expected: WorkbookExpected, labeled = fal
 export function workbookQuestionView(
   question: WorkbookQuestion, release?: AssessmentRelease, mount?: { readonly id: string; readonly rev: number },
 ): WorkbookQuestionView {
-  const base = { id: question.id, prompt: question.prompt };
+  const base = { id: question.id, prompt: question.prompt, ...(question.conceptIds?.length ? { conceptIds: question.conceptIds } : {}) };
   if (question.kind !== 'bank') {
     const inline = {
       ...base,

@@ -315,14 +315,26 @@ export async function readConceptMastery(
 
   const events = [...eventConcepts].map(([event, concept_ids]) => {
     const originalCount = new Set(event.concept_ids).size;
-    return eventAttributedKcIds(event) !== null || originalCount <= 1 || concept_ids.length >= originalCount
+    return eventAttributedKcIds(event) !== null || originalCount <= 1
       ? { ...event, concept_ids }
       : { ...event, concept_ids, criteria: [buildFallbackCriterion(event, concept_ids, 1 / originalCount)] };
   });
+  const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
+  const assistedEvents: (ScoredEvent & { readonly criteria?: readonly Record<string, unknown>[] })[] = [];
+  for (const ev of batch?.slice.events ?? []) {
+    if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
+        !(Date.parse(ev.occurred_at) <= Date.parse(scope.asOf)) || eventIsOmitted(ev, assistedOmissions)) continue;
+    const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
+    if (!linked.length) continue;
+    const origCount = new Set(ev.concept_ids).size;
+    assistedEvents.push(eventAttributedKcIds(ev) !== null || origCount <= 1
+      ? { ...ev, concept_ids: linked }
+      : { ...ev, concept_ids: linked, criteria: [buildFallbackCriterion(ev, linked, 1 / origCount)] });
+  }
 
   const calculationWitnesses = uniqueWitnesses(usedWitnesses);
   const batchV2 = batch?.slice as Partial<CanonicalEvidenceSliceV2> | undefined;
-  const v2Events: EvidenceEventV2[] = events.map(ev => {
+  const v2Events: EvidenceEventV2[] = [...events, ...assistedEvents].map(ev => {
     const ext = ev as ScoredEvent & Partial<Pick<EvidenceEventV2, 'fact_ref' | 'attribution_status' | 'criteria' | 'item_id' | 'item_model'>>;
     return {
       ...ev,

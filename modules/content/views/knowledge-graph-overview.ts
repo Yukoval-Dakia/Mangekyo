@@ -25,7 +25,7 @@ export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
 export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly textbooks: number; readonly notes: number; readonly externalBlocks: number };
 export type KnowledgeGraphMastery = {
   readonly status: 'steady' | 'fading' | 'fragile' | 'unknown'; readonly retrievability: number | null;
-  readonly independentCount: number; readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
+  readonly independentCount: number; readonly correctionCount?: number; readonly lastCorrectionAt?: string; readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
   readonly recentPaperReview?: {
     readonly correct: number; readonly incorrect: number; readonly independence: 'unknown';
     readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];

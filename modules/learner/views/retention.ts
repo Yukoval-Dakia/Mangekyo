@@ -13,25 +13,15 @@ export const defaultRetentionMethod = 'cognition@6.1';
 export type RetentionDimensions = { kcId?: string; representation?: string; context?: string; method?: string };
 
 export type RetentionTarget = {
-  activity: 'frozen-workbook-item';
-  paper: { id: FactId; rev: Revision };
-  itemId: string;
-  condition: 'same-item' | 'variant' | 'fresh-context';
-  gradingVersion: string;
-  dimensions?: RetentionDimensions;
+  activity: 'frozen-workbook-item'; paper: { id: FactId; rev: Revision }; itemId: string;
+  condition: 'same-item' | 'variant' | 'fresh-context'; gradingVersion: string; dimensions?: RetentionDimensions;
 };
 
 export type RetentionObservation = {
-  submission: { id: FactId; rev: Revision };
-  submittedAt: string;
-  admittedAt: Tick;
-  result: 'correct' | 'incorrect' | 'unknown';
-  novelty?: 'same-item' | 'variant' | 'fresh-context';
-  scoreNorm?: number;
-  effectiveDurationMs?: number;
-  confidence?: NonNullable<EvidenceEventV1['confidence']>;
-  errorStage?: NonNullable<EvidenceEventV1['error_stage']>;
-  polarity?: 'support' | 'counterevidence';
+  submission: { id: FactId; rev: Revision }; submittedAt: string; admittedAt: Tick;
+  result: 'correct' | 'incorrect' | 'unknown'; novelty?: 'same-item' | 'variant' | 'fresh-context';
+  scoreNorm?: number; effectiveDurationMs?: number; confidence?: NonNullable<EvidenceEventV1['confidence']>;
+  errorStage?: NonNullable<EvidenceEventV1['error_stage']>; polarity?: 'support' | 'counterevidence';
   dimensions?: RetentionDimensions;
   exposure:
     | { kind: 'independent' }
@@ -40,11 +30,8 @@ export type RetentionObservation = {
 };
 
 export type RetentionInput = {
-  target: RetentionTarget;
-  window: { requestedAt: string; scheduledAt?: string; through: string };
-  observedThrough: Tick;
-  observations: readonly RetentionObservation[];
-  canonicalEvidence?: CanonicalEvidenceSliceV1;
+  target: RetentionTarget; window: { requestedAt: string; scheduledAt?: string; through: string };
+  observedThrough: Tick; observations: readonly RetentionObservation[]; canonicalEvidence?: CanonicalEvidenceSliceV1;
 };
 
 export type CognitionEnvPolicy = {
@@ -52,94 +39,54 @@ export type CognitionEnvPolicy = {
   readonly local_scale: 'collapsed' | 'expanded' | 'blank' | 'rethickening';
   readonly micro_response: 'silent' | 'hint' | 'counterexample' | 'fast_lane';
   readonly explanation_depth?: 'retrieval_cue' | 'minimal_contrast' | 'full_derivation';
-  readonly representation_shift?: boolean;
-  readonly prereq_bridge?: string;
+  readonly representation_shift?: boolean; readonly prereq_bridge?: string;
   readonly interleave_mode?: 'contrast_pair' | 'neutral';
   readonly action?: 'silent' | 'counterexample' | 'retrieval_cue' | 'representation_shift' | 'micro_etude' | 'neutral_probe';
   readonly etude?: { readonly criterion_id: string; readonly seconds: number };
 };
 
 export type CognitionControlState = {
-  readonly mu: number;
-  readonly var: number;
-  readonly sigma2: number;
-  readonly mu_dot: number;
-  readonly s_long: number;
-  readonly s_short: number;
-  readonly r_long: number;
-  readonly r_short: number;
-  readonly r_mrr: number;
-  readonly i_enc: number;
-  readonly i_ret: number;
-  readonly n_indep: number;
-  readonly max_interval_days: number;
-  readonly cramming_risk: boolean;
-  readonly exam_urgency: number;
-  readonly dominant_error_stage?: string;
-  readonly crossing_at?: string;
+  readonly mu: number; readonly var: number; readonly sigma2: number; readonly mu_dot: number;
+  readonly s_long: number; readonly s_short: number; readonly r_long: number; readonly r_short: number;
+  readonly r_mrr: number; readonly i_enc: number; readonly i_ret: number; readonly n_indep: number;
+  readonly max_interval_days: number; readonly cramming_risk: boolean; readonly exam_urgency: number;
+  readonly dominant_error_stage?: string; readonly crossing_at?: string;
 };
 
 export type CognitionAnomaly = {
-  readonly type: string;
-  readonly refs: readonly string[];
-  readonly evidence_refs?: readonly { readonly ref: string; readonly rev: number }[];
-  readonly error_stage?: string;
+  readonly type: string; readonly refs: readonly string[];
+  readonly evidence_refs?: readonly { readonly ref: string; readonly rev: number }[]; readonly error_stage?: string;
 };
 
 export type CognitionStoppingSignal = {
-  readonly stop_recommended: boolean;
-  readonly reason: string;
-  readonly due_count: number;
-  readonly high_uncertainty_count: number;
-  readonly exam_urgent_count: number;
+  readonly stop_recommended: boolean; readonly reason: string;
+  readonly due_count: number; readonly high_uncertainty_count: number; readonly exam_urgent_count: number;
 };
 
 export type CognitionRankedProbe = {
-  readonly ref: string;
-  readonly concept_ids: readonly string[];
-  readonly mi_bits: number;
-  readonly mi_per_min: number;
-  readonly est_min: number;
-  readonly lane: 'due_urgent' | 'high_uncertainty' | 'fire_maintenance';
-  readonly reason_code: string;
+  readonly ref: string; readonly concept_ids: readonly string[];
+  readonly mi_bits: number; readonly mi_per_min: number; readonly est_min: number;
+  readonly lane: 'due_urgent' | 'high_uncertainty' | 'fire_maintenance'; readonly reason_code: string;
 };
 
 export type CognitionPriorBeliefMeta = {
   readonly priorReason: 'graph' | 'hierarchy' | 'fire' | string;
-  readonly probability?: number;
-  readonly interval?: readonly [number, number];
+  readonly probability?: number; readonly interval?: readonly [number, number];
   readonly basisRefs?: readonly { readonly id: string; readonly rev: number }[];
 };
 
 export type RetentionEstimate =
   | {
-      kind: 'unknown';
-      reason: string;
-      needed?: string;
-      priorBelief?: CognitionPriorBeliefMeta;
-      envPolicy?: CognitionEnvPolicy;
-      anomalies?: readonly CognitionAnomaly[];
-      stoppingSignal?: CognitionStoppingSignal;
+      kind: 'unknown'; reason: string; needed?: string; priorBelief?: CognitionPriorBeliefMeta;
+      envPolicy?: CognitionEnvPolicy; anomalies?: readonly CognitionAnomaly[]; stoppingSignal?: CognitionStoppingSignal;
     }
   | { kind: 'categorical'; expected: 'correct' | 'incorrect'; basis: RetentionObservation['submission'] }
   | {
-      kind: 'probabilistic';
-      expected?: 'correct' | 'incorrect';
-      asOfAt?: string;
-      crossingAt?: string;
-      stabilityDays?: number;
-      probability: number;
-      interval: readonly [number, number];
-      uncertainty: number;
-      effectiveEvidence: number;
-      masteryProb?: number;
-      difficulty?: number;
-      intervalDays?: readonly number[];
-      evidenceRefs?: readonly { ref: string; rev: number }[];
-      envPolicy?: CognitionEnvPolicy;
-      controlState?: CognitionControlState;
-      anomalies?: readonly CognitionAnomaly[];
-      stoppingSignal?: CognitionStoppingSignal;
+      kind: 'probabilistic'; expected?: 'correct' | 'incorrect'; asOfAt?: string; crossingAt?: string;
+      stabilityDays?: number; probability: number; interval: readonly [number, number]; uncertainty: number;
+      effectiveEvidence: number; masteryProb?: number; difficulty?: number; intervalDays?: readonly number[];
+      evidenceRefs?: readonly { ref: string; rev: number }[]; envPolicy?: CognitionEnvPolicy;
+      controlState?: CognitionControlState; anomalies?: readonly CognitionAnomaly[]; stoppingSignal?: CognitionStoppingSignal;
       bucket: { kcId: string; representation: string; context: string; method: string };
       basis: RetentionObservation['submission'] | null;
     };
@@ -148,50 +95,29 @@ export type RetentionMethod = { id: string; version: string; predict(input: Rete
 export type PythonRetentionMethod = { id: string; version: string; engine: 'python'; deriver: string };
 
 type CognitionRow = {
-  state: 'known' | 'unknown';
-  concept_id: string;
-  item_novelty: string;
-  representation: string | null;
-  context: string | null;
-  method: string | null;
+  state: 'known' | 'unknown'; concept_id: string; item_novelty: string;
+  representation: string | null; context: string | null; method: string | null;
   uncertainty: { kind: 'interval'; low: number; high: number } | { kind: 'unknown'; reason: string; needed: string };
   evidence_refs: readonly { ref: string; rev: number }[];
-  mastery_prob?: number;
-  difficulty?: number;
-  interval_days?: readonly number[];
-  r_now?: number;
-  crossing_at?: string;
-  stability_days?: number;
-  effective_evidence?: number;
+  mastery_prob?: number; difficulty?: number; interval_days?: readonly number[];
+  r_now?: number; crossing_at?: string; stability_days?: number; effective_evidence?: number;
 };
 
 export type CognitionBeliefSummary = {
-  readonly kc_id: string;
-  readonly state: 'observed' | 'prior_belief' | 'unknown';
-  readonly reason?: string;
-  readonly needed?: readonly string[];
-  readonly prior_reason?: string;
-  readonly probability?: number;
-  readonly r_now?: number;
-  readonly interval?: readonly [number, number];
+  readonly kc_id: string; readonly state: 'observed' | 'prior_belief' | 'unknown';
+  readonly reason?: string; readonly needed?: readonly string[]; readonly prior_reason?: string;
+  readonly probability?: number; readonly r_now?: number; readonly interval?: readonly [number, number];
   readonly basis_refs?: readonly { readonly id: string; readonly rev: number }[];
-  readonly env_policy?: CognitionEnvPolicy;
-  readonly control_state?: CognitionControlState;
+  readonly env_policy?: CognitionEnvPolicy; readonly control_state?: CognitionControlState;
 };
 
 export type CognitionOutput = {
-  method_version: string;
-  state_vector: readonly CognitionRow[];
-  beliefs_v2?: readonly CognitionBeliefSummary[];
-  anomalies?: readonly CognitionAnomaly[];
-  ranked_probes?: readonly CognitionRankedProbe[];
-  stopping_signal?: CognitionStoppingSignal;
-  stu_mu?: number;
+  method_version: string; state_vector: readonly CognitionRow[];
+  beliefs_v2?: readonly CognitionBeliefSummary[]; anomalies?: readonly CognitionAnomaly[];
+  ranked_probes?: readonly CognitionRankedProbe[]; stopping_signal?: CognitionStoppingSignal; stu_mu?: number;
   prior_bundle?: {
-    readonly version: string;
-    readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
-    readonly content_hash?: string;
-    readonly fallback_reason?: string;
+    readonly version: string; readonly status: 'verified_file' | 'builtin_safe' | 'fallback_builtin_safe';
+    readonly content_hash?: string; readonly fallback_reason?: string;
   };
 };
 
@@ -222,6 +148,20 @@ const AXES = ['kcId', 'representation', 'context', 'method'] as const;
 export function comparableObservation(input: RetentionInput, observation: RetentionObservation) {
   return (observation.novelty ?? 'same-item') === input.target.condition &&
     AXES.every(key => input.target.dimensions?.[key] === observation.dimensions?.[key]);
+}
+
+/** Build an assisted RetentionObservation from a graded workbook correction without fabricating independence. */
+export function correctionRetentionObservation(input: {
+  readonly correction: { readonly id: FactId; readonly rev: Revision };
+  readonly originalAttempt: { readonly id: FactId; readonly rev: Revision };
+  readonly correctedAt: string; readonly admittedAt: Tick;
+  readonly verdict: 'correct' | 'incorrect' | 'unknown'; readonly dimensions?: RetentionDimensions;
+}): RetentionObservation {
+  return {
+    submission: input.correction, submittedAt: input.correctedAt, admittedAt: input.admittedAt,
+    result: input.verdict, novelty: 'same-item', ...(input.dimensions ? { dimensions: input.dimensions } : {}),
+    exposure: { kind: 'exposed', level: 'solution_seen', refs: [input.originalAttempt] },
+  };
 }
 
 export function retentionBucketId(input: RetentionInput) {

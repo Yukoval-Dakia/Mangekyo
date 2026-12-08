@@ -1,78 +1,35 @@
 import {
-  createCommandReadContext,
-  createPropagationHooks,
-  derivationId,
-  factId,
-  isFactUnavailable,
-  listFactIds,
-  parseManifest,
-  readable,
-  readEffectiveDerivation,
-  readLearnerClock,
-  revalidateManifest,
-  snapshotFactReaders,
-  stableId,
-  storeSettledValue,
-  type BusWitness,
-  type CriterionObservationV2,
-  type Db,
-  type DbTransaction,
-  type ExternalSourceCheck,
-  type FactId,
-  type FactSnapshot,
-  type LearnerId,
-  type ManifestInput,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
+  createCommandReadContext, createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
+  readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
+  type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
+  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision,
 } from '../../../kernel/src/host-api.ts';
 import {
-  mapConceptForecastInputs,
-  readConceptAttemptEvidence,
-  type ConceptEvidenceRow,
+  countPaperConceptQuestions, mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '../../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery, withCapturedPaperReview } from '../../../modules/activity/graph-mastery-evidence.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestIssuanceType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
 import { workbookMistakes } from '../../../modules/activity/workbook-assessment-values.ts';
-import {
-  readWorkbookCorrections,
-  sameWorkbookCorrectionAttempt,
-  workbookCorrectionItems,
-} from '../../../modules/activity/workbook-correction.ts';
+import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '../../../modules/activity/workbook-correction.ts';
 import { listWorkbookCorrectionIds } from '../../../modules/activity/workbook-operations.ts';
 import { readWorkbookAttempts } from '../../../modules/activity/workbook-views.ts';
 import { projectPastWorkContrastPairs } from '../../../modules/content/views/archetype-folding.ts';
 import {
-  composeKnowledgeGraphResponse,
-  readAuthorizedKnowledgeGraph,
-  type KnowledgeGraphNodeDraft,
-  type QuestionConceptLink,
+  composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { extractProbabilisticForecastInputs } from '../../../modules/learner/diagnosis-slice.ts';
 import {
-  extractConceptForecastSignals,
-  projectBatchConceptMastery,
-  projectCalibrationSummary,
-  type CalibrationInputRecord,
-  type ConceptMasteryView,
+  extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary,
+  type CalibrationInputRecord, type ConceptMasteryView,
 } from '../../../modules/learner/knowledge-mastery.ts';
 import { eventAttributedKcIds, eventKcPartialScore } from '../../../modules/learner/views/evidence-slice-v2.ts';
 import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
-import {
-  projectWeaknessAndErrorSummary,
-  type ErrorStage,
-  type WeaknessEvidenceRef,
-} from '../../../modules/learner/weakness-error-summary.ts';
+import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '../../../modules/learner/weakness-error-summary.ts';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../../modules/plan/exam-score-forecast.ts';
-import {
-  computeFireCredit,
-  projectFireFreshnessEdges,
-  type SynthesisStepEvidence,
-  type VerifiedPrereqEdge,
-} from '../../../modules/plan/fire-credit.ts';
+import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../../modules/plan/knowledge-graph-motif.ts';
 import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';
 import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
@@ -123,31 +80,40 @@ export async function gatherWeaknessOverview(
           .then(view => ('result' in view ? view.result : undefined))
           .catch(error => (isFactUnavailable(error) ? undefined : Promise.reject(error)))
       : undefined;
-    const byItem = new Map(attempt.paper.questions.map(q => [q.id, q.sourceQuestionRef] as const));
+    const byItem = new Map(attempt.paper.questions.map(q => [q.id, q] as const));
     for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal, appeals)) {
-      const source = byItem.get(entry.questionId);
-      if (source && entry.errorStage) stageByKey.set(`${id}:${source.id}`, { errorStage: entry.errorStage, itemId: entry.questionId });
+      const q = byItem.get(entry.questionId);
+      if (q && entry.errorStage) {
+        stageByKey.set(`${id}:${q.sourceQuestionRef?.id ?? attempt.paperId}`, { errorStage: entry.errorStage, itemId: entry.questionId });
+      }
     }
-    const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => byItem.get(itemId));
+    const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => {
+      const q = byItem.get(itemId);
+      return Boolean(q?.sourceQuestionRef || q?.conceptIds?.length);
+    });
     if (!eligible.length) continue;
     const correctionIds = await listWorkbookCorrectionIds(tx, factId(attempt.paperId), id);
-    const corrected = new Set(
-      (correctionIds.length ? ((await readWorkbookCorrections(correctionIds, input.read, isFactUnavailable)).get(id) ?? []) : [])
-        .filter(saved => sameWorkbookCorrectionAttempt(saved, fact as FactSnapshot))
-        .map(saved => saved.itemId),
-    );
+    const latestCorrectionByItem = new Map<string, { verdict?: string }>();
+    for (const saved of correctionIds.length ? ((await readWorkbookCorrections(correctionIds, input.read, isFactUnavailable)).get(id) ?? []) : []) {
+      if (sameWorkbookCorrectionAttempt(saved, fact as FactSnapshot)) latestCorrectionByItem.set(saved.itemId, saved);
+    }
+    const corrected = new Set([...latestCorrectionByItem].filter(([, s]) => s.verdict !== 'incorrect').map(([k]) => k));
     const counted = new Set<FactId>();
     for (const itemId of eligible) {
       if (corrected.has(itemId)) continue;
-      const source = byItem.get(itemId)!;
-      const byRev = conceptByQuestion.get(factId(source.id));
-      let conceptIds = byRev?.get(source.rev) ?? [];
-      for (const r of byRev?.keys() ?? []) {
-        if (!conceptIds.length && r > source.rev && (await widenedRevOr(input.read, factId(source.id), source.rev, r, isFactUnavailable))) {
-          conceptIds = byRev!.get(r)!;
+      const q = byItem.get(itemId)!;
+      const source = q.sourceQuestionRef;
+      const byRev = source ? conceptByQuestion.get(factId(source.id)) : undefined;
+      let conceptIds = source ? (byRev?.get(source.rev) ?? []) : [];
+      if (source && byRev) {
+        for (const r of byRev.keys()) {
+          if (!conceptIds.length && r > source.rev && (await widenedRevOr(input.read, factId(source.id), source.rev, r, isFactUnavailable))) {
+            conceptIds = byRev.get(r)!;
+          }
         }
       }
-      for (const conceptId of conceptIds) {
+      const allConceptIds = [...new Set([...conceptIds, ...(q.conceptIds ?? [])])];
+      for (const conceptId of allConceptIds) {
         if (!counted.has(conceptId)) {
           counted.add(conceptId);
           uncorrectedByConcept.set(conceptId, (uncorrectedByConcept.get(conceptId) ?? 0) + 1);
@@ -168,11 +134,12 @@ export async function gatherWeaknessOverview(
     errorSamples: input.attemptEvidence.map(row => {
       const staged = stageByKey.get(`${row.submission.id}:${row.questionId}`);
       const paperId = row.basisRefs.find(ref => paperTypes.has(ref.type))?.id ?? paperBySubmission.get(row.submission.id);
+      const itemId = staged?.itemId ?? row.itemId;
       return {
         evidenceRef: {
           id: row.submission.id,
           rev: row.submission.rev,
-          ...(staged?.itemId === undefined ? {} : { itemId: staged.itemId }),
+          ...(itemId === undefined ? {} : { itemId }),
           href: `/papers/${paperId ?? row.submission.id}`,
         },
         occurredAt: row.occurredAt,
@@ -456,70 +423,56 @@ export function openTransparency(
     readAuthorizedRetention(tx, { callerPurpose, maySend: () => true }, externalCheck(tx, callerPurpose, check));
 
   async function readMasterySnapshot(
-    tx: ReadTransaction,
-    use: string,
-    check: ExternalSourceCheck,
-    asOf: string,
-    retentionUse = teachingPurpose,
+    tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse = teachingPurpose,
   ) {
     const readers = snapshotFactReaders(tx);
     const read = gatedReader(tx, readers, use, check);
     const readCtx = { ...createCommandReadContext(tx, use), fact: read.fact };
-    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
+    const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
+    const paperQuestionsByConcept = await countPaperConceptQuestions(tx, readCtx, isFactUnavailable);
+    const linkedQByConcept = new Map<FactId, Set<string>>();
+    for (const link of graphRaw.questionConceptLinks) {
+      const set = linkedQByConcept.get(link.conceptId) ?? linkedQByConcept.set(link.conceptId, new Set()).get(link.conceptId)!;
+      set.add(link.questionId);
+    }
+    const graph = {
+      ...graphRaw,
+      nodes: graphRaw.nodes.map(node => {
+        const extra = paperQuestionsByConcept.get(node.id);
+        if (!extra?.size) return node;
+        const linked = linkedQByConcept.get(node.id);
+        const added = [...extra].filter(k => !linked?.has(k)).length;
+        return added ? { ...node, counts: { ...node.counts, questions: node.counts.questions + added } } : node;
+      }),
+    };
     const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
     const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(tx, readCtx, graph.questionConceptLinks, isFactUnavailable);
     const retention = await readRetention(tx, check, retentionUse);
     const conceptIds = graph.nodes.map(n => n.id);
     const mastery = pulseHost
-      ? (
-          await projectGraphMastery({
-            tx,
-            links: graph.questionConceptLinks,
-            read,
-            python: pulseHost.python,
-            isUnavailable: isFactUnavailable,
-            scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
-            concepts: conceptIds,
-            activeMisconceptionConceptIds: misconceptions,
-            reopen: async (refs: readonly BusWitness[]) => {
-              const opened: BusWitness[] = [];
-              for (const ref of refs) {
-                const f = await read.reopen(ref).catch(() => undefined);
-                if (
-                  f &&
-                  f.ref.id === ref.id &&
-                  f.ref.rev === ref.rev &&
-                  f.accessEpoch === ref.accessEpoch &&
-                  (!ref.type || f.type === ref.type)
-                )
-                  opened.push(ref);
+      ? (await projectGraphMastery({
+          tx, links: graph.questionConceptLinks, read, python: pulseHost.python, isUnavailable: isFactUnavailable,
+          scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
+          concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
+          reopen: async (refs: readonly BusWitness[]) => {
+            const opened: BusWitness[] = [];
+            for (const ref of refs) {
+              const f = await read.reopen(ref).catch(() => undefined);
+              if (f && f.ref.id === ref.id && f.ref.rev === ref.rev && f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {
+                opened.push(ref);
               }
-              return opened;
-            },
-          })
-        ).mastery
+            }
+            return opened;
+          },
+        })).mastery
       : projectBatchConceptMastery({
-          asOf,
-          conceptIds,
-          attempts,
+          asOf, conceptIds, attempts,
           forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
-          incompleteConceptIds,
-          activeMisconceptionConceptIds: misconceptions,
+          incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
         });
     return {
-      readers,
-      read,
-      readCtx,
-      graph,
-      attempts,
-      retention,
-      mastery: await withCapturedPaperReview(
-        tx,
-        { ...readCtx, slot: readCurrentQuestionVerification(tx) },
-        use,
-        graph.questionConceptLinks,
-        mastery,
-      ),
+      readers, read, readCtx, graph, attempts, retention,
+      mastery: await withCapturedPaperReview(tx, { ...readCtx, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery),
     };
   }
 
@@ -569,59 +522,35 @@ export function openTransparency(
           (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * MS_PER_DAY).toISOString());
         const examDecay = projectExamDayDecay(
           dimmedNodes.map(n => ({
-            id: n.id,
-            title: n.title,
-            entityKind: n.entityKind,
-            status: n.mastery.status,
-            retrievability: n.mastery.retrievability,
-            crossingAt: n.crossingAt,
-            stabilityDays: n.stabilityDays,
-            strategicState: n.strategicState,
+            id: n.id, title: n.title, entityKind: n.entityKind, status: n.mastery.status,
+            retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, stabilityDays: n.stabilityDays, strategicState: n.strategicState,
           })),
-          examTargetDate,
-          asOf,
+          examTargetDate, asOf,
         );
         const crossDomainMotifs = projectCrossDomainMotifs(
           dimmedNodes.map(n => ({
-            id: n.id,
-            title: n.title,
-            entityKind: n.entityKind,
-            ...(n.discipline ? { discipline: n.discipline } : {}),
-            notesCount: n.counts.notes,
-            independentCount: n.mastery.independentCount,
-            questionsCount: n.counts.questions,
+            id: n.id, title: n.title, entityKind: n.entityKind, ...(n.discipline ? { discipline: n.discipline } : {}),
+            notesCount: n.counts.notes, independentCount: n.mastery.independentCount, questionsCount: n.counts.questions,
           })),
           base.edges,
         ).motifs;
         const verifiedPrereqEdges: VerifiedPrereqEdge[] = base.edges.map(e => ({
-          edgeId: e.id,
-          fromConceptId: e.fromId,
-          toConceptId: e.toId,
-          kind: e.kind,
-          verified: e.verified,
+          edgeId: e.id, fromConceptId: e.fromId, toConceptId: e.toId, kind: e.kind, verified: e.verified,
         }));
         const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
         const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => ({
-          submissionId: a.submission.id,
-          conceptId: a.conceptId,
+          submissionId: a.submission.id, conceptId: a.conceptId,
           ...(conceptLabels[a.conceptId] ? { conceptLabel: conceptLabels[a.conceptId] } : {}),
-          outcome: a.outcome,
-          stepIds: [a.itemId ?? a.questionId],
+          outcome: a.outcome, stepIds: [a.itemId ?? a.questionId],
           ...(a.scoreNorm !== undefined ? { scoreNorm: a.scoreNorm } : {}),
-          helpLevel:
-            a.exposure === 'independent'
-              ? 'independent'
-              : String(a.helpLevel).includes('solution')
-                ? 'solution_seen'
-                : String(a.helpLevel).includes('hint')
-                  ? 'hinted'
-                  : 'unknown',
+          helpLevel: a.exposure === 'independent' ? 'independent'
+            : String(a.helpLevel).includes('solution') ? 'solution_seen'
+            : String(a.helpLevel).includes('hint') ? 'hinted' : 'unknown',
         }));
         const snapshots = new Map<string, FactSnapshot>();
         for (const id of await listFactIds(tx, {
           types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'],
-          purpose: usePurpose,
-          limit: 512,
+          purpose: usePurpose, limit: 512,
         })) {
           const snap = await readable(() => read.fact(id, { mode: 'following' }));
           if (snap) snapshots.set(snap.ref.id, snap);
@@ -631,18 +560,11 @@ export function openTransparency(
           if (!pastWorkMap.has(a.questionId)) pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
         }
         return {
-          ...base,
-          nodes: dimmedNodes,
-          crossDomainMotifs,
-          fireEdges: projectFireFreshnessEdges(
-            computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }),
-            verifiedPrereqEdges,
-          ),
+          ...base, nodes: dimmedNodes, crossDomainMotifs,
+          fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
           contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap)),
-          examDecay,
-          examTargetDate: examDecay.targetDateIso,
-          calmShieldActive: examDecay.calmShieldActive,
-          calmShieldNotice: examDecay.calmShieldNotice,
+          examDecay, examTargetDate: examDecay.targetDateIso,
+          calmShieldActive: examDecay.calmShieldActive, calmShieldNotice: examDecay.calmShieldNotice,
         };
       });
     },
@@ -650,50 +572,27 @@ export function openTransparency(
     memoryOverview: () =>
       readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const {
-          readers,
-          read: readStorage,
-          readCtx: storageCtx,
-          graph,
-          attempts,
-          retention,
-          mastery,
-        } = await readMasterySnapshot(tx, 'storage', check, asOf);
+        const { readers, read: readStorage, readCtx: storageCtx, graph, attempts, retention, mastery } =
+          await readMasterySnapshot(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
-          asOf,
-          read: storageCtx,
-          attemptEvidence: attempts,
-          nodes: graph.nodes,
-          links: graph.questionConceptLinks,
-          mastery,
+          asOf, read: storageCtx, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
         });
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view as CalibrationInputRecord] : [])),
         );
         const overview = await readMemoryOverview(tx, asOf, {
-          readStorage,
-          readTeaching: gatedReader(tx, readers, teachingPurpose, check),
-          check,
-          calibration,
+          readStorage, readTeaching: gatedReader(tx, readers, teachingPurpose, check), check, calibration,
         });
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          purpose: 'storage',
-          include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
+          purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
         const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
-          tx,
-          snap,
-          mastery,
-          weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId),
-          overview,
+          tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview,
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
         return {
-          ...overview,
-          weaknessSummary,
-          ...projectMetacognitivePatterns({ snap, asOfAt: asOf }),
-          memoryNetwork,
+          ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };
       }),

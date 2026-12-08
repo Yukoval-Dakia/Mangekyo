@@ -236,3 +236,30 @@ export function resolvePaperItemSourceMap(snap: FlowGraphSnapshot, paperId: stri
   }
   return sourceByItem;
 }
+
+export type CorrectionEvidenceLike = {
+  readonly occurredAt: string; readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
+  readonly evidenceKind?: 'attempt' | 'correction';
+  readonly submission: { readonly id: string; readonly rev: number; readonly type: string };
+};
+
+export function summarizeCorrectionMastery(params: {
+  readonly baseStatus: ConceptMasteryStatus; readonly latestIndependentAt: string | null;
+  readonly hasActiveMisconception: boolean; readonly corrections: readonly CorrectionEvidenceLike[]; readonly asOfMs: number;
+}) {
+  const valid = params.corrections
+    .filter(c => (c.evidenceKind === 'correction' || c.submission.type === 'activity.workbookCorrection') &&
+      (c.outcome === 'correct' || c.outcome === 'incorrect' || c.outcome === 'partial') &&
+      Number.isFinite(Date.parse(c.occurredAt)) && Date.parse(c.occurredAt) <= params.asOfMs)
+    .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || compareId(a.submission.id, b.submission.id));
+  const latest = valid.at(-1);
+  if (!latest || params.baseStatus === 'unknown') return { status: params.baseStatus, correctionCount: valid.length, resolvedByCorrection: false };
+  const latestIndepMs = params.latestIndependentAt ? Date.parse(params.latestIndependentAt) : NaN;
+  const afterIndep = !Number.isFinite(latestIndepMs) || Date.parse(latest.occurredAt) >= latestIndepMs;
+  const resolved = params.baseStatus === 'fragile' && !params.hasActiveMisconception && afterIndep && latest.outcome === 'correct';
+  return {
+    status: resolved ? ('fading' as const) : params.baseStatus, correctionCount: valid.length,
+    lastCorrectionAt: latest.occurredAt, latestCorrectionOutcome: latest.outcome as 'correct' | 'incorrect' | 'partial',
+    resolvedByCorrection: resolved,
+  };
+}

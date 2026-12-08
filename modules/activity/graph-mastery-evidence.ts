@@ -2,6 +2,7 @@ import { isFactUnavailable, listFactIds, type BusWitness, type CanonicalEvidence
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
+import { summarizeCorrectionMastery } from '@mangekyo/module-learner/views/mastery';
 import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import type {
   TextbookMasteryEvaluator, TextbookMasteryEvidenceBatch, TextbookMasteryScope,
@@ -55,7 +56,10 @@ export async function withCapturedPaperReview(
   }));
 }
 
-const href = (question: FactId) => `/materials/records/${question}?ref=${encodeURIComponent(JSON.stringify({ v: 1, fact: { id: question, type: 'content.asset' }, anchor: { kind: 'question', itemId: 'question' } }))}`;
+const href = (question: FactId, type?: string) =>
+  type === 'activity.workbookPaper'
+    ? `/papers/${question}`
+    : `/materials/records/${question}?ref=${encodeURIComponent(JSON.stringify({ v: 1, fact: { id: question, type: 'content.asset' }, anchor: { kind: 'question', itemId: 'question' } }))}`;
 const pinnedWitness = async (read: EvidenceRead, ref: { id: FactId; rev: Revision }, mode: BusWitness['mode']) => busWitnessOf(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }), mode);
 
 async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
@@ -64,7 +68,7 @@ async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
     pinnedWitness(read, { id: attempt.questionId, rev: attempt.questionRev }, 'pinned'),
     Promise.all(attempt.basisRefs.map(ref => pinnedWitness(read, ref, 'pinned'))),
   ]);
-  return { submission, question, itemId: attempt.itemId ?? attempt.questionId, href: href(attempt.questionId), recordedAt: attempt.recordedTick, basis: [...basis, question] };
+  return { submission, question, itemId: attempt.itemId ?? attempt.questionId, href: href(attempt.questionId, question.type), recordedAt: attempt.recordedTick, basis: [...basis, question] };
 }
 
 export async function buildGraphMasteryBatch(
@@ -90,7 +94,7 @@ export async function buildGraphMasteryBatch(
     try { anchored.push({ row, anchor: await anchorFor(input.read, row.attempt) }); }
     catch (error) {
       if (!input.isUnavailable(error)) throw error;
-      row.concepts.forEach(id => incomplete.add(id));
+      if (row.attempt.evidenceKind !== 'correction') row.concepts.forEach(id => incomplete.add(id));
     }
   }
   const observations = anchored.map(({ row }) => ({
@@ -134,16 +138,36 @@ export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
     batch,
     graphMasteryEvaluator(input),
   );
-  return { view, mastery: mapGraphConceptMastery(view, evidence.attempts, input.activeMisconceptionConceptIds) };
+  const corrWitnesses = batch.anchors.filter(a => a.submission.type === 'activity.workbookCorrection').map(a => a.submission);
+  const verifiedCorrIds = corrWitnesses.length
+    ? new Set((await input.reopen(corrWitnesses)).map(w => `${w.id}:${w.rev}`))
+    : new Set<string>();
+  const verifiedAttempts = evidence.attempts.filter(
+    a => a.evidenceKind !== 'correction' || verifiedCorrIds.has(`${a.submission.id}:${a.submission.rev}`),
+  );
+  return { view, mastery: mapGraphConceptMastery(view, verifiedAttempts, input.activeMisconceptionConceptIds) };
 }
 
 export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: readonly ConceptEvidenceRow[], activeMisconceptionConceptIds?: ReadonlySet<string>) {
   const types = new Map(attempts.map(a => [`${a.submission.id}:${a.submission.rev}`, a.submission.type]));
   const statuses = { solid: 'steady', fading: 'fading', weak: 'fragile' } as const;
-  return new Map<FactId, KnowledgeGraphMastery>(view.concepts.map(node => [node.conceptId as FactId, {
-    status: node.status === 'unknown' ? 'unknown' as const : activeMisconceptionConceptIds?.has(node.conceptId) ? 'fragile' as const : statuses[node.status],
-    retrievability: node.retrievability, independentCount: node.independentAttempts,
-    basisRefs: node.recentEvidenceRefs.map(ref => ({ id: ref.id, rev: ref.rev, type: types.get(`${ref.id}:${ref.rev}`) ?? posttestSubmissionType })),
-    ...(node.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),
-  }]));
+  const asOfMs = Date.parse(view.asOf);
+  return new Map<FactId, KnowledgeGraphMastery>(view.concepts.map(node => {
+    const hasMisconception = Boolean(activeMisconceptionConceptIds?.has(node.conceptId));
+    const baseStatus = node.status === 'unknown' ? 'unknown' as const : hasMisconception ? 'fragile' as const : statuses[node.status];
+    const conceptCorrections = attempts.filter(a => a.conceptId === node.conceptId && a.evidenceKind === 'correction');
+    const corr = summarizeCorrectionMastery({
+      baseStatus, latestIndependentAt: node.lastEvidenceAt, hasActiveMisconception: hasMisconception,
+      corrections: conceptCorrections, asOfMs: Number.isFinite(asOfMs) ? asOfMs : Date.now(),
+    });
+    const baseRefs = node.recentEvidenceRefs.map(ref => ({ id: ref.id, rev: ref.rev, type: types.get(`${ref.id}:${ref.rev}`) ?? posttestSubmissionType }));
+    const corrRefs = baseStatus === 'unknown' ? [] : conceptCorrections.map(c => c.submission);
+    const seen = new Map([...baseRefs, ...corrRefs].map(r => [`${r.id}:${r.rev}:${r.type}`, r] as const));
+    return [node.conceptId as FactId, {
+      status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
+      ...(corr.correctionCount > 0 && baseStatus !== 'unknown' ? { correctionCount: corr.correctionCount } : {}),
+      ...(corr.lastCorrectionAt && baseStatus !== 'unknown' ? { lastCorrectionAt: corr.lastCorrectionAt } : {}),
+      basisRefs: [...seen.values()], ...(corr.status === 'unknown' ? { reason: 'no-independent-evidence' as const } : {}),
+    }];
+  }));
 }
