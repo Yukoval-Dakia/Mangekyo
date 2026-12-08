@@ -1,45 +1,48 @@
 export type DeskLensSlot = 'companion' | 'reference' | 'backtrace';
-
 export type BacktraceLensPayload = {
-  title: string;
-  conceptId?: string | undefined;
-  conceptTitle?: string | undefined;
-  prompt?: string | undefined;
-  summary?: string | undefined;
-  paperId?: string | undefined;
-  itemId?: string | undefined;
-  attemptId?: string | undefined;
-  mistakeSummary?: string | undefined;
-  anchorText?: string | undefined;
+  title: string; conceptId?: string | undefined; conceptTitle?: string | undefined; prompt?: string | undefined;
+  summary?: string | undefined; paperId?: string | undefined; itemId?: string | undefined; attemptId?: string | undefined;
+  mistakeSummary?: string | undefined; anchorText?: string | undefined;
 };
-
-export type SpoilerShieldState = {
-  active: boolean;
-  label?: string | undefined;
-  reason?: string | undefined;
+export type ScratchAskContext = {
+  readonly route: string; readonly title: string;
+  readonly questionId?: string | undefined; readonly paperId?: string | undefined; readonly blockId?: string | undefined;
 };
-
+export type ScratchAskBounds = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+export type ScratchAskPayload = {
+  readonly id: string; readonly imageDataUrl: string; readonly mimeType: 'image/png' | 'image/svg+xml';
+  readonly cropMode: 'lasso' | 'ink'; readonly strokeCount: number; readonly bounds: ScratchAskBounds;
+  readonly context: ScratchAskContext; readonly userBubble: string; readonly persisted: false;
+};
+export type OpenDeskLensDetail = { readonly slot: DeskLensSlot; readonly backtrace?: BacktraceLensPayload | undefined; readonly scratchAsk?: ScratchAskPayload | undefined };
+export type SpoilerShieldState = { active: boolean; label?: string | undefined; reason?: string | undefined };
 export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
-
-export function openDeskLens(slot: DeskLensSlot, backtrace?: BacktraceLensPayload) {
-  window.dispatchEvent(new CustomEvent<{ slot: DeskLensSlot; backtrace?: BacktraceLensPayload | undefined }>(
-    OPEN_DESK_LENS_EVENT, { detail: { slot, ...(backtrace ? { backtrace } : {}) } },
-  ));
+let pendingScratchAsk: ScratchAskPayload | null = null;
+export function consumePendingScratchAsk(): ScratchAskPayload | null {
+  const next = pendingScratchAsk;
+  pendingScratchAsk = null;
+  return next;
 }
-
-export function setDeskLensSpoilerShield(state: SpoilerShieldState) {
+export const clearPendingScratchAsk = () => { pendingScratchAsk = null; };
+export function openDeskLens(
+  slot: DeskLensSlot,
+  payload?: BacktraceLensPayload | { readonly backtrace?: BacktraceLensPayload | undefined; readonly scratchAsk?: ScratchAskPayload | undefined },
+) {
+  const wrapped = payload && ('scratchAsk' in payload || 'backtrace' in payload)
+    ? (payload as { backtrace?: BacktraceLensPayload; scratchAsk?: ScratchAskPayload })
+    : undefined;
+  const detail: OpenDeskLensDetail = wrapped
+    ? { slot, ...(wrapped.backtrace ? { backtrace: wrapped.backtrace } : {}), ...(wrapped.scratchAsk ? { scratchAsk: wrapped.scratchAsk } : {}) }
+    : { slot, ...(payload ? { backtrace: payload as BacktraceLensPayload } : {}) };
+  if (detail.scratchAsk) pendingScratchAsk = detail.scratchAsk;
+  window.dispatchEvent(new CustomEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT, { detail }));
+}
+export const setDeskLensSpoilerShield = (state: SpoilerShieldState) =>
   window.dispatchEvent(new CustomEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT, { detail: state }));
-}
-
-export function togglePenScratchLayer(open?: boolean) {
-  window.dispatchEvent(new CustomEvent<{ open?: boolean | undefined }>(
-    OPEN_PEN_SCRATCH_EVENT, { detail: { ...(open === undefined ? {} : { open }) } },
-  ));
-}
-
-export function notifyPenScratchState(open: boolean) {
+export const togglePenScratchLayer = (open?: boolean) =>
+  window.dispatchEvent(new CustomEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT, { detail: { ...(open === undefined ? {} : { open }) } }));
+export const notifyPenScratchState = (open: boolean) =>
   window.dispatchEvent(new CustomEvent<{ open: boolean }>(PEN_SCRATCH_STATE_EVENT, { detail: { open } }));
-}

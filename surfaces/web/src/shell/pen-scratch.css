@@ -1,0 +1,9 @@
+.pen-lasso-shape { fill: color-mix(in srgb, var(--primary) 12%, transparent); stroke: var(--primary); stroke-width: 1.8; stroke-dasharray: 6 4; }
+.pen-tool-btn--ask { background: var(--primary); color: var(--on-primary); font-weight: 600; padding-inline: 12px; }
+.pen-tool-btn--ask:hover { filter: brightness(1.06); }
+.pen-scratch-card { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--shape-md); border: 1px solid var(--outline-variant); background: var(--surface-container-low); }
+.pen-scratch-thumb { width: 72px; height: 52px; object-fit: contain; flex: none; border-radius: var(--shape-sm); border: 1px solid var(--outline-variant); background: #fafaf7; }
+.pen-scratch-meta { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; font-size: var(--type-meta); }
+.pen-scratch-title { font-weight: 600; color: var(--on-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pen-scratch-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--on-surface-variant); }
+.pen-scratch-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
