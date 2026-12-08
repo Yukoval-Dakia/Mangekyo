@@ -9,7 +9,7 @@ import {
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
 import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
-import { findFact, hasPurpose, isPlainObject, sourceUseOf } from '../views/parse.ts';
+import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../question-public-capture.ts';
 import { createQuestionWrites, writeQuestion } from '../views/question-writes.ts';
 
@@ -68,8 +68,10 @@ export default defineCommand({
         if (stagedParent && !saved.blocks.some(b => b.body.kind === 'sharedMaterial' && b.body.source.fact.id === stagedParent)) {
           throw new IntakeQuestionConfirmConflict('已保存小题的共用题干与本次确认内容不一致。');
         }
-        if (parent && (questionPrompt(saved) !== questionPrompt(asset) || !saved.basis?.some(s => s.id === material.ref.id))) {
-          throw new IntakeQuestionConfirmConflict('已保存的共用题干与本次确认内容不一致。');
+        const diagram = (question: QuestionAsset) => question.blocks.find(block => block.id === 'diagram')?.body;
+        if (!stagedParent && (questionPrompt(saved) !== questionPrompt(asset) || (parent
+          ? !saved.basis?.some(s => s.id === material.ref.id) : saved.title !== asset.title || !jsonDeepEqual(diagram(saved), diagram(asset))))) {
+          throw new IntakeQuestionConfirmConflict('已保存的题面与本次确认内容不一致，请在题库中更正。');
         }
         if (linked || parent) {
           requirePurpose(existing.purpose, '已有题目');
@@ -120,7 +122,7 @@ export default defineCommand({
         if (item.confirmedAnswer !== undefined) {
           const saved = newQuestions.get(id) ?? questionAsset((await ctx.read.fact(id, { mode: 'following' })).value);
           if (!teaching || saved.assessment_contract) throw new IntakeQuestionConfirmConflict('请使用已授权的题目评分标准。');
-          if (questionPrompt(saved) !== fullPrompt || !saved.basis?.some(s => s.id === material.ref.id)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
+          if (!saved.basis?.some(s => s.id === material.ref.id)) throw new IntakeQuestionConfirmConflict('参考答案与已保存的题面或原件不符。');
           const referenceId = await intakeAnswerReferenceId(id);
           const existing = await find(referenceId);
           const data = intakeAnswerReference({ materialId: material.ref.id, questionId: id, questionRev: use.rev, answer: item.confirmedAnswer });

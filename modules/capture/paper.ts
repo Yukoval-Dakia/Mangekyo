@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, parseTextbookPage, questionAsset, questionPrompt, textbookPageType,
   type AssetReference } from '@mangekyo/module-content/views/asset-contract';
-import { openQuestionForRelease, questionVerificationType } from '@mangekyo/module-content/views/question-release';
+import { openQuestionForRelease, projectPublicCaptureMaterial, questionVerificationType } from '@mangekyo/module-content/views/question-release';
 import {
   assertUnique, captureChoice, captureEpoch, captureId, captureInt as integer, captureObject as object, captureRef, captureText as text,
   compact, opt, paperMarker, sha256, sha256FactId, sha256Hex,
@@ -233,17 +233,9 @@ async function cleanQuestion(read: ReadContext, fact: FactSnapshot, itemId: stri
     await verifyTeachingSource(read, source);
     const anchor = body.source.anchor;
     if (anchor.kind === 'path') throw new Error('共享打印材料须指向材料块或完整原件。');
-    const permitted = new Set<string>();
-    const materials: PdfPrintPiece[] = [];
-    for (const block of sourceEnvelope(source.value).unit.blocks) {
-      if (block.body.layer !== 'material' || (block.parentId !== null && !permitted.has(block.parentId))) continue;
-      permitted.add(block.id);
-      if (anchor.kind === 'block' && block.id !== anchor.blockId) continue;
-      if (block.body.status !== 'known') throw new Error('请先澄清共享打印材料。');
-      materials.push({ blockId: `${itemId}.${id}.${block.id}`, itemId: null, text: block.body.text });
-    }
-    if (!materials.length) throw new Error('找不到共享打印材料。');
-    pieces.push(...materials);
+    const materials = projectPublicCaptureMaterial(sourceEnvelope(source.value), anchor);
+    if (!materials) throw new Error('找不到可用的共享打印材料。');
+    pieces.push(...materials.map(({ blockId, text }) => ({ blockId: `${itemId}.${id}.${blockId}`, itemId: null, text })));
   }
   pieces.push({ blockId: `${itemId}.${question.promptBlockId}`, itemId, text: questionPrompt(question) });
   return pieces;
@@ -665,13 +657,21 @@ function pdfQuestionAnchors(layout: NonNullable<StoredIssuance['pdfSnapshot']>) 
 }
 
 function frozenPdfPages(pages: readonly PrintPage[], layout: NonNullable<StoredIssuance['pdfSnapshot']>): readonly PrintPage[] {
-  const questions = pages.flatMap(page => page.pieces).filter(piece => piece.itemId !== null);
+  const allPieces = pages.flatMap(page => page.pieces);
+  const materialsOf = (pieces: readonly PdfPrintPiece[]) => new Set(pieces.flatMap(piece => piece.pdfMaterials?.map(m => m.blockId) ?? []));
+  const attached = materialsOf(allPieces);
+  const fullMaterials = new Map(allPieces.filter(p => p.itemId === null && !p.continuation).map(p => [p.blockId, p]));
   return layout.pages.map(({ page, slots }) => {
     const onPage = pages.find(row => row.number === page)?.pieces ?? [];
     const itemIds = new Set(slots.map(slot => slot.itemId));
     const matching = new Set(onPage.flatMap(piece => (piece.itemId === null ? [] : [piece.itemId])));
     if (matching.size === itemIds.size && [...matching].every(id => itemIds.has(id))) return { number: page, pieces: onPage };
-    return { number: page, pieces: questions.filter(piece => piece.itemId !== null && itemIds.has(piece.itemId)) };
+    const included = (piece: PdfPrintPiece) => piece.itemId !== null && itemIds.has(piece.itemId);
+    const associated = materialsOf(allPieces.filter(included));
+    const pieces = pages.filter(row => row.pieces.some(included)).flatMap(row => row.pieces.filter(piece => piece.itemId !== null
+      ? included(piece) : associated.has(piece.blockId) || !attached.has(piece.blockId)));
+    const unique = new Map(pieces.map(piece => [piece.blockId, piece.itemId === null ? fullMaterials.get(piece.blockId) ?? piece : piece]));
+    return { number: page, pieces: [...unique.values()] };
   });
 }
 

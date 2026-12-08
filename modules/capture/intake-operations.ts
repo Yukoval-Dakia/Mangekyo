@@ -384,8 +384,7 @@ export function projectIntakeFacts(
   const material = materialFact.schema.parse(materialValue);
   const document = intakeDocument(documentValue);
   if (document.materialId.toString() !== materialId) throw new RequestError(404, '这份材料的交入记录不匹配。');
-  const metadata = projectIntakeMetadata(document, material, documentRev, documentPurpose);
-  return document.learnerNote === undefined ? metadata : { ...metadata, learnerNote: document.learnerNote };
+  return projectIntakeMetadata(document, material, documentRev, documentPurpose);
 }
 const intakeEraseCommands = [
   captureIntakeCommand, correctIntakeCommand, completeCloudIntakeCommand, completeVisionIntakeCommand,

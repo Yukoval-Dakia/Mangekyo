@@ -1,4 +1,5 @@
-import { compact, dedupeBy, isPlainObject } from './views/parse.ts';
+import { compact, dedupeBy, isPlainObject, jsonDeepEqual } from './views/parse.ts';
+import { restoreSelectedBlocks } from './textbook-undo.ts';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from './views/textbook-page.ts';
 
 export const L1_UNDO_WINDOW_MS = 10_000;
@@ -14,6 +15,7 @@ export type ClassroomDistillCandidate = {
 export type L1UndoRecord = {
   readonly undoToken: `undo:classroom-patch:${string}`; readonly pageId: string; readonly appliedAt: string;
   readonly expiresAt: string; readonly previousBlocks: readonly TextbookBlock[]; readonly appliedBlockIds: readonly string[];
+  readonly appliedBlocks: readonly TextbookBlock[];
 };
 export type L2ParkedPatch = {
   readonly patchId: string; readonly pageId: string; readonly targetBlockId: string;
@@ -28,7 +30,7 @@ export type ClassroomPatchResult = {
 };
 export type L1RollbackResult =
   | { readonly ok: true; readonly page: TextbookPage; readonly restoredBlockIds: readonly string[] }
-  | { readonly ok: false; readonly reason: 'invalid_token' | 'expired' };
+  | { readonly ok: false; readonly reason: 'invalid_token' | 'expired' | 'stale_head' };
 
 const insertBlockId = (targetBlockId: string, id: string, newBlockId?: string) => newBlockId?.trim() || `${targetBlockId}-distill-${id}`;
 
@@ -52,57 +54,45 @@ export function distillClassroomBlocks(input: {
 
 export function pruneExpiredParkedPatches(patches: readonly L2ParkedPatch[], nowIso: string) {
   const nowMs = Date.parse(nowIso);
-  const expired = (patch: L2ParkedPatch) => {
-    const expMs = Date.parse(patch.expiresAt);
-    return Number.isFinite(nowMs) && Number.isFinite(expMs) && nowMs >= expMs;
-  };
-  const parked = patches.filter(p => p.status === 'parked');
-  const live = parked.filter(p => !expired(p)).sort((a, b) => Date.parse(b.parkedAt) - Date.parse(a.parkedAt));
+  const { archived = [], expired = [], live = [] } = Object.groupBy(patches, patch => patch.status !== 'parked' ? patch.status
+    : nowMs >= Date.parse(patch.expiresAt) ? 'expired' : 'live');
+  live.sort((a, b) => Date.parse(b.parkedAt) - Date.parse(a.parkedAt));
   return {
-    active: live.slice(0, MAX_L2_PARKED_PER_PAGE) as readonly L2ParkedPatch[],
-    archived: [
-      ...patches.filter(p => p.status === 'archived'),
-      ...parked.filter(expired).map(p => ({ ...p, status: 'archived' as const })),
-      ...live.slice(MAX_L2_PARKED_PER_PAGE).map(p => ({ ...p, status: 'archived' as const })),
-    ] as readonly L2ParkedPatch[],
+    active: live.slice(0, MAX_L2_PARKED_PER_PAGE),
+    archived: [...archived, ...[...expired, ...live.slice(MAX_L2_PARKED_PER_PAGE)].map(p => ({ ...p, status: 'archived' as const }))],
   };
 }
 
-function applySingleCandidateToBlocks(blocks: readonly TextbookBlock[], candidate: ClassroomDistillCandidate): readonly TextbookBlock[] | null {
-  const index = blocks.findIndex(b => b.id === candidate.targetBlockId);
-  if (index < 0) return null;
-  const target = blocks[index]!;
-  const replaceById = (id: string) => blocks.map(b => (b.id === id ? { id: b.id, parentId: b.parentId, body: candidate.body } : b));
-  if (candidate.operation === 'replace') return replaceById(target.id);
-  const newBlockId = insertBlockId(target.id, candidate.id, candidate.newBlockId);
-  if (blocks.some(b => b.id === newBlockId)) return replaceById(newBlockId);
-  return [...blocks.slice(0, index + 1), { id: newBlockId, parentId: target.parentId, body: candidate.body }, ...blocks.slice(index + 1)];
+function applyCandidate(blocks: readonly TextbookBlock[], index: number, id: string, body: TextbookBlockBody): readonly TextbookBlock[] {
+  if (index < 0) return blocks;
+  if (blocks.some(block => block.id === id)) return blocks.map(block => block.id === id ? { ...block, body } : block);
+  return [...blocks.slice(0, index + 1), { id, parentId: blocks[index]!.parentId, body }, ...blocks.slice(index + 1)];
 }
+
+const appliedId = (candidate: ClassroomDistillCandidate) => candidate.operation === 'replace' ? candidate.targetBlockId
+  : insertBlockId(candidate.targetBlockId, candidate.id, candidate.newBlockId);
 
 export function applyClassroomDistillPatch(input: {
   readonly pageId: string; readonly page: TextbookPage; readonly candidates: readonly ClassroomDistillCandidate[];
   readonly stickyBlockIds: ReadonlySet<string> | readonly string[]; readonly existingParked?: readonly L2ParkedPatch[];
   readonly nowIso: string; readonly preExamCalmShield?: boolean;
 }): ClassroomPatchResult {
-  const nowMs = Date.parse(input.nowIso);
-  const baseMs = Number.isFinite(nowMs) ? nowMs : 0;
+  const baseMs = Date.parse(input.nowIso) || 0;
   const prunedExisting = pruneExpiredParkedPatches(input.existingParked ?? [], input.nowIso);
-  if (input.preExamCalmShield) {
-    return { page: input.page, l1Applied: [], l2Parked: [], l2Archived: prunedExisting.archived, skippedBlockIds: [], suppressedByShield: true };
-  }
-  const stickySet = input.stickyBlockIds instanceof Set ? input.stickyBlockIds : new Set<string>(input.stickyBlockIds);
+  const suppressedByShield = input.preExamCalmShield === true;
+  const stickySet = new Set(input.stickyBlockIds);
   let workingBlocks: readonly TextbookBlock[] = input.page.blocks;
   const l1Applied: ClassroomDistillCandidate[] = [];
-  const appliedBlockIds: string[] = [];
   const skippedBlockIds: string[] = [];
   const newlyParked: L2ParkedPatch[] = [];
-  for (const candidate of input.candidates) {
-    if (!workingBlocks.some(b => b.id === candidate.targetBlockId)) {
+  for (const candidate of suppressedByShield ? [] : input.candidates) {
+    const index = workingBlocks.findIndex(b => b.id === candidate.targetBlockId);
+    if (index < 0) {
       skippedBlockIds.push(candidate.targetBlockId);
       continue;
     }
-    const resolvedNewId = candidate.operation === 'insert_after' ? insertBlockId(candidate.targetBlockId, candidate.id, candidate.newBlockId) : undefined;
-    if (stickySet.has(candidate.targetBlockId) || (resolvedNewId !== undefined && stickySet.has(resolvedNewId))) {
+    const id = appliedId(candidate);
+    if (stickySet.has(candidate.targetBlockId) || stickySet.has(id)) {
       newlyParked.push({
         patchId: `l2:${input.pageId}:${candidate.targetBlockId}:${candidate.id}`, pageId: input.pageId, targetBlockId: candidate.targetBlockId,
         candidate, parkedAt: input.nowIso, expiresAt: new Date(baseMs + L2_PARKED_TTL_MS).toISOString(),
@@ -110,21 +100,20 @@ export function applyClassroomDistillPatch(input: {
       });
       continue;
     }
-    const updated = applySingleCandidateToBlocks(workingBlocks, candidate);
-    if (!updated) continue;
-    workingBlocks = updated;
+    workingBlocks = applyCandidate(workingBlocks, index, id, candidate.body);
     l1Applied.push(candidate);
-    appliedBlockIds.push(candidate.operation === 'insert_after' ? (candidate.newBlockId ?? candidate.targetBlockId) : candidate.targetBlockId);
   }
-  const combinedParked = pruneExpiredParkedPatches([...prunedExisting.active, ...newlyParked], input.nowIso);
+  const { active, archived } = pruneExpiredParkedPatches([...prunedExisting.active, ...newlyParked], input.nowIso);
+  const appliedBlockIds = new Set(l1Applied.map(appliedId));
   const l1Undo: L1UndoRecord | undefined = l1Applied.length > 0 ? {
     undoToken: `undo:classroom-patch:${input.pageId}:${l1Applied.map(c => c.id).join('+')}`, pageId: input.pageId,
-    appliedAt: input.nowIso, expiresAt: new Date(baseMs + L1_UNDO_WINDOW_MS).toISOString(), previousBlocks: input.page.blocks, appliedBlockIds,
+    appliedAt: input.nowIso, expiresAt: new Date(baseMs + L1_UNDO_WINDOW_MS).toISOString(), previousBlocks: input.page.blocks,
+    appliedBlockIds: [...appliedBlockIds], appliedBlocks: workingBlocks.filter(block => appliedBlockIds.has(block.id)),
   } : undefined;
   return compact({
     page: l1Applied.length > 0 ? { ...input.page, blocks: workingBlocks } : input.page,
-    l1Applied, l1Undo, l2Parked: combinedParked.active, l2Archived: [...prunedExisting.archived, ...combinedParked.archived],
-    skippedBlockIds, suppressedByShield: false,
+    l1Applied, l1Undo, l2Parked: suppressedByShield ? [] : active, l2Archived: [...prunedExisting.archived, ...archived],
+    skippedBlockIds, suppressedByShield,
   });
 }
 
@@ -132,10 +121,14 @@ export function rollbackClassroomPatchL1(input: {
   readonly page: TextbookPage; readonly undoRecord: L1UndoRecord; readonly undoToken: string; readonly nowIso: string;
 }): L1RollbackResult {
   if (input.undoToken !== input.undoRecord.undoToken) return { ok: false, reason: 'invalid_token' };
-  const nowMs = Date.parse(input.nowIso);
-  const expMs = Date.parse(input.undoRecord.expiresAt);
-  if (!Number.isFinite(nowMs) || !Number.isFinite(expMs) || nowMs > expMs) return { ok: false, reason: 'expired' };
-  return { ok: true, page: { ...input.page, blocks: input.undoRecord.previousBlocks }, restoredBlockIds: input.undoRecord.appliedBlockIds };
+  if (!(Date.parse(input.nowIso) <= Date.parse(input.undoRecord.expiresAt))) return { ok: false, reason: 'expired' };
+  const { page, undoRecord: { appliedBlockIds, appliedBlocks, previousBlocks } } = input;
+  if (appliedBlocks.some(block => !jsonDeepEqual(block, page.blocks.find(current => current.id === block.id))) ||
+      page.movedBlocks?.some(move => appliedBlockIds.includes(move.blockId))) return { ok: false, reason: 'stale_head' };
+  const restored = restoreSelectedBlocks(page, { blocks: previousBlocks }, appliedBlockIds, []);
+  const retained = new Set(restored.blocks.map(block => block.id));
+  if (restored.blocks.some(block => block.parentId !== null && !retained.has(block.parentId))) return { ok: false, reason: 'stale_head' };
+  return { ok: true, page: restored, restoredBlockIds: appliedBlockIds };
 }
 
 export function resolveParkedPatch(input: {
@@ -144,8 +137,12 @@ export function resolveParkedPatch(input: {
 }): { readonly page: TextbookPage; readonly parked: readonly L2ParkedPatch[]; readonly resolved?: L2ParkedPatch } {
   const target = input.parked.find(item => item.patchId === input.patchId && item.status === 'parked');
   if (!target) return { page: input.page, parked: input.parked };
+  const { candidate } = target;
+  const blocks = input.page.blocks;
+  const updated = input.decision === 'accept' ? applyCandidate(blocks,
+    blocks.findIndex(block => block.id === candidate.targetBlockId), appliedId(candidate), candidate.body) : blocks;
   return {
-    page: input.decision === 'accept' ? { ...input.page, blocks: applySingleCandidateToBlocks(input.page.blocks, target.candidate) ?? input.page.blocks } : input.page,
+    page: updated === blocks ? input.page : { ...input.page, blocks: updated },
     parked: input.parked.filter(item => item.patchId !== target.patchId),
     resolved: { ...target, status: input.decision === 'accept' ? 'accepted' : 'dismissed' },
   };
