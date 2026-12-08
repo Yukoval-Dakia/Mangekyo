@@ -45,7 +45,9 @@ studioPgTest('grades written numeric answers and Python template slots through t
     await seedStudioFact(tx, tick, paperId, workbookPaperType, paper, ['storage', 'teaching', workbookAssessmentPurpose]);
   }));
 
-  const assessment = openWorkbookAssessment(db, { runCodeSandbox });
+  const assessment = openWorkbookAssessment(db, {
+    runCodeSandbox: req => runCodeSandbox({ ...req, allowUnsafeProcessMode: true }),
+  });
   const studio = await startStudioHttp(db, { workbook: openWorkbook(db, activity, { assessment }) });
   const api = studioJsonApi<Record<string, unknown>>(studio.origin, { strict: true });
   try {
