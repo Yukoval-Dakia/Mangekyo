@@ -333,7 +333,11 @@ export function planToday(input: TodayInput) {
     (r): r is Extract<PlanRule, { kind: 'session' }> =>
       r.kind === 'session' && r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now),
   );
-  const resting = rules.some(r => (r.kind === 'rest' || r.kind === 'exception') && r.date === day);
+  const weekday = new Date(day).getUTCDay();
+  const resting = rules.some(
+    r => ((r.kind === 'rest' || r.kind === 'exception') && r.date === day) || (r.kind === 'rest_weekday' && r.weekday === weekday),
+  );
+  const dailyBudgets = rules.filter((r): r is Extract<PlanRule, { kind: 'daily_budget' }> => r.kind === 'daily_budget');
   const stormActive = activeStormRule(rules, day) !== null;
   const roamActive = input.roamMode === true || rules.some(r => r.kind === 'roam' && r.date === day);
   const activeRecipe = rules.findLast((r): r is Extract<PlanRule, { kind: 'recipe' }> => r.kind === 'recipe')?.recipe ?? null;
@@ -344,7 +348,8 @@ export function planToday(input: TodayInput) {
   const deepAssumed = duration === '30min+' ? 60 : duration === '45min+' ? 90 : null;
   const adhocWindow = input.duration !== undefined && rawWindowTotal === 0 && !resting && !stormActive;
   const windows = adhocWindow ? [presetCap ?? Math.max(deepAssumed ?? presetMinutes ?? 30, 1440 - minute)] : rawWindows;
-  const hasTimeRule = sessions.length > 0 || rules.some(r => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
+  const hasTimeRule =
+    sessions.length > 0 || dailyBudgets.length > 0 || rules.some(r => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
   const assumedMinutes =
     input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? (deepAssumed ?? presetMinutes ?? 15) : null;
   const budgetBasis = stormActive
@@ -359,6 +364,7 @@ export function planToday(input: TodayInput) {
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
     ...sessions.map(s => s.minutes),
+    ...dailyBudgets.map(b => b.minutes),
     windows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
     activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,

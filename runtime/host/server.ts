@@ -407,9 +407,9 @@ async function runWorkerLoop(signal: AbortSignal) {
   const coordinator = Object.assign(
     (async (request, sig) => {
       const decision = await research.advance(request, sig);
-      if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive()) {
+      if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive() && (await maintenance.shouldAutoDispatch())) {
         void durableJobs
-          .start('research_maintenance', { requestId: `auto-maint-${Math.floor(Date.now() / (15 * 60_000))}`, force: false })
+          .start('research_maintenance', { requestId: `auto-maint-${Math.floor(Date.now() / (30 * 60_000))}`, force: false })
           .catch(() => undefined);
       }
       return decision;

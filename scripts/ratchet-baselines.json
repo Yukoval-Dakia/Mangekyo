@@ -34,7 +34,7 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39415,
+    "runtimeTotal": 39410,
     "surfacesShared": 1501,
     "surfacesWeb": 54111,
     "surfacesWebFileMax": 1650,
@@ -45,17 +45,17 @@
       "companion": 5965,
       "content": 12433,
       "learner": 10963,
-      "plan": 8086
+      "plan": 8019
     },
     "executors": {
       "agent-platform": 2642,
       "code-sandbox": 1001,
       "connectors": 2006,
       "document-extraction": 3482,
-      "llm-transport": 3082,
+      "llm-transport": 3071,
       "memory-engine": 1757,
       "python-deriver": 968,
-      "teaching": 9642,
+      "teaching": 9598,
       "temporal": 1503
     }
   },

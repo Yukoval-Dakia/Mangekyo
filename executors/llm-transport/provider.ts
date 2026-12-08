@@ -86,12 +86,11 @@ export const teachingProfile: Readonly<TeachingProfile> = resolveDefaultTeaching
 export function resolveModelAliases(raw: string | undefined = process.env.MANGEKYO_MODEL_ALIASES): ModelAliasMap {
   const map = new Map<string, Set<string>>();
   const add = (canonical: string, alias: string) => {
-    const c = canonical.trim();
-    const a = alias.trim();
+    const c = canonical.trim(), a = alias.trim();
     if (!c || !a) return;
-    let set = map.get(c);
-    if (!set) map.set(c, (set = new Set()));
+    const set = map.get(c) ?? new Set<string>();
     set.add(a);
+    map.set(c, set);
   };
   const trimmed = raw?.trim();
   if (!trimmed) return map;
@@ -101,15 +100,15 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
       if (isRecord(parsed)) {
         for (const [k, v] of Object.entries(parsed)) {
           if (typeof v === 'string') add(v, k);
-          else if (Array.isArray(v)) v.forEach(e => { if (typeof e === 'string') add(k, e); });
+          else if (Array.isArray(v)) v.forEach(e => typeof e === 'string' && add(k, e));
         }
       }
     } catch { /* ignore malformed alias map */ }
     return map;
   }
-  for (const segment of trimmed.split(';')) {
-    const eq = segment.indexOf('=');
-    if (eq > 0) segment.slice(eq + 1).split(',').forEach(alias => add(segment.slice(0, eq), alias));
+  for (const seg of trimmed.split(';')) {
+    const eq = seg.indexOf('=');
+    if (eq > 0) seg.slice(eq + 1).split(',').forEach(alias => add(seg.slice(0, eq), alias));
   }
   return map;
 }
@@ -164,16 +163,19 @@ export function providerEndpoint(provider: TeachingProvider): string {
   return url.href;
 }
 
+const routedModelAlias = /^(?:auto|group|route|router)\//i;
+const normalizeModelToken = (value: string) => value.toLowerCase().replace(/[._]/g, '-');
+
 function sameModelFamily(reported: string, requested: string): boolean {
-  if (reported === requested) return true;
-  const requestedNs = requested.slice(0, requested.lastIndexOf('/') + 1);
-  const reportedNs = reported.slice(0, reported.lastIndexOf('/') + 1);
-  if (requestedNs && reportedNs && reportedNs !== requestedNs) return false;
-  const name = reported.slice(reportedNs.length);
-  const alias = requested.slice(requestedNs.length);
-  if (name === alias) return true;
-  const family = alias.replace(/-latest$/i, '');
-  return !/-\d{4}-?\d{2}-?\d{2}$/i.test(alias) && name.startsWith(family) && versionSuffix.test(name.slice(family.length));
+  if (reported === requested || routedModelAlias.test(requested) || /(?:^|\/)auto$/i.test(requested)) return true;
+  const name = normalizeModelToken(reported.slice(reported.lastIndexOf('/') + 1));
+  const match = (alias: string) => {
+    if (name === alias) return true;
+    const family = alias.replace(/-latest$/i, '');
+    return !/-\d{4}-?\d{2}-?\d{2}$/i.test(alias) && name.startsWith(family) && versionSuffix.test(name.slice(family.length));
+  };
+  return match(normalizeModelToken(requested.slice(requested.lastIndexOf('/') + 1)))
+    || match(normalizeModelToken(requested.replace(/\//g, '-')));
 }
 
 export function verifyTeachingModel(
@@ -351,48 +353,35 @@ export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProv
   let parsed: Record<string, unknown>;
   try {
     const value: unknown = JSON.parse(body);
-    if (!isRecord(value)) return body;
+    if (!isRecord(value) || !Array.isArray(value.messages)) return body;
     parsed = value;
   } catch {
     return body;
   }
-  if (!Array.isArray(parsed.messages)) return body;
-  const messages = parsed.messages.filter(isRecord);
-  if (messages.length !== parsed.messages.length) return body;
-
-  const staticSystems: Record<string, unknown>[] = [];
-  const dynamicSystems: Record<string, unknown>[] = [];
-  const conversation: Record<string, unknown>[] = [];
+  const messages = (parsed.messages as unknown[]).filter(isRecord);
+  if (messages.length !== (parsed.messages as unknown[]).length) return body;
+  const staticSystems: Record<string, unknown>[] = [], dynamicSystems: Record<string, unknown>[] = [], conversation: Record<string, unknown>[] = [];
   for (const message of messages) {
     const dynamic = message.role === 'system' && message.cache === 'dynamic';
     const { cache: _cache, ...wire } = message;
-    if (wire.role !== 'system') conversation.push(wire);
-    else if (dynamic) dynamicSystems.push(wire);
-    else staticSystems.push(wire);
+    (wire.role !== 'system' ? conversation : dynamic ? dynamicSystems : staticSystems).push(wire);
   }
-  const dynamicTexts = dynamicSystems
-    .map(m => m.content)
-    .filter((c): c is string => typeof c === 'string' && c.trim().length > 0);
+  const joinText = (list: readonly Record<string, unknown>[]) =>
+    list.map(m => m.content).filter((c): c is string => typeof c === 'string' && c.trim().length > 0).join('\n\n');
+  const dynamicText = joinText(dynamicSystems);
   const ordered: Record<string, unknown>[] = [...staticSystems, ...conversation];
-  if (dynamicTexts.length) {
-    const dynamicText = dynamicTexts.join('\n\n');
-    const lastUser = conversation.findLast(message => message.role === 'user');
-    if (!lastUser) {
-      ordered.splice(staticSystems.length, 0, ...dynamicSystems);
-    } else if (conversation.at(-1)?.role === 'tool') {
+  if (dynamicText) {
+    const lastUser = conversation.findLast(m => m.role === 'user');
+    if (!lastUser) ordered.splice(staticSystems.length, 0, ...dynamicSystems);
+    else if (conversation.at(-1)?.role === 'tool') {
       lastUser.content = typeof lastUser.content === 'string'
         ? `${lastUser.content}\n\n${dynamicText}`
         : Array.isArray(lastUser.content)
           ? [...lastUser.content, { type: 'text', text: dynamicText }]
           : dynamicText;
-    } else {
-      ordered.push({ role: 'user', content: dynamicText });
-    }
+    } else ordered.push({ role: 'user', content: dynamicText });
   }
-  const staticPrefix = staticSystems
-    .map(message => message.content)
-    .filter((c): c is string => typeof c === 'string')
-    .join('\n\n');
+  const staticPrefix = joinText(staticSystems);
   const out: Record<string, unknown> = { ...parsed, messages: ordered };
   delete out.cache_ttl;
   if (out.prompt_cache_key === undefined && staticPrefix.length >= 256 && provider?.capabilities?.supportsPromptCaching !== false) {

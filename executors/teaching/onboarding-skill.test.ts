@@ -41,4 +41,27 @@ describe('onboarding-skill', () => {
     const badTransport: CompletionTransport = async () => ({ model: 'gpt-4o', content: 'not json' });
     await expect(runOnboardingSkill(parseOnboardingInput({ profileText: '高二物理期中' }, '2026-12-01', 'Asia/Shanghai'), { provider, transport: badTransport })).rejects.toThrow('JSON');
   });
+
+  it('extracts Zhejiang 技术 subjects, exam dates, and weekly rest days without truncating 200-char goals (MAN-71)', async () => {
+    const profile = '我是浙江高二选考物理、化学、技术的学生，2026年12月9日高二月考，每周六彻底休息不安排学习任务，每天学习60分钟。';
+    const manual = buildManualOnboardingPlan(parseOnboardingInput({ profileText: profile, mode: 'offline_manual' }, '2026-11-08', 'Asia/Shanghai'));
+    expect(manual.disciplines.map(d => d.title)).toEqual(['物理', '化学', '技术']);
+    expect(manual.exams).toEqual([{ title: '高二月考', date: '2026-12-09', subjects: ['物理', '化学', '技术'] }]);
+    expect(manual.restWeekdays).toEqual([6]);
+
+    const longGoal = '面向2026年12月9日浙江高二月考，在每日60分钟、周六休整节奏下攻克电磁感应方向判据、化学平衡移动与Python算法追踪，形成可独立复测验证的完整备考闭环，确保三大选考科目稳步提升并无盲区。';
+    const llmTransport: CompletionTransport = async () => ({
+      model: 'gpt-4o',
+      content: JSON.stringify({
+        goalText: longGoal, campaign: 'steady', dailyMinutes: 60, companionMemo: '物化技',
+        disciplines: [{ key: 'd0', title: '物理', learningScope: '电磁感应', mastery: '稳定', assessment: ['小测'], boundaries: [] }],
+        concepts: [{ key: 'c0', subject: '物理', title: '楞次定律', summary: '阻碍变化', semesterTag: '高二上' }],
+        edges: [], starterQuestions: [], honestyNote: '估算',
+      }),
+    });
+    const res = await runOnboardingSkill(parseOnboardingInput({ profileText: profile }, '2026-11-08', 'Asia/Shanghai'), { provider, transport: llmTransport });
+    expect(res.plan.goalText).toBe(longGoal);
+    expect(res.plan.exams?.[0]?.date).toBe('2026-12-09');
+    expect(res.plan.restWeekdays).toEqual([6]);
+  });
 });

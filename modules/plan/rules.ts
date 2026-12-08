@@ -11,7 +11,9 @@ export type PlanRule =
   | { kind: 'schoolwork'; date: string; minutes: number; topic: string }
   | { kind: 'progress'; topic: string; stage: 'current' | 'preview' }
   | { kind: 'window'; weekday: number | null; start: number; end: number }
+  | { kind: 'daily_budget'; minutes: number }
   | { kind: 'exception' | 'rest'; date: string }
+  | { kind: 'rest_weekday'; weekday: number }
   | { kind: 'session'; date: string; expiresAt: string; minutes: number; condition: 'time' | 'tired' | 'anxious' }
   | { kind: 'lock'; date: string; activityId: string; warmup?: WarmupLock }
   | { kind: 'defer'; until: string; activityId: string }
@@ -92,6 +94,10 @@ export function planRule(input: unknown): PlanRule {
       const start = integer(r.start, 0, 1439);
       return { kind: r.kind, weekday: r.weekday === null ? null : integer(r.weekday, 0, 6), start, end: integer(r.end, start + 1, 1440) };
     }
+    case 'daily_budget':
+      return { kind: r.kind, minutes: integer(r.minutes, 1, 720) };
+    case 'rest_weekday':
+      return { kind: r.kind, weekday: integer(r.weekday, 0, 6) };
     case 'session': {
       const ruleDate = date(r.date);
       const expiresAt = instant(r.expiresAt);

@@ -6,6 +6,8 @@ export const DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS = 30 * 60_000;
 const IDLE_MAX_COOLDOWN_MS = 24 * 60 * 60_000;
 const MAX_IDLE_RUNS_PER_DAY = 4;
 const MAX_CONSECUTIVE_IDLE_RUNS = 2;
+const MAX_RUNS_PER_DAY = 6;
+const FAILURE_BASE_COOLDOWN_MS = 10 * 60_000;
 const MAX_CONCEPTS = 16;
 const MAX_SIGNALS = 10;
 const MAX_EDGE_PROPOSALS = 3;
@@ -44,13 +46,13 @@ export type MaintenanceBuildInput = {
   readonly latestSignalTick?: string | bigint | null; readonly lastTrigger?: MaintenanceTrigger | null;
   readonly lastBasisDigest?: string | null; readonly zeroOutputStreak?: number;
   readonly lastFailureCode?: string | null; readonly eventTrigger?: MaintenanceEventTrigger | null;
-  readonly consecutiveIdleRuns?: number; readonly idleRunsToday?: number;
+  readonly consecutiveIdleRuns?: number; readonly idleRunsToday?: number; readonly runsToday?: number;
   readonly concepts: readonly MaintenanceConceptInput[]; readonly edges: readonly MaintenanceEdgeInput[];
   readonly recentSignals: readonly MaintenanceSignalInput[]; readonly textbookPages?: readonly MaintenanceTextbookPageInput[];
 };
 export type MaintenanceContextOptions = {
   readonly minIntervalMs?: number; readonly idleCooldownMs?: number; readonly idleMaxCooldownMs?: number;
-  readonly maxIdleRunsPerDay?: number; readonly maxConsecutiveIdleRuns?: number;
+  readonly maxIdleRunsPerDay?: number; readonly maxConsecutiveIdleRuns?: number; readonly maxRunsPerDay?: number;
   readonly maxConcepts?: number; readonly maxSignals?: number; readonly force?: boolean;
 };
 export type MaintenanceContext = {
@@ -250,7 +252,7 @@ export function extractMaintenanceInputFromFlow(
         ...(accessEpoch ? { accessEpoch } : {}),
         title: flow.identity.title,
         ...(summary ? { summary } : {}),
-        masteryLevel: 'unknown',
+        masteryLevel: flow.mastery.level,
         attemptCount: flow.attempts.length,
         errorStages,
         linkedQuestionCount,
@@ -512,24 +514,39 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   const basisDigest = computeMaintenanceBasisDigest(input);
   const zeroStreak = nonNegInt(input.zeroOutputStreak);
   const sameBasis = Boolean(input.lastBasisDigest) && basisDigest === input.lastBasisDigest;
+  const maxRunsPerDay = Math.max(1, Math.floor(cap(options.maxRunsPerDay, MAX_RUNS_PER_DAY)));
+  if (!options.force && nonNegInt(input.runsToday) >= maxRunsPerDay) return null;
   if (!options.force && sameBasis && zeroStreak >= CIRCUIT_BREAKER_STRIKES) return null;
 
-  const effectiveMinInterval =
-    !options.force && sameBasis && zeroStreak > 0 ? minIntervalMs * 2 ** Math.min(zeroStreak, CIRCUIT_BREAKER_STRIKES - 1) : minIntervalMs;
+  const hasSameBasisFailure = !options.force && sameBasis && Boolean(input.lastFailureCode);
+  const failureCooldownMs = hasSameBasisFailure
+    ? Math.min(maxIdle, FAILURE_BASE_COOLDOWN_MS * 2 ** Math.min(Math.max(0, zeroStreak - 1), 5))
+    : 0;
+  const effectiveMinInterval = Math.max(
+    !options.force && sameBasis && zeroStreak > 0 ? minIntervalMs * 2 ** Math.min(zeroStreak, CIRCUIT_BREAKER_STRIKES - 1) : minIntervalMs,
+    failureCooldownMs,
+  );
   const immediateBootstrap =
-    input.eventTrigger === 'goal_established' && input.textbookTarget?.reason === 'goal' && !(sameBasis && zeroStreak > 0);
+    input.eventTrigger === 'goal_established' &&
+    input.textbookTarget?.reason === 'goal' &&
+    !(sameBasis && (zeroStreak > 0 || Boolean(input.lastFailureCode)));
   const immediateEvent = Boolean(input.eventTrigger) && !sameBasis && (hasNewHighSignal || Boolean(input.textbookTarget));
 
   let trigger: MaintenanceTrigger | null = null;
   if (input.textbookTarget?.reason === 'goal' && (immediateBootstrap || elapsedMs >= effectiveMinInterval))
     trigger = 'empty_textbook_bootstrap';
-  else if ((hasNewHighSignal || input.textbookTarget) && (immediateEvent || elapsedMs >= effectiveMinInterval)) trigger = 'new_signal';
-  else if (elapsedMs >= idleCooldownMs && hasBacklog && idleAllowed) trigger = 'idle_cruise';
+  else if ((hasNewHighSignal || (input.textbookTarget && !sameBasis)) && (immediateEvent || elapsedMs >= effectiveMinInterval))
+    trigger = 'new_signal';
+  else if (elapsedMs >= Math.max(idleCooldownMs, failureCooldownMs) && hasBacklog && idleAllowed) trigger = 'idle_cruise';
   if (!trigger && options.force === true) trigger = 'idle_cruise';
   if (!trigger) return null;
 
   const maxConcepts = Math.max(1, Math.min(32, cap(options.maxConcepts, MAX_CONCEPTS)));
   const maxSignals = Math.max(1, Math.min(20, cap(options.maxSignals, MAX_SIGNALS)));
+  const compareBigInt = (a: string | undefined, b: string | undefined) => {
+    const diff = toBigIntTick(b) - toBigIntTick(a);
+    return diff > 0n ? 1 : diff < 0n ? -1 : 0;
+  };
   const targetConcepts = input.textbookTarget?.conceptIds;
   const selectedConcepts: MaintenanceContextConcept[] = [...allConcepts]
     .sort(
@@ -541,21 +558,13 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
         Number((degree.get(b.id) ?? 0) === 0) - Number((degree.get(a.id) ?? 0) === 0) ||
         Number(!b.summary) - Number(!a.summary) ||
         b.attemptCount - a.attemptCount ||
-        (toBigIntTick(b.updatedTick) > toBigIntTick(a.updatedTick)
-          ? 1
-          : toBigIntTick(b.updatedTick) < toBigIntTick(a.updatedTick)
-            ? -1
-            : 0) ||
+        compareBigInt(a.updatedTick, b.updatedTick) ||
         a.id.localeCompare(b.id),
     )
     .slice(0, maxConcepts)
     .map(c => ({
-      id: c.id,
-      title: c.title,
-      ...(c.summary ? { summary: c.summary } : {}),
-      masteryLevel: c.masteryLevel,
-      attemptCount: c.attemptCount,
-      errorStages: c.errorStages,
+      id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}),
+      masteryLevel: c.masteryLevel, attemptCount: c.attemptCount, errorStages: c.errorStages,
       ...(c.linkedQuestionCount !== undefined ? { linkedQuestionCount: Math.max(0, Math.floor(c.linkedQuestionCount)) } : {}),
     }));
   const selectedIds = new Set(selectedConcepts.map(c => c.id));
@@ -567,25 +576,17 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   const seenSig = new Set<string>();
   const normSignals: MaintenanceSignalInput[] = [];
   for (const raw of input.recentSignals) {
-    const id = cleanBounded(raw.id, 128),
-      title = cleanBounded(raw.title, 120),
-      excerpt = cleanBounded(raw.excerpt, 240);
+    const id = cleanBounded(raw.id, 128), title = cleanBounded(raw.title, 120), excerpt = cleanBounded(raw.excerpt, 240);
     if (!id || (!title && !excerpt) || seenSig.has(`${raw.kind}:${id}`)) continue;
     seenSig.add(`${raw.kind}:${id}`);
-    normSignals.push({
-      id,
-      kind: raw.kind,
-      title: title || excerpt.slice(0, 48),
-      excerpt: excerpt || title,
-      ...(raw.tick ? { tick: raw.tick } : {}),
-    });
+    normSignals.push({ id, kind: raw.kind, title: title || excerpt.slice(0, 48), excerpt: excerpt || title, ...(raw.tick ? { tick: raw.tick } : {}) });
   }
   const targetSources = input.textbookTarget?.sourceIds;
   const selectedSignals = normSignals
     .sort(
       (a, b) =>
         Number(Boolean(targetSources?.includes(b.id))) - Number(Boolean(targetSources?.includes(a.id))) ||
-        (toBigIntTick(b.tick) > toBigIntTick(a.tick) ? 1 : toBigIntTick(b.tick) < toBigIntTick(a.tick) ? -1 : 0) ||
+        compareBigInt(a.tick, b.tick) ||
         (SIGNAL_PRIORITY[b.kind] ?? 0) - (SIGNAL_PRIORITY[a.kind] ?? 0) ||
         a.id.localeCompare(b.id),
     )
@@ -594,19 +595,12 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
 
   return {
     currentDate: cleanBounded(input.currentDate, 32) || '1970-01-01',
-    trigger,
-    basisDigest,
+    trigger, basisDigest,
     ...(input.eventTrigger ? { eventTrigger: input.eventTrigger } : {}),
     ...(input.textbookTarget ? { textbookTarget: input.textbookTarget } : {}),
-    concepts: selectedConcepts,
-    edges: selectedEdges,
-    recentSignals: selectedSignals,
+    concepts: selectedConcepts, edges: selectedEdges, recentSignals: selectedSignals,
     ...(normalizedPages.length > 0
-      ? {
-          textbookPages: normalizedPages
-            .slice(0, 12)
-            .map(({ id, title, excerpt, conceptIds }) => ({ id, title, ...(excerpt ? { excerpt } : {}), conceptIds })),
-        }
+      ? { textbookPages: normalizedPages.slice(0, 12).map(({ id, title, excerpt, conceptIds }) => ({ id, title, ...(excerpt ? { excerpt } : {}), conceptIds })) }
       : {}),
   };
 }
@@ -626,14 +620,8 @@ export function planMaintenanceActions(
       : undefined;
   if (!proposal.shouldAct && !bootstrapTarget) {
     return {
-      shouldAct: false,
-      rationale,
-      edgeProposals: [],
-      prepNote: null,
-      textbookUpdates: [],
-      textbookCreations: [],
-      questionDrafts: [],
-      rejectedCount: 0,
+      shouldAct: false, rationale, edgeProposals: [], prepNote: null,
+      textbookUpdates: [], textbookCreations: [], questionDrafts: [], rejectedCount: 0,
     };
   }
 
@@ -647,42 +635,24 @@ export function planMaintenanceActions(
   const edgeProposals: PlannedKnowledgeEdgeProposal[] = [];
   const plannedEdges = new Set<string>();
   for (const raw of proposal.suggestedEdges ?? []) {
-    const fromId = cleanBounded(raw.fromId, 128),
-      toId = cleanBounded(raw.toId, 128),
-      kind = raw.kind;
+    const fromId = cleanBounded(raw.fromId, 128), toId = cleanBounded(raw.toId, 128), kind = raw.kind;
     const sig = `${fromId}\0${toId}\0${kind}`;
-    if (
-      !fromId ||
-      !toId ||
-      fromId === toId ||
-      !conceptById.has(fromId) ||
-      !conceptById.has(toId) ||
-      !VALID_EDGE_KINDS.has(kind) ||
-      existingEdges.has(sig) ||
-      plannedEdges.has(sig) ||
-      edgeProposals.length >= maxEdges
-    ) {
+    if (!fromId || !toId || fromId === toId || !conceptById.has(fromId) || !conceptById.has(toId)
+      || !VALID_EDGE_KINDS.has(kind) || existingEdges.has(sig) || plannedEdges.has(sig) || edgeProposals.length >= maxEdges) {
       rejectedCount += 1;
       continue;
     }
     plannedEdges.add(sig);
-    const fromUse = useOf(fromId),
-      toUse = useOf(toId);
+    const fromUse = useOf(fromId), toUse = useOf(toId);
     const edgeRationale = cleanBounded(raw.rationale, 320) || '后台知识图谱巡航建议关系';
     edgeProposals.push({
-      commandType: 'content.createKnowledgeEdge',
-      dedupKey: `maintenance-edge:${fromId}:${toId}:${kind}`,
-      fromId,
-      toId,
-      kind,
-      rationale: edgeRationale,
+      commandType: 'content.createKnowledgeEdge', dedupKey: `maintenance-edge:${fromId}:${toId}:${kind}`,
+      fromId, toId, kind, rationale: edgeRationale,
       payload: {
         purpose,
         edge: {
-          kind,
-          scope: edgeRationale,
-          from: { kind: 'concept', sourceUse: fromUse },
-          to: { kind: 'concept', sourceUse: toUse },
+          kind, scope: edgeRationale,
+          from: { kind: 'concept', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse },
           sourceUses: [fromUse, toUse],
         },
       },
@@ -696,25 +666,15 @@ export function planMaintenanceActions(
     const seenFocus = new Set<string>();
     for (const rawId of rawNote.focusConceptIds ?? []) {
       const id = cleanBounded(rawId, 128);
-      if (!id || !conceptById.has(id)) {
-        rejectedCount += 1;
-        continue;
-      }
-      if (!seenFocus.has(id) && validFocus.length < 6) {
-        seenFocus.add(id);
-        validFocus.push(id);
-      }
+      if (!id || !conceptById.has(id)) { rejectedCount += 1; continue; }
+      if (!seenFocus.has(id) && validFocus.length < 6) { seenFocus.add(id); validFocus.push(id); }
     }
-    const title = cleanBounded(rawNote.title, 120),
-      summary = cleanBounded(rawNote.summary, 600);
+    const title = cleanBounded(rawNote.title, 120), summary = cleanBounded(rawNote.summary, 600);
     if (validFocus.length > 0 && title && summary) {
       const sortedFocus = [...validFocus].sort((a, b) => a.localeCompare(b));
       prepNote = {
-        dedupKey: `maintenance-prep:${context.currentDate}:${sortedFocus.join(',')}`,
-        title,
-        focusConceptIds: sortedFocus,
-        basis: sortedFocus.map(useOf),
-        summary,
+        dedupKey: `maintenance-prep:${context.currentDate}:${sortedFocus.join(',')}`, title,
+        focusConceptIds: sortedFocus, basis: sortedFocus.map(useOf), summary,
         actionSteps: dedupeStrings(rawNote.actionSteps ?? [], 6, 200),
       };
     } else rejectedCount += 1;
@@ -726,27 +686,22 @@ export function planMaintenanceActions(
   const maxUpdates = Math.min(1, Math.floor(cap(options.maxTextbookUpdates, 1)));
   const pageUseOf = (id: string) => options.pageUses?.get(id) ?? useOf(id);
   for (const raw of proposal.suggestedTextbookUpdates ?? []) {
-    const pageId = cleanBounded(raw.pageId, 128),
-      changeSummary = cleanBounded(raw.changeSummary, 600),
-      suggestedAddition = cleanBounded(raw.suggestedAddition, 4000);
+    const pageId = cleanBounded(raw.pageId, 128), changeSummary = cleanBounded(raw.changeSummary, 600);
+    const suggestedAddition = cleanBounded(raw.suggestedAddition, 4000);
     if (!validPages.has(pageId) || !changeSummary || !suggestedAddition || seenPages.has(pageId) || textbookUpdates.length >= maxUpdates) {
       rejectedCount += 1;
       continue;
     }
     const explicitBasis = dedupeStrings(raw.conceptIds ?? [], 8, 128).filter(id => conceptById.has(id));
-    const conceptBasis =
-      explicitBasis.length > 0 ? explicitBasis : (validPages.get(pageId)?.conceptIds ?? []).filter(id => conceptById.has(id)).slice(0, 8);
+    const conceptBasis = explicitBasis.length > 0
+      ? explicitBasis
+      : (validPages.get(pageId)?.conceptIds ?? []).filter(id => conceptById.has(id)).slice(0, 8);
     const pageUse = pageUseOf(pageId);
     seenPages.add(pageId);
     textbookUpdates.push({
-      commandType: 'content.reviseTextbookPage',
-      dedupKey: `maintenance-textbook:${context.currentDate}:${pageId}`,
-      pageId,
-      pageUse,
-      basis: conceptBasis.length > 0 ? conceptBasis.map(useOf) : [pageUse],
-      changeSummary,
-      rationale: cleanBounded(raw.rationale, 500) || '依据已获准教材页与概念证据补充维护',
-      suggestedAddition,
+      commandType: 'content.reviseTextbookPage', dedupKey: `maintenance-textbook:${context.currentDate}:${pageId}`,
+      pageId, pageUse, basis: conceptBasis.length > 0 ? conceptBasis.map(useOf) : [pageUse],
+      changeSummary, rationale: cleanBounded(raw.rationale, 500) || '依据已获准教材页与概念证据补充维护', suggestedAddition,
     });
   }
 
@@ -754,34 +709,25 @@ export function planMaintenanceActions(
   const target = context.textbookTarget;
   if (target && !target.pageId) {
     for (const raw of proposal.suggestedTextbookPages ?? []) {
-      const title = cleanBounded(raw.title, 240),
-        basisText = cleanBounded(raw.basis, 500);
+      const title = cleanBounded(raw.title, 240), basisText = cleanBounded(raw.basis, 500);
       const conceptIds = [...new Set((raw.conceptIds ?? []).map(id => cleanBounded(id, 128)).filter(Boolean))].sort();
-      const validSubset =
-        conceptIds.length >= 1 &&
-        conceptIds.every(id => target.conceptIds.includes(id)) &&
-        (raw.sourceIds ?? []).every(id => target.sourceIds.includes(id));
+      const validSubset = conceptIds.length >= 1 && conceptIds.every(id => target.conceptIds.includes(id))
+        && (raw.sourceIds ?? []).every(id => target.sourceIds.includes(id));
       if (textbookCreations.length >= 1 || !title || (raw.mode !== 'full' && raw.mode !== 'cheatsheet') || !basisText || !validSubset) {
         rejectedCount += 1;
         continue;
       }
       const proposedSet = new Set(conceptIds);
       textbookCreations.push({
-        dedupKey: `${target.goalId ?? 'no-goal'}:${conceptIds.join(',')}:${raw.mode}`,
-        mode: raw.mode,
-        title: target.title,
-        conceptIds: target.conceptIds.filter(id => proposedSet.has(id)),
-        target,
+        dedupKey: `${target.goalId ?? 'no-goal'}:${conceptIds.join(',')}:${raw.mode}`, mode: raw.mode,
+        title: target.title, conceptIds: target.conceptIds.filter(id => proposedSet.has(id)), target,
       });
     }
     if (!textbookCreations.length && bootstrapTarget) {
       const fallbackIds = [...new Set(bootstrapTarget.conceptIds)].sort();
       textbookCreations.push({
-        dedupKey: `${bootstrapTarget.goalId ?? 'no-goal'}:${fallbackIds.join(',')}:full`,
-        mode: 'full',
-        title: bootstrapTarget.title,
-        conceptIds: bootstrapTarget.conceptIds,
-        target: bootstrapTarget,
+        dedupKey: `${bootstrapTarget.goalId ?? 'no-goal'}:${fallbackIds.join(',')}:full`, mode: 'full',
+        title: bootstrapTarget.title, conceptIds: bootstrapTarget.conceptIds, target: bootstrapTarget,
       });
     }
   } else rejectedCount += (proposal.suggestedTextbookPages ?? []).length;
@@ -791,54 +737,29 @@ export function planMaintenanceActions(
   const maxDrafts = Math.min(2, Math.floor(cap(options.maxQuestionDrafts, 2)));
   const validDiffs = new Set(['foundation', 'standard', 'challenge']);
   for (const raw of proposal.suggestedQuestions ?? []) {
-    const conceptId = cleanBounded(raw.conceptId, 128),
-      concept = conceptById.get(conceptId);
-    const prompt = cleanBounded(raw.prompt, 2400),
-      answer = cleanBounded(raw.answer, 1600),
-      explanation = cleanBounded(raw.explanation, 2400);
+    const conceptId = cleanBounded(raw.conceptId, 128), concept = conceptById.get(conceptId);
+    const prompt = cleanBounded(raw.prompt, 2400), answer = cleanBounded(raw.answer, 1600), explanation = cleanBounded(raw.explanation, 2400);
     const normalized = prompt.toLocaleLowerCase();
     const sig = `${conceptId}\0${normalized}`;
     const eligible = concept && (concept.errorStages.length > 0 || concept.masteryLevel === 'fragile' || concept.linkedQuestionCount === 0);
-    if (
-      !eligible ||
-      !prompt ||
-      !answer ||
-      !explanation ||
-      (raw.difficulty !== undefined && !validDiffs.has(raw.difficulty)) ||
-      seenQuestions.has(sig) ||
-      questionDrafts.length >= maxDrafts
-    ) {
+    if (!eligible || !prompt || !answer || !explanation || (raw.difficulty !== undefined && !validDiffs.has(raw.difficulty))
+      || seenQuestions.has(sig) || questionDrafts.length >= maxDrafts) {
       rejectedCount += 1;
       continue;
     }
     seenQuestions.add(sig);
     let hash = 0;
     for (const ch of normalized) hash = (hash * 31 + ch.codePointAt(0)!) % 16777619;
-    const slug = `${
-      normalized
-        .slice(0, 48)
-        .replace(/[^\p{L}\p{N}]+/gu, '-')
-        .replace(/^-+|-+$/g, '') || 'question'
-    }-${hash.toString(36)}`;
+    const slug = `${normalized.slice(0, 48).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'question'}-${hash.toString(36)}`;
     const errorStage = cleanBounded(raw.errorStage, 64);
     questionDrafts.push({
       dedupKey: `maintenance-question:${context.currentDate}:${conceptId}:${slug}`,
-      conceptId,
-      conceptUse: useOf(conceptId),
-      prompt,
-      answer,
-      explanation,
-      ...(raw.difficulty ? { difficulty: raw.difficulty } : {}),
-      ...(errorStage ? { errorStage } : {}),
+      conceptId, conceptUse: useOf(conceptId), prompt, answer, explanation,
+      ...(raw.difficulty ? { difficulty: raw.difficulty } : {}), ...(errorStage ? { errorStage } : {}),
       rationale: cleanBounded(raw.rationale, 500) || '依据概念掌握与题目库存生成的维护练习',
     });
   }
 
-  const shouldAct =
-    edgeProposals.length > 0 ||
-    prepNote !== null ||
-    textbookUpdates.length > 0 ||
-    textbookCreations.length > 0 ||
-    questionDrafts.length > 0;
+  const shouldAct = edgeProposals.length > 0 || prepNote !== null || textbookUpdates.length > 0 || textbookCreations.length > 0 || questionDrafts.length > 0;
   return { shouldAct, rationale, edgeProposals, prepNote, textbookUpdates, textbookCreations, questionDrafts, rejectedCount };
 }

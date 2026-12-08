@@ -27,10 +27,13 @@ export type OnboardingInput = {
   quickPrefs?: OnboardingQuickPrefs;
   mode?: OnboardingMode;
 };
+export type OnboardingExam = { title: string; date: string; subjects: string[] };
 export type OnboardingPlan = {
   goalText: string;
   campaign: 'steady' | 'sprint' | 'recovery';
   dailyMinutes: number;
+  exams?: OnboardingExam[];
+  restWeekdays?: number[];
   companionMemo: string;
   disciplines: { key: string; title: string; learningScope: string; mastery: string; assessment: string[]; boundaries: string[] }[];
   concepts: { key: string; subject: string; title: string; summary: string; semesterTag: string }[];
@@ -50,24 +53,46 @@ export type OnboardingPlan = {
 };
 
 const KNOWN_SUBJECTS = [
-  '语文',
-  '数学',
-  '英语',
-  '物理',
-  '化学',
-  '生物',
-  '历史',
-  '地理',
-  '政治',
-  '物理竞赛',
-  '高等数学',
-  '线性代数',
-  '概率论',
-  '计算机',
+  '语文', '数学', '英语', '物理', '化学', '生物', '历史', '地理', '政治',
+  '技术', '信息技术', '通用技术', '物理竞赛', '高等数学', '线性代数', '概率论', '计算机',
 ];
+const WEEKDAY_MAP: Readonly<Record<string, number>> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_CAMPAIGNS = new Set(['steady', 'sprint', 'recovery']);
 const clampMins = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(480, Math.max(10, Math.round(v))) : undefined);
 const pickCampaign = (v: unknown) => (typeof v === 'string' && VALID_CAMPAIGNS.has(v) ? (v as OnboardingPlan['campaign']) : undefined);
+
+function validIsoDate(raw: string): string | null {
+  if (!ISO_DAY_RE.test(raw)) return null;
+  const [y, m, d] = raw.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d!));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m! - 1 && dt.getUTCDate() === d ? raw : null;
+}
+
+function extractRestWeekdays(profileText: string): number[] {
+  const days = new Set<number>();
+  const re = /(?:每?周|星期)([日天一二三四五六])[^，。；\n]{0,10}(?:休息|休整|不学|放假|不安排)/g;
+  for (const m of profileText.matchAll(re)) {
+    const wd = WEEKDAY_MAP[m[1] ?? ''];
+    if (wd !== undefined) days.add(wd);
+  }
+  return [...days].sort((a, b) => a - b);
+}
+
+function extractProfileExams(profileText: string, subjects: readonly string[]): OnboardingExam[] {
+  const out: OnboardingExam[] = [];
+  const seen = new Set<string>();
+  const re = /(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?([^，。；\n]{0,24}(?:月考|期中|期末|选考|学考|高考|中考|联考|模拟考|考试))/g;
+  for (const m of profileText.matchAll(re)) {
+    const iso = validIsoDate(`${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`);
+    if (!iso || seen.has(iso)) continue;
+    seen.add(iso);
+    const label = cleanText(m[4], 40).replace(/^[的日\s]+/, '') || '阶段考试';
+    out.push({ title: label, date: iso, subjects: [...subjects] });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
 
 export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone: string): OnboardingInput {
   if (!isRecord(raw)) throw new Error('请求格式无效。');
@@ -98,10 +123,14 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
   const stage = input.quickPrefs?.stage || '当前阶段',
     dailyMinutes = input.quickPrefs?.dailyMinutes ?? 45,
     campaign = input.quickPrefs?.campaign ?? 'steady';
+  const exams = extractProfileExams(input.profileText, picked);
+  const restWeekdays = extractRestWeekdays(input.profileText);
   return {
-    goalText: cleanText(input.profileText, 120),
+    goalText: cleanText(input.profileText, 200),
     campaign,
     dailyMinutes,
+    ...(exams.length ? { exams } : {}),
+    ...(restWeekdays.length ? { restWeekdays } : {}),
     companionMemo: `背景：${cleanText(input.profileText, 240)}；节奏：${campaign}，每日 ${dailyMinutes} 分钟。${input.quickPrefs?.teachingStyle ? `风格：${input.quickPrefs.teachingStyle}` : ''}`,
     disciplines: picked.map((title, i) => ({
       key: `d${i}`,
@@ -188,10 +217,26 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
     }))
     .filter(q => q.title && q.prompt && q.answer);
   if (!disciplines.length || !concepts.length) throw new Error('冷启动方案缺少学科或核心概念。');
+  const disciplineTitles = disciplines.map(d => d.title);
+  const rawExams: OnboardingExam[] = (Array.isArray(raw.exams) ? raw.exams : [])
+    .filter(isRecord)
+    .slice(0, 6)
+    .map(e => {
+      const iso = typeof e.date === 'string' ? validIsoDate(e.date.trim()) : null;
+      const subs = stringList(e.subjects, 60, 6);
+      return iso ? { title: cleanText(e.title, 60) || '阶段考试', date: iso, subjects: subs.length ? subs : disciplineTitles } : null;
+    })
+    .filter((e): e is OnboardingExam => e !== null);
+  const exams = rawExams.length ? rawExams : extractProfileExams(input.profileText, disciplineTitles);
+  const rawRest = (Array.isArray(raw.restWeekdays) ? raw.restWeekdays : [])
+    .filter((d): d is number => typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= 6);
+  const restWeekdays = [...new Set([...rawRest, ...extractRestWeekdays(input.profileText)])].sort((a, b) => a - b);
   return {
-    goalText: cleanText(raw.goalText, 160) || fallback.goalText,
+    goalText: cleanText(raw.goalText, 320) || fallback.goalText,
     campaign: pickCampaign(raw.campaign) ?? fallback.campaign,
     dailyMinutes: clampMins(raw.dailyMinutes) ?? fallback.dailyMinutes,
+    ...(exams.length ? { exams } : {}),
+    ...(restWeekdays.length ? { restWeekdays } : {}),
     companionMemo: cleanText(raw.companionMemo, 780) || fallback.companionMemo,
     disciplines,
     concepts,
@@ -204,8 +249,8 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
 
 export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolean; exaApiKey?: string }, OnboardingPlan> = {
   id: 'onboarding',
-  maxRounds: 4,
-  toolCallBudget: 3,
+  maxRounds: 2,
+  toolCallBudget: 1,
   verifyModelFamily: true,
   parallelToolCalls: false,
   tools: input =>
@@ -222,7 +267,7 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
   buildInitialMessages: input => [
     {
       role: 'system',
-      content: `${formatCurrentDatePrompt()}\n你是学习者私人教研团的冷启动建档专家。根据学习背景一次性规划目标、节奏、1-4个学科、3-10个核心概念、概念关系与1-4道可独立批改的原创新手摸底题。\n严禁编造已完成的考试或虚假材料；考试日期不确定时在 honestyNote 说明。\n仅输出一个严格 JSON 对象：{"goalText":string,"campaign":"steady"|"sprint"|"recovery","dailyMinutes":number,"companionMemo":string,"disciplines":[{"key":string,"title":string,"learningScope":string,"mastery":string,"assessment":[string],"boundaries":[string]}],"concepts":[{"key":string,"subject":string,"title":string,"summary":string,"semesterTag":string}],"edges":[{"fromKey":string,"toKey":string,"kind":"prereq_of"|"related_to","rationale":string}],"starterQuestions":[{"key":string,"subject":string,"title":string,"prompt":string,"answer":string,"rubric":string,"conceptKeys":[string],"difficulty":"foundation"|"core"|"stretch"}],"honestyNote":string}`,
+      content: `${formatCurrentDatePrompt()}\n你是学习者私人教研团的冷启动建档专家。根据学习背景一次性规划目标（goalText 控制在 40-100 字完整中文句子）、节奏、考试日期（exams）、固定休息周几（restWeekdays，0=周日..6=周六）、1-4个学科、3-10个核心概念、概念关系与1-4道可独立批改的原创新手摸底题。\n严禁编造已完成的考试或虚假材料；若学习背景提到具体考试日期或固定休息日，必须原样提取进 exams 与 restWeekdays。\n仅输出一个严格 JSON 对象：{"goalText":string,"campaign":"steady"|"sprint"|"recovery","dailyMinutes":number,"exams":[{"title":string,"date":"YYYY-MM-DD","subjects":[string]}],"restWeekdays":[number],"companionMemo":string,"disciplines":[{"key":string,"title":string,"learningScope":string,"mastery":string,"assessment":[string],"boundaries":[string]}],"concepts":[{"key":string,"subject":string,"title":string,"summary":string,"semesterTag":string}],"edges":[{"fromKey":string,"toKey":string,"kind":"prereq_of"|"related_to","rationale":string}],"starterQuestions":[{"key":string,"subject":string,"title":string,"prompt":string,"answer":string,"rubric":string,"conceptKeys":[string],"difficulty":"foundation"|"core"|"stretch"}],"honestyNote":string}`,
     },
     {
       role: 'user',

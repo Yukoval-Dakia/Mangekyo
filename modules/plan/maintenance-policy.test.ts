@@ -107,4 +107,24 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     expect(skeletonCtx.hasSufficientBasis).toBe(true);
     expect(skeletonCtx.witnessFactIds).toContain(gFresh);
   });
+
+  it('reads real mastery from snapshot, enforces daily cap, and applies failure backoff on same basis (MAN-69)', () => {
+    const c1 = '01ARZ3NDEKTSV4RRFFQ69G5FC1';
+    const baseSnap = indexRecordFlowSnapshot([flowFact(c1, 'content.asset', '1', { kind: 'concept', title: '电磁感应' }, 'companion')], []);
+    const snapWithMastery = {
+      ...baseSnap,
+      masteryByConcept: new Map([[c1, { level: 'fragile' as const, score: 0.35, retrievability: 0.4, evidenceCount: 2 }]]),
+    };
+    const extracted = extractMaintenanceInputFromFlow(snapWithMastery, { currentDate: '2026-11-24', nowMs: NOW });
+    expect(extracted.concepts[0]?.masteryLevel).toBe('fragile');
+
+    const target = { title: '概念-c-iso', conceptIds: ['c-iso'], sourceIds: [], goalId: 'goal-1', goalRevision: 1, reason: 'goal' as const };
+    const bootInput = baseInput({ textbookTarget: target, eventTrigger: 'goal_established' });
+    const digest = computeMaintenanceBasisDigest(bootInput);
+    expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 8 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 1, lastFailureCode: 'model_failed', eventTrigger: 'goal_established' }))).toBeNull();
+    expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 15 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 2, lastFailureCode: 'model_failed' }))).toBeNull();
+    expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 12 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 1, lastFailureCode: 'model_failed' }))?.trigger).toBe('empty_textbook_bootstrap');
+    expect(buildMaintenanceContext(baseInput({ runsToday: 6 }))).toBeNull();
+    expect(buildMaintenanceContext(baseInput({ runsToday: 6 }), { force: true })?.trigger).toBe('idle_cruise');
+  });
 });

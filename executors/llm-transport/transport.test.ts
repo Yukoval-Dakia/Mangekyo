@@ -188,9 +188,15 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
   });
 
-  it('verifies model families and configurable alias maps without hardcoded private vendor aliases', () => {
+  it('verifies model families, gateway router aliases, and configurable alias maps without false 502 rejections', () => {
     expect(verifyTeachingModel('vendor/default-2026-01-01', undefined, 'default')).toBe('vendor/default-2026-01-01');
     expect(() => verifyTeachingModel('unrelated-model', undefined, 'default')).toThrow(LlmTransportError);
+    expect(() => verifyTeachingModel('', undefined, 'auto/deepseek-v4.1-flash')).toThrow(LlmTransportError);
+    // MAN-68: routed gateway aliases & cross-namespace punctuation normalization
+    expect(verifyTeachingModel('group/auto-deepseek-v4-1-flash', undefined, 'auto/deepseek-v4.1-flash')).toBe('group/auto-deepseek-v4-1-flash');
+    expect(verifyTeachingModel('anthropic/claude-opus-4-6', undefined, 'group/powerful')).toBe('anthropic/claude-opus-4-6');
+    expect(verifyTeachingModel('google/gemini-2.5-pro', undefined, 'openrouter/auto')).toBe('google/gemini-2.5-pro');
+    expect(verifyTeachingModel('group/deepseek-v4-1-flash-20260601', undefined, 'deepseek/deepseek-v4.1-flash')).toBe('group/deepseek-v4-1-flash-20260601');
     const fromCsv = resolveModelAliases('team/main=gateway/alias-a,gateway/alias-b');
     expect(verifyTeachingModel('gateway/alias-b', undefined, 'team/main', fromCsv)).toBe('gateway/alias-b');
     const fromJson = resolveModelAliases(JSON.stringify({ 'gateway/mapped': 'team/main' }));
