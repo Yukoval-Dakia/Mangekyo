@@ -1,22 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  api, describeAuthoringError, generatePersonalTextbook, listDurableJobs, requestId, subscribeDurableJobEvents,
+  api, ApiError, describeAuthoringError, generatePersonalTextbook, listDurableJobs, requestId, subscribeDurableJobEvents,
   type AuthoringUiError, type DurableJobRecord, type GenerateTextbookResponse,
 } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import MathText from '../math-text';
-import { ConnectedGroup, EmptyState, SideSheet } from '../ui';
+import { Banner, Button, ConnectedGroup, EmptyState, SideSheet } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { link, seenKey } from './contract';
 import { TextbookWorkspace } from './TextbookWorkspace';
 import './textbook-shelf.css';
 
-const pagePath = (id: string) => '/textbooks/page' + link({ id });
-type UpdateSource = 'goal' | 'mistakes' | 'material';
+export const TEXTBOOK_POLL_INTERVAL_MS = 2_000;
+export const TEXTBOOK_POLL_TIMEOUT_MS = 90_000;
+const POLL_PAUSED_MESSAGE = '后台生成暂时响应较慢或服务未就绪，已停止自动刷新，可稍后手动重试。';
+const SOURCES = { goal: '按目标起草', mistakes: '根据错题补充', material: '随课堂整理' } as const;
+const FORMS = { full: '精讲', cheatsheet: '考前速查', note: '笔记' } as const;
+
+type UpdateSource = keyof typeof SOURCES;
 type ShelfPage = {
   id: string; title: string; rev: number; updatedAt?: string; updateSource?: UpdateSource;
-  form?: 'full' | 'cheatsheet' | 'note'; subject?: string; exerciseCount?: number;
+  form?: keyof typeof FORMS; subject?: string; exerciseCount?: number;
   blockCount?: number; interactiveCount?: number; excerpt?: string;
   linkedConceptTitles?: readonly string[]; linkedConceptCount?: number;
 };
@@ -25,23 +30,47 @@ type Shelf = {
   preparing?: { title: string; reason: UpdateSource } | null; recommendedTopics?: { id: string; title: string }[];
 };
 
-const SOURCES: Record<UpdateSource, string> = { goal: '按目标起草', mistakes: '根据错题补充', material: '随课堂整理' };
-const FORMS = { full: '精讲', cheatsheet: '考前速查', note: '笔记' } as const;
+const pagePath = (id: string) => '/textbooks/page' + link({ id });
 const subjectOf = (page: ShelfPage) => page.subject?.trim() || '个人书册';
-const spineClass = (subject: string) => {
+const isServiceUnavailableError = (err: unknown) =>
+  !(err instanceof ApiError) || err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504;
+
+function spineClass(subject: string) {
   let hash = 0;
   for (let i = 0; i < subject.length; i += 1) hash = (hash * 31 + subject.charCodeAt(i)) >>> 0;
   return `tb-spine-${hash % 4}`;
-};
-const shortDate = (iso?: string) => {
+}
+
+function shortDate(iso?: string) {
   if (!iso) return '';
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? '' : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-};
-const unread = (p: ShelfPage) => {
+}
+
+function unread(p: ShelfPage) {
   try { return Boolean(p.updateSource && Number(localStorage.getItem(seenKey(p.id))) < p.rev); }
   catch { return false; }
-};
+}
+
+function createStallController(onTimeout?: () => void) {
+  const ctrl = new AbortController();
+  let timer: number | undefined;
+  let timedOut = false;
+  const clear = () => {
+    if (timer !== undefined) window.clearTimeout(timer);
+    timer = undefined;
+  };
+  const arm = () => {
+    clear();
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      timedOut = true;
+      ctrl.abort();
+      onTimeout?.();
+    }, TEXTBOOK_POLL_TIMEOUT_MS);
+  };
+  return { ctrl, arm, clear, isTimedOut: () => timedOut };
+}
 
 function BookCard({ page }: { page: ShelfPage }) {
   const origin = page.updateSource ? SOURCES[page.updateSource] : page.form === 'note' ? '个人随记' : '按主题起草';
@@ -83,12 +112,27 @@ export default function StudioTextbooks({
   const [mode, setMode] = useState<'full' | 'cheatsheet'>('full');
   const [error, setError] = useState<AuthoringUiError | null>(null);
   const [bgJob, setBgJob] = useState<DurableJobRecord<GenerateTextbookResponse> | null>(null);
+  const [pollPaused, setPollPaused] = useState<'timeout' | 'unreachable' | null>(null);
+  const [jobCheckSeq, setJobCheckSeq] = useState(0);
   const intent = useRef<{ key: string; id: string } | null>(null);
+  const submitAbort = useRef<AbortController | null>(null);
+  const hadProgressRef = useRef(false);
   const kicked = useRef(false);
   const shelf = index.data;
   const hasActiveBgJob = bgJob?.status === 'running';
-  const progress =
-    shelf?.enabled !== false && shelf?.preparing?.title?.trim() && SOURCES[shelf.preparing.reason] ? shelf.preparing : null;
+  const progress = shelf?.enabled !== false && shelf?.preparing?.title?.trim() && SOURCES[shelf.preparing.reason] ? shelf.preparing : null;
+  const shelfProgressKey = shelf
+    ? `${shelf.pages.map(p => `${p.id}:${p.rev}`).join(',')}|${progress?.title ?? ''}:${progress?.reason ?? ''}`
+    : '';
+
+  const retryBackgroundSync = useCallback(() => {
+    setPollPaused(null);
+    setError(null);
+    index.reload();
+    setJobCheckSeq(n => n + 1);
+  }, [index]);
+
+  useEffect(() => () => submitAbort.current?.abort(), []);
 
   useEffect(() => {
     if (!active || editor || !shelf?.enabled || !shelf.hasLearningBasis || shelf.pages.length || progress || hasActiveBgJob || kicked.current) {
@@ -103,25 +147,69 @@ export default function StudioTextbooks({
   }, [active, editor, shelf?.enabled, shelf?.hasLearningBasis, Boolean(shelf?.pages.length), Boolean(progress), hasActiveBgJob]);
 
   useEffect(() => {
-    if (!active || editor || !progress) return;
-    const timer = window.setInterval(() => { if (!document.hidden) index.reload(); }, 2_000);
-    return () => window.clearInterval(timer);
-  }, [active, editor, Boolean(progress)]);
+    if (!active || editor) return;
+    const hadProgress = hadProgressRef.current;
+    hadProgressRef.current = Boolean(progress);
+    if (!progress) {
+      if (hadProgress && !index.error && !hasActiveBgJob) setPollPaused(null);
+      return;
+    }
+    if (index.error) return setPollPaused('unreachable');
+    if (pollPaused) return;
+    const interval = window.setInterval(() => {
+      if (!document.hidden) index.reload();
+    }, TEXTBOOK_POLL_INTERVAL_MS);
+    const deadline = window.setTimeout(() => {
+      window.clearInterval(interval);
+      setPollPaused('timeout');
+    }, TEXTBOOK_POLL_TIMEOUT_MS);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(deadline);
+    };
+  }, [active, editor, Boolean(progress), index.error, pollPaused, shelfProgressKey, hasActiveBgJob]);
 
   useEffect(() => {
     if (!active || editor) return;
-    const ctrl = new AbortController();
-    listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, ctrl.signal).then(jobs => {
-      const activeJob = !ctrl.signal.aborted && jobs[0]?.status === 'running' ? jobs[0] : null;
-      if (!activeJob) { if (!ctrl.signal.aborted) setBgJob(null); return; }
+    const guard = createStallController(() => {
+      setBgJob(null);
+      setPollPaused('timeout');
+    });
+    const { signal } = guard.ctrl;
+    listDurableJobs<GenerateTextbookResponse>('textbook_generate', 'running', 1, signal).then(jobs => {
+      const activeJob = !signal.aborted && jobs[0]?.status === 'running' ? jobs[0] : null;
+      if (!activeJob) {
+        if (!signal.aborted) setBgJob(null);
+        return;
+      }
       setBgJob(activeJob);
-      return subscribeDurableJobEvents<GenerateTextbookResponse>(activeJob.id, undefined, ctrl.signal, 0).then(
-        () => { if (!ctrl.signal.aborted) { setBgJob(null); index.reload(); } },
-        () => { if (!ctrl.signal.aborted) setBgJob(null); },
+      guard.arm();
+      return subscribeDurableJobEvents<GenerateTextbookResponse>(activeJob.id, guard.arm, signal, 0).then(
+        () => {
+          guard.clear();
+          if (signal.aborted) return;
+          setBgJob(null);
+          setPollPaused(null);
+          index.reload();
+        },
+        () => {
+          guard.clear();
+          if (guard.isTimedOut() || signal.aborted) return;
+          setBgJob(null);
+          setPollPaused('unreachable');
+        },
       );
-    }).catch(() => {});
-    return () => ctrl.abort();
-  }, [active, editor]);
+    }).catch(err => {
+      guard.clear();
+      if (guard.isTimedOut() || signal.aborted) return;
+      setBgJob(null);
+      if (isServiceUnavailableError(err)) setPollPaused('unreachable');
+    });
+    return () => {
+      guard.clear();
+      guard.ctrl.abort();
+    };
+  }, [active, editor, jobCheckSeq]);
 
   async function submit(kind: 'generate' | 'note', topic: string, conceptId?: string) {
     if (busy || (!topic.trim() && !conceptId)) return;
@@ -129,24 +217,33 @@ export default function StudioTextbooks({
     if (intent.current?.key !== key) intent.current = { key, id: requestId() };
     setBusy(true);
     setError(null);
+    setPollPaused(null);
+    const guard = createStallController();
+    submitAbort.current = guard.ctrl;
     try {
       const id = intent.current.id;
+      if (kind === 'generate') guard.arm();
       const href = kind === 'note'
         ? pagePath((await api<{ id: string }>('/textbooks', {
             method: 'POST', body: { requestId: id, clientEditSeq: 0, page: { title: topic, blocks: [] } },
           })).id)
         : (await generatePersonalTextbook(
             { requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode },
-            { onJob: job => setBgJob(job) },
+            { signal: guard.ctrl.signal, onJob: job => { guard.arm(); setBgJob(job); }, onEvent: guard.arm },
           )).href;
+      guard.clear();
       intent.current = null;
       location.assign(href);
     } catch (f) {
+      guard.clear();
       intent.current = null;
       setBgJob(null);
-      setError(describeAuthoringError(f));
+      if (guard.isTimedOut() || isServiceUnavailableError(f)) {
+        setPollPaused(guard.isTimedOut() ? 'timeout' : 'unreachable');
+        setError({ kind: 'failed', message: POLL_PAUSED_MESSAGE });
+      } else setError(describeAuthoringError(f));
       setBusy(false);
-    }
+    } finally { if (submitAbort.current === guard.ctrl) submitAbort.current = null; }
   }
 
   if (editor) return (<><ReadState resource={index} />{shelf && <TextbookWorkspace pages={shelf.pages} />}</>);
@@ -160,7 +257,7 @@ export default function StudioTextbooks({
   const groups = Map.groupBy(visible, subjectOf);
   const grouped = groups.size > 1 || (!activeFilter && visible.some(p => Boolean(p.subject?.trim())));
   const bgTopic = typeof bgJob?.input?.topic === 'string' ? bgJob.input.topic.trim() : '';
-  const preparingCard = progress && (
+  const preparingCard = progress && !pollPaused && (
     <article className="m3-card tb-book-card tb-spine-0" role="status">
       <div className="tb-book-top"><span className="m3-chip tb-form-chip">{SOURCES[progress.reason]}</span></div>
       <strong className="tb-book-title">正在整理「{progress.title}」</strong>
@@ -180,8 +277,13 @@ export default function StudioTextbooks({
           <Icon name="plus" />新建一章
         </button>
       </header>
-      <ReadState resource={index} />
-      {hasActiveBgJob && !busy && (
+      {!pollPaused && <ReadState resource={index} />}
+      {pollPaused && (
+        <Banner tone="amber" action={<Button type="button" variant="tonal" size="sm" onClick={retryBackgroundSync}>手动重试</Button>}>
+          {POLL_PAUSED_MESSAGE}
+        </Banner>
+      )}
+      {hasActiveBgJob && !busy && !pollPaused && (
         <p role="status" className="tb-shelf-status">后台正在撰写章节{bgTopic ? `「${bgTopic}」` : ''}，完成后会自动刷新书架…</p>
       )}
       {filters.length >= 2 && (
@@ -192,7 +294,7 @@ export default function StudioTextbooks({
           ))}
         </div>
       )}
-      {shelf && (pages.length > 0 || progress) && (
+      {shelf && (pages.length > 0 || Boolean(preparingCard)) && (
         grouped ? (
           <div className="tb-shelf-sections" aria-label="活教材书架">
             {preparingCard && <div className="tb-book-grid">{preparingCard}</div>}
@@ -218,8 +320,8 @@ export default function StudioTextbooks({
         shelf.hasLearningBasis ? (
           <section className="m3-card tb-shelf-start">
             <p role="status">
-              {progress?.reason === 'goal' ? '教研团已收到你的学习目标，正在为你准备首批章节…'
-                : progress ? '教研团正在为你准备首批章节…'
+              {!pollPaused && progress?.reason === 'goal' ? '教研团已收到你的学习目标，正在为你准备首批章节…'
+                : !pollPaused && progress ? '教研团正在为你准备首批章节…'
                 : shelf.enabled ? '你可以先从已有的学习内容开始。' : '你可以按主题生成章节。'}
             </p>
             {!!shelf.recommendedTopics?.length && (

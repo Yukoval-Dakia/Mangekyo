@@ -1,23 +1,121 @@
+import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError, requestId } from './api';
-import { PageTitle } from './workspace';
+import { api, ApiError, isCarePauseTurn, requestId, sessionPath, type Session } from './api';
 import {
-  rejected, rememberRoom, roomApi, roomPath, sameClassroom, writeRoom,
-  type Classroom, type ClassroomWrite, type HandoutBlock,
+  CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, rejected, rememberRoom, roomApi, roomPath, sameJson,
+  useClassroomPoll, writeRoom, type Classroom, type ClassroomWrite, type HandoutBlock,
 } from './classroom-contract';
-import { ClassroomGenerationProgress } from './classroom-progress';
-import { ClassroomLesson } from './classroom-turns';
-import { ClassroomHandoutPane } from './ClassroomHandoutPane';
+import { ReadAloud } from './classroom-voice';
 import { ClassroomCopilotPane } from './ClassroomCopilotPane';
+import { ClassroomHandoutPane } from './ClassroomHandoutPane';
 import { Icon } from './icons';
-import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
+import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { navigateSpa } from './shared/safe-navigation';
-import { Banner, Button, FloatingToolbar, LoadingIndicator } from './ui';
+import type { AiActivity } from './shell/aiActivity';
+import { CarePauseNotice } from './shell/CarePauseNotice';
+import { InterleavedTurnBody } from './shell/CompanionThreadParts';
+import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
+import { Banner, Button, Chip, LoadingIndicator, SurfaceCard, useLiveResource } from './ui';
+import { PageTitle } from './workspace';
 import './classroom.css';
 
-type Action = 'advance' | 'skip' | 'finish' | 'archive';
+type Action = 'advance' | 'archive';
 type RoomIo = { readError: string; writeError: string; pending?: ClassroomWrite | undefined; busy: boolean; syncing: boolean };
-const STATES: Record<Classroom['status'], string> = { active: '上课中', finished: '已结课', archived: '已归档' };
+const PREP_PHASES = ['理解你的学习目标、规划步骤', '准备讲解例题与直观图解', '整理讲义，即将呈现'] as const;
+
+function ClassroomGenerationProgress({ resetKey, onOpenAiActivity }: { resetKey: string; onOpenAiActivity?: (() => void) | undefined }) {
+  const { data: activity } = useLiveResource<AiActivity>({ path: '/ai/activity', enabled: true, pollIntervalMs: 5_000 });
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    setElapsed(0);
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [resetKey]);
+
+  const tasks = activity?.running.filter(item => item.kind === 'teaching' || item.slotType?.includes('Feedback')) ?? [];
+  const [currentIndex, detail] = tasks.some(item => item.state === 'blocked')
+    ? [1, '备课已暂停，可打开学习进度查看处理办法。']
+    : activity?.recentTools.length
+      ? [2, '讲解内容已就绪，正在整理讲义与图解。']
+      : tasks.length > 0
+        ? [1, `备课${tasks[0]!.state === 'running' ? '正在进行' : '排队准备中'}，正在准备讲解例题与直观图解。`]
+        : [0, '同伴正在阅读你的主题并安排这节课的节奏。'];
+  const mins = Math.floor(elapsed / 60);
+  const secs = elapsed % 60;
+  const elapsedLabel = elapsed < 60 ? `已用时 ${elapsed} 秒` : secs ? `已用时 ${mins} 分 ${secs} 秒` : `已用时 ${mins} 分钟`;
+
+  return (
+    <SurfaceCard className="classroom-progress" role="status" aria-live="polite">
+      <div className="classroom-progress-head">
+        <LoadingIndicator inline label="教研团正在备课" />
+        <span className="classroom-progress-elapsed tnum">{elapsedLabel}</span>
+      </div>
+      <ol className="classroom-progress-steps">
+        {PREP_PHASES.map((label, idx) => (
+          <li key={label} data-state={idx < currentIndex ? 'done' : idx === currentIndex ? 'current' : 'todo'}>{label}</li>
+        ))}
+      </ol>
+      <p className="classroom-progress-detail">{detail} 首次备课通常需要 1–2 分钟，就绪后会立即呈现。</p>
+      {onOpenAiActivity && <Button variant="text" size="sm" className="classroom-progress-link" onClick={onOpenAiActivity}>查看实时备课进度</Button>}
+    </SurfaceCard>
+  );
+}
+
+function ClassroomLegacySteps({
+  room, onAdvance, actionDisabled,
+}: { room: Classroom; onAdvance?: (() => void) | undefined; actionDisabled: boolean }) {
+  const [session, setSession] = useState<MountedSession>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Session>(sessionPath(room.sessionId), { signal: controller.signal, cache: 'no-store' })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setSession(readSession(data));
+        setError('');
+      })
+      .catch(() => { if (!controller.signal.aborted) setError('暂时无法读取历史课堂内容。'); });
+    return () => controller.abort();
+  }, [room.sessionId, room.rev]);
+
+  const turnsById = useMemo(() => new Map((session?.turns ?? []).map(t => [t.turnId, t])), [session]);
+  return (
+    <section className="classroom-stage" aria-label="课堂记录">
+      {error && <Banner tone="danger">{error}</Banner>}
+      {room.carePause && <CarePauseNotice />}
+      {!room.steps.length ? <Banner tone="amber">本课堂暂无步骤记录。</Banner> : (
+        <ol className="classroom-legacy-list">
+          {room.steps.map((step, idx) => {
+            const turn = step.turnId ? turnsById.get(step.turnId) : undefined;
+            const mounts = step.turnId ? (session?.mounts ?? []).filter(m => m.turnId === step.turnId) : [];
+            const isCare = Boolean(turn && isCarePauseTurn(turn));
+            return (
+              <li key={step.id} className="classroom-legacy-card" data-status={step.status}>
+                <header className="classroom-legacy-head">
+                  <strong>{idx + 1}. {step.title}</strong>
+                  <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{CLASSROOM_STEP_STATUS[step.status]}</Chip>
+                </header>
+                {isCare && <CarePauseNotice />}
+                {(turn?.message || mounts.length > 0) && (
+                  <div className="classroom-legacy-body">
+                    <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />
+                    {!isCare && turn?.message && <ReadAloud text={stripArtifactAnchors(turn.message)} />}
+                  </div>
+                )}
+                {step.status === 'active' && onAdvance && room.status === 'active' && (
+                  <div className="classroom-legacy-foot">
+                    <Button variant="filled" size="sm" disabled={actionDisabled} onClick={onAdvance}>继续下一步</Button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
 
 export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiActivity?: (() => void) | undefined }) {
   const [room, setRoom] = useState<Classroom>();
@@ -28,22 +126,15 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     try { return { blockId: sessionStorage.getItem(focusKey) }; } catch { return { blockId: null }; }
   });
   const sending = useRef(false);
-  const reads = useRef(0);
   const roomRef = useRef(room);
   roomRef.current = room;
   const rememberedRef = useRef('');
-  const presentQueueRef = useRef<Set<string>>(new Set());
   const presentSentRef = useRef<Set<string>>(new Set());
-  const presentingRef = useRef(false);
 
   const patchIo = useCallback((p: Partial<RoomIo>) => setIo(prev => ({ ...prev, ...p })), []);
-  const applyRoom = useCallback((next: Classroom) => setRoom(prev => (sameClassroom(prev, next) ? prev : next)), []);
+  const applyRoom = useCallback((next: Classroom) => setRoom(prev => (sameJson(prev, next) ? prev : next)), []);
 
-  useEffect(() => {
-    presentQueueRef.current.clear();
-    presentSentRef.current.clear();
-  }, [id]);
-
+  useEffect(() => { presentSentRef.current.clear(); }, [id]);
   useEffect(() => {
     try {
       if (focus.blockId) sessionStorage.setItem(focusKey, focus.blockId);
@@ -51,113 +142,76 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     } catch { /* ignore storage restrictions */ }
   }, [focusKey, focus.blockId]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function read(interactive: boolean) {
-      clearTimeout(timer);
-      const seq = ++reads.current;
-      if (sending.current || document.hidden) return;
-      if (interactive) patchIo({ syncing: true });
-      try {
-        const next = await api<Classroom>(roomApi(id), { signal: controller.signal, cache: 'no-store' });
-        if (controller.signal.aborted || seq !== reads.current) return;
-        if (next.id !== id) {
-          if (next.sessionId === id) {
-            navigateSpa(roomPath(next.id));
-            return;
-          }
-          throw new Error('Classroom identity mismatch');
+  const bumpPollSeq = useClassroomPoll<Classroom>(roomApi(id), {
+    reloadKey: reload,
+    skip: () => sending.current,
+    onSyncStart: () => patchIo({ syncing: true }),
+    onData(next) {
+      if (next.id !== id) {
+        if (next.sessionId === id) {
+          navigateSpa(roomPath(next.id));
+          return null;
         }
-        applyRoom(next);
-        patchIo({ readError: '', syncing: false });
-        const tag = `${id}:${next.topic}`;
-        if (rememberedRef.current !== tag) {
-          rememberedRef.current = tag;
-          rememberRoom(id, next.topic);
-        }
-        if (!controller.signal.aborted && next.status === 'active') {
-          timer = setTimeout(() => void read(false), next.generation === 'pending' ? 3000 : 12_000);
-        }
-      } catch (error) {
-        if (controller.signal.aborted || seq !== reads.current) return;
-        const fatal = (error instanceof ApiError && (error.status === 403 || error.status === 404)) || !roomRef.current;
-        if (fatal) setRoom(undefined);
-        patchIo({
-          syncing: false,
-          ...(fatal ? { readError: error instanceof ApiError && error.status === 404 ? '当前无法访问这节课。' : '暂时无法读取课堂。' } : {}),
-        });
+        throw new Error('Classroom identity mismatch');
       }
-    }
-    const onVisibility = () => { if (!document.hidden) void read(true); };
-    void read(false);
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pageshow', onVisibility);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pageshow', onVisibility);
-    };
-  }, [applyRoom, id, patchIo, reload]);
-
-  const flushPresentQueue = useCallback(async () => {
-    if (presentingRef.current) return;
-    const current = roomRef.current;
-    if (!current || current.status !== 'active' || !current.handout?.blocks.length) return presentQueueRef.current.clear();
-    const candidates = [...presentQueueRef.current].filter(bid => {
-      const blk = current.handout?.blocks.find(b => b.id === bid);
-      return blk?.kind === 'explanation' && blk.status === 'unpresented' && !presentSentRef.current.has(bid);
-    }).slice(0, 8);
-    if (!candidates.length) return presentQueueRef.current.clear();
-    presentingRef.current = true;
-    for (const bid of candidates) { presentQueueRef.current.delete(bid); presentSentRef.current.add(bid); }
-    try {
-      const next = await api<Classroom>(`${roomApi(current.id)}/handout-patch`, {
-        method: 'POST',
-        body: { requestId: requestId(), expectedRev: current.rev, operations: candidates.map(targetBlockId => ({ op: 'present', targetBlockId })) },
+      applyRoom(next);
+      patchIo({ readError: '', syncing: false });
+      const tag = `${id}:${next.topic}`;
+      if (rememberedRef.current !== tag) {
+        rememberedRef.current = tag;
+        rememberRoom(id, next.topic);
+      }
+      return next;
+    },
+    onError(error) {
+      const fatal = (error instanceof ApiError && (error.status === 403 || error.status === 404)) || !roomRef.current;
+      if (fatal) setRoom(undefined);
+      patchIo({
+        syncing: false,
+        ...(fatal ? { readError: error instanceof ApiError && error.status === 404 ? '当前无法访问这节课。' : '暂时无法读取课堂。' } : {}),
       });
-      if (next.id === current.id) applyRoom(next);
-    } catch {
-      for (const bid of candidates) presentSentRef.current.delete(bid);
-      setReload(n => n + 1);
-    } finally {
-      presentingRef.current = false;
-      if (presentQueueRef.current.size > 0) void flushPresentQueue();
-    }
-  }, [applyRoom]);
+    },
+  });
 
-  const queuePresentExplanation = useCallback((blockId: string) => {
+  const markExplanationPresented = useCallback(async (blockId: string) => {
     const current = roomRef.current;
     const blk = current?.handout?.blocks.find(b => b.id === blockId);
     if (!current || current.status !== 'active' || blk?.kind !== 'explanation' || blk.status !== 'unpresented') return;
     if (presentSentRef.current.has(blockId)) return;
-    presentQueueRef.current.add(blockId);
-    void flushPresentQueue();
-  }, [flushPresentQueue]);
+    presentSentRef.current.add(blockId);
+    try {
+      const next = await api<Classroom>(`${roomApi(current.id)}/handout-patch`, {
+        method: 'POST',
+        body: { requestId: requestId(), expectedRev: current.rev, operations: [{ op: 'present', targetBlockId: blockId }] },
+      });
+      if (next.id === current.id) applyRoom(next);
+    } catch {
+      presentSentRef.current.delete(blockId);
+      setReload(n => n + 1);
+    }
+  }, [applyRoom]);
 
   const unpresentedExplanationKey = useMemo(
-    () =>
-      room?.status === 'active'
-        ? (room.handout?.blocks ?? []).filter(b => b.kind === 'explanation' && b.status === 'unpresented').map(b => b.id).join(',')
-        : '',
+    () => room?.status === 'active'
+      ? (room.handout?.blocks ?? []).filter(b => b.kind === 'explanation' && b.status === 'unpresented').map(b => b.id).join(',')
+      : '',
     [room?.status, room?.handout?.blocks],
   );
 
   useEffect(() => {
     if (!unpresentedExplanationKey || typeof IntersectionObserver === 'undefined') return;
-    const ids = unpresentedExplanationKey.split(',').filter(Boolean);
+    const elToId = new Map<Element, string>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) {
-        const blockId = entry.target.getAttribute('data-observe-block');
+        const blockId = elToId.get(entry.target);
         if (!blockId) continue;
         const prevTimer = timers.get(blockId);
         if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
           if (!prevTimer) {
             timers.set(blockId, setTimeout(() => {
               timers.delete(blockId);
-              queuePresentExplanation(blockId);
+              void markExplanationPresented(blockId);
             }, 1800));
           }
         } else if (prevTimer) {
@@ -166,10 +220,10 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         }
       }
     }, { threshold: [0.65] });
-    for (const blockId of ids) {
-      const el = document.getElementById(`handout-block-${blockId}`);
+    for (const blockId of unpresentedExplanationKey.split(',')) {
+      const el = blockId ? document.getElementById(`handout-block-${blockId}`) : null;
       if (el) {
-        el.setAttribute('data-observe-block', blockId);
+        elToId.set(el, blockId);
         observer.observe(el);
       }
     }
@@ -177,11 +231,11 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       observer.disconnect();
       for (const t of timers.values()) clearTimeout(t);
     };
-  }, [queuePresentExplanation, unpresentedExplanationKey]);
+  }, [markExplanationPresented, unpresentedExplanationKey]);
 
   const executeWrite = useCallback(async (op: ClassroomWrite): Promise<boolean> => {
     sending.current = true;
-    reads.current++;
+    bumpPollSeq();
     patchIo({ busy: true, writeError: '', pending: op });
     try {
       const next = await writeRoom(op);
@@ -201,7 +255,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       patchIo({ busy: false });
       setReload(n => n + 1);
     }
-  }, [applyRoom, id, patchIo]);
+  }, [applyRoom, bumpPollSeq, id, patchIo]);
 
   const handleAction = useCallback(async (action: Action): Promise<boolean> => {
     const current = roomRef.current;
@@ -212,22 +266,19 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   const handleHandoutUpdated = useCallback(() => setReload(n => n + 1), []);
   const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
     setFocus(prev => ({ blockId: block.id, prefill: prefill ?? prev.prefill }));
-    if (block.kind === 'explanation' && block.status === 'unpresented') queuePresentExplanation(block.id);
-  }, [queuePresentExplanation]);
-  const focusedBlock = useMemo(
-    () => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null,
-    [room?.handout?.blocks, focus.blockId],
-  );
+    if (block.kind === 'explanation' && block.status === 'unpresented') void markExplanationPresented(block.id);
+  }, [markExplanationPresented]);
+
+  const focusedBlock = useMemo(() => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]);
   const nextExplanation = useMemo(
     () => (room?.status === 'active' ? room.handout?.blocks.find(b => b.kind === 'explanation' && b.status === 'unpresented') : undefined),
     [room?.status, room?.handout?.blocks],
   );
   const hasUnansweredQuestions = Boolean(
-    room &&
-      room.status !== 'archived' &&
-      !room.handout?.archivedSnapshot &&
-      room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped'),
+    room && room.status !== 'archived' && !room.handout?.archivedSnapshot &&
+    room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped'),
   );
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(
@@ -235,7 +286,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         ? { active: true, label: '随堂题防剧透隔离', reason: '讲义内仍有未作答题目，右侧透镜仅给启发不剧透答案' }
         : { active: false },
     );
-    return () => { setDeskLensSpoilerShield({ active: false }); };
+    return () => {
+      setDeskLensSpoilerShield({ active: false });
+    };
   }, [hasUnansweredQuestions]);
 
   if (!room) {
@@ -244,20 +297,17 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         <Button variant="tonal" size="sm" onClick={() => setReload(n => n + 1)}>重新读取</Button>
         <Button variant="text" size="sm" href="/classroom">返回课堂</Button>
       </>}>{io.readError}</Banner>
-    ) : (
-      <LoadingIndicator label="正在进入课堂…" />
-    );
+    ) : <LoadingIndicator label="正在进入课堂…" />;
   }
 
   const actionsDisabled = io.busy || Boolean(io.pending) || room.generation === 'pending';
   const hasHandout = Boolean(room.handout?.blocks.length);
   const canPrint = !room.carePause && (hasHandout || room.steps.length > 0);
   const canAdvance = room.status === 'active' && Boolean(room.activeStepId);
-  const showLegacyToolbar = room.status !== 'archived' && !hasHandout && room.steps.length > 0;
 
   return (
     <div className="classroom-room" data-v2={hasHandout || undefined}>
-      <PageTitle title={room.topic} meta={`${STATES[room.status]} · ${room.minutes} 分钟${io.syncing ? ' · 同步中…' : ''}`}>
+      <PageTitle title={room.topic} meta={`${CLASSROOM_STATUS_LABEL[room.status]} · ${room.minutes} 分钟${io.syncing ? ' · 同步中…' : ''}`}>
         <div className="classroom-title-actions">
           {nextExplanation && (
             <Button variant="tonal" size="sm" onClick={() => {
@@ -265,10 +315,8 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
               document.getElementById(`handout-block-${nextExplanation.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }}>继续下一段讲解</Button>
           )}
-          {canPrint && (
-            <Button variant="tonal" size="sm" icon={<Icon name="document" />} href={`${roomPath(room.id)}/print`}>打印讲义</Button>
-          )}
-          {room.status !== 'archived' && !showLegacyToolbar && (
+          {canPrint && <Button variant="tonal" size="sm" icon={<Icon name="document" />} href={`${roomPath(room.id)}/print`}>打印讲义</Button>}
+          {room.status !== 'archived' && (
             <Button variant="text" size="sm" disabled={actionsDisabled} onClick={() => void handleAction('archive')}>收课归档</Button>
           )}
         </div>
@@ -279,7 +327,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         ) : undefined}>{io.writeError}</Banner>
       )}
       {room.generation === 'pending' && !hasHandout ? (
-        <ClassroomGenerationProgress active resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
+        <ClassroomGenerationProgress resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
       ) : hasHandout ? (
         <div className="classroom-split-layout">
           <ClassroomHandoutPane
@@ -294,20 +342,10 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
           />
         </div>
       ) : (
-        <>
-          <ClassroomLesson
-            key={room.sessionId} room={room} visible onOpenAiActivity={onOpenAiActivity}
-            onAdvance={canAdvance ? () => void handleAction('advance') : undefined} actionDisabled={actionsDisabled}
-          />
-          {showLegacyToolbar && (
-            <FloatingToolbar className="classroom-toolbar" ariaLabel="课堂操作">
-              {canAdvance && (
-                <Button variant="filled" size="sm" disabled={actionsDisabled} onClick={() => void handleAction('advance')}>继续下一步</Button>
-              )}
-              <Button variant="tonal" size="sm" disabled={actionsDisabled} onClick={() => void handleAction('archive')}>收课归档</Button>
-            </FloatingToolbar>
-          )}
-        </>
+        <ClassroomLegacySteps
+          key={room.sessionId} room={room}
+          onAdvance={canAdvance ? () => void handleAction('advance') : undefined} actionDisabled={actionsDisabled}
+        />
       )}
     </div>
   );

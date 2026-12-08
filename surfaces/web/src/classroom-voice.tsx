@@ -12,21 +12,6 @@ export function playReadAloudChunk(chunk: string, purpose: 'turn_only' | undefin
   return true;
 }
 
-function useStopOnHide(onStop: () => void, resetKey?: string) {
-  useEffect(() => {
-    const onVis = () => {
-      if (document.hidden) onStop();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('pagehide', onStop);
-    return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('pagehide', onStop);
-      onStop();
-    };
-  }, [onStop, resetKey]);
-}
-
 function splitSpeechChunks(raw: string): string[] {
   const cleaned = raw.replace(/```[\s\S]*?```/g, ' 代码段已略过。 ').replace(/[#*_`>]/g, '').trim();
   if (!cleaned) return [];
@@ -44,17 +29,11 @@ const speakerIcon = (
   </svg>
 );
 
-export function Dictation({
-  append,
-  compact = false,
-  disabled = false,
-}: {
-  append(text: string): void;
-  compact?: boolean | undefined;
-  disabled?: boolean | undefined;
-}) {
-  return <SpeechDictationButton append={append} compact={compact} disabled={disabled} variant="inline" />;
-}
+export const Dictation = ({
+  append, compact = false, disabled = false,
+}: { append(text: string): void; compact?: boolean | undefined; disabled?: boolean | undefined }) => (
+  <SpeechDictationButton append={append} compact={compact} disabled={disabled} variant="inline" />
+);
 
 export function ReadAloud({
   text, compact = false, stepTitle, purpose,
@@ -74,7 +53,17 @@ export function ReadAloud({
     stopHook();
     stopActiveSpeech();
   }, [stopHook]);
-  useStopOnHide(stop, text);
+
+  useEffect(() => {
+    const onVis = () => { if (document.hidden) stop(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', stop);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', stop);
+      stop();
+    };
+  }, [stop, text]);
 
   if (typeof Audio === 'undefined') return null;
 
