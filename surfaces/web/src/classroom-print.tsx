@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { flushSync } from 'react-dom';
+import { useEffect, useRef, useState } from 'react';
 import { api, isCarePauseTurn, type Session } from './api';
 import { roomApi, roomPath, type Classroom } from './classroom-contract';
 import MathText from './math-text';
@@ -7,6 +6,7 @@ import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { Banner, Button, LoadingIndicator } from './ui';
+import { PdfExportButton } from './workbook-v2/PdfExportReturnControls';
 
 type Sheet = { room: Classroom; history: MountedSession };
 type PrintSnapshot = { classroom: Classroom; session: Session };
@@ -22,16 +22,6 @@ const sheetFingerprint = ({ room, history }: Sheet) => [
   history.currentTurnId ?? '', history.turns.length, history.mounts.length,
   room.steps.map(s => `${s.id}:${s.status}:${s.turnId ?? ''}`).join(','),
 ].join('|');
-
-// Browser-initiated printing cannot await a Promise in beforeprint; read synchronously.
-function printableNow(path: string): PrintSnapshot {
-  const req = new XMLHttpRequest();
-  req.open('GET', `/api${path}`, false);
-  req.setRequestHeader('Cache-Control', 'no-cache');
-  req.send();
-  if (req.status !== 200) throw new Error();
-  return JSON.parse(req.responseText) as PrintSnapshot;
-}
 
 const isCarePauseSheet = (value?: Sheet) =>
   Boolean(value && (value.room.carePause || value.history.turns.some(isCarePauseTurn)));
@@ -105,11 +95,13 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
   );
 }
 
-export function ClassroomPrint({ id, preview, extraActions }: { id: string; preview: boolean; extraActions?: ReactNode | undefined }) {
+/**
+ * Print preview page: the screen sheet is polled asynchronously and mirrored continuously into the
+ * print-only output layer, so `window.print()` never needs a blocking synchronous fetch in beforeprint.
+ */
+export function ClassroomPrint({ id }: { id: string }) {
   const [screen, setScreen] = useState<Sheet>();
-  const [paper, setPaper] = useState<Sheet>();
   const [error, setError] = useState(false);
-  const [version, setVersion] = useState(0);
   const [presentedOnly, setPresentedOnly] = useState(false);
   const apiPath = `${roomApi(id)}/print`;
   const screenCarePause = isCarePauseSheet(screen);
@@ -117,7 +109,6 @@ export function ClassroomPrint({ id, preview, extraActions }: { id: string; prev
   const lastFp = useRef('');
 
   useEffect(() => {
-    if (!preview) return;
     let timer: ReturnType<typeof setTimeout>;
     const controller = new AbortController();
     async function refresh() {
@@ -156,64 +147,40 @@ export function ClassroomPrint({ id, preview, extraActions }: { id: string; prev
       window.removeEventListener('pageshow', reopen);
       document.removeEventListener('visibilitychange', reopen);
     };
-  }, [id, apiPath, preview, version]);
-
-  useLayoutEffect(() => {
-    const prepare = () => {
-      ++generation.current;
-      let next: Sheet | undefined;
-      try {
-        next = toSheet(id, printableNow(apiPath));
-      } catch { /* fallback to error paper */ }
-      flushSync(() => {
-        setPaper(next);
-        setScreen(next);
-        setError(!next);
-      });
-    };
-    const finish = () => {
-      setPaper(undefined);
-      setVersion(n => n + 1);
-    };
-    window.addEventListener('beforeprint', prepare);
-    window.addEventListener('afterprint', finish);
-    return () => {
-      window.removeEventListener('beforeprint', prepare);
-      window.removeEventListener('afterprint', finish);
-    };
   }, [id, apiPath]);
 
   const hasPending = Boolean(screen?.room.steps.some(step => step.status === 'pending'));
+  const exportable = Boolean(
+    screen && !screenCarePause && screen.room.steps.some(step => step.status === 'active' || step.status === 'presented'),
+  );
   return (
     <>
-      {preview && (
-        <section className="classroom-screen">
-          <div className="classroom-print-bar">
-            <Button variant="tonal" size="sm" href={roomPath(id)}>返回原课堂</Button>
-            <div className="classroom-print-actions">
-              {!screenCarePause && hasPending && (
-                <label className="classroom-print-filter">
-                  <input type="checkbox" checked={presentedOnly} onChange={e => setPresentedOnly(e.target.checked)} />
-                  <span>仅打印已学步骤</span>
-                </label>
-              )}
-              {extraActions}
-              {!screenCarePause && (
-                <Button variant="filled" size="sm" disabled={!screen} onClick={() => window.print()}>打印或存为 PDF</Button>
-              )}
-            </div>
+      <section className="classroom-screen">
+        <div className="classroom-print-bar">
+          <Button variant="tonal" size="sm" href={roomPath(id)}>返回原课堂</Button>
+          <div className="classroom-print-actions">
+            {!screenCarePause && hasPending && (
+              <label className="classroom-print-filter">
+                <input type="checkbox" checked={presentedOnly} onChange={e => setPresentedOnly(e.target.checked)} />
+                <span>仅打印已学步骤</span>
+              </label>
+            )}
+            {exportable && <PdfExportButton classroomId={id} />}
+            {!screenCarePause && (
+              <Button variant="filled" size="sm" disabled={!screen} onClick={() => window.print()}>打印或存为 PDF</Button>
+            )}
           </div>
-          {screen ? (
-            <Paper value={screen} presentedOnly={presentedOnly} />
-          ) : error ? (
-            <Banner tone="danger">当前无法读取可打印的课堂。</Banner>
-          ) : (
-            <LoadingIndicator label="正在准备打印讲义…" />
-          )}
-        </section>
-      )}
+        </div>
+        {screen ? (
+          <Paper value={screen} presentedOnly={presentedOnly} />
+        ) : error ? (
+          <Banner tone="danger">当前无法读取可打印的课堂。</Banner>
+        ) : (
+          <LoadingIndicator label="正在准备打印讲义…" />
+        )}
+      </section>
       <div className="classroom-print-output">
-        {paper ? <Paper value={paper} presentedOnly={presentedOnly} /> : <p>当前无法读取可打印的课堂。</p>}
+        {screen ? <Paper value={screen} presentedOnly={presentedOnly} /> : <p>当前无法读取可打印的课堂。</p>}
       </div>
     </>
   );

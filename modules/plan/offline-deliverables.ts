@@ -1,75 +1,41 @@
 import type { TodayC5MistakeCrystal } from './today-c5-signals.ts';
 
 export type PocketCheatSheetItem = {
-  readonly id: string;
-  readonly code: string;
-  readonly title: string;
-  readonly detail: string;
+  readonly id: string; readonly code: string; readonly title: string; readonly detail: string;
   readonly tag: '错因结晶' | '薄弱概念' | '避坑雷区' | '学法备忘' | '考前防雷' | '已稳要点';
 };
-export type PocketCheatSheetPanel = {
-  readonly panelIndex: 1 | 2 | 3;
-  readonly heading: string;
-  readonly items: readonly PocketCheatSheetItem[];
-};
+export type PocketCheatSheetPanel = { readonly panelIndex: 1 | 2 | 3; readonly heading: string; readonly items: readonly PocketCheatSheetItem[] };
 export type PocketCheatSheetData = {
-  readonly title: string;
-  readonly generatedDate: string;
-  readonly goalText: string | null;
-  readonly totalItems: number;
+  readonly title: string; readonly generatedDate: string; readonly goalText: string | null; readonly totalItems: number;
   readonly panels: readonly [PocketCheatSheetPanel, PocketCheatSheetPanel, PocketCheatSheetPanel];
 };
-export type ExamTaperPocketTopics = {
-  readonly pocketTopics?: readonly string[];
-  readonly stableTopics?: readonly string[];
-};
-export type PocketCardMark = {
-  readonly code: string;
-  readonly topic: string;
-  readonly mark: 'checked' | 'flagged';
-};
+export type ExamTaperPocketTopics = { readonly pocketTopics?: readonly string[]; readonly stableTopics?: readonly string[] };
+export type PocketCardMark = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
 export type PocketCardReconcileResult = {
   readonly stabilizedTopics: readonly { readonly code: string; readonly topic: string }[];
-  readonly flaggedFollowUps: readonly {
-    readonly code: string; readonly topic: string; readonly noteTitle: string; readonly noteMarkdown: string;
-  }[];
-  readonly ackMarkdown: string | null;
-  readonly summary: string;
+  readonly flaggedFollowUps: readonly { readonly code: string; readonly topic: string; readonly noteTitle: string; readonly noteMarkdown: string }[];
+  readonly ackMarkdown: string | null; readonly summary: string;
 };
 export type PocketCheatSheetInput = {
-  readonly day: string;
-  readonly goalText?: string | null;
-  readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
+  readonly day: string; readonly goalText?: string | null; readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly weakConcepts?: readonly { readonly id: string; readonly title: string; readonly note?: string }[];
   readonly minefields?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
-  readonly playbookTips?: readonly string[];
-  readonly examTaperTopics?: ExamTaperPocketTopics | null;
+  readonly playbookTips?: readonly string[]; readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
 export type CommuteAudioSegment = {
-  readonly segmentId: string;
-  readonly kind: 'intro' | 'crystal_walkthrough' | 'closing';
-  readonly title: string;
-  readonly spokenText: string;
-  readonly estimatedSec: number;
-  readonly sourceFactId?: string;
-  readonly conceptId?: string;
+  readonly segmentId: string; readonly kind: 'intro' | 'crystal_walkthrough' | 'closing'; readonly title: string;
+  readonly spokenText: string; readonly estimatedSec: number; readonly sourceFactId?: string; readonly conceptId?: string;
 };
 export type CommuteAudioBriefing = {
-  readonly version: 'commute-audio@2';
-  readonly mode: 'calm_spoken_briefing';
-  readonly zeroPressure: true;
-  readonly totalEstimatedSec: number;
-  readonly totalChars: number;
-  readonly segments: readonly CommuteAudioSegment[];
+  readonly version: 'commute-audio@2'; readonly mode: 'calm_spoken_briefing'; readonly zeroPressure: true;
+  readonly totalEstimatedSec: number; readonly totalChars: number; readonly segments: readonly CommuteAudioSegment[];
   readonly mediaSession: { readonly title: string; readonly artist: string; readonly album: string; readonly bookmarkActionLabel: string };
 };
 export type CommuteAudioInput = {
-  readonly day: string;
-  readonly goalText?: string | null;
+  readonly day: string; readonly now?: string; readonly timeZone?: string; readonly goalText?: string | null;
   readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly weakTopics?: readonly { readonly id: string; readonly title: string; readonly summary?: string }[];
-  readonly activeTopic?: string | null;
-  readonly examTaperTopics?: ExamTaperPocketTopics | null;
+  readonly activeTopic?: string | null; readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
 
 const LATEX_WORDS: Readonly<Record<string, string>> = {
@@ -317,28 +283,43 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
   if (!walkthroughs.length) {
     walkthroughs.push(makeSegment(
       `${episode}:seg-topic-1`, 'crystal_walkthrough', '今日课前轻预热',
-      `今天没有积压的急迫错题，我们轻松给「${input.activeTopic || '今天要上的那一节课'}」做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
+      `今天没有积压的急迫错题，我们轻松给${input.activeTopic ? `「${input.activeTopic}」` : '今天要上的那一节课'}做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
     ));
   }
 
-  const segments: CommuteAudioSegment[] = [
-    makeSegment(
-      `${episode}:seg-intro`, 'intro', '开场定调 · 只听不考',
-      `早上好，今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约五分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`,
-    ),
+  const roughSec = walkthroughs.reduce((sum, seg) => sum + seg.estimatedSec, 0) + 120;
+  let greeting = '';
+  if (input.now && input.timeZone) {
+    try {
+      const hour = Number(
+        new Intl.DateTimeFormat('en-CA', { timeZone: input.timeZone, hour: '2-digit', hourCycle: 'h23' })
+          .formatToParts(new Date(input.now)).find(p => p.type === 'hour')?.value ?? '',
+      );
+      if (Number.isFinite(hour)) greeting = `${hour < 5 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好'}，`;
+    } catch { /* ignore invalid timeZone */ }
+  }
+  const compose = (mins: number): CommuteAudioSegment[] => [
+    makeSegment(`${episode}:seg-intro`, 'intro', '开场定调 · 只听不考',
+      `${greeting}今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约 ${mins} 分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`),
     ...walkthroughs,
-    makeSegment(
-      `${episode}:seg-closing`, 'closing', '温和收尾',
-      '好啦，今天的五分钟通勤串讲就到这里。刚才记下来的标记已经安静躺在你的整理夹里，路上放空一会儿，到了教室或书桌前按自己的节奏慢慢开始就行。',
-    ),
+    makeSegment(`${episode}:seg-closing`, 'closing', '温和收尾',
+      `好啦，今天的 ${mins} 分钟通勤串讲就到这里。刚才记下来的标记已经安静躺在你的整理夹里，路上放空一会儿，到了教室或书桌前按自己的节奏慢慢开始就行。`),
   ];
+  let minutes = Math.max(2, Math.round(roughSec / 60));
+  let segments = compose(minutes);
+  for (let pass = 0; pass < 3; pass++) {
+    const settled = Math.max(2, Math.round(segments.reduce((s, seg) => s + seg.estimatedSec, 0) / 60));
+    if (settled === minutes) break;
+    minutes = settled;
+    segments = compose(minutes);
+  }
   return {
     version: 'commute-audio@2', mode: 'calm_spoken_briefing', zeroPressure: true,
     totalEstimatedSec: segments.reduce((s, seg) => s + seg.estimatedSec, 0),
     totalChars: segments.reduce((s, seg) => s + seg.spokenText.length, 0),
     segments,
     mediaSession: {
-      title: `5 分钟通勤串讲 · ${input.day}`, artist: 'Mangekyō 私人教研团',
+      title: `${minutes} 分钟通勤串讲 · ${input.day}`, artist: 'Mangekyō 私人教研团',
       album: '只听不考 · 通勤简报', bookmarkActionLabel: '记一下这里',
     },
   };

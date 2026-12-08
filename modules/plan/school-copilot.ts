@@ -165,7 +165,7 @@ export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSi
     ? 'storm'
     : input.frictionTriggered
       ? 'friction'
-      : hour >= (input.eveningCutoffHour ?? 21)
+      : hour >= (input.eveningCutoffHour ?? 21) && bankedCount + parkedCount > 0
         ? 'late_evening'
         : (input.optimalStopMinutes != null && (input.minutesCompleted ?? 0) >= input.optimalStopMinutes) ||
             (input.fatigueDetected && bankedCount > 0)
@@ -193,36 +193,30 @@ export function buildPreClassHook(input: {
   readonly progressTopics?: readonly string[];
 }): PreClassHook | null {
   const paving = input.schoolPulse?.lookaheadPaving ?? [];
-  const topic =
-    paving[0]?.upcomingChapterLabel ||
-    input.schoolPulse?.relievedChapters?.[0]?.label ||
-    input.schoolPulse?.activeChapterId ||
-    input.progressTopics?.[0] ||
-    input.activeTopic?.trim() ||
-    null;
+  const topic = paving[0]?.upcomingChapterLabel || input.schoolPulse?.relievedChapters?.[0]?.label || input.progressTopics?.[0] || null;
   const crystals = input.mistakeCrystals ?? [];
-  if (!topic && !crystals.length) return null;
-  const focus = topic ?? '本节核心内容';
-  const matched = crystals.find(c => c.rule.includes(focus)) ?? crystals[0];
+  const focus = topic ?? input.activeTopic?.trim() ?? '';
+  const matched = focus ? crystals.find(c => c.rule.includes(focus)) : undefined;
+  const bullets = [
+    paving[0] && {
+      kind: 'turning_point' as const,
+      text: `转折点 1：听清「${paving[0].upcomingChapterLabel}」如何衔接你的先修「${paving[0].label}」。`,
+    },
+    paving[1] && {
+      kind: 'turning_point' as const,
+      text: `转折点 2：留意「${paving[1].label}」在例题变形里的第一次出现。`,
+    },
+    (matched ?? (crystals.length ? crystals[0] : undefined)) && {
+      kind: 'trap' as const,
+      text: `曾踩过的坑：${(matched ?? crystals[0])!.rule}`,
+    },
+  ].filter((b): b is PreClassHookBullet => Boolean(b));
+  if (!bullets.length) return null;
   return {
     durationSec: 90,
-    topic: focus,
-    headline: '听课抓手：今天上课盯住这 2 个转折点 + 1 个你曾踩过的坑',
-    bullets: [
-      {
-        kind: 'turning_point',
-        text: paving[0]
-          ? `转折点 1：听清「${paving[0].upcomingChapterLabel}」如何衔接你的先修「${paving[0].label}」。`
-          : `转折点 1：老师引入「${focus}」定义或前提条件时，顺手标出适用边界。`,
-      },
-      {
-        kind: 'turning_point',
-        text: paving[1]
-          ? `转折点 2：留意「${paving[1].label}」在例题变形里的第一次出现。`
-          : '转折点 2：第一个典型例题从已知跳到结论的那一步，就是今天最值得记的转折。',
-      },
-      { kind: 'trap', text: matched ? `曾踩过的坑：${matched.rule}` : `易错提醒：遇到「${focus}」多条件联立时，先检查隐含范围再下笔。` },
-    ],
+    topic: focus || '本节核心内容',
+    headline: `听课抓手：今天上课盯住这 ${bullets.filter(b => b.kind === 'turning_point').length} 个转折点${bullets.some(b => b.kind === 'trap') ? ' + 1 个你曾踩过的坑' : ''}`,
+    bullets,
   };
 }
 

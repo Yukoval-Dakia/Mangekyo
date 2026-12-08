@@ -47,7 +47,7 @@ const MemorizePage = lazyNamed(() => import('./memorize/MemorizePage'), 'Memoriz
 const Companion = lazyNamed(() => import('./companion'), 'Companion');
 const ClassroomStart = lazyNamed(() => import('./classroom-start'), 'ClassroomStart');
 const ClassroomRoom = lazyNamed(() => import('./classroom'), 'ClassroomRoom');
-const ClassroomPdfPrint = lazyNamed(() => import('./workbook-v2/ClassroomPdfPrint'), 'ClassroomPdfPrint');
+const ClassroomPrint = lazy(() => import('./classroom-print').then(m => ({ default: m.ClassroomPrint })));
 const SettingsDialog = lazyNamed(() => import('./settings'), 'SettingsDialog');
 const NotionSettings = lazyNamed(() => import('./notion-settings'), 'NotionSettings');
 const TextbookAccessDialog = lazyNamed(() => import('./workspace-access'), 'TextbookAccessDialog');
@@ -64,6 +64,7 @@ function useAiRunning(): boolean {
   const [running, setRunning] = useState(false);
   useEffect(() => {
     let controller: AbortController | undefined;
+    let timer: number | undefined;
     function refresh() {
       if (document.hidden) return;
       controller?.abort();
@@ -75,16 +76,16 @@ function useAiRunning(): boolean {
         .catch(() => { if (!signal.aborted) setRunning(false); });
     }
     refresh();
-    const timer = window.setInterval(refresh, 30_000);
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('online', refresh);
+    if (running) timer = window.setInterval(refresh, 30_000);
     return () => {
       controller?.abort();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('online', refresh);
     };
-  }, []);
+  }, [running]);
   return running;
 }
 
@@ -375,7 +376,7 @@ function App() {
       <MaterialsPage
         key={surfaceKey} materials={library.data?.materials ?? []} onNavigate={navigate}
         onCaptureMaterial={() => navigate('/intake')} onOpenTextbookAccess={() => open('textbook-access')}
-        onCiteToCompanion={citeToCompanion} settings={settings.data}
+        onRefreshMaterials={library.reload} onCiteToCompanion={citeToCompanion} settings={settings.data}
       />
     );
   } else if (path === '/materials/workspace') {
@@ -431,12 +432,11 @@ function App() {
     const id = path === '/classroom/session' ? (searchParams.get('id') ?? '') : path.split('/')[2]!;
     const preview = path.endsWith('/print');
     content = isUlid(id) ? (
-      <>
-        {!preview && (
-          <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>
-        )}
-        <ClassroomPdfPrint key={id} id={id} preview={preview} />
-      </>
+      preview ? (
+        <ClassroomPrint key={id} id={id} />
+      ) : (
+        <div className="classroom-screen"><ClassroomRoom id={id} onOpenAiActivity={() => setAiActivityRequest(Date.now())} /></div>
+      )
     ) : (
       <p role="status">请从课堂选择要继续的课程。</p>
     );

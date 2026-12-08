@@ -17,7 +17,6 @@ import { useResource, type Material, type Resource } from './workspace';
 import type { CompanionCitation } from './today-v2';
 import { Icon } from './icons';
 import { Button, Disclosure, EmptyState, LoadingIndicator, SegmentedItem, SegmentedList, SurfaceCard } from './ui';
-import { latestKey } from './deletion-watermark';
 import './materials-page.css';
 
 const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
@@ -48,10 +47,11 @@ function formatBankCitation(payload: CompanionCitationPayload): CompanionCitatio
   return { title: payload.title, text: lines.join('\n'), topic: kindLabel };
 }
 
-function OriginalsOverview({ materials, onNavigate, vocabCues,
+function OriginalsOverview({ materials, onNavigate, onRefreshMaterials, vocabCues,
 }: {
   readonly materials: readonly Material[];
   readonly onNavigate: (href: string) => void;
+  readonly onRefreshMaterials?: (() => void) | undefined;
   readonly vocabCues: Resource<{ cues: Record<string, VocabCueReading> }> | undefined;
 }) {
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -61,7 +61,7 @@ function OriginalsOverview({ materials, onNavigate, vocabCues,
         <div className="mv2-originals-list-head">
           <h3>已交入原件</h3>
           <Button variant="text" size="sm" icon={<RefreshIcon />} onClick={() => {
-            window.dispatchEvent(new Event(latestKey));
+            onRefreshMaterials?.();
             setRefreshSignal(v => v + 1);
           }}>
             刷新
@@ -100,10 +100,11 @@ function OriginalsOverview({ materials, onNavigate, vocabCues,
 }
 
 function TextbooksAndNotesPanel({
-  materials, onNavigate, onOpenTextbookAccess, expandOriginals,
+  materials, onNavigate, onOpenTextbookAccess, onRefreshMaterials, expandOriginals,
 }: {
   readonly materials: readonly Material[]; readonly onNavigate: (href: string) => void;
-  readonly onOpenTextbookAccess?: (() => void) | undefined; readonly expandOriginals: boolean;
+  readonly onOpenTextbookAccess?: (() => void) | undefined; readonly onRefreshMaterials?: (() => void) | undefined;
+  readonly expandOriginals: boolean;
 }) {
   const vocabCues = useResource<{ cues: Record<string, VocabCueReading> }>(
     materials.length ? `/materials/vocab-cues?ids=${materials.map(m => encodeURIComponent(m.id)).join(',')}` : null,
@@ -117,19 +118,20 @@ function TextbooksAndNotesPanel({
       </section>
       <Disclosure key={expandOriginals ? 'originals-open' : 'originals-fold'} variant="card" defaultOpen={expandOriginals}
         summary={`原件与笔记（${materials.length} 份原件）`}>
-        <OriginalsOverview materials={materials} onNavigate={onNavigate} vocabCues={vocabCues} />
+        <OriginalsOverview materials={materials} onNavigate={onNavigate} onRefreshMaterials={onRefreshMaterials} vocabCues={vocabCues} />
       </Disclosure>
     </div>
   );
 }
 
 export function MaterialsPage({
-  materials, onNavigate, onCaptureMaterial, onOpenTextbookAccess, onCiteToCompanion, onPracticeQuestion, settings,
+  materials, onNavigate, onCaptureMaterial, onOpenTextbookAccess, onRefreshMaterials, onCiteToCompanion, onPracticeQuestion, settings,
 }: {
   materials: readonly Material[];
   onNavigate: (href: string) => void;
   onCaptureMaterial: () => void;
   onOpenTextbookAccess?: (() => void) | undefined;
+  onRefreshMaterials?: (() => void) | undefined;
   onCiteToCompanion?: CiteToCompanion;
   onPracticeQuestion?: (payload: PracticeQuestionPayload) => void | Promise<void>;
   settings?: Settings | undefined;
@@ -166,7 +168,10 @@ export function MaterialsPage({
           onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite} focusNodeId={focusNodeId} />
       )}
       renderTextbooks={() => (
-        <TextbooksAndNotesPanel materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess} expandOriginals={expandOriginals} />
+        <TextbooksAndNotesPanel
+          materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess}
+          onRefreshMaterials={onRefreshMaterials} expandOriginals={expandOriginals}
+        />
       )}
       renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
       renderMemorize={() => <VocabLibraryPanel onNavigate={onNavigate} />}
