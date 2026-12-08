@@ -89,6 +89,7 @@ export function plainWhySentence(entry: ScheduledEntry): string {
 
 type TaskActionProps = {
   mode: TodayMode; duration: Duration | undefined; roamActive?: boolean | undefined; issuingConceptId: string;
+  offlineUnavailable?: boolean | undefined;
   onStartConceptPractice: (candidate: TodayCandidate) => void;
   onOpenPack?: ((ref: ActivityRef) => void) | undefined; onNavigate?: Nav;
 };
@@ -98,11 +99,14 @@ type TaskCardProps = TaskActionProps & {
 };
 
 function TaskActionButton({
-  candidate, mode, duration, roamActive, issuingConceptId, featured, onStartConceptPractice, onOpenPack, onNavigate,
+  candidate, mode, duration, roamActive, issuingConceptId, offlineUnavailable, featured, onStartConceptPractice, onOpenPack, onNavigate,
 }: TaskActionProps & { candidate: TodayCandidate; featured?: boolean }) {
   const base = {
     variant: featured ? 'filled' : 'tonal', size: featured ? 'md' : 'sm', trailingIcon: featured ? ARROW : undefined,
   } as const;
+  if (offlineUnavailable) {
+    return <Button variant="tonal" size={featured ? 'md' : 'sm'} disabled aria-disabled="true">联网后可用</Button>;
+  }
   const conceptPractice = isConceptCandidate(candidate);
   if (!roamActive && conceptPractice && (candidate.linkedQuestionCount ?? 0) > 0) {
     const issuing = issuingConceptId === candidate.open!.id;
@@ -157,10 +161,14 @@ function FocusCard({
 }
 
 function ReadyRow({
-  title, why, action, done, extra,
-}: { title: string; why: string; action: ReactNode; done?: boolean; extra?: ReactNode }) {
+  title, why, action, done, offlineUnavailable, extra,
+}: { title: string; why: string; action: ReactNode; done?: boolean; offlineUnavailable?: boolean; extra?: ReactNode }) {
   return (
-    <SegmentedItem className="tv2-ready-item" data-done={done || undefined}>
+    <SegmentedItem
+      className="tv2-ready-item"
+      data-done={done || undefined}
+      data-offline-unavailable={offlineUnavailable ? 'true' : undefined}
+    >
       <div className="tv2-ready-row">
         <div className="tv2-ready-copy"><strong>{title}</strong><p className="tv2-ready-why">{why}</p></div>
         <div className="tv2-ready-action">{action}</div>
@@ -208,9 +216,12 @@ export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNaviga
 
 export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...rest }: TaskCardProps) {
   const { candidate } = entry;
+  const mutedOffline = Boolean(rest.offlineUnavailable);
   const chips = (
     <>
-      <Chip tone="sage">{rest.roamActive ? '只听不考 · 轻看' : (kindLabel[candidate.kind] ?? '今日重点')}</Chip>
+      <Chip tone={mutedOffline ? 'neutral' : 'sage'}>
+        {mutedOffline ? '联网后可用' : rest.roamActive ? '只听不考 · 轻看' : (kindLabel[candidate.kind] ?? '今日重点')}
+      </Chip>
       {candidate.minutes > 0 && <Chip>约 {candidate.minutes} 分钟</Chip>}
     </>
   );
@@ -222,11 +233,13 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
   );
   return (
     <FocusCard
+      tone={mutedOffline ? 'low' : 'primary'}
+      className={mutedOffline ? 'tv2-focus tv2-focus--offline-muted' : 'tv2-focus'}
       chips={chips} title={candidate.title} why={plainWhySentence(entry)} extra={alert}
       actions={
         <>
           <TaskActionButton candidate={candidate} featured {...rest} />
-          {onSignalFriction && !rest.roamActive && (
+          {onSignalFriction && !rest.roamActive && !mutedOffline && (
             <Button variant="text" size="sm" onClick={() => onSignalFriction(candidate)}>今天状态卡住了？</Button>
           )}
         </>
@@ -238,6 +251,7 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
 export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, ...rest }: TaskCardProps) {
   const { candidate } = entry;
   const completed = candidate.state === 'completed';
+  const mutedOffline = Boolean(rest.offlineUnavailable) && !completed;
   const alert = (
     <ConceptIssueAlert
       error={conceptIssueError} candidate={candidate} issuingConceptId={rest.issuingConceptId}
@@ -246,7 +260,11 @@ export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, .
   );
   return (
     <ReadyRow
-      title={candidate.title} why={plainWhySentence(entry)} done={completed} extra={alert}
+      title={candidate.title}
+      why={mutedOffline ? '联网后可用 · 避免离线误点报错。' : plainWhySentence(entry)}
+      done={completed}
+      offlineUnavailable={mutedOffline}
+      extra={alert}
       action={completed ? <Chip tone="sage">已完成</Chip> : <TaskActionButton candidate={candidate} {...rest} />}
     />
   );
@@ -440,25 +458,32 @@ export function PostExamRecoveryCard({
 }
 
 export function OfflinePackCard({
-  pack, submitting, result, onSubmit, onClose,
+  pack, submitting, queuedOffline, result, onSubmit, onClose,
 }: {
-  pack: OpenedOfflinePack; submitting: boolean;
+  pack: OpenedOfflinePack; submitting: boolean; queuedOffline?: boolean;
   result: { result: 'correct' | 'incorrect'; explanation: string } | null;
   onSubmit: (choice: number) => void; onClose: () => void;
 }) {
   const [choice, setChoice] = useState<number | null>(null);
+  const lockedChoice = submitting || result !== null || Boolean(queuedOffline);
   return (
     <FocusCard
       ariaLabel="内置三分钟练习" title={pack.title} why={pack.prompt}
-      chips={<><Chip tone="sage">离线可练 · 3 分钟</Chip><Chip>{pack.source}</Chip></>}
+      chips={
+        <>
+          <Chip tone="sage">离线可练 · 3 分钟</Chip>
+          <Chip>{pack.source}</Chip>
+          {queuedOffline && result === null && <Chip tone="amber">已保存，待判</Chip>}
+        </>
+      }
       actions={
         <>
-          {result === null ? (
+          {result === null && !queuedOffline ? (
             <Button
               variant="filled" size="sm" loading={submitting} disabled={choice === null}
               onClick={() => choice !== null && onSubmit(choice)}
             >提交检查</Button>
-          ) : <Button variant="filled" size="sm" onClick={onClose}>完成并返回</Button>}
+          ) : <Button variant="filled" size="sm" onClick={onClose}>{result ? '完成并返回' : '先收起（出站自动判分）'}</Button>}
           <Button variant="text" size="sm" onClick={onClose}>收起</Button>
         </>
       }
@@ -467,10 +492,15 @@ export function OfflinePackCard({
         {pack.choices.map((label, idx) => (
           <Button
             key={label} variant={choice === idx ? 'filled' : 'tonal'} size="sm" role="radio"
-            aria-checked={choice === idx} disabled={submitting || result !== null} onClick={() => setChoice(idx)}
+            aria-checked={choice === idx} disabled={lockedChoice} onClick={() => setChoice(idx)}
           >{label}</Button>
         ))}
       </div>
+      {queuedOffline && result === null && (
+        <p className="tv2-focus-why" role="status">
+          <strong>已保存，待判：</strong>已稳妥存本机，出站恢复联网后自动提交并判分（本地不伪造对错）。
+        </p>
+      )}
       {result && (
         <p className="tv2-focus-why" role="status">
           <strong>{result.result === 'correct' ? '判断准确：' : '已定位偏差：'}</strong>{result.explanation}

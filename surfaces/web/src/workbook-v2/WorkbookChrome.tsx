@@ -202,7 +202,9 @@ export function WorkbookBottomDock({
     <div className="wbv2-bottom-dock">
       {lock.uploading > 0 && <Banner tone="info" action={blockedAction}>尚有 {lock.uploading} 张手写图正在上传，完成后即可交卷。</Banner>}
       {lock.failed > 0 && <Banner tone="danger" action={blockedAction}>有 {lock.failed} 张图片上传失败，请重试或移除后再交卷。</Banner>}
-      {queuedOffline && <Banner tone="sage">已离线保存本次作答，恢复联网后会自动提交并判分。</Banner>}
+      {queuedOffline && (
+        <Banner tone="sage">已保存，待判 · 已稳妥存本机，出站恢复联网后自动提交并判分（本地不伪造对错）。</Banner>
+      )}
       {error && <p className="wbv2-error" role="alert">{error}</p>}
       {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">交卷回执待确认，重试会发送同一次作答。</p>}
       {watermarkNotice}

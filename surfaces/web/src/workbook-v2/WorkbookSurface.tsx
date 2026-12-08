@@ -3,6 +3,7 @@ import { deletedSubmission, formatLearnerError, requestId, submissionId, type Se
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark.ts';
 import { useDraftWatermark } from '../draft-watermark.tsx';
 import { forTask, selectedRoute } from '../model-route.ts';
+import { queueChanged, type OutboxReplayEvent } from '../offline-queue.ts';
 import { openDeskLens, setDeskLensSpoilerShield } from '../shell/desk-lens-events.ts';
 import { Banner, Button, Disclosure, EmptyState, LoadingIndicator } from '../ui';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
@@ -454,6 +455,32 @@ function WorkbookSession({
     checkSnapshot.current = null;
     return () => { pendingCheck.current?.abort(); };
   }, [paperId, sitting?.requestId, submittedAttempt?.id]);
+
+  useEffect(() => {
+    if (!submitState.queued || !sitting) return;
+    const reqId = sitting.requestId;
+    const onQueueChange = (event: Event) => {
+      const raw = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
+      const ev = raw && typeof raw === 'object' ? (raw as Partial<OutboxReplayEvent>) : null;
+      if (ev?.kind !== 'replayed' || ev.commandKind !== 'paper' || ev.paperId !== paperId || ev.requestId !== reqId) return;
+      const next = ev.receipt as unknown as WorkbookV2Detail | undefined;
+      const attempt = next?.attempts?.find(a => a.requestId === reqId);
+      if (!next || !attempt) return;
+      justSubmitted.current = true;
+      resetLocalSitting(savedRaw.current, reqId);
+      setSubmitState(IDLE_SUBMIT);
+      setSubmittedAttempt(attempt);
+      setPaper(next);
+      setIndex(0);
+    };
+    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
+    channel?.addEventListener('message', onQueueChange);
+    window.addEventListener(queueChanged, onQueueChange);
+    return () => {
+      channel?.close();
+      window.removeEventListener(queueChanged, onQueueChange);
+    };
+  }, [submitState.queued, sitting, paperId]);
   const snapshotAnswers = () => new Map(questions.map(q => [q.id, items[q.id]?.answer ?? '']));
   const closeSubmitCard = () => {
     pendingCheck.current?.abort();

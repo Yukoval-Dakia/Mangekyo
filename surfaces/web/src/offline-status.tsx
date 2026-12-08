@@ -1,18 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { discardQueued, pendingCount, queueChanged, synchronizeQueue, type SyncResult } from './offline-queue';
+import {
+  discardQueued, queueChanged, readOutboxSummary, synchronizeQueue, type OutboxSummary, type SyncResult,
+} from './offline-queue';
 import type { PaperCaptureReceipt } from './offline/offline-outbox';
+
+const EMPTY_SUMMARY: OutboxSummary = { total: 0, questions: 0, notes: 0, paperIds: [], packKeys: [] };
+
+export function formatOfflineOutboxCopy(summary: OutboxSummary): string {
+  const parts: string[] = [];
+  if (summary.questions > 0) parts.push(`${summary.questions} 题`);
+  if (summary.notes > 0) parts.push(`${summary.notes} 页笔记`);
+  const other = summary.total - summary.questions - summary.notes;
+  if (parts.length > 0) {
+    const suffix = other > 0 ? ` · 另 ${other} 项` : '';
+    return `已稳妥存本机 · 出站自动判分（${parts.join(' · ')}${suffix}）`;
+  }
+  return summary.total > 0 ? `已稳妥存本机 · 出站自动同步（${summary.total} 项）` : '';
+}
 import { handleSpaNavigation } from './today-v2/shared';
 import { materialPath } from './workspace';
 
 export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: string) => void }) {
   const [online, setOnline] = useState(navigator.onLine);
-  const [count, setCount] = useState(0);
+  const [summary, setSummary] = useState<OutboxSummary>(EMPTY_SUMMARY);
   const [sync, setSync] = useState<SyncResult>();
   const [syncing, setSyncing] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState<number>();
   const [paperReceipts, setPaperReceipts] = useState<readonly PaperCaptureReceipt[]>([]);
   const running = useRef(false);
+  const count = summary.total;
 
   const reconcile = useCallback(async (allowLegacyPosition?: number) => {
     if (!navigator.onLine || running.current) return;
@@ -35,13 +52,14 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     const refresh = () => {
       const expected = ++revision;
       setOnline(navigator.onLine);
-      void pendingCount().then((n) => { if (active && expected === revision) setCount(n); }).catch(() => {});
+      void readOutboxSummary().then((next) => { if (active && expected === revision) setSummary(next); }).catch(() => {});
     };
     const reconnect = () => { refresh(); void reconcile(); };
     const onVisibility = () => { if (document.visibilityState === 'visible') reconnect(); };
     const onQueueChange = (event: Event) => {
       refresh();
-      const receipt: PaperCaptureReceipt | null = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
+      const raw = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
+      const receipt = raw && typeof raw === 'object' && 'pageCount' in raw ? (raw as PaperCaptureReceipt) : null;
       if (receipt?.deletionWatermark === observedDeletionWatermark()) {
         setPaperReceipts((cur) => [...cur.filter((item) => item.id !== receipt.id), receipt]);
       }
@@ -82,11 +100,15 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
       <span className="offline-status-dot" aria-hidden="true" />
       <span className="offline-status-copy">
-        {!online && '当前离线。'}
-        {count > 0 && <>本机待发 {count} 项。{online && (syncing ? '正在同步…' : sync?.reason)}</>}
-        {sent > 0 && <> 已收到 {sent} 项服务端回执。</>}
+        {!online && !count && '当前离线 · 已将本机缓存轻项置顶，随手拍笔记也可离线暂存。'}
+        {count > 0 && (
+          <>
+            {formatOfflineOutboxCopy(summary)}
+            {online && (syncing ? ' · 正在静默同步…' : sync?.reason ? ` · ${sync.reason}` : '')}
+          </>
+        )}
+        {sent > 0 && !count && <> 已静默同步 {sent} 项，判分结果已原地更新。</>}
         {Boolean(sync?.removed) && <> 删除状态已变化，已清除 {sync!.removed} 项旧提交。需要时请重新明确交入。</>}
-        {!online && !count && '可读内置讲义或交入材料。'}
       </span>
       {paperReceipts.map((receipt) => {
         const href = materialPath(receipt.id);

@@ -2,8 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionEvents, subscribeDurableJobEvents, submissionId } from '../api';
 import { latestKey, synchronizeDeletion, watermarkHeader } from '../deletion-watermark';
 import { freezeSubmission, readFrozenSubmission } from '../workbook-submission';
-import { CLIENT_DB_NAME, readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue } from './client-store';
-import { clearFailedOutboxItems, enqueue, listFailedOutboxItems, pendingCount, synchronizeQueue } from './offline-outbox';
+import {
+  CLIENT_DB_NAME, listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey,
+  readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue,
+} from './client-store';
+import {
+  clearFailedOutboxItems, enqueue, listFailedOutboxItems, pendingCount, queueChanged,
+  readOutboxSummary, synchronizeQueue, type OutboxReplayEvent,
+} from './offline-outbox';
+import { formatOfflineOutboxCopy } from '../offline-status';
 
 type StoreData = { keyPath?: string; autoInc: boolean; seq: number; uniqueIdx?: string; rows: Map<string, { key: unknown; value: unknown }> };
 
@@ -291,5 +298,77 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
     expect(retryRes.failed).toBeUndefined();
     expect(retryRes.blocked).toBeDefined();
     expect(await pendingCount()).toBe(1);
+  });
+
+  it('MAN-111 rejects ephemeral_24h from persistent outbox, summarizes N题·M页笔记, lists guarded keys, and emits silent replay events', async () => {
+    await expect(
+      enqueue({
+        kind: 'material', id: submissionId(), title: '临时敏感笔记', text: '不应该落入持久队列',
+        purposePreset: 'ephemeral_24h',
+      } as never),
+    ).rejects.toThrow(/ephemeral|24h|持久队列/);
+    expect(await pendingCount()).toBe(0);
+
+    // Guarded kv keys only expose entries matching current watermark.
+    await writeGuardedValue(offlinePackCacheKey('pack/reading', 1), { id: 'pack/reading', rev: 1 }, '0');
+    await writeGuardedValue(offlinePaperCacheKey('PAPER_CACHED'), { id: 'PAPER_CACHED' }, '0');
+    await writeGuardedValue('stale-key', { old: true }, '0');
+    expect(await listGuardedKeys('0')).toEqual(
+      expect.arrayContaining([offlinePackCacheKey('pack/reading', 1), offlinePaperCacheKey('PAPER_CACHED')]),
+    );
+    expect(await listGuardedKeys('1')).toEqual([]);
+
+    const packReq = submissionId();
+    const paperReq = submissionId();
+    const noteReq = submissionId();
+    const pages = [new File(['p1'], 'note1.jpg', { type: 'image/jpeg' }), new File(['p2'], 'note2.jpg', { type: 'image/jpeg' })];
+    await enqueue({ kind: 'today-pack', id: packReq, packId: 'pack/reading', rev: 1, choice: 0, consent: 'teaching' });
+    await enqueue({ kind: 'paper', id: paperReq, paperId: 'PAPER_CACHED', answers: { q1: 'A' } });
+    await enqueue({ kind: 'paper-capture', id: noteReq, files: pages, purposePreset: 'learning', extraction: 'vision_llm' });
+
+    const summary = await readOutboxSummary();
+    expect(summary).toMatchObject({ total: 3, questions: 2, notes: 2 });
+    expect(formatOfflineOutboxCopy(summary)).toBe('已稳妥存本机 · 出站自动判分（2 题 · 2 页笔记）');
+
+    const winTarget = new EventTarget();
+    vi.stubGlobal('window', winTarget);
+    const replayEvents: OutboxReplayEvent[] = [];
+    const onChanged = (ev: Event) => {
+      const detail = ev instanceof CustomEvent ? ev.detail : null;
+      if (detail && typeof detail === 'object' && detail.kind === 'replayed') replayEvents.push(detail as OutboxReplayEvent);
+    };
+    winTarget.addEventListener(queueChanged, onChanged);
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url === '/api/lifecycle') return lifecycleResp('0');
+          if (url === '/api/today/submit') return okJson({ id: 'sub-1', result: 'correct', explanation: '选对了！' }, '0');
+          if (url === '/api/papers/PAPER_CACHED/attempts') {
+            return okJson({ id: 'PAPER_CACHED', attempts: [{ id: 'att-1', requestId: paperReq, correctCount: 1, total: 1 }] }, '0');
+          }
+          return okJson(
+            { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', purposePreset: 'learning', requestedExtraction: 'vision_llm', pageCount: 2, originals: [{ page: 1, size: 2 }, { page: 2, size: 2 }] },
+            '0',
+          );
+        }),
+      );
+      const res = await synchronizeQueue();
+      expect(res).toMatchObject({ sent: 3, removed: 0, paperCaptures: 1 });
+      expect(await pendingCount()).toBe(0);
+      expect(replayEvents).toEqual([
+        {
+          kind: 'replayed', commandKind: 'today-pack', requestId: packReq, packId: 'pack/reading', rev: 1,
+          result: 'correct', explanation: '选对了！',
+        },
+        {
+          kind: 'replayed', commandKind: 'paper', requestId: paperReq, paperId: 'PAPER_CACHED',
+          receipt: { id: 'PAPER_CACHED', attempts: [{ id: 'att-1', requestId: paperReq, correctCount: 1, total: 1 }] },
+        },
+      ]);
+    } finally {
+      winTarget.removeEventListener(queueChanged, onChanged);
+    }
   });
 });

@@ -31,12 +31,23 @@ const isCapture = (row: PendingCommand): row is QueuedCapture =>
 export type PendingCommand = EntityScope & (
   | QueuedCapture
   | { kind: 'practice'; id: string; version: string; answers: Record<string, number | null> }
+  | { kind: 'today-pack'; id: string; packId: string; rev: number; choice: number; consent: 'teaching' }
   | { kind: 'paper'; id: string; paperId: string; submission: PaperSubmission }
   | { kind: 'paper'; id: string; paperId: string; answers: Record<string, string | null>; effectiveDurationMs?: number | undefined }
   | { kind: 'memorize-encounter'; id: string; payload: VocabEncounterPayload }
   | { kind: 'today-rule'; id: string; path: '/today/rules' | '/today/goal'; payload: Record<string, unknown> }
 );
 export type OutboxRow = PendingCommand & { position: number; deletionWatermark?: string };
+export type OutboxSummary = {
+  readonly total: number; readonly questions: number; readonly notes: number;
+  readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
+};
+export type OutboxReplayEvent =
+  | { readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string; readonly paperId: string; readonly receipt: Record<string, unknown> }
+  | {
+      readonly kind: 'replayed'; readonly commandKind: 'today-pack'; readonly requestId: string;
+      readonly packId: string; readonly rev: number; readonly result: 'correct' | 'incorrect'; readonly explanation: string;
+    };
 export type FailedOutboxItem = {
   readonly id: string; readonly kind: PendingCommand['kind']; readonly status: number; readonly code?: string;
   readonly reason: string; readonly failedAt: string; readonly entityIds?: readonly string[];
@@ -55,10 +66,18 @@ function extractEntityIds(row: PendingCommand): readonly string[] {
   const raw = [
     row.entityId, ...(row.entityIds ?? []),
     row.kind === 'paper' ? row.paperId : undefined,
+    row.kind === 'today-pack' ? row.packId : undefined,
     row.kind === 'memorize-encounter' ? row.payload.deckId : undefined,
     row.kind === 'today-rule' ? row.payload.id : undefined,
   ];
   return [...new Set(raw.flatMap(v => (typeof v === 'string' && v.trim() ? [v.trim()] : [])))];
+}
+
+function hasForbiddenEphemeralPurpose(command: PendingCommand): boolean {
+  const raw = command as Record<string, unknown>;
+  if (raw.purposePreset === 'ephemeral_24h' || raw.purpose === 'ephemeral_24h') return true;
+  if (Array.isArray(raw.purpose) && raw.purpose.includes('ephemeral_24h')) return true;
+  return false;
 }
 
 function shouldPruneForWatermark(
@@ -149,6 +168,7 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
 }
 
 export async function enqueue(command: PendingCommand): Promise<void> {
+  if (hasForbiddenEphemeralPurpose(command)) throw new Error('不留存临时 24h 内容严禁写入本机持久队列。');
   if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' &&
     command.purposePreset !== 'learning') throw new Error('当前用途不支持本机待发。');
   const frozen = command.kind === 'paper' && 'submission' in command ? command.submission : undefined;
@@ -168,9 +188,26 @@ export async function enqueue(command: PendingCommand): Promise<void> {
 
 export const pendingCount = (): Promise<number> => transactStore('outbox', 'readonly', store => store.count());
 
-export async function discardQueued(position: number, receipt?: PaperCaptureReceipt): Promise<void> {
+export async function readOutboxSummary(): Promise<OutboxSummary> {
+  if (typeof indexedDB === 'undefined') return { total: 0, questions: 0, notes: 0, paperIds: [], packKeys: [] };
+  const rows = await transactStore<OutboxRow[]>('outbox', 'readonly', store => store.getAll());
+  let questions = 0;
+  let notes = 0;
+  const paperIds = new Set<string>();
+  const packKeys = new Set<string>();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row.kind === 'paper') { questions++; paperIds.add(row.paperId); }
+    else if (row.kind === 'today-pack') { questions++; packKeys.add(`${row.packId}:${row.rev}`); }
+    else if (row.kind === 'practice' || row.kind === 'memorize-encounter') questions++;
+    else if (row.kind === 'paper-capture') notes += Math.max(1, row.files?.length ?? 1);
+    else if (row.kind === 'material' || row.kind === 'file') notes++;
+  }
+  return { total: Array.isArray(rows) ? rows.length : 0, questions, notes, paperIds: [...paperIds], packKeys: [...packKeys] };
+}
+
+export async function discardQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
   await transactStore('outbox', 'readwrite', store => store.delete(position));
-  notifyQueueChanged(receipt);
+  notifyQueueChanged(detail);
 }
 
 function bodyFor(row: OutboxRow, effectiveWatermark: string): { path: string; init: RequestInit } {
@@ -200,6 +237,11 @@ function bodyFor(row: OutboxRow, effectiveWatermark: string): { path: string; in
   if (row.kind === 'today-rule') {
     return jsonPost(`/api${row.path}`, { ...row.payload, requestId, deletionWatermark: effectiveWatermark });
   }
+  if (row.kind === 'today-pack') {
+    return jsonPost('/api/today/submit', {
+      id: row.packId, rev: row.rev, choice: row.choice, consent: row.consent, requestId, deletionWatermark: effectiveWatermark,
+    });
+  }
   const payload = row.kind === 'practice'
     ? { version: row.version, answers: row.answers }
     : 'submission' in row ? row.submission : { answers: row.answers, effectiveDurationMs: row.effectiveDurationMs };
@@ -228,6 +270,7 @@ function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, rece
   if (row.kind === 'material' && row.purposePreset === undefined) return typeof receipt.id === 'string';
   if (isCapture(row)) return captureReceiptMatches(row, receipt);
   if (row.kind === 'today-rule') return typeof receipt.id === 'string';
+  if (row.kind === 'today-pack') return receipt.result === 'correct' || receipt.result === 'incorrect';
   if (row.kind === 'memorize-encounter') return typeof receipt.key === 'string';
   if (row.kind === 'practice') return isRecord(receipt.submission) && typeof receipt.submission.id === 'string';
   const attempts = Array.isArray(receipt.attempts) ? (receipt.attempts as PaperReceipt[]) : undefined;
@@ -329,7 +372,15 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else {
         if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
-        await discardQueued(row.position);
+        const replayDetail: OutboxReplayEvent | undefined = row.kind === 'paper' && receipt
+          ? { kind: 'replayed', commandKind: 'paper', requestId: row.id, paperId: row.paperId, receipt }
+          : row.kind === 'today-pack' && receipt && (receipt.result === 'correct' || receipt.result === 'incorrect')
+            ? {
+                kind: 'replayed', commandKind: 'today-pack', requestId: row.id, packId: row.packId, rev: row.rev,
+                result: receipt.result, explanation: typeof receipt.explanation === 'string' ? receipt.explanation : '',
+              }
+            : undefined;
+        await discardQueued(row.position, replayDetail);
       }
       result.sent++;
     }

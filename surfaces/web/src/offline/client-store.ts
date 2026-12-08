@@ -5,6 +5,8 @@ export const CLIENT_DB_NAME = 'mangekyo-client-v1';
 export const CLIENT_DB_VERSION = 1;
 export const TODAY_PLAN_CACHE_KEY = 'today-plan-cache';
 export const queueChanged = 'mangekyo-offline-changed';
+export const offlinePackCacheKey = (id: string, rev: number) => `offline-pack:${id}:${rev}`;
+export const offlinePaperCacheKey = (paperId: string) => `offline-paper:${paperId}`;
 
 export type ClientStoreName = 'outbox' | 'frozen_submissions' | 'kv';
 
@@ -275,6 +277,17 @@ export async function writeGuardedValue<T>(key: string, value: T, watermark = re
 
 export async function deleteGuardedValue(key: string): Promise<void> {
   await transactStore('kv', 'readwrite', (store) => store.delete(key));
+}
+
+export async function listGuardedKeys(currentWatermark = readStorageWatermark(WATERMARK_KEY)): Promise<readonly string[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  const rows = await transactStore<KvRow[]>('kv', 'readonly', (store) => store.getAll());
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((row) =>
+    isRecord(row) && typeof row.key === 'string' && isWatermark(row.deletionWatermark) && row.deletionWatermark === currentWatermark
+      ? [row.key]
+      : [],
+  );
 }
 
 export async function clearTodayPlanCache(): Promise<void> {

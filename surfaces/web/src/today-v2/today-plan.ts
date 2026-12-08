@@ -3,10 +3,14 @@ import { api, ApiError, remember, remembered } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { fetchMemorize, type Overview } from '../memorize/api';
 import { subscribeSourceRechecks } from '../memorize/source-rechecks';
-import { readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue } from '../offline/client-store';
+import {
+  listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey, queueChanged,
+  readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue,
+} from '../offline/client-store';
 import { isRecord, readNumber } from '../shared/safe-values';
 import {
-  todayParams, type ActiveRoom, type Duration, type PlanRulePayload, type TodayMode, type TodayPlanV2,
+  todayParams, type ActiveRoom, type Duration, type PlanRulePayload, type ScheduledEntry,
+  type TodayMode, type TodayPlanV2,
 } from './today-types';
 
 type CachedTodayPlan = { plan: TodayPlanV2; savedAt: string; deletionWatermark: string };
@@ -48,6 +52,55 @@ export function formatExpiredWindowLabel(plan: TodayPlanV2): string | undefined 
     else merged.push({ start: w.start, end: w.end });
   }
   return merged.map(w => `${fmtMin(w.start)}–${fmtMin(w.end)}`).join('、');
+}
+
+export function isEntryOfflineReady(entry: ScheduledEntry, cachedKeys: ReadonlySet<string>): boolean {
+  const ref = entry.candidate.open;
+  if (!ref) return false;
+  if (ref.kind === 'pack') return cachedKeys.has(offlinePackCacheKey(ref.id, ref.rev));
+  if (ref.kind === 'activity') return cachedKeys.has(offlinePaperCacheKey(ref.id));
+  if (ref.kind === 'vocab') {
+    for (const key of cachedKeys) if (key.startsWith('memorize-session:')) return true;
+  }
+  return false;
+}
+
+export function partitionOfflineEntries(
+  entries: readonly ScheduledEntry[],
+  cachedKeys: ReadonlySet<string>,
+): { readonly ready: ScheduledEntry[]; readonly onlineOnly: ScheduledEntry[] } {
+  const ready: ScheduledEntry[] = [];
+  const onlineOnly: ScheduledEntry[] = [];
+  for (const entry of entries) {
+    if (isEntryOfflineReady(entry, cachedKeys)) ready.push(entry);
+    else onlineOnly.push(entry);
+  }
+  return { ready, onlineOnly };
+}
+
+export function useCachedOfflineKeys(): ReadonlySet<string> {
+  const [keys, setKeys] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    let active = true;
+    const refresh = () => {
+      void listGuardedKeys(observedDeletionWatermark())
+        .then(list => { if (active) setKeys(new Set(list)); })
+        .catch(() => {});
+    };
+    refresh();
+    const unsub = subscribeDeletionWatermark(refresh);
+    window.addEventListener('online', refresh);
+    window.addEventListener('offline', refresh);
+    window.addEventListener(queueChanged, refresh);
+    return () => {
+      active = false;
+      unsub();
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('offline', refresh);
+      window.removeEventListener(queueChanged, refresh);
+    };
+  }, []);
+  return keys;
 }
 
 export function useMemorizeOverview(enabled: boolean): Overview | undefined {
