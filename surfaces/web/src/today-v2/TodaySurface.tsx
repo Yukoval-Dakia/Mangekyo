@@ -19,7 +19,7 @@ import {
   useCachedOfflineKeys, useMemorizeOverview, useTodayPlan,
 } from './today-plan';
 import {
-  formatDayLabel, openLink, todayParams, type ActivityRef, type CompanionCitation, type Duration,
+  formatDayLabel, isConceptCandidate, openLink, todayParams, type ActivityRef, type ActiveRoom, type CompanionCitation, type Duration,
   type RuleAction, type ScheduledEntry, type StoredRule, type TodayCandidate,
   type TodayMode, type TodayPlanV2, type TodaySurfaceProps,
 } from './today-types';
@@ -64,6 +64,30 @@ const allPlanCandidates = (plan: TodayPlanExtended | null): TodayCandidate[] =>
   plan
     ? [...plan.protectedItems, ...plan.items.map(i => i.candidate), ...(plan.manualItems ?? []).map(i => i.candidate), ...plan.alternatives]
     : [];
+
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const cleanTopic = (value: string | null | undefined) => value?.trim().slice(0, 200) || undefined;
+export type TodayAuthoringTarget = Readonly<{ conceptId?: string; topic?: string }>;
+
+export function resolveTodayAuthoringTarget(plan: TodayPlanExtended | null, activeRoom: ActiveRoom | null): TodayAuthoringTarget {
+  const probe = plan?.reentryPlan?.probeItems.find(item => ULID.test(item.conceptId));
+  if (probe) {
+    const topic = cleanTopic(probe.title);
+    return { conceptId: probe.conceptId, ...(topic ? { topic } : {}) };
+  }
+  const cands = allPlanCandidates(plan);
+  const concept = cands.find(c => isConceptCandidate(c) && ULID.test(c.open?.id ?? ''));
+  if (concept?.open) {
+    const topic = cleanTopic(concept.topic) ?? cleanTopic(concept.title);
+    return { conceptId: concept.open.id, ...(topic ? { topic } : {}) };
+  }
+  const topic = [
+    ...cands.flatMap(c => [c.topic, c.title]), activeRoom?.topic, activeRoom?.activeStepTitle, plan?.preClassHook?.topic,
+    ...(plan?.overview?.faded ?? []), ...(plan?.overview?.unknown ?? []), ...(plan?.overview?.retained ?? []),
+    ...(plan?.examSchedule?.next?.scope ?? []), ...(plan?.examSchedule?.recent?.scope ?? []), plan?.goal?.text,
+  ].map(cleanTopic).find(Boolean);
+  return topic ? { topic } : {};
+}
 
 function describeConceptIssueError(failure: unknown): string {
   if (!(failure instanceof ApiError)) return '无法连接，组题未完成。请检查网络后重试。';
@@ -304,23 +328,22 @@ export function TodaySurface({
     setPack(prev => ({ ...prev, queued: false, result: null }));
     const cacheKey = offlinePackCacheKey(ref.id, ref.rev);
     const wm = observedDeletionWatermark();
+    const showPack = (active: OpenedOfflinePack) => setPack({ active, submitting: false, queued: false, result: null });
+    const readCached = () => readGuardedValue<OpenedOfflinePack>(cacheKey, wm).catch(() => null);
     if (!navigator.onLine) {
-      const cached = await readGuardedValue<OpenedOfflinePack>(cacheKey, wm).catch(() => null);
-      if (cached) {
-        setPack({ active: cached, submitting: false, queued: false, result: null });
-        return;
-      }
-      setMutationError('这项练习尚未缓存在本机，联网后可用。');
+      const cached = await readCached();
+      if (cached) showPack(cached);
+      else setMutationError('这项练习尚未缓存在本机，联网后可用。');
       return;
     }
     try {
       const q = new URLSearchParams({ kind: 'pack', id: ref.id, rev: String(ref.rev) });
       const opened = await api<OpenedOfflinePack>(`/today/open?${q}`, { cache: 'no-store' });
       void writeGuardedValue(cacheKey, opened, wm).catch(() => {});
-      setPack({ active: opened, submitting: false, queued: false, result: null });
+      showPack(opened);
     } catch (failure) {
-      const cached = await readGuardedValue<OpenedOfflinePack>(cacheKey, wm).catch(() => null);
-      if (cached) setPack({ active: cached, submitting: false, queued: false, result: null });
+      const cached = await readCached();
+      if (cached) showPack(cached);
       else setApiError(failure, '暂时无法打开这项三分钟练习。');
     }
   }
@@ -337,10 +360,7 @@ export function TodaySurface({
       setQueuedNotice('已保存，待判 · 已稳妥存本机，出站恢复联网后自动判分。');
     };
     try {
-      if (!navigator.onLine) {
-        await queuePackOffline();
-        return;
-      }
+      if (!navigator.onLine) return void (await queuePackOffline());
       const res = await api<PackResult>('/today/submit', {
         method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
       });
@@ -358,10 +378,10 @@ export function TodaySurface({
     if (authoring.busy) return;
     void runLocked('author', async () => {
       setAuthoring({ busy: true, error: null });
-      const concept = plan?.reentryPlan?.probeItems[0]?.conceptId;
+      const target = resolveTodayAuthoringTarget(plan, activeRoom);
       try {
         const result = await authorIqdbQuestions({
-          requestId: requestId(), mode: 'concept_gap', ...(concept ? { conceptId: concept } : {}), count: 2, issuePaper: true,
+          requestId: requestId(), mode: 'concept_gap', ...target, count: 2, issuePaper: true,
         });
         const href = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
         if (!href) throw new Error('组卷回执未包含可开练的试卷。');
@@ -403,11 +423,8 @@ export function TodaySurface({
     (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
       ? plan.postExamAutopsy : null;
 
-  const focusKind = resumeSnapshot ? 'resume'
-    : !activeDay ? 'none'
-      : activeRoom && !examQuiet ? 'room'
-        : openEntries.length > 0 ? 'task'
-          : todayMemorize ? 'memorize' : 'none';
+  const focusKind = resumeSnapshot ? 'resume' : !activeDay ? 'none'
+    : activeRoom && !examQuiet ? 'room' : openEntries.length > 0 ? 'task' : todayMemorize ? 'memorize' : 'none';
 
   const remainingEntries = focusKind === 'task' ? openEntries.slice(1) : openEntries;
   const showMemorizeInList = focusKind !== 'memorize' && activeDay && Boolean(todayMemorize);
@@ -480,19 +497,13 @@ export function TodaySurface({
         </Banner>
       )}
       {offline && cachedSavedAt && (
-        <Banner tone="info">
-          离线单手模式 · 已将本机缓存轻项置顶，需联网项已温和标灰；作答与拍笔记会先稳妥存本机，出站后自动判分。
-        </Banner>
+        <Banner tone="info">离线单手模式 · 已将本机缓存轻项置顶，需联网项已温和标灰；作答与拍笔记会先稳妥存本机，出站后自动判分。</Banner>
       )}
       {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
       {mutationError && (
         <Banner
           tone="danger"
-          action={
-            conflictOpen
-              ? <Button variant="text" size="sm" onClick={() => navigateTo(openLink(conflictOpen, mode, duration))}>打开行动</Button>
-              : undefined
-          }
+          action={conflictOpen ? <Button variant="text" size="sm" onClick={() => navigateTo(openLink(conflictOpen, mode, duration))}>打开行动</Button> : undefined}
         >
           {conflictActivity && `「${conflictActivity.title}」 · `}{mutationError}
         </Banner>
@@ -509,12 +520,10 @@ export function TodaySurface({
         <QuietStatusCard
           className="tv2-signoff" ariaLabel="今日安心收工"
           body={<div className="tv2-signoff-copy"><strong>{signOff.line1}</strong><p className="tv2-muted">{signOff.line2}</p></div>}
-          actions={
-            <>
-              {plan.actions.includes('rest') && <Button variant="tonal" size="sm" disabled={locked} onClick={restToday}>今天就到这里</Button>}
-              <Button variant="text" size="sm" onClick={() => setDismissed(d => ({ ...d, signOff: true }))}>再看一会儿</Button>
-            </>
-          }
+          actions={<>
+            {plan.actions.includes('rest') && <Button variant="tonal" size="sm" disabled={locked} onClick={restToday}>今天就到这里</Button>}
+            <Button variant="text" size="sm" onClick={() => setDismissed(d => ({ ...d, signOff: true }))}>再看一会儿</Button>
+          </>}
         />
       )}
 
@@ -522,23 +531,14 @@ export function TodaySurface({
         <QuietStatusCard
           className="tv2-friction" ariaLabel="温和接手建议" chips={<Chip tone="sage">已暂停加题 · 不记错题账</Chip>}
           body={<p className="tv2-focus-why">看起来今天状态有点卡顿，先不再额外加题。要不要让同伴接手一半，陪你轻松把这一段走完？</p>}
-          actions={
-            <>
-              <Button
-                variant="filled" size="sm"
-                onClick={() => {
-                  const topic = friction.focusTopic || openEntries[0]?.candidate.title || '今天的任务';
-                  handoffToCompanion(
-                    `同伴接手半程 · ${topic}`,
-                    `我今天在「${topic}」有点卡顿，请你先帮我接手前半程思路，我们拆成很小的一步一起慢慢过，不用考我。`,
-                    topic,
-                  );
-                }}
-              >让同伴接手半程</Button>
-              {!roamActive && <Button variant="tonal" size="sm" disabled={locked} onClick={toggleRoamMode}>切到只听不考</Button>}
-              <Button variant="text" size="sm" onClick={() => setFriction(null)}>我自己继续</Button>
-            </>
-          }
+          actions={<>
+            <Button variant="filled" size="sm" onClick={() => {
+              const topic = friction.focusTopic || openEntries[0]?.candidate.title || '今天的任务';
+              handoffToCompanion(`同伴接手半程 · ${topic}`, `我今天在「${topic}」有点卡顿，请你先帮我接手前半程思路，我们拆成很小的一步一起慢慢过，不用考我。`, topic);
+            }}>让同伴接手半程</Button>
+            {!roamActive && <Button variant="tonal" size="sm" disabled={locked} onClick={toggleRoamMode}>切到只听不考</Button>}
+            <Button variant="text" size="sm" onClick={() => setFriction(null)}>我自己继续</Button>
+          </>}
         />
       )}
 
@@ -552,38 +552,24 @@ export function TodaySurface({
           <QuietStatusCard
             ariaLabel="安心暂停中" title="现在可以放心缓一缓"
             chips={<><Chip tone="amber">安心暂停中</Chip><Chip tone="sage">零欠账 · 不扣进度</Chip></>}
-            body={
-              <p className="tv2-focus-why">
-                已为你暂停学习提醒与后台教研整理，暂停期间不会产生任何逾期欠账，已有学习记录完整保留。随时准备好后再恢复即可。
-              </p>
-            }
-            actions={
-              <>
-                <Button variant="filled" loading={busyMode === 'resume'} disabled={locked || offline} onClick={resumeCarePause}>
-                  {busyMode === 'resume' ? '正在恢复…' : '解除安心暂停'}
-                </Button>
-                <Button variant="tonal" href="/me?section=privacy" onNavigate={onNavigate}>查看安全支持与设置</Button>
-              </>
-            }
+            body={<p className="tv2-focus-why">已为你暂停学习提醒与后台教研整理，暂停期间不会产生任何逾期欠账，已有学习记录完整保留。随时准备好后再恢复即可。</p>}
+            actions={<>
+              <Button variant="filled" loading={busyMode === 'resume'} disabled={locked || offline} onClick={resumeCarePause}>
+                {busyMode === 'resume' ? '正在恢复…' : '解除安心暂停'}
+              </Button>
+              <Button variant="tonal" href="/me?section=privacy" onNavigate={onNavigate}>查看安全支持与设置</Button>
+            </>}
           />
         ) : plan.resting ? (
           <QuietStatusCard
             ariaLabel="今天休息" title={restRule ? '今晚先休息' : '今天安心休息'}
-            body={
-              <p className="tv2-focus-why">
-                {restRule
-                  ? '今天已标记为休息，不会计入任何欠账。'
-                  : plan.budgetBasis || '今天已按你的学习规则设为休息日，不会计入任何欠账。'}
-              </p>
-            }
-            actions={
-              <>
-                <Button variant="tonal" href="/textbooks" onNavigate={onNavigate}>临时想翻 5 分钟</Button>
-                {restRule
-                  ? <Button variant="text" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>
-                  : <Button variant="text" href="/me?section=memory" onNavigate={onNavigate}>查看或调整学习规则</Button>}
-              </>
-            }
+            body={<p className="tv2-focus-why">{restRule ? '今天已标记为休息，不会计入任何欠账。' : plan.budgetBasis || '今天已按你的学习规则设为休息日，不会计入任何欠账。'}</p>}
+            actions={<>
+              <Button variant="tonal" href="/textbooks" onNavigate={onNavigate}>临时想翻 5 分钟</Button>
+              {restRule
+                ? <Button variant="text" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>
+                : <Button variant="text" href="/me?section=memory" onNavigate={onNavigate}>查看或调整学习规则</Button>}
+            </>}
           />
         ) : (
           <>

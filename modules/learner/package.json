@@ -24,6 +24,7 @@
     "./views/evidence-slice-v2": "./views/evidence-slice-v2.ts",
     "./views/workbook-appeal-grade": "./views/workbook-appeal-grade.ts",
     "./views/vocab-encounter": "./views/vocab-encounter.ts",
-    "./views/model-competition-engine": "./views/model-competition-engine.ts"
+    "./views/model-competition-engine": "./views/model-competition-engine.ts",
+    "./views/authoring-basis": "./views/authoring-basis.ts"
   }
 }

@@ -34,7 +34,7 @@ import {
   parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
 } from '../../../modules/content/views/question-state.ts';
 import { textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
-import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
+import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
 import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
 import {
   buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
@@ -477,11 +477,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         }));
         const goalBasis =
           contextTrigger === 'empty_textbook_bootstrap' && goal ? { id: goal.id, title: creation.title, text: goal.text } : undefined;
-        const authoringCtx = buildConceptAuthoringContext(
-          { topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode },
-          snap,
-          { heldFactIds, assembledContext, ...(goalBasis ? { goalBasis, bootstrapSkeleton: true } : {}) },
-        );
+        const authoringCtx = buildAuthoringBasis({
+          topic: creation.title, ...(conceptId ? { conceptId } : {}), mode: creation.mode,
+          snap, heldFactIds, assembledContext, ...(goalBasis ? { goalBasis, bootstrapSkeleton: true } : {}),
+        });
         if (!authoringCtx.hasSufficientBasis) {
           failureCodes.push(`author_basis_${authoringCtx.emptyReason ?? 'insufficient'}`);
           return null;

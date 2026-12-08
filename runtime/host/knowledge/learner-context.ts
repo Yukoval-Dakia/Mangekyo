@@ -8,13 +8,18 @@ import {
   type StalenessWatermarkCheck, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { applySurfaceMask, type ContextCandidateItem } from '../../../modules/companion/learner-context-assembler.ts';
+import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
 import { formatPersonaPrompt } from '../../../modules/companion/persona.ts';
 import { inferConclusionTier } from '../../../modules/companion/understanding.ts';
 import {
-  interventionLiftType, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity,
+  interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity,
 } from '../../../modules/learner/playbook.ts';
+import {
+  buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
+} from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '../../../modules/learner/views/memory-evidence.ts';
 import { studioLearner, ulidExact } from '../core/identity.ts';
+import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from '../research/research-reads.ts';
 
 const CONTEXT_FACT_TYPES = [
@@ -349,6 +354,40 @@ export async function previewLearnerContext(
   );
 }
 
+export type LoadAuthoringBasisInput = AuthoringBasisInput & { readonly surface?: ContextSurface; readonly includeCraftPlaybooks?: boolean };
+
+export const assembleTeachingContext = (
+  tx: ReadTransaction, surface: ContextSurface, maySend: (fact: FactSnapshot) => boolean,
+  options: { readonly query?: string; readonly anchorIds?: readonly string[] },
+) => createLearnerContextAssembler(tx).assemble({
+  surface, privacyProfile: 'standard', purposeMask: ['teaching'],
+  ...(options.query ? { query: options.query } : {}), ...(options.anchorIds?.length ? { anchorIds: options.anchorIds } : {}),
+  recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
+  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+});
+
+/** Single host-side authoring loader: authorization, memoryHold, C5 assembly, and crystals are inseparable. */
+export async function loadAuthoringBasis(
+  tx: ReadTransaction, input: LoadAuthoringBasisInput, maySend: (fact: FactSnapshot) => boolean,
+) {
+  const anchorIds = [...new Set([...(input.conceptId ? [input.conceptId] : []), ...(input.conceptIds ?? [])])];
+  const [{ snap, snapshots }, heldFactIds, assembledContext, { crystals }, craft] = await Promise.all([
+    loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', maySend }),
+    listMemoryHolds(tx),
+    assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
+    readMistakeCrystals(tx, maySend, input.conceptIds),
+    input.includeCraftPlaybooks ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
+  ]);
+  const context = buildAuthoringBasis({
+    ...input, snap, heldFactIds, mistakeCrystals: mistakeCrystalBasisInputs(crystals, heldFactIds),
+    ...(assembledContext ? { assembledContext } : {}),
+  });
+  const witnessIds = new Set(context.witnessFactIds);
+  const basisFacts = [...snapshots, ...crystals.map(({ fact }) => [fact.ref.id, fact] as const)]
+    .filter(([id]) => snapshots.has(id) || witnessIds.has(id));
+  return { context, snapshots: new Map([...basisFacts, ...craft.facts.map(f => [f.ref.id, f] as const)]), craftPlaybooks: craft.playbooks };
+}
+
 const recallTextList = (value: unknown) =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())) : [];
 
@@ -446,19 +485,6 @@ export async function collectCraftPlaybookSignals(
     })),
     facts: picked.flatMap(i => i.basis),
   };
-}
-
-export function pickPlaybookRecall<T extends { antiPattern: boolean; pinned: boolean; legacy: boolean; trial?: boolean }>(
-  entries: readonly T[],
-): T[] {
-  const prioritized = entries.filter(entry => !entry.trial).sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  const trial = entries.find(entry => entry.trial);
-  if (trial && prioritized.filter(entry => !entry.antiPattern && entry.pinned).length < 3) {
-    const index = prioritized.findIndex(entry => !entry.pinned);
-    prioritized.splice(index < 0 ? prioritized.length : index, 0, trial);
-  }
-  if (prioritized.every(entry => entry.legacy)) return prioritized.slice(0, 5);
-  return [...prioritized.filter(entry => entry.antiPattern).slice(0, 2), ...prioritized.filter(entry => !entry.antiPattern).slice(0, 3)];
 }
 
 const ENV_ACTION_PRIORITY: Readonly<Record<string, number>> = {

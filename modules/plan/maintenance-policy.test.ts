@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
-import { buildConceptAuthoringContext } from '../learner/authoring-context.ts';
+import { buildAuthoringBasis, type ConceptAuthoringOptions, type ConceptAuthoringQuery } from '../learner/views/authoring-basis.ts';
+
+const buildConceptAuthoringContext = (
+  query: ConceptAuthoringQuery, snap: Parameters<typeof buildAuthoringBasis>[0]['snap'], options: ConceptAuthoringOptions = {},
+) => buildAuthoringBasis({ ...query, ...options, snap, heldFactIds: options.heldFactIds ?? new Set() });
 import {
   buildMaintenanceContext, budgetYellowProposals, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
   isMaintenanceCircuitOpen, planMaintenanceActions,

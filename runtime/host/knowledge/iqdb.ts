@@ -57,7 +57,6 @@ import {
   parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState,
 } from '../../../modules/content/views/question-state.ts';
 import { findUnexposedVariantInPool } from '../../../modules/content/views/variant-pool.ts';
-import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import {
   assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
   recallSelectionCandidates, sanitizeSelectionPlan,
@@ -72,6 +71,7 @@ import { parseRequest, purpose, storageRead, studioHost, teachingRead, ulidExact
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '../core/studio-reads.ts';
+import { loadAuthoringBasis } from './learner-context.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set([
@@ -113,16 +113,17 @@ const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}
 const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
 const jsonText = (v: unknown): string | undefined =>
   v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
-const tryParseEdge = (data: unknown) => {
-  try { return parseKnowledgeEdge(data as Json); } catch { return null; }
+const tryOrNull = <T,>(read: () => T): T | null => {
+  try { return read(); } catch { return null; }
 };
-const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null => {
-  if (fact?.type !== assetType) return null;
-  try {
-    const asset = parseAsset(fact.value);
-    return asset.kind === 'question' ? asset : null;
-  } catch { return null; }
-};
+const tryParseEdge = (data: unknown) => tryOrNull(() => parseKnowledgeEdge(data as Json));
+const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null =>
+  fact?.type === assetType
+    ? tryOrNull(() => {
+        const asset = parseAsset(fact.value);
+        return asset.kind === 'question' ? asset : null;
+      })
+    : null;
 
 export function questionContractHints(asset: QuestionAsset) {
   const base = questionSolutionFields(asset);
@@ -741,18 +742,16 @@ export function openIqdb(
         throw requestError(400, '出题数量须为 1 到 3。');
       if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
         throw requestError(400, '题型格式无效。');
+      const topic = typeof raw.topic === 'string' && raw.topic.trim() ? raw.topic.trim().slice(0, 200) : undefined;
       const issuePaper = raw.issuePaper === true;
 
       const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const prepared = await host.snapshot(async tx => {
-        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
-        const context = buildConceptAuthoringContext(
-          {
-            mode, ...(conceptId ? { conceptId } : {}),
-            ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}),
-          },
-          snap,
-        );
+        const { snapshots, context } = await loadAuthoringBasis(tx, {
+          mode, ...(conceptId ? { conceptId } : {}), ...(topic ? { topic } : {}),
+          ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}),
+          scene: 'today_practice', surface: 'copilot',
+        }, resolution.maySend);
         if (mode === 'mistake_variant' && raw.forceGenerate !== true && context.sourceQuestion?.id) {
           const edges: { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }[] = [];
           for (const s of snapshots.values()) {
@@ -782,13 +781,7 @@ export function openIqdb(
         if (!context.hasSufficientBasis) throw requestError(404, '当前还没有足够的学习资料或原题记录作为出题依据。', 'no_sufficient_basis');
         if (mode === 'mistake_variant' && !context.sourceQuestion?.prompt?.trim())
           throw requestError(400, '缺少原题题干，无法生成变式。', 'invalid_input');
-        const witnesses = authoringWitnesses(snapshots, [
-          ...context.witnessFactIds,
-          ...(context.concept ? [context.concept.id] : []),
-          ...(context.sourceQuestion ? [context.sourceQuestion.id] : []),
-          ...context.sourceSnippets.map(s => s.id),
-          ...context.mistakes.map(m => m.attemptId),
-        ]);
+        const witnesses = authoringWitnesses(snapshots, context.witnessFactIds);
         return { kind: 'ai' as const, context, witnesses, snapshots };
       });
 
@@ -809,7 +802,7 @@ export function openIqdb(
         {
           scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
           input: {
-            mode, ...(conceptId ? { conceptId } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
+            mode, ...(conceptId ? { conceptId } : {}), ...(topic ? { topic } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
             ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}),
             ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
           } as Json,
@@ -841,7 +834,7 @@ export function openIqdb(
         learner: host.scope.learner, requestId, mode, witnesses,
         existingQuestionPrompts: context.existingQuestionPrompts, purpose,
         drafts: authored.questions.map(q => ({ ...q, sourceIds: q.sourceIds.filter(isBasis) })),
-        conceptIds: [...new Set([...(context.concept ? [context.concept.id] : []), ...(context.sourceQuestion?.conceptIds ?? [])])],
+        conceptIds: [...new Set([...context.conceptIds, ...(context.concept ? [context.concept.id] : []), ...(context.sourceQuestion?.conceptIds ?? [])])],
         ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
         ...((context.sourceQuestion?.attemptId ?? context.mistakes[0]?.attemptId)
           ? { mistakeWitnessId: context.sourceQuestion?.attemptId ?? context.mistakes[0]!.attemptId }

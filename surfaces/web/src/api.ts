@@ -408,7 +408,7 @@ export interface GenerateTextbookResponse {
 export type QuestionAuthorFormat = 'auto' | 'text' | 'interactive';
 export interface AuthorQuestionsInput {
   requestId: string; mode: 'concept_gap' | 'mistake_variant'; conceptId?: string; sourceQuestionId?: string;
-  attemptId?: string; count?: 1 | 2 | 3; issuePaper?: boolean; forceGenerate?: boolean; format?: QuestionAuthorFormat;
+  attemptId?: string; topic?: string; count?: 1 | 2 | 3; issuePaper?: boolean; forceGenerate?: boolean; format?: QuestionAuthorFormat;
 }
 export interface AuthoredQuestionSummary {
   id: string; prompt: string; difficulty?: string; href: string; format?: 'text' | 'interactive';

@@ -4,7 +4,11 @@ import {
   inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, summarizeRecordFlowForList,
   type RawFlowDerivation, type RawFlowFact,
 } from './views/record-flow.ts';
-import { buildConceptAuthoringContext } from './authoring-context.ts';
+import { buildAuthoringBasis, type ConceptAuthoringOptions, type ConceptAuthoringQuery } from './views/authoring-basis.ts';
+
+const buildConceptAuthoringContext = (
+  query: ConceptAuthoringQuery, snap: Parameters<typeof buildAuthoringBasis>[0]['snap'], options: ConceptAuthoringOptions = {},
+) => buildAuthoringBasis({ ...query, ...options, snap, heldFactIds: options.heldFactIds ?? new Set() });
 import { flowEdge, flowFact } from './test/evidence.ts';
 
 const u = (tail: string) => `01ARZ3NDEKTSV4RRFFQ69G5F${tail}`;

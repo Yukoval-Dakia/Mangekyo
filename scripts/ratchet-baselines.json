@@ -73,7 +73,7 @@
     "modulePortsBags": 0,
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
-    "runtimeHostLayerViolations": 24,
+    "runtimeHostLayerViolations": 23,
     "moduleRootSubpathExports": 34,
     "webRawFetchCalls": 0
   },
