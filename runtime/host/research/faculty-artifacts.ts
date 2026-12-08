@@ -2,6 +2,9 @@ import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared
 import {
   facultyBlindRehearsalSkill, type BlindRehearsalVerdict,
 } from '../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
+import {
+  researchRepresentationWithModel, type RepresentationResearchPlan,
+} from '../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '../../../executors/teaching/skills/living-mine-skill.ts';
 import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
 import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
@@ -17,7 +20,7 @@ import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, ulidExact } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { readPlaybookRecall } from '../knowledge/learner-context.ts';
+import { collectCraftPlaybookSignals } from '../knowledge/learner-context.ts';
 import {
   readActiveMandate, type FacultyChildExecutor, type FacultyChildStepInput, type FacultyPublishPort,
 } from './faculty-orchestrator.ts';
@@ -31,7 +34,10 @@ const rawSourceTypes = ['activity.organizerNote', 'activity.textMaterial', 'capt
 const empty = (summary: string) => ({ summary, wroteFactRefs: [] });
 const draftUrl = (id: string) => `/api/research/faculty-drafts/${id}/retry`;
 
-export type FacultyDraft = { readonly id: string; readonly input: Record<string, Json> };
+export type FacultyDraft = {
+  readonly id: string; readonly input: Record<string, Json>;
+  readonly representationPlan?: Readonly<{ cognitiveBottleneck: string; visualInteractiveDesign: string }>;
+};
 type RunContext = { readonly runId: string; readonly signal: AbortSignal };
 export type FacultyReviewPort = (step: FacultyChildStepInput, draft: FacultyDraft, ctx: RunContext) => Promise<BlindRehearsalVerdict>;
 
@@ -154,14 +160,18 @@ export function openFacultyArtifacts(
   async function buildDraftResult(
     runId: string, draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft'],
     context: Parameters<typeof buildAuthoredTextbookCommands>[0]['context'], reportedModel: string | undefined, emptyMsg: string,
+    representationPlan?: RepresentationResearchPlan,
   ) {
     const { summary, commands: [page, ...edges] } = await buildAuthoredTextbookCommands({
       requestId: stableId(runId), draft, purpose: 'storage', context,
     });
     if (!page) return { result: empty(emptyMsg) };
     const draftInput = { ...page.input, authoredEdges: edges.map(e => e.input) } as unknown as Record<string, Json>;
+    const planSummary = representationPlan
+      ? { cognitiveBottleneck: representationPlan.cognitiveBottleneck, visualInteractiveDesign: representationPlan.visualInteractiveDesign }
+      : undefined;
     return {
-      result: { ...empty(draft.title), draft: { id: summary.id, input: draftInput } },
+      result: { ...empty(draft.title), draft: { id: summary.id, input: draftInput, ...(planSummary ? { representationPlan: planSummary } : {}) } },
       ...(reportedModel ? { servedModel: reportedModel } : {}),
     };
   }
@@ -258,60 +268,68 @@ export function openFacultyArtifacts(
       });
     }
     return runPulsed('authoring', ctx.signal, async (route, audit) => {
-      const { snapshots, snippets, mandate } = await host.snapshot(async tx => {
+      const { snapshots, snippets, mandate, craftPlaybooks } = await host.snapshot(async tx => {
         await checkActive(tx, ctx.signal);
         const mandate = await mandateForStep(tx, step, route.maySend);
         const snapshots = new Map<string, FactSnapshot>();
         const ids = await listFactIds(tx, { types: rawSourceTypes, purpose, order: 'created_desc', limit: 8 });
         const ordered = [...new Set([...(step.targetArtifactId ? [step.targetArtifactId] : []), ...ids])];
-        return {
-          snapshots, mandate,
-          snippets: await collectSourceSnippets(tx, ordered, route.maySend, snapshots, {
+        const [snippets, craft] = await Promise.all([
+          collectSourceSnippets(tx, ordered, route.maySend, snapshots, {
             ...(step.targetArtifactId ? { requiredId: step.targetArtifactId } : {}), limit: 3,
           }),
-        };
+          collectCraftPlaybookSignals(tx, purpose, route.maySend),
+        ]);
+        for (const f of craft.facts) snapshots.set(f.ref.id, f);
+        return { snapshots, mandate, snippets, craftPlaybooks: craft.playbooks };
       });
       if (!snippets.length || !snapshots.size) return { result: empty('没有足够的已授权原作。') };
       const witnesses = authoringWitnesses(snapshots, snapshots.keys());
       if (mandate) snapshots.set(mandate.ref.id, mandate);
+      const mode = step.targetKind === 'cheatsheet' ? 'cheatsheet' : 'full';
+      const topic = step.goal.slice(0, 240);
+      const researchDigest = endpointDigest({ topic, mode, witnesses: witnesses as unknown as Json });
+      let representationPlan: RepresentationResearchPlan | undefined;
+      try {
+        const researched = await runArtifactEffect(
+          'faculty-representation-research-v1', ctx, budget, route, audit, snapshots, { researchDigest },
+          (requestId, transport) => researchRepresentationWithModel({
+            topic, mode, sourceTitles: snippets.map(s => s.title), craftPlaybooks,
+          }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+        );
+        representationPlan = researched.plan;
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+      }
       const authored = await runArtifactEffect(
         'faculty-draft-v1', ctx, budget, route, audit, snapshots, { witnesses: endpointDigest(witnesses as unknown as Json) },
         (requestId, transport) => authorTextbookWithModel({
-          mode: step.targetKind === 'cheatsheet' ? 'cheatsheet' : 'full', topic: step.goal.slice(0, 240),
-          hasSufficientBasis: true, sourceSnippets: snippets, witnessFactIds: snippets.map(s => s.id),
+          mode, topic, hasSufficientBasis: true, sourceSnippets: snippets, witnessFactIds: snippets.map(s => s.id),
+          ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}),
         }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
       );
       return buildDraftResult(
-        ctx.runId, authored.draft, { topic: step.goal.slice(0, 240), witnesses },
-        authored.usage.reportedModel, '模型没有生成可审阅稿件。',
+        ctx.runId, authored.draft, { topic, witnesses },
+        authored.usage.reportedModel, '模型没有生成可审阅稿件。', representationPlan,
       );
     });
   };
 
   async function openReviewContext(tx: ReadTransaction, recipient: ExternalSourceRecipient) {
     const read = createAuthorizedFactReader(tx, purpose, recipient);
-    const facts: FactSnapshot[] = [];
-    const antiPatterns: { readonly id: string; readonly summary: string }[] = [];
+    const [craft, overlayIds] = await Promise.all([
+      collectCraftPlaybookSignals(tx, purpose, recipient),
+      listFactIds(tx, { types: ['content.localRubricOverlay'], purpose, order: 'changed_desc', limit: 24 }),
+    ]);
+    const facts: FactSnapshot[] = [...craft.facts];
+    const antiPatterns = craft.playbooks.filter(p => p.polarity === 'anti_pattern' && p.verified).slice(0, 24).map(p => ({
+      id: p.id, summary: [p.title, ...(p.counterexamples?.length ? p.counterexamples : p.actionHow)].join('；').slice(0, 400),
+    }));
     const localRubricOverlays: { readonly id: string; readonly disciplineId: string; readonly rule: string }[] = [];
-    const draftIds = await listFactIds(tx, {
-      types: ['learner.playbook', 'content.localRubricOverlay'], purpose, order: 'changed_desc', limit: 48,
-    });
-    for (const id of draftIds) {
+    for (const id of overlayIds) {
       const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
-      if (!fact || !isRecord(fact.value)) continue;
-      if (fact.type === 'learner.playbook' && antiPatterns.length < 24) {
-        const recall = await readPlaybookRecall(fact, Date.now(), ref => readAvailable(() => read.fact(ref.id, { mode: 'following' })), tx);
-        if (!recall?.antiPattern || !recall.verified) continue;
-        antiPatterns.push({
-          id, summary: [recall.title, ...(recall.counters.length ? recall.counters : recall.steps)].join('；').slice(0, 400),
-        });
-        facts.push(...recall.basis);
-      } else if (
-        fact.type === 'content.localRubricOverlay' && typeof fact.value.disciplineId === 'string' &&
-        typeof fact.value.rule === 'string' && localRubricOverlays.length < 24
-      ) {
-        localRubricOverlays.push({ id, disciplineId: fact.value.disciplineId, rule: fact.value.rule.slice(0, 600) });
-      } else continue;
+      if (!fact || !isRecord(fact.value) || typeof fact.value.disciplineId !== 'string' || typeof fact.value.rule !== 'string') continue;
+      localRubricOverlays.push({ id, disciplineId: fact.value.disciplineId, rule: fact.value.rule.slice(0, 600) });
       facts.push(fact);
     }
     return { facts, antiPatterns, localRubricOverlays };
@@ -344,6 +362,7 @@ export function openFacultyArtifacts(
           targetKind: step.targetKind === 'cheatsheet' || step.targetKind === 'living_mine' ? 'cheatsheet' : 'textbook_page',
           artifactTitle: page.title, artifactBody: text, sources,
           antiPatterns: context.antiPatterns, localRubricOverlays: context.localRubricOverlays,
+          ...(draft.representationPlan ? { representationPlan: draft.representationPlan } : {}),
         }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
       );
       return { result: reviewed.output, ...(reviewed.usage.reportedModel ? { servedModel: reviewed.usage.reportedModel } : {}) };

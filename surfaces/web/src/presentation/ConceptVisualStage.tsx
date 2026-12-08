@@ -10,97 +10,54 @@ import './concept-visual-stage.css';
 type ObjectRef = { readonly id: string; readonly rev: number };
 type FormulaCard = { readonly id: string; readonly title: string; readonly latex: string; readonly condition: string };
 type Enhancement = {
-  readonly objectRef: ObjectRef;
-  readonly guidance: string;
-  readonly formulas: readonly FormulaCard[];
+  readonly objectRef: ObjectRef; readonly guidance: string; readonly formulas: readonly FormulaCard[];
   readonly comparison?: { readonly wrong: string; readonly correct: string };
-  readonly artifact: unknown;
-  readonly response: unknown;
+  readonly artifact: unknown; readonly response: unknown;
 };
 
 function readFormula(v: unknown): FormulaCard | undefined {
   if (!isRecord(v)) return undefined;
   const { id, title, latex, condition } = v;
-  if (
-    typeof id !== 'string' ||
-    typeof title !== 'string' ||
-    typeof latex !== 'string' ||
-    typeof condition !== 'string' ||
-    id.length > 64 ||
-    title.length > 120 ||
-    latex.length > 600 ||
-    condition.length > 240
-  )
-    return undefined;
+  if (typeof id !== 'string' || typeof title !== 'string' || typeof latex !== 'string' || typeof condition !== 'string') return undefined;
+  if (id.length > 64 || title.length > 120 || latex.length > 600 || condition.length > 240) return undefined;
   return { id, title, latex, condition };
 }
 
 function readConceptVisualEnhancement(v: unknown): Enhancement | undefined {
-  if (
-    !isRecord(v) ||
-    !isRecord(v.objectRef) ||
-    typeof v.objectRef.id !== 'string' ||
-    !Number.isSafeInteger(v.objectRef.rev) ||
-    (v.objectRef.rev as number) < 1
-  )
+  if (!isRecord(v) || !isRecord(v.objectRef) || typeof v.objectRef.id !== 'string' || !Number.isSafeInteger(v.objectRef.rev) || (v.objectRef.rev as number) < 1) {
     return undefined;
+  }
   const objectRef = { id: v.objectRef.id, rev: v.objectRef.rev as number };
   if (v.source === 'embedded-artifact') {
     return { objectRef, formulas: [], guidance: '调节图中的参数，观察变化。', artifact: v.artifact, response: undefined };
   }
   const cmp = v.comparison;
-  if (
-    v.source !== 'builtin-reference' ||
-    typeof v.guidance !== 'string' ||
-    !Array.isArray(v.formulas) ||
-    !isRecord(cmp) ||
-    typeof cmp.wrong !== 'string' ||
-    typeof cmp.correct !== 'string'
-  )
-    return undefined;
+  if (v.source !== 'builtin-reference' || typeof v.guidance !== 'string' || !Array.isArray(v.formulas) || !isRecord(cmp)) return undefined;
+  if (typeof cmp.wrong !== 'string' || typeof cmp.correct !== 'string') return undefined;
   const formulas = v.formulas.map(readFormula);
   if (!formulas.length || formulas.length > 8 || formulas.some(e => !e)) return undefined;
   return {
-    objectRef,
-    guidance: v.guidance,
-    formulas: formulas as FormulaCard[],
-    comparison: { wrong: cmp.wrong, correct: cmp.correct },
-    artifact: v.artifact,
-    response: v.response,
+    objectRef, guidance: v.guidance, formulas: formulas as FormulaCard[],
+    comparison: { wrong: cmp.wrong, correct: cmp.correct }, artifact: v.artifact, response: v.response,
   };
 }
 
 type Range = Extract<ViewNode, { kind: 'range' }>;
 
 function projectResponse(view: Artifact, response: unknown, selection: Record<string, number>) {
-  if (
-    !isRecord(response) ||
-    !Array.isArray(response.ranges) ||
-    !Array.isArray(response.frames) ||
-    response.ranges.length < 1 ||
-    response.ranges.length > 3 ||
-    response.frames.length > 512
-  )
-    return undefined;
+  if (!isRecord(response) || !Array.isArray(response.ranges) || !Array.isArray(response.frames)) return undefined;
+  if (response.ranges.length < 1 || response.ranges.length > 3 || response.frames.length > 512) return undefined;
   const nodes = view.sections.flatMap(s => s.nodes);
   const ranges = response.ranges.map(id => nodes.find((n): n is Range => n.kind === 'range' && n.id === id));
-  if (
-    ranges.some(r => !r) ||
-    new Set(response.ranges).size !== ranges.length ||
-    !nodes.some(n => n.kind === 'scene' && n.id === response.sceneId)
-  )
+  if (ranges.some(r => !r) || new Set(response.ranges).size !== ranges.length || !nodes.some(n => n.kind === 'scene' && n.id === response.sceneId)) {
     return undefined;
+  }
   const idx = (ranges as Range[]).reduce((acc, r) => acc * r.values.length + (selection[r.id] ?? r.initial), 0);
   const frame: unknown = response.frames[idx];
-  if (
-    !isRecord(frame) ||
-    !Array.isArray(frame.objects) ||
-    frame.objects.length > 24 ||
-    !Array.isArray(frame.readouts) ||
-    frame.readouts.length > 4 ||
-    !frame.readouts.every(x => typeof x === 'string' && x.length <= 120)
-  )
+  if (!isRecord(frame) || !Array.isArray(frame.objects) || frame.objects.length > 24 || !Array.isArray(frame.readouts) || frame.readouts.length > 4) {
     return undefined;
+  }
+  if (!frame.readouts.every(x => typeof x === 'string' && x.length <= 120)) return undefined;
   const projected = compileArtifact({
     ...view,
     sections: view.sections.map(s => ({
@@ -110,11 +67,9 @@ function projectResponse(view: Artifact, response: unknown, selection: Record<st
       ),
     })),
   });
-  return projected.ok &&
-    projected.view.version === 1 &&
-    projected.view.sections.every(s => s.nodes.every(n => n.kind !== 'scene' || n.objects.every(o => o.kind !== 'stepTarget')))
-    ? { view: projected.view, readouts: frame.readouts as string[] }
-    : undefined;
+  return projected.ok && projected.view.version === 1
+    && projected.view.sections.every(s => s.nodes.every(n => n.kind !== 'scene' || n.objects.every(o => o.kind !== 'stepTarget')))
+    ? { view: projected.view, readouts: frame.readouts as string[] } : undefined;
 }
 
 function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {

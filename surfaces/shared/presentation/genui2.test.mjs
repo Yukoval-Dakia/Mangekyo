@@ -489,4 +489,56 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     expect(extractStreamingArtifactPreview('{"view":{')).toBeUndefined();
     expect(extractStreamingArtifactPreview('{"view":{"title":"坏","assessment_contract":[]}}')).toBeUndefined();
   });
+
+  it('MAN-63 compiles sectionLayout tabs/split, section summary/badge, 64KB micro_canvas budget, and mangekyo:math bridge messages', () => {
+    const richCanvasHtml = `<div class="mk-stack">${'<p>结构化层次块</p>'.repeat(1800)}</div>`;
+    const compiled = compileArtifact({
+      version: 2,
+      id: 'man63-rich',
+      title: '多视角精读台',
+      sectionLayout: 'tabs',
+      sections: [
+        {
+          id: 'sec_a',
+          title: '层次树',
+          summary: '核心母思想到分支',
+          badge: 'L0→L2',
+          nodes: [{ kind: 'micro_canvas', id: 'mc_rich', label: '交互精读', html: richCanvasHtml, fallback: '摘要' }],
+        },
+        {
+          id: 'sec_b',
+          title: '对照矩阵',
+          nodes: [{ kind: 'text', id: 't_b', text: '对照说明' }],
+        },
+      ],
+    });
+    expect(compiled.ok).toBe(true);
+    if (compiled.ok && compiled.view.version === 2) {
+      expect(compiled.view.sectionLayout).toBe('tabs');
+      expect(compiled.view.sections[0].summary).toBe('核心母思想到分支');
+      expect(compiled.view.sections[0].badge).toBe('L0→L2');
+    }
+
+    const badLayout = compileArtifact({
+      version: 2,
+      id: 'bad-layout',
+      title: '回退布局',
+      sectionLayout: 'carousel',
+      sections: [{ id: 's1', title: '节', nodes: [{ kind: 'text', id: 't1', text: '正文' }] }],
+    });
+    expect(badLayout.ok).toBe(true);
+    if (badLayout.ok && badLayout.view.version === 2) {
+      expect(badLayout.view.sectionLayout).toBeUndefined();
+    }
+
+    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: 'm1', tex: 'S_n - S_{n-1}', display: true }, 'n1')).toEqual({
+      type: 'mangekyo:math',
+      nonce: 'n1',
+      id: 'm1',
+      tex: 'S_n - S_{n-1}',
+      display: true,
+    });
+    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: '', tex: 'x' }, 'n1')).toBeUndefined();
+    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: 'm2', tex: '   ' }, 'n1')).toBeUndefined();
+  });
 });

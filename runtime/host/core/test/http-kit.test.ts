@@ -278,6 +278,20 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       emitMsg({ type: 'mangekyo:locked', nonce: 'nonce-1', locked: false });
       expect(rootEl.inert).toBe(false);
       expect(rootEl.style).toEqual({ pointerEvents: '', opacity: '' });
+
+      // GenUI 3.5 MangekyoCanvas runtime exposes tabs/stepper/toggleGroup/svg/math and handles mangekyo:mathResult.
+      const mcApi = (sandbox.window as { MangekyoCanvas: Record<string, unknown> }).MangekyoCanvas;
+      for (const fn of ['el', 'svg', 'tabs', 'stepper', 'toggleGroup', 'math', 'hydrateAuto', 'clamp', 'lerp', 'fmt', 'snap']) {
+        expect(typeof mcApi[fn]).toBe('function');
+      }
+      const mathEl = { textContent: '', innerHTML: '' };
+      (mcApi.math as (el: unknown, tex: string, display?: boolean) => void)(mathEl, 'a_{n+1}=2a_n+3', true);
+      const mathReq = posted.find(m => (m as { type?: string }).type === 'mangekyo:math') as
+        | { id: string; tex: string; display: boolean }
+        | undefined;
+      expect(mathReq).toMatchObject({ tex: 'a_{n+1}=2a_n+3', display: true });
+      emitMsg({ type: 'mangekyo:mathResult', nonce: 'nonce-1', id: mathReq!.id, html: '<math display="block"></math>' });
+      expect(mathEl.innerHTML).toBe('<math display="block"></math>');
     } finally {
       await new Promise<void>(r => server.close(() => r()));
     }

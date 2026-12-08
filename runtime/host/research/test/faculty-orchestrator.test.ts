@@ -4,6 +4,7 @@ import { beatBudgetSplit } from '../../../../modules/companion/faculty-overview.
 import { directiveMatchesEvent, standingDirective } from '../../../../modules/companion/standing-directive.ts';
 import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
 import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
+import { facultyRepresentationResearchSkill } from '../../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import {
   dreamingAdmission, dreamingFailureCircuitState,
   type DreamingFailureRecord,
@@ -206,6 +207,92 @@ describe('frozen envelope conformance', () => {
     });
     expect(outcome.wroteFactRefs).toHaveLength(1);
     expect(outcome.wroteFactRefs[0]).toMatchObject({ id: 'f1', rev: 2 });
+  });
+});
+
+describe('MAN-64 faculty representation research & presentation_clarity blind review', () => {
+  it('grounds representation plans in recalled craft playbooks, whitelists appliedPlaybookIds, and rejects incomplete plans', () => {
+    const input = {
+      topic: '递推求通项',
+      mode: 'full' as const,
+      mistakes: ['S_n 作差漏验 n=1'],
+      craftPlaybooks: [
+        {
+          id: 'pb-1',
+          polarity: 'effective' as const,
+          verified: true,
+          title: '先树状分流再步进消项',
+          triggerWhen: ['多种解法混用易选错起手式'],
+          actionHow: ['用 L0→L1→L2 层次决策树 + 步进演推器'],
+        },
+        {
+          id: 'pb-anti',
+          polarity: 'anti_pattern' as const,
+          verified: true,
+          title: '纯文本长段堆步骤',
+          triggerWhen: ['多步骤变形'],
+          actionHow: ['不要一口气摊平 6 行公式'],
+          counterexamples: ['学生跳读末尾境界检验'],
+        },
+      ],
+    };
+    const msgs = facultyRepresentationResearchSkill.buildPrompt(input);
+    expect(msgs[0]?.content).toContain('sectionLayout');
+    expect(msgs[0]?.content).toContain('data-tex');
+    expect(msgs[1]?.content).toContain('先树状分流再步进消项');
+
+    const plan = facultyRepresentationResearchSkill.parse(
+      {
+        cognitiveBottleneck: '学生分不清相邻差、相邻比、含 S_n 与平移法的触发特征，且易漏验 n=1。',
+        informationHierarchy: ['L0 望远镜消项母思想', 'L1 四招结构分支', 'L2 变形与边界核对'],
+        visualInteractiveDesign: '使用 sectionLayout:tabs 拆分层次树、题眼联动批注与步进演推 micro_canvas。',
+        antiPatternsToAvoid: ['避免纯文本长段堆步骤'],
+        appliedPlaybookIds: ['pb-1', 'pb-hallucinated', 'pb-anti'],
+        hypothesisToTest: '独立迁移题中作差法漏验 n=1 的错误率下降。',
+      },
+      '',
+      input,
+    );
+    expect(plan.appliedPlaybookIds).toEqual(['pb-1', 'pb-anti']);
+    expect(plan.informationHierarchy).toHaveLength(3);
+    expect(() =>
+      facultyRepresentationResearchSkill.parse({ cognitiveBottleneck: '只有瓶颈', informationHierarchy: [], visualInteractiveDesign: '' }, '', input),
+    ).toThrow();
+  });
+
+  it('blind rehearsal accepts presentation_clarity findings with verbatim draft quote and passes representationPlan', () => {
+    const input = {
+      targetArtifactId: 'p-vis',
+      targetKind: 'textbook_page' as const,
+      artifactTitle: '递推四招',
+      artifactBody: '交互块里直接给出了答案 c=-3 并且没有分层。',
+      antiPatterns: [],
+      localRubricOverlays: [],
+      representationPlan: {
+        cognitiveBottleneck: '无法区分起手式',
+        visualInteractiveDesign: '使用多 Tab 分层且严格零剧透',
+      },
+    };
+    const msgs = facultyBlindRehearsalSkill.buildPrompt(input);
+    expect(msgs[0]?.content).toContain('presentation_clarity');
+    expect(msgs[1]?.content).toContain('使用多 Tab 分层且严格零剧透');
+    const verdict = facultyBlindRehearsalSkill.parse(
+      {
+        verdict: 'pass',
+        findings: [
+          {
+            severity: 'blocker',
+            category: 'presentation_clarity',
+            detail: '交互演示块提前剧透了结果且缺乏信息层次。',
+            evidenceQuote: '直接给出了答案 c=-3',
+          },
+        ],
+      },
+      '',
+      input,
+    );
+    expect(verdict.verdict).toBe('rework');
+    expect(verdict.findings[0]?.category).toBe('presentation_clarity');
   });
 });
 

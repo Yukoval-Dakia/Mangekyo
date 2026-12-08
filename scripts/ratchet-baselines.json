@@ -34,8 +34,8 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39417,
-    "surfacesShared": 1502,
+    "runtimeTotal": 39416,
+    "surfacesShared": 1501,
     "surfacesWeb": 54337,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
@@ -55,7 +55,7 @@
       "llm-transport": 3084,
       "memory-engine": 1757,
       "python-deriver": 968,
-      "teaching": 9659,
+      "teaching": 9651,
       "temporal": 1503
     }
   },

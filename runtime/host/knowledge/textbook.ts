@@ -1,6 +1,7 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { pythonAttemptsLimit } from '../../../executors/teaching/agent-tools.ts';
+import { researchRepresentationWithModel } from '../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import { assistTextbookBlockWithModel, authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
@@ -76,7 +77,7 @@ import { findTextbookEditReceipt } from '../core/studio-reads.ts';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { studioWorkbookSourceResolver } from '../research/retention-posttest.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
-import { createLearnerContextAssembler } from './learner-context.ts';
+import { collectCraftPlaybookSignals, createLearnerContextAssembler } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 
@@ -293,6 +294,7 @@ export function openTextbook(
   authoring?: {
     loadProvider?: () => Promise<ProviderSettings>; authorTextbook?: typeof authorTextbookWithModel;
     assistBlock?: typeof assistTextbookBlockWithModel;
+    researchRepresentation?: typeof researchRepresentationWithModel;
   },
 ) {
   const hostFor = (learner: LearnerId) => studioHost(db, { learner });
@@ -300,6 +302,7 @@ export function openTextbook(
   const strategic = openStrategicAlignment(db);
   const authorFn = authoring?.authorTextbook ?? authorTextbookWithModel;
   const assistFn = authoring?.assistBlock ?? assistTextbookBlockWithModel;
+  const researchFn = authoring?.researchRepresentation ?? (authoring?.authorTextbook ? undefined : researchRepresentationWithModel);
   const assembleCtx = (
     tx: ReadTransaction, surface: 'textbook_full' | 'textbook_cheatsheet',
     maySend: (fact: FactSnapshot) => boolean, opts: { query?: string; anchorIds?: readonly FactId[] },
@@ -795,15 +798,18 @@ export function openTextbook(
       const authored = await runAuthoringEffect({
         scope: 'textbook-generate', requestId, learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
         prepare: async resolution => {
-          const { context, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
+          const { context, craftPlaybooks, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
             const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
-            const [heldFactIds, assembledContext, mistakeCrystals] = await Promise.all([
+            const [heldFactIds, assembledContext, mistakeCrystals, craft] = await Promise.all([
               listMemoryHolds(tx),
               assembleCtx(tx, mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full', resolution.maySend, {
                 ...(topic ? { query: topic } : {}), ...(allConceptIds.length ? { anchorIds: allConceptIds } : {}),
               }),
               readMistakeCrystals(tx, resolution.maySend),
+              collectCraftPlaybookSignals(tx, teaching, resolution.maySend, allConceptIds),
             ]);
+            const allSnapshots = new Map(snapshots);
+            for (const f of craft.facts) allSnapshots.set(f.ref.id, f);
             const ctx = withMistakeCrystals(mistakeCrystals.crystals, buildConceptAuthoringContext(
               { ...(topic ? { topic } : {}), ...(primaryConceptId ? { conceptId: primaryConceptId } : {}), mode },
               snap, { heldFactIds, assembledContext },
@@ -813,7 +819,7 @@ export function openTextbook(
             const witnessIds = [
               ...ctx.witnessFactIds, ...(ctx.concept ? [ctx.concept.id] : []), ...allConceptIds, ...ctx.sourceSnippets.map(s => s.id),
             ];
-            return { context: ctx, snapshots, witnesses: authoringWitnesses(snapshots, witnessIds) };
+            return { context: ctx, craftPlaybooks: craft.playbooks, snapshots: allSnapshots, witnesses: authoringWitnesses(allSnapshots, witnessIds) };
           });
           if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
           prepared = { context, witnesses };
@@ -823,9 +829,27 @@ export function openTextbook(
               mode, topic, ...(primaryConceptId ? { conceptId: primaryConceptId } : {}),
               ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), provider: resolution.provider.model,
             } as Json,
-            run: providerEffectId => authorFn(context, {
-              mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}),
-            }),
+            run: async providerEffectId => {
+              let representationPlan;
+              if (mode === 'full' && researchFn) {
+                try {
+                  const res = await researchFn({
+                    topic: context.topic, mode,
+                    mistakes: context.mistakes.map(m => m.summary).slice(0, 6),
+                    stickingPoints: context.stickingPoints.map(s => (typeof s === 'string' ? s : s.excerpt)).slice(0, 6),
+                    sourceTitles: context.sourceSnippets.map(s => s.title).slice(0, 6),
+                    ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
+                  }, { provider: resolution.provider, requestId: stableId(providerEffectId, 'rep-research'), ...(signal ? { signal } : {}) });
+                  representationPlan = res.plan;
+                } catch (err) {
+                  if (signal?.aborted) throw err;
+                }
+              }
+              return authorFn(
+                { ...context, ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}) },
+                { mode, provider: resolution.provider, requestId: providerEffectId, ...(signal ? { signal } : {}) },
+              );
+            },
           };
         },
       });

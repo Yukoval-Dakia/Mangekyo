@@ -408,7 +408,44 @@ export async function readPlaybookRecall(
     basis.push(fact);
   }
   const title = typeof data.strategyId === 'string' ? data.strategyId.trim() : '';
-  return { title, steps, counters, basis, antiPattern, verified, pinned, legacy, status, trial: trial && !pinned };
+  const triggers = recallTextList(data.trigger_when);
+  return { title, triggers, steps, counters, basis, antiPattern, verified, pinned, legacy, status, trial: trial && !pinned };
+}
+
+export async function collectCraftPlaybookSignals(
+  tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean, trialConcepts: readonly string[] = [],
+) {
+  const held = await listMemoryHolds(tx);
+  const read = snapshotFactReaders(tx)(purpose, maySend);
+  const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
+  const items: {
+    id: string; polarity: 'effective' | 'anti_pattern'; verified: boolean; pinned: boolean; legacy: boolean; trial: boolean;
+    antiPattern: boolean; title: string; triggerWhen: readonly string[]; actionHow: readonly string[];
+    counterexamples: readonly string[]; basis: readonly FactSnapshot[];
+  }[] = [];
+  for (const row of rows.slice(0, 32)) {
+    if (held.has(row.id)) continue;
+    const snap = toSnapshot(tx, row);
+    if (!maySend(snap)) continue;
+    const recall = await readPlaybookRecall(
+      snap, Date.now(), ref => (held.has(ref.id) ? Promise.resolve(undefined) : readAvailable(() => read.reopen({ ...ref, mode: 'following' }))),
+      tx, trialConcepts,
+    );
+    if (!recall) continue;
+    items.push({
+      id: row.id, polarity: recall.antiPattern ? 'anti_pattern' : 'effective', verified: recall.verified,
+      pinned: recall.pinned, legacy: recall.legacy, trial: recall.trial, antiPattern: recall.antiPattern,
+      title: recall.title || row.id, triggerWhen: recall.triggers, actionHow: recall.steps,
+      counterexamples: recall.counters, basis: [snap, ...recall.basis],
+    });
+  }
+  const picked = pickPlaybookRecall(items);
+  return {
+    playbooks: picked.map(({ id, polarity, verified, title, triggerWhen, actionHow, counterexamples }) => ({
+      id, polarity, verified, title, triggerWhen, actionHow, ...(counterexamples.length ? { counterexamples } : {}),
+    })),
+    facts: picked.flatMap(i => i.basis),
+  };
 }
 
 export function pickPlaybookRecall<T extends { antiPattern: boolean; pinned: boolean; legacy: boolean; trial?: boolean }>(

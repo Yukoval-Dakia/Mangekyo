@@ -14,8 +14,10 @@ import {
   BASE_CANVAS_CSS,
   dispatchMicroCanvasLocked,
   dispatchMicroCanvasPatch,
+  hydrateCanvasMarkupMath,
   MicroCanvasFrame,
   microCanvasFrameKey,
+  renderCanvasMath,
 } from './MicroCanvasFrame.tsx';
 import {
   isPresetActive,
@@ -811,5 +813,80 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
     );
     expect(html).toContain('src="/sandbox/micro-canvas"');
     expect(html).toContain('sandbox="allow-scripts"');
+  });
+
+  it('MAN-63 renders sectionLayout tabs/split, badge/summary, KaTeX MathML hydration, and M3E micro-canvas kit styles', () => {
+    const tabbedView: InteractiveArtifactV2 = {
+      version: 2,
+      id: 'man63-tabs',
+      revision: 'r1',
+      title: '递推求通项四招',
+      fallback: '累加、累乘、作差与平移四招对照',
+      sectionLayout: 'tabs',
+      sections: [
+        {
+          id: 's-tree',
+          title: '层次决策树',
+          badge: 'L0→L2',
+          summary: '按相邻项关系 3 秒识别路径',
+          layout: 'stack',
+          nodes: [{ kind: 'text', id: 't-tree', text: '把递推化为望远镜消项结构。' }],
+        },
+        {
+          id: 's-diff',
+          title: '作差边界',
+          badge: 'n≥2',
+          layout: 'stack',
+          nodes: [{ kind: 'text', id: 't-diff', text: '先锁定 $a_1 = S_1$ 再作差。' }],
+        },
+      ],
+    };
+    const mount = { mountId: 'm-tabs', stateRev: 0 };
+    const defaultHtml = renderToStaticMarkup(
+      createElement(ArtifactView, { view: tabbedView, mount, onAction: () => undefined }),
+    );
+    expect(defaultHtml).toContain('role="tablist"');
+    expect(defaultHtml).toContain('role="tab"');
+    expect(defaultHtml).toContain('aria-selected="true"');
+    expect(defaultHtml).toContain('L0→L2');
+    expect(defaultHtml).toContain('按相邻项关系 3 秒识别路径');
+    expect(defaultHtml).toContain('把递推化为望远镜消项结构');
+    expect(defaultHtml).not.toContain('先锁定');
+
+    const secondTabHtml = renderToStaticMarkup(
+      createElement(ArtifactView, {
+        view: tabbedView,
+        mount,
+        bridgeState: { __activeTab: 's-diff' },
+        onAction: () => undefined,
+      }),
+    );
+    expect(secondTabHtml).toContain('先锁定');
+    expect(secondTabHtml).not.toContain('把递推化为望远镜消项结构');
+
+    const splitHtml = renderToStaticMarkup(
+      createElement(ArtifactView, {
+        view: { ...tabbedView, id: 'man63-split', sectionLayout: 'split' },
+        mount: { mountId: 'm-split', stateRev: 0 },
+        onAction: () => undefined,
+      }),
+    );
+    expect(splitHtml).toContain('av-sections-split');
+    expect(splitHtml).toContain('把递推化为望远镜消项结构');
+    expect(splitHtml).toContain('先锁定');
+
+    // KaTeX MathML host pre-rendering inside micro-canvas markup (zero external asset URLs)
+    const mathMl = renderCanvasMath('a_{n+1} - a_n = f(n)', false);
+    expect(mathMl).toContain('<math xmlns="http://www.w3.org/1998/Math/MathML"');
+    expect(mathMl).not.toMatch(/\b(?:src|href)=|url\(/i);
+    const hydrated = hydrateCanvasMarkupMath(
+      '<div class="mk-stack"><span data-tex="S_n - S_{n-1}"></span><div data-tex-block="c = \\frac{q}{1-p}"></div></div>',
+    );
+    expect(hydrated).toContain('<math');
+    expect(hydrated).toContain('display="block"');
+    expect(BASE_CANVAS_CSS).toContain('.mk-tabs');
+    expect(BASE_CANVAS_CSS).toContain('.mk-tree-branches');
+    expect(BASE_CANVAS_CSS).toContain('.mk-stepper');
+    expect(BASE_CANVAS_CSS).toContain('.mk-split');
   });
 });

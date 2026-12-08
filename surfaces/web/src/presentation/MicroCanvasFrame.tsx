@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import katex from 'katex';
+import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/contracts/micro-canvas-kit';
 import type { MangekyoBridge, MicroCanvasNodeV2 } from '@mangekyo/contracts/presentation';
 import { validateBridgeMessage } from '../../../shared/presentation/index.ts';
 
 const TOKEN_NAMES = [
-  '--surface', '--surface-container-low', '--surface-container', '--surface-container-high',
+  '--surface', '--surface-container-lowest', '--surface-container-low', '--surface-container', '--surface-container-high',
   '--on-surface', '--on-surface-variant', '--outline', '--outline-variant',
   '--primary', '--on-primary', '--primary-container', '--on-primary-container',
   '--secondary', '--secondary-container', '--on-secondary-container',
@@ -12,17 +14,32 @@ const TOKEN_NAMES = [
   '--font-sans', '--font-mono',
 ] as const;
 
-export const BASE_CANVAS_CSS = [
-  '*{box-sizing:border-box}',
-  'html,body{margin:0;padding:0;background:transparent;color:var(--on-surface,#181c19);',
-  'font-family:var(--font-sans,system-ui,-apple-system,sans-serif);font-size:14px;line-height:1.6;',
-  '-webkit-font-smoothing:antialiased}body{padding:4px 2px}svg{max-width:100%;height:auto;display:block}',
-  'button{font:inherit;color:var(--on-surface);background:var(--surface-container-high,rgba(127,127,127,.14));',
-  'border:1px solid var(--outline-variant,rgba(127,127,127,.3));border-radius:999px;padding:6px 14px;cursor:pointer}',
-  'button:hover{background:var(--primary-container,rgba(127,127,127,.22));color:var(--on-primary-container,inherit)}',
-  'input[type="range"]{accent-color:var(--primary,#1b6342);cursor:pointer}',
-  'code{font-family:var(--font-mono,ui-monospace,monospace);font-size:.9em}',
-].join('');
+export const BASE_CANVAS_CSS = MICRO_CANVAS_KIT_CSS;
+
+const unescapeAttr = (raw: string) =>
+  raw.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+export function renderCanvasMath(tex: string, displayMode = false): string {
+  const clean = tex.trim();
+  if (!clean) return '';
+  try {
+    return katex.renderToString(clean, { output: 'mathml', displayMode, throwOnError: false, strict: 'ignore' });
+  } catch {
+    return clean;
+  }
+}
+
+export function hydrateCanvasMarkupMath(markup: string): string {
+  if (!markup || !markup.includes('data-tex')) return markup;
+  return markup.replace(
+    /(<([a-z][a-z0-9-]*)\b[^>]*\bdata-tex(-block)?=(?:"([^"]*)"|'([^']*)')[^>]*>)([\s\S]*?)(<\/\2>)/gi,
+    (full, open: string, _tag: string, block: string | undefined, dq: string | undefined, sq: string | undefined, inner: string, close: string) => {
+      if (inner.includes('<math')) return full;
+      const tex = unescapeAttr(dq ?? sq ?? '');
+      return tex.trim() ? `${open}${renderCanvasMath(tex, Boolean(block))}${close}` : full;
+    },
+  );
+}
 
 function readM3ETokens(): { theme: 'dark' | 'light'; tokens: Record<string, string> } {
   if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return { theme: 'light', tokens: {} };
@@ -89,7 +106,8 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
   readonly hideLabel?: boolean | undefined;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const bodyMarkup = node.markup ?? node.html ?? node.svg ?? '';
+  const rawMarkup = node.markup ?? node.html ?? node.svg ?? '';
+  const bodyMarkup = useMemo(() => hydrateCanvasMarkupMath(rawMarkup), [rawMarkup]);
   const userStyle = node.style ?? '';
   const userScript = node.script ?? '';
 
@@ -176,6 +194,10 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
         bridgeRef.current.setState(patch);
       } else if (msg.type === 'mangekyo:submit') {
         if (!lockedRef.current) bridgeRef.current.submit(msg.capturePayload);
+      } else if (msg.type === 'mangekyo:math') {
+        frameWin.postMessage({
+          nonce: nonceRef.current, type: 'mangekyo:mathResult', id: msg.id, html: renderCanvasMath(msg.tex, Boolean(msg.display)),
+        }, '*');
       } else if (msg.type === 'mangekyo:error') {
         setFailed(msg.message);
       }

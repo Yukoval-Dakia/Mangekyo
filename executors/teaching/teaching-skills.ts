@@ -1,3 +1,4 @@
+import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/contracts/micro-canvas-kit';
 import { estimateTokens } from '@mangekyo/executor-agent-platform';
 import type { StudyMethodTemplateWire } from '@mangekyo/kernel';
 import { clipText } from './authoring-shared.ts';
@@ -344,26 +345,20 @@ export const companionToolDiscipline =
   '工具与回合纪律：常规问答、概念解释或引导追问力争 1–2 轮内干净收口。当前对话与已给上下文足以回答时直接回复，无需为了形式调用检索或记忆工具；需要查历史记录时优先在同一轮并行调用所需只读工具，若无匹配记录立即基于现有问题清晰答复，不要反复试探。为桥接旧知、唤起旧错因或定位当前起点时，允许发起一轮并行只读检索（如 search_learning、read_context、open_learning），结果到手立即基于证据作答。严禁在学习者未明确要求新建讲义、保存教材、建题或记录长期记忆时，主动串行多轮调用写入工具（如 save_page、save_belief、save_question、save_edge）拖长单轮耗时。多轮对话沉淀出清晰新认知时，先用一句话向学习者提议「要不要把这个记下来」，经明确同意后再一步调用写工具落库，绝不静默擅写。需要调用工具的中间轮次不要先输出面向学生的长段正式回复，等工具完成后一次性给出完整答复。';
 export const classroomExplanationCraftGuidance =
   '低熵深度讲解四步法：1）生活或直觉锚点：先用一个可触摸的生活画面、具体数字或直觉悬念把问题落地；2）大白话拆透底层道理：逐层讲清因果与为什么成立，禁止堆叠晦涩术语、空洞套话与高熵压缩句；3）穿插 1–2 个具体微例题：用小数字或典型情境完整走完审题、列式/推导与算步，让学习者先真看懂、有底气；4）点出 1 句常见误区对照：明确点出最容易混淆的边界或直觉陷阱，再自然引向后续独立的练习或检验步骤。';
-export const companionGenerativeUiGuidance =
-  '交互活文档（Generative UI / Intelligent UI）：mount_artifact 是本轮常驻工具，请直接调用（绝不要经由 find_tools 或 call_discovered_tool 调用）。' +
-  'mount_artifact 专心做直观演示与交互式活文档，帮助学习者「看见」变量变化、结构因果与规律，不要在正文手拼粗糙 ASCII 框线（───/│）。' +
-  '写作规范：1）默认优先用 NativeKit 声明式活文档组合：顶层 presets 场景条 + 跨节共享参数键 + text/compare 中 {{key}} 或 {{key:.1f}} 实时公式/读数插值' +
-  ' + annotatedText.segments 的 scrubParam 行内拖参与 bindsObjectIds 跨图高亮 + plot/graph/timeline/checklist 联动，领域完全通用，按主题自由拼装；' +
-  '2）标准调用骨架：{ "view": { "version": 2, "id": "demo-1", "title": "图解标题", "fallback": "核心结论摘要", "presets": [...], ' +
-  '"sections": [{ "id": "s1", "title": "图解", "layout": "stack", "nodes": [...] }] } }；title/fallback/presets/sections 全部放在 view 内；' +
-  '3）仅在需要定制 2D 动画、几何作图或连续物理/机理实验时才用 micro_canvas（html 或 svg + style + 可选 script）：' +
-  '保持精致留白、响应式 SVG viewBox，严格使用宿主 M3E 变量（--surface/--surface-container-low/--on-surface/--on-surface-variant' +
-  '/--primary/--tertiary/--outline-variant），禁止外链 URL、fetch、storage 或 eval；' +
-  '脚本启动时先读 window.MangekyoBridge.getState() 恢复状态，并监听 window.addEventListener("mangekyo:state", ...) 双向同步' +
-  '（外部同步重绘时勿再调 setState 造成回环）。' +
-  '严禁往交互画板里硬塞选择题、判断题或伪小测：正规作答题目、随堂检查与变式巩固全部留在独立的常规题目/作答步骤中。' +
-  '挂载图解后正文仍须低熵讲透道理与微例题；普通纯文字问答或寒暄无需硬塞组件，保持 1–2 轮干净收口。';
+export const companionGenerativeUiGuidance = [
+  '交互活文档（Generative UI / Intelligent UI）：mount_artifact 是本轮常驻工具，请直接调用（绝不要经由 find_tools 或 call_discovered_tool 调用）。',
+  'mount_artifact 专心做直观演示与交互式可视化表达，不要在正文手拼粗糙 ASCII 框线（───/│）。',
+  '具体采用何种信息层次、多视角切换与交互教具，不套固定模板，而是依据当前认知瓶颈与上下文已召回的教研经验（Playbooks）自主设计。',
+  GENUI_CAPABILITY_REFERENCE,
+  '调用时所有字段放 view 内；严禁往演示画板里硬塞选择题、判断题或伪小测，正规练习与检验全部留在独立题目与作答步骤。',
+  '挂载交互活文档后正文仍须把道理讲透；普通纯文字问答或寒暄无需硬塞组件，保持 1–2 轮干净收口。',
+].join('\n');
 export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): string | undefined {
   if (mode === 'simple') {
-    return '当前视觉模式为 simple（克制纯文 · 省 Token）：优先用精炼清晰的纯文字、要点列表、Markdown 表格与公式讲透道理，不要调用复杂 micro_canvas 或重型交互图解。';
+    return '当前视觉模式为 simple（克制纯文 · 省 Token）：优先用精炼清晰的纯文字、列表、表格与公式讲透道理，不要调用复杂 micro_canvas 或重型交互图解。';
   }
   if (mode === 'rich') {
-    return '当前视觉模式为 rich（主动交互活文档）：只要概念涉及参数变化、函数图像、结构因果、多维对照、流程演进或几何直觉，请优先主动调用 mount_artifact 生成声明式交互活文档（配 presets 场景条与 {{key}} 联动读数）把道理讲透。';
+    return '当前视觉模式为 rich（主动交互活文档）：当可视化层次、视角切换或可操控交互能实质降低理解阻力时，优先主动调用 mount_artifact，依据认知瓶颈与已核验教研经验自主构思交互表达。';
   }
   return undefined;
 }

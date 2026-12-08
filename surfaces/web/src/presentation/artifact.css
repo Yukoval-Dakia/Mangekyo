@@ -183,6 +183,29 @@
     display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; padding-bottom: 12px;
     border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent);
   }
+  .av-section-tabs {
+    display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 10px 0 14px; width: fit-content; max-width: 100%;
+    background: var(--surface-container); border: 1px solid var(--outline-variant); border-radius: var(--shape-lg);
+  }
+  .av-section-tab {
+    display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--on-surface-variant);
+    padding: 7px 13px; border-radius: calc(var(--shape-lg) - 4px); font-size: 13px; font-weight: 620; cursor: pointer;
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), color var(--dur-effects-fast) var(--motion-effects-fast);
+  }
+  .av-section-tab:hover { color: var(--on-surface); }
+  .av-section-tab[aria-selected="true"] { background: var(--surface-container-lowest); color: var(--on-surface); box-shadow: var(--elevation-1); }
+  .av-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 0.45rem; }
+  .av-section-head h3 { margin: 0; }
+  .av-section-badge {
+    font-size: 11px; font-weight: 650; padding: 1px 8px; border-radius: var(--shape-full);
+    background: var(--primary-container); color: var(--on-primary-container);
+  }
+  .av-section-summary { margin: 0 0 10px; font-size: 13.5px; color: var(--on-surface-variant); }
+  .av-sections-split { display: grid; gap: 16px; }
+  @container (min-width: 38rem) {
+    .av-sections-split { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+    .av-sections-split > section { margin-top: 0; }
+  }
   .av-layer-bar, .av-sketch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
   .av-sketch-bar {
     padding: 10px 14px; border-radius: var(--shape-lg); background: color-mix(in srgb, var(--tertiary-container) 42%, var(--surface));

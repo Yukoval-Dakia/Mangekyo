@@ -182,11 +182,39 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
       ].join('\n'),
     });
 
-    // Prompt mentions Living Textbook 2.0 pedagogical structure in full mode
-    const promptMsgs = TextbookAuthorSkill.buildPrompt({ context: { topic: '动量守恒' }, mode: 'full' });
+    // Prompt uses neutral GenUI 3.5 capability reference + research-driven representationPlan / craftPlaybooks
+    const promptMsgs = TextbookAuthorSkill.buildPrompt({
+      context: {
+        topic: '动量守恒',
+        representationPlan: {
+          cognitiveBottleneck: '分不清合外力为零与内力做功为零',
+          informationHierarchy: ['L0 外力判据', 'L1 分方向守恒对照'],
+          visualInteractiveDesign: '使用 sectionLayout:tabs + micro_canvas 受力与冲量同步演推',
+          antiPatternsToAvoid: ['避免只抛纯公式列表'],
+          appliedPlaybookIds: ['pb-craft-1'],
+          hypothesisToTest: '后续迁移题外力判据错误下降',
+        },
+        craftPlaybooks: [
+          {
+            id: 'pb-craft-1',
+            polarity: 'effective',
+            verified: true,
+            title: '先分方向对比再推导',
+            triggerWhen: ['矢量守恒判据'],
+            actionHow: ['双栏/多 Tab 对比水平与竖直方向受力'],
+          },
+        ],
+      },
+      mode: 'full',
+    });
     expect(promptMsgs[0]?.content).toContain('intuition');
     expect(promptMsgs[0]?.content).toContain('InteractiveArtifactV2');
     expect(promptMsgs[0]?.content).toContain('steps');
+    expect(promptMsgs[0]?.content).toContain('sectionLayout');
+    expect(promptMsgs[0]?.content).toContain('data-tex');
+    expect(promptMsgs[0]?.content).toContain('representationPlan');
+    expect(promptMsgs[1]?.content).toContain('分不清合外力为零与内力做功为零');
+    expect(promptMsgs[1]?.content).toContain('先分方向对比再推导');
   });
 
   it('TextbookAssistSkill formats analogy/micro_check callouts and validates/rejects interactive_lab artifacts', async () => {

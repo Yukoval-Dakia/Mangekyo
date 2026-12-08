@@ -90,6 +90,9 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   expect(compose({ carePaused: true, tensionFork: 'general_vs_clever' })).not.toContain('双视角对照');
 
   expect(companionGenerativeUiGuidance).not.toContain('互动小测');
+  expect(companionGenerativeUiGuidance).not.toContain('仅在需要定制 2D 动画');
+  expect(companionGenerativeUiGuidance).toContain('sectionLayout');
+  expect(companionGenerativeUiGuidance).toContain('Playbooks');
   expect(companionGenerativeUiGuidance).toMatch(/直观演示[\s\S]*严禁[\s\S]*独立/);
   const balanced = compose({}), quiet = compose({ prefersBrief: true });
   for (const token of ['生活或直觉锚点', '大白话', '高熵压缩', '微例题', '常见误区对照']) { expect(classroomExplanationCraftGuidance).toContain(token); expect(balanced).toContain(token); }

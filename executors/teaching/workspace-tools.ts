@@ -197,28 +197,27 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
 }
 
 const V2_NODE_GUIDE =
-  '节点数组（优先 NativeKit 声明式活文档，支持顶层 presets 场景条、跨节共享参数键与 text/compare 内 {{stateKey}}/{{stateKey:.1f}} 实时插值）：' +
-  'plot(axes/series/sliders?/presets?)；compare(dimensions/items/cells)；graph(layout:"dag"|"tree"|"force"/nodes/edges，禁手写 x/y)；' +
-  'annotatedText(format/paragraphs/segments，支持 scrubParam 行内拖参与 bindsObjectIds 跨图高亮)；timeline(orientation?/events)；' +
-  'checklist(items)；pivot_actions(actions)；text(text)；仅需定制 2D 动画/几何时用 micro_canvas' +
-  '(kind/id/label/html|svg/style?/script?/height?/fallback，读 MangekyoBridge.getState() 并监听 mangekyo:state，' +
-  '用 M3E 变量，禁外链/fetch/storage/eval)。';
+  '节点数组（NativeKit 与 micro_canvas 均由教研表达按需自由组合，支持顶层 sectionLayout:"stack"|"tabs"|"split"、presets 与 {{stateKey}} 插值）：' +
+  'plot / compare / graph(禁手写x/y) / annotatedText / timeline / checklist / pivot_actions / text / ' +
+  'micro_canvas(html|svg|markup + 可选 style/script，内置 .mk-* 排版组件样式、data-tex KaTeX MathML、' +
+  'MangekyoCanvas.{el,svg,tabs,stepper,toggleGroup,math} 与 MangekyoBridge；严禁外链/fetch/storage/eval)。';
 
 export function presentationTool(schema: object, bindings: string) {
   const line = { type: 'array', minItems: 1, maxItems: 128, items: text }, obj = { type: 'object' }, objs = { type: 'array', items: obj };
   const v2Schema = {
     type: 'object',
-    description: 'GenUI 2.0 作品定义（优先 version: 2，兼容 version: 1）。单画布 ≤2 耦合滑块、可配 detents[] 与 skippable:true 的 predictGate；禁含 assessment_contract。',
+    description: 'GenUI 3.5 InteractiveArtifactV2（version: 2，兼容 version: 1）。支持 sectionLayout("stack"|"tabs"|"split")、presets、skippable:true 的 predictGate 与 micro_canvas；禁含 assessment_contract。',
     oneOf: [{
       type: 'object', required: ['version', 'id', 'title', 'sections'],
       properties: {
         version: { const: 2 }, id: text, revision: text, title: text, fallback: text, simpleSummary: text,
+        sectionLayout: { type: 'string', enum: ['stack', 'tabs', 'split'] },
         visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] }, detents: { type: 'array', items: { type: 'number' } },
         presets: objs, predictGate: { ...obj, description: '可选猜想条，须带 skippable: true。' }, calcBindings: objs, capture: obj,
         sections: {
           type: 'array', minItems: 1,
           items: { type: 'object', required: ['id', 'title', 'nodes'], properties: {
-            id: text, title: text, layout: { type: 'string', enum: ['stack', 'columns'] },
+            id: text, title: text, summary: text, badge: text, layout: { type: 'string', enum: ['stack', 'columns'] },
             nodes: { type: 'array', minItems: 1, items: obj, description: V2_NODE_GUIDE },
           },
         },

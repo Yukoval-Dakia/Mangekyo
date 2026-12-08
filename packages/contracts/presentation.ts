@@ -99,9 +99,9 @@ export function checkShape(schema: Schema, value: unknown, path: string): string
   return undefined;
 }
 
-export const MICRO_CANVAS_MAX_BYTES = 32_768;
-export const MICRO_CANVAS_SCRIPT_MAX_BYTES = 16_384;
-export const MICRO_CANVAS_STYLE_MAX_BYTES = 8_192;
+export const MICRO_CANVAS_MAX_BYTES = 65_536;
+export const MICRO_CANVAS_SCRIPT_MAX_BYTES = 32_768;
+export const MICRO_CANVAS_STYLE_MAX_BYTES = 16_384;
 export const MICRO_CANVAS_MAX_NODES = 4;
 export const MICRO_CANVAS_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -640,9 +640,12 @@ export type InteractiveNodeV2 =
   | ChecklistNodeV2
   | PivotActionsNodeV2
   | MicroCanvasNodeV2;
+export type ArtifactSectionLayout = 'stack' | 'tabs' | 'split';
 export type InteractiveSectionV2 = {
   readonly id: string;
   readonly title: string;
+  readonly summary?: string;
+  readonly badge?: string;
   readonly layout: 'stack' | 'columns';
   readonly nodes: readonly InteractiveNodeV2[];
 };
@@ -684,6 +687,7 @@ export type InteractiveArtifactV2 = {
   readonly title: string;
   readonly fallback: string;
   readonly sections: readonly InteractiveSectionV2[];
+  readonly sectionLayout?: ArtifactSectionLayout;
   readonly visualMode?: ArtifactVisualMode;
   readonly streamingState?: 'streaming' | 'complete';
   readonly simpleSummary?: string;
@@ -700,7 +704,7 @@ export type InteractiveArtifactV2 = {
 export type InteractiveArtifact = InteractiveArtifactV1 | InteractiveArtifactV2;
 
 const V2_TOP_KEYS = new Set([
-  'version', 'id', 'revision', 'title', 'fallback', 'visualMode', 'streamingState', 'simpleSummary',
+  'version', 'id', 'revision', 'title', 'fallback', 'sectionLayout', 'visualMode', 'streamingState', 'simpleSummary',
   'specimenId', 'baseRevision', 'detents', 'presets', 'predictGate', 'calcBindings', 'calcSnapshots',
   'capture', 'interaction', 'sections',
 ]);
@@ -708,7 +712,8 @@ const V2_NODE_KINDS = new Set([
   'text', 'steps', 'scene', 'range', 'curve', 'compare', 'selection', 'stepControl', 'note', 'listen',
   'asset', 'shadow', 'action', 'plot', 'graph', 'annotatedText', 'timeline', 'checklist', 'pivot_actions', 'micro_canvas',
 ]);
-const SAFE_SVG_XMLNS_RE = /\bhttp:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink)(?![A-Za-z0-9._~:/?#[\]@!$&()*+,;=-])/gi;
+const SAFE_SVG_XMLNS_RE =
+  /\bhttp:\/\/www\.w3\.org\/(?:2000\/svg|1999\/xlink|1998\/Math\/MathML)(?![A-Za-z0-9._~:/?#[\]@!$&()*+,;=-])/gi;
 const FORBIDDEN_CANVAS_CI_RE = new RegExp(
   [
     'https?:\\/\\/',
@@ -810,9 +815,15 @@ export function normalizeArtifact(
     sections.push({
       id: rawSec.id,
       title: nonEmpty(rawSec.title) ? rawSec.title : rawSec.id,
+      ...(nonEmpty(rawSec.summary) ? { summary: rawSec.summary.trim().slice(0, 240) } : {}),
+      ...(nonEmpty(rawSec.badge) ? { badge: rawSec.badge.trim().slice(0, 32) } : {}),
       layout: rawSec.layout === 'columns' ? 'columns' : 'stack',
       nodes,
     });
+  }
+  if (clean.sectionLayout !== undefined && clean.sectionLayout !== 'stack' && clean.sectionLayout !== 'tabs' && clean.sectionLayout !== 'split') {
+    delete clean.sectionLayout;
+    warnings.push('normalized invalid sectionLayout to stack');
   }
   clean.sections = sections;
   return { ok: true, view: clean as unknown as InteractiveArtifactV2, warnings };

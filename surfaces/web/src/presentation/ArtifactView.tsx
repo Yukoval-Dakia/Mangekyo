@@ -485,8 +485,18 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     );
   }
 
+  const sectionLayout = view.version === 2 ? (view.sectionLayout ?? 'stack') : 'stack';
+  const isTabbed = sectionLayout === 'tabs' && view.sections.length > 1;
+  const activeTabId = isTabbed
+    ? (typeof docState.__activeTab === 'string' && view.sections.some(s => s.id === docState.__activeTab)
+        ? docState.__activeTab
+        : view.sections[0]!.id)
+    : null;
+  const selectTab = (id: string) => bridge.setState({ __activeTab: id });
+  const visibleSections = isTabbed ? view.sections.filter(s => s.id === activeTabId) : view.sections;
+
   return (
-    <article className="av-sheet" data-version={view.version}>
+    <article className="av-sheet" data-version={view.version} data-section-layout={sectionLayout}>
       {!hideTitle && <h2><MathText text={view.title} /></h2>}
       {view.version === 2 && view.presets && view.presets.length > 0 && (
         <div className="av-doc-presets" role="group" aria-label="场景预设">
@@ -500,26 +510,54 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
         <PredictGateBar gate={view.predictGate} unlocked={gateUnlocked}
           onUnlock={g => unlockWithGuess('prediction', g)} onSkip={() => setGateUnlocked(true)} />
       )}
-      {view.sections.map(s => {
-        const omitHeading = view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim();
-        return (
-          <section key={s.id} className={omitHeading ? 'av-section-headless' : undefined}>
-            {!omitHeading && <h3>{s.title}</h3>}
-            <div className={`av-nodes av-${s.layout}`}>
-              {s.nodes.map(n => {
-                const hideLabel = s.nodes.length === 1 && 'label' in n && typeof n.label === 'string' &&
-                  (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim()));
-                return (
-                  <div key={n.id} data-node={n.id}>
-                    {renderNode(n, hideLabel)}
-                    {locks.has(n.id) && <small>{locks.get(n.id)}</small>}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+      {isTabbed && (
+        <div className="av-section-tabs" role="tablist" aria-label="视角切换">
+          {view.sections.map((s, idx) => (
+            <button
+              key={s.id} type="button" role="tab" className="av-section-tab" aria-selected={s.id === activeTabId}
+              onClick={() => selectTab(s.id)}
+              onKeyDown={e => {
+                if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                e.preventDefault();
+                selectTab(view.sections[(idx + (e.key === 'ArrowRight' ? 1 : -1) + view.sections.length) % view.sections.length]!.id);
+              }}
+            >
+              <span>{s.title}</span>
+              {'badge' in s && s.badge && <span className="av-section-badge">{s.badge}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className={sectionLayout === 'split' && view.sections.length > 1 ? 'av-sections-split' : undefined}>
+        {visibleSections.map(s => {
+          const omitHeading = isTabbed || (view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim());
+          const summary = 'summary' in s ? s.summary : undefined;
+          const badge = 'badge' in s ? s.badge : undefined;
+          return (
+            <section key={s.id} role={isTabbed ? 'tabpanel' : undefined} className={omitHeading ? 'av-section-headless' : undefined}>
+              {!omitHeading && (
+                <div className="av-section-head">
+                  <h3>{s.title}</h3>
+                  {badge && <span className="av-section-badge">{badge}</span>}
+                </div>
+              )}
+              {summary && <p className="av-section-summary"><MathText text={summary} /></p>}
+              <div className={`av-nodes av-${s.layout}`}>
+                {s.nodes.map(n => {
+                  const hideLabel = s.nodes.length === 1 && 'label' in n && typeof n.label === 'string' &&
+                    (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim()));
+                  return (
+                    <div key={n.id} data-node={n.id}>
+                      {renderNode(n, hideLabel)}
+                      {locks.has(n.id) && <small>{locks.get(n.id)}</small>}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
       {view.version === 2 && view.streamingState === 'streaming' && (
         <div className="av-streaming-foot" role="status">
           <span className="av-stream-dot" aria-hidden="true" />

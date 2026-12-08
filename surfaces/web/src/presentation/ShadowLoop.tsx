@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  decodeAudio,
-  fetchShadowObservations,
-  openRecorder,
-  playBuffer,
-  recordingMimeType,
-  saveShadowObservation,
-  stopStream,
-  type ShadowObservationView,
+  decodeAudio, fetchShadowObservations, openRecorder, playBuffer, recordingMimeType,
+  saveShadowObservation, stopStream, type ShadowObservationView,
 } from './shadow-loop';
 import { useLocalSpeech } from '../shared/local-speech';
 import './shadow-loop.css';
@@ -15,59 +9,27 @@ import './shadow-loop.css';
 const MIC_DENIED = '麦克风未获授权，仍可点「听原句」；开启权限后可重试跟读。';
 const MIC_MISSING = '未检测到麦克风，仍可点「听原句」。';
 const MIC_ERRORS: Readonly<Record<string, string>> = {
-  NotAllowedError: MIC_DENIED,
-  SecurityError: MIC_DENIED,
-  NotFoundError: MIC_MISSING,
-  DevicesNotFoundError: MIC_MISSING,
-  NotSupportedError: '当前浏览器不支持录音，仍可点「听原句」。',
+  NotAllowedError: MIC_DENIED, SecurityError: MIC_DENIED, NotFoundError: MIC_MISSING,
+  DevicesNotFoundError: MIC_MISSING, NotSupportedError: '当前浏览器不支持录音，仍可点「听原句」。',
 };
 const PLAYING_STATUS = { demo: '正在播放原句…', mine: '正在回听你的录音…', alternate: '连播对比：先原句，再你的录音。' } as const;
 const SOURCE_STATUS = {
-  loading: '正在准备云端语音，你也可以先跟读一遍。',
-  unavailable: '云端语音暂不可用或未配置，仍可默读、跟读并回听自己。',
-  'cloud-tts': '使用云端语音示范。',
-  artifact: '',
+  loading: '正在准备云端语音，你也可以先跟读一遍。', unavailable: '云端语音暂不可用或未配置，仍可默读、跟读并回听自己。',
+  'cloud-tts': '使用云端语音示范。', artifact: '',
 } as const;
 
 type LoopState = {
-  demoReady: boolean;
-  takeSeconds: number | null;
-  recording: boolean;
-  playing: 'demo' | 'mine' | 'alternate' | null;
-  error: string;
-  note: string;
-  noteOpen: boolean;
-  observations: readonly ShadowObservationView[];
-  saving: boolean;
+  demoReady: boolean; takeSeconds: number | null; recording: boolean; playing: 'demo' | 'mine' | 'alternate' | null;
+  error: string; note: string; noteOpen: boolean; observations: readonly ShadowObservationView[]; saving: boolean;
 };
 
 const INITIAL: LoopState = {
-  demoReady: false,
-  takeSeconds: null,
-  recording: false,
-  playing: null,
-  error: '',
-  note: '',
-  noteOpen: false,
-  observations: [],
-  saving: false,
+  demoReady: false, takeSeconds: null, recording: false, playing: null, error: '', note: '', noteOpen: false, observations: [], saving: false,
 };
 
-export function ShadowLoop({
-  sessionId,
-  mountId,
-  nodeId,
-  assetId,
-  label,
-  lang,
-  resolve,
-}: {
-  readonly sessionId?: string | undefined;
-  readonly mountId: string;
-  readonly nodeId: string;
-  readonly assetId?: string | undefined;
-  readonly label: string;
-  readonly lang?: string | undefined;
+export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, resolve }: {
+  readonly sessionId?: string | undefined; readonly mountId: string; readonly nodeId: string;
+  readonly assetId?: string | undefined; readonly label: string; readonly lang?: string | undefined;
   readonly resolve?: ((assetId: string) => Blob | null | Promise<Blob | null>) | undefined;
 }) {
   const ctx = useRef<AudioContext | null>(null);
