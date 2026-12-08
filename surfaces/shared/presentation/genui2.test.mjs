@@ -12,7 +12,7 @@ import {
 import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from './host-authority.ts';
 import { parseTextbookBlockBody } from '../../../modules/content/views/asset-contract.ts';
 import { publicAnswerControls } from '../../../modules/content/views/question-controls.ts';
-import { evaluateMathExpr } from '../../web/src/presentation/math-expr.ts';
+import { evaluateMathExpr } from './math-expr.ts';
 import { flatten, mergeSettings, normalizeSaved, publicSettings } from '../../../executors/llm-transport/provider-settings.ts';
 
 function v2Plot(id, title, expr, sliders, extra = {}) {

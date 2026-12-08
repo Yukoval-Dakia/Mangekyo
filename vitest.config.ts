@@ -12,6 +12,7 @@ export default defineConfig({
       'runtime/**/test/**/*.test.ts',
       'scripts/**/*.test.mjs',
       'surfaces/shared/**/*.test.mjs',
+      'surfaces/shared/**/*.test.ts',
       'surfaces/web/src/**/*.test.ts',
       'surfaces/web/src/**/*.test.tsx',
     ],

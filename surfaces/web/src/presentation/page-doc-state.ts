@@ -1,13 +1,13 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import {
   pageDocState, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
-} from '@mangekyo/presentation-runtime';
+} from '../../../shared/presentation/page-doc-state.ts';
 
 export {
   createPageDocStateStore, extractSymBridgePatch, hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX,
   MK_SYM_VAL_PREFIX, pageDocState, parseSymHref, sanitizeSymKey, sanitizeSymValue, SYM_KEY_RE,
   transformSymSpansToMarkdown, type PageDocStateSnapshot, type PageDocStateStore, type SymValue,
-} from '@mangekyo/presentation-runtime';
+} from '../../../shared/presentation/page-doc-state.ts';
 
 export interface PageDocScopeContextValue {
   readonly scopeId: string;
