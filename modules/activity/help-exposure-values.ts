@@ -1,6 +1,6 @@
 import { commandId, factId, learnerId, type BusWitness, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { storagePurpose } from './library-values.ts';
-import { allowsPurpose, positiveRevision, recordParser, sameRevisionRef, textValue, unknownFieldsParser } from './validation.ts';
+import { allowsPurpose, checkedRecordParser, positiveRevision, recordParser, sameRevisionRef, textValue, unknownFieldsParser } from './validation.ts';
 
 export const helpExposureType = 'activity.helpExposure';
 export const recordHelpExposureCommand = 'activity.recordHelpExposure';
@@ -23,13 +23,9 @@ export type HelpExposureEvent =
 const STEP_KINDS = new Set<HelpStep['kind']>(['hint', 'hint_l0', 'hint_l1', 'hint_l2', 'lateral_intuition', 'explanation', 'worked-example', 'solution']);
 const record = recordParser(() => new Error('帮助事件须为对象。'));
 const allowFields = unknownFieldsParser(() => new Error('帮助事件含有未声明字段。'));
+const checked = checkedRecordParser(() => new Error('帮助事件须为对象。'), () => new Error('帮助事件含有未声明字段。'));
 const textId = (value: unknown): string => textValue(value, () => new Error('帮助事件缺少标识。'), { preserveWhitespace: true, storable: false });
 const positiveInteger = (value: unknown): number => positiveRevision(value, () => new Error('帮助版本与阶次须为正整数。'));
-const checked = (input: unknown, fields: readonly string[]) => {
-  const value = record(input);
-  allowFields(value, fields);
-  return value;
-};
 const ref = (input: unknown): HelpRef => {
   const value = checked(input, ['id', 'rev']);
   return { id: factId(textId(value.id)), rev: positiveInteger(value.rev) as Revision };

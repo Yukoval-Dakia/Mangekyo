@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { formatLearnerError } from '../api';
 import { isImeComposing, isTextEditingTarget } from './ime';
 
 export type UndoToastPhase = 'pending' | 'success' | 'error';
@@ -68,7 +69,7 @@ export async function runOptimisticUndoAction<T>(options: {
             await options.onUndo!(token, result);
             showUndoToast({ id, phase: 'success', message: '已撤回刚才的操作。', durationMs: 3200 });
           } catch (undoError) {
-            showUndoToast({ id, phase: 'error', message: undoError instanceof Error && undoError.message ? undoError.message : '撤回未能确认，请稍后重试。' });
+            showUndoToast({ id, phase: 'error', message: formatLearnerError(undoError, '撤回未能确认，请稍后重试。') });
           }
         },
       } : {}),
@@ -78,7 +79,7 @@ export async function runOptimisticUndoAction<T>(options: {
     options.rollback?.();
     const message = typeof options.errorMessage === 'function'
       ? options.errorMessage(error)
-      : options.errorMessage ?? (error instanceof Error && error.message ? error.message : '操作未能完成，已恢复原状态。');
+      : options.errorMessage ?? formatLearnerError(error, '操作未能完成，已恢复原状态。');
     showUndoToast({ id, phase: 'error', message });
     return { ok: false, error };
   }

@@ -348,7 +348,7 @@ export function ConceptBundleView({
                       <Button key={prefix} variant={variant} size="sm" loading={busyKey === `${prefix}:${bundle.id}`}
                         onClick={() => fn(bundle)}>{labelOf(bundle)}</Button>
                     ))}
-                    <Button variant="text" size="sm" onClick={() => citeToLens(bundle)}>引用到透镜</Button>
+                    <Button variant="text" size="sm" onClick={() => citeToLens(bundle)}>引用到同伴</Button>
                   </div>
                 </SurfaceCard>
               );

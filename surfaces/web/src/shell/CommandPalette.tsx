@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api } from '../api';
+import { recordKindLabel } from '../learning-labels';
 import { isImeComposing } from '../ui/ime';
 import './command-palette.css';
 
@@ -150,7 +151,7 @@ export function CommandPalette({ open, onClose, onNavigate, onAction }: {
                 className={idx === active ? 'cmd-palette-item is-active' : 'cmd-palette-item'}
                 onMouseEnter={() => setActive(idx)} onClick={() => pick(item)}
               >
-                <span className="cmd-palette-kind">{KIND_LABELS[item.kind] ?? item.kind}</span>
+                <span className="cmd-palette-kind">{KIND_LABELS[item.kind] ?? recordKindLabel(item.kind)}</span>
                 <span className="cmd-palette-copy">
                   <strong>{title}</strong>
                   {subtitle && subtitle !== title && <small>{subtitle}</small>}

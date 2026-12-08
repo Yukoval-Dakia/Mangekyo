@@ -72,9 +72,13 @@ const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
 const containsNonAscii = (v: string) => /[^\x00-\x7F]/.test(v);
 const ULID_TOKEN_RE = /\b(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const INTERNAL_SLUG_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
+const INTERNAL_NOISE_RE = /[（(]\s*(?:1\s*-?\s*hop|rev\s*\d+|v\d+)\s*[）)]|\brev\s*\d+\b/gi;
+const cleanLabel = (value: string): string => value
+  .replace(ULID_TOKEN_RE, '').replace(/引用到透镜/g, '引用到同伴').replace(INTERNAL_NOISE_RE, '')
+  .replace(/\s*[·•/-]\s*$/, '').replace(/\s{2,}/g, ' ').trim();
 
 function labelFor(value: string | null | undefined, labels: Record<string, string>, fallback: string): string | null {
-  const raw = value?.trim();
+  const raw = value ? cleanLabel(value) : '';
   if (!raw) return null;
   return labels[raw.toLowerCase()] ?? (containsNonAscii(raw) ? raw : fallback);
 }
@@ -101,7 +105,7 @@ export function humanizeAgentStepLabel(raw: string | null | undefined, fallback 
     if (!withoutJson) return fallback;
     return TOOL_OR_JOB_LABELS[withoutJson.toLowerCase()] ?? (containsNonAscii(withoutJson) && !INTERNAL_SLUG_RE.test(withoutJson) ? withoutJson : fallback);
   }
-  const cleaned = trimmed.replace(ULID_TOKEN_RE, '').replace(/\s*[·•-]\s*$/, '').replace(/\s+/g, ' ').trim();
+  const cleaned = cleanLabel(trimmed);
   if (!cleaned) return fallback;
   const mapped = TOOL_OR_JOB_LABELS[cleaned.toLowerCase()];
   if (mapped) return mapped;

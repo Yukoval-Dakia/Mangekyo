@@ -6,7 +6,10 @@ import { jsonContains, readActivitySubmissionBirth, readRev1Facts, readRevisionD
 import { reopenControlledHelpBasis } from './help-exposure-values.ts';
 import { recordedWorkbookForecast } from './retention-history.ts';
 import { posttestIssuanceType, posttestSubmissionType, type posttestIssuance, type RetentionWindow } from './views/retention-posttest.ts';
-import { asReadTx, asRecords, busWitnessOf, compareAscii, optionalRecord, pushToMap, recordAt } from './validation.ts';
+import {
+  asReadTx, asRecords, busWitnessOf, catchUnavailable, compareAscii, compareTicksDesc,
+  optionalRecord, pushToMap, recordAt, witnessCollector,
+} from './validation.ts';
 import { sameWorkbookJson, workbookAttempt, workbookAttemptType, type WorkbookPaper } from './views/workbook-values.ts';
 
 type Attempt = { submission: FactRef; item: { paper: FactRef; itemId: string }; occurredAt: string; admittedAt: Tick };
@@ -40,19 +43,18 @@ export function workbookTraceOtherQuestion(from: WorkbookTraceQuestionRef, to: W
 }
 
 export function workbookWitnessReader(read: Reader, tx: Pick<ActivityEvidenceReadScope, 'learner'>, basis: readonly BusWitness[] = []) {
-  const witnesses = new Map(basis.map(w => [JSON.stringify(w), w]));
+  const collector = witnessCollector(basis);
   const traced: ReadContext = {
     async fact<Value>(id: Parameters<Reader['fact']>[0], options: Parameters<Reader['fact']>[1]) {
       const fact = await read.fact<Value>(id, options);
       if (fact.ref.learner !== tx.learner) throw new WorkbookTraceReadError();
-      const witness = busWitnessOf(fact, options.mode);
-      witnesses.set(JSON.stringify(witness), witness);
+      collector.track(fact, options.mode);
       return fact;
     },
     async slot() { throw new WorkbookTraceReadError(); },
     async range() { throw new WorkbookTraceReadError(); },
   };
-  return { read: traced, witnesses: () => [...witnesses.values()] };
+  return { read: traced, witnesses: collector.values };
 }
 
 export async function selectWorkbookTrace(
@@ -100,8 +102,7 @@ export async function workbookTraceConceptProofs(
     const proofs: (readonly BusWitness[])[] = [];
     for (const { opened } of links) {
       const witnesses = opened.map(([fact, mode]) => busWitnessOf(fact, mode ?? 'pinned'));
-      try { if (await reopenControlledHelpBasis(read, tx.learner, witnesses)) proofs.push(witnesses); }
-      catch (error) { if (!unavailable(error)) throw error; }
+      if (await catchUnavailable(() => reopenControlledHelpBasis(read, tx.learner, witnesses), unavailable)) proofs.push(witnesses);
     }
     return proofs;
   };
@@ -165,11 +166,11 @@ export async function earlierWorkbookTraceAttempts(tx: ActivityEvidenceReadScope
   }
   return [...groups.values()]
     .filter(g => g.rows.length >= 2)
-    .sort((a, b) => (a.maxTick === b.maxTick ? 0 : b.maxTick > a.maxTick ? 1 : -1))
+    .sort((a, b) => compareTicksDesc(a.maxTick, b.maxTick))
     .slice(0, 12)
     .map(g => ({
       paper: g.paper, item: g.item,
-      attempts: g.rows.sort((a, b) => (a.tick === b.tick ? compareAscii(a.id, b.id) : b.tick > a.tick ? 1 : -1)).slice(0, 2).map(r => r.id as string),
+      attempts: g.rows.sort((a, b) => compareTicksDesc(a.tick, b.tick) || compareAscii(a.id, b.id)).slice(0, 2).map(r => r.id as string),
     }));
 }
 

@@ -2,10 +2,7 @@ import type { FactSnapshot } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { assetType, assetWorkspaceDisplay } from '@mangekyo/module-content/views/asset-contract';
 import {
-  parseTextbookPage,
-  textbookPageFrom,
-  textbookPageType,
-  type TextbookBlockBody,
+  parseTextbookPage, textbookPageFrom, textbookPageType, type TextbookBlockBody,
 } from '@mangekyo/module-content/views/textbook-page';
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
@@ -19,12 +16,9 @@ import { allowsPurpose, factRefMeta, isTick, optionalRecord, tryOr } from '../va
 import { studyRecord, studyRecordType } from '../values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
 import {
-  workspaceAttemptTypes,
-  workspaceEntry,
-  workspaceEntryKinds,
-  workspaceEntryType,
-  type LearningOverview,
+  workspaceAttemptTypes, workspaceEntry, workspaceEntryKinds, workspaceEntryType, type LearningOverview,
 } from '../workspace-values.ts';
+import { feedbackOf } from '../workbook-read-helpers.ts';
 import { formatWorkbookExpected } from './workbook.ts';
 
 export const legacyWorkspaceKinds: Readonly<Record<string, readonly string[]>> = {
@@ -95,6 +89,8 @@ export const textbookText = (body: TextbookBlockBody, tableSep = ' | '): string 
       : body.kind === 'table'
         ? body.rows.map(row => row.join(tableSep)).join('\n')
         : '';
+const textbookBlocksText = (blocks: readonly { readonly body: TextbookBlockBody }[], tableSep = ' | ') =>
+  blocks.map(({ body }) => textbookText(body, tableSep)).filter(Boolean).join('\n\n');
 
 export function activityQuestions(fact: FactSnapshot): readonly { id: string; prompt: string }[] | undefined {
   if (fact.type === workbookPaperType) return workbookPaper(fact.value).questions.map(({ id, prompt }) => ({ id, prompt }));
@@ -128,6 +124,22 @@ export function openedQuestionText(fact: FactSnapshot) {
   return formatQuestions(activityQuestions(fact) ?? [], false);
 }
 
+function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): string {
+  const indent = detailed ? '   ' : '';
+  return attempt.paper.questions
+    .map((q, i) => {
+      const fb = feedbackOf(attempt, q.id);
+      const ans = attempt.answers[q.id] == null ? '未作答' : String(attempt.answers[q.id]);
+      const head = `${i + 1}. ${q.prompt}\n${indent}我的作答：${ans}`;
+      if (!fb) return head;
+      if (!detailed) return `${head}\n反馈：${fb.result}`;
+      const exp = fb.expected ? `\n   参考答案：${formatWorkbookExpected(fb.expected, true)}` : '';
+      const expl = fb.explanation ? `\n   说明：${fb.explanation}` : '';
+      return `${head}\n   反馈：${fb.result}${exp}${expl}`;
+    })
+    .join(detailed ? '\n' : '\n\n');
+}
+
 export function activityWorkspaceDisplay(type: string, value: unknown): WorkspaceDisplay | undefined {
   if (type === ridingPracticeType) {
     const p = practiceSubmission(value);
@@ -138,11 +150,7 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
           `${i + 1}. ${item.result}\n   我的作答：${item.answer === null ? '未作答' : String(item.answer)}\n   参考答案：${String(item.expected)}\n   说明：${item.explanation}`,
       )
       .join('\n');
-    return {
-      title: p.paper.title,
-      excerpt: summary(questions),
-      text: cleanText(`${p.paper.title}\n\n${questions}\n\n本次反馈\n${feedback}`),
-    };
+    return { title: p.paper.title, excerpt: summary(questions), text: cleanText(`${p.paper.title}\n\n${questions}\n\n本次反馈\n${feedback}`) };
   }
   if (type === workbookPaperType) {
     const paper = workbookPaper(value);
@@ -158,31 +166,15 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
               : `${head}\n   评分标准：${q.rubric}`;
       })
       .join('\n');
-    return {
-      title: paper.title,
-      excerpt: summary(questions),
-      text: cleanText(
-        `${paper.title}\n保存于：${paper.savedAt}${paper.materialId ? `\n来源材料：${paper.materialId}` : ''}\n\n${questions}`,
-      ),
-    };
+    const src = paper.materialId ? `\n来源材料：${paper.materialId}` : '';
+    return { title: paper.title, excerpt: summary(questions), text: cleanText(`${paper.title}\n保存于：${paper.savedAt}${src}\n\n${questions}`) };
   }
   if (type === workbookAttemptType) {
     const attempt = workbookAttempt(value);
-    const questions = attempt.paper.questions
-      .map((q, i) => {
-        const fb = attempt.feedback.find(item => item.questionId === q.id);
-        return (
-          `${i + 1}. ${q.prompt}\n   我的作答：${attempt.answers[q.id] == null ? '未作答' : String(attempt.answers[q.id])}` +
-          (fb
-            ? `\n   反馈：${fb.result}${fb.expected ? `\n   参考答案：${formatWorkbookExpected(fb.expected, true)}` : ''}${fb.explanation ? `\n   说明：${fb.explanation}` : ''}`
-            : '')
-        );
-      })
-      .join('\n');
     return {
       title: attempt.paper.title,
       excerpt: summary(`提交于 ${attempt.submittedAt} · ${attempt.feedback.length} 题`),
-      text: cleanText(`${attempt.paper.title}\n提交于：${attempt.submittedAt}\n\n${questions}`),
+      text: cleanText(`${attempt.paper.title}\n提交于：${attempt.submittedAt}\n\n${formatAttemptQuestions(attempt, true)}`),
     };
   }
   if (type === workspaceEntryType) {
@@ -208,11 +200,8 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
   }
   if (type === organizerNoteType) {
     const note = organizerNote(value);
-    return {
-      title: note.title,
-      excerpt: summary(note.markdown),
-      text: cleanText(`${note.title}${note.source ? `\n来源材料：${note.source.title}（${note.source.id}）` : ''}\n\n${note.markdown}`),
-    };
+    const src = note.source ? `\n来源材料：${note.source.title}（${note.source.id}）` : '';
+    return { title: note.title, excerpt: summary(note.markdown), text: cleanText(`${note.title}${src}\n\n${note.markdown}`) };
   }
   if (type === studyRecordType || type === materialType) {
     const rec = type === materialType ? textMaterial(value) : studyRecord(value);
@@ -237,10 +226,7 @@ export function displayOf(type: string, value: unknown): WorkspaceDisplay {
       if (type === assetType) return assetWorkspaceDisplay(value);
       if (type === textbookPageType) {
         const { title, blocks } = parseTextbookPage(value);
-        const text = blocks
-          .map(({ body }) => textbookText(body, ' ｜ '))
-          .filter(Boolean)
-          .join('\n\n');
+        const text = textbookBlocksText(blocks, ' ｜ ');
         return { title, text: cleanText(text), excerpt: summary(text), kind: 'page' };
       }
       if (type === goalFact.type) {
@@ -252,11 +238,7 @@ export function displayOf(type: string, value: unknown): WorkspaceDisplay {
       if (type === taskFact.type) {
         const task = taskFact.schema.parse(value);
         const status = task.done ? '已完成' : '未完成';
-        return {
-          title: task.title,
-          excerpt: `${status} · ${task.date}`,
-          text: cleanText(`${task.title}\n日期：${task.date}\n状态：${status}`),
-        };
+        return { title: task.title, excerpt: `${status} · ${task.date}`, text: cleanText(`${task.title}\n日期：${task.date}\n状态：${status}`) };
       }
       return activityWorkspaceDisplay(type, value);
     }) ?? { title: '无法显示的记录', excerpt: '这条记录的格式暂时无法显示，但不会被提供给模型。', text: '这条记录的格式暂时无法显示。' }
@@ -289,9 +271,7 @@ export const sourceSearchExcerpt = (fact: FactSnapshot, content: SourceProjectio
         : fact.type === taskFact.type
           ? taskFact.schema.parse(fact.value).date
           : fact.type === materialType
-            ? typeof content === 'string'
-              ? content
-              : ''
+            ? typeof content === 'string' ? content : ''
             : (sourceText(fact)?.text ?? '');
     const text = raw.replace(/\s+/g, ' ').trim();
     return text.length <= 240 ? text : `${textSlice(text, 0, 239).content}…`;
@@ -324,10 +304,8 @@ export const projectSource = (
     if (anchor.kind === 'text') {
       const source = sourceText(fact);
       if (!source || source.field !== anchor.field || anchor.end > source.text.length) return;
-      const content = source.text.slice(
-        clampPair(source.text, anchor.start),
-        anchor.end < source.text.length ? clampPair(source.text, anchor.end) : source.text.length,
-      );
+      const end = anchor.end < source.text.length ? clampPair(source.text, anchor.end) : source.text.length;
+      const content = source.text.slice(clampPair(source.text, anchor.start), end);
       return content.isWellFormed() ? { title: source.title, content } : undefined;
     }
     if (fact.type === intakeFactType || (recipient === 'workspace' && fact.type === organizerNoteType)) {
@@ -339,10 +317,7 @@ export const projectSource = (
       return {
         kind: 'page',
         title: page.title,
-        content: page.blocks
-          .map(b => textbookText(b.body))
-          .filter(Boolean)
-          .join('\n\n'),
+        content: textbookBlocksText(page.blocks),
         ...(page.tags ? { tags: page.tags } : {}),
         blocks: page.blocks.map(({ id, parentId, body }) => ({ id, parentId, kind: body.kind })),
       };
@@ -352,19 +327,10 @@ export const projectSource = (
       return { title: paper.title, content: formatQuestions(paper.questions, true) };
     }
     if (recipient === 'workspace' && fact.type === workbookAttemptType) {
-      const { paper, answers, feedback } = workbookAttempt(fact.value);
-      return {
-        title: paper.title,
-        content: paper.questions
-          .map(({ id, prompt }, i) => {
-            const verdict = feedback.find(item => item.questionId === id)?.result;
-            return `${i + 1}. ${prompt}\n我的作答：${answers[id] ?? '未作答'}${verdict ? `\n反馈：${verdict}` : ''}`;
-          })
-          .join('\n\n'),
-      };
+      const attempt = workbookAttempt(fact.value);
+      return { title: attempt.paper.title, content: formatAttemptQuestions(attempt, false) };
     }
-    const { title, text, kind, links, question } = displayOf(fact.type, fact.value);
-    const tags = fact.type === workspaceEntryType ? workspaceEntry(fact.value).tags : undefined;
+    const { title, text, kind, links, tags, question } = displayOf(fact.type, fact.value);
     return {
       title,
       content: text,
@@ -387,17 +353,15 @@ export function projectOpenedLearning(
       fact.type === textbookPageType && sourceRef.anchor.kind === 'whole'
         ? textbookPageFrom(fact).blocks.find(b => b.id === part.blockId)
         : undefined;
-    return (
-      block && {
-        id: sourceRef.fact.id,
-        rev: sourceRef.fact.rev,
-        kind: 'page',
-        title: value.title,
-        content: textbookText(block.body),
-        part,
-        sourceRef: { ...sourceRef, anchor: part },
-      }
-    );
+    return block && {
+      id: sourceRef.fact.id,
+      rev: sourceRef.fact.rev,
+      kind: 'page',
+      title: value.title,
+      content: textbookText(block.body),
+      part,
+      sourceRef: { ...sourceRef, anchor: part },
+    };
   }
   if (part.kind === 'question') {
     const item = sourceRef.anchor.kind === 'whole' ? sourceQuestions(fact)[part.index - 1] : undefined;
@@ -405,8 +369,9 @@ export function projectOpenedLearning(
     const { assessments: _a, ...record } = body;
     return { ...record, content: item.prompt, part, sourceRef: { ...sourceRef, anchor: { kind: 'question', itemId: item.id } } };
   }
-  if (part.kind === 'assessment')
+  if (part.kind === 'assessment') {
     return { id: sourceRef.fact.id, rev: sourceRef.fact.rev, title: value.title, sourceRef, part, assessments: value.assessments ?? [] };
+  }
   if (
     sourceRef.anchor.kind === 'whole' &&
     (question || fact.type === workbookPaperType || fact.type === workbookAttemptType || fact.type === ridingPracticeType)
@@ -463,38 +428,30 @@ export const radarInventory = (papers: readonly { id: string; rev: number; title
     ? {
         state: 'available',
         items: papers.map(({ id, rev, title, sourceRef }) => ({
-          id,
-          rev,
-          title: textSlice(title, 0, 100).content,
-          sourceRef,
-          kind: 'paper',
-          status: 'ready',
-          usage: 'unknown',
+          id, rev, title: textSlice(title, 0, 100).content, sourceRef, kind: 'paper', status: 'ready', usage: 'unknown',
         })),
       }
     : { state: 'unknown' };
 
 export class WorkspaceCatalogInputError extends Error {}
-export const categories = [
-  ['practice', '练习', [ridingPracticeType]],
-  ['paper', '试卷', [workbookPaperType]],
-  ['attempt', '作答', [workbookAttemptType]],
-  ['textbook', '个人教材', [textbookPageType]],
-  ['note', '笔记', [organizerNoteType]],
-  ['material', '材料', [materialType]],
-  ['record', '学习记录', [studyRecordType]],
-  ['goal', '目标', [goalFact.type]],
-  ['task', '任务', [taskFact.type]],
-  ['entry', '生成条目', [workspaceEntryType, assetType]],
-].map(([id, label, types]) => ({ id, label, types }) as { readonly id: string; readonly label: string; readonly types: readonly string[] });
+export const categories = (
+  [
+    ['practice', '练习', [ridingPracticeType]],
+    ['paper', '试卷', [workbookPaperType]],
+    ['attempt', '作答', [workbookAttemptType]],
+    ['textbook', '个人教材', [textbookPageType]],
+    ['note', '笔记', [organizerNoteType]],
+    ['material', '材料', [materialType]],
+    ['record', '学习记录', [studyRecordType]],
+    ['goal', '目标', [goalFact.type]],
+    ['task', '任务', [taskFact.type]],
+    ['entry', '生成条目', [workspaceEntryType, assetType]],
+  ] as const
+).map(([id, label, types]) => ({ id, label, types: types as readonly string[] }));
 export const allowedTypes = new Set<string>(categories.flatMap(c => c.types));
 export type AccessRow = {
-  readonly id: string;
-  readonly type: string;
-  readonly current_rev: number;
-  readonly purpose: unknown;
-  readonly created_tick: string | number | bigint;
-  readonly author: string;
+  readonly id: string; readonly type: string; readonly current_rev: number;
+  readonly purpose: unknown; readonly created_tick: string | number | bigint; readonly author: string;
 };
 export type AccessDisplay = { display: WorkspaceDisplay; purposes: readonly string[]; fact: FactSnapshot };
 
@@ -512,13 +469,14 @@ function decodeCursor(value: string | null): { readonly tick: string; readonly i
   const parsed = /^[A-Za-z0-9_-]{1,400}$/.test(value)
     ? tryOr(() => JSON.parse(Buffer.from(value, 'base64url').toString('utf8')))
     : undefined;
-  if (!Array.isArray(parsed) || parsed.length !== 2 || !isTick(parsed[0]) || !isSourceFactId(parsed[1]))
+  if (!Array.isArray(parsed) || parsed.length !== 2 || !isTick(parsed[0]) || !isSourceFactId(parsed[1])) {
     throw new WorkspaceCatalogInputError('分页位置无效。');
+  }
   return { tick: parsed[0], id: parsed[1] };
 }
 
 export function itemOf(row: AccessRow, { display, purposes, fact }: AccessDisplay) {
-  const category = categories.find(c => (c.types as readonly string[]).includes(row.type));
+  const category = categories.find(c => c.types.includes(row.type));
   return {
     id: row.id,
     rev: row.current_rev,
@@ -559,8 +517,9 @@ export function workspaceCatalogQuery(params: URLSearchParams) {
   const kind = params.get('kind');
   if (kind && !catalogKinds.has(kind)) throw new WorkspaceCatalogInputError('工作区条目类型无效。');
   const rawSearch = params.get('query')?.trim();
-  if (rawSearch && (rawSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(rawSearch)))
+  if (rawSearch && (rawSearch.length > 120 || /[\u0000-\u001f\u007f]/.test(rawSearch))) {
     throw new WorkspaceCatalogInputError('搜索词无效。');
+  }
   return { limit, cursor, kind, query: rawSearch || undefined, types: category ? [...category.types] : [...allowedTypes] };
 }
 export const workspaceCatalogPage = (params: URLSearchParams) => ({

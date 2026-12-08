@@ -3,7 +3,7 @@ import { assetType, checkQuestionTeachingSources, questionAsset, questionPrompt,
 import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
 import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 import { validateBankItem } from './question-assessment.ts';
-import { allowsPurpose, openFactOrNull, textValue, tryOr, unknownFieldsParser } from './validation.ts';
+import { allowsPurpose, catchUnavailable, isFactUnavailableOrDenied, openFactOrNull, parseUniqueList, textValue, tryOr, unknownFieldsParser } from './validation.ts';
 import { object } from './values.ts';
 import { sourceQuestionRef, workbookRequestId } from './views/workbook-values.ts';
 
@@ -28,11 +28,16 @@ const mentions = (question: { title: string; prompt: string }, term: string) => 
 const VALID_ERROR_STAGES = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression']);
 const VALID_NOVELTIES = new Set(['same', 'isomorphic', 'transfer']);
 
-function uniqueTexts(raw: unknown, label: string, maxCount: number, check: (s: string) => boolean): string[] {
-  const values = list(raw ?? []).map(v => text(v, label).trim());
-  if (values.length > maxCount || values.some(v => !check(v)) || new Set(values).size !== values.length) throw new Error('练习范围或时长无效。');
-  return values;
-}
+const uniqueTexts = (raw: unknown, label: string, maxCount: number, check: (s: string) => boolean): string[] =>
+  parseUniqueList(
+    list(raw ?? []), maxCount,
+    v => {
+      const s = text(v, label).trim();
+      if (!check(s)) throw new Error('练习范围或时长无效。');
+      return s;
+    },
+    v => v, () => new Error('练习范围或时长无效。'),
+  );
 
 export function parseProposal(row: Record<string, unknown>) {
   fields(row, 'requestId', 'need', 'durationMinutes', 'coverage', 'questionRefs', 'conceptIds', 'errorStageFocus', 'excludeQuestionIds', 'targetNovelty');
@@ -109,9 +114,10 @@ export async function inspectPurposeGrantedBankQuestion(storage: Pick<ReadContex
 }
 
 const isUnavailableFact = (error: unknown) =>
-  isFactUnavailable(error) || (error instanceof Error && (error.name === 'FactNotFoundError' || error.name === 'FactReadDeniedError' ||
-    error.message.includes(' does not allow read purpose ') || error.message.endsWith(' does not exist for this learner')));
+  isFactUnavailableOrDenied(error) || (error instanceof Error &&
+    (error.message.includes(' does not allow read purpose ') || error.message.endsWith(' does not exist for this learner')));
 const basisChanged = (error: unknown) => error instanceof Error && error.message === '题目来源未授权教学用途或依据已变化。';
+const isGrantUnavailable = (error: unknown) => isFactUnavailable(error) || basisChanged(error);
 
 export async function inspectTeachingBankQuestion(
   teaching: ReadContext, storage: Pick<ReadContext, 'fact'>, id: FactId, pinned?: QuestionRef['rev'],
@@ -121,10 +127,7 @@ export async function inspectTeachingBankQuestion(
   try { return await inspectBankQuestion(teaching, id, pinned); }
   catch (error) {
     if (!basisChanged(error) && !isUnavailableFact(error)) throw error;
-    return inspectPurposeGrantedBankQuestion(storage, teaching, fact, pinned).catch(e => {
-      if (isFactUnavailable(e) || basisChanged(e)) return undefined;
-      throw e;
-    });
+    return catchUnavailable(() => inspectPurposeGrantedBankQuestion(storage, teaching, fact, pinned), isGrantUnavailable);
   }
 }
 
@@ -133,16 +136,12 @@ export async function storedIqdbQuestionView(
 ) {
   const storage = createCommandReadContext(tx, 'storage');
   const fact = await openFactOrNull(storage, id);
-  const stored = fact ? await inspectStoredBankQuestion(storage, fact).catch(e => {
-    if (isFactUnavailable(e)) return;
-    throw e;
-  }) : undefined;
+  const stored = fact ? await catchUnavailable(() => inspectStoredBankQuestion(storage, fact), isFactUnavailable) : undefined;
   if (!fact || !stored) return;
   if (!allowsPurpose(purposes, 'teaching')) return teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
-  const opened = await inspectPurposeGrantedBankQuestion(storage, createCommandReadContext(tx, teachingPurpose), fact).catch(e => {
-    if (isFactUnavailable(e) || basisChanged(e)) return;
-    throw e;
-  });
+  const opened = await catchUnavailable(
+    () => inspectPurposeGrantedBankQuestion(storage, createCommandReadContext(tx, teachingPurpose), fact), isGrantUnavailable,
+  );
   return opened ? { view: opened, teachingAuthorized: true } : teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
 }
 

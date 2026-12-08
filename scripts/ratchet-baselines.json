@@ -34,18 +34,18 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39404,
+    "runtimeTotal": 39386,
     "surfacesShared": 1501,
-    "surfacesWeb": 54092,
+    "surfacesWeb": 53602,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
-      "activity": 13463,
+      "activity": 11894,
       "capture": 7266,
       "companion": 5965,
       "content": 12431,
-      "learner": 10963,
-      "plan": 7998
+      "learner": 10959,
+      "plan": 7997
     },
     "executors": {
       "agent-platform": 2642,

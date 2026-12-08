@@ -102,22 +102,27 @@ const HTTP_STATUS_MESSAGES: Readonly<Record<number, string>> = {
   415: '文件或请求格式暂不支持。', 422: '当前配置或输入无法直接处理，请核对后再试。',
   429: '请求有点频繁，请稍等片刻再试。', 502: BUSY_MSG, 503: BUSY_MSG, 504: TIMEOUT_MSG,
 };
+const NETWORK_MSG = '本机服务暂时连不上，草稿已保留，请确认学习服务已启动后再试。';
+const INTERNAL_ADDRESS_RE = /host\.docker\.internal|127(?:\.\d{1,3}){3}|localhost(?::\d+)?|\[::1\]/i;
+const NETWORK_CODE_RE = /UND_ERR_[A-Z_]+|ECONN[A-Z_]+|EAI_AGAIN|ENOTFOUND|EPIPE|ENETUNREACH|EHOSTUNREACH|socket hang up|fetch failed|Failed to fetch|Load failed|NetworkError/i;
+const URL_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>）)，。；]+|\b(?:host\.docker\.internal|localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/[^\s"'<>）)，。；]*)?/gi;
+const JSON_BLOB_RE = /\{(?:[^{}]|\{[^{}]*\})*\}|\[[^[\]]*\{[^{}]*\}[^[\]]*\]/g;
+const transportGuidance = (raw: string): string | undefined => /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT/i.test(raw) ? TIMEOUT_MSG : INTERNAL_ADDRESS_RE.test(raw) || NETWORK_CODE_RE.test(raw) ? NETWORK_MSG : undefined;
 const SANITIZE_RULES: readonly [RegExp, string][] = [
   [/缺少适用评估或事前冻结的标定区间。?/g, '还没有足够的独立练习记录，做完几次独立练习后就能估算区间。'],
   [/knowledge-maintenance-call-v1|knowledge-maintenance-v1/gi, '知识库整理'],
   [/research-worker-v1|background-research-scout-v1/gi, '后台教研'],
   [/model_unavailable/gi, '尚未配置可用模型'],
   [/(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}/g, ''], [/\s*[（(]\s*HTTP\s+\d{3}\s*[）)]/gi, ''],
-  [/(?:[：:]\s*)?\bHTTP\s+\d{3}\b/gi, ''], [/[：:]\s*$/, ''], [/\s{2,}/g, ' '],
+  [/(?:[：:]\s*)?\bHTTP\s+\d{3}\b/gi, ''], [JSON_BLOB_RE, ' '], [URL_RE, ' '],
+  [/\b(?:UND_ERR_[A-Z_]+|ECONN[A-Z_]+|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE)\b/gi, ' '],
+  [/[：:]\s*$/, ''], [/\s{2,}/g, ' '],
 ];
 const CLIENT_ERROR_PATTERNS: readonly [RegExp, string][] = [
-  [/AbortError/i, '请求已取消。'],
-  [/QuotaExceededError/i, '浏览器本地存储空间不足，清理部分缓存后再试。'],
-  [/Failed to fetch|Load failed|NetworkError|ECONNREFUSED|fetch failed|socket hang up/i, '本机服务暂时连不上，草稿已保留，稍后重试。'],
+  [/AbortError/i, '请求已取消。'], [/QuotaExceededError/i, '浏览器本地存储空间不足，清理部分缓存后再试。'],
 ];
 const UPSTREAM_ERROR_PATTERNS: readonly [RegExp, string][] = [
-  [/rate_limit|429|too many requests/i, RATE_MSG],
-  [/upstream|502|503|504|ETIMEDOUT|timeout|timed out/i, BUSY_MSG],
+  [/rate_limit|429|too many requests/i, RATE_MSG], [/upstream|502|503|504|timeout|timed out/i, BUSY_MSG],
 ];
 
 export const httpStatusMessage = (status: number): string =>
@@ -133,27 +138,24 @@ export function sanitizeLearnerText(raw: string): string {
 }
 export class ApiError extends Error {
   constructor(readonly status: number, message?: string, readonly code?: string, readonly next?: string) {
-    const normalized = message ? sanitizeLearnerText(message) : '';
+    const raw = message?.trim() ?? '', normalized = transportGuidance(raw) ?? sanitizeLearnerText(raw);
     super(isUsableLearnerText(normalized) ? normalized : httpStatusMessage(status));
   }
 }
 /** 全局统一学习者友好错误翻译器：替代裸 TypeError / HTTP 500 / ULID / 上游英文报错。 */
 export function formatLearnerError(error: unknown, fallback = '操作暂时没有完成，请稍后重试。'): string {
-  if (error instanceof ApiError) {
-    const cleaned = sanitizeLearnerText(error.message ?? '');
-    return isUsableLearnerText(cleaned) ? cleaned : httpStatusMessage(error.status);
-  }
-  const messageOnly = error instanceof Error ? (error.message ?? '').trim() : typeof error === 'string' ? error.trim() : '';
-  const raw = error instanceof Error ? `${error.name ? `${error.name}: ` : ''}${messageOnly}`.trim() : messageOnly;
-  if (!raw) return fallback;
-  const hit = CLIENT_ERROR_PATTERNS.find(([re]) => re.test(raw));
-  if (hit) return hit[1];
+  const apiError = error instanceof ApiError ? error : undefined;
+  const messageOnly = apiError ? apiError.message
+    : error instanceof Error ? (error.message ?? '').trim() : typeof error === 'string' ? error.trim() : '';
+  const raw = error instanceof Error && !apiError ? `${error.name ? `${error.name}: ` : ''}${messageOnly}`.trim() : messageOnly;
+  if (!raw) return apiError ? httpStatusMessage(apiError.status) : fallback;
+  const hit = transportGuidance(raw) ?? CLIENT_ERROR_PATTERNS.find(([re]) => re.test(raw))?.[1]
+    ?? UPSTREAM_ERROR_PATTERNS.find(([re]) => re.test(raw))?.[1];
+  if (hit) return hit;
   const bareHttp = /^HTTP\s+(\d{3})$/i.exec(messageOnly);
   if (bareHttp) return httpStatusMessage(Number(bareHttp[1]));
-  const upstream = UPSTREAM_ERROR_PATTERNS.find(([re]) => re.test(raw));
-  if (upstream) return upstream[1];
   const cleaned = sanitizeLearnerText(messageOnly);
-  return isUsableLearnerText(cleaned) ? cleaned : fallback;
+  return isUsableLearnerText(cleaned) ? cleaned : apiError ? httpStatusMessage(apiError.status) : fallback;
 }
 
 export const AUTH_REQUIRED_EVENT = 'mangekyo:auth-required';

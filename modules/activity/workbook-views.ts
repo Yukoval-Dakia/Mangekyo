@@ -2,7 +2,7 @@ import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/m
 import { factId, listFactIds, type FactId, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
 import type { AssessmentResult } from './views/assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { asReadTx, openFactOrNull } from './validation.ts';
+import { asReadTx, catchUnavailable, openFactOrNull } from './validation.ts';
 import { currentWorkbookScore, workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary, type ReviewEntry } from './views/workbook.ts';
 import { projectWorkbookAttemptAttachments } from './views/workbook-attachments.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
@@ -36,10 +36,11 @@ export async function readWorkbookSummaries(
   const grouped = workbookAttemptUsage(attempts);
   const summaries: WorkbookSummary[] = [];
   for (const id of paperIds) {
-    try {
+    const entry = await catchUnavailable(async () => {
       const paper = await openPaper(id);
-      summaries.push(workbookSummary(id, paper, paper.materialId === null ? null : await openSource(paper.materialId), grouped.get(id)));
-    } catch (error) { if (!unavailable(error)) throw error; }
+      return workbookSummary(id, paper, paper.materialId === null ? null : await openSource(paper.materialId), grouped.get(id));
+    }, unavailable);
+    if (entry) summaries.push(entry);
   }
   return summaries;
 }
@@ -68,10 +69,11 @@ export async function projectWorkbookDetail<Question extends WorkbookQuestionVie
     const correctionItemIds: string[] = [];
     for (const question of attempt.paper.questions) {
       if (!eligible.includes(question.id)) continue;
-      try {
-        await openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
-        correctionItemIds.push(question.id);
-      } catch (error) { if (!(unavailable(error) || error instanceof WorkbookSourceMismatch)) throw error; }
+      const ok = await catchUnavailable(
+        () => openWorkbookCorrectionSource(sources, attempt.paper.materialId, question).then(() => true),
+        error => unavailable(error) || error instanceof WorkbookSourceMismatch,
+      );
+      if (ok) correctionItemIds.push(question.id);
     }
     const correctedItemIds = correctionItemIds.filter(itemId => data.corrections.get(attemptId)?.some(saved => saved.itemId === itemId && sameWorkbookCorrectionAttempt(saved, fact)));
     attempts.push({

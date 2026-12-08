@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentPro
 import { api, ApiError, type DiscoveredModel, type DiscoverModelsResponse, type ModelCapabilities, type Settings } from './api';
 import { CloudTtsSettings } from './CloudTtsSettings';
 import { Icon } from './icons';
-import { McpToolPicker } from './mcp-tool-picker';
 import { taskDescriptions, taskLabels, type ModelTask } from './model-route';
 import { writeStoredVisualMode } from './presentation/visual-mode';
 import {
@@ -761,9 +760,28 @@ function McpCard({ server, disabled, open, onToggle, onChange, onRemove }: {
   open: boolean; onToggle: () => void; server: McpDraft; disabled: boolean;
   onChange: (update: Partial<McpDraft>) => void; onRemove: () => void;
 }) {
+  const [browsing, setBrowsing] = useState(false);
+  const [browseErr, setBrowseErr] = useState('');
   const destinationChanged = !sameEndpoint(server.url, server.savedUrl);
   const configured = tokenConfigured(server);
   const tools = parseAllowedTools(server.allowedToolsText);
+  async function browseTools() {
+    setBrowsing(true);
+    setBrowseErr('');
+    try {
+      const token = server.removeToken ? '' : server.token.trim();
+      const found = await api<{ name: string }[]>('/settings/mcp-tools', {
+        method: 'POST',
+        body: { id: server.id, url: server.url.trim(), ...(token || server.removeToken ? { token } : {}) },
+      });
+      const merged = [...new Set([...tools, ...found.map(t => t.name)])];
+      onChange({ allowedToolsText: merged.join(', '), allowedTools: merged });
+    } catch {
+      setBrowseErr('读取工具失败，请核对服务地址和访问令牌。');
+    } finally {
+      setBrowsing(false);
+    }
+  }
   return (
     <ExpandableCard inactive={!server.enabled} open={open} closedLabel="编辑" disabled={disabled}
       onToggle={onToggle} removeLabel="移除连接" onRemove={onRemove}
@@ -779,8 +797,14 @@ function McpCard({ server, disabled, open, onToggle, onChange, onRemove }: {
         configured={configured} markedRemove={server.removeToken} placeholder={configured ? '已配置，留空保持不变' : '选填'}
         onPatch={(token, removeToken) => onChange({ token, removeToken })} />
       {server.removeToken && <p role="status" className="field-help">保存设置后会移除访问令牌。</p>}
-      {destinationChanged && server.hasToken && !server.removeToken && <p className="field-help">地址已变更，请重新输入新地址对应的访问令牌。</p>}
-      <McpToolPicker server={server} disabled={disabled} onChange={onChange} />
+      {destinationChanged && server.hasToken && !server.removeToken && <p role="status" className="field-help">地址已变更，请重新输入新地址对应的访问令牌。</p>}
+      <TextField label="允许使用的工具（逗号分隔，留空表示暂不启用）" maxLength={1000} value={server.allowedToolsText}
+        placeholder="如 search_notes, fetch_reference" disabled={disabled}
+        onValue={allowedToolsText => onChange({ allowedToolsText, allowedTools: parseAllowedTools(allowedToolsText) })} />
+      <SmBtn v="text" disabled={disabled || browsing || !server.url.trim()} onClick={() => void browseTools()}>
+        {browsing ? '正在读取工具…' : '自动读取可用工具'}
+      </SmBtn>
+      {browseErr && <p role="alert" className="field-help">{browseErr}</p>}
     </ExpandableCard>
   );
 }

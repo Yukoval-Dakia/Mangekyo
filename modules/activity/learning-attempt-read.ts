@@ -10,8 +10,12 @@ import {
   type AuthorizedExamTimeValueBundle, type ExamTimeValueEstimate,
 } from './exam-time-value.ts';
 import { storagePurpose } from './library-values.ts';
-import { allowsPurpose, asReadTx, compareAscii, openFactOrNull, optionalRecord, pushToMap, recordAt, tryOr } from './validation.ts';
+import {
+  allowsPurpose, asReadTx, asText, compareAscii, compareTicksDesc, openFactOrNull,
+  optionalRecord, pushToMap, recordAt, tryOr,
+} from './validation.ts';
 import { matchingRubricAssessment } from './workbook-assessment-values.ts';
+import { questionOf } from './workbook-read-helpers.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaperType,
   workbookRubricAssessment, workbookRubricAssessmentType, workbookRubricAssessmentVersion, type WorkbookRubricAssessment, type WorkbookRubricAssessmentView,
@@ -30,8 +34,7 @@ type SlotDerivationQuery =
   | { mode: 'formal'; slotType: string; submissionId: string };
 
 type SlotDeriv = Awaited<ReturnType<typeof readSlotDerivations>>[number];
-const textOf = (v: unknown) => (v == null ? null : String(v));
-const scopeText = (r: SlotDeriv, key: string) => textOf(optionalRecord(r.scopeKeys)?.[key]);
+const scopeText = (r: SlotDeriv, key: string) => asText(optionalRecord(r.scopeKeys)?.[key]);
 const toSlotRow = (r: SlotDeriv, current: boolean): SlotDerivationRow => ({
   id: r.id, slot_key: r.slotKey, value: r.value, manifest: r.manifest, original_id: scopeText(r, 'originalAssessmentId'), current,
 });
@@ -77,13 +80,11 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
   return rows.filter(r => {
     if (!isEffective(r)) return false;
     const val = optionalRecord(r.value);
-    return scopeText(r, 'attemptId') === q.submissionId || textOf(recordAt(r.scopeKeys, 'submissionRef')?.id) === q.submissionId
-      || textOf(recordAt(val, 'result', 'submissionRef')?.id) === q.submissionId
-      || (val?.kind === 'value' && textOf(recordAt(val, 'value', 'result', 'submissionRef')?.id) === q.submissionId);
-  }).sort((a, b) => {
-    const diff = BigInt(b.effectiveTick!) - BigInt(a.effectiveTick!);
-    return diff < 0n ? -1 : diff > 0n ? 1 : compareAscii(a.slotKey, b.slotKey);
-  }).map(r => toSlotRow(r, true));
+    return scopeText(r, 'attemptId') === q.submissionId || asText(recordAt(r.scopeKeys, 'submissionRef')?.id) === q.submissionId
+      || asText(recordAt(val, 'result', 'submissionRef')?.id) === q.submissionId
+      || (val?.kind === 'value' && asText(recordAt(val, 'value', 'result', 'submissionRef')?.id) === q.submissionId);
+  }).sort((a, b) => compareTicksDesc(a.effectiveTick!, b.effectiveTick!) || compareAscii(a.slotKey, b.slotKey))
+    .map(r => toSlotRow(r, true));
 }
 
 async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
@@ -113,7 +114,7 @@ async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivation
     }
     if (expectedType === workbookAttemptType) {
       const attempt = workbookAttempt(current.value);
-      const question = attempt.paper.questions.find(({ id }) => id === assessment.questionId);
+      const question = questionOf(attempt.paper, assessment.questionId);
       if (question?.kind !== 'rubric' || !matchingRubricAssessment(attempt, question, assessment, input.id)) return;
     }
     teaching &&= allowsPurpose(current.purpose, teachingPurpose);
@@ -171,7 +172,7 @@ export async function readTeachingAttemptAssessments(
     const parsed = tryOr(() => ({ manifest: parseManifest(row.manifest), assessment: workbookRubricAssessment(row.value), id: derivationId(row.id) }));
     if (!parsed) continue;
     const { manifest, assessment, id } = parsed;
-    const question = attempt.paper.questions.find(({ id: qid }) => qid === assessment.questionId);
+    const question = questionOf(attempt.paper, assessment.questionId);
     if (question?.kind !== 'rubric' || !matchingRubricAssessment(attempt, question, assessment, ref.id)) continue;
     const attemptInputs = manifest.inputs.filter(input => input.kind === 'fact' && input.id === ref.id);
     const [input] = attemptInputs;

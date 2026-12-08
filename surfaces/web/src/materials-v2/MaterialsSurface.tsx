@@ -123,10 +123,10 @@ export function MaterialsSurface({
 
   const renderPanelContent = (tab: CanonicalTabId): ReactNode => {
     if (tab === 'bundle') {
-      return renderBundle?.() ?? <EmptyState icon={<TabIcon tab="bundle" />} title="概念打包视图待挂载" description="按概念一屏汇总活教材、母题与错题。" />;
+      return renderBundle?.() ?? <EmptyState icon={<TabIcon tab="bundle" />} title="概念打包暂不可用" description="按概念一屏汇总活教材、母题与错题。" />;
     }
     if (tab === 'graph') {
-      return renderGraph?.() ?? <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />;
+      return renderGraph?.() ?? <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱暂不可用" description="按掌握状态查看概念与先修、易混关系。" />;
     }
     if (tab === 'textbooks') return <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>;
     if (tab === 'memorize') return <div className="mv2-stack">{renderMemorize?.()}</div>;

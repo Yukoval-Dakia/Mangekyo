@@ -28,9 +28,9 @@ export function Disclosure({ title, description, children, initiallyOpen = false
   );
 }
 
-export function ResearchSettings({ privacy = false, hideCarePause }: { privacy?: boolean; hideCarePause?: boolean }) {
+export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean }) {
   const hideFromContext = useContext(CarePauseHiddenContext);
-  const omitCarePause = privacy || (hideCarePause ?? hideFromContext);
+  const omitCarePause = hideCarePause ?? hideFromContext;
   const resource = useResource<ResearchPreferences>('/research/settings');
   const care = useResource<{ pause: { active: boolean; expiresAt: string | null } }>(omitCarePause ? null : '/care/support');
   const [busy, setBusy] = useState(false);
@@ -72,16 +72,8 @@ export function ResearchSettings({ privacy = false, hideCarePause }: { privacy?:
   return (
     <>
     <ReadState resource={resource} />
-    {preferences && (privacy ? (
-          <Disclosure title="高级">
-      <label className="field">后台分析资料保留期
-        <select disabled={busy} value={preferences.retentionDays} onChange={e => void save({ retentionDays: Number(e.target.value) })}>
-          <option value={7}>7 天</option><option value={30}>30 天（默认）</option><option value={90}>90 天</option><option value={0}>仅本次</option>
-        </select>
-      </label>
-    </Disclosure>
-        ) : (
-          <>
+    {preferences && (
+      <>
       <label className="settings-toggle">
         <span><strong>自动后台整理与备课</strong><small>空闲时根据目标、学习记录和已授权资料整理教材。前台学习始终自动让路。</small></span>
         <input type="checkbox" role="switch" checked={preferences.enabled} disabled={busy} onChange={e => void save({ enabled: e.target.checked })} />
@@ -106,8 +98,13 @@ export function ResearchSettings({ privacy = false, hideCarePause }: { privacy?:
             <option value="gentle">轻柔</option><option value="standard">标准（推荐）</option><option value="active">积极</option>
           </select>
         </label>
+        <label className="field">后台分析资料保留期
+          <select disabled={busy} value={preferences.retentionDays} onChange={e => void save({ retentionDays: Number(e.target.value) })}>
+            <option value={7}>7 天</option><option value={30}>30 天（默认）</option><option value={90}>90 天</option><option value={0}>仅本次</option>
+          </select>
+        </label>
       </Disclosure>
-    </>))}
+    </>)}
     {message && (
         <p role="alert" className="error-text">{message}</p>
       )}

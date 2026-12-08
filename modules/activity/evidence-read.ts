@@ -9,7 +9,10 @@ import { helpAppliesTo, helpExposure, helpExposureType, recordHelpExposureComman
 import { recallSubmissionType, submitRecallCommand } from './recall-values.ts';
 import { closedPosttest, issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './views/retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './sealed-practice.ts';
-import { allowsPurpose, asReadTx, asRecords, denialReasonOf, openFactOrNull, optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId } from './validation.ts';
+import {
+  allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, openFactOrNull,
+  optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId,
+} from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation.ts';
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './views/workbook-values.ts';
 
@@ -31,7 +34,6 @@ const submissionCommands = {
   [recallSubmissionType]: submitRecallCommand,
 } as const;
 const rev1 = 1 as Revision;
-const asText = (v: unknown) => (v == null ? null : String(v));
 const hasItem = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
 const hasFeedbackFor = (data: Record<string, unknown>, itemId: string) =>
   asRecords(data.feedback).some(b => b.questionId === itemId && b.result !== 'unanswered');
@@ -150,20 +152,18 @@ export async function readActivityHelpEvents(
     if (!data || typeof data.kind !== 'string' || !kinds.includes(data.kind) ||
         (!activitySet.has(String(mount?.activityId ?? '')) && !activitySet.has(String(issuance?.id ?? ''))) ||
         (query.issuance && !jsonContains(issuance, query.issuance)) || !await birthOf(readTx, row.id, helpExposureType, [recordHelpExposureCommand])) continue;
-    try {
-      if (query.mode === 'following' && !(row.currentData !== null && sameJsonValue(row.currentData, row.data))) {
-        omitted = true;
-        continue;
-      }
+    if (query.mode === 'following' && !(row.currentData !== null && sameJsonValue(row.currentData, row.data))) {
+      omitted = true;
+      continue;
+    }
+    const opened = await catchUnavailable(async () => {
       const fact = await read.fact(row.id, query.mode === 'pinned' ? { mode: 'pinned', rev: rev1 } : { mode: 'following' });
       const value = helpExposure(fact.value);
-      if ((value.kind === 'displayed' || value.kind === 'opened') && (!admit || await admit(fact, value))) {
-        events.push({ ref: fact.ref, value, admittedAt: row.tick });
-      }
-    } catch (error) {
-      if (!unavailable(error)) throw error;
-      omitted = true;
-    }
+      return (value.kind === 'displayed' || value.kind === 'opened') && (!admit || await admit(fact, value))
+        ? { ref: fact.ref, value, admittedAt: row.tick } : null;
+    }, unavailable);
+    if (opened === undefined) omitted = true;
+    else if (opened) events.push(opened);
   }
   return { events, omitted };
 }

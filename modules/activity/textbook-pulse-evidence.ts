@@ -1,6 +1,6 @@
 import {
   factId, hasAuditMentionBeforeTick, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows,
-  readCurrentFactValues, readLearnerClock,
+  readCurrentFactValues,
   type BusWitness, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
@@ -13,7 +13,10 @@ import {
 import { readActivitySubmissionBirth, readRevisionData, workbookLinkCandidates, workbookWitnessesBy, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { posttestIssuanceType, posttestSubmissionType } from './views/retention-posttest.ts';
 import { sourceReference } from './source-values.ts';
-import { allowsPurpose, asReadTx, busWitnessOf, compareCreatedId, isInt32Revision, isTick, isUlid, optionalRecord, recordAt, tryOr } from './validation.ts';
+import {
+  allowsPurpose, asReadTx, busWitnessOf, catchUnavailable, compareCreatedId, isInt32Revision, isTick,
+  isUlid, optionalRecord, readClockOrZero, recordAt, tryOr,
+} from './validation.ts';
 import { activityEvidenceSlice, type ActivityEvidenceObservation } from './views/evidence.ts';
 import { workbookWitnessReader } from './workbook-backtrace-values.ts';
 import {
@@ -54,6 +57,10 @@ async function pulseSourcePaper(tx: ActivityEvidenceReadScope, attempt: ReturnTy
 }
 
 const pulseQuestionTypes = [workspaceEntryType, assetType] as const;
+const pulseQuestionHref = (q: FactSnapshot) =>
+  `/materials/records/${q.ref.id}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(q, { kind: 'question', itemId: 'question' })) })}`;
+const edgeIdsOf = (edgeRows: readonly { readonly id: FactId; readonly kind: string }[], ...kinds: string[]) =>
+  edgeRows.filter(row => kinds.includes(row.kind)).map(row => row.id);
 
 async function gatherTextbookPulseEvidence(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>,
@@ -234,30 +241,21 @@ export const bindPulseReader = <Reader extends { fact(...args: Parameters<ReadCo
 export async function reopenPulseWitnesses(refs: readonly BusWitness[], reopen: (ref: BusWitness) => Promise<BusWitness | undefined>) {
   const verified: BusWitness[] = [];
   for (const ref of refs) {
-    try { if (await reopen(ref)) verified.push(ref); }
-    catch (error) { if (!isTextbookPulseUnavailable(error)) throw error; }
+    if (await catchUnavailable(() => reopen(ref), isTextbookPulseUnavailable)) verified.push(ref);
   }
   return verified;
 }
 
 export async function enrichTextbookPulseBlocks(input: {
-  readonly tx: ActivityEvidenceReadScope;
-  readonly pageId: string;
+  readonly tx: ActivityEvidenceReadScope; readonly pageId: string;
   readonly scope: { readonly clockWatermark: Tick; readonly asOf: string };
-  readonly access: PulseConceptAccess;
-  readonly read: Pick<ReadContext, 'fact'>;
-  readonly slot: ReadContext['slot'];
+  readonly access: PulseConceptAccess; readonly read: Pick<ReadContext, 'fact'>; readonly slot: ReadContext['slot'];
   readonly edgeRows: readonly { readonly id: FactId; readonly kind: string }[];
-  readonly observations: readonly PulseObservation[];
-  readonly complete: boolean;
-  readonly unwitnessed: ReadonlySet<string>;
-  readonly mastery: PulseMasteryView;
+  readonly observations: readonly PulseObservation[]; readonly complete: boolean;
+  readonly unwitnessed: ReadonlySet<string>; readonly mastery: PulseMasteryView;
 }): Promise<{ masteryPulse: { asOf: string; blocks: unknown[] } }> {
   const { tx, pageId, scope, access, read, slot, edgeRows, observations, complete, unwitnessed, mastery } = input;
-  const questionHref = (q: FactSnapshot) =>
-    `/materials/records/${q.ref.id}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(q, { kind: 'question', itemId: 'question' })) })}`;
-  const edgeIds = (...kinds: string[]) => edgeRows.filter(row => kinds.includes(row.kind)).map(row => row.id);
-  const targetEdges = { complete: true as const, edgeIds: edgeIds('targets_concept') };
+  const targetEdges = { complete: true as const, edgeIds: edgeIdsOf(edgeRows, 'targets_concept') };
   const candidateReader = {
     ...access, releaseUses: ['practice'] as const, read: { fact: read.fact, slot },
     readDuration: async (w: Parameters<Parameters<typeof readTextbookPulseQuestion>[0]['readDuration']>[0]) => {
@@ -279,15 +277,14 @@ export async function enrichTextbookPulseBlocks(input: {
       });
       const question = history ? await read.fact(factId(history.question.id), { mode: 'pinned', rev: history.question.rev }) : undefined;
       const candidate = await readTextbookPulseQuestion(candidateReader, {
-        conceptId, targetEdges, complete: true, variantEdgeIds: edgeIds('variant_of'), archetypeEdgeIds: edgeIds('instance_of'),
+        conceptId, targetEdges, complete: true, variantEdgeIds: edgeIdsOf(edgeRows, 'variant_of'), archetypeEdgeIds: edgeIdsOf(edgeRows, 'instance_of'),
       });
       const { envPolicy, crossingAt, retrievability, canonicalOrigin } = concept;
       return {
         conceptId: concept.conceptId, state: concept.state,
         ...(envPolicy !== undefined ? { envPolicy } : {}), ...(crossingAt !== undefined ? { crossingAt } : {}),
         ...(retrievability !== undefined ? { retrievability } : {}), ...(canonicalOrigin !== undefined ? { canonicalOrigin } : {}),
-        ...(history && question
-          ? { anchor: { kind: history.kind === 'recent-error' ? 'recent-error' : 'prior-stable', href: questionHref(question) } } : {}),
+        ...(history && question ? { anchor: { kind: history.kind === 'recent-error' ? 'recent-error' : 'prior-stable', href: pulseQuestionHref(question) } } : {}),
         ...(candidate ? { candidate: { key: JSON.stringify([pageId, concept.conceptId, candidate.id, candidate.rev]) } } : {}),
       };
     })),
@@ -302,38 +299,33 @@ export async function projectTextbookPulse(
       readonly id: string; readonly rev: number; readonly accessEpoch: string;
       readonly purpose: readonly string[]; readonly blocks: readonly { readonly id: string }[]; readonly archived?: boolean;
     };
-    readonly access: PulseConceptAccess;
-    readonly read: Pick<ReadContext, 'fact'>;
-    readonly slot: ReadContext['slot'];
+    readonly access: PulseConceptAccess; readonly read: Pick<ReadContext, 'fact'>; readonly slot: ReadContext['slot'];
     readonly resolveSource: WorkbookSourceResolver<ActivityEvidenceReadScope>;
     readonly readFormalAssessment?: WorkbookFormalAssessmentReader<ActivityEvidenceReadScope>;
     readonly limit: number;
   },
-  evaluate: TextbookMasteryEvaluator,
-  backtrace: PulseBacktrace,
+  evaluate: TextbookMasteryEvaluator, backtrace: PulseBacktrace,
 ): Promise<{ masteryPulse: unknown } | Record<string, never>> {
   const { tx, page, access, read, slot, resolveSource, readFormalAssessment, limit } = context;
   const teaching = 'teaching';
   if (page.archived || !allowsPurpose(page.purpose, teaching)) return {};
-  const questionHref = (q: FactSnapshot) =>
-    `/materials/records/${q.ref.id}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(q, { kind: 'question', itemId: 'question' })) })}`;
   const pagePin = { id: factId(page.id), rev: page.rev as Revision, accessEpoch: page.accessEpoch as Tick };
   const edgeRows = await textbookPulseKnowledgeEdges(tx, teaching);
-  const edgeIds = (...kinds: string[]) => edgeRows.filter(row => kinds.includes(row.kind)).map(row => row.id);
   const proofs: TextbookPulseBlockProof[] = [];
+  const blockEdgeIds = edgeIdsOf(edgeRows, 'explains', 'maps_to_chapter');
   for (const block of page.blocks) {
-    await readTextbookBlockConcepts(access, { block: { ...pagePin, blockId: block.id }, edges: { complete: true, edgeIds: edgeIds('explains', 'maps_to_chapter') } }, proof => proofs.push(proof));
+    await readTextbookBlockConcepts(access, { block: { ...pagePin, blockId: block.id }, edges: { complete: true, edgeIds: blockEdgeIds } }, proof => proofs.push(proof));
   }
   if (!proofs.length) return {};
   const readTx = asReadTx(tx);
-  const [learnerClock, [latestFact]] = await Promise.all([readLearnerClock(readTx).catch(() => '0' as Tick), listLiveFactRows(readTx, { order: 'changed_desc', limit: 1 })]);
+  const [learnerClock, [latestFact]] = await Promise.all([readClockOrZero(readTx), listLiveFactRows(readTx, { order: 'changed_desc', limit: 1 })]);
   const scope = {
     learner: tx.learner, purpose: teaching, recipientId: tx.learner, asOf: new Date().toISOString(),
     clockWatermark: (latestFact && BigInt(latestFact.changedTick) > BigInt(learnerClock) ? latestFact.changedTick : learnerClock) as Tick,
   };
   const conceptIds = new Set(proofs.flatMap(proof => proof.concepts.map(link => link.conceptId)));
   const gathered = await gatherTextbookPulseEvidence(
-    tx, read, scope, limit, resolveSource, readFormalAssessment, conceptIds, questionHref, backtrace,
+    tx, read, scope, limit, resolveSource, readFormalAssessment, conceptIds, pulseQuestionHref, backtrace,
   );
   const slice = gathered ? activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, gathered.events) : null;
   const unwitnessed = new Set(gathered?.events.flatMap(event => event.helpLevel === 'unknown' ? event.concepts : []) ?? []);
@@ -344,8 +336,7 @@ export async function projectTextbookPulse(
   };
   const mastery = await projectTextbookMastery(
     { ...scope, blocks: proofs.map(({ blockId, page: blockPage, basis, concepts }) => ({ blockId, page: blockPage, basis, concepts })) },
-    evidenceBatch,
-    evaluate,
+    evidenceBatch, evaluate,
   );
   return enrichTextbookPulseBlocks({
     tx, pageId: page.id, scope, access, read, slot, edgeRows,

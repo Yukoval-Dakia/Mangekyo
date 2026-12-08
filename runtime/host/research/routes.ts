@@ -7,29 +7,15 @@ import type { openKnowledgeMaintenance } from './research-maintenance.ts';
 import type { openResearch } from './research.ts';
 import { retentionComparisonWork, type openRetention, type openRetentionComparison } from './retention.ts';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from './shadow-pk.ts';
-import type { openSovereigntyService } from './sovereignty.ts';
 import type { openTransparency } from './transparency.ts';
 
 export type ResearchRouteDeps = {
   readonly db: Db; readonly research: ReturnType<typeof openResearch>; readonly retention: ReturnType<typeof openRetention>;
   readonly retentionComparison: ReturnType<typeof openRetentionComparison>; readonly transparency: ReturnType<typeof openTransparency>;
   readonly maintenance?: ReturnType<typeof openKnowledgeMaintenance>; readonly playbooks?: ReturnType<typeof openPlaybookEffectiveness>;
-  readonly mandates?: ReturnType<typeof openStandingMandates>; readonly sovereignty?: ReturnType<typeof openSovereigntyService>;
+  readonly mandates?: ReturnType<typeof openStandingMandates>;
   readonly jobs?: DurableJobManager; readonly includeExamForecast?: boolean;
 };
-
-export function sovereigntyRoutePack(sovereignty: ReturnType<typeof openSovereigntyService>): RoutePack {
-  return ({ get, post }) => {
-    post('/api/sovereignty/season-molt', input => sovereignty.runSeasonMolt(input));
-    get('/api/sovereignty/capsule', (_p, url) => {
-      const seasonLabel = url.searchParams.get('seasonLabel') ?? undefined;
-      return sovereignty.exportMindCapsule(seasonLabel ? { seasonLabel } : {});
-    });
-    post('/api/sovereignty/capsule/verify-replay', input => sovereignty.verifyCapsuleReplay(input));
-    post('/api/sovereignty/model-test-drive', input => sovereignty.runDualModelTestDrive(input));
-    post('/api/sovereignty/cognition-shadow', input => sovereignty.runCognitionShadowReplay(input));
-  };
-}
 
 export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
   const { db, research, retention, retentionComparison, transparency, maintenance, jobs } = deps;
@@ -45,7 +31,6 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
       get('/api/research/playbooks/effectiveness', () => deps.playbooks!.read());
       kit.offline('/api/research/playbooks/govern', deps.playbooks.write);
     }
-    if (deps.sovereignty) sovereigntyRoutePack(deps.sovereignty)(kit);
     if (deps.mandates) {
       const drafts = openFacultyDraftShelf(db, jobs);
       get('/api/research/faculty-drafts', () => drafts.list());

@@ -9,7 +9,8 @@ import type { QuestionTopologyInput } from '@mangekyo/module-content/views/quest
 import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
 import {
   QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isDurationMs, isInt32Revision, isStorable, isTick, isValidScore,
-  optionalRecord, parseEnum, parseFinite, patternParser, recordParser, sameJsonValue, textValue, tryFactId, tryOr, utcTimestamp,
+  openFactOrNull, optionalRecord, parseEnum, parseFinite, parseUniqueList, patternParser, recordParser,
+  sameJsonValue, textValue, tryFactId, tryOr, utcTimestamp,
 } from '../validation.ts';
 import {
   checkWorkbookAttachmentsBasis, checkWorkbookQuestionAttachments, parseWorkbookAttemptBasis,
@@ -200,17 +201,11 @@ export const isStandaloneWorkbookPaper = (value: unknown): boolean => {
   return Boolean(paper && !paper.assessmentRelease && independentlyAuthoredPaper(paper));
 };
 
-function alternatives(value: unknown, limit: number): string[] {
-  if (!Array.isArray(value) || !value.length || value.length > 20) throw new Error('精确答案至少需要一条，最多二十条。');
-  const seen = new Set<string>();
-  return value.map((entry, index) => {
-    const answer = text(entry, `第 ${index + 1} 条精确答案`, limit);
-    const key = normalizeExactWorkbookAnswer(answer);
-    if (seen.has(key)) throw new Error('精确答案不能重复。');
-    seen.add(key);
-    return answer;
-  });
-}
+const alternatives = (value: unknown, limit: number): string[] =>
+  parseUniqueList(
+    value, 20, (entry, i) => text(entry, `第 ${i + 1} 条精确答案`, limit), normalizeExactWorkbookAnswer,
+    () => new Error('精确答案至少需要一条，最多二十条。'), () => new Error('精确答案不能重复。'), false,
+  );
 
 function draftQuestion(value: unknown, index: number, stored = false): WorkbookQuestion {
   const row = record(value);
@@ -337,19 +332,20 @@ function assessmentConsent(value: unknown): Pick<WorkbookAttemptRequest, 'assess
 
 function workbookPreSubmitRevisions(value: unknown): Pick<WorkbookAttemptRequest, 'preSubmitRevisions'> {
   if (value === undefined) return {};
-  if (!Array.isArray(value) || value.length > maxQuestions) throw new Error('交卷自检记录无效。');
-  const seen = new Set<string>();
   return {
-    preSubmitRevisions: value.map(entry => {
-      const { draftRequestId, paperRev, itemId, originalAnswer, ...extra } = record(entry);
-      if (Object.keys(extra).length) throw new Error('交卷自检记录包含未知字段。');
-      const draftId = workbookRequestId(draftRequestId);
-      if (!isInt32Revision(paperRev)) throw new Error('交卷自检卷版无效。');
-      if (!isQuestionId(itemId) || seen.has(itemId)) throw new Error('交卷自检题位无效或重复。');
-      if (!isRawAnswer(originalAnswer)) throw new Error('交卷自检原答格式无效。');
-      seen.add(itemId);
-      return { draftRequestId: draftId, paperRev, itemId, originalAnswer };
-    }),
+    preSubmitRevisions: parseUniqueList(
+      value, maxQuestions,
+      entry => {
+        const { draftRequestId, paperRev, itemId, originalAnswer, ...extra } = record(entry);
+        if (Object.keys(extra).length) throw new Error('交卷自检记录包含未知字段。');
+        const draftId = workbookRequestId(draftRequestId);
+        if (!isInt32Revision(paperRev)) throw new Error('交卷自检卷版无效。');
+        if (!isQuestionId(itemId)) throw new Error('交卷自检题位无效或重复。');
+        if (!isRawAnswer(originalAnswer)) throw new Error('交卷自检原答格式无效。');
+        return { draftRequestId: draftId, paperRev, itemId, originalAnswer };
+      },
+      entry => entry.itemId, () => new Error('交卷自检记录无效。'), () => new Error('交卷自检题位无效或重复。'),
+    ),
   };
 }
 
@@ -555,17 +551,10 @@ export async function isIndependentWorkbookAttempt(storage: Pick<ReadContext, 'f
   if (fact.type !== workbookAttemptType) return false;
   const parsed = tryOr(() => workbookAttempt(fact.value));
   if (!parsed || !independentlyAuthoredPaper(parsed.paper) || !explicitIndependentPaper(fact.value, true)) return false;
-  const live = await storage.fact(factId(parsed.paperId), { mode: 'following' }).catch(
-    error => (isFactUnavailable(error) ? null : Promise.reject(error)),
-  );
-  return live?.type === workbookPaperType && explicitIndependentPaper(live.value) &&
-    sameJsonValue(workbookPaper(live.value), parsed.paper);
+  const live = await openFactOrNull(storage, factId(parsed.paperId), { mode: 'following' }, isFactUnavailable);
+  return live?.type === workbookPaperType && explicitIndependentPaper(live.value) && sameJsonValue(workbookPaper(live.value), parsed.paper);
 }
 
 export async function isWorkbookMaterialAvailable(storage: Pick<ReadContext, 'fact'>, paper: WorkbookPaper): Promise<boolean> {
-  if (paper.materialId === null) return true;
-  const fact = await storage.fact(factId(paper.materialId), { mode: 'following' }).catch(
-    error => (isFactUnavailable(error) ? null : Promise.reject(error)),
-  );
-  return Boolean(fact);
+  return paper.materialId === null || Boolean(await openFactOrNull(storage, factId(paper.materialId), { mode: 'following' }, isFactUnavailable));
 }
