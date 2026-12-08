@@ -37,12 +37,8 @@ function sanitizeThread(raw: NetworkThread): NetworkThread {
       const href = sanitizeHref(m?.href);
       return href && typeof m.text === 'string' ? [{ text: m.text, href }] : [];
     }),
-    attempts: asArray<NetworkThread['attempts'][number]>(raw.attempts).map((a, i) => ({
-      ...a, ordinal: a.ordinal ?? i + 1, href: sanitizeHref(a.href),
-    })),
-    misconceptions: asArray<NetworkThread['misconceptions'][number]>(raw.misconceptions).map(m => ({
-      ...m, held: Boolean(m.held), href: sanitizeHref(m.href),
-    })),
+    attempts: asArray<NetworkThread['attempts'][number]>(raw.attempts).map((a, i) => ({ ...a, ordinal: a.ordinal ?? i + 1, href: sanitizeHref(a.href) })),
+    misconceptions: asArray<NetworkThread['misconceptions'][number]>(raw.misconceptions).map(m => ({ ...m, held: Boolean(m.held), href: sanitizeHref(m.href) })),
     neighbors: asArray<NetworkThread['neighbors'][number]>(raw.neighbors).map(n => ({ ...n, href: sanitizeHref(n.href) })),
     evidenceHrefs: asArray<string>(raw.evidenceHrefs).filter(h => typeof h === 'string'),
   };
@@ -70,29 +66,23 @@ function sanitizeNetwork(raw: unknown): MemoryNetworkView | undefined {
         ? { text: dirs.goal.text, witnessId: String(dirs.goal.witnessId ?? '') } : null,
       items: asArray<NetworkDirective>(dirs.items)
         .filter(d => isRecord(d) && d.id && (d.kind === 'goal' || d.kind === 'preference' || d.kind === 'refusal'))
-        .map(d => ({
-          ...d, held: Boolean(d.held),
-          correct: isActionSpec(d.correct) ? d.correct : undefined,
-          forget: isActionSpec(d.forget) ? d.forget : undefined,
-        })),
+        .map(d => ({ ...d, held: Boolean(d.held), correct: isActionSpec(d.correct) ? d.correct : undefined, forget: isActionSpec(d.forget) ? d.forget : undefined })),
     },
     unknowns: { count: num(unknowns.count), items: asArray(unknowns.items) },
     recentActivity: { corrections: num(activity.corrections), forgotten: num(activity.forgotten) },
   };
 }
 
-function sanitizeWeakRefs(raw: unknown): WeaknessEvidenceRefView[] {
-  return asArray<WeaknessEvidenceRefView>(raw)
+const sanitizeWeakRefs = (raw: unknown): WeaknessEvidenceRefView[] =>
+  asArray<WeaknessEvidenceRefView>(raw)
     .filter(r => isRecord(r) && typeof r.id === 'string' && typeof r.rev === 'number')
-    .map(r => ({
-      id: r.id, rev: r.rev,
-      ...(typeof r.itemId === 'string' ? { itemId: r.itemId } : {}),
-      ...(sanitizeHref(r.href) ? { href: sanitizeHref(r.href) } : {}),
-    }));
-}
+    .map(r => {
+      const href = sanitizeHref(r.href);
+      return { id: r.id, rev: r.rev, ...(typeof r.itemId === 'string' ? { itemId: r.itemId } : {}), ...(href ? { href } : {}) };
+    });
 
-function sanitizeConceptProfiles(raw: unknown): ConceptBeliefProfile[] {
-  return asArray<ConceptBeliefProfile>(raw)
+const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
+  asArray<ConceptBeliefProfile>(raw)
     .filter(p => isRecord(p) && typeof p.conceptId === 'string' && typeof p.title === 'string')
     .map(p => {
       const prob = isRecord(p.priorBelief) ? finiteNum(p.priorBelief.probability) : null;
@@ -108,7 +98,6 @@ function sanitizeConceptProfiles(raw: unknown): ConceptBeliefProfile[] {
         evidenceRefs: sanitizeWeakRefs(p.evidenceRefs).map(({ id, rev, href }) => ({ id, rev, ...(href ? { href } : {}) })),
       };
     });
-}
 
 function sanitizeWeaknessSummary(raw: unknown): WeaknessSummaryView | undefined {
   if (!isRecord(raw) || (raw.status !== 'ready' && raw.status !== 'insufficient_evidence')) return undefined;
@@ -283,9 +272,8 @@ export function summarizeCalibrationScorecard(
 
 export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
   const apiPath = spec.path.startsWith('/api') ? spec.path.slice(4) : spec.path;
-  try {
-    return await api<unknown>(apiPath, { method: spec.method, body: spec.body });
-  } catch (err) {
+  try { return await api<unknown>(apiPath, { method: spec.method, body: spec.body }); }
+  catch (err) {
     if (err instanceof ApiError && err.status === 404) throw new ApiError(404, '该记忆已不存在。');
     throw err;
   }
@@ -300,35 +288,44 @@ export const postMasteredMute = (id: string) =>
   postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: 'mastered_mute', requestId: requestId() });
 export const postMemoryPreference = (body: Record<string, unknown>, id?: string) =>
   postSpec(id ? `/api/memory/preferences/${encodeURIComponent(id)}` : '/api/memory/preferences', body);
+type ApiRebuttalKind = 'lucky_guess' | 'execution_slip' | 'feel_shaky' | 'feel_solid_verify';
+const REBUTTAL_COPY: Record<ApiRebuttalKind, (title: string) => string> = {
+  lucky_guess: t => `已记录「这题是蒙的」：已降低该次作答证据权重，下次评估「${t}」时自动生效。`,
+  execution_slip: t => `已记录「只是粗心手滑」：保留原判错记录但降低对「${t}」的概念惩罚权重，不再判为概念盲区。`,
+  feel_shaky: t => `已记录「体感还虚」：已提高「${t}」的不确定度，后续将优先温和巩固。`,
+  feel_solid_verify: t => `已记录「我其实会了·待验真」：不直接抬高「${t}」掌握度，将在下次练习优先出 1 道独立题验真。`,
+};
+export const postCognitiveRebuttal = (body: { kind: ApiRebuttalKind; conceptId: string; targetSubmissionId?: string; note?: string }) =>
+  runActionSpec({ method: 'POST', path: '/api/memory/rebuttals', body: { requestId: requestId(), ...body } }) as Promise<{
+    status?: string; ref?: { id: string; rev: number }; undo_token?: string;
+  }>;
+export const undoCognitiveRebuttal = (id: string, undoToken: string) =>
+  postSpec(`/api/memory/rebuttals/${encodeURIComponent(id)}/undo`, { undo_token: undoToken });
 
 export async function submitCognitiveRebuttal(input: {
-  kind: RebuttalKind; conceptId: string; title: string;
+  kind: RebuttalKind; conceptId: string; title: string; targetSubmissionId?: string | undefined; note?: string | undefined;
   primaryId?: string | undefined; primaryHeld?: boolean | undefined; correctAction?: MemoryActionSpec | undefined;
 }): Promise<string> {
   const targetId = input.primaryId ?? input.conceptId;
   if (input.kind === 'already_mastered') {
     await postMasteredMute(targetId);
-    return `已记录「我其实会了」：暂不再反复提醒「${input.title}」，相关掌握度与今日安排已重算。`;
+    return `已记录「我其实会了」：暂不再反复提醒「${input.title}」，将在下次自然练习中验真。`;
   }
   if (input.kind === 'exclude_for_now') {
     const nextHeld = !input.primaryHeld;
     await postMemoryHold(targetId, nextHeld);
     return nextHeld
       ? `已暂不计入「${input.title}」：已移出当前提醒与复习安排，随时可恢复。`
-      : `已恢复计入「${input.title}」：相关掌握度与今日安排已重算。`;
+      : `已恢复计入「${input.title}」：已恢复计入当前安排。`;
   }
-  const isGuess = input.kind === 'guessed_downgrade';
-  const text = isGuess
-    ? `【反向纠偏·蒙对请下调】「${input.title}」上次作答有猜测成分，请下调掌握度并在后续练习中重新核验。`
-    : `【归因纠正·粗心手滑】「${input.title}」该次失误属于粗心手滑而非概念盲区，无需从零重讲。`;
-  if (input.correctAction) {
-    await runActionSpec({ ...input.correctAction, body: { ...input.correctAction.body, text, requestId: requestId() } });
-  } else {
-    await postMemoryPreference({ requestId: requestId(), text });
-  }
-  return isGuess
-    ? `已记录你的纠正：已下调「${input.title}」并标为待复测，相关掌握度与今日安排已重算。`
-    : `已记录「只是粗心手滑」：不将「${input.title}」归为概念盲区，相关掌握度与今日安排已重算。`;
+  const apiKind: ApiRebuttalKind =
+    input.kind === 'guessed_downgrade' ? 'lucky_guess' : input.kind === 'careless_slip' ? 'execution_slip' : input.kind;
+  await postCognitiveRebuttal({
+    kind: apiKind, conceptId: input.conceptId,
+    ...(input.targetSubmissionId ? { targetSubmissionId: input.targetSubmissionId } : {}),
+    ...(input.note ? { note: input.note } : {}),
+  });
+  return REBUTTAL_COPY[apiKind](input.title);
 }
 
 export const memoryOverviewDefaults = { fetchOverview: fetchMemoryOverview, fetchComparisons: fetchRetentionComparisons };

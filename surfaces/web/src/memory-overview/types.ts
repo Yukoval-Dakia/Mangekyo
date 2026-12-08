@@ -119,7 +119,7 @@ export type RetentionComparisonReport = {
   recorded: { eligible: number; scored: number; brier: number | null; calibrationError: number | null };
   shadow: { eligible: number; scored: number; brier: number | null; calibrationError: number | null };
 };
-export type RebuttalKind = 'already_mastered' | 'guessed_downgrade' | 'careless_slip' | 'exclude_for_now';
+export type RebuttalKind = 'already_mastered' | 'guessed_downgrade' | 'careless_slip' | 'exclude_for_now' | 'feel_shaky' | 'feel_solid_verify';
 
 export type MemoryOverviewResponse = {
   asOf: string; calibration: CalibrationSummary;

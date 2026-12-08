@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./module.ts",
+    "./facts/cognitive-rebuttal": "./facts/cognitive-rebuttal.ts",
     "./views/mastery": "./views/mastery.ts",
     "./views/understanding": "./views/understanding.ts",
     "./views/cognition": "./views/cognition.ts",

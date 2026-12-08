@@ -126,7 +126,7 @@ export const FLOW_FACT_TYPES = [
   'activity.retentionPaper', 'activity.retentionPosttest', 'activity.retentionPosttestSubmission',
   'activity.recallIssuance', 'activity.recallSubmission', 'activity.helpExposure',
   'activity.studyTurn', 'activity.textMaterial', 'activity.intakeDocument', 'activity.organizerNote',
-  'activity.studyRecord', 'activity.studyGoal', 'learner.studyMark', 'plan.organizerTask', 'plan.rule',
+  'activity.studyRecord', 'activity.studyGoal', 'learner.studyMark', 'learner.cognitiveRebuttal', 'plan.organizerTask', 'plan.rule',
   'companion.memoryAssertion', 'capture.source',
 ] as const;
 

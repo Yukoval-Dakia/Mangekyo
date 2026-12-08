@@ -1,24 +1,24 @@
-import { factId, type Db, type Json, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
+import {
+  commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
+} from '../../../kernel/src/host-api.ts';
 import { readGoal } from '../../../modules/activity/learning-overview.ts';
 import { claimType } from '../../../modules/companion/claim.ts';
-import { assembleKeypointBrief, softKeypointsFromSignals } from '../../../modules/companion/memory-keypoints.ts';
-import type { KeypointBrief, KeypointCandidate, NetworkSignal, OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
-import { memoryPreferenceWriteError, validateMemoryPreference } from '../../../modules/companion/memory-preference-write.ts';
 import {
-  declarePreferenceCommand,
-  retractPreferenceCommand,
-  revisePreferenceCommand,
-  setPreferencePurposesCommand,
+  assembleKeypointBrief, softKeypointsFromSignals,
+  type KeypointBrief, type KeypointCandidate, type NetworkSignal, type OmissionCause,
+} from '../../../modules/companion/memory-keypoints.ts';
+import { memoryPreferenceWriteError, validateMemoryPreference } from '../../../modules/companion/memory-preference-write.ts';
+import { cognitiveRebuttal, declareCognitiveRebuttalCommand } from '../../../modules/learner/cognitive-rebuttal-values.ts';
+import {
+  declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand,
 } from '../../../modules/learner/preference-values.ts';
 import {
-  describeBasisFact,
-  projectLearnerModelFlowSignals,
-  recordFlowStudyMarks,
-  type FlowGraphSnapshot,
+  describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot,
 } from '../../../modules/learner/views/record-flow.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
-import { stableId, studioModule } from '../core/identity.ts';
+import { stableId, studioLearner, studioModule } from '../core/identity.ts';
 import { listMemoryHolds, readMemoryChangeCounts } from '../research/research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 
@@ -114,30 +114,19 @@ async function readMemoryNetwork({
     if (signal.witnessFactIds.length && (await Promise.all(signal.witnessFactIds.map(mayReadForTeaching))).every(Boolean))
       recallSignals.push(signal);
   }
-  const {
-    rows: [changes],
-  } = await readMemoryChangeCounts(tx, claimType, new Date(Date.now() - 7 * 86_400_000).toISOString());
-  const goal =
-    rawGoal.state === 'set' && (await mayReadForTeaching(rawGoal.witness.id))
-      ? rawGoal
-      : rawGoal.state === 'set'
-        ? { ...rawGoal, status: 'unavailable' as const }
-        : rawGoal;
-
+  const { rows: [changes] } = await readMemoryChangeCounts(tx, claimType, new Date(Date.now() - 7 * 86_400_000).toISOString());
+  const goal = rawGoal.state === 'set'
+    ? ((await mayReadForTeaching(rawGoal.witness.id)) ? rawGoal : { ...rawGoal, status: 'unavailable' as const })
+    : rawGoal;
   const directiveById = new Map(overview.stickyDirectives.map(item => [item.id, item]));
   const histories = new Map<string, readonly string[] | undefined>(overview.hypotheses.map(item => [item.id, item.history]));
   const allManageable = [
     ...overview.stickyDirectives,
     ...overview.hypotheses.flatMap(item =>
-      directiveById.has(item.id)
-        ? []
-        : [
-            {
-              ...item,
-              category: 'hypothesis',
-              kind: item.kind === 'misconception' ? ('misconception' as const) : ('hypothesis' as const),
-            },
-          ],
+      directiveById.has(item.id) ? [] : [{
+        ...item, category: 'hypothesis',
+        kind: item.kind === 'misconception' ? ('misconception' as const) : ('hypothesis' as const),
+      }],
     ),
   ];
   const heldIds: string[] = allManageable.filter(item => held.has(item.id)).map(item => item.id);
@@ -147,56 +136,33 @@ async function readMemoryNetwork({
     const mStatus = mastery.get(signal.id)?.status;
     const level = mStatus === 'steady' ? 'solid' : mStatus === 'fading' || mStatus === 'fragile' ? 'fragile' : 'unknown';
     const status = (
-      level === 'solid'
-        ? 'steady'
-        : level === 'unknown'
-          ? 'unknown'
-          : signal.misconceptions.some(i => i.contradictCount > 0)
-            ? 'shaky'
-            : 'fragile'
+      level === 'solid' ? 'steady' : level === 'unknown' ? 'unknown'
+        : signal.misconceptions.some(i => i.contradictCount > 0) ? 'shaky' : 'fragile'
     ) as keyof typeof STATUS_TEXT;
     const recent = signal.recentAttempts[0];
-    const attempts = signal.recentAttempts
-      .slice(0, 4)
-      .reverse()
-      .map((a, idx) => ({
-        ordinal: idx + 1,
-        verdict: (a.verdict === 'correct' || a.verdict === 'incorrect' || a.verdict === 'partial' ? a.verdict : 'unknown') as
-          | 'correct'
-          | 'incorrect'
-          | 'partial'
-          | 'unknown',
-        occurredAt: a.occurredAt,
-        ...(a.errorStage ? { errorStage: a.errorStage } : {}),
-        ...(a.href ? { href: a.href } : {}),
-      }));
+    type Verdict = 'correct' | 'incorrect' | 'partial' | 'unknown';
+    const attempts = signal.recentAttempts.slice(0, 4).reverse().map((a, idx) => ({
+      ordinal: idx + 1,
+      verdict: (a.verdict === 'correct' || a.verdict === 'incorrect' || a.verdict === 'partial' ? a.verdict : 'unknown') as Verdict,
+      occurredAt: a.occurredAt,
+      ...(a.errorStage ? { errorStage: a.errorStage } : {}),
+      ...(a.href ? { href: a.href } : {}),
+    }));
     const misconceptions = signal.misconceptions.map(item => ({
-      id: item.id,
-      summary: item.summary,
-      status: item.status,
-      supportCount: item.supportCount,
-      contradictCount: item.contradictCount,
-      held: heldSet.has(item.id),
+      id: item.id, summary: item.summary, status: item.status,
+      supportCount: item.supportCount, contradictCount: item.contradictCount, held: heldSet.has(item.id),
       ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
     }));
     const history = misconceptions.flatMap(item => histories.get(item.id) ?? []);
     return {
-      conceptId: signal.id,
-      title: signal.title,
-      status,
-      statusText: STATUS_TEXT[status],
-      attempts,
+      conceptId: signal.id, title: signal.title, status, statusText: STATUS_TEXT[status], attempts,
       ...(recent?.attemptId && recent.attemptRev
-        ? { companionHref: `/companion?record=attempt&id=${recent.attemptId}&rev=${recent.attemptRev}` }
-        : {}),
+        ? { companionHref: `/companion?record=attempt&id=${recent.attemptId}&rev=${recent.attemptRev}` } : {}),
       ...(history.length ? { history } : {}),
       studyMarks: recordFlowStudyMarks(snap, signal.id),
       misconceptions,
       neighbors: signal.graphNeighbors.slice(0, 4).map(item => ({
-        id: item.id,
-        title: item.title,
-        relation: item.relation,
-        direction: item.direction,
+        id: item.id, title: item.title, relation: item.relation, direction: item.direction,
         ...(item.href ? { href: item.href } : {}),
       })),
       evidenceHrefs: attempts.flatMap(item => (item.href ? [item.href] : [])).slice(0, 4),
@@ -211,52 +177,32 @@ async function readMemoryNetwork({
   for (const item of overview.stickyDirectives) {
     if (item.category !== 'refusal' && item.category !== 'preference') continue;
     directives.push({
-      id: item.id,
-      rev: item.rev,
-      accessEpoch: item.accessEpoch,
-      kind: item.category,
-      text: item.text,
-      held: held.has(item.id),
+      id: item.id, rev: item.rev, accessEpoch: item.accessEpoch, kind: item.category, text: item.text, held: held.has(item.id),
       ...(item.actions.correct ? { correct: item.actions.correct } : {}),
       ...(item.actions.forget ? { forget: item.actions.forget } : {}),
     });
-    if (item.mayTeach)
+    if (item.mayTeach) {
       hardInputs.push({
-        source: item.category,
-        id: item.id,
-        rev: item.rev,
-        text: item.text,
+        source: item.category, id: item.id, rev: item.rev, text: item.text,
         ...(item.factType === 'learner.preference' ? { declared: true } : {}),
       });
+    }
   }
 
   const brief = buildKeypointBrief({
-    hard: hardInputs,
-    signals: recallSignals,
-    scopeLinkIds: focusIds,
-    revisionFor: id => snap.factsById.get(id)?.rev,
-    held,
-    byteBudget: 3200,
+    hard: hardInputs, signals: recallSignals, scopeLinkIds: focusIds,
+    revisionFor: id => snap.factsById.get(id)?.rev, held, byteBudget: 3200,
   });
   const unknownConcepts = masteryEntries.flatMap(([id, view]) =>
-    view.status === 'unknown'
-      ? [
-          {
-            conceptId: id,
-            title: describeBasisFact('content.asset', snap.factsById.get(id)?.data).title ?? '未命名知识点',
-            reason: view.independentCount ? '已有独立作答，现有证据还不足以判断。' : '缺少独立作答证据。',
-          },
-        ]
-      : [],
+    view.status === 'unknown' ? [{
+      conceptId: id,
+      title: describeBasisFact('content.asset', snap.factsById.get(id)?.data).title ?? '未命名知识点',
+      reason: view.independentCount ? '已有独立作答，现有证据还不足以判断。' : '缺少独立作答证据。',
+    }] : [],
   );
-
   return {
-    heldIds,
-    keypoints: brief.keypoints,
-    keypointOmissions: brief.omissions,
-    graph: brief.graph,
-    threads,
-    manageActions: allManageable,
+    heldIds, keypoints: brief.keypoints, keypointOmissions: brief.omissions, graph: brief.graph,
+    threads, manageActions: allManageable,
     directives: {
       goal: goal.state === 'set' && goal.text != null && goal.witness ? { text: goal.text, witnessId: goal.witness.id } : null,
       items: directives,
@@ -292,6 +238,51 @@ export function openMemoryNetwork(db: Db) {
       return preferenceWrite(action, input).catch(error => {
         throw memoryPreferenceWriteError(error, requestError);
       });
+    },
+    declareCognitiveRebuttal: async (input: Record<string, unknown>) => {
+      const request = endpointRequestId(input);
+      let data: ReturnType<typeof cognitiveRebuttal>;
+      try {
+        data = cognitiveRebuttal({
+          kind: input.kind, conceptId: input.conceptId, targetSubmissionId: input.targetSubmissionId, note: input.note,
+          declaredAt: typeof input.declaredAt === 'string' && input.declaredAt.trim() ? input.declaredAt : new Date().toISOString(),
+        });
+      } catch (err) {
+        throw requestError(400, err instanceof Error ? err.message : '纠偏参数无效。');
+      }
+      const id = factId(stableId('learner-cognitive-rebuttal', request));
+      const handle = host.boundHandler([await studioModule('learner')], createStudioCommandHooks());
+      const receipt = await handle(
+        endpointCommand('storage', declareCognitiveRebuttalCommand, stableId('cognitive-rebuttal-command', id, request), {
+          id, teach: true, research: input.research !== false, data,
+        } as Json),
+      );
+      return {
+        status: 'recorded' as const, ref: receipt.wrote[0] ?? { id, rev: 1 },
+        commandId: receipt.commandId, undo_token: receipt.commandId, kind: data.kind, conceptId: data.conceptId,
+      };
+    },
+    undoCognitiveRebuttal: async (id: string, input: Record<string, unknown>) => {
+      let targetCmd;
+      try {
+        if (typeof input.undo_token !== 'string') throw new Error('missing');
+        targetCmd = commandId(input.undo_token);
+      } catch { throw requestError(400, '撤回凭据无效。'); }
+      await host.snapshot(async tx => {
+        const rec = await readRecordedCommand(tx, targetCmd);
+        const wroteId = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0]?.id;
+        if (!rec || rec.type !== declareCognitiveRebuttalCommand || wroteId !== id) {
+          throw requestError(404, '找不到该纠偏对应的可撤回凭据。');
+        }
+      });
+      const receipt = await undoCommand(db, {
+        learner: studioLearner, commandId: targetCmd, requestId: stableId('undo-cognitive-rebuttal', id, targetCmd),
+        actor: 'learner', hooks: createStudioCommandHooks(),
+      }).catch(err => {
+        if (err instanceof Error && err.message.startsWith('Command already undone:')) throw requestError(409, '该纠偏已撤回。');
+        throw memoryPreferenceWriteError(err, requestError);
+      });
+      return { status: 'undone' as const, ref: receipt.wrote[0], commandId: receipt.commandId };
     },
   };
 }
