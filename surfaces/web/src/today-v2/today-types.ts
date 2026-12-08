@@ -115,6 +115,7 @@ export type TodayPlanV2 = {
   paused?: boolean;
   reentryPlan?: TodayReentryPlan | null;
   roamMode?: TodayRoamMode;
+  examTaper?: { readonly stage: 'steady' | 'quiet' | 'exam_day'; readonly date: string; readonly title?: string | null } | null;
   schoolStorm?: TodaySchoolStorm | null;
   signOffCard?: TodaySignOffCard;
   preClassHook?: TodayPreClassHook | null;

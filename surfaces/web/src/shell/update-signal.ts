@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { api, apiFetch, requestId } from '../api';
+import { api, requestId } from '../api';
 import { useLiveResource } from '../ui';
 
 export type ReleaseView = {
@@ -59,19 +59,18 @@ const channel = 'mangekyo:updates';
 const bootKey = 'mangekyo:boot-release';
 
 async function fetchUpdates(signal: AbortSignal): Promise<{ feed?: UpdatesResponse; served: string | null; err: string }> {
-  const commit = await apiFetch('/today', { method: 'HEAD', cache: 'no-store', signal, emitAuth: false })
-    .then(r => r.headers.get('x-mangekyo-web-commit'))
-    .catch(() => null);
-  if (commit)
-    try {
-      if (!sessionStorage.getItem(bootKey)) sessionStorage.setItem(bootKey, commit);
-    } catch {
-      /* private */
-    }
   try {
-    return { feed: await api<UpdatesResponse>('/system/updates', { signal }), served: commit, err: '' };
+    const feed = await api<UpdatesResponse>('/system/updates', { signal });
+    const commit = typeof feed?.current?.commitSha === 'string' && feed.current.commitSha ? feed.current.commitSha : null;
+    if (commit)
+      try {
+        if (!sessionStorage.getItem(bootKey)) sessionStorage.setItem(bootKey, commit);
+      } catch {
+        /* private */
+      }
+    return { feed, served: commit, err: '' };
   } catch (problem) {
-    return { served: commit, err: problem instanceof Error ? problem.message : String(problem) };
+    return { served: null, err: problem instanceof Error ? problem.message : String(problem) };
   }
 }
 

@@ -46,7 +46,10 @@ export function ExamTaperSection({ mode = 'any', duration, onNavigate, onFocusTo
 
   if (!result) return null;
   const taper = result.taper;
-  const canWrite = taper?.stage !== 'exam_day' && (taper !== null || result.anxious || localHour >= 22 || localHour < 6);
+  const evening = localHour >= 22 || localHour < 6;
+  // Worry-dump only earns first-screen space when an exam is near (≤ 3d taper window) and it is
+  // evening, or when the learner explicitly declared exam anxiety today — never from the clock alone.
+  const canWrite = taper?.stage !== 'exam_day' && (taper !== null || result.anxious) && (evening || result.anxious);
   if (!taper && !canWrite) return null;
   const reviews = taper?.reviews.map(review => ({ title: review.title, href: openLink(review.open, mode, duration) })) ?? [];
 

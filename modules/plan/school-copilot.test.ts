@@ -78,8 +78,8 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
 
     const hook=buildPreClassHook({schoolPulse:{methodVersion:'plan/school-pulse@1',activeChapterId:'ch-3',nextChapterId:'ch-4',autoRelievedChapterIds:[],relievedChapters:[],lookaheadPaving:[{conceptId:'c1',label:'正交分解',upcomingChapterId:'ch-4',upcomingChapterLabel:'斜面动力学',leadWindow:'48h_to_7d',reason:''}]},mistakeCrystals:[{factId:'mc1',rule:'斜面摩擦力方向判断遗漏相对运动趋势'}],});
     expect(hook?.durationSec).toBe(90);
-    expect(hook?.bullets).toHaveLength(3);
-    expect(hook?.bullets[2]?.kind).toBe('trap');
+    expect(hook?.bullets).toHaveLength(2);
+    expect(hook?.bullets[1]?.kind).toBe('trap');
 
     const triage = buildHomeworkTriage({ day: '2026-12-05', topic: '圆周运动', minutes: 40, stuckPrompt: '向心力列式卡住' });
     expect(triage.writeOffRule).toEqual({ kind: 'schoolwork', date: '2026-12-05', topic: '圆周运动', minutes: 40 });
@@ -162,5 +162,51 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     });
     expect(sun.resting).toBe(false);
     expect(sun.items).toHaveLength(1);
+  });
+
+  it('greets by real time-of-day and states the real duration instead of hard-coded 五分钟', () => {
+    const evening = buildCommuteAudioBriefing({
+      day: '2026-12-05', now: '2026-12-05T11:40:00.000Z', timeZone: 'Asia/Shanghai',
+      goalText: '物理期中', mistakeCrystals: [{ factId: 'm1', rule: '受力分析漏画摩擦力方向' }],
+    });
+    const intro = evening.segments.find(s => s.kind === 'intro')!;
+    const closing = evening.segments.find(s => s.kind === 'closing')!;
+    // 19:40 in Shanghai must never open with 早上好.
+    expect(intro.spokenText.startsWith('晚上好')).toBe(true);
+    expect(intro.spokenText).not.toContain('早上好');
+    const minutes = Math.max(2, Math.round(evening.totalEstimatedSec / 60));
+    expect(intro.spokenText).toContain(`大约 ${minutes} 分钟`);
+    expect(closing.spokenText).toContain(`${minutes} 分钟通勤串讲`);
+    expect(evening.mediaSession.title).toContain(`${minutes} 分钟通勤串讲`);
+    expect(intro.spokenText).not.toContain('五分钟');
+    // Without a clock there is no fabricated greeting at all.
+    const clockless = buildCommuteAudioBriefing({ day: '2026-12-05', goalText: '物理期中' });
+    expect(clockless.segments.find(s => s.kind === 'intro')!.spokenText.startsWith('今天只听不考')).toBe(true);
+    const morning = buildCommuteAudioBriefing({
+      day: '2026-12-05', now: '2026-12-05T01:30:00.000Z', timeZone: 'Asia/Shanghai', goalText: '物理期中',
+    });
+    expect(morning.segments.find(s => s.kind === 'intro')!.spokenText.startsWith('早上好')).toBe(true);
+  });
+
+  it('suppresses the evening sign-off on an empty library and hides the pre-class hook without real content', () => {
+    const emptyLate = buildDignifiedSignOff({
+      now: '2026-12-05T13:30:00.000Z', timeZone: 'Asia/Shanghai', completedTitles: [], remainingCount: 0,
+    });
+    expect(emptyLate).toMatchObject({ visible: false, trigger: 'none' });
+    const stillActive = buildDignifiedSignOff({
+      now: '2026-12-05T13:30:00.000Z', timeZone: 'Asia/Shanghai', completedTitles: [], remainingCount: 2,
+    });
+    expect(stillActive).toMatchObject({ visible: true, trigger: 'late_evening' });
+
+    expect(buildPreClassHook({ mistakeCrystals: [] })).toBeNull();
+    const crystalOnly = buildPreClassHook({
+      activeTopic: '第1周物化技随堂小练', mistakeCrystals: [{ factId: 'm1', rule: '受力分析漏画摩擦力方向' }],
+    });
+    expect(crystalOnly?.bullets).toHaveLength(1);
+    expect(crystalOnly?.bullets[0]?.kind).toBe('trap');
+    expect(crystalOnly?.headline).toContain('0 个转折点');
+    // Paper titles must never be stuffed into fabricated 老师引入 template sentences.
+    expect(JSON.stringify(crystalOnly)).not.toContain('老师引入');
+    expect(buildPreClassHook({ activeTopic: '第1周物化技随堂小练', mistakeCrystals: [] })).toBeNull();
   });
 });

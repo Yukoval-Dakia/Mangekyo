@@ -19,7 +19,7 @@ const isInlineStandalonePaper = (paper: WorkbookPaper) =>
 
 export function todaySettings(params: URLSearchParams, now: string) {
   const mode = parseEnum(params.get('mode') ?? 'any', todayModes, () => new Error('学习模式无效。'));
-  const timeZone = params.get('timeZone') ?? 'Asia/Tokyo';
+  const timeZone = params.get('timeZone') ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai';
   const clock = new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' });
   const previous = params.get('lastOpenedAt');
   const lastOpenedAt = previous === null ? undefined : new Date(previous).toISOString();

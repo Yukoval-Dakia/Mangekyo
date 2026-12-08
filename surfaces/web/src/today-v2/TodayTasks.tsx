@@ -323,27 +323,30 @@ export function TodayEmptyStart({
 }
 
 export function TodayReentryCard({
-  reentryPlan, maxMinutes, offline, locked, probeOptIn, issuingConceptId, canRest, onEnableProbe, onIssueConcept, onRest,
+  reentryPlan, maxMinutes, offline, probeOptIn, issuingConceptId, onEnableProbe, onIssueConcept,
 }: {
   reentryPlan: TodayReentryPlan; maxMinutes?: number | undefined; offline: boolean; locked: boolean;
-  probeOptIn: boolean; issuingConceptId: string; canRest: boolean;
-  onEnableProbe: () => void; onIssueConcept: (conceptId: string) => void; onRest: () => void;
+  probeOptIn: boolean; issuingConceptId: string;
+  onEnableProbe: () => void; onIssueConcept: (conceptId: string) => void;
 }) {
+  const solidCount = reentryPlan.buckets.likelyStillSolid.length;
+  const fadedCount = reentryPlan.buckets.likelyFaded.length;
+  // A long-break card with nothing to show (brand-new or emptied library) is noise, not a welcome.
+  if (solidCount + fadedCount + reentryPlan.probeItems.length + reentryPlan.suppressedOverdueCount === 0) return null;
   return (
     <FocusCard
       tone="low" className="tv2-reentry-quiet" ariaLabel="回归概览"
       chips={
         <>
-          <Chip tone="sage">已稳 {reentryPlan.buckets.likelyStillSolid.length} · 待回温 {reentryPlan.buckets.likelyFaded.length}</Chip>
+          {solidCount + fadedCount > 0 && <Chip tone="sage">已稳 {solidCount} · 待回温 {fadedCount}</Chip>}
           {reentryPlan.suppressedOverdueCount > 0 && <Chip>已自动收起 {reentryPlan.suppressedOverdueCount} 项旧日程</Chip>}
         </>
       }
-      actions={canRest ? <Button variant="tonal" size="sm" disabled={locked} onClick={onRest}>今天到这里</Button> : undefined}
     >
       <p className="tv2-muted">
         <strong>{reentryPlan.headline || '欢迎回来，按今天的状态接着走就行'}</strong> —{' '}
         {maxMinutes !== undefined
-          ? `今天只安排至多 1 件 ${maxMinutes} 分钟内的小事，其余按真实状态慢慢来；不想做时点「今天就到这里」即可，没有任何欠账。`
+          ? `今天只安排至多 1 件 ${maxMinutes} 分钟内的小事，其余按真实状态慢慢来；想休息时随时可停，没有任何欠账。`
           : reentryPlan.reassuranceMessage}
       </p>
       {reentryPlan.probeItems.length > 0 && (

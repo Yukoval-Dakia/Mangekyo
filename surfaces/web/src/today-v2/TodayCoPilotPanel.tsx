@@ -28,6 +28,7 @@ export interface TodayCoPilotPanelProps {
   timeZone: string;
   offline: boolean;
   preClassHook?: TodayPreClassHook | null;
+  examQuiet?: boolean | undefined;
   homeworkTriage?: TodayHomeworkTriageState;
   schoolStorm?: TodaySchoolStorm | null;
   stormRule?: StoredRule | undefined;
@@ -49,6 +50,7 @@ function CoPilotPanel({
   timeZone,
   offline,
   preClassHook,
+  examQuiet,
   homeworkTriage,
   schoolStorm,
   stormRule,
@@ -215,13 +217,15 @@ function CoPilotPanel({
         </Disclosure>
       )}
 
-      <TodayCommuteAudio
-        timeZone={timeZone}
-        offline={offline}
-        generation={generation}
-        onCompanionHandoff={onCompanionHandoff}
-        onStartSpeaking={() => setSpeakingHook(false)}
-      />
+      {!examQuiet && (
+        <TodayCommuteAudio
+          timeZone={timeZone}
+          offline={offline}
+          generation={generation}
+          onCompanionHandoff={onCompanionHandoff}
+          onStartSpeaking={() => setSpeakingHook(false)}
+        />
+      )}
     </section>
   );
 }

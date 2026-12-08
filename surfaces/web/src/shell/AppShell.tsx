@@ -77,7 +77,7 @@ export function AppShell({
   onOpenSettings: () => void; onSavedMaterial: (href: string) => void; aiActivityRequest?: number | undefined;
   companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined; running: boolean; children: ReactNode;
 }) {
-  const updates = useUpdates(30_000);
+  const updates = useUpdates();
   const inProgress = busy(updates.data?.state?.status);
   useEffect(() => {
     if (!inProgress) return;

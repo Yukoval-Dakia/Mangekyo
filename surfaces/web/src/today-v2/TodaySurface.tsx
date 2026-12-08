@@ -315,6 +315,7 @@ export function TodaySurface({
   const hasScheduledVocab = openEntries.some(e => e.candidate.open?.kind === 'vocab');
   const todayMemorize = memorizeActive ? summarizeTodayMemorize(memorizeOverview, hasScheduledVocab) : null;
   const activeDay = !plan.paused && !plan.resting;
+  const examQuiet = plan.examTaper?.stage === 'quiet';
   const resumeSnapshot = activeDay ? (reentry ?? plan.reentry ?? null) : null;
   const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
   const manualItems = plan.manualItems ?? [];
@@ -325,7 +326,7 @@ export function TodaySurface({
 
   const focusKind = resumeSnapshot ? 'resume'
     : !activeDay ? 'none'
-      : activeRoom ? 'room'
+      : activeRoom && !examQuiet ? 'room'
         : openEntries.length > 0 ? 'task'
           : todayMemorize ? 'memorize' : 'none';
 
@@ -359,6 +360,7 @@ export function TodaySurface({
   const alternateChoices = plan.alternatives.filter(c => c.open && !tasksById.has(c.id));
   const unknownItems = plan.overview?.unknown?.filter(Boolean) ?? [];
   const signOff = !dismissed.signOff && plan.signOffCard?.visible ? plan.signOffCard : null;
+  const signoffVisible = Boolean(signOff && activeDay);
 
   const taskSharedProps = {
     mode, duration, roamActive, issuingConceptId: issue.conceptId, conceptIssueError: issue.error,
@@ -418,7 +420,7 @@ export function TodaySurface({
         />
       )}
 
-      {signOff && activeDay && (
+      {signoffVisible && signOff && (
         <QuietStatusCard
           className="tv2-signoff" ariaLabel="今日安心收工"
           body={<div className="tv2-signoff-copy"><strong>{signOff.line1}</strong><p className="tv2-muted">{signOff.line2}</p></div>}
@@ -500,8 +502,8 @@ export function TodaySurface({
                 reentryPlan={reentryPlan}
                 maxMinutes={plan.reentryConstraint?.active ? plan.reentryConstraint.maxMinutes : undefined}
                 offline={offline} locked={locked} probeOptIn={probeOptIn} issuingConceptId={issue.conceptId}
-                canRest={plan.actions.includes('rest')} onEnableProbe={() => setProbeOptIn(true)}
-                onIssueConcept={conceptId => issueConceptPaper(conceptId, 1)} onRest={restToday}
+                onEnableProbe={() => setProbeOptIn(true)}
+                onIssueConcept={conceptId => issueConceptPaper(conceptId, 1)}
               />
             )}
             {showPostExamCard && (
@@ -567,6 +569,7 @@ export function TodaySurface({
         {!plan.paused && (
           <TodayCoPilotPanel
             day={plan.day} timeZone={timeZone} offline={offline} preClassHook={plan.preClassHook ?? null}
+            examQuiet={examQuiet}
             {...(plan.homeworkTriage ? { homeworkTriage: plan.homeworkTriage } : {})}
             schoolStorm={plan.schoolStorm ?? null} stormRule={stormRule}
             onRetractStorm={clearRule} onPlanChanged={reload} onCompanionHandoff={handoffToCompanion}
@@ -579,7 +582,8 @@ export function TodaySurface({
           day={plan.day} summary={plan.assumedMinutes ? `${plan.budgetBasis} · 调整今日安排` : '调整今日安排'}
           locks={locks} exams={examRules} tasksById={tasksById}
           adjustableEntries={[...openEntries.filter(e => !e.isProtected), ...manualItems]}
-          alternateChoices={alternateChoices} planActions={plan.actions} locked={locked}
+          alternateChoices={alternateChoices}
+          planActions={signoffVisible ? plan.actions.filter(a => a !== 'rest') : plan.actions} locked={locked}
           defaultOpen={new URLSearchParams(location.search).has('adjust')} onApplyRule={applyRule}
         />
       )}

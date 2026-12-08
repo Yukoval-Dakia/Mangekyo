@@ -47,20 +47,13 @@ export function verbalizeRecapForTts(raw: string): string {
 
 export function buildFallbackPocketItems(data: ExamTaperCardData): readonly PocketCardRow[] {
   const topics = [...new Set([...data.pocketTopics, ...data.stableTopics].map(t => t.trim()).filter(Boolean))];
-  if (topics.length) {
-    return topics.slice(0, 6).map((topic, i) => ({
-      code: `PK-${String(i + 1).padStart(2, '0')}`,
-      topic,
-      detail: data.pocketTopics.includes(topic)
-        ? `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`
-        : `用自己的话回想一个你已经掌握的要点：${topic}。`,
-    }));
-  }
-  return [
-    { code: 'PK-01', topic: '读题圈条件与单位', detail: '读完题先圈条件和单位。' },
-    { code: 'PK-02', topic: '作图坐标与标号', detail: '作图先检查坐标、方向与标号。' },
-    { code: 'PK-03', topic: '答题位置与结果核对', detail: '留一点时间核对答题位置和结果。' },
-  ];
+  return topics.slice(0, 6).map((topic, i) => ({
+    code: `PK-${String(i + 1).padStart(2, '0')}`,
+    topic,
+    detail: data.pocketTopics.includes(topic)
+      ? `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`
+      : `用自己的话回想一个你已经掌握的要点：${topic}。`,
+  }));
 }
 
 export async function reconcilePocketCard(marks: readonly PocketCardMarkPayload[], reqId = submissionId()): Promise<PocketReconcileReceipt> {
@@ -81,10 +74,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
   const [reconcileStatus, setReconcileStatus] = useState('');
   const stopTimer = useRef<number | undefined>(undefined);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const notes = [
-    ...data.pocketTopics.map(topic => `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`),
-    '读完题先圈条件和单位。', '作图先检查坐标、方向与标号。', '留一点时间核对答题位置和结果。',
-  ].slice(0, 3);
+  const notes = data.pocketTopics.map(topic => `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`).slice(0, 3);
   const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...notes];
 
   useEffect(() => setPocketRows(buildFallbackPocketItems(data)), [data]);
@@ -158,20 +148,22 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
           <>
             <h3>已经掌握的内容</h3>
             {data.stableTopics.length ? <ul>{data.stableTopics.map(t => <li key={t}>{t}</li>)}</ul> : <p className="tv2-focus-why">可以只回看下面这张卡。</p>}
-            <details>
-              <summary>5 分钟口语串讲</summary>
-              <p className="tv2-focus-why">听完后用自己的话复述要点，整段留约 5 分钟。</p>
-              <ol>{recap.map(text => <li key={text}>{text}</li>)}</ol>
-              <Button variant="tonal" onClick={speak}>{speaking ? '停止朗读' : '云端语音朗读'}</Button>
-              {audioStatus && <p role="status">{audioStatus}</p>}
-            </details>
+            {recap.length > 0 && (
+              <details>
+                <summary>5 分钟口语串讲</summary>
+                <p className="tv2-focus-why">听完后用自己的话复述要点，整段留约 5 分钟。</p>
+                <ol>{recap.map(text => <li key={text}>{text}</li>)}</ol>
+                <Button variant="tonal" onClick={speak}>{speaking ? '停止朗读' : '云端语音朗读'}</Button>
+                {audioStatus && <p role="status">{audioStatus}</p>}
+              </details>
+            )}
           </>
         )}
       </SurfaceCard>
       {data.stage !== 'exam_day' && (
         <SurfaceCard as="section" tone="lowest" className="tv2-focus">
           <h2>考前口袋防雷卡</h2>
-          <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>
+          {notes.length > 0 && <ol>{notes.map(text => <li key={text}>{text}</li>)}</ol>}
           <div className="tv2-focus-actions">
             <Button variant="tonal" onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
             <Button variant="outlined" onClick={() => void toggleReconcile()}>{reconcileOpen ? '收起口袋卡核销' : '拍回/勾选口袋卡核销'}</Button>

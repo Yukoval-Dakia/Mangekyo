@@ -188,7 +188,7 @@ export function openOrganizer(
       const graphSources = collectGraphConceptSources(flowSnap);
       const weakTopics = graphSources.filter(c => c.retrievability === null || c.retrievability < 0.7)
         .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
-      return { day, ...signals, weakTopics, policy: deriveExamTaper(rules, day), graphSources };
+      return { day, ...settings, ...signals, weakTopics, policy: deriveExamTaper(rules, day), graphSources };
     });
     if (!policy || policy.stage === 'exam_day') return offline;
     const p = await organizerApi.today(params).catch(() => null);
