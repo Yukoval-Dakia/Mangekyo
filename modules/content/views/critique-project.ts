@@ -95,21 +95,12 @@ export type DraftRevisionDiff = {
 export type RewriteGuardResult = { readonly allowed: boolean; readonly ratio: number; readonly reason?: string };
 
 const FULL_REWRITE_MARKERS = [
-  '以下是为您重写',
-  '修改后的完整版本',
-  '完整改写稿',
-  'here is the rewritten',
-  'full rewritten version',
+  '以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten', 'full rewritten version',
 ] as const;
 const trimmed = (value: unknown, label: string) => text(value, label).trim();
 const trimmedList = (items: readonly unknown[], label: string) => items.map(item => trimmed(item, label));
 const normalizeTokens = (input: string) =>
-  input
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  input.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
 
 export const isStudioProjectExcludedFromCognition = (fact: { readonly type?: string; readonly value?: unknown }): boolean =>
   fact.type === studioProjectType || (isPlainObject(fact.value) && fact.value.excludeFromCognition === true);
@@ -336,14 +327,18 @@ export function recordVoiceHabit(
   return [...existing.filter(item => item.id !== entry.id), entry];
 }
 
+const KIND_LABELS: Record<StudioProjectKind, string> = { essay: '作文与论述', code: '编程项目', research: '研究报告', project: '综合作品' };
+const STAGE_LABELS: Record<StudioStage, string> = { brief: '开题简报', spine: '已定主干', draft: '正文打磨' };
+const LAYER_LABELS: Record<CritiqueLayer, string> = { macro: '结构', meso: '段落', micro: '字句' };
+
 export function buildStudioSummaryMarkdown(project: StudioProject): string {
   const latest = project.drafts.at(-1);
   return [
-    `### ${project.title} (${project.kind})`,
-    `- 阶段：\`${project.stage}\` · 版本数：${project.drafts.length} · 认知隔离：零污染`,
+    `### ${project.title} · ${KIND_LABELS[project.kind] ?? '作品'}`,
+    `- 阶段：${STAGE_LABELS[project.stage] ?? project.stage} · 已保存 ${project.drafts.length} 版 · 独立创作，不计入复习考核`,
     `- 目标：${project.brief.goal}`,
-    project.spine ? `- **v0-spine (pinned)**：${project.spine.thesisOrGoal}` : '',
-    latest?.annotations.length ? `- 最近一层红笔（${latest.critiqueLayer ?? 'macro'}）：${latest.annotations.length} 处锚点` : '',
+    project.spine ? `- **已定主干**：${project.spine.thesisOrGoal}` : '',
+    latest?.annotations.length ? `- 最近一层红笔（${LAYER_LABELS[latest.critiqueLayer ?? 'macro']}）：${latest.annotations.length} 处锚点` : '',
   ]
     .filter(Boolean)
     .join('\n');

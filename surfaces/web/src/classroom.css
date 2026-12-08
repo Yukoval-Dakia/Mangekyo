@@ -142,16 +142,6 @@
   .smt-honesty-note { font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.5; }
   .m3-sheet.smt-drawer { --drawer-width: 620px; }
   .smt-editor { display: grid; gap: 16px; padding: 0; margin: 0; border: 0; min-width: 0; }
-  .smt-undo-btn, .smt-ghost-btn, .smt-step-ctrl-btn, .smt-add-btn {
-    border: 1px solid var(--outline-variant); border-radius: var(--shape-full); background: var(--surface-container-lowest);
-    color: var(--on-surface); min-height: 36px; padding: 0 12px; font-size: var(--type-meta); font-weight: 640; cursor: pointer;
-  }
-  .smt-undo-btn, .smt-ghost-btn { color: var(--primary); }
-  .smt-add-btn {
-    border-color: var(--primary); background: var(--secondary-container); color: var(--on-secondary-container); min-height: 40px;
-  }
-  .smt-step-ctrl-btn.is-danger { color: var(--error); }
-  .smt-step-ctrl-btn:disabled { opacity: 0.42; cursor: default; }
   .smt-status-note {
     padding: 9px 12px; border-radius: var(--shape-md); background: var(--surface-container); font-size: var(--type-body-sm);
   }
@@ -160,11 +150,6 @@
     width: 100%; text-align: left; display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--shape-lg);
     border: 1px solid var(--outline-variant); background: var(--surface-container-lowest); color: var(--on-surface); min-width: 0;
   }
-  .smt-count-pill, .smt-step-index {
-    display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--shape-full);
-    background: var(--surface-container-high); color: var(--on-surface-variant); font-size: 11.5px; font-weight: 650; white-space: nowrap;
-  }
-  .smt-step-index { background: var(--secondary-container); color: var(--on-secondary-container); }
   .smt-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .smt-step-fields { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 8px; }
   .smt-field { display: grid; gap: 5px; font-size: var(--type-meta); font-weight: 640; color: var(--on-surface-variant); min-width: 0; }
@@ -178,11 +163,7 @@
   .smt-add-select-label { flex: 1 1 200px; min-width: 0; }
   .smt-step-controls { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; flex-wrap: wrap; }
   .smt-steps-list { list-style: none; padding: 0; margin: 0; }
-  .smt-validation-box {
-    display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--shape-md);
-    background: var(--error-container); color: var(--on-error-container); font-size: var(--type-body-sm);
-  }
-  .smt-validation-box ul { margin: 0; padding-inline-start: 18px; display: grid; gap: 4px; }
+  .smt-validation-list { margin: 6px 0 0; padding-inline-start: 18px; display: grid; gap: 4px; }
   .smt-checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-meta); cursor: pointer; }
   .smt-checkbox input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); }
 
@@ -282,15 +263,6 @@
   .classroom-focus-pill button { border: 0; background: transparent; color: inherit; font-size: 16px; cursor: pointer; line-height: 1; }
   .classroom-copilot-messages { overflow-y: auto; display: grid; gap: 10px; align-content: start; padding-right: 4px; }
   .classroom-copilot-empty { margin: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.6; }
-  .classroom-copilot-turn { display: grid; gap: 6px; }
-  .classroom-copilot-user, .classroom-copilot-assistant {
-    padding: 8px 12px; border-radius: var(--shape-lg); font-size: var(--type-body-sm);
-  }
-  .classroom-copilot-user { justify-self: end; max-width: 92%; background: var(--primary-container); color: var(--on-primary-container); }
-  .classroom-copilot-assistant {
-    display: grid; gap: 6px; background: var(--surface-container-lowest);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 70%, transparent);
-  }
   .classroom-copilot-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
   @media (max-width: 879px) {
@@ -302,8 +274,7 @@
     .classroom-stage { grid-template-columns: minmax(0, 47.5rem) minmax(210px, 250px); gap: 20px 26px; align-items: start; }
   }
   @media (pointer: coarse), (max-width: 767px) {
-    .classroom-outline-pill, .classroom-choice-btn, .classroom-tool-trigger, .classroom-duration-select,
-    .smt-undo-btn, .smt-ghost-btn, .smt-step-ctrl-btn { min-height: 44px; }
+    .classroom-outline-pill, .classroom-choice-btn, .classroom-tool-trigger, .classroom-duration-select { min-height: 44px; }
     .classroom-focus-pill button { min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; }
   }
   @media (max-width: 767px) {

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import MathText from '../math-text';
-import { ArtifactView } from '../presentation/ArtifactView';
 import { Banner, Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
 import './studio-critique.css';
 
@@ -178,7 +177,7 @@ export function StudioCritiqueSurface() {
                   </Button>
                   {active.latestDiff && <span className="sc-muted">{active.latestDiff.summary}</span>}
                 </div>
-                <ArtifactView view={{ fallback: active.spine?.thesisOrGoal ?? active.brief.goal }} mount={null} onAction={() => {}} />
+                <p className="sc-muted">当前主线：{active.spine?.thesisOrGoal ?? active.brief.goal}</p>
               </>
             ) : (
               <p className="sc-muted">尚未开启作品，点上方「新建作品」从半页开题简报起步。</p>

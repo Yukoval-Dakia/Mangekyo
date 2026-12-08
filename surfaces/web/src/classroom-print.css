@@ -6,48 +6,26 @@
 
 .classroom-print-bar, .classroom-print-actions { display: flex; align-items: center; flex-wrap: wrap; }
 .classroom-print-bar { justify-content: space-between; gap: 10px 14px; margin-bottom: 14px; }
-.classroom-print-actions { gap: 10px;
-}
-.classroom-print-actions p[role="alert"] {
-  margin: 0;
-  font-size: var(--type-meta);
-  color: var(--error); }
+.classroom-print-actions { gap: 10px; }
+.classroom-print-actions p[role="alert"] { margin: 0; font-size: var(--type-meta); color: var(--error); }
 .classroom-print-filter { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-body-sm); color: var(--on-surface-variant); cursor: pointer; }
 .classroom-print-filter input { width: 16px; height: 16px; accent-color: var(--primary); }
 .classroom-paper-meta, .classroom-paper-status { color: var(--on-surface-variant); font-size: var(--type-body-sm); margin-bottom: 8px; }
-.classroom-print-output { display: none; }
-.classroom-paper > ol { padding-inline-start: 1.8rem;
-}
-.classroom-print-choices {
-  list-style: none;
-  margin: 10px 0 12px;
-  padding: 0;
-  display: grid;
-  gap: 6px;
-}
-.classroom-print-choices li {
-  padding: 6px 10px;
-  border: 1px solid var(--outline-variant);
-  border-radius: var(--shape-sm);
-  break-inside: avoid;
-}
-.classroom-print-choices p,
-.classroom-print-expected p {
-  margin: 0;
-  display: inline;
-}
-.classroom-print-expected {
-  margin: 6px 0; }
+.classroom-paper > ol { padding-inline-start: 1.8rem; }
+.classroom-print-choices { list-style: none; margin: 10px 0 12px; padding: 0; display: grid; gap: 6px; }
+.classroom-print-choices li { padding: 6px 10px; border: 1px solid var(--outline-variant); border-radius: var(--shape-sm); break-inside: avoid; }
+.classroom-print-choices p, .classroom-print-expected p { margin: 0; display: inline; }
+.classroom-print-expected { margin: 6px 0; }
 .classroom-paper .formatted-reply li { padding: 0; break-inside: auto; }
 .classroom-paper .artifact-controls button.primary-button { display: none; }
 .classroom-paper .av-figure { break-inside: avoid; }
 .classroom-paper .artifact-controls { opacity: 1; }
 
 @media print {
-  body:has(.classroom-print-output) :is(.classroom-screen, .classroom-print-bar, .classroom-screen > .classroom-print-bar),
-  body:has(.classroom-print-output) #main-content > :not(.classroom-print-output, :has(.classroom-print-output)),
-  body:has(.classroom-print-output) .product-shell > :not(.shell-body) { display: none !important; }
-  .classroom-print-output { display: block; overflow: visible; }
+  body:has(.classroom-print-screen) .classroom-print-bar,
+  body:has(.classroom-print-screen) #main-content > :not(.classroom-print-screen, :has(.classroom-print-screen)),
+  body:has(.classroom-print-screen) .product-shell > :not(.shell-body) { display: none !important; }
+  .classroom-print-screen .print-paper { padding: 0; border-radius: 0; background: transparent; }
   .classroom-paper > ol > li { break-inside: auto; }
   .classroom-paper h2, .classroom-paper h3 { break-after: avoid; }
 }
