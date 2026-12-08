@@ -3,7 +3,7 @@ import {
   interpolateReactiveText, type AnnotatedTextNodeV2, type ChecklistNodeV2, type CompareTableNodeV2,
   type GraphNodeV2, type MangekyoBridge, type PivotActionsNodeV2, type PlotNodeV2, type PredictGateSpec,
   type SemanticTone, type TimelineNodeV2,
-} from '@mangekyo/contracts/presentation';
+} from '@mangekyo/presentation-runtime';
 import MathText from '../math-text.tsx';
 import { evaluateMathExpr } from './math-expr.ts';
 import {

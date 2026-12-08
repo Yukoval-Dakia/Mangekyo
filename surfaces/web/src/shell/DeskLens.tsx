@@ -1,4 +1,4 @@
-import { stripArtifactAnchors } from '@mangekyo/contracts/presentation';
+import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiFetch, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath, type Session, type Settings, type StudyAttachment, type Turn } from '../api';
 import { builtinPackPath, findBuiltinPack } from '../builtin-packs';

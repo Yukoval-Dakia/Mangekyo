@@ -11,6 +11,7 @@ const DEFAULT_MAX_SHARED_LINES = 2_000;
 const DEFAULT_MAX_WEB_LINES = 48_000;
 const DEFAULT_MAX_WEB_FILE_LINES = 1_650;
 const DEFAULT_MAX_CONTRACTS_LINES = 4_000;
+const DEFAULT_MAX_PRESENTATION_RUNTIME_LINES = 2_000;
 const MAX_CODE_LINE_LENGTH = 220;
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
@@ -30,6 +31,7 @@ const CORE_DML_PATTERN =
 
 const KERNEL_PACKAGE = '@mangekyo/kernel';
 const CONTRACTS_PACKAGE = '@mangekyo/contracts';
+const PRESENTATION_RUNTIME_PACKAGE = '@mangekyo/presentation-runtime';
 const RATCHET_REL_PATH = path.join('scripts', 'ratchet-baselines.json');
 const WORKSPACE_CATEGORIES = ['modules', 'executors', 'runtime', 'surfaces', 'packages'];
 const SEMANTIC_RATCHET_KEYS = [
@@ -61,10 +63,6 @@ const MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES = [
   './views/',
   './blocks/',
 ];
-
-const LEGACY_SHARED_IMPORTS = new Set([
-  'surfaces/shared/presentation/host-authority.ts|../../../modules/activity/views/assessment-values.ts',
-]);
 
 function normalizeRel(relPath) {
   return relPath.split(path.sep).join('/');
@@ -639,7 +637,7 @@ function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
   return typeOnlyAllowed.has(key);
 }
 
-function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames) {
+function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames, presentationRuntimeNames) {
   const relToRoot = normalizeRel(path.relative(rootDir, filePath));
   const violations = [];
   const report = (node, message) => {
@@ -648,7 +646,7 @@ function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames) {
   const webSafeKernelSubpaths = new Set(['presentation-contract', 'sse-parser']);
   const packageViolation = (node, specifier, typeOnly) => {
     const packageName = packageNameOf(specifier);
-    if (contractsNames.has(packageName)) return;
+    if (contractsNames.has(packageName) || presentationRuntimeNames.has(packageName)) return;
     const subpath = subpathOf(specifier, KERNEL_PACKAGE);
     if (packageName === KERNEL_PACKAGE && !webSafeKernelSubpaths.has(subpath) && (!typeOnly || subpath !== '')) {
       report(node, `web may only use a pure type import/export from "${KERNEL_PACKAGE}" (or value imports from web-safe subpaths)`);
@@ -665,7 +663,7 @@ function webBoundaryViolations(filePath, sourceFile, rootDir, contractsNames) {
     if (!specifier.startsWith('.')) return;
     const resolved = path.resolve(path.dirname(filePath), specifier);
     const relParts = normalizeRel(path.relative(rootDir, resolved)).split('/');
-    if (relParts[0] === 'packages' && relParts[1] === 'contracts') return;
+    if (relParts[0] === 'packages' && (relParts[1] === 'contracts' || relParts[1] === 'presentation-runtime')) return;
     if (['modules', 'executors', 'runtime'].includes(relParts[0]) && !legacyWebImportAllowed(relToRoot, specifier, typeOnly)) {
       report(node, `web must not depend directly on "${specifier}"`);
     }
@@ -742,12 +740,15 @@ export async function checkStructure(root) {
   const sharedLimit = lineBudgets.surfacesShared ?? DEFAULT_MAX_SHARED_LINES;
   const webLimit = lineBudgets.surfacesWeb ?? DEFAULT_MAX_WEB_LINES;
   const contractsLimit = lineBudgets.packagesContracts ?? DEFAULT_MAX_CONTRACTS_LINES;
+  const presentationRuntimeLimit = lineBudgets.packagesPresentationRuntime ?? DEFAULT_MAX_PRESENTATION_RUNTIME_LINES;
 
   const stats = {
     kernelFiles: 0,
     kernelLines: 0,
     contractsFiles: 0,
     contractsLines: 0,
+    presentationRuntimeFiles: 0,
+    presentationRuntimeLines: 0,
     moduleFiles: 0,
     executorFiles: 0,
     runtimeFiles: 0,
@@ -787,6 +788,7 @@ export async function checkStructure(root) {
   const packagesDir = path.join(rootDir, 'packages');
   const sharedDir = path.join(surfacesDir, 'shared');
   const contractsDir = path.join(packagesDir, 'contracts');
+  const presentationRuntimeDir = path.join(packagesDir, 'presentation-runtime');
 
   const [moduleDirs, executorDirs, runtimeDirs, surfaceDirs, packageDirs] = await Promise.all([
     listSubdirectories(modulesDir),
@@ -818,14 +820,16 @@ export async function checkStructure(root) {
     }
   }
 
-  const [runtimeNames, surfaceNames, kernelPackageName, contractsPackageName] = await Promise.all([
+  const [runtimeNames, surfaceNames, kernelPackageName, contractsPackageName, presentationRuntimePackageName] = await Promise.all([
     workspacePackageNames(runtimeDir),
     workspacePackageNames(surfacesDir),
     readPackageName(kernelDir),
     readPackageName(contractsDir),
+    readPackageName(presentationRuntimeDir),
   ]);
   const kernelNames = new Set([KERNEL_PACKAGE, kernelPackageName].filter(Boolean));
   const contractsNames = new Set([CONTRACTS_PACKAGE, contractsPackageName].filter(Boolean));
+  const presentationRuntimeNames = new Set([PRESENTATION_RUNTIME_PACKAGE, presentationRuntimePackageName].filter(Boolean));
 
   const modulePackages = new Map();
   const modulePackageNames = new Map();
@@ -849,6 +853,14 @@ export async function checkStructure(root) {
   }
   if (await fileExists(contractsDir)) {
     groups.push({ dir: contractsDir, kind: 'contracts', name: 'contracts', label: 'packages/contracts/' });
+  }
+  if (await fileExists(presentationRuntimeDir)) {
+    groups.push({
+      dir: presentationRuntimeDir,
+      kind: 'presentationRuntime',
+      name: 'presentation-runtime',
+      label: 'packages/presentation-runtime/',
+    });
   }
   for (const { dir, name } of moduleDirs) {
     groups.push({ dir, kind: 'module', name, label: `modules/${name}/`, packageName: modulePackages.get(name) });
@@ -907,15 +919,15 @@ export async function checkStructure(root) {
       const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKindFor(file));
       const { specifiers, dynamicUnknown } = scanSpecifiers(sourceFile);
 
-      if ((group.kind === 'module' || group.kind === 'contracts') && dynamicUnknown > 0) {
+      if ((group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') && dynamicUnknown > 0) {
         violations.push(
           `${relToRoot}: ${dynamicUnknown} dynamic import/require call(s) with non-literal specifier; ${group.kind} must use static literal specifiers`,
         );
       }
-      if (group.kind === 'module' || group.kind === 'contracts') {
+      if (group.kind === 'module' || group.kind === 'contracts' || group.kind === 'presentationRuntime') {
         for (const v of findForbiddenRuntimeAccess(relToRoot, sourceFile)) violations.push(v);
       }
-      if (['kernel', 'contracts', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
+      if (['kernel', 'contracts', 'presentationRuntime', 'module', 'executor', 'runtime', 'shared'].includes(group.kind)) {
         for (const v of findPackedExecutableStatements(relToRoot, sourceFile)) violations.push(v);
         semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
       }
@@ -945,6 +957,7 @@ export async function checkStructure(root) {
           groupDir: group.dir,
           kernelNames,
           contractsNames,
+          presentationRuntimeNames,
           modulePackageNames,
           executorPackageNames,
           runtimeNames,
@@ -963,6 +976,11 @@ export async function checkStructure(root) {
       stats.contractsLines = totalLines;
       if (totalLines > contractsLimit) {
         violations.push(`packages/contracts/ total ${totalLines} lines exceeds ceiling ${contractsLimit}`);
+      }
+    } else if (group.kind === 'presentationRuntime') {
+      stats.presentationRuntimeLines = totalLines;
+      if (totalLines > presentationRuntimeLimit) {
+        violations.push(`packages/presentation-runtime/ total ${totalLines} lines exceeds ceiling ${presentationRuntimeLimit}`);
       }
     } else if (group.kind === 'module') {
       stats.moduleLines[group.name] = totalLines;
@@ -1015,7 +1033,7 @@ export async function checkStructure(root) {
         violations.push(v);
       }
       semanticHits.overlongCodeLines.push(...findOverlongCodeLines(relToRoot, sourceFile, source));
-      for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames)) {
+      for (const v of webBoundaryViolations(file, sourceFile, rootDir, contractsNames, presentationRuntimeNames)) {
         violations.push(v);
       }
       semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
@@ -1058,6 +1076,7 @@ function checkImport({
   groupDir,
   kernelNames,
   contractsNames,
+  presentationRuntimeNames,
   modulePackageNames,
   executorPackageNames,
   runtimeNames,
@@ -1075,6 +1094,14 @@ function checkImport({
       const insideOwn = groupDir && resolved.startsWith(groupDir + path.sep);
       if (insideOwn) return null;
       return `packages/contracts must be zero-dependency and stay inside packages/contracts; got "${specifier}"`;
+    }
+    if (kind === 'presentationRuntime') {
+      const insideOwn = groupDir && resolved.startsWith(groupDir + path.sep);
+      if (insideOwn) return null;
+      if (relParts[0] === 'packages' && relParts[1] === 'contracts') {
+        return `packages/presentation-runtime must import contracts via package specifier "${CONTRACTS_PACKAGE}"; got relative "${specifier}"`;
+      }
+      return `packages/presentation-runtime may only depend on "${CONTRACTS_PACKAGE}" and stay inside packages/presentation-runtime; got "${specifier}"`;
     }
     if (relParts[0] === 'runtime' && kind !== 'runtime') {
       return `${kind} must not depend on runtime; got "${specifier}"`;
@@ -1094,6 +1121,9 @@ function checkImport({
       if (relParts[0] === 'packages' && relParts[1] === 'contracts') {
         return `module must import contracts via package specifier "${CONTRACTS_PACKAGE}"; got relative "${specifier}"`;
       }
+      if (relParts[0] === 'packages' && relParts[1] === 'presentation-runtime') {
+        return `module must import presentation runtime via package specifier "${PRESENTATION_RUNTIME_PACKAGE}"; got relative "${specifier}"`;
+      }
       if (relParts[0] === 'modules' && relParts.length >= 3) {
         return `module must not use relative imports across module boundaries; use the target module's package "./facts/*", "./slots/*", or "./views/*" export instead: "${specifier}"`;
       }
@@ -1107,6 +1137,9 @@ function checkImport({
     }
     if (kind === 'kernel') {
       if (relParts[0] === 'packages' && relParts[1] === 'contracts') return null;
+      if (relParts[0] === 'packages' && relParts[1] === 'presentation-runtime') {
+        return `kernel must not depend on packages/presentation-runtime; got "${specifier}"`;
+      }
       if (relParts[0] === 'modules' || relParts[0] === 'executors' || relParts[0] === 'surfaces') {
         return `kernel must not depend on modules, executors, or surfaces; got "${specifier}"`;
       }
@@ -1118,26 +1151,27 @@ function checkImport({
       if (relParts[0] === 'packages' && relParts[1] === 'contracts') {
         return `executor must import contracts via package specifier "${CONTRACTS_PACKAGE}"; got relative "${specifier}"`;
       }
+      if (relParts[0] === 'packages' && relParts[1] === 'presentation-runtime') {
+        return `executor must import presentation runtime via package specifier "${PRESENTATION_RUNTIME_PACKAGE}"; got relative "${specifier}"`;
+      }
       if (relParts[0] === 'modules' || relParts[0] === 'executors' || relParts[0] === 'surfaces') {
         return `executors may only depend on kernel and contracts; got "${specifier}"`;
       }
       return `executor relative import must stay inside its own package; got "${specifier}"`;
     }
     if (kind === 'shared') {
-      const relFrom = normalizeRel(path.relative(rootDir, fromFile));
       if (
         (relParts[0] === 'surfaces' && relParts[1] === 'shared') ||
         relParts[0] === 'kernel' ||
-        (relParts[0] === 'packages' && relParts[1] === 'contracts')
+        (relParts[0] === 'packages' && (relParts[1] === 'contracts' || relParts[1] === 'presentation-runtime'))
       ) {
         return null;
       }
-      if (relParts[0] === 'modules' && LEGACY_SHARED_IMPORTS.has(`${relFrom}|${specifier}`)) return null;
       if (relParts[0] === 'surfaces') return `shared must not depend on other surfaces; got "${specifier}"`;
       if (['modules', 'executors', 'scripts', 'docs'].includes(relParts[0])) {
         return `shared must not depend on "${relParts[0]}"; got "${specifier}"`;
       }
-      return `shared relative import must stay inside surfaces/shared, kernel, or packages/contracts; got "${specifier}"`;
+      return `shared relative import must stay inside surfaces/shared, kernel, or packages/{contracts,presentation-runtime}; got "${specifier}"`;
     }
     return null;
   }
@@ -1148,7 +1182,17 @@ function checkImport({
   if (kind === 'contracts') {
     return `packages/contracts must be zero-dependency; got "${specifier}"`;
   }
+  if (kind === 'presentationRuntime') {
+    if (contractsNames.has(packageName)) return null;
+    return `packages/presentation-runtime may only depend on "${CONTRACTS_PACKAGE}"; got "${specifier}"`;
+  }
   if (contractsNames.has(packageName)) {
+    return null;
+  }
+  if (presentationRuntimeNames.has(packageName)) {
+    if (kind === 'kernel') {
+      return `kernel must not depend on "${PRESENTATION_RUNTIME_PACKAGE}"; got "${specifier}"`;
+    }
     return null;
   }
   if (kind !== 'runtime' && (runtimeNames.has(packageName) || packageName.startsWith('@mangekyo/runtime-'))) {
@@ -1262,6 +1306,8 @@ export async function updateRatchetBaselines(root) {
       }
     };
     shrinkScalar('kernel', stats.kernelLines);
+    shrinkScalar('packagesContracts', stats.contractsLines);
+    shrinkScalar('packagesPresentationRuntime', stats.presentationRuntimeLines);
     shrinkScalar('runtimeTotal', stats.runtimeLines);
     shrinkScalar('surfacesShared', stats.sharedLines);
     shrinkScalar('surfacesWeb', stats.webLines);
@@ -1346,6 +1392,7 @@ async function main() {
     console.log(
       `check-structure: OK (${result.stats.kernelFiles} kernel / ${result.stats.kernelLines}L, ` +
       `${result.stats.contractsFiles} contracts / ${result.stats.contractsLines}L, ` +
+      `${result.stats.presentationRuntimeFiles} presentation-runtime / ${result.stats.presentationRuntimeLines}L, ` +
       `${result.stats.moduleFiles} module files, ${result.stats.executorFiles} executor files, ` +
       `${result.stats.runtimeFiles} runtime / ${result.stats.runtimeLines}L merged, ` +
       `${result.stats.sharedFiles} shared / ${result.stats.sharedLines}L, ` +

@@ -2,7 +2,7 @@ import { cleanBody, cleanText, isRecord, stringList, whitelistedIds, type Struct
 import {
   AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill, type AuthoringUsage, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
-import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/kernel';
+import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
 import { numericAnswerValue } from '../python-ast-check.ts';
 import { verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier } from './question-verifier-skill.ts';

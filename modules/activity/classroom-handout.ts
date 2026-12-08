@@ -1,7 +1,5 @@
-import {
-  factId, normalizeArtifact, stableId, verifyArtifactSecurityAndBindings,
-  type FactId, type Json, type JsonObject, type Revision,
-} from '@mangekyo/kernel';
+import { factId, stableId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
+import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import type { HelpExposureEvent } from './help-exposure-values.ts';

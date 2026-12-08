@@ -8,7 +8,8 @@ import { buildCompanionSpecs, buildCompanionTurnMessages } from './companion-too
 import { learningHostDefinitions } from './learning-tools.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
-import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1, type ModelCompetitionOutputV1 } from '@mangekyo/kernel';
+import type { ModelCompetitionOutputV1 } from '@mangekyo/kernel';
+import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
 import {
   classroomExplanationCraftGuidance, companionGenerativeUiGuidance, FEYNMAN_REBUTTAL_PHASES,

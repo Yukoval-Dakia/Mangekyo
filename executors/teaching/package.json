@@ -5,6 +5,7 @@
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*",
     "@mangekyo/executor-code-sandbox": "workspace:*",
     "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",

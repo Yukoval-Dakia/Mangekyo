@@ -1,4 +1,4 @@
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/contracts/micro-canvas-kit';
+import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import { cleanText, isRecord, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 

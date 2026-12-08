@@ -1,0 +1,18 @@
+{
+  "name": "@mangekyo/presentation-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mangekyo/contracts": "workspace:*"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./validator": "./validator.ts",
+    "./normalize": "./normalize.ts",
+    "./reactive": "./reactive.ts",
+    "./streaming": "./streaming.ts",
+    "./interleave": "./interleave.ts",
+    "./micro-canvas-kit": "./micro-canvas-kit.ts"
+  }
+}

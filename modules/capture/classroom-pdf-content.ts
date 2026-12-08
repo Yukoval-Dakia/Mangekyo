@@ -1,4 +1,4 @@
-import { isRecord, validateArtifact, type Artifact, type ViewNode } from '@mangekyo/kernel';
+import { isRecord, validateArtifact, type Artifact, type ViewNode } from '@mangekyo/presentation-runtime';
 import type { PdfContent, PdfDiagram, PdfPrintPiece } from './anchored-pdf.ts';
 
 type PrintSnapshot = {

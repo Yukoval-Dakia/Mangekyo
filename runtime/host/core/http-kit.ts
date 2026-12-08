@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
-import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/contracts/micro-canvas-kit';
+import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import {
   createLearnerHost, DurableJobFailure, LifecycleError,
   type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction,

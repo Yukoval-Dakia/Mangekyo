@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitInterleavedTurn, stripArtifactAnchors } from '../../../packages/contracts/presentation.ts';
+import { splitInterleavedTurn, stripArtifactAnchors } from '../../../packages/presentation-runtime/interleave.ts';
 import {
   artifactRequiresSubmission,
   compileArtifact,

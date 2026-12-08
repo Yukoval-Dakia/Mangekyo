@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/contracts/micro-canvas-kit';
+import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { PlaybookSkillInput } from '@mangekyo/contracts/skill-spec';
 import { estimateTokens, SkillRegistry } from '@mangekyo/executor-agent-platform';
 import type { StudyMethodTemplateWire } from '@mangekyo/kernel';

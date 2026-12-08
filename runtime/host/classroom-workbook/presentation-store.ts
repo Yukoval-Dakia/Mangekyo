@@ -261,7 +261,7 @@ export async function actOnArtifact(db: k.Db, session: string, raw: Record<strin
     if (action.intent === 'submit' && action.trace.omitted) throw conflict('操作轨迹不完整。');
     const stateRev = mount.stateRev + 1;
     const id = k.stableId('artifact-action', mountId, String(stateRev));
-    const submission = action.intent === 'submit' ? projectArtifactSubmission(mountId, snapshot.view, id, action, release) : undefined;
+    const submission = action.intent === 'submit' ? projectArtifactSubmission(mountId, snapshot.view, id, action, assessmentSubmission, release) : undefined;
     if (action.intent === 'submit' && !submission) throw conflict('提交动作未声明。');
     const data = {
       stateRev, mountId, sessionId: session, turnId: mount.turnId, requestId, action: { ...action },

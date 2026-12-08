@@ -1,4 +1,4 @@
-import { stripArtifactAnchors } from '@mangekyo/contracts/presentation';
+import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
 import { useEffect, useMemo, useState } from 'react';
 import { api, isCarePauseTurn, sessionPath, type Session } from './api';
 import type { Classroom, ClassroomStep } from './classroom-contract';
