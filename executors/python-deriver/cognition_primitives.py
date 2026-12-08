@@ -462,14 +462,26 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
     independent_obs, seen_identities = [], {}
     assisted_by_kc, axis_events_seen = defaultdict(list), defaultdict(list)
     high_conf_errors_by_kc, anomalies_by_stage = defaultdict(set), defaultdict(set)
-    lucky_guess_refs, all_event_kcs = set(), set()
+    lucky_guess_refs, all_event_kcs, rebuttal_events = set(), set(), []
+    rebuttal_kinds_valid = ("lucky_guess", "execution_slip", "feel_shaky", "feel_solid_verify")
 
-    def record_anomalies(outcome, confidence, error_stage, is_independent, kcs, ev_ref):
-        if outcome == "incorrect" and confidence is not None and confidence >= 0.8:
+    def extract_rebuttal_kinds(claim_ids):
+        found = []
+        for cid in claim_ids:
+            if isinstance(cid, str) and cid.startswith("rebuttal:"):
+                parts = cid.split(":", 2)
+                if len(parts) >= 2 and parts[1] in rebuttal_kinds_valid and parts[1] not in found:
+                    found.append(parts[1])
+        return found
+
+    def record_anomalies(outcome, confidence, error_stage, is_independent, kcs, ev_ref, reb_kinds=()):
+        if outcome == "incorrect" and confidence is not None and confidence >= 0.8 and "execution_slip" not in reb_kinds:
             anomalies_by_stage[error_stage].add(ev_ref)
             for kc in kcs:
                 high_conf_errors_by_kc[kc].add(ev_ref)
-        if is_independent and outcome == "correct" and confidence is not None and 0.0 <= confidence <= 0.35:
+        if is_independent and outcome == "correct" and (
+            (confidence is not None and 0.0 <= confidence <= 0.35) or "lucky_guess" in reb_kinds
+        ):
             lucky_guess_refs.add(ev_ref)
 
     def mark_seen(kcs, axes, novelty, at_days, ev_ref, is_indep):
@@ -504,11 +516,21 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         raw_dur = event.get("effective_duration_ms")
         eff_dur_ms = float(raw_dur) if _is_finite_num(raw_dur) and raw_dur >= 0.0 else None
         claim_ids = event.get("claim_ids") or ()
+        reb_kinds = extract_rebuttal_kinds(claim_ids)
+        if reb_kinds and event.get("outcome") == "unknown" and not event.get("criteria"):
+            concepts_reb = sorted(set(event.get("concept_ids") or ()))
+            if concepts_reb:
+                all_event_kcs.update(concepts_reb)
+                for rk in reb_kinds:
+                    rebuttal_events.append((at_days, ev_ref, rk, concepts_reb))
+            continue
         is_ref_peek = bool(is_independent and (event.get("method") == "reference_peek" or "signal:reference_peek" in claim_ids))
         base_obs = {
             "at_days": at_days, "source_key": source_key, "novelty": novelty, "axes": axes,
             "item_model": item_model, "fact_ref": fact_ref, "ev_ref": ev_ref, "help_level": help_level,
             "confidence": confidence, "effective_duration_ms": eff_dur_ms, "reference_peek": is_ref_peek,
+            "rebuttal_lucky_guess": "lucky_guess" in reb_kinds,
+            "rebuttal_execution_slip": "execution_slip" in reb_kinds,
         }
 
         criteria = event.get("criteria")
@@ -563,7 +585,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
                     y = _clamp(float(earned) / float(maximum), 0.0, 1.0)
                 else:
                     y = 1.0 if outcome == "correct" else (0.5 if outcome == "partial" else 0.0)
-                record_anomalies(outcome, confidence, error_stage, is_independent, kcs, ev_ref)
+                record_anomalies(outcome, confidence, error_stage, is_independent, kcs, ev_ref, reb_kinds)
                 push_obs(
                     (source_key, cid, norm_links, axes, novelty),
                     (at_days, y, sn, fire_eligible_score, outcome, help_level, error_stage, item_model, interaction),
@@ -580,7 +602,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         concepts = sorted(set(event["concept_ids"]))
         mark_seen(concepts, axes, novelty, at_days, ev_ref, is_independent)
         outcome, error_stage = event["outcome"], event.get("error_stage")
-        record_anomalies(outcome, confidence, error_stage, is_independent, concepts, ev_ref)
+        record_anomalies(outcome, confidence, error_stage, is_independent, concepts, ev_ref, reb_kinds)
         if outcome not in ("correct", "incorrect", "partial") or len(concepts) != 1 or event.get("attribution_status") == "unknown":
             continue
         score_norm = event.get("score_norm")
@@ -602,10 +624,12 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
     independent_obs.sort(key=lambda o: (
         o["at_days"], o["source_key"], o["criterion_id"], tuple(a or "" for a in o["axes"]), o["novelty"],
     ))
+    rebuttal_events.sort(key=lambda r: (r[0], r[1], r[2]))
     return {
         "independent_obs": independent_obs, "assisted_by_kc": assisted_by_kc,
         "high_conf_errors_by_kc": high_conf_errors_by_kc, "lucky_guess_refs": lucky_guess_refs,
         "anomalies_by_stage": anomalies_by_stage, "axis_events_seen": axis_events_seen, "all_event_kcs": all_event_kcs,
+        "rebuttal_events": rebuttal_events,
     }
 
 

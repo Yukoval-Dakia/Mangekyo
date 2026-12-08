@@ -42,6 +42,8 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     postOne('/api/memory/preferences/:ulid', (id, input) =>
       memoryNetwork.mutatePreference(input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise', { ...input, id }),
     );
+    post('/api/memory/rebuttals', input => memoryNetwork.declareCognitiveRebuttal(input));
+    postOne('/api/memory/rebuttals/:ulid/undo', (id, input) => memoryNetwork.undoCognitiveRebuttal(id, input));
     const personaId = factId(stableId('companion-persona', studioLearner));
     const readPersona = () => studioHost(db).snapshot(async tx => {
       const fact = await openClaimFact(tx, personaId, 'storage');

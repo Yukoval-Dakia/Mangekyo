@@ -122,6 +122,7 @@ class CausalCognitiveState:
         self.lapse_streak, self.hc_clear_streak = defaultdict(int), defaultdict(int)
         self.error_stage_counts = defaultdict(lambda: defaultdict(int))
         self.direct_observed, self.active_hc_error_kcs = set(), set()
+        self.slip_rebutted_kcs, self.unrebutted_miss_kcs, self.verify_intent_kcs = set(), set(), set()
 
         # Global learner causal intercept & FIRe prior credit for unobserved prerequisites
         self.stu_mu, self.stu_var = 0.0, STU_PRIOR_VAR
@@ -221,10 +222,16 @@ class CausalCognitiveState:
 
         is_miss = y < 0.5 or obs.get("outcome") == "incorrect"
         is_ref_peek = bool(obs.get("reference_peek"))
+        is_reb_guess = bool(obs.get("rebuttal_lucky_guess")) and not is_miss
+        is_reb_slip = bool(obs.get("rebuttal_execution_slip")) and is_miss
         eff_dur_ms = obs.get("effective_duration_ms")
         err_stage = obs.get("error_stage")
         err_loss = ERROR_LOSS.get(err_stage, 1.0) if is_miss else 1.0
+        if is_reb_slip:
+            err_loss = min(err_loss, 0.25)
         w_conf = _confidence_weight(obs)
+        if is_reb_guess:
+            w_conf = min(w_conf, 0.25)
         w_nov = NOVELTY[novelty]
         phi_eff = w_nov * err_loss * w_conf
 
@@ -232,7 +239,7 @@ class CausalCognitiveState:
         fisher = 1.0 / max(1e-4, p_phys * (1.0 - p_phys))
         err_sig = y - p_phys
         denom_ekf = 1.0 + fsum(pred_var[kc] * j_c * j_c * fisher * phi_eff for kc, j_c in jacs)
-        learn_delta = (EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL
+        learn_delta = 0.0 if is_reb_guess else ((EKF_LEARN_PASS * w_nov) if y >= 0.5 else EKF_LEARN_FAIL)
         if is_ref_peek and y >= 0.5:
             learn_delta *= 0.45
 
@@ -262,16 +269,19 @@ class CausalCognitiveState:
             self.prev_mu[kc] = self.mu[kc]
             ekf_step = (k_gain * max(0.0, err_sig)) if (is_ref_peek and y >= 0.5) else (k_gain * err_sig)
             self.mu[kc] = _clamp(self.mu[kc] + ekf_step + learn_delta * w, -5.5, 5.5)
-            self.var[kc] = _clamp(v_p * (1.0 - info_c / max(EPS, denom_ekf)), EKF_VAR_MIN, EKF_VAR_MAX)
+            post_var = v_p * (1.0 - info_c / max(EPS, denom_ekf))
+            if is_reb_guess:
+                post_var += 0.35
+            self.var[kc] = _clamp(post_var, EKF_VAR_MIN, EKF_VAR_MAX)
 
             # Continuous ln(RT) fluency modulation for declarative memory_discrimination passes
-            # Too-fast (<500ms) or lucky-guess (confidence <= 0.35) passes NEVER get an ln(RT) fluency bonus
+            # Too-fast (<500ms) or lucky-guess (confidence <= 0.35 or learner rebuttal) passes NEVER get an ln(RT) fluency bonus
             is_too_fast = eff_dur_ms is not None and eff_dur_ms < FIRE_MIN_DURATION_MS
-            is_lucky_guess = y >= 0.5 and conf is not None and 0.0 <= conf <= 0.35
-            rt_mult = 1.0
+            is_lucky_guess = is_reb_guess or (y >= 0.5 and conf is not None and 0.0 <= conf <= 0.35)
+            rt_mult = 0.55 if is_reb_guess else 1.0
             if y >= 0.5 and kli == "memory_discrimination" and eff_dur_ms is not None and eff_dur_ms > 0.0:
                 if is_too_fast or is_lucky_guess:
-                    rt_mult = 0.65
+                    rt_mult = min(rt_mult, 0.65)
                 else:
                     ln_rt_ratio = log(eff_dur_ms / RT_FLUENCY_REF_MS)
                     rt_mult = _clamp(exp(-0.22 * ln_rt_ratio), 0.55, 1.35)
@@ -305,14 +315,20 @@ class CausalCognitiveState:
             prev_ef = self.kc_ewma_fast.get(kc, 0.5)
             self.kc_ewma_fast[kc] = 0.45 * y + 0.55 * prev_ef
             if is_miss:
-                self.lapse_streak[kc] += 1
-                self.hc_clear_streak[kc] = 0
-                if err_stage:
-                    self.error_stage_counts[kc][err_stage] += 1
-                if conf is not None and conf >= 0.8:
-                    self.active_hc_error_kcs.add(kc)
+                if is_reb_slip:
+                    self.slip_rebutted_kcs.add(kc)
+                else:
+                    self.unrebutted_miss_kcs.add(kc)
+                    self.lapse_streak[kc] += 1
+                    self.hc_clear_streak[kc] = 0
+                    if err_stage:
+                        self.error_stage_counts[kc][err_stage] += 1
+                    if conf is not None and conf >= 0.8:
+                        self.active_hc_error_kcs.add(kc)
             else:
                 self.lapse_streak[kc] = 0
+                if not is_reb_guess:
+                    self.verify_intent_kcs.discard(kc)
                 if kc in self.active_hc_error_kcs:
                     self.hc_clear_streak[kc] += 1
                     if self.hc_clear_streak[kc] >= 2:
@@ -375,6 +391,22 @@ class CausalCognitiveState:
                                 self.fire_basis_refs[p].append(obs["fact_ref"])
         return p_phys
 
+    def apply_rebuttal_signal(self, kind, concepts):
+        """Apply concept-level learner rebuttal strictly causally without faking mastery or scores."""
+        for kc in concepts:
+            if kind == "feel_shaky":
+                if kc in self.direct_observed:
+                    self.var[kc] = _clamp(self.var[kc] + 0.40, EKF_VAR_MIN, EKF_VAR_MAX)
+            elif kind == "lucky_guess":
+                if kc in self.direct_observed:
+                    self.var[kc] = _clamp(self.var[kc] + 0.35, EKF_VAR_MIN, EKF_VAR_MAX)
+            elif kind == "execution_slip":
+                self.slip_rebutted_kcs.add(kc)
+                self.active_hc_error_kcs.discard(kc)
+            elif kind == "feel_solid_verify":
+                # Never inflate theta/probability on claim alone; only mark verification probe priority.
+                self.verify_intent_kcs.add(kc)
+
 
 def _compute_ranked_probes(slice_data, state, observed_summary, kli_by_kc, kli_profiles, default_irt, now_days):
     """Rank candidate pool by 3-lane lexicographic priority + exact 9-pt GH MI / est_min."""
@@ -436,18 +468,19 @@ def _compute_ranked_probes(slice_data, state, observed_summary, kli_by_kc, kli_p
             for kc in concepts
         )
         any_unknown = any(kc not in observed_summary for kc in concepts)
-        is_high_unc = any_unknown or any(observed_summary[kc]["var"] > TAU_PROBE_SQ for kc in concepts)
+        has_verify_intent = any(kc in state.verify_intent_kcs for kc in concepts)
+        is_high_unc = any_unknown or has_verify_intent or any(observed_summary[kc]["var"] > TAU_PROBE_SQ for kc in concepts)
 
         if is_due_urgent:
             lane, lane_rank, reason_code = "due_urgent", 0, "due-or-exam-urgent"
         elif is_high_unc:
             lane, lane_rank = "high_uncertainty", 1
-            reason_code = "probe-unknown" if any_unknown else "reduce-uncertainty"
+            reason_code = "verify-feel-solid" if has_verify_intent else ("probe-unknown" if any_unknown else "reduce-uncertainty")
         else:
             lane, lane_rank, reason_code = "fire_maintenance", 2, "fire-maintenance"
 
         probes.append((
-            lane_rank, -mi_per_min, t_i, item["ref"],
+            lane_rank, 0 if has_verify_intent else 1, -mi_per_min, t_i, item["ref"],
             {
                 "ref": item["ref"],
                 "concept_ids": concepts,
@@ -459,8 +492,8 @@ def _compute_ranked_probes(slice_data, state, observed_summary, kli_by_kc, kli_p
             },
         ))
 
-    probes.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
-    ranked_probes = [row[4] for row in probes]
+    probes.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4]))
+    ranked_probes = [row[5] for row in probes]
     ranked_candidates = [
         {
             "ref": p["ref"],
@@ -535,10 +568,23 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     state = CausalCognitiveState(graph, kli_by_kc, kli_profiles, encompassing, reverse_encompassing, r_mrr_by_kli)
 
     obs_by_kc = defaultdict(list)
-    for obs in clean_indep_obs:
-        state.update_independent(obs)
-        for kc, _ in obs["kc_links"]:
-            obs_by_kc[kc].append(obs)
+    timeline = [
+        (obs["at_days"], 0, obs["ev_ref"], "obs", obs)
+        for obs in clean_indep_obs
+    ] + [
+        (at_days, 1, ev_ref, "rebuttal", (kind, [kc for kc in concepts if kc not in cyclic_nodes]))
+        for at_days, ev_ref, kind, concepts in extracted.get("rebuttal_events", ())
+    ]
+    timeline.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    for _, _, _, entry_kind, payload in timeline:
+        if entry_kind == "obs":
+            state.update_independent(payload)
+            for kc, _ in payload["kc_links"]:
+                obs_by_kc[kc].append(payload)
+        else:
+            reb_kind, reb_kcs = payload
+            if reb_kcs:
+                state.apply_rebuttal_signal(reb_kind, reb_kcs)
 
     observed_kcs = set(state.direct_observed)
     observed_summary = {}
@@ -664,12 +710,13 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             "micro_response": micro_response,
             "interleave_mode": "contrast_pair" if retrieval_contrast else "neutral",
         }
+        is_slip_only = kc in state.slip_rebutted_kcs and kc not in state.unrebutted_miss_kcs
         if is_obs:
             if info["r_long"] < info["r_mrr"] and info["theta"] >= 0.2:
                 env_policy["explanation_depth"] = "retrieval_cue"
             elif info["i_enc"] >= 0.25 or info["i_ret"] >= 0.4:
                 env_policy["explanation_depth"] = "minimal_contrast"
-            elif info["theta"] < -0.2 and info["var"] <= TAU_PROBE_SQ:
+            elif info["theta"] < -0.2 and info["var"] <= TAU_PROBE_SQ and not is_slip_only:
                 env_policy["explanation_depth"] = "full_derivation"
 
         if not is_gated:
@@ -684,7 +731,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
             env_policy["action"] = "representation_shift"
             if is_cramming_quadrant:
                 env_policy["representation_shift"] = True
-        elif info["theta"] < -0.2:
+        elif info["theta"] < -0.2 and not is_slip_only:
             env_policy["action"] = "micro_etude"
         else:
             env_policy["action"] = "neutral_probe"

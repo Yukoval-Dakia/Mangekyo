@@ -34,6 +34,7 @@ import {
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '../../../modules/content/views/knowledge-edge.ts';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
+import { cognitiveRebuttalType } from '../../../modules/learner/cognitive-rebuttal-values.ts';
 import { isCuriosityIsolated } from '../../../modules/learner/curiosity-isolation.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../../modules/learner/memorize-read.ts';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../../modules/learner/views/record-flow.ts';
@@ -91,6 +92,7 @@ const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() 
 const todayFactTypes = [
   planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType,
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, captureSourceType,
+  cognitiveRebuttalType,
 ];
 const isTeaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
 const tryOr = <T>(fn: () => T): T | undefined => {

@@ -212,30 +212,40 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(html).toContain('那些曾经卡住、后来静静走通的蜕变');
   });
 
-  it('dispatches all 4 cognitive rebuttal actions against existing memory endpoints with causal receipts', async () => {
+  it('dispatches cognitive rebuttal actions against real rebuttal and memory endpoints', async () => {
     const calls: { url: string; body: Record<string, unknown> }[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> });
-        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+        return new Response(JSON.stringify({ ok: true, status: 'recorded', undo_token: 'cmd-1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
       }),
     );
 
     const cid = '01J00000000000000000000001';
+    const subId = '01J00000000000000000000099';
     const r1 = await submitCognitiveRebuttal({ kind: 'already_mastered', conceptId: cid, title: '链式求导' });
-    const r2 = await submitCognitiveRebuttal({ kind: 'guessed_downgrade', conceptId: cid, title: '链式求导' });
-    const r3 = await submitCognitiveRebuttal({ kind: 'careless_slip', conceptId: cid, title: '链式求导' });
+    const r2 = await submitCognitiveRebuttal({ kind: 'guessed_downgrade', conceptId: cid, targetSubmissionId: subId, title: '链式求导' });
+    const r3 = await submitCognitiveRebuttal({ kind: 'careless_slip', conceptId: cid, targetSubmissionId: subId, title: '链式求导' });
     const r4 = await submitCognitiveRebuttal({ kind: 'exclude_for_now', conceptId: cid, title: '链式求导', primaryHeld: false });
+    const r5 = await submitCognitiveRebuttal({ kind: 'feel_shaky', conceptId: cid, title: '链式求导' });
+    const r6 = await submitCognitiveRebuttal({ kind: 'feel_solid_verify', conceptId: cid, title: '链式求导' });
 
-    expect(r1).toContain('已重算');
-    expect(r2).toContain('下调');
-    expect(r3).toContain('粗心手滑');
+    expect(r1).toContain('下次自然练习中验真');
+    expect(r2).toContain('证据权重');
+    expect(r3).toContain('概念惩罚权重');
     expect(r4).toContain('暂不计入');
+    expect(r5).toContain('不确定度');
+    expect(r6).toContain('不直接抬高');
     expect(calls[0]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'mastered_mute' } });
-    expect(calls[1]).toMatchObject({ url: '/api/memory/preferences', body: { text: expect.stringContaining('反向纠偏') } });
-    expect(calls[2]).toMatchObject({ url: '/api/memory/preferences', body: { text: expect.stringContaining('粗心手滑') } });
+    expect(calls[1]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'lucky_guess', conceptId: cid, targetSubmissionId: subId } });
+    expect(calls[2]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'execution_slip', conceptId: cid, targetSubmissionId: subId } });
     expect(calls[3]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'hold' } });
+    expect(calls[4]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'feel_shaky', conceptId: cid } });
+    expect(calls[5]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'feel_solid_verify', conceptId: cid } });
   });
 
   it('MAN-130: uses updated 目标与教研团 label and keeps closed StatusDrawer hidden & non-focusable', () => {

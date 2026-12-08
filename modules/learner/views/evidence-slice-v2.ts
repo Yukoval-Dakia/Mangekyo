@@ -3,10 +3,16 @@ import type {
   CriterionKcLinkV2, CriterionObservationV2, EvidenceCandidateV2, EvidenceEventV1, EvidenceEventV2,
   EvidenceFactRefV2,
 } from '@mangekyo/kernel';
+import {
+  cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
+} from '../cognitive-rebuttal-values.ts';
 import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from '../evidence-refs.ts';
 import { compareId, ERROR_STAGE_ORDER } from './mastery.ts';
 
 export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from '../evidence-refs.ts';
+export {
+  cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
+} from '../cognitive-rebuttal-values.ts';
 
 export type EvidenceSliceAuthorizationV2 = CanonicalEvidenceSliceV2['authorization'];
 export type FormalReleaseCriterionLike = {
@@ -27,7 +33,9 @@ export type FormalItemAssessmentProjection = {
   readonly scoreNorm: number | null;
   readonly errorStage?: NonNullable<CriterionObservationV2['error_stage']>;
 };
-export type CanonicalEvidenceSliceV2Input = Omit<CanonicalEvidenceSliceV2, 'schema_version'>;
+export type CanonicalEvidenceSliceV2Input = Omit<CanonicalEvidenceSliceV2, 'schema_version'> & {
+  readonly rebuttals?: readonly CognitiveRebuttalRecord[];
+};
 
 const VALID_ERROR_STAGES = new Set<string>(ERROR_STAGE_ORDER);
 
@@ -126,9 +134,66 @@ const normalizeEvent = (event: EvidenceEventV2): EvidenceEventV2 => ({
   attribution_status: event.attribution_status ?? eventAttributionStatus(event),
 });
 
+export const cognitiveRebuttalSignal = (kind: CognitiveRebuttalKind, rebuttalId: string) => `rebuttal:${kind}:${rebuttalId}`;
+
+const eventTargetsConcept = (event: EvidenceEventV2, conceptId: string) =>
+  event.concept_ids.includes(conceptId) || Boolean(event.criteria?.some(c => c.kc_links.some(l => l.kc_id === conceptId)));
+const eventMatchesSubmission = (event: EvidenceEventV2, targetId: string) =>
+  event.ref === targetId || eventFactRef(event).id === targetId;
+
+/** Deterministically project structured learner cognitive rebuttals into CanonicalEvidenceSliceV2 events without mutating scores. */
+export function projectCognitiveRebuttalsIntoEvents(
+  events: readonly EvidenceEventV2[],
+  rebuttals: readonly CognitiveRebuttalRecord[],
+  asOfAt?: string,
+): EvidenceEventV2[] {
+  if (!rebuttals.length) return [...events];
+  const asOfMs = asOfAt ? Date.parse(asOfAt) : Number.NaN;
+  const out: EvidenceEventV2[] = [...events];
+  const sorted = [...rebuttals]
+    .filter(r => !Number.isFinite(asOfMs) || Date.parse(r.data.declaredAt) <= asOfMs)
+    .sort((a, b) => Date.parse(a.data.declaredAt) - Date.parse(b.data.declaredAt) || compareId(a.id, b.id));
+  for (const r of sorted) {
+    const { kind, conceptId, targetSubmissionId: targetId, declaredAt } = r.data;
+    const signal = cognitiveRebuttalSignal(kind, r.id);
+    if (kind === 'lucky_guess' || kind === 'execution_slip') {
+      const want = (o: string) =>
+        kind === 'lucky_guess' ? o === 'correct' || o === 'partial' : o === 'incorrect' || o === 'partial';
+      const indepIdx = out.flatMap((e, idx) => (e.help_level === 'independent' && want(e.outcome) ? [idx] : []));
+      const bySub = targetId ? indepIdx.filter(i => eventMatchesSubmission(out[i]!, targetId)) : [];
+      const byBoth = targetId ? bySub.filter(i => eventTargetsConcept(out[i]!, conceptId)) : [];
+      const matched = targetId ? (byBoth.length ? byBoth : bySub) : indepIdx.filter(i => eventTargetsConcept(out[i]!, conceptId));
+      if (matched.length) {
+        const declMs = Date.parse(declaredAt);
+        const pick = targetId
+          ? matched
+          : [matched.filter(i => !Number.isFinite(declMs) || Date.parse(out[i]!.occurred_at) <= declMs).at(-1) ?? matched.at(-1)!];
+        for (const idx of pick) {
+          const ev = out[idx]!;
+          if (ev.help_level !== 'unknown' && !ev.claim_ids.includes(signal)) {
+            out[idx] = { ...ev, claim_ids: [...ev.claim_ids, signal] };
+          }
+        }
+        continue;
+      }
+    }
+    out.push({
+      ref: r.id, rev: r.rev, fact_ref: { id: r.id, rev: r.rev }, occurred_at: declaredAt,
+      concept_ids: [conceptId], item_novelty: 'same', help_level: 'independent', outcome: 'unknown',
+      claim_ids: [signal], attribution_status: 'single_kc_fallback',
+    });
+  }
+  return out;
+}
+
 /** Assemble a deterministic CanonicalEvidenceSliceV2 with canonical ordering and deduplicated concept graph. */
 export function buildCanonicalEvidenceSliceV2(input: CanonicalEvidenceSliceV2Input): CanonicalEvidenceSliceV2 {
-  const events = input.events.map(normalizeEvent).sort(compareEventTime);
+  const baseEvents = input.events.map(normalizeEvent).sort(compareEventTime);
+  const events = (
+    input.rebuttals?.length
+      ? projectCognitiveRebuttalsIntoEvents(baseEvents, input.rebuttals, input.as_of_at)
+      : baseEvents
+  ).sort(compareEventTime);
   let conceptGraph: CanonicalEvidenceSliceV2['concept_graph'];
   if (input.concept_graph) {
     const nodesById = new Map<string, ConceptGraphNodeV2>();
