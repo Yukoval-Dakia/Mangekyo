@@ -68,7 +68,7 @@ function writeErrorMessage(error: unknown, op: Operation): string {
   if (error instanceof ApiError) {
     if (op.hasObject && error.status === 403) {
       return '这条记录当前无法用于教学。可解除关联后继续。'
-        + '要使用这条记录，请在「我 → 控制与隐私 → 学习记录授权」或「学习设置 → 模型配置」检查授权，再从记录重新提问。';
+        + '要使用这条记录，请在「我 → 偏好与隐私 → 学习记录授权」或「学习设置 → 模型配置」检查授权，再从记录重新提问。';
     }
     if (WRITE_STATUS_ERR[error.status]) return WRITE_STATUS_ERR[error.status]!;
   }

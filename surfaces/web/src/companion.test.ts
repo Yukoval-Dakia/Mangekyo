@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
@@ -10,6 +12,10 @@ import { cloudAudioPlayer } from './shared/cloud-tts';
 import { PendingThreadTurn } from './shell/CompanionThreadParts.tsx';
 import type { Route } from './model-route';
 import type { Settings } from './api';
+
+const companionCss = readFileSync(new URL('./companion.css', import.meta.url), 'utf8');
+const productionSources = Object.entries(import.meta.glob('./**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }))
+  .filter(([path]) => !path.includes('.test.'));
 
 const settings = {
   providers: [
@@ -132,4 +138,16 @@ it('renders Companion new-chat button as a live reset trigger and reacts to live
     createElement(Companion, { search: '?session=s-old', navSeq: 2, settings, chats, onNavigate() {} }),
   );
   expect(linkedHtml).toContain('开始新对话');
+});
+
+it('reserves a readable tail gap above the sticky companion composer at desktop and mobile widths', () => {
+  expect(companionCss).toMatch(/\.personal-chat \.chat-thread \{[^}]*padding-bottom: var\(--companion-composer-clearance\)/u);
+  expect(Number(companionCss.match(/\.personal-chat \{ --companion-composer-clearance: (\d+)px;/u)?.[1])).toBeGreaterThanOrEqual(112);
+  expect(Number(companionCss.match(/--companion-composer-clearance: calc\((\d+)px \+ env\(safe-area-inset-bottom\)\)/u)?.[1])).toBeGreaterThan(120);
+  expect(companionCss).toMatch(/@media \(max-width: 839px\) \{[\s\S]*?--companion-composer-clearance: calc\(/u);
+});
+
+it('keeps every production web source free of the legacy privacy label and browser speech synthesis', () => {
+  expect(productionSources.filter(([, source]) => source.includes(['控制', '与隐私'].join(''))).map(([path]) => path)).toEqual([]);
+  expect(productionSources.filter(([, source]) => source.includes('speechSynthesis')).map(([path]) => path)).toEqual([]);
 });
