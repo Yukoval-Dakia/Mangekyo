@@ -7,6 +7,7 @@ import {
   classifyExamLossScopes,
   FocusTaskCard,
   OfflinePackCard,
+  pickLighterAlternative,
   PostExamRecoveryCard,
   ReadyTaskItem,
   TodayArrangementPanel,
@@ -98,17 +99,56 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
         locks: [],
         exams: [{ id: 'e1', rev: 1, data: { kind: 'exam', date: '2026-12-10', title: '期末数学' } as never }],
         tasksById: new Map(),
-        adjustableEntries: [],
-        alternateChoices: [],
+        adjustableEntries: [
+          {
+            candidate: {
+              kind: 'exam', id: 'heavy-task', title: '物理大题压轴', minutes: 25, topic: '物理',
+              open: { kind: 'activity', id: 'P1', rev: 1 }, reason: '进阶训练',
+            },
+            why: [], actions: ['defer', 'replace'],
+          },
+        ],
+        alternateChoices: [
+          {
+            kind: 'review', id: 'alt-heavy', title: '电磁综合 20 分', minutes: 20, topic: '物理',
+            open: { kind: 'activity', id: 'P2', rev: 1 }, reason: '备选',
+          },
+          {
+            kind: 'review', id: 'alt-light', title: '受力三分钟快检', minutes: 3, topic: '物理',
+            open: { kind: 'pack', id: 'pack/mech', rev: 1 }, reason: '低负荷',
+          },
+        ],
         planActions: ['rest'],
         locked: false,
         defaultOpen: true,
         onApplyRule: () => {},
+        onPromptExamSchedule: () => {},
       }),
     );
     expect(arrangeHtml).toContain('期末数学');
     expect(arrangeHtml).toContain('2026-12-10');
-    expect(arrangeHtml).toContain('登记考试');
+    expect(arrangeHtml).toContain('对同伴说一句');
+    expect(arrangeHtml).toContain('换个轻点的');
+    expect(arrangeHtml).not.toContain('<input type="date"');
+    expect(arrangeHtml).not.toContain('<select');
+    expect(
+      pickLighterAlternative(
+        {
+          kind: 'exam', id: 'heavy-task', title: '物理大题压轴', minutes: 25, topic: '物理',
+          open: { kind: 'activity', id: 'P1', rev: 1 }, reason: '',
+        },
+        [
+          {
+            kind: 'review', id: 'alt-heavy', title: '电磁综合 20 分', minutes: 20, topic: '物理',
+            open: { kind: 'activity', id: 'P2', rev: 1 }, reason: '',
+          },
+          {
+            kind: 'review', id: 'alt-light', title: '受力三分钟快检', minutes: 3, topic: '物理',
+            open: { kind: 'pack', id: 'pack/mech', rev: 1 }, reason: '',
+          },
+        ],
+      )?.id,
+    ).toBe('alt-light');
 
     const reentryHtml = renderToStaticMarkup(
       createElement(TodayReentryCard, {

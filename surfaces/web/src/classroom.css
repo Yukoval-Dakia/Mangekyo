@@ -74,31 +74,10 @@
     border-color: color-mix(in srgb, var(--primary) 65%, transparent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent); outline: none;
   }
-  .classroom-modal-tools, .classroom-modal-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .classroom-modal-tools, .classroom-modal-presets, .classroom-modal-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .classroom-modal-foot {
     justify-content: flex-end; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--outline-variant) 45%, transparent);
   }
-  .classroom-duration-select {
-    min-height: 34px; padding: 4px 12px; border-radius: var(--shape-full); border: 1px solid var(--outline-variant);
-    background: var(--surface-container-lowest); color: var(--on-surface); font: inherit; font-size: var(--type-meta); font-weight: 580;
-  }
-  .classroom-tool-trigger {
-    display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--outline-variant);
-    background: var(--surface-container-lowest); color: var(--on-surface); border-radius: var(--shape-full);
-    padding: 5px 10px 5px 12px; min-height: 34px; font: inherit; font-size: var(--type-meta); font-weight: 580; cursor: pointer;
-    transition: background var(--dur-effects-fast), color var(--dur-effects-fast), border-color var(--dur-effects-fast);
-  }
-  .classroom-tool-trigger::after {
-    content: ""; width: 6px; height: 6px; margin-top: -2px; opacity: 0.72; border-right: 1.6px solid currentColor;
-    border-bottom: 1.6px solid currentColor; transform: rotate(45deg); transition: transform var(--dur-effects-fast);
-  }
-  .classroom-tool-trigger[aria-expanded="true"]::after { margin-top: 2px; transform: rotate(225deg); }
-  .classroom-tool-trigger:hover:not(:disabled) { background: var(--surface-container); border-color: var(--outline); }
-  .classroom-tool-trigger.is-active, .classroom-tool-trigger[aria-expanded="true"] {
-    background: var(--secondary-container); color: var(--on-secondary-container); font-weight: 640;
-    border-color: color-mix(in srgb, var(--primary) 45%, transparent);
-  }
-  .classroom-tool-trigger:disabled { opacity: 0.45; cursor: default; }
   .classroom-prep-progress { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
   /* 备课阶段进度卡 & 声音交互 */
@@ -134,38 +113,6 @@
   .cl-eq i:nth-child(2) { animation-delay: 0.2s; }
   .cl-eq i:nth-child(3) { animation-delay: 0.4s; }
   @keyframes cl-eq-bar { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
-
-  /* 学法模板抽屉（StudyMethodTemplateDrawer） */
-  .smt-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0; }
-  .smt-step-head, .smt-add-row, .smt-step-toggles { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-  .smt-section, .smt-steps-list { display: grid; gap: 8px; min-width: 0; }
-  .smt-honesty-note { font-size: var(--type-meta); color: var(--on-surface-variant); line-height: 1.5; }
-  .m3-sheet.smt-drawer { --drawer-width: 620px; }
-  .smt-editor { display: grid; gap: 16px; padding: 0; margin: 0; border: 0; min-width: 0; }
-  .smt-status-note {
-    padding: 9px 12px; border-radius: var(--shape-md); background: var(--surface-container); font-size: var(--type-body-sm);
-  }
-  .smt-section h3 { margin: 0; font-size: var(--type-body); font-weight: 700; }
-  .smt-step-item {
-    width: 100%; text-align: left; display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--shape-lg);
-    border: 1px solid var(--outline-variant); background: var(--surface-container-lowest); color: var(--on-surface); min-width: 0;
-  }
-  .smt-meta-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .smt-step-fields { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 8px; }
-  .smt-field { display: grid; gap: 5px; font-size: var(--type-meta); font-weight: 640; color: var(--on-surface-variant); min-width: 0; }
-  .smt-field--full { grid-column: 1 / -1; }
-  .smt-field :is(input, textarea, select), .smt-add-row select, .smt-step-kind-select {
-    width: 100%; min-width: 0; min-height: 40px; padding: 8px 11px; border-radius: var(--shape-sm); border: 1px solid var(--outline);
-    background: var(--surface-container-lowest); color: var(--on-surface); font: inherit; font-size: var(--type-body-sm);
-  }
-  .smt-field textarea { resize: vertical; min-height: 62px; }
-  .smt-step-kind-select { flex: 1 1 140px; width: auto; min-height: 36px; padding: 4px 9px; }
-  .smt-add-select-label { flex: 1 1 200px; min-width: 0; }
-  .smt-step-controls { display: inline-flex; align-items: center; gap: 5px; margin-inline-start: auto; flex-wrap: wrap; }
-  .smt-steps-list { list-style: none; padding: 0; margin: 0; }
-  .smt-validation-list { margin: 6px 0 0; padding-inline-start: 18px; display: grid; gap: 4px; }
-  .smt-checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: var(--type-meta); cursor: pointer; }
-  .smt-checkbox input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); }
 
   /* Classroom 2.0: 60/40 活讲义 + 随堂 AI 讲师同屏布局（低至 880px 横向停靠） */
   .classroom-title-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -274,18 +221,16 @@
     .classroom-stage { grid-template-columns: minmax(0, 47.5rem) minmax(210px, 250px); gap: 20px 26px; align-items: start; }
   }
   @media (pointer: coarse), (max-width: 767px) {
-    .classroom-outline-pill, .classroom-choice-btn, .classroom-tool-trigger, .classroom-duration-select { min-height: 44px; }
+    .classroom-outline-pill, .classroom-choice-btn { min-height: 44px; }
     .classroom-focus-pill button { min-width: 44px; min-height: 44px; display: inline-grid; place-items: center; }
   }
   @media (max-width: 767px) {
-    .classroom-modal-input, .classroom-duration-select, .classroom-copilot-form textarea,
-    .classroom-question-input textarea, .smt-step-kind-select { font-size: 16px; }
+    .classroom-modal-input, .classroom-copilot-form textarea, .classroom-question-input textarea { font-size: 16px; }
   }
   @media (max-width: 680px) {
-    .classroom-ready-grid, .classroom-course-grid, .smt-meta-grid, .smt-step-fields { grid-template-columns: minmax(0, 1fr); }
+    .classroom-ready-grid, .classroom-course-grid { grid-template-columns: minmax(0, 1fr); }
     .classroom-archive-item { flex-direction: column; align-items: stretch; padding-right: 0; gap: 2px; }
     .classroom-archive-actions { padding: 0 12px 10px; justify-content: flex-end; }
-    .smt-step-controls { margin-inline-start: 0; }
     .classroom-outline-chips {
       flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
     }

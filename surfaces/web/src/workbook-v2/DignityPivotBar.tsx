@@ -39,14 +39,14 @@ export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
 export type FeynmanStepPhase = 'paraphrase' | 'counterexample' | 'defense' | 'independent_check';
 export type FeynmanPhaseStep = Readonly<{
   round: 1 | 2 | 3 | 4; phase: FeynmanStepPhase; label: string;
-  description: string; blocksSpoiler: true; status: 'done' | 'current' | 'upcoming';
+  description: string; spoilerGuarded: true; status: 'done' | 'current' | 'upcoming';
 }>;
 
 const FEYNMAN_DEFS: readonly Omit<FeynmanPhaseStep, 'status'>[] = [
-  { round: 1, phase: 'paraphrase', label: '1. 忠实复述', description: '复述你的推理，只点出 1 个隐藏前提', blocksSpoiler: true },
-  { round: 2, phase: 'counterexample', label: '2. 边界反例', description: '构造 1 个极限或反例挑战该前提', blocksSpoiler: true },
-  { round: 3, phase: 'defense', label: '3. 修正辩护', description: '诚实评估你的修补，不讨好不敷衍', blocksSpoiler: true },
-  { round: 4, phase: 'independent_check', label: '4. 独立检验', description: '防剧透独立迁移题，讲解不计掌握度', blocksSpoiler: true },
+  { round: 1, phase: 'paraphrase', label: '1. 忠实复述', description: '复述你的推理，只点出 1 个隐藏前提', spoilerGuarded: true },
+  { round: 2, phase: 'counterexample', label: '2. 边界反例', description: '构造 1 个极限或反例挑战该前提', spoilerGuarded: true },
+  { round: 3, phase: 'defense', label: '3. 修正辩护', description: '诚实评估你的修补，不讨好不敷衍', spoilerGuarded: true },
+  { round: 4, phase: 'independent_check', label: '4. 独立检验', description: '防剧透独立迁移题，讲解不计掌握度', spoilerGuarded: true },
 ];
 
 export function buildFeynmanPhaseSteps(activeRound: 1 | 2 | 3 | 4 = 1): readonly FeynmanPhaseStep[] {

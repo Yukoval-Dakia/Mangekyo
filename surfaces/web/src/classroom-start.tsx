@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
 import {
   CLASSROOM_STATUS_LABEL, prepClassroom, recentRooms, rejected, rememberRoom, ROOM_ID_RE, roomApi, roomPath,
@@ -6,30 +6,30 @@ import {
 } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import { recordFromQuery, recordLabel } from './current-record';
-import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
 import { Icon } from './icons';
 import { chatRoute } from './model-route';
 import { navigateSpa } from './shared/safe-navigation';
-import { studyMethodPath, type StudyMethodTemplate } from './study-method-templates-model';
-import { StudyMethodTemplateDrawer } from './StudyMethodTemplateDrawer';
 import {
-  Banner, Button, CalmEmptyCard, Chip, extractSingleCurrentObject, formatStudyObjectClassroomTopic, isImeComposing,
-  LoadingIndicator, ModalDialog, SegmentedItem, SegmentedList, StudyObjectChips, StudyObjectPickerTrigger,
-  studyObjectKey, SurfaceCard, useLiveResource, usePersistentDraft, type StudyObjectItem,
+  CLASSROOM_DURATION_PRESETS, inferDefaultRhythmIntent, resolveRhythmPresetTemplate, RHYTHM_INTENT_PRESETS,
+  snapDurationBudget, studyMethodPath, type ClassroomDurationValue, type RhythmIntentId, type StudyMethodTemplate,
+} from './study-method-templates-model';
+import {
+  Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, extractSingleCurrentObject, formatStudyObjectClassroomTopic,
+  isImeComposing, LoadingIndicator, ModalDialog, SegmentedItem, SegmentedList, StudyObjectChips,
+  StudyObjectPickerTrigger, studyObjectKey, SurfaceCard, useLiveResource, usePersistentDraft, type StudyObjectItem,
 } from './ui';
 import { PageTitle, useResource } from './workspace';
 import './classroom.css';
-
-const DURATION_OPTIONS = [
-  ['', '不限时长'], ['10', '10 分钟'], ['20', '20 分钟'], ['30', '30 分钟'], ['45', '45 分钟'],
-] as const;
 
 type ClassroomRow = {
   id: string; sessionId?: string; topic: string; status: 'active' | 'finished' | 'archived';
   minutes?: number; activeStepTitle?: string | null; handoutReady?: true;
   blockCount?: number; completedBlocks?: number; stepCount?: number; completedSteps?: number; preparedByJobId?: string;
 };
-type TodayPlan = { items?: readonly { candidate?: { id?: string; topic?: string; title?: string; minutes?: number; reason?: string } }[] };
+type TodayPlan = {
+  totalMinutes?: number; assumedMinutes?: number;
+  items?: readonly { candidate?: { id?: string; topic?: string; title?: string; minutes?: number; reason?: string } }[];
+};
 type ReviewQueue = readonly { id?: string; concept?: string; prompt?: string; faultSummary?: string }[];
 type CuratedCourse = { key: string; title: string; reason: string; sourceKind: 'mistake' | 'plan'; minutes: string };
 type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'error'; roomId?: string | undefined; message?: string | undefined };
@@ -106,21 +106,21 @@ export function ClassroomStart({
   const initialTopic = query.get('topic')?.trim() ?? '';
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft('draft:classroom-start:topic');
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>([]);
-  const [minutes, setMinutes] = useState('');
+  const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(null);
   const [launch, setLaunch] = useState<LaunchState>({ busy: false, preppingBg: false, prepNotice: '', error: '' });
   const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
   const [sessionLinkState, setSessionLinkState] = useState<'idle' | 'loading' | 'failed'>(sessionParam ? 'loading' : 'idle');
-  const [selectedTemplateId, selectTemplateId] = useState(() => remembered('study-method-selected:v1') ?? 'predict_counterexample_check');
-  const [methodDrawerOpen, setMethodDrawerOpen] = useState(false);
-  const generation = useSyncExternalStore(subscribeDeletionWatermark, observedDeletionWatermark);
+  const [pickedIntent, setPickedIntent] = useState<RhythmIntentId | null>(null);
   const tz = useMemo(() => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; }
   }, []);
 
   const hasQueuedPrep = Object.values(cardPreps).some(s => s.status === 'queued');
-  const methods = useLiveResource<{ templates: readonly StudyMethodTemplate[] }>({ path: studyMethodPath, watchDeletionWatermark: true });
+  const methods = useLiveResource<{ templates: readonly StudyMethodTemplate[]; recommendedTemplateId?: string }>({
+    path: studyMethodPath, watchDeletionWatermark: true,
+  });
   const activeClassrooms = useLiveResource<{ items: ClassroomRow[] }>({
     path: '/classrooms?status=active', pollIntervalMs: hasQueuedPrep ? 6_000 : 0, keepStaleOnError: false,
   });
@@ -130,10 +130,17 @@ export function ClassroomStart({
   const sending = useRef(false);
   const startAbort = useRef<AbortController | null>(null);
   const patchLaunch = (p: Partial<LaunchState>) => setLaunch(prev => ({ ...prev, ...p }));
-  const selectTemplate = (id: string) => {
-    selectTemplateId(id);
-    remember('study-method-selected:v1', id);
+  const rhythmIntent = pickedIntent ?? inferDefaultRhythmIntent(
+    methods.data?.templates,
+    remembered('study-method-selected:v1'),
+    methods.data?.recommendedTemplateId,
+  );
+  const selectRhythmIntent = (next: RhythmIntentId) => {
+    setPickedIntent(next);
+    const preset = RHYTHM_INTENT_PRESETS.find(item => item.value === next);
+    if (preset) remember('study-method-selected:v1', preset.templateId);
   };
+  const effectiveMinutes = chosenDuration ?? snapDurationBudget(todayPlan.data?.assumedMinutes ?? todayPlan.data?.totalMinutes);
 
   useEffect(() => { if (initialTopic && !topic.trim()) setTopic(initialTopic); }, [initialTopic, setTopic, topic]);
 
@@ -152,14 +159,13 @@ export function ClassroomStart({
     return () => controller.abort();
   }, [onNavigate, sessionParam]);
 
-  const selectedTemplate = methods.data?.templates.find(item => item.templateId === selectedTemplateId);
-  const missingSelectedTemplate = Boolean(selectedTemplateId && !selectedTemplate);
+  const selectedTemplate = resolveRhythmPresetTemplate(methods.data?.templates, rhythmIntent);
   const route = settings && chatRoute(settings, 'companion');
   const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
   const blocked = !route || (effectiveObject && !route.accountRevision);
   const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
-  const canSubmit = !launch.busy && !blocked && (Boolean(launch.pending) || !missingSelectedTemplate) && hasTopicInput;
+  const canSubmit = !launch.busy && !blocked && hasTopicInput;
 
   const active = activeClassrooms.data?.items ?? [];
   const courseEntries = useMemo(() => {
@@ -200,9 +206,9 @@ export function ClassroomStart({
   async function launchTopic(nextTopic: string, nextMinutes?: string, targetKey?: string, includeContext = false) {
     if (sending.current || launch.busy || blocked) return;
     const clean = nextTopic.trim();
-    if (!clean || (!launch.pending && missingSelectedTemplate)) return;
+    if (!clean) return;
     sending.current = true;
-    const chosenMinutes = nextMinutes ?? minutes;
+    const chosenMinutes = nextMinutes ?? effectiveMinutes;
     const operation: ClassroomWrite = includeContext && launch.pending ? launch.pending : {
       path: '/classrooms',
       body: {
@@ -251,7 +257,7 @@ export function ClassroomStart({
     if (launch.preppingBg || !hasTopicInput) return;
     patchLaunch({ preppingBg: true, error: '', prepNotice: '' });
     try {
-      const res = await prepClassroom({ topic: composedTopic, ...(minutes ? { minutes: Number(minutes) } : {}) });
+      const res = await prepClassroom({ topic: composedTopic, minutes: Number(effectiveMinutes) });
       if (res.mode === 'ready' && res.classroom) openRoom(res.classroom);
       else {
         patchLaunch({ prepNotice: '已开始在后台预备讲义，完成后会出现在「教研团已备好」。' });
@@ -390,7 +396,7 @@ export function ClassroomStart({
                     </>}
                     actions={readyRoomId ? <RoomOpenActions id={readyRoomId} topic={course.title} onNavigate={onNavigate} /> : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
-                        disabled={launch.busy || blocked || missingSelectedTemplate}
+                        disabled={launch.busy || blocked}
                         onClick={() => void launchTopic(course.title, course.minutes, course.key, false)}>
                         {launchingThis ? '正在开课…' : '直接上课'}
                       </Button>
@@ -441,10 +447,10 @@ export function ClassroomStart({
       )}
 
       <ModalDialog open={customOpen} onClose={() => !launch.busy && setCustomOpen(false)}
-        title="临时约课" subtitle="自定义本节微课主题、关联学习项、预计时长与学法模板" className="classroom-custom-dialog">
+        title="临时约课" subtitle="写下想学的内容，轻触选好节奏与时长即可开课" className="classroom-custom-dialog">
         <form className="classroom-modal-form" onSubmit={(e: FormEvent) => {
           e.preventDefault();
-          if (canSubmit) void launchTopic(composedTopic, minutes, undefined, true);
+          if (canSubmit) void launchTopic(composedTopic, effectiveMinutes, undefined, true);
         }}>
           {currentObject && (
             <Banner tone="sage" action={<Button variant="text" size="sm" href="/classroom" onNavigate={onNavigate}>解除关联</Button>}>
@@ -472,22 +478,18 @@ export function ClassroomStart({
             <StudyObjectPickerTrigger selected={selectedItems} onChange={setSelectedItems} label="选学习项"
               title="选择要加入本节课的学习项" confirmLabel="加入本课" disabled={locked || launch.busy} />
             {!locked && <Dictation compact append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
-            <select className="classroom-duration-select" aria-label="本课预计时长" value={minutes} disabled={locked}
-              onChange={e => setMinutes(e.target.value)}>
-              {DURATION_OPTIONS.map(([value, label]) => <option key={value || 'auto'} value={value}>{label}</option>)}
-            </select>
-            <button type="button" className="classroom-tool-trigger" disabled={locked} aria-haspopup="dialog"
-              aria-expanded={methodDrawerOpen} title={route ? `当前模型：${route.model}` : undefined}
-              onClick={() => setMethodDrawerOpen(true)}>
-              {selectedTemplate?.name ?? (selectedTemplateId ? '核对学法' : '默认学法')}
-            </button>
           </div>
-          {missingSelectedTemplate && (
-            <Banner tone="amber"
-              action={<Button type="button" variant="text" size="sm" onClick={() => setMethodDrawerOpen(true)}>选择学法</Button>}>
-              {methods.loading ? '正在核对所选学法。' : '暂时无法确认所选学法，请重新选择或切回默认。'}
-            </Banner>
-          )}
+          <div className="classroom-modal-presets">
+            <ConnectedGroup
+              size="sm" ariaLabel="本课节奏意图" value={rhythmIntent} onChange={selectRhythmIntent}
+              options={RHYTHM_INTENT_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
+            />
+            <ConnectedGroup
+              size="sm" ariaLabel="本课预计时长" value={effectiveMinutes} onChange={setChosenDuration}
+              options={CLASSROOM_DURATION_PRESETS.map(p => ({ value: p.value, label: p.label, disabled: locked }))}
+            />
+          </div>
+          <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
           {launch.error && <Banner tone="danger">{launch.error}</Banner>}
           {launch.busy && launchProgressBar}
           {launch.prepNotice && <Banner tone="sage">{launch.prepNotice}</Banner>}
@@ -502,18 +504,6 @@ export function ClassroomStart({
           </div>
         </form>
       </ModalDialog>
-
-      {methodDrawerOpen && (
-        <StudyMethodTemplateDrawer
-          key={generation} templates={methods.data?.templates ?? []} selected={selectedTemplate} useDefault={!selectedTemplateId}
-          onSelect={selectTemplate} onRefresh={() => methods.reload()} onClose={() => setMethodDrawerOpen(false)}
-          onReceipt={(id, template) => {
-            const kept = (methods.data?.templates ?? []).filter(item => item.templateId !== id);
-            methods.replace({ templates: template ? [...kept, template] : kept });
-            if (!template && selectedTemplateId === id) selectTemplate('');
-          }}
-        />
-      )}
     </div>
   );
 }

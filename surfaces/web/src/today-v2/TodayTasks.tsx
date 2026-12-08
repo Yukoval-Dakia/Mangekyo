@@ -512,30 +512,41 @@ export function OfflinePackCard({
   );
 }
 
+export function pickLighterAlternative(
+  current: TodayCandidate,
+  alternateChoices: readonly TodayCandidate[],
+): TodayCandidate | null {
+  const eligible = alternateChoices.filter(opt => opt.id !== current.id);
+  if (!eligible.length) return null;
+  const minutesOf = (item: TodayCandidate) =>
+    typeof item.minutes === 'number' && Number.isFinite(item.minutes) && item.minutes > 0
+      ? item.minutes
+      : Number.MAX_SAFE_INTEGER;
+  const sorted = [...eligible].sort((a, b) => minutesOf(a) - minutesOf(b));
+  return sorted.find(opt => minutesOf(opt) < minutesOf(current)) ?? sorted[0] ?? null;
+}
+
 export function TodayArrangementPanel({
-  day, summary, locks, exams, tasksById, adjustableEntries, alternateChoices, planActions, locked, defaultOpen, onApplyRule,
+  day, summary, locks, exams, tasksById, adjustableEntries, alternateChoices, planActions, locked, defaultOpen,
+  onApplyRule, onPromptExamSchedule,
 }: {
   day: string; summary: string; locks: readonly StoredRule[]; exams: readonly StoredRule[];
   tasksById: ReadonlyMap<string, string>; adjustableEntries: readonly TodayPlanItem[];
   alternateChoices: readonly TodayCandidate[]; planActions: readonly RuleAction[];
-  locked: boolean; defaultOpen: boolean; onApplyRule: (data: ExtendedRulePayload | null, existing?: StoredRule) => void;
+  locked: boolean; defaultOpen: boolean;
+  onApplyRule: (
+    data: ExtendedRulePayload | null,
+    existing?: StoredRule,
+    meta?: { readonly replacementTitle?: string },
+  ) => void;
+  onPromptExamSchedule?: (() => void) | undefined;
 }) {
-  const [examDate, setExamDate] = useState('');
-  const [examTitle, setExamTitle] = useState('');
   const textBtn = (label: string, onClick: () => void) => (
     <Button variant="text" size="sm" disabled={locked} onClick={onClick}>{label}</Button>
   );
   const row = (key: string, label: string, controls: ReactNode) => (
     <div className="tv2-arrangement-row" key={key}><span>{label}</span>{controls}</div>
   );
-
-  function submitExam() {
-    if (!examDate || locked) return;
-    const title = examTitle.trim();
-    onApplyRule({ kind: 'exam', date: examDate, ...(title ? { title } : {}), scope: [], weights: [] });
-    setExamDate('');
-    setExamTitle('');
-  }
 
   return (
     <Disclosure summary={summary} variant="list-row" defaultOpen={defaultOpen}>
@@ -544,22 +555,17 @@ export function TodayArrangementPanel({
           const title = (rule.data as ExtendedRulePayload).title;
           return row(rule.id, `考试日程：${title ? `${title} · ` : ''}${rule.data.date}`, textBtn('移除', () => onApplyRule(null, rule)));
         })}
-        <div className="tv2-arrangement-row">
-          <input
-            type="date" className="tv2-input tv2-input--short" aria-label="考试日期"
-            value={examDate} onChange={e => setExamDate(e.target.value)}
-          />
-          <input
-            type="text" className="tv2-input" aria-label="考试名称" placeholder="考试名称（可选，如期中数学）"
-            value={examTitle} onChange={e => setExamTitle(e.target.value)}
-          />
-          <Button variant="tonal" size="sm" disabled={locked || !examDate} onClick={submitExam}>登记考试</Button>
-        </div>
+        {row(
+          'exam-natural-entry',
+          '登记考试或改期：直接用一句话告诉同伴即可自动重排节奏',
+          onPromptExamSchedule ? textBtn('对同伴说一句', onPromptExamSchedule) : null,
+        )}
         {locks.map(rule =>
           row(rule.id, tasksById.get(rule.data.activityId ?? '') ?? '当前不可打开的任务', textBtn('解除锁定', () => onApplyRule(null, rule))),
         )}
-        {adjustableEntries.map(({ candidate, actions }) =>
-          row(
+        {adjustableEntries.map(({ candidate, actions }) => {
+          const lighter = actions.includes('replace') ? pickLighterAlternative(candidate, alternateChoices) : null;
+          return row(
             candidate.id,
             candidate.title,
             <>
@@ -568,20 +574,14 @@ export function TodayArrangementPanel({
                 '推迟到明天',
                 () => onApplyRule({ kind: 'defer', activityId: candidate.id, until: nextIsoDay(day) }),
               )}
-              {actions.includes('replace') && alternateChoices.length > 0 && (
-                <select
-                  className="tv2-replace-select" aria-label={`替换 ${candidate.title}`} disabled={locked} value=""
-                  onChange={e =>
-                    e.target.value && onApplyRule({ kind: 'replace', activityId: candidate.id, replacementId: e.target.value, date: day })
-                  }
-                >
-                  <option value="">换一项</option>
-                  {alternateChoices.map(opt => <option key={opt.id} value={opt.id}>{opt.title}</option>)}
-                </select>
-              )}
+              {lighter && textBtn('换个轻点的', () => onApplyRule(
+                { kind: 'replace', activityId: candidate.id, replacementId: lighter.id, date: day },
+                undefined,
+                { replacementTitle: lighter.title },
+              ))}
             </>,
-          ),
-        )}
+          );
+        })}
         {planActions.includes('rest') && textBtn('今天先休息', () => onApplyRule({ kind: 'rest', date: day }))}
       </div>
     </Disclosure>
