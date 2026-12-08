@@ -283,7 +283,7 @@ export function AppShell({
       ? (route.startsWith('/memorize') ? '/materials?tab=memorize' : '/materials?tab=papers')
       : active;
   const lensOpen = drawer === 'companion' || drawer === 'reference' || drawer === 'backtrace';
-  const showPenScratchToggle = isPenScratchRoute(route);
+  const showPenScratchToggle = isPenScratchRoute(route) && !/^\/papers\//.test(route);
   const themeLabel = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
 
   const nav = (className: string) => (

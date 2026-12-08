@@ -72,9 +72,7 @@ function TabIcon({ tab }: { readonly tab: CanonicalTabId }) {
 }
 
 const TAB_OPTIONS: readonly ConnectedOption<CanonicalTabId>[] = MATERIALS_TABS.map(tab => ({
-  value: tab.id,
-  label: tab.label,
-  icon: <TabIcon tab={tab.id} />,
+  value: tab.id, label: tab.label, icon: <TabIcon tab={tab.id} />,
 }));
 
 export function MaterialsSurface({
@@ -93,11 +91,9 @@ export function MaterialsSurface({
   const [internalTab, setInternalTab] = useState<CanonicalTabId>(resolveInitial);
   const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
   const activeTriageId = useListNavigationMemory('materials', { triage: '' }).filters.triage || undefined;
-  const [visited, setVisited] = useState<ReadonlySet<CanonicalTabId>>(() => new Set([currentTab]));
   const tabsShellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setVisited(prev => (prev.has(currentTab) ? prev : new Set([...prev, currentTab])));
     const activeEl = tabsShellRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [currentTab]);
@@ -123,25 +119,16 @@ export function MaterialsSurface({
     if (!isControlled) setInternalTab(nextTab);
     if (syncUrl) writeMaterialsTabToUrl(nextTab, historyMode);
     onTabChange?.(nextTab);
-  }, [historyMode, isControlled, onTabChange, syncUrl],
-  );
+  }, [historyMode, isControlled, onTabChange, syncUrl]);
 
   const renderPanelContent = (tab: CanonicalTabId): ReactNode => {
     if (tab === 'bundle') {
-      return renderBundle?.() ?? (
-        <EmptyState icon={<TabIcon tab="bundle" />} title="概念打包视图待挂载" description="按概念一屏汇总活教材、母题与错题。" />
-      );
+      return renderBundle?.() ?? <EmptyState icon={<TabIcon tab="bundle" />} title="概念打包视图待挂载" description="按概念一屏汇总活教材、母题与错题。" />;
     }
     if (tab === 'graph') {
-      return (
-        renderGraph?.() ?? (
-          <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />
-        )
-      );
+      return renderGraph?.() ?? <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />;
     }
-    if (tab === 'textbooks') return (
-        <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>
-      );
+    if (tab === 'textbooks') return <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>;
     if (tab === 'memorize') return <div className="mv2-stack">{renderMemorize?.()}</div>;
     return (
       <div className="mv2-papers-stack">
@@ -160,6 +147,7 @@ export function MaterialsSurface({
     );
   };
 
+  const activeMeta = MATERIALS_TABS.find(tab => tab.id === currentTab) ?? MATERIALS_TABS[0]!;
   return (
     <div className="mv2-root" {...(theme ? { 'data-theme': theme } : {})}>
       <header className="mv2-hero">
@@ -169,10 +157,8 @@ export function MaterialsSurface({
         </div>
         <div className="mv2-hero-action">
           {headerAction ?? (onCaptureMaterial
-            ? (
-              <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
-            ) : (
-              <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>))}
+            ? <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+            : <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>)}
         </div>
       </header>
 
@@ -180,15 +166,9 @@ export function MaterialsSurface({
         <ConnectedGroup options={TAB_OPTIONS} value={currentTab} onChange={selectTab} role="tablist" ariaLabel="材料分区" className="mv2-tabs-group" />
       </div>
 
-      {MATERIALS_TABS.map(tab => {
-        const id = tab.id as CanonicalTabId;
-        if (!visited.has(id)) return null;
-        return (
-          <section key={id} role="tabpanel" id={`mv2-panel-${id}`} aria-label={tab.label} className="mv2-tabpanel" hidden={currentTab !== id}>
-            {renderPanelContent(id)}
-          </section>
-        );
-      })}
+      <section key={currentTab} role="tabpanel" id={`mv2-panel-${currentTab}`} aria-label={activeMeta.label} className="mv2-tabpanel">
+        {renderPanelContent(currentTab)}
+      </section>
     </div>
   );
 }

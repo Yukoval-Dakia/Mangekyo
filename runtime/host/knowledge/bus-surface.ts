@@ -14,8 +14,9 @@ import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../m
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/source-reconciler.ts';
 import { materialType } from '../../../modules/content/text-material.ts';
 import {
-  AssetBasisError, assetType, checkTextbookBasis, parseAsset, textbookPageFrom, textbookPageType,
+  AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
 } from '../../../modules/content/views/asset-contract.ts';
+import { truncateSafeMath } from '../../../modules/content/views/question-structure.ts';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint,
 } from '../../../modules/content/views/knowledge-edge.ts';
@@ -118,7 +119,7 @@ const KIND_HREF: Partial<Record<BusSurfaceKind, (enc: string) => string>> = {
 };
 const objVal = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const str = (v: unknown, max = 140) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+const str = (v: unknown, max = 140) => (typeof v === 'string' ? truncateSafeMath(v, max) : '');
 
 const SCAN_DEGRADATION = '扫描原件暂无可核对段落坐标，已按页定位。';
 const DOC_DEGRADATION = '原件暂无可核对文字坐标，已按整篇定位。';
@@ -295,28 +296,17 @@ export function locateQuoteInBlocks(
 }
 
 export const passagePayloadFromProjection = (id: FactId, rev: Revision, p: PassageProjection): PassageRefPayload => ({
-  v: 1,
-  id,
-  rev,
-  g: p.granularity,
-  ...(p.blockId ? { b: p.blockId } : {}),
-  ...(p.start !== undefined ? { s: p.start } : {}),
-  ...(p.end !== undefined ? { e: p.end } : {}),
-  ...(p.page !== undefined ? { p: p.page } : {}),
-  ...(p.occurrenceIndex !== undefined ? { occ: p.occurrenceIndex } : {}),
-  ch: quoteDigest(p),
+  v: 1, id, rev, g: p.granularity,
+  ...(p.blockId ? { b: p.blockId } : {}), ...(p.start !== undefined ? { s: p.start } : {}),
+  ...(p.end !== undefined ? { e: p.end } : {}), ...(p.page !== undefined ? { p: p.page } : {}),
+  ...(p.occurrenceIndex !== undefined ? { occ: p.occurrenceIndex } : {}), ch: quoteDigest(p),
 });
 
 const anchorFromPayload = (p: PassageRefPayload, proj: PassageProjection): PassageAnchor => ({
-  granularity: p.g,
-  degraded: proj.degraded,
-  ...(proj.degradationReason ? { degradationReason: proj.degradationReason } : {}),
-  ...(p.b ? { blockId: p.b } : {}),
-  ...(p.p !== undefined ? { page: p.p } : {}),
-  ...(p.s !== undefined ? { start: p.s } : {}),
-  ...(p.e !== undefined ? { end: p.e } : {}),
-  ...(p.occ !== undefined ? { occurrenceIndex: p.occ } : {}),
-  ...(p.ch ? { quoteHash: p.ch } : {}),
+  granularity: p.g, degraded: proj.degraded, ...(proj.degradationReason ? { degradationReason: proj.degradationReason } : {}),
+  ...(p.b ? { blockId: p.b } : {}), ...(p.p !== undefined ? { page: p.p } : {}),
+  ...(p.s !== undefined ? { start: p.s } : {}), ...(p.e !== undefined ? { end: p.e } : {}),
+  ...(p.occ !== undefined ? { occurrenceIndex: p.occ } : {}), ...(p.ch ? { quoteHash: p.ch } : {}),
 });
 
 export function projectionFromPayload(blocks: readonly PassageTextBlock[], payload: PassageRefPayload): PassageProjection | undefined {
@@ -381,17 +371,20 @@ function projectFact(fact: FactSnapshot) {
   const raw = objVal(fact.value);
   const id = fact.ref.id;
   const isEntry = fact.type === 'activity.workspaceEntry';
-  const isQuestion = (fact.type === 'content.asset' || isEntry) && raw.kind === 'question';
-  const kind: BusSurfaceKind = isQuestion ? 'question' : isEntry ? 'note' : (FACT_TYPE_KIND[fact.type] ?? 'material');
+  const isQuestion = (fact.type === assetType || isEntry) && raw.kind === 'question';
+  const kind: BusSurfaceKind = isQuestion
+    ? 'question'
+    : fact.type === assetType && raw.kind === 'textbook'
+      ? 'textbook'
+      : fact.type === assetType && raw.kind === 'capture'
+        ? 'material'
+        : isEntry ? 'note' : (FACT_TYPE_KIND[fact.type] ?? 'material');
   const spoilerProtected = isQuestion || kind === 'paper';
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
     ? str(raw.prompt, 400) ||
-      (toList(raw.blocks)
-        .map(objVal)
-        .filter(b => b.id === promptBlockId || b.id === 'prompt')
-        .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400))
-        .find(Boolean) ?? '')
+      (toList(raw.blocks).map(objVal).filter(b => b.id === promptBlockId || b.id === 'prompt')
+        .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400)).find(Boolean) ?? '')
     : '';
   const safe = spoilerProtected
     ? Object.fromEntries([
@@ -408,7 +401,23 @@ function projectFact(fact: FactSnapshot) {
   return {
     id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}),
     title, subtitle: summary, summary, href, spoilerProtected, payload: safe,
+    factType: fact.type, archived: raw.archived === true,
+    merged: fact.type === assetType && Boolean(raw.merged_into), basis: raw.basis,
   };
+}
+
+async function isBusItemVisible(tx: ReadTransaction, item: ReturnType<typeof projectFact>): Promise<boolean> {
+  if (item.archived || item.merged) return false;
+  if (item.factType === assetType && item.kind === 'textbook') return false;
+  if (item.factType === textbookPageType && item.basis !== undefined) {
+    try {
+      await checkTextbookBasis(storageRead(tx), parseTextbookBasis(item.basis));
+    } catch (error) {
+      if (error instanceof AssetBasisError || isFactUnavailable(error) || error instanceof Error) return false;
+      throw error;
+    }
+  }
+  return true;
 }
 
 const busActor = {
@@ -429,18 +438,10 @@ const previewFrom = (
   witnesses: readonly BusWitness[],
   extra?: { rev?: number; pinnedRev?: number; passage?: BusPassage },
 ): BusPreviewResponse => ({
-  hidden: false,
-  id: item.id,
-  kind: item.kind,
-  rev: extra?.rev ?? item.rev,
+  hidden: false, id: item.id, kind: item.kind, rev: extra?.rev ?? item.rev,
   ...(extra?.pinnedRev !== undefined ? { pinnedRev: extra.pinnedRev } : {}),
-  title: item.title,
-  summary: item.summary,
-  href: item.href,
-  spoilerProtected: item.spoilerProtected,
-  witnesses,
-  payload: stripSpoilerFields(item.payload),
-  ...(extra?.passage ? { passage: extra.passage } : {}),
+  title: item.title, summary: item.summary, href: item.href, spoilerProtected: item.spoilerProtected,
+  witnesses, payload: stripSpoilerFields(item.payload), ...(extra?.passage ? { passage: extra.passage } : {}),
 });
 const withHidden = async (reason: 'revoked' | 'not_found', run: () => Promise<BusPreviewResponse>): Promise<BusPreviewResponse> => {
   try {
@@ -486,33 +487,37 @@ export async function queryBusSurface(
     : [];
   const types = allowed ? [...new Set([...allowed].flatMap(k => (k === 'action' ? [] : BUS_KIND_FACT_TYPES[k])))] : BUS_FACT_TYPES;
   const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
-  const res = types.length
-    ? await studioHost(db).snapshot(tx =>
-        createBusScope(tx, busActor).query({
+  const visible = types.length
+    ? await studioHost(db).snapshot(async tx => {
+        const res = await createBusScope(tx, busActor).query({
           types,
           ...(q ? { textQuery: q } : {}),
-          limit: Math.min(100, allowed ? Math.max(safeLimit * 2, 48) : safeLimit),
-        }),
-      )
-    : { items: [] };
-  const facts: BusQueryItem[] = res.items
-    .filter(p => !allowed || allowed.has(p.kind))
-    .map((p, i) => ({
-      id: p.id, kind: p.kind, title: p.title, subtitle: p.subtitle, href: p.href, rev: p.rev,
-      ...(p.recordKind ? { recordKind: p.recordKind } : {}), score: Math.max(0.1, 2 - i * 0.05),
-    }));
+          limit: Math.min(100, Math.max(safeLimit * 3, 48)),
+        });
+        const kept: ReturnType<typeof projectFact>[] = [];
+        for (const p of res.items) {
+          if ((!allowed || allowed.has(p.kind)) && (await isBusItemVisible(tx, p))) kept.push(p);
+        }
+        return kept;
+      })
+    : [];
+  const facts: BusQueryItem[] = visible.map((p, i) => ({
+    id: p.id, kind: p.kind, title: p.title, subtitle: p.subtitle, href: p.href, rev: p.rev,
+    ...(p.recordKind ? { recordKind: p.recordKind } : {}), score: Math.max(0.1, 2 - i * 0.05),
+  }));
   return { query: q, items: rankBusItems([...facts, ...actions], q, safeLimit) };
 }
 
 export async function resolveBusPreview(db: Db, rawId: string): Promise<BusPreviewResponse> {
   const id = rawId.trim();
   if (!ulidExact.test(id)) return HIDDEN_NOT_FOUND;
-  return withHidden('revoked', async () => {
-    const res = await studioHost(db).snapshot(tx =>
-      createBusScope(tx, busActor).resolve([{ id: id as FactId, mode: 'following' }], 'preview', { expandEdges: { hops: 1 } }),
-    );
-    return res.items[0] ? previewFrom(res.items[0], mapWitnesses(res)) : HIDDEN_NOT_FOUND;
-  });
+  return withHidden('revoked', () =>
+    studioHost(db).snapshot(async tx => {
+      const res = await createBusScope(tx, busActor).resolve([{ id: id as FactId, mode: 'following' }], 'preview', { expandEdges: { hops: 1 } });
+      const item = res.items[0];
+      return item && (await isBusItemVisible(tx, item)) ? previewFrom(item, mapWitnesses(res)) : HIDDEN_NOT_FOUND;
+    }),
+  );
 }
 
 async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false) {
@@ -640,25 +645,18 @@ export async function readReadingAids(
           const byId = new Map((await readCurrentFactValues(tx, edgeIds)).map(r => [r.id, objVal(r.value)]));
           return edgeIds.map(id => ({ id, value: byId.get(id) ?? {} }));
         })());
-        const matched = list
-          .filter(
-            ({ value }) =>
-              typeof value.kind === 'string' &&
-              kinds.includes(value.kind) &&
-              (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)),
-          )
-          .slice(0, 129);
+        const matched = list.filter(({ value }) =>
+          typeof value.kind === 'string' && kinds.includes(value.kind) &&
+          (endpoint === 'either' ? hits(value, 'from') || hits(value, 'to') : hits(value, endpoint)),
+        ).slice(0, 129);
         if (matched.length > 128) return [];
         await read.preloadFollowing(matched.map(r => r.id));
-        return (
-          await Promise.all(
-            matched.map(({ id }) =>
-              openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(
-                quietAid,
-              ),
-            ),
-          )
-        ).flatMap(item => (item ? [{ fact: item.fact, edge: item.original }] : []));
+        const opened = await Promise.all(
+          matched.map(({ id }) =>
+            openKnowledgeWalkEdge({ learner: tx.learner, read }, id, { mode: 'pinned', acceptEdge, classifyMalformed: true }).catch(quietAid),
+          ),
+        );
+        return opened.flatMap(item => (item ? [{ fact: item.fact, edge: item.original }] : []));
       };
       const passage = async (id: FactId, targetRev: Revision, bId: string, pinnedRef?: string) => {
         const current = await read.fact(id, { mode: 'following' });

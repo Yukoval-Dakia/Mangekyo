@@ -104,7 +104,8 @@ export function classifyMicroProbeOutcome(input: {
 export type DignityPivotBarProps = Readonly<{
   context: 'workbook' | 'classroom'; itemId: string; title: string;
   prompt?: string | undefined; draft?: string | undefined; paperId?: string | undefined; paperRev?: number | undefined;
-  disabled?: boolean | undefined; hideDefer?: boolean | undefined; openLensOnPrompt?: boolean | undefined; compact?: boolean | undefined;
+  disabled?: boolean | undefined; hideDefer?: boolean | undefined; hidePenScratch?: boolean | undefined;
+  openLensOnPrompt?: boolean | undefined; compact?: boolean | undefined;
   onPromptCompanion?:
     | ((p: { readonly actionId: DignityPivotActionId; readonly label: string; readonly prompt: string }) => void)
     | undefined;
@@ -113,21 +114,23 @@ export type DignityPivotBarProps = Readonly<{
 
 export function DignityPivotBar({
   context, itemId, title, prompt, draft, paperId, paperRev, disabled = false, hideDefer = false,
-  openLensOnPrompt, compact = false, onPromptCompanion, onDefer, onOpenPenScratch,
+  hidePenScratch = false, openLensOnPrompt, compact = false, onPromptCompanion, onDefer, onOpenPenScratch,
 }: DignityPivotBarProps) {
   const [activeId, setActiveId] = useState<DignityPivotActionId | null>(null);
   const [busyId, setBusyId] = useState<DignityPivotActionId | null>(null);
   const [note, setNote] = useState('');
   const shouldOpenLens = openLensOnPrompt ?? (context === 'workbook' || !onPromptCompanion);
-  const actions = hideDefer ? DIGNITY_PIVOT_ACTIONS.filter(a => a.id !== 'defer_for_later') : DIGNITY_PIVOT_ACTIONS;
+  const actions = DIGNITY_PIVOT_ACTIONS.filter(
+    a => (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
+  );
 
   async function handleAction(action: DignityPivotAction) {
     if (disabled || busyId) return;
     setActiveId(action.id);
     setNote('');
     if (action.id === 'pen_scratch') {
-      if (typeof window !== 'undefined') togglePenScratchLayer(true);
-      onOpenPenScratch?.();
+      if (onOpenPenScratch) onOpenPenScratch();
+      else if (typeof window !== 'undefined') togglePenScratchLayer(true);
       setNote('已打开手写草稿层，可自由演算或涂画。');
       return;
     }

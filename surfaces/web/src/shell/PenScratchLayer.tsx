@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Icon } from '../icons';
-import { OPEN_PEN_SCRATCH_EVENT } from './desk-lens-events';
+import { notifyPenScratchState, OPEN_PEN_SCRATCH_EVENT } from './desk-lens-events';
 
 const PEN_SCRATCH_ROUTE_RE = /^\/(?:papers\/|classroom\/|materials(?:[/?#]|$)|textbooks(?:[/?#]|$))/;
 const INK_COLORS: readonly { id: InkColor; label: string }[] = [{ id: 'black', label: '黑笔' }, { id: 'red', label: '红笔' }];
@@ -58,7 +58,8 @@ export function PenScratchLayer({ route, open: controlledOpen, initialOpen = fal
   useEffect(() => {
     if (open && !ref.current.penAuto) setManualDraw(true);
     if (!open) ref.current.penAuto = false;
-  }, [open]);
+    notifyPenScratchState(eligible && open);
+  }, [eligible, open]);
 
   const routePath = route.split(/[?#]/)[0] ?? route;
   useEffect(() => {

@@ -19,9 +19,7 @@ const getNoStore = <T>(path: string, signal?: AbortSignal) =>
   api<T>(path, { ...(signal ? { signal } : {}), cache: 'no-store' });
 const post = <T>(path: string, body: object) => api<T>(path, { method: 'POST', body });
 
-export function loadPaper(paperId: string, signal?: AbortSignal) {
-  return getNoStore<WorkbookV2Detail>(paperPath(paperId), signal);
-}
+export const loadPaper = (paperId: string, signal?: AbortSignal) => getNoStore<WorkbookV2Detail>(paperPath(paperId), signal);
 
 // Progress reporting requires XHR; fetch does not expose upload progress.
 export function uploadAttachment(
@@ -91,53 +89,38 @@ export type SubmitAttemptBody = {
   }[];
   assessmentConsent?: 'send-question-answer-rubric' | string[];
 };
-export function submitAttempt(paperId: string, body: SubmitAttemptBody) {
-  return post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
-}
-export function loadPreSubmitPitfalls(paperId: string, signal?: AbortSignal) {
-  return getNoStore<readonly PreSubmitPitfall[]>(paperPath(paperId, '/pre-submit-pitfalls'), signal);
-}
-export function runCodePublicSample(paperId: string, itemId: string, body: { answer: string }) {
-  return post<CodePublicSampleResult>(paperPath(paperId, `/items/${enc(itemId)}/code-sample-run`), body);
-}
+export const submitAttempt = (paperId: string, body: SubmitAttemptBody) =>
+  post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
+export const loadPreSubmitPitfalls = (paperId: string, signal?: AbortSignal) =>
+  getNoStore<readonly PreSubmitPitfall[]>(paperPath(paperId, '/pre-submit-pitfalls'), signal);
+export const runCodePublicSample = (paperId: string, itemId: string, body: { answer: string }) =>
+  post<CodePublicSampleResult>(paperPath(paperId, `/items/${enc(itemId)}/code-sample-run`), body);
 
-export function assessRubric(
+export const assessRubric = (
   paperId: string,
   attemptId: string,
   body: {
-    requestId: string;
-    questionId: string;
-    consent: 'send-question-answer-rubric';
-    providerBaseUrl: string;
+    requestId: string; questionId: string; consent: 'send-question-answer-rubric'; providerBaseUrl: string;
     route?: { providerId: string; model: string; protocol: string; baseUrl: string; reasoningEffort: string };
     publicSearchQuery?: string;
   },
-) {
-  return post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/assessments'), body);
-}
-export function markCorrected(paperId: string, attemptId: string, body: { requestId: string; attemptRev: number; itemId: string }) {
-  return post<unknown>(attemptPath(paperId, attemptId, '/corrections'), body);
-}
+) => post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/assessments'), body);
+export const markCorrected = (paperId: string, attemptId: string, body: { requestId: string; attemptRev: number; itemId: string }) =>
+  post<unknown>(attemptPath(paperId, attemptId, '/corrections'), body);
 
-export function saveTakeaway(
+export const saveTakeaway = (
   paperId: string,
   attemptId: string,
   body: { requestId: string; attemptRev: number; itemId: string; text: string; concept?: OwnWordsConceptWitness | string },
-) {
-  return post<{ id: string; rev: number; undo_token: string }>(attemptPath(paperId, attemptId, '/takeaways'), body);
-}
-export function undoTakeaway(paperId: string, undoToken: string) {
-  return post<{ status: 'withdrawn'; id: string }>(paperPath(paperId, '/takeaways/undo'), { undo_token: undoToken });
-}
-export function openOwnWords(paperId: string, body: { paperRev: number; itemId: string } & L0Source) {
-  return post<{ kind: 'own-words'; text: string; displayRef: string }>(paperPath(paperId, '/takeaways/open'), body);
-}
-export function confirmOwnWordsDisplay(paperId: string, body: { paperRev: number; itemId: string; displayRef: string } & L0Source) {
-  return post<{ recorded: true; displayRef: string }>(paperPath(paperId, '/takeaways/display'), body);
-}
-export function loadTakeawayReview(paperId: string, attemptId: string, itemId: string, signal?: AbortSignal) {
-  return getNoStore<TakeawayReview>(attemptPath(paperId, attemptId, `/takeaways/${enc(itemId)}`), signal);
-}
+) => post<{ id: string; rev: number; undo_token: string }>(attemptPath(paperId, attemptId, '/takeaways'), body);
+export const undoTakeaway = (paperId: string, undoToken: string) =>
+  post<{ status: 'withdrawn'; id: string }>(paperPath(paperId, '/takeaways/undo'), { undo_token: undoToken });
+export const openOwnWords = (paperId: string, body: { paperRev: number; itemId: string } & L0Source) =>
+  post<{ kind: 'own-words'; text: string; displayRef: string }>(paperPath(paperId, '/takeaways/open'), body);
+export const confirmOwnWordsDisplay = (paperId: string, body: { paperRev: number; itemId: string; displayRef: string } & L0Source) =>
+  post<{ recorded: true; displayRef: string }>(paperPath(paperId, '/takeaways/display'), body);
+export const loadTakeawayReview = (paperId: string, attemptId: string, itemId: string, signal?: AbortSignal) =>
+  getNoStore<TakeawayReview>(attemptPath(paperId, attemptId, `/takeaways/${enc(itemId)}`), signal);
 
 export type HintExposureLevel = 'hint_l1' | 'hint_l2' | 'solution' | 'lateral_intuition';
 export type LateralChannelWire = 'extreme_case' | 'geometric_picture' | 'life_analogy';
@@ -157,38 +140,31 @@ export type FaultPatternWire = {
   readonly quietMode: true;
 };
 
-export function recordHintExposure(paperId: string, body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire }) {
-  return post<{ recorded: true; id: string; itemId: string; level: HintExposureLevel; order?: number }>(paperPath(paperId, '/help-exposure'), body);
-}
-export function loadFaultPatterns(conceptId?: string, signal?: AbortSignal) {
-  return getNoStore<{ readonly patterns: readonly FaultPatternWire[]; readonly quietMode: true }>(
-    `/fault-patterns${conceptId ? `?conceptId=${enc(conceptId)}` : ''}`,
-    signal,
+export const recordHintExposure = (
+  paperId: string,
+  body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire },
+) => post<{ recorded: true; id: string; itemId: string; level: HintExposureLevel; order?: number }>(
+  paperPath(paperId, '/help-exposure'), body,
+);
+export const loadFaultPatterns = (conceptId?: string, signal?: AbortSignal) =>
+  getNoStore<{ readonly patterns: readonly FaultPatternWire[]; readonly quietMode: true }>(
+    `/fault-patterns${conceptId ? `?conceptId=${enc(conceptId)}` : ''}`, signal,
   );
-}
-export function loadDualBacktrace(paperId: string, questionId: string, signal?: AbortSignal, attemptId?: string) {
-  return getNoStore<DualBacktraceResult>(
-    paperPath(paperId, `/items/${enc(questionId)}/backtrace${attemptId ? `?attemptId=${enc(attemptId)}` : ''}`),
-    signal,
+export const loadDualBacktrace = (paperId: string, questionId: string, signal?: AbortSignal, attemptId?: string) =>
+  getNoStore<DualBacktraceResult>(
+    paperPath(paperId, `/items/${enc(questionId)}/backtrace${attemptId ? `?attemptId=${enc(attemptId)}` : ''}`), signal,
   );
-}
-export function triggerNearMissVerify(paperId: string, itemId: string, body: { requestId: string }) {
-  return post<NearMissVerifyResult>(paperPath(paperId, `/items/${enc(itemId)}/near-miss-verify`), body);
-}
-export function isNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
-}
-export function loadReviewActions(paperId: string, attemptId: string, signal: AbortSignal) {
-  return api<WorkbookReviewActions>(attemptPath(paperId, attemptId, '/review-actions'), { signal });
-}
-export function saveSelfEvaluation(paperId: string, attemptId: string, itemId: string, verdict: SelfEvaluationVerdict, note: string) {
-  return post<SelfEvaluationView>(attemptPath(paperId, attemptId, '/self-evaluations'), {
-    requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}),
-  });
-}
-export function submitGradeAppeal(paperId: string, attemptId: string, itemId: string, reason: string) {
-  return post<AppealView>(attemptPath(paperId, attemptId, '/appeals'), { requestId: requestId(), itemId, reason });
-}
-export function reevaluateGradeAppeal(paperId: string, attemptId: string, itemId: string) {
-  return post<AppealView>(attemptPath(paperId, attemptId, `/appeals/${enc(itemId)}/reevaluate`), { requestId: requestId() });
-}
+export const triggerNearMissVerify = (paperId: string, itemId: string, body: { requestId: string }) =>
+  post<NearMissVerifyResult>(paperPath(paperId, `/items/${enc(itemId)}/near-miss-verify`), body);
+export const isNotFound = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
+export const loadReviewActions = (paperId: string, attemptId: string, signal: AbortSignal) =>
+  api<WorkbookReviewActions>(attemptPath(paperId, attemptId, '/review-actions'), { signal });
+export const saveSelfEvaluation = (
+  paperId: string, attemptId: string, itemId: string, verdict: SelfEvaluationVerdict, note: string,
+) => post<SelfEvaluationView>(attemptPath(paperId, attemptId, '/self-evaluations'), {
+  requestId: requestId(), itemId, verdict, ...(note.trim() ? { note } : {}),
+});
+export const submitGradeAppeal = (paperId: string, attemptId: string, itemId: string, reason: string) =>
+  post<AppealView>(attemptPath(paperId, attemptId, '/appeals'), { requestId: requestId(), itemId, reason });
+export const reevaluateGradeAppeal = (paperId: string, attemptId: string, itemId: string) =>
+  post<AppealView>(attemptPath(paperId, attemptId, `/appeals/${enc(itemId)}/reevaluate`), { requestId: requestId() });

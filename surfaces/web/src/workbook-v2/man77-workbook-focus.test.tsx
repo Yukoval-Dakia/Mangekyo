@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+import { act, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { OPEN_PEN_SCRATCH_EVENT, notifyPenScratchState } from '../shell/desk-lens-events.ts';
+import { FocusedQuestionCard, parseObjectiveChoices } from './FocusedQuestionCard.tsx';
+import { WorkbookBottomDock } from './WorkbookChrome.tsx';
+import type { FocusedQuestion } from './types.ts';
+
+const CHOICE_QUESTION: FocusedQuestion = {
+  id: 'q-choice-1',
+  kind: 'exact',
+  selfCheck: false,
+  prompt: '下列关于动量守恒的说法正确的是（ ）\nA. 只要速度不变就守恒\nB. 系统合外力为零时总动量守恒\nC. 仅弹性碰撞守恒\nD. 以上都不对',
+};
+
+describe('MAN-77 workbook focus experience', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('parses multi-line, inline, and non-choice exact question prompts safely', () => {
+    expect(parseObjectiveChoices(CHOICE_QUESTION.prompt).map(c => c.label)).toEqual(['A', 'B', 'C', 'D']);
+    expect(parseObjectiveChoices('请选择：\n（A）甲\n（B）乙\n（C）丙')).toEqual([
+      { label: 'A', text: '甲' },
+      { label: 'B', text: '乙' },
+      { label: 'C', text: '丙' },
+    ]);
+    expect(parseObjectiveChoices('求值：A. $1$  B. $2$  C. $3$  D. $4$').map(c => [c.label, c.text])).toEqual([
+      ['A', '$1$'],
+      ['B', '$2$'],
+      ['C', '$3$'],
+      ['D', '$4$'],
+    ]);
+    expect(parseObjectiveChoices('已知 $A = 2, B = 3$，求 $A + B$ 的值。')).toEqual([]);
+  });
+
+  it('converges overlapping scratch controls into one mutually exclusive text/pen switcher and removes duplicate lateral bar', async () => {
+    const penEvents: boolean[] = [];
+    const onPenEvent = (event: Event) => {
+      const open = (event as CustomEvent<{ open?: boolean }>).detail?.open;
+      if (typeof open === 'boolean') penEvents.push(open);
+    };
+    window.addEventListener(OPEN_PEN_SCRATCH_EVENT, onPenEvent);
+
+    try {
+      const view = await mountComponent(
+        <FocusedQuestionCard
+          paperId="paper-1"
+          paperRev={1}
+          index={0}
+          total={3}
+          question={CHOICE_QUESTION}
+          answer=""
+          onAnswer={() => {}}
+          scratch=""
+          onScratchChange={() => {}}
+          submitted={false}
+        />,
+      );
+
+      // Duplicate lateral intuition bar and duplicate DignityPivotBar pen-scratch chip are gone.
+      expect(view.container.textContent).not.toContain('换个视角看（不剧透步骤）');
+      expect(view.container.querySelector('.wbv2-lateral-bar')).toBeNull();
+      const pivotBar = view.container.querySelector('.wbv2-pivot-bar');
+      expect(pivotBar?.textContent).not.toContain('手写草稿');
+
+      // Single scratch toggle opens text scratch drawer only (ensures SVG pen layer is closed).
+      const scratchToggle = Array.from(view.container.querySelectorAll('button')).find(b => b.textContent?.includes('草稿纸'))!;
+      expect(scratchToggle).toBeTruthy();
+      expect(view.container.querySelector('textarea[aria-label="本题演草纸"]')).toBeNull();
+
+      await clickElement(scratchToggle);
+      expect(view.container.querySelector('textarea[aria-label="本题演草纸"]')).not.toBeNull();
+      expect(penEvents.at(-1)).toBe(false);
+
+      // Switching to pen mode closes text scratch drawer and opens SVG pen layer mutually exclusively.
+      const penBtn = Array.from(view.container.querySelectorAll('.wbv2-scratch-head button')).find(b => b.textContent === '手写草稿')!;
+      await clickElement(penBtn);
+      expect(view.container.querySelector('textarea[aria-label="本题演草纸"]')).toBeNull();
+      expect(penEvents.at(-1)).toBe(true);
+
+      // Closing pen layer from outside syncs toggle back to closed state.
+      await act(async () => {
+        notifyPenScratchState(false);
+      });
+      expect(scratchToggle.getAttribute('aria-expanded')).toBe('false');
+      await view.unmount();
+    } finally {
+      window.removeEventListener(OPEN_PEN_SCRATCH_EVENT, onPenEvent);
+    }
+  });
+
+  it('renders clickable A/B/C/D choice cards for objective exact questions while preserving manual input fallback', async () => {
+    function Harness() {
+      const [answer, setAnswer] = useState('');
+      return (
+        <FocusedQuestionCard
+          paperId="paper-1"
+          paperRev={1}
+          index={0}
+          total={1}
+          question={CHOICE_QUESTION}
+          answer={answer}
+          onAnswer={(_, val) => setAnswer(val)}
+          submitted={false}
+        />
+      );
+    }
+
+    const view = await mountComponent(<Harness />);
+    const radios = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+    expect(radios).toHaveLength(4);
+    expect(radios.map(r => r.querySelector('.wbv2-choice-key')?.textContent)).toEqual(['A', 'B', 'C', 'D']);
+
+    await clickElement(radios[1]!);
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('true');
+    const manualInput = view.container.querySelector<HTMLInputElement>('input[aria-label="答案"]')!;
+    expect(manualInput.value).toBe('B');
+
+    // Manual input fallback remains editable (e.g. multi-select or custom entry).
+    await setInputValue(manualInput, 'BC');
+    expect(manualInput.value).toBe('BC');
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('false');
+
+    await view.unmount();
+  });
+
+  it('renders sticky bottom dock with prev/next navigation, position indicator, flag, and submit actions', async () => {
+    const onGo = vi.fn();
+    const onToggleFlag = vi.fn();
+    const onBeginSubmit = vi.fn();
+    const questions: FocusedQuestion[] = [
+      CHOICE_QUESTION,
+      { id: 'q2', kind: 'numeric', unit: 'm/s', prompt: '求速度' },
+      { id: 'q3', kind: 'exact', selfCheck: false, prompt: '填空题' },
+    ];
+    const view = await mountComponent(
+      <WorkbookBottomDock
+        questions={questions}
+        currentId="q2"
+        index={1}
+        total={3}
+        lock={{ uploading: 0, failed: 0, locked: false, blockedItemIds: [] }}
+        queuedOffline={false}
+        error=""
+        frozen={false}
+        busy={false}
+        watermarkNotice={null}
+        flagged={false}
+        submissionBlocked={false}
+        preSubmitOpen={false}
+        onGo={onGo}
+        onToggleFlag={onToggleFlag}
+        onBeginSubmit={onBeginSubmit}
+      />,
+    );
+
+    const dock = view.container.querySelector('.wbv2-bottom-dock');
+    expect(dock).not.toBeNull();
+    expect(dock?.querySelector('.wbv2-dock-pos')?.textContent).toBe('2 / 3');
+    const buttons = Array.from(dock!.querySelectorAll('button'));
+    await clickElement(buttons.find(b => b.textContent?.includes('上一题'))!);
+    await clickElement(buttons.find(b => b.textContent?.includes('下一题'))!);
+    await clickElement(buttons.find(b => b.textContent === '存疑')!);
+    await clickElement(buttons.find(b => b.textContent === '交卷')!);
+
+    expect(onGo).toHaveBeenNthCalledWith(1, 0, true);
+    expect(onGo).toHaveBeenNthCalledWith(2, 2, true);
+    expect(onToggleFlag).toHaveBeenCalledWith('q2');
+    expect(onBeginSubmit).toHaveBeenCalledTimes(1);
+
+    await view.unmount();
+  });
+});
