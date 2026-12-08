@@ -17,7 +17,8 @@ import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diag
 import type { WorkspaceWitness } from '../core/context.ts';
 import { purpose, purposeReader, studioHost, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
-import { pickPlaybookRecall, readPlaybookRecall } from '../knowledge/learner-context.ts';
+import { pickPlaybookRecall } from '../../../modules/learner/playbook.ts';
+import { readPlaybookRecall } from '../knowledge/learner-context.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { studioWorkbookEvidence } from '../research/retention-posttest.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';

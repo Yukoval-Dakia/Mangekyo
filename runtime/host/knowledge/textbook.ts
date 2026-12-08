@@ -22,8 +22,7 @@ import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
 } from '../../../modules/activity/textbook-pulse-evidence.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
-import { readMistakeCrystals, withMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseEdgeWrite, withdrawKnowledgeEdgeCommand,
@@ -57,7 +56,7 @@ import {
   classifyTextbookWriteError as classifyWorkspaceTextbookWriteError, findTextbookPreviewFailure, findUnopenedTextbookLink,
   violatesTextbookBlockAnchor,
 } from '../../../modules/content/workspace-slice.ts';
-import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
+import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { projectRecordFlow, textbookShelfMetadata } from '../../../modules/learner/views/record-flow.ts';
 import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
 import type { TextbookMasteryScope } from '../../../modules/learner/views/textbook-mastery.ts';
@@ -78,7 +77,7 @@ import { findTextbookEditReceipt } from '../core/studio-reads.ts';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { studioWorkbookSourceResolver } from '../research/retention-posttest.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
-import { collectCraftPlaybookSignals, createLearnerContextAssembler } from './learner-context.ts';
+import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
 
@@ -304,14 +303,6 @@ export function openTextbook(
   const authorFn = authoring?.authorTextbook ?? authorTextbookWithModel;
   const assistFn = authoring?.assistBlock ?? assistTextbookBlockWithModel;
   const researchFn = authoring?.researchRepresentation ?? (authoring?.authorTextbook ? undefined : researchRepresentationWithModel);
-  const assembleCtx = (
-    tx: ReadTransaction, surface: 'textbook_full' | 'textbook_cheatsheet',
-    maySend: (fact: FactSnapshot) => boolean, opts: { query?: string; anchorIds?: readonly FactId[] },
-  ) => createLearnerContextAssembler(tx).assemble({
-    surface, privacyProfile: 'standard', purposeMask: [teaching], ...opts,
-    recipientCheck: async f => maySend(f), now: new Date().toISOString(),
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-  });
   const effectReqId = (
     res: { authorize?: unknown; provider: { activeProviderId: string }; workspaceRevision: string }, reqId: string,
   ) => (res.authorize ? stableId(reqId, res.provider.activeProviderId, res.workspaceRevision) : reqId);
@@ -805,32 +796,19 @@ export function openTextbook(
       const allConceptIds = [...new Set([...(primaryConceptId ? [primaryConceptId] : []), ...extraConceptIds])];
       if (!topic && !primaryConceptId) invalid('请提供主题或知识点标识。');
       await onStage?.('connect');
-      let prepared!: { context: ReturnType<typeof buildConceptAuthoringContext>; witnesses: ReturnType<typeof authoringWitnesses> };
+      let prepared!: { context: ConceptAuthoringContext; witnesses: ReturnType<typeof authoringWitnesses> };
       const authored = await runAuthoringEffect({
         scope: 'textbook-generate', requestId, learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
         prepare: async resolution => {
           const { context, craftPlaybooks, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
-            const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: teaching, maySend: resolution.maySend });
-            const [heldFactIds, assembledContext, mistakeCrystals, craft] = await Promise.all([
-              listMemoryHolds(tx),
-              assembleCtx(tx, mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full', resolution.maySend, {
-                ...(topic ? { query: topic } : {}), ...(allConceptIds.length ? { anchorIds: allConceptIds } : {}),
-              }),
-              readMistakeCrystals(tx, resolution.maySend),
-              collectCraftPlaybookSignals(tx, teaching, resolution.maySend, allConceptIds),
-            ]);
-            const allSnapshots = new Map(snapshots);
-            for (const f of craft.facts) allSnapshots.set(f.ref.id, f);
-            const ctx = withMistakeCrystals(mistakeCrystals.crystals, buildConceptAuthoringContext(
-              { ...(topic ? { topic } : {}), ...(primaryConceptId ? { conceptId: primaryConceptId } : {}), mode },
-              snap, { heldFactIds, assembledContext },
-            ));
-            if (!ctx.hasSufficientBasis)
+            const { context, craftPlaybooks, snapshots } = await loadAuthoringBasis(tx, {
+              ...(topic ? { topic } : {}), ...(primaryConceptId ? { conceptId: primaryConceptId } : {}),
+              ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), mode,
+              surface: mode === 'cheatsheet' ? 'textbook_cheatsheet' : 'textbook_full', includeCraftPlaybooks: true,
+            }, resolution.maySend);
+            if (!context.hasSufficientBasis)
               throw new RequestError(404, '当前还没有足够的学习资料或练习记录作为教材依据。', 'no_sufficient_basis');
-            const witnessIds = [
-              ...ctx.witnessFactIds, ...(ctx.concept ? [ctx.concept.id] : []), ...allConceptIds, ...ctx.sourceSnippets.map(s => s.id),
-            ];
-            return { context: ctx, craftPlaybooks: craft.playbooks, snapshots: allSnapshots, witnesses: authoringWitnesses(allSnapshots, witnessIds) };
+            return { context, craftPlaybooks, snapshots, witnesses: authoringWitnesses(snapshots, context.witnessFactIds) };
           });
           if (!context.topic?.trim()) throw new RequestError(400, '缺少教材主题，无法生成教材。');
           prepared = { context, witnesses };
@@ -874,7 +852,7 @@ export function openTextbook(
         context: {
           hasSufficientBasis: true, topic: prepared.context.topic,
           ...(prepared.context.concept ? { conceptId: prepared.context.concept.id } : {}),
-          ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), witnesses: prepared.witnesses,
+          ...(prepared.context.conceptIds.length ? { conceptIds: prepared.context.conceptIds } : {}), witnesses: prepared.witnesses,
         },
       }).catch(rethrowEndpointError);
       const bound = hostFor(learner).boundHandler([contentModule], hooks);
@@ -914,7 +892,7 @@ export function openTextbook(
         prepare: async resolution => {
           if (!resolution.maySend(snap.fact)) throw requestError(403, '当前模型尚未获准读取该教材。');
           const assembledContext = await hostFor(learner).snapshot(tx =>
-            assembleCtx(tx, 'textbook_full', resolution.maySend, { query: `${snap.page.title} ${snap.targetText}`.slice(0, 160) })
+            assembleTeachingContext(tx, 'textbook_full', resolution.maySend, { query: `${snap.page.title} ${snap.targetText}`.slice(0, 160) })
               .catch(() => undefined),
           );
           return {

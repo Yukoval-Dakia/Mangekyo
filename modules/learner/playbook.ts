@@ -400,3 +400,16 @@ export async function readVerifiedPlaybook(read: ReadContext, ref: Witness, at?:
     basis: [ref, ...proposal.evidence_refs, ...verified.verificationRefs],
   };
 }
+
+export function pickPlaybookRecall<T extends { antiPattern: boolean; pinned: boolean; legacy: boolean; trial?: boolean }>(
+  entries: readonly T[],
+): T[] {
+  const prioritized = entries.filter(entry => !entry.trial).sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  const trial = entries.find(entry => entry.trial);
+  if (trial && prioritized.filter(entry => !entry.antiPattern && entry.pinned).length < 3) {
+    const index = prioritized.findIndex(entry => !entry.pinned);
+    prioritized.splice(index < 0 ? prioritized.length : index, 0, trial);
+  }
+  if (prioritized.every(entry => entry.legacy)) return prioritized.slice(0, 5);
+  return [...prioritized.filter(entry => entry.antiPattern).slice(0, 2), ...prioritized.filter(entry => !entry.antiPattern).slice(0, 3)];
+}
