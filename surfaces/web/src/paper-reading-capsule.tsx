@@ -1,7 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, apiFetch } from './api';
 import type { useQuestionPresentation } from './workbook-presentation';
-import {subscribeNotionConnection} from './notion-connection-events';
 
 const labels: Record<string, string> = { external: '外部笔记', notion: '外部笔记', backtrace: '错法与旧稳题', archetype: '母题覆盖' };
 export type ReadingContextEntry = { kind: keyof typeof labels; ref: string };
@@ -36,14 +35,8 @@ export function PaperReadingCapsule({ presentation, itemId, entry, onUnavailable
   }), [paper.rev, itemId, entry.ref, attemptId, attemptRev]);
   const [opened, setOpened] = useState<{ text: string; displayRef: string }>();
   const paragraph = useRef<HTMLParagraphElement>(null);
-  const [remoteChanged, setRemoteChanged] = useState(false);
-  useLayoutEffect(() => {
-    if (entry.kind !== 'external' && entry.kind !== 'notion') return;
-    return subscribeNotionConnection('rest', () => { setRemoteChanged(true); onUnavailable(); });
-  }, [entry.kind, onUnavailable]);
 
   useLayoutEffect(() => {
-    if (remoteChanged) { onUnavailable(); return; }
     const controller = new AbortController();
     const unavailable = () => { if (!controller.signal.aborted) onUnavailable(); };
     function visibilityChanged() {
@@ -63,7 +56,7 @@ export function PaperReadingCapsule({ presentation, itemId, entry, onUnavailable
       controller.abort();
       document.removeEventListener('visibilitychange', visibilityChanged);
     };
-  }, [context, path, permit, entry.kind, onUnavailable, remoteChanged]);
+  }, [context, path, permit, entry.kind, onUnavailable]);
 
   useLayoutEffect(() => {
     const node = paragraph.current;

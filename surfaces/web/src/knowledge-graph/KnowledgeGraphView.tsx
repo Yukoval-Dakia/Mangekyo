@@ -1,7 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError } from '../api.ts';
 import { Icon } from '../icons.tsx';
-import { subscribeNotionConnection } from '../notion-connection-events.ts';
 import { Chip, ConnectedGroup, EmptyState, LoadingIndicator, SideSheet, SurfaceCard } from '../ui';
 import { ConceptDetailPanel, MASTERY_TONE } from './ConceptDetailPanel.tsx';
 import { ExamDecayTimelineBar, MotifConstellationPanel } from './MotifContrastWidgets.tsx';
@@ -25,7 +24,7 @@ function useIsDesktop(): boolean {
   return desktop;
 }
 
-function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
+function useGraphData(props: KnowledgeGraphViewProps) {
   const [remote, setRemote] = useState<{
     data: KnowledgeGraphResponse | null;
     extras: GraphExtras;
@@ -58,7 +57,7 @@ function useGraphData(props: KnowledgeGraphViewProps, revision: number) {
           : { ...prev, loading: false, error: error instanceof Error ? error.message : '加载失败' });
       });
     return () => { cancelled = true; };
-  }, [fetchOnMount, revision]);
+  }, [fetchOnMount]);
 
   const propData = useMemo(() => (props.data ? normalizeKnowledgeGraphResponse(props.data) : null), [props.data]);
   const propExtras = useMemo(() => (props.data ? readGraphExtras(props.data) : EMPTY_EXTRAS), [props.data]);
@@ -164,10 +163,7 @@ function TreeList({ nodes, edges, pending, selectedId, onSelect, focusNodeId, di
 }
 
 export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
-  const [revision, setRevision] = useState(0);
-  useEffect(() => subscribeNotionConnection('rest', () => setRevision(v => v + 1)), []);
-
-  const { data, extras, loading, error, notFound } = useGraphData(props, revision);
+  const { data, extras, loading, error, notFound } = useGraphData(props);
   const isDesktop = useIsDesktop();
   const [filter, setFilter] = useState<MasteryFilter>('all');
   const [hubFilter, setHubFilter] = useState<'all' | GraphHubKind>('all');
