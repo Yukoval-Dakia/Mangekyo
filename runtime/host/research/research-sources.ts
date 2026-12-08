@@ -1,13 +1,11 @@
-import { isDeepStrictEqual } from 'node:util';
 import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/index.ts';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
-import { independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { isWorkbookMaterialAvailable, workbookAttempt, workbookAttemptType, type workbookPaper } from '../../../modules/activity/views/workbook-values.ts';
 import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '../../../modules/companion/research.ts';
 import { projectWorksheet, type ReviewAccess } from '../../../modules/companion/worksheet-policy.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { researchSettingsId, stableId, storageRead } from '../core/identity.ts';
 import { readMissedPosttest } from './learner-radar.ts';
-import { isRecord } from './research-shared.ts';
 
 export { reviewEvidence, retentionReviewAnchor, type ReviewEvidence } from '../../../modules/companion/worksheet-policy.ts';
 
@@ -49,21 +47,8 @@ export async function workbookSource(tx: ReadTransaction, paperId: string, attem
   return fact;
 }
 
-const explicitIndependentPaper = (value: FactSnapshot['value'], nested = false) => {
-  const paper = nested && isRecord(value) ? value.paper : value;
-  return isRecord(paper) && paper.materialId === null;
-};
-
-export async function independentScoutSource(tx: ReadTransaction, fact: FactSnapshot) {
-  if (fact.type !== workbookAttemptType) return false;
-  const { paper, paperId } = workbookAttempt(fact.value);
-  if (!independentlyAuthoredPaper(paper) || !explicitIndependentPaper(fact.value, true)) return false;
-  const live = await whenAvailable(() => storageRead(tx).fact(factId(paperId), { mode: 'following' }));
-  return live?.type === workbookPaperType && explicitIndependentPaper(live.value) && isDeepStrictEqual(workbookPaper(live.value), paper);
-}
-
-export const reviewMaterialAvailable = async (tx: ReadTransaction, { materialId }: ReturnType<typeof workbookPaper>) =>
-  materialId === null || Boolean(await whenAvailable(() => storageRead(tx).fact(factId(materialId), { mode: 'following' })));
+export const reviewMaterialAvailable = (tx: ReadTransaction, paper: ReturnType<typeof workbookPaper>) =>
+  isWorkbookMaterialAvailable(storageRead(tx), paper);
 
 export async function activeRetentionReview(tx: ReadTransaction, fact: FactSnapshot) {
   if (fact.type !== retentionReviewPermissionType || !fact.purpose.includes(researchPurpose)) return null;
@@ -73,18 +58,15 @@ export async function activeRetentionReview(tx: ReadTransaction, fact: FactSnaps
 }
 
 export function reviewAccess(tx: ReadTransaction): ReviewAccess {
-  const read = researchReader(tx);
   return {
-    read, open: id => whenAvailable(() => read.fact(id, { mode: 'following' })),
-    independent: source => independentScoutSource(tx, source),
+    read: researchReader(tx),
+    storage: storageRead(tx),
     retention: source => activeRetentionReview(tx, source),
-    material: paper => reviewMaterialAvailable(tx, paper),
   };
 }
 
 export const readWorksheetById = (tx: ReadTransaction, id: FactId) => whenAvailable(() => projectWorksheet(
   reviewAccess(tx), id, async (...source) => (await worksheetPublication(tx, ...source)).factId,
-  key => storageRead(tx).fact(key, { mode: 'following' }),
 ));
 
 export const readWorksheet = async (tx: ReadTransaction, attempt: FactSnapshot) =>

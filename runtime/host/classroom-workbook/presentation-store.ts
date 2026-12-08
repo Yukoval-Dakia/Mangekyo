@@ -49,7 +49,13 @@ export class CalcBindingUnavailableError extends Error {
 }
 export class MountUnavailable extends Error {}
 
+type MountHistoryEntry = {
+  stateRev: number; requestId: string; action: ArtifactAction; prediction: boolean;
+  id: string; receipt: k.CommandReceipt | null; witness: k.FactSnapshot;
+};
+
 const conflict = (msg: string) => new hc.RequestError(409, msg);
+const unconfirmedSourceError = () => new hc.RequestError(503, '暂时无法核对作品来源，请重试。');
 const unavailableMount = (error: unknown) => error instanceof MountUnavailable || k.isFactUnavailable(error);
 const isUnconfirmed = (error: unknown) =>
   k.isExternalSourceUnconfirmed(error) || (error instanceof Error && error.message === '__EXTERNAL_UNCONFIRMED__');
@@ -59,6 +65,8 @@ const assessmentDerivationId = (assessment: unknown): string | null =>
     : null;
 const readAudioReceipt = (tx: k.ReadTransaction, sessionId: string, assetId: string) =>
   k.readEffectReceipt(tx, { ownerKind: 'session', ownerId: sessionId, stepKey: assetId, label: sh.artifactAudioEffectLabel });
+const calcExternalReader = (tx: k.ReadTransaction, check?: k.ExternalSourceCheck) =>
+  hc.createExternalSourceReader(tx, { purpose: hc.purpose, ...(check ? { check } : {}), remoteOnly: true });
 
 async function openAuthorizedMount(tx: k.ReadTransaction, mountId: string, check: k.ExternalSourceCheck, expectedSession?: string) {
   const reader = hc.teachingRead(tx);
@@ -88,15 +96,7 @@ async function openAuthorizedMount(tx: k.ReadTransaction, mountId: string, check
 
 async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: string, check: k.ExternalSourceCheck, through?: number) {
   const { reader, source, data, view, assets } = await openAuthorizedMount(tx, mountId, check, sessionId);
-  const history: {
-    stateRev: number;
-    requestId: string;
-    action: ArtifactAction;
-    prediction: boolean;
-    id: string;
-    receipt: k.CommandReceipt | null;
-    witness: k.FactSnapshot;
-  }[] = [];
+  const history: MountHistoryEntry[] = [];
   for (const { id, receipt } of (await hc.listArtifactActionReceipts(tx, mountId, through ?? null)).rows) {
     const fact = await reader.fact<{ stateRev: number; requestId: string; action: ArtifactAction; prediction: boolean }>(k.factId(id), {
       mode: 'following',
@@ -106,24 +106,15 @@ async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: s
     history.push({ ...fact.value, id, receipt, witness: fact as unknown as k.FactSnapshot });
   }
   const { mount, grant, projected, hostState, submitted, predicting, unavailable, prediction, submissionEvent } = projectArtifactMountState(
-    view,
-    data.predictionPrompt,
-    history,
-    { learnerId: tx.learner, sessionId, turnId: data.turnId, mountId },
-    assets,
+    view, data.predictionPrompt, history, { learnerId: tx.learner, sessionId, turnId: data.turnId, mountId }, assets,
   );
   if (!projected.ok) throw new MountUnavailable(projected.code);
   const release = data.assessment ? assessmentRelease(data.assessment.release) : undefined;
-  const calcReader =
-    data.calcBindings !== undefined ? hc.createExternalSourceReader(tx, { purpose: hc.purpose, check, remoteOnly: true }) : undefined;
+  const calcReader = data.calcBindings !== undefined ? calcExternalReader(tx, check) : undefined;
   const verifiedCalc = calcReader ? await verifyStoredCalcBindings(calcReader, data.calcBindings) : undefined;
   const calcSnapshots = calcReader && verifiedCalc ? await hydrateCalcSnapshots(calcReader, verifiedCalc.bindings) : undefined;
   const snapshot = {
-    ...projected.snapshot,
-    hostState,
-    submitted,
-    predicting,
-    unavailable,
+    ...projected.snapshot, hostState, submitted, predicting, unavailable,
     ...(verifiedCalc ? { calcBindings: verifiedCalc.bindings, calcVerification: verifiedCalc.verification } : {}),
     ...(calcSnapshots ? { calcSnapshots } : {}),
     prediction: prediction ? { id: prediction.id, ...(release ? { rev: 1 } : {}), answer: prediction.action.answers.estimate } : null,
@@ -139,7 +130,7 @@ async function projectMount(tx: k.ReadTransaction, sessionId: string, mountId: s
 
 const readMount = (tx: k.ReadTransaction, sessionId: string, mountId: string, check: k.ExternalSourceCheck, through?: number) =>
   projectMount(tx, sessionId, mountId, check, through).catch(error => {
-    if (isUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对作品来源，请重试。');
+    if (isUnconfirmed(error)) throw unconfirmedSourceError();
     if (unavailableMount(error)) throw conflict(error instanceof MountUnavailable ? error.message : '作品或依据已不可读。');
     throw error;
   });
@@ -167,11 +158,7 @@ export async function classroomMountEvidence(tx: k.ReadTransaction, session: str
 }
 
 export async function readClassroomMountEvidence(
-  tx: k.ReadTransaction,
-  session: string,
-  turn: string,
-  evidence: ClassroomEvidence,
-  check: k.ExternalSourceCheck,
+  tx: k.ReadTransaction, session: string, turn: string, evidence: ClassroomEvidence, check: k.ExternalSourceCheck,
 ) {
   const result = await readMount(tx, session, evidence.mountId, check, evidence.stateRev);
   if (result.mount.turnId !== turn || result.snapshot.stateRev !== evidence.stateRev) return undefined;
@@ -181,18 +168,8 @@ export async function readClassroomMountEvidence(
 }
 
 const freezeBindings = (
-  tx: k.ReadTransaction,
-  view: InteractiveArtifact,
-  raw: unknown,
-  requireSandbox: boolean,
-  check?: k.ExternalSourceCheck,
-) =>
-  freezeCalcBindingsForMount(
-    hc.createExternalSourceReader(tx, { purpose: hc.purpose, ...(check ? { check } : {}), remoteOnly: true }),
-    view as unknown as k.JsonObject,
-    raw,
-    requireSandbox,
-  );
+  tx: k.ReadTransaction, view: InteractiveArtifact, raw: unknown, requireSandbox: boolean, check?: k.ExternalSourceCheck,
+) => freezeCalcBindingsForMount(calcExternalReader(tx, check), view as unknown as k.JsonObject, raw, requireSandbox);
 
 export async function mountArtifact(
   db: k.Db,
@@ -225,34 +202,28 @@ export async function mountArtifact(
       const manifest = await authorize(tx);
       const turn = studyTurn((await hc.readTeachingTurn(tx, turnId)).value);
       const existing = await k.readRevisionManifestTick(tx, k.factId(id));
-      const calcBindings =
-        existing !== undefined
-          ? await readExistingMountCalcBindings(tx, k.factId(id), view as unknown as k.JsonObject, args.calcBindings)
-          : requireSandbox || calcBindingsNeeded(view as unknown as k.JsonObject, args.calcBindings)
-            ? await freezeBindings(tx, view, args.calcBindings, requireSandbox, check)
-            : undefined;
+      const calcBindings = existing !== undefined
+        ? await readExistingMountCalcBindings(tx, k.factId(id), view as unknown as k.JsonObject, args.calcBindings)
+        : requireSandbox || calcBindingsNeeded(view as unknown as k.JsonObject, args.calcBindings)
+          ? await freezeBindings(tx, view, args.calcBindings, requireSandbox, check)
+          : undefined;
       return {
-        turnId,
-        sessionId: turn.sessionId,
+        turnId, sessionId: turn.sessionId,
         manifest: { ...manifest, gatherTick: existing ?? manifest.gatherTick },
-        view,
-        predictionPrompt: prompt,
+        view, predictionPrompt: prompt,
         ...(assessment ? { assessment } : {}),
         ...(calcBindings === undefined ? {} : { calcBindings }),
       };
     });
     const receipt = await hc.studioHost(db).boundHandler([await hc.studioModule('content')], hc.createStudioCommandHooks({
-        afterFactsChanged: async tx => {
-          await authorize(tx);
-          if (data.calcBindings !== undefined) await freezeBindings(tx, view, data.calcBindings, requireSandbox);
-          await hc.notifyTurnStreamSession(tx, data.sessionId, hc.studioLearner);
-        },
-      }))({
-      actor: 'companion',
-      purpose: hc.purpose,
-      type: 'content.mountArtifact',
-      id: k.commandId(k.stableId('mount-command', id)),
-      input: { id, data } as unknown as k.Json,
+      afterFactsChanged: async tx => {
+        await authorize(tx);
+        if (data.calcBindings !== undefined) await freezeBindings(tx, view, data.calcBindings, requireSandbox);
+        await hc.notifyTurnStreamSession(tx, data.sessionId, hc.studioLearner);
+      },
+    }))({
+      actor: 'companion', purpose: hc.purpose, type: 'content.mountArtifact',
+      id: k.commandId(k.stableId('mount-command', id)), input: { id, data } as unknown as k.Json,
     });
     return { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
   } catch (error) {
@@ -293,14 +264,8 @@ export async function actOnArtifact(db: k.Db, session: string, raw: Record<strin
     const submission = action.intent === 'submit' ? projectArtifactSubmission(mountId, snapshot.view, id, action, release) : undefined;
     if (action.intent === 'submit' && !submission) throw conflict('提交动作未声明。');
     const data = {
-      stateRev,
-      mountId,
-      sessionId: session,
-      turnId: mount.turnId,
-      requestId,
-      action: { ...action },
-      prediction: snapshot.predicting,
-      predictionRef: snapshot.prediction?.id ?? null,
+      stateRev, mountId, sessionId: session, turnId: mount.turnId, requestId, action: { ...action },
+      prediction: snapshot.predicting, predictionRef: snapshot.prediction?.id ?? null,
       ...(submission ? { submission, traceSource: 'learner-reported' } : {}),
     };
     return host
@@ -310,14 +275,12 @@ export async function actOnArtifact(db: k.Db, session: string, raw: Record<strin
           afterFactsChanged: async (tx, tick) => {
             await assertClassroomAction(tx, session, mount.turnId);
             const current = await readMount(tx, session, mountId, externalScope(db).check(tx));
-            if (current.release && action.intent === 'submit')
+            if (current.release && action.intent === 'submit') {
               await registerFormalAssessment(
-                tx,
-                tick,
-                artifactAssessmentPolicy,
-                current.source,
+                tx, tick, artifactAssessmentPolicy, current.source,
                 await hc.teachingRead(tx).fact(k.factId(id), { mode: 'following' }),
               );
+            }
             await hc.notifyTurnStreamSession(tx, session, hc.studioLearner);
           },
         }),
@@ -336,16 +299,14 @@ export async function actOnArtifact(db: k.Db, session: string, raw: Record<strin
 }
 
 export function openShadowAudio(
-  db: k.Db,
-  activity: readonly LoadedModule[],
-  activityHooks: ReturnType<typeof hc.createStudioCommandHooks>,
+  db: k.Db, activity: readonly LoadedModule[], activityHooks: ReturnType<typeof hc.createStudioCommandHooks>,
 ) {
   const host = hc.studioHost(db);
   const deniedAudio = () => new hc.RequestError(403, '这段示范音当前不允许学习使用。');
   const gate = (tx: k.ReadTransaction, mountId: string) =>
     openAuthorizedMount(tx, mountId, externalScope(db).check(tx)).catch((error: unknown) => {
       if (unavailableMount(error)) return null;
-      if (isUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对作品来源，请重试。');
+      if (isUnconfirmed(error)) throw unconfirmedSourceError();
       throw error;
     });
   const projectObservation = (fact: k.FactSnapshot, view: InteractiveArtifact): sh.ShadowObservationView => {
@@ -374,8 +335,7 @@ export function openShadowAudio(
           await activityHooks.onFactsChanged?.(tx, tick, changes);
         },
       })({
-        purpose: hc.purpose,
-        type: sh.saveShadowObservationCommand,
+        purpose: hc.purpose, type: sh.saveShadowObservationCommand,
         id: k.commandId(k.stableId('shadow-observation-command', requestId)),
         input: parsed as k.Json,
         ...(typeof input.deletionWatermark === 'string' ? { deletionWatermark: input.deletionWatermark } : {}),
@@ -406,9 +366,7 @@ export function openShadowAudio(
       return undefined;
     });
   return {
-    observations,
-    save,
-    asset,
+    observations, save, asset,
     routes(kit: hc.StudioRouteKit) {
       kit.get('/api/activities/shadow-observations', (_p, url) =>
         host.snapshot(tx => observations(tx, parseUlid(url.searchParams.get('mountId'), '作品挂载标识无效。'))),
@@ -427,18 +385,14 @@ export function openShadowAudio(
 
 export const artifactAssessmentSlot = artifactAssessmentSlotDef.type;
 export const artifactAssessmentPolicy: CandidatePolicy = {
-  slot: artifactAssessmentSlotDef,
-  purpose: hc.purpose,
-  deriver: 'activity/artifact-formal-assessment-v1',
+  slot: artifactAssessmentSlotDef, purpose: hc.purpose, deriver: 'activity/artifact-formal-assessment-v1',
 };
 const artifactPropagation = k.createPropagationHooks([]);
 type FrozenArtifactInputs = { release: AssessmentRelease; submission: AssessmentSubmission };
 class ArtifactAssessmentInputUnavailable extends Error {}
 
 export type ReadArtifactAssessmentWitness = (
-  target: AssessmentPublicationTarget,
-  view: Artifact,
-  predictionPrompt: string,
+  target: AssessmentPublicationTarget, view: Artifact, predictionPrompt: string,
 ) => SentenceBreakPublicationEvidence | null | undefined;
 export const artifactAssessmentDigest = (view: Artifact, predictionPrompt: string) => sha256Canonical({ view, predictionPrompt });
 export const sentenceBreakGoldKey = (view: Artifact, prompt: string) =>
@@ -451,22 +405,14 @@ function sentenceBreakReleaseFor(ref: AssessmentRevisionRef, view: Artifact, pro
   const digest = artifactAssessmentDigest(view, prompt);
   if (Array.isArray(rules)) return sentenceBreakRelease(ref, itemId, slotId, breakpointIds, digest, rules);
   if (
-    !rules ||
-    typeof rules !== 'object' ||
-    !('alternatives' in rules) ||
+    !rules || typeof rules !== 'object' || !('alternatives' in rules) ||
     Object.keys(rules).some(key => key !== 'alternatives' && key !== 'maxBreaks')
   )
     throw new Error('断句规则须包含完整断法。');
   const limit = 'maxBreaks' in rules ? rules.maxBreaks : undefined;
   if (limit !== undefined && typeof limit !== 'number') throw new Error('断点上限须为正整数。');
   return sentenceBreakRelease(
-    ref,
-    itemId,
-    slotId,
-    breakpointIds,
-    digest,
-    rules.alternatives,
-    limit === undefined ? {} : { maxBreaks: limit },
+    ref, itemId, slotId, breakpointIds, digest, rules.alternatives, limit === undefined ? {} : { maxBreaks: limit },
   );
 }
 
@@ -489,10 +435,7 @@ export const defaultReadArtifactAssessmentWitness: ReadArtifactAssessmentWitness
 };
 
 export function qualifyArtifactAssessment(
-  releaseRef: AssessmentRevisionRef,
-  view: Artifact,
-  predictionPrompt: string,
-  alternatives: unknown,
+  releaseRef: AssessmentRevisionRef, view: Artifact, predictionPrompt: string, alternatives: unknown,
   readWitness?: ReadArtifactAssessmentWitness,
 ) {
   return qualifySentenceBreakAssessment(
@@ -501,13 +444,8 @@ export function qualifyArtifactAssessment(
     (witness, sample) => ({
       id: k.factId(
         hc.stableId(
-          'sentence-break-verification',
-          releaseRef.id,
-          String(releaseRef.rev),
-          witness.id,
-          String(witness.rev),
-          sample.id,
-          String(sample.rev),
+          'sentence-break-verification', releaseRef.id, String(releaseRef.rev),
+          witness.id, String(witness.rev), sample.id, String(sample.rev),
         ),
       ),
       rev: 1 as k.Revision,
@@ -529,10 +467,8 @@ export async function executeArtifactAssessment(db: k.Db, ref: WorkRef, terminal
         read.fact(submissionRef.id, { mode: 'pinned', rev: submissionRef.rev }),
       ]);
       if (
-        mount.type !== 'content.mountedArtifact' ||
-        action.type !== 'activity.artifactAction' ||
-        mount.accessEpoch !== releaseEpoch ||
-        action.accessEpoch !== submissionEpoch
+        mount.type !== 'content.mountedArtifact' || action.type !== 'activity.artifactAction' ||
+        mount.accessEpoch !== releaseEpoch || action.accessEpoch !== submissionEpoch
       )
         throw new ArtifactAssessmentInputUnavailable();
       const { assessment } = artifactMount(mount.value);
@@ -541,36 +477,19 @@ export async function executeArtifactAssessment(db: k.Db, ref: WorkRef, terminal
       const release = assessmentRelease(assessment.release);
       const submission = assessmentSubmission(record.submission, release);
       if (
-        release.releaseRef.id !== releaseRef.id ||
-        release.releaseRef.rev !== releaseRef.rev ||
-        submission.submissionRef.id !== submissionRef.id ||
-        submission.submissionRef.rev !== submissionRef.rev
+        release.releaseRef.id !== releaseRef.id || release.releaseRef.rev !== releaseRef.rev ||
+        submission.submissionRef.id !== submissionRef.id || submission.submissionRef.rev !== submissionRef.rev
       )
         throw new ArtifactAssessmentInputUnavailable();
       return { kind: 'input', data: { release, submission }, effects: [] };
     });
     const sealed = await sealCandidate(db, ref, artifactAssessmentPolicy, snapshot);
     if (sealed.kind !== 'sealed') return;
-    if (terminalFailure) {
-      await submitCandidate(
-        db,
-        ref,
-        artifactAssessmentPolicy,
-        sealed.id,
-        { kind: 'failed', reason: assessmentExecutionFailed },
-        artifactPropagation,
-      );
-      return;
-    }
     const { release, submission } = sealed.plan.data as FrozenArtifactInputs;
-    await submitCandidate(
-      db,
-      ref,
-      artifactAssessmentPolicy,
-      sealed.id,
-      { kind: 'value', value: formalAssessmentValue(release, submission, evaluateSentenceBreaks(release, submission), []) },
-      artifactPropagation,
-    );
+    const outcome = terminalFailure
+      ? { kind: 'failed' as const, reason: assessmentExecutionFailed }
+      : { kind: 'value' as const, value: formalAssessmentValue(release, submission, evaluateSentenceBreaks(release, submission), []) };
+    await submitCandidate(db, ref, artifactAssessmentPolicy, sealed.id, outcome, artifactPropagation);
   } catch (error) {
     if (!(k.isFactUnavailable(error) || error instanceof ArtifactAssessmentInputUnavailable)) throw error;
     await failWork(db, ref, tx =>
@@ -585,6 +504,7 @@ const isCalcUnavailableError = (error: unknown) =>
   !k.isExternalSourceTransientError(error) &&
   (k.isFactUnavailable(error) ||
     (error instanceof Error && (unavailableErrorNames.has(error.name) || unavailableErrorNames.has(error.constructor?.name ?? ''))));
+const isCalcSoftError = (error: unknown) => isCalcUnavailableError(error) || error instanceof CalcBindingUnavailableError;
 const parseFrozenBindings = (raw: unknown): readonly cb.CalcArtifactBinding[] | undefined =>
   Array.isArray(raw) && raw.length ? Object.freeze(raw.map(entry => cb.parseCalcArtifactBinding(entry))) : undefined;
 export const calcOutputDigest = async (data: unknown) => sha256Canonical(data, { omitUndefined: true });
@@ -600,10 +520,8 @@ async function verifyTransitiveWitnesses(read: FactReader, data: unknown, visite
   const row = data as Record<string, unknown>;
   const epoch = typeof row.accessEpoch === 'string' || typeof row.accessEpoch === 'number' ? row.accessEpoch : row.epoch;
   if (
-    typeof row.id === 'string' &&
-    hc.ulidExact.test(row.id) &&
-    isPositiveInt(row.rev) &&
-    (typeof epoch === 'string' || typeof epoch === 'number')
+    typeof row.id === 'string' && hc.ulidExact.test(row.id) &&
+    isPositiveInt(row.rev) && (typeof epoch === 'string' || typeof epoch === 'number')
   ) {
     const key = `${row.id}:${row.rev}:${epoch}`;
     if (!visited.has(key)) {
@@ -614,6 +532,13 @@ async function verifyTransitiveWitnesses(read: FactReader, data: unknown, visite
     }
   }
   for (const value of Object.values(row)) await verifyTransitiveWitnesses(read, value, visited);
+}
+
+async function openVerifiedCalcFact(read: FactReader, id: k.FactId, options: k.FactReadOptions, requireType?: string) {
+  const fact = await read.fact(id, options);
+  if (requireType && fact.type !== requireType) return null;
+  await verifyTransitiveWitnesses(read, fact.value);
+  return { fact, digest: await calcOutputDigest(fact.value) };
 }
 
 function attachBindings(view: k.JsonObject, rawBindings: unknown): readonly cb.CalcArtifactBinding[] {
@@ -629,10 +554,7 @@ function attachBindings(view: k.JsonObject, rawBindings: unknown): readonly cb.C
 }
 
 export async function readExistingMountCalcBindings(
-  tx: k.ReadTransaction,
-  mountId: k.FactId,
-  view: k.JsonObject,
-  rawBindings: unknown,
+  tx: k.ReadTransaction, mountId: k.FactId, view: k.JsonObject, rawBindings: unknown,
 ): Promise<readonly cb.CalcArtifactBinding[] | undefined> {
   const status = (await k.listFactsStatus(tx, [mountId], sh.mountedArtifactType))[0];
   const value = status && status.retractedRev === null ? (await k.readCurrentFactValues(tx, [mountId]))[0]?.value : undefined;
@@ -647,26 +569,22 @@ export async function readExistingMountCalcBindings(
 }
 
 export async function freezeCalcBindingsForMount(
-  read: FactReader,
-  view: k.JsonObject,
-  rawBindings: unknown,
-  requireSandbox = false,
+  read: FactReader, view: k.JsonObject, rawBindings: unknown, requireSandbox = false,
 ): Promise<readonly cb.CalcArtifactBinding[]> {
   if (requireSandbox && !cb.extractCalcHandlesFromView(view).length)
     throw new CalcBindingUnavailableError('请运行 Python 验算，在图解中引用计算所得的 @calc_ 句柄。');
   const out: cb.CalcArtifactBinding[] = [];
   for (const binding of attachBindings(view, rawBindings)) {
-    let fact: k.FactSnapshot;
+    let opened: NonNullable<Awaited<ReturnType<typeof openVerifiedCalcFact>>>;
     try {
-      fact = await read.fact(binding.artifactId, { mode: 'pinned', rev: binding.artifactRev });
-      await verifyTransitiveWitnesses(read, fact.value);
+      opened = (await openVerifiedCalcFact(read, binding.artifactId, { mode: 'pinned', rev: binding.artifactRev }))!;
     } catch (error) {
       if (isCalcUnavailableError(error)) throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 不可读或未授权。`);
       throw error;
     }
-    if (requireSandbox && (fact.type !== calcArtifactFactType || asRecord(fact.value).handle !== binding.handle))
+    if (requireSandbox && (opened.fact.type !== calcArtifactFactType || asRecord(opened.fact.value).handle !== binding.handle))
       throw new CalcBindingUnavailableError('该句柄与沙箱产物不符。');
-    if ((await calcOutputDigest(fact.value)) !== binding.outputSha256)
+    if (opened.digest !== binding.outputSha256)
       throw new CalcBindingUnavailableError(`验算工件 ${binding.artifactId} 的输出摘要与事实不符。`);
     out.push(binding);
   }
@@ -674,8 +592,7 @@ export async function freezeCalcBindingsForMount(
 }
 
 export async function readCalcBindingCurrents(
-  read: FactReader,
-  bindings: readonly cb.CalcArtifactBinding[],
+  read: FactReader, bindings: readonly cb.CalcArtifactBinding[],
 ): Promise<readonly cb.CalcArtifactCurrentSnapshot[]> {
   const out: cb.CalcArtifactCurrentSnapshot[] = [];
   const seen = new Set<string>();
@@ -683,17 +600,10 @@ export async function readCalcBindingCurrents(
     if (seen.has(binding.artifactId)) continue;
     seen.add(binding.artifactId);
     try {
-      const fact = await read.fact(binding.artifactId, { mode: 'following' });
-      await verifyTransitiveWitnesses(read, fact.value);
-      out.push(
-        Object.freeze({
-          artifactId: k.factId(binding.artifactId),
-          artifactRev: fact.ref.rev,
-          outputSha256: await calcOutputDigest(fact.value),
-        }),
-      );
+      const { fact, digest } = (await openVerifiedCalcFact(read, binding.artifactId, { mode: 'following' }))!;
+      out.push(Object.freeze({ artifactId: k.factId(binding.artifactId), artifactRev: fact.ref.rev, outputSha256: digest }));
     } catch (error) {
-      if (isCalcUnavailableError(error) || error instanceof CalcBindingUnavailableError) continue;
+      if (isCalcSoftError(error)) continue;
       throw error;
     }
   }
@@ -701,8 +611,7 @@ export async function readCalcBindingCurrents(
 }
 
 export async function verifyStoredCalcBindings(
-  read: FactReader,
-  rawBindings: unknown,
+  read: FactReader, rawBindings: unknown,
 ): Promise<{ bindings: readonly cb.CalcArtifactBinding[]; verification: cb.CalcBindingsFreezeVerification } | undefined> {
   const bindings = parseFrozenBindings(rawBindings);
   return bindings
@@ -757,11 +666,11 @@ export async function hydrateCalcSnapshots(
     if (remaining < 16) break;
     if (binding.mediaKind !== 'table_json' && binding.mediaKind !== 'series_json') continue;
     try {
-      const fact = await read.fact(binding.artifactId, { mode: 'pinned', rev: binding.artifactRev });
-      if (fact.type !== calcArtifactFactType) continue;
-      await verifyTransitiveWitnesses(read, fact.value);
-      if ((await calcOutputDigest(fact.value)) !== binding.outputSha256) continue;
-      const stored = asRecord(fact.value) as Partial<StoredCalcArtifact>;
+      const opened = await openVerifiedCalcFact(
+        read, binding.artifactId, { mode: 'pinned', rev: binding.artifactRev }, calcArtifactFactType,
+      );
+      if (!opened || opened.digest !== binding.outputSha256) continue;
+      const stored = asRecord(opened.fact.value) as Partial<StoredCalcArtifact>;
       let payload: unknown;
       if (typeof stored.content === 'string') {
         const trimmed = stored.content.trim();
@@ -777,13 +686,7 @@ export async function hydrateCalcSnapshots(
       remaining -= Buffer.byteLength(JSON.stringify(bounded), 'utf8');
       out[binding.handle] = bounded;
     } catch (error) {
-      if (
-        isCalcUnavailableError(error) ||
-        error instanceof CalcBindingUnavailableError ||
-        error instanceof cb.CalcArtifactSpoilerError
-      ) {
-        continue;
-      }
+      if (isCalcSoftError(error) || error instanceof cb.CalcArtifactSpoilerError) continue;
       throw error;
     }
   }
@@ -791,10 +694,7 @@ export async function hydrateCalcSnapshots(
 }
 
 export async function persistTurnCalcArtifacts(
-  db: k.Db,
-  turnId: string,
-  step: number,
-  artifacts: readonly CalculationArtifact[],
+  db: k.Db, turnId: string, step: number, artifacts: readonly CalculationArtifact[],
 ): Promise<readonly PersistedCalcArtifact[]> {
   if (!artifacts.length) return [];
   const results: PersistedCalcArtifact[] = [];
@@ -803,31 +703,22 @@ export async function persistTurnCalcArtifacts(
     await k.lockLearner(tx, hc.studioLearner);
     await tx.withLearnerWrite(async tick => {
       for (const [idx, art] of artifacts.entries()) {
-        const classified = classifyArtifact(art);
+        const { mediaKind, mediaType, content, table, previewSummary } = classifyArtifact(art);
         const safeTag = art.name.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || `art${idx + 1}`;
         const handle = `@calc_s${step}_${idx + 1}_${safeTag}`.slice(0, 64);
         const payload: StoredCalcArtifact & { readonly turnId: string } = {
-          kind: 'calc_artifact',
-          turnId,
-          handle,
-          name: art.name,
-          mediaKind: classified.mediaKind,
-          mediaType: classified.mediaType,
-          content: classified.content,
-          ...(classified.table ? { table: classified.table } : {}),
-          previewSummary: classified.previewSummary,
+          kind: 'calc_artifact', turnId, handle, name: art.name, mediaKind, mediaType, content,
+          ...(table ? { table } : {}), previewSummary,
         };
         const outputSha256 = await calcOutputDigest(payload);
         const id = k.factId(hc.stableId('calc-artifact', turnId, String(step), String(idx), outputSha256));
         let rev = (await k.listFactsStatus(tx, [id]))[0]?.currentRev ?? 0;
         if (rev === 0) {
           await applyFactWrites(
-            tx,
-            tick,
+            tx, tick,
             [{ kind: 'create', id, factType: calcArtifactFactType, data: payload as unknown as k.Json, purpose: ['storage', hc.purpose] }],
             {
-              actor: 'companion',
-              purpose: hc.purpose,
+              actor: 'companion', purpose: hc.purpose,
               commandId: k.commandId(hc.stableId('calc-artifact-cmd', turnId, String(step), String(idx), outputSha256)),
             },
             type => ({ type, schema: { parse: (v: k.Json) => v } }),
@@ -835,16 +726,9 @@ export async function persistTurnCalcArtifacts(
           rev = 1;
         }
         results.push({
-          handle,
-          artifactId: id,
-          artifactRev: rev as k.Revision,
-          outputSha256,
-          producer: 'python_calculation_sandbox',
-          mediaKind: classified.mediaKind,
-          frozenAtIso,
-          mediaType: classified.mediaType,
-          url: `/api/calc-artifacts/${id}`,
-          previewSummary: classified.previewSummary,
+          handle, artifactId: id, artifactRev: rev as k.Revision, outputSha256,
+          producer: 'python_calculation_sandbox', mediaKind, frozenAtIso, mediaType,
+          url: `/api/calc-artifacts/${id}`, previewSummary,
         });
       }
     });
@@ -852,18 +736,9 @@ export async function persistTurnCalcArtifacts(
   return results;
 }
 
-export async function readCalcArtifactById(
-  db: k.Db,
-  idRaw: string,
-): Promise<{
-  readonly id: k.FactId;
-  readonly rev: number;
-  readonly mediaType: string;
-  readonly mediaKind: string;
-  readonly name: string;
-  readonly outputSha256: string;
-  readonly buffer?: Buffer;
-  readonly json?: k.JsonObject;
+export async function readCalcArtifactById(db: k.Db, idRaw: string): Promise<{
+  readonly id: k.FactId; readonly rev: number; readonly mediaType: string; readonly mediaKind: string;
+  readonly name: string; readonly outputSha256: string; readonly buffer?: Buffer; readonly json?: k.JsonObject;
 }> {
   const id = parseUlid(idRaw, '计算产物标识无效。');
   const fact = await db.snapshot({ learner: hc.studioLearner }, async tx => {
@@ -881,33 +756,18 @@ export async function readCalcArtifactById(
   });
   if (!fact) throw new hc.RequestError(404, '找不到该计算产物。');
   const data = (fact.value ?? {}) as Partial<StoredCalcArtifact>;
-  const outputSha256 = await calcOutputDigest(fact.value);
+  const base = { id, rev: fact.ref.rev, outputSha256: await calcOutputDigest(fact.value) };
   if (data.mediaType === 'image/png' && typeof data.content === 'string') {
     return {
-      id,
-      rev: fact.ref.rev,
-      mediaType: 'image/png',
-      mediaKind: data.mediaKind ?? 'png_plot',
-      name: data.name ?? 'plot.png',
-      outputSha256,
-      buffer: Buffer.from(data.content, 'base64'),
+      ...base, mediaType: 'image/png', mediaKind: data.mediaKind ?? 'png_plot',
+      name: data.name ?? 'plot.png', buffer: Buffer.from(data.content, 'base64'),
     };
   }
+  const mediaKind = data.mediaKind ?? 'series_json';
   return {
-    id,
-    rev: fact.ref.rev,
-    mediaType: 'application/json',
-    mediaKind: data.mediaKind ?? 'series_json',
-    name: data.name ?? 'artifact.json',
-    outputSha256,
+    ...base, mediaType: 'application/json', mediaKind, name: data.name ?? 'artifact.json',
     json: {
-      id,
-      rev: fact.ref.rev,
-      handle: data.handle ?? null,
-      name: data.name ?? 'artifact',
-      mediaKind: data.mediaKind ?? 'series_json',
-      outputSha256,
-      content: data.content ?? '',
+      ...base, handle: data.handle ?? null, name: data.name ?? 'artifact', mediaKind, content: data.content ?? '',
       ...(data.table ? { table: data.table as unknown as k.Json } : {}),
       ...(data.previewSummary ? { previewSummary: data.previewSummary } : {}),
     },
@@ -915,8 +775,7 @@ export async function readCalcArtifactById(
 }
 
 export function enrichMountArgsWithCalcBindings(
-  args: Record<string, unknown>,
-  persistedByHandle: ReadonlyMap<string, PersistedCalcArtifact>,
+  args: Record<string, unknown>, persistedByHandle: ReadonlyMap<string, PersistedCalcArtifact>,
 ): Record<string, unknown> {
   if (args.calcBindings !== undefined || !persistedByHandle.size || !args.view || typeof args.view !== 'object') return args;
   let handles: readonly string[];
@@ -925,17 +784,11 @@ export function enrichMountArgsWithCalcBindings(
   } catch {
     return args;
   }
-  const bindings = handles
-    .map(h => persistedByHandle.get(h))
-    .filter((a): a is PersistedCalcArtifact => Boolean(a))
-    .map(({ handle, artifactId, artifactRev, outputSha256, producer, mediaKind, frozenAtIso }) => ({
-      handle,
-      artifactId,
-      artifactRev,
-      outputSha256,
-      producer,
-      mediaKind,
-      frozenAtIso,
-    }));
+  const bindings = handles.flatMap(h => {
+    const a = persistedByHandle.get(h);
+    if (!a) return [];
+    const { handle, artifactId, artifactRev, outputSha256, producer, mediaKind, frozenAtIso } = a;
+    return [{ handle, artifactId, artifactRev, outputSha256, producer, mediaKind, frozenAtIso }];
+  });
   return bindings.length ? { ...args, calcBindings: bindings } : args;
 }

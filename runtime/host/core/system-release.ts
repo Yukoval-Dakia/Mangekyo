@@ -1,4 +1,4 @@
-import type { Db } from '../../../kernel/src/host-api.ts';
+import { readLatestSchemaMigration, type Db } from '../../../kernel/src/host-api.ts';
 import { readEmbeddingCoverage, syncRetrievalEmbeddings } from '../../../executors/memory-engine/embedding-backfill.ts';
 import { openSystemRelease } from '../../../ops/release-updater/runtime.ts';
 import type { RoutePack } from './context.ts';
@@ -9,8 +9,7 @@ export function systemReleaseRoutePack(db: Db): RoutePack {
   let schema: Promise<number | null> | undefined;
   const release = openSystemRelease({
     httpError: requestError,
-    schemaVersion: () => schema ??= db.query<{ version: number | null }>('SELECT max(version)::int AS version FROM kernel_schema_migrations')
-      .then(result => result.rows[0]?.version ?? null, () => null),
+    schemaVersion: () => (schema ??= readLatestSchemaMigration(db).catch(() => null)),
   });
   return kit => {
     kit.get('/api/system/version', () => release.version());

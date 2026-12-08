@@ -1,4 +1,4 @@
-import { isRecord, listLiveFactRows } from '@mangekyo/kernel';
+import { isRecord, listLiveFactRows, readRetrievalMaxTick } from '@mangekyo/kernel';
 import { asReadTx, type Point, type RetrievalTransaction, type Witness } from './types.ts';
 
 const kinds = [
@@ -216,23 +216,6 @@ function lookupFromAdjacency(adj: ReadonlyMap<string, readonly GraphEdge[]>, roo
   }
   return out.sort((a, b) => (EDGE_ORDER[a.kind] ?? 3) - (EDGE_ORDER[b.kind] ?? 3) || a.id.localeCompare(b.id)).slice(0, limit);
 }
-type EdgeWatermark = {
-  readonly schema_name: string; readonly edge_tick: string; readonly learner_clock: string;
-  readonly tombstone_cnt: number; readonly in_write_tx: boolean;
-};
-async function readEdgeWatermark(tx: RetrievalTransaction): Promise<EdgeWatermark | null> {
-  try {
-    const { rows: [row] } = await tx.query<EdgeWatermark>(
-      `SELECT current_schema() AS schema_name,
-         COALESCE((SELECT MAX(changed_tick) FROM facts WHERE learner_id=$1 AND type='content.knowledgeEdge'), 0)::text AS edge_tick,
-         COALESCE((SELECT clock FROM learners WHERE id=$1), 0)::text AS learner_clock,
-         COALESCE((SELECT COUNT(*)::int FROM tombstones WHERE learner_id=$1 AND kind='fact'), 0) AS tombstone_cnt,
-         (txid_current_if_assigned() IS NOT NULL) AS in_write_tx`,
-      [tx.learner],
-    );
-    return row ?? null;
-  } catch { return null; }
-}
 async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<string, GraphEdge[]>> {
   const rows = await listLiveFactRows(asReadTx(tx), { types: ['content.knowledgeEdge'], purpose: 'teaching' });
   const edges: GraphEdge[] = [];
@@ -248,10 +231,10 @@ async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<s
   return buildAdjacencyMap(edges);
 }
 async function resolveAdjacencyIndex(tx: RetrievalTransaction): Promise<ReadonlyMap<string, readonly GraphEdge[]> | null> {
-  const wm = await readEdgeWatermark(tx);
-  if (!wm || wm.in_write_tx) return null;
-  if (wm.edge_tick === '0') return new Map();
-  const [cacheSlot, versionKey] = [`${wm.schema_name}:${tx.learner}`, `${wm.edge_tick}:${wm.learner_clock}:${wm.tombstone_cnt}`];
+  const wm = await readRetrievalMaxTick(asReadTx(tx));
+  if (!wm || wm.inWriteTx) return null;
+  if (wm.edgeTick === '0') return new Map();
+  const [cacheSlot, versionKey] = [`${wm.schemaName}:${tx.learner}`, `${wm.edgeTick}:${wm.learnerClock}:${wm.tombstoneCount}`];
   const cached = adjacencyCache.get(cacheSlot);
   if (cached && cached.key === versionKey) return cached.adj;
   const adj = await loadLearnerEdgeAdjacency(tx);

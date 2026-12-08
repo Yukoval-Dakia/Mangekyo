@@ -6,10 +6,8 @@ import { archivedIntake, intakeDocument, learnerNoteText, retainedWithoutExtract
 const sha = 'a'.repeat(64);
 const photo = (name: string, size: number) => ({ name, mediaType: 'image/png' as const, size, sha256: sha });
 const baseDoc = { materialId: factId('A'.repeat(26)), title: '卷', original: photo('p1.png', 10), extraction: retainedWithoutExtraction };
-const deps = {
-  isBuffer: (v: unknown): boolean => v instanceof Uint8Array, parseWatermark: () => '0',
-  materialIdFor: () => factId('A'.repeat(26)), identify: () => ({ kind: 'photo', mediaType: 'image/png' }), sha256: () => sha,
-};
+const identifyPhoto = () => ({ kind: 'photo', mediaType: 'image/png' });
+const hash = () => sha;
 
 it('keeps the learner verbatim note as an explicit field, never mashed into the title', () => {
   for (const [input, expected] of [
@@ -23,14 +21,14 @@ it('keeps the learner verbatim note as an explicit field, never mashed into the 
 });
 
 it('parses learnerNote through single and multi-page prepare without altering neutral titles', () => {
-  const single = prepareIntakeCapture({ requestId: 'request-r1', learnerNote: '原话', bytes: new Uint8Array(4), filename: '第三章 哪题错了?|*.png' }, deps);
+  const single = prepareIntakeCapture({ requestId: 'request-r1', learnerNote: '原话', bytes: new Uint8Array(4), filename: '第三章 哪题错了?|*.png' }, identifyPhoto, hash);
   expect([single.learnerNote, single.original.name]).toEqual(['原话', '第三章 哪题错了?|*.png']);
   expect(archivedIntake({ ...baseDoc, original: single.original }).envelope.originals[0]?.name).toBe(single.original.name);
   const pages = [1, 2].map(i => ({ bytes: new Uint8Array(4), filename: `p${i}?.png` }));
-  const multi = prepareIntakeMultiPageCapture({ requestId: 'request-r2', learnerNote: '原话', pages }, deps);
+  const multi = prepareIntakeMultiPageCapture({ requestId: 'request-r2', learnerNote: '原话', pages }, identifyPhoto, hash);
   expect([multi.learnerNote, multi.title]).toEqual(['原话', 'p1?（共 2 页）']);
-  expect(prepareIntakeMultiPageCapture({ requestId: 'request-r3', pages }, deps).learnerNote).toBeUndefined();
-  expect(() => prepareIntakeCapture({ requestId: 'request-r4', learnerNote: '', bytes: new Uint8Array(4) }, deps)).toThrow();
+  expect(prepareIntakeMultiPageCapture({ requestId: 'request-r3', pages }, identifyPhoto, hash).learnerNote).toBeUndefined();
+  expect(() => prepareIntakeCapture({ requestId: 'request-r4', learnerNote: '', bytes: new Uint8Array(4) }, identifyPhoto, hash)).toThrow();
 });
 
 it('treats a changed note as a different batch and an identical note as a replay', () => {

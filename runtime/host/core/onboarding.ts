@@ -1,26 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import {
-  appendDirectFactRevision,
-  commandId,
-  factId,
-  listFactIds,
-  listFactsStatus,
-  patchEffectResult,
-  readCurrentFactValues,
-  readEffectReceipt,
-  recordCompletedEffect,
-  stableId,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type DirectFactRevisionSpec,
-  type DurableJobHandler,
-  type FactChange,
-  type FactId,
-  type Json,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  appendDirectFactRevision, commandId, factId, listFactIds, listFactsStatus, patchEffectResult, readCurrentFactValues,
+  readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
+  type CommandHooks, type Db, type DbTransaction, type DirectFactRevisionSpec, type DurableJobHandler,
+  type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
@@ -57,13 +40,17 @@ type FactStateRow = {
   readonly rev_sticky: boolean | null;
 };
 
-const readFactState = async (tx: ReadTransaction, id: string, rev?: number) =>
-  (
-    await tx.query<FactStateRow>(
-      `SELECT f.type, f.current_rev, f.purpose, f.sticky, f.retracted_rev, r.data AS rev_data, r.purpose AS rev_purpose, r.sticky AS rev_sticky FROM facts f LEFT JOIN LATERAL (SELECT data, purpose, sticky FROM fact_revs WHERE learner_id=f.learner_id AND fact_id=f.id AND (($3::integer IS NOT NULL AND rev=$3) OR ($3::integer IS NULL AND kind='value')) ORDER BY rev DESC LIMIT 1) r ON true WHERE f.learner_id=$1 AND f.id=$2`,
-      [tx.learner, id, rev ?? null],
-    )
-  ).rows[0];
+const readFactState = async (tx: ReadTransaction, id: string, rev?: number): Promise<FactStateRow | undefined> => {
+  const [fact] = await readFactsWithRevs(tx, { ids: [id], includeRetracted: true, includeTombstoned: true, limit: 1 });
+  if (!fact) return undefined;
+  const [r] = await readFactRevHistory(tx, {
+    factIds: [id], ...(rev !== undefined ? { rev } : { kind: 'value' }), order: 'rev_desc', limit: 1,
+  });
+  return {
+    type: fact.type, current_rev: fact.currentRev, purpose: [...fact.purpose], sticky: fact.sticky, retracted_rev: fact.retractedRev,
+    rev_data: r?.data ?? null, rev_purpose: r ? [...r.purpose] : null, rev_sticky: r ? r.sticky : null,
+  };
+};
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
 const day = (now: Date, tz: string) => new Intl.DateTimeFormat('en-CA', { timeZone: tz }).format(now);

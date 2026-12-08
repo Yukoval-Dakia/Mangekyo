@@ -10,17 +10,15 @@ const reconciliationKey = factId('01ARZ3NDEKTSV4RRFFQ69G5FA4');
 const reconciliationResultId = derivationId('01ARZ3NDEKTSV4RRFFQ69G5FA5');
 const expiresAtMs = Date.now() + 3_600_000;
 
-function makeAccess(source: FactSnapshot, independent = false): ReviewAccess {
+function makeAccess(source: FactSnapshot): ReviewAccess {
   const settingsFact={ref:{id:settingsId,rev:2},type:researchSettingsType,accessEpoch:'0',purpose:[researchPurpose],value:{enabled:true,coordinatorRef:'00000000-0000-4000-8000-000000000001'},}as unknown as FactSnapshot;
   const facts = new Map([[settingsId, settingsFact], [source.ref.id, source]]);
   const read = { fact: async (id: ReturnType<typeof factId>) => facts.get(id)! } as unknown as ReadContext;
   return {
     read,
-    open: async id => facts.get(id) ?? null,
-    independent: async () => independent,
+    storage: read,
     retention: async fact => fact.type === retentionReviewPermissionType
       ? { key: reconciliationKey, resultId: reconciliationResultId, allowed: true } : null,
-    material: async () => true,
   };
 }
 

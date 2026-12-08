@@ -5,9 +5,9 @@ import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../k
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import {
   createCommandReadContext, createPropagationHooks, derivationId, factId, FactReadDeniedError, isFactNotFound,
-  isFactReadDenied, learnerId, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotStatus,
-  revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext, type Json,
-  type JsonObject, type LearnerId, type ReadTransaction, type Tick,
+  isFactReadDenied, learnerId, listWorkRows, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotDerivations,
+  readSlotStatus, revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext,
+  type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
@@ -624,13 +624,10 @@ async function selectComparisonPair(tx: ReadTransaction, key: string): Promise<R
   return { reconciliationKey: key, reconciliationId: derivationId(deriv.id), forecastKey, forecastId: derivationId(forecastId) };
 }
 
-const readComparisonPlan = async (tx: ReadTransaction, key: string) =>
-  (
-    await tx.query<{ plan: RetentionComparisonPlan; state: string }>(
-      `SELECT s.scope_keys AS plan, w.state FROM slot_state s JOIN work w ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key) WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
-      [tx.learner, retentionComparisonWork, key],
-    )
-  ).rows[0];
+const readComparisonPlan = async (tx: ReadTransaction, key: string) => {
+  const [row] = await listWorkRows(tx, { slotTypes: [retentionComparisonWork], slotKey: key, limit: 1 });
+  return row && row.slotChangedTick !== null ? { plan: row.slotScopeKeys as RetentionComparisonPlan, state: row.state } : undefined;
+};
 
 async function frozenComparisonValue<T>(tx: ReadTransaction, slotType: string, slotKey: string, id: DerivationId): Promise<T> {
   const val = (await readEffectiveDerivation(tx, { slotType, slotKey, id }))?.value as { kind?: string; value?: T } | undefined;
@@ -659,16 +656,11 @@ export function openRetentionComparison(db: Db, pythonHost?: PythonDeriverHost) 
       const job = await readComparisonPlan(tx, key);
       if (!job) throw new RequestError(404, '找不到保持方法对照。');
       const valid = await validComparisonPlan(tx, job.plan);
-      const row =
+      const [shadow] =
         valid && job.state === 'satisfied'
-          ? (
-              await tx.query<{ value: unknown }>(
-                'SELECT value FROM derivations WHERE learner_id=$1 AND id=$2 AND slot_type=$3 AND is_shadow',
-                [tx.learner, key, retentionComparisonType],
-              )
-            ).rows[0]
-          : undefined;
-      return projectRetentionComparisonState(key, job.state, valid, row);
+          ? await readSlotDerivations(tx, { id: key, slotTypes: [retentionComparisonType], isShadow: true, limit: 1 })
+          : [];
+      return projectRetentionComparisonState(key, job.state, valid, shadow ? { value: shadow.value } : undefined);
     });
   return {
     get,

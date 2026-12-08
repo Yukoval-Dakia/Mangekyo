@@ -1,40 +1,21 @@
 import type { ServerResponse } from 'node:http';
 import type { Client } from 'pg';
-import { updateOrInsert } from '../../../kernel/src/db/insert.ts';
-import type { DbQuery } from '../../../kernel/src/db/types.ts';
 import {
-  attachPgNotificationListener,
-  createLearnerHost,
-  createSseWriter,
-  formatSseFrame,
-  getDbNotificationBus,
-  hasPgNotificationListener,
-  listFactsStatus,
-  readCurrentFactValues,
-  TURN_STREAM_CHANNEL,
-  type Db,
-  type LearnerId,
-  type Manifest,
-  type ReadTransaction,
+  attachPgNotificationListener, createLearnerHost, createSseWriter, deleteTurnStreamByTurns, ensureTurnStreamTable,
+  formatSseFrame, getDbNotificationBus, hasPgNotificationListener, listFactsStatus, readCurrentFactValues, sendPgNotify,
+  TURN_STREAM_CHANNEL, upsertTurnStreamState, type Db, type DbQuery, type LearnerId, type Manifest, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import { readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 
-const notifySql = `SELECT pg_notify('studio_teaching_' || lower(store_id), $1) FROM kernel_runtime_identity WHERE singleton`;
 const utf8Encoder = new TextEncoder();
-const notifyStream = (tx: DbQuery, payload: string) => tx.query(notifySql, [payload]);
+const notifyStream = (tx: DbQuery, payload: string) =>
+  sendPgNotify(tx, `${TURN_STREAM_CHANNEL}_`, payload, { scopedToStore: true });
 
 export const formatSseEvent = (name: string, id: string | undefined, payload: object): string =>
   formatSseFrame({ event: name, ...(id !== undefined ? { id } : {}), data: payload });
 
 export async function prepareTurnStreamTable(db: Db): Promise<void> {
-  await db.schemaTransaction(async tx => {
-    await tx.query('SELECT pg_advisory_xact_lock(7264041, hashtext(current_schema()::text))');
-    await tx.query(`CREATE UNLOGGED TABLE IF NOT EXISTS studio_turn_stream (
-      learner_id text NOT NULL, turn_id text NOT NULL,
-      phase text NOT NULL CHECK (phase IN ('thinking', 'reading', 'checking', 'replying')),
-      message text NOT NULL CHECK (length(message) <= 12000), manifest jsonb NOT NULL, revision integer NOT NULL DEFAULT 1,
-      PRIMARY KEY (learner_id, turn_id), FOREIGN KEY (learner_id, turn_id) REFERENCES facts(learner_id, id) ON DELETE CASCADE)`);
-  });
+  await db.schemaTransaction(ensureTurnStreamTable);
 }
 
 export const notifyTurnStreamSession = (tx: DbQuery, sessionId: string, learnerId?: LearnerId) =>
@@ -103,24 +84,13 @@ export async function publishTurnStreamProgress(
     if ((await readReadyWork(tx, ref))?.slotKey !== turnId) return;
     const message = progress.phase === 'replying' ? (progress.message ?? '') : '';
     const serialized = JSON.stringify(await validate(tx));
-    const written = await updateOrInsert(
-      tx,
-      () =>
-        tx.query(
-          `UPDATE studio_turn_stream SET phase=$3, message=$4, manifest=$5, revision=revision+1
-       WHERE learner_id=$1 AND turn_id=$2 AND (phase, message) IS DISTINCT FROM ($3, $4)`,
-          [tx.learner, turnId, progress.phase, message, serialized],
-        ),
-      'studio_turn_stream',
-      { learner_id: tx.learner, turn_id: turnId, phase: progress.phase, message, manifest: serialized },
-      ['learner_id', 'turn_id'],
-    );
-    if (written.rowCount) await notifyTurnStreamSession(tx, sessionId, tx.learner);
+    const written = await upsertTurnStreamState(tx, { turnId, phase: progress.phase, message, manifestJson: serialized });
+    if (written) await notifyTurnStreamSession(tx, sessionId, tx.learner);
   });
 }
 
 export async function completeTurnStreamState(tx: ReadTransaction, turnId: string): Promise<void> {
-  await tx.query('DELETE FROM studio_turn_stream WHERE learner_id=$1 AND turn_id=$2', [tx.learner, turnId]);
+  await deleteTurnStreamByTurns(tx, [turnId]);
   const [status] = await listFactsStatus(tx, [turnId], 'activity.studyTurn');
   if (!status) return;
   const sessionId = ((await readCurrentFactValues(tx, [status.id]))[0]?.value as { sessionId?: unknown } | undefined)?.sessionId;

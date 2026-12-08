@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, learnerId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
 import { projectElasticTextbook, type ElasticMasteryConceptInput } from '../content/textbook-elastic.ts';
-import { projectTextbookPulse } from './textbook-pulse-evidence.ts';
+import { enrichTextbookPulseBlocks } from './textbook-pulse-evidence.ts';
 
 describe('MAN-55 projectTextbookPulse elastic field passthrough', () => {
   it('preserves envPolicy, crossingAt, retrievability (including 0), and canonicalOrigin for 48h auto-rethickening', async () => {
@@ -86,32 +86,27 @@ describe('MAN-55 projectTextbookPulse elastic field passthrough', () => {
     };
     const crossingAt = new Date(Date.now() + 12 * 3_600_000).toISOString();
 
-    const pulseOut = await projectTextbookPulse({
-      tx: tx as unknown as Parameters<typeof projectTextbookPulse>[0]['tx'],
-      page: {
-        id: pageId,
-        rev: 1,
-        accessEpoch: '1',
-        purpose: ['storage', 'teaching'],
-        blocks: [{ id: 'b1' }, { id: 'b2' }],
-      },
+    const asOf = new Date().toISOString();
+    const pulseOut = await enrichTextbookPulseBlocks({
+      tx: tx as unknown as Parameters<typeof enrichTextbookPulseBlocks>[0]['tx'],
+      pageId,
+      scope: { clockWatermark: '5' as Tick, asOf },
       access: {
         learner,
         purpose: 'teaching',
         recipient: learner,
         read,
         isUnavailable: () => false,
-      } as unknown as Parameters<typeof projectTextbookPulse>[0]['access'],
-      read: read as unknown as Parameters<typeof projectTextbookPulse>[0]['read'],
-      reopen: async (_scope, refs) => refs,
-      resolveLegacyQuestion: async () => false,
-      slot: (async () => ({ kind: 'missing' as const })) as unknown as Parameters<typeof projectTextbookPulse>[0]['slot'],
-      evidence: {} as Parameters<typeof projectTextbookPulse>[0]['evidence'],
-      backtrace: async () => null,
-      derive: async () => null,
-      limit: 50,
-      project: async request => ({
-        asOf: request.asOf,
+        reopenLegacyQuestion: async () => false,
+      } as unknown as Parameters<typeof enrichTextbookPulseBlocks>[0]['access'],
+      read: read as unknown as Parameters<typeof enrichTextbookPulseBlocks>[0]['read'],
+      slot: (async () => ({ kind: 'missing' as const })) as unknown as Parameters<typeof enrichTextbookPulseBlocks>[0]['slot'],
+      edgeRows: [{ id: edgeId, kind: 'explains' }, { id: edge2Id, kind: 'explains' }],
+      observations: [],
+      complete: true,
+      unwitnessed: new Set(),
+      mastery: {
+        asOf,
         blocks: [
           {
             page: { id: pageId, rev: 1 as Revision, accessEpoch: '1' as Tick },
@@ -141,7 +136,7 @@ describe('MAN-55 projectTextbookPulse elastic field passthrough', () => {
             ],
           },
         ],
-      }),
+      },
     });
 
     const pulse = (pulseOut as {

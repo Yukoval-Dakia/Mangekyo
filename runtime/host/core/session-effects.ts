@@ -1,22 +1,7 @@
 import {
-  blockWorkForSlot,
-  derivationId,
-  factId,
-  markSlotFailed,
-  parseManifest,
-  readFactCommandBirth,
-  readRecordedCommand,
-  recordCompletedEffect,
-  stableId,
-  storeSettledValue,
-  turnOnlyPurpose,
-  type CommandId,
-  type Db,
-  type DbTransaction,
-  type Json,
-  type LearnerId,
-  type ReadTransaction,
-  type Tick,
+  blockWorkForSlot, derivationId, factId, listWorkRows, markSlotFailed, parseManifest, readFactCommandBirth,
+  readFactsWithRevs, readRecordedCommand, readTurnStreamEvents, recordCompletedEffect, stableId, storeSettledValue,
+  turnOnlyPurpose, type CommandId, type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { finishWork } from '../../../kernel/src/work/index.ts';
 import { completeTurnStreamState } from './stream-kit.ts';
@@ -50,21 +35,12 @@ export async function cancelPendingTurnWork(params: {
   cancelledTurnIds.add(turnId);
   if (cancelledTurnIds.size > 256) cancelledTurnIds.delete(cancelledTurnIds.values().next().value!);
   activeTurnControllers.get(turnId)?.abort(new Error('user_cancelled'));
-  const {
-    rows: [workRow],
-  } = await db.query<{ workId: string; generation: string; deriver: string }>(
-    `SELECT id AS "workId", generation::text AS generation, deriver FROM work
-     WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3 AND state='ready' ORDER BY generation DESC LIMIT 1`,
-    [learner, slotType, turnId],
-  );
+  const [workRow] = await listWorkRows(db, {
+    learnerId: learner, slotTypes: [slotType], slotKey: turnId, states: ['ready'], order: 'generation_desc', limit: 1,
+  });
   if (!workRow) return false;
-  return finishWork(db, { learner, workId: workRow.workId, generation: workRow.generation }, async (tx, tick) => {
-    const {
-      rows: [streamRow],
-    } = await tx.query<{ message: string | null; manifest: unknown }>(
-      `SELECT message, manifest FROM studio_turn_stream WHERE learner_id=$1 AND turn_id=$2`,
-      [tx.learner, turnId],
-    );
+  return finishWork(db, { learner, workId: workRow.id, generation: workRow.generation }, async (tx, tick) => {
+    const [streamRow] = await readTurnStreamEvents(tx, { turnId });
     const partial = typeof streamRow?.message === 'string' ? streamRow.message.trim() : '';
     const message = partial ? `${partial}\n\n*（已停止生成）*` : '已停止生成。你可以修改问题或继续追问。';
     const manifest = parseManifest(
@@ -82,7 +58,7 @@ export async function cancelPendingTurnWork(params: {
       {
         slotType,
         key: turnId,
-        id: derivationId(stableId('feedback-cancelled', learner, workRow.workId, workRow.generation)),
+        id: derivationId(stableId('feedback-cancelled', learner, workRow.id, workRow.generation)),
         deriver: workRow.deriver,
         scope: {},
         manifest,
@@ -95,26 +71,38 @@ export async function cancelPendingTurnWork(params: {
   });
 }
 
+const hasAccountGuardKey = (d: Record<string, unknown> | null) =>
+  Boolean(d && ('attachment' in d || 'jitContextVersion' in d || 'accountRevision' in d));
+
 export async function blockUnconfirmedTeachingWork(
   lockedTx: <T>(run: (tx: DbTransaction) => Promise<T>) => Promise<T>,
   slotType: string,
   confirmMessage: string,
 ) {
   await lockedTx(async tx => {
-    const { rows } = await tx.query<{ id: string }>(
-      `SELECT w.slot_key AS id FROM work w
-       JOIN facts f ON (f.learner_id,f.id)=(w.learner_id,w.slot_key) AND f.type='activity.studyTurn'
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       JOIN facts origin ON (origin.learner_id,origin.id)=(f.learner_id,r.data->>'sessionId')
-       JOIN fact_revs root ON (root.learner_id,root.fact_id,root.rev)=(origin.learner_id,origin.id,origin.current_rev)
-       WHERE w.learner_id=$1 AND w.slot_type=$2 AND w.state='ready' AND (r.data->>'accountConfirmation' IS DISTINCT FROM '1' OR r.data->>'accountRevision' IS NULL)
-         AND (r.data ?| ARRAY['attachment','jitContextVersion','accountRevision']
-           OR root.data ?| ARRAY['attachment','jitContextVersion','accountRevision'])`,
-      [tx.learner, slotType],
+    const ready = await listWorkRows(tx, { slotTypes: [slotType], states: ['ready'] });
+    if (!ready.length) return;
+    const turns = await readFactsWithRevs(tx, {
+      types: ['activity.studyTurn'], ids: [...new Set(ready.map(w => w.slotKey))], includeRetracted: true, includeTombstoned: true,
+    });
+    const sessionIds = [
+      ...new Set(turns.map(t => (t.data as { sessionId?: unknown } | null)?.sessionId).filter((s): s is string => typeof s === 'string')),
+    ];
+    if (!sessionIds.length) return;
+    const origins = new Map(
+      (await readFactsWithRevs(tx, { ids: sessionIds, includeRetracted: true, includeTombstoned: true }))
+        .map(o => [o.id as string, o.data as Record<string, unknown> | null]),
     );
-    const ids = rows.map(row => row.id);
-    if (!ids.length) return;
-    await tx.withLearnerWrite(tick => blockWorkForSlot(tx, tick, slotType, ids, { status: 'failed', message: confirmMessage }));
+    const turnById = new Map(turns.map(t => [t.id as string, t.data as Record<string, unknown> | null]));
+    const ids = ready
+      .filter(w => {
+        const d = turnById.get(w.slotKey);
+        if (!d || typeof d.sessionId !== 'string' || !origins.has(d.sessionId)) return false;
+        const unconfirmed = d.accountConfirmation == null || String(d.accountConfirmation) !== '1' || d.accountRevision == null;
+        return unconfirmed && (hasAccountGuardKey(d) || hasAccountGuardKey(origins.get(d.sessionId) ?? null));
+      })
+      .map(w => w.slotKey);
+    if (ids.length) await tx.withLearnerWrite(tick => blockWorkForSlot(tx, tick, slotType, ids, { status: 'failed', message: confirmMessage }));
   });
 }
 

@@ -37,12 +37,10 @@ export type TextbookMasteryEvidenceBatch = {
   readonly anchors: readonly TextbookMasteryEvidenceAnchor[];
   readonly completeConceptIds?: readonly string[];
 };
-export type TextbookMasterySources = {
+export type TextbookMasteryEvaluator = {
   readonly methodVersion?: string;
-  readEvidence(scope: TextbookMasteryScope, conceptIds: readonly string[]): Promise<TextbookMasteryEvidenceBatch | null>;
   derive(scope: TextbookMasteryScope, method: PythonRetentionMethod, slice: CanonicalEvidenceSliceV1, witnesses: readonly BusWitness[]): Promise<CognitionOutput | null>;
   reopen(scope: TextbookMasteryScope, witnesses: readonly BusWitness[]): Promise<readonly BusWitness[]>;
-  prepareEvidence?: (scope: TextbookMasteryScope, conceptIds: readonly string[]) => void;
 };
 export type TextbookMasteryAnchor = {
   readonly kind: 'recent-error' | 'prior-stable'; readonly submissionId: string; readonly submissionRev: number;
@@ -287,12 +285,13 @@ function projectConcept(conceptId: string, entries: readonly VerifiedBucketRow[]
 
 export async function readConceptMastery(
   scope: TextbookMasteryScope, conceptIds: ReadonlySet<string>,
-  displayWitnesses: readonly BusWitness[], sources: TextbookMasterySources,
+  displayWitnesses: readonly BusWitness[],
+  evidence: TextbookMasteryEvidenceBatch | null,
+  evaluator: TextbookMasteryEvaluator,
 ) {
-  const version = sources.methodVersion ?? defaultRetentionMethod;
+  const version = evaluator.methodVersion ?? defaultRetentionMethod;
   const method = readPythonRetentionMethod(version);
-  if (method && conceptIds.size) sources.prepareEvidence?.(scope, [...conceptIds]);
-  const batch = method && conceptIds.size ? await sources.readEvidence(scope, [...conceptIds]) : null;
+  const batch = method && conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
 
@@ -340,10 +339,10 @@ export async function readConceptMastery(
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
   const result = batch && method && events.length
-    ? await sources.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses) : null;
+    ? await evaluator.derive(scope, method, wireSlice as unknown as CanonicalEvidenceSliceV1, calculationWitnesses) : null;
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
-  const current = new Set((witnesses.length ? await sources.reopen(scope, witnesses) : []).map(witnessKey));
+  const current = new Set((witnesses.length ? await evaluator.reopen(scope, witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
   const projections = new Map<string, TextbookMasteryConcept>();
@@ -385,14 +384,19 @@ export async function readConceptMastery(
   };
 }
 
-export async function projectTextbookMastery(request: TextbookMasteryRequest, sources: TextbookMasterySources): Promise<TextbookMasteryView> {
+export async function projectTextbookMastery(
+  request: TextbookMasteryRequest,
+  evidence: TextbookMasteryEvidenceBatch | null,
+  evaluator: TextbookMasteryEvaluator,
+): Promise<TextbookMasteryView> {
   const { blocks, ...scope } = request;
   const local = (ref: BusWitness) => isLocalMasteryWitness(ref, scope);
   const visibleBlocks = blocks.filter(b => blockWitnesses(b).every(local)).map(b => ({
     ...b, concepts: b.concepts.filter(l => l.basis.some(r => r.id === l.conceptId) && edgeWitnesses(l).every(local)),
   }));
   const conceptIds = new Set(visibleBlocks.flatMap(b => b.concepts.map(l => l.conceptId)));
-  const { allowed, concept } = await readConceptMastery(scope, conceptIds, visibleBlocks.flatMap(b => [...blockWitnesses(b), ...b.concepts.flatMap(edgeWitnesses)]), sources);
+  const display = visibleBlocks.flatMap(b => [...blockWitnesses(b), ...b.concepts.flatMap(edgeWitnesses)]);
+  const { allowed, concept } = await readConceptMastery(scope, conceptIds, display, evidence, evaluator);
   return {
     asOf: scope.asOf,
     blocks: visibleBlocks.flatMap(block => {

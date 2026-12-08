@@ -1,53 +1,47 @@
+import { queryOne, queryRows } from '../db/insert.ts';
+import type { ReadTransaction } from '../db/types.ts';
 import { isJson, slotTypePattern } from '../declarations/define.ts';
 import { derivationId, type FactId, type LearnerId, type Revision, type Tick } from '../declarations/ids.ts';
-import { FactNotFoundError } from '../declarations/read-errors.ts';
+import { FactNotFoundError, matchesMarkedError } from '../declarations/read-errors.ts';
 import type {
   DerivationSnapshot, FactReadOptions, FactSnapshot, Json, JsonObject, Outcome, RangeSnapshot, ReadContext, SlotRef,
 } from '../declarations/types.ts';
-import type { ReadTransaction } from '../db/types.ts';
 import { parseManifest } from '../derivations/manifest.ts';
 import { manifestFactInputs, revalidateManifest } from '../derivations/revalidate.ts';
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
+import { listTombstonedIds, readLearnerRow } from './fact-queries.ts';
 import { followingRevisionFloor } from './purpose-witness.ts';
 
 const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const tickPattern = /^(?:0|[1-9][0-9]*)$/;
-const purposeAll = 'all';
+const deniedFact = Symbol.for('@mangekyo/kernel.read-error.fact-denied.v1');
+const slotReadErrorMarker = Symbol.for('@mangekyo/kernel.read-error.slot-read.v1');
 
 export class InvalidReadRequestError extends Error {}
 export { FactNotFoundError } from '../declarations/read-errors.ts';
-
 export type FactReadDenial = 'purpose' | 'retracted' | 'recipient' | 'changed';
 export type SlotReadFailure = 'not_found' | 'erased' | 'invalid' | 'denied' | 'learner_mismatch';
 export type SlotReadMode = 'pinned' | 'following' | 'asof';
-
-const hasMarker = (sym: symbol, val: unknown) => val instanceof Error && Reflect.get(val, sym) === true;
-const deniedFact = Symbol.for('@mangekyo/kernel.read-error.fact-denied.v1');
 export class FactReadDeniedError extends Error {
   readonly [deniedFact] = true;
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return super[Symbol.hasInstance](value) || (this === FactReadDeniedError && hasMarker(deniedFact, value));
+    return super[Symbol.hasInstance](value) || matchesMarkedError(this, FactReadDeniedError, deniedFact, value);
   }
   constructor(readonly reason: FactReadDenial, message: string) { super(message); }
 }
-
-const slotReadErrorMarker = Symbol.for('@mangekyo/kernel.read-error.slot-read.v1');
 export class SlotReadError extends Error {
   readonly [slotReadErrorMarker] = true;
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return super[Symbol.hasInstance](value) || (this === SlotReadError && hasMarker(slotReadErrorMarker, value));
+    return super[Symbol.hasInstance](value) || matchesMarkedError(this, SlotReadError, slotReadErrorMarker, value);
   }
   constructor(readonly reason: SlotReadFailure, message: string) { super(message); }
 }
-
 export type CommandReadWitness =
   | { readonly kind: 'fact'; readonly snapshot: FactSnapshot; readonly mode: FactReadOptions['mode'] }
   | { readonly kind: 'slot'; readonly snapshot: DerivationSnapshot; readonly mode: SlotReadMode }
   | { readonly kind: 'range'; readonly slotType: string; readonly scope: JsonObject; readonly snapshot: RangeSnapshot };
-
 export interface CommandReadContextOptions { readonly onRead?: (witness: CommandReadWitness) => void }
-
 type ParsedFactOptions =
   | { readonly mode: 'following'; readonly requirePurpose?: string }
   | { readonly mode: 'pinned'; readonly rev: number };
@@ -65,12 +59,18 @@ type SlotDerivationRow = {
 };
 
 const failReq = (message: string): never => { throw new InvalidReadRequestError(message); };
+const failRead = (reason: FactReadDenial, message: string): never => { throw new FactReadDeniedError(reason, message); };
 const requirePurpose = (purpose: string): string =>
   typeof purpose === 'string' && purpose.length ? purpose : failReq('Read purpose must be a non-empty string');
 const requireFactId = (id: FactId): FactId =>
   typeof id === 'string' && factIdPattern.test(id) ? id : failReq('Fact id must be a ULID');
 const requireRevision = (rev: Revision): number =>
   typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 1 ? rev : failReq('Fact revision must be a positive integer');
+const requireSlotType = (slotType: string): string =>
+  typeof slotType === 'string' && slotTypePattern.test(slotType) ? slotType : failReq('Slot type is invalid');
+const isPlainObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const purposeAllows = (purposes: readonly string[], purpose: string) => purposes.includes('all') || purposes.includes(purpose);
+
 function parseFactOptions(options: FactReadOptions): ParsedFactOptions {
   if (options === null || typeof options !== 'object') failReq('Fact read options must be an object');
   if (options.mode === 'following') {
@@ -91,27 +91,24 @@ function toPurposeList(value: unknown, column: string): string[] {
   }
   return value as string[];
 }
-const purposeAllows = (purposes: readonly string[], purpose: string) => purposes.includes(purposeAll) || purposes.includes(purpose);
-
-const factColumns = `f.type, f.current_rev, f.access_epoch, f.purpose, f.retracted_rev, r.rev, r.kind, r.purpose AS revision_purpose, r.data`;
-const factNotErased = `NOT EXISTS (SELECT 1 FROM tombstones WHERE learner_id=f.learner_id AND kind='fact' AND id=f.id)`;
+const factColumns = 'f.type, f.current_rev, f.access_epoch, f.purpose, f.retracted_rev, r.rev, r.kind, ' +
+  'r.purpose AS revision_purpose, r.data';
+const factNotErased = "NOT EXISTS (SELECT 1 FROM tombstones WHERE learner_id=f.learner_id AND kind='fact' AND id=f.id)";
 const slotDerivationColumns = `s.slot_key, s.current_id, s.last_id, s.last_error, d.id AS derivation_id, d.lifecycle,
-  d.is_shadow, d.gather_tick::text, d.effective_tick::text, d.selection_ended_tick::text, d.invalidated_tick::text,
-  d.value, d.manifest`;
+  d.is_shadow, d.gather_tick::text, d.effective_tick::text, d.selection_ended_tick::text, d.invalidated_tick::text, d.value, d.manifest`;
 
 async function readFact(tx: ReadTransaction, purpose: string, id: FactId, options: FactReadOptions): Promise<FactSnapshot> {
-  const checkedId = requireFactId(id);
-  const parsed = parseFactOptions(options);
-  const { rows: [row] } = await tx.query<FactRow>(
-    `SELECT ${factColumns}, CASE WHEN $3::integer IS NULL THEN ${followingRevisionFloor('f', '$4::text')} ELSE f.current_rev END AS equivalent_rev
+  const checkedId = requireFactId(id), parsed = parseFactOptions(options);
+  const row = await queryOne<FactRow>(
+    tx,
+    `SELECT ${factColumns},
+       CASE WHEN $3::integer IS NULL THEN ${followingRevisionFloor('f', '$4::text')} ELSE f.current_rev END AS equivalent_rev
      FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,COALESCE($3::integer, f.current_rev))
      WHERE f.learner_id=$1 AND f.id=$2 AND ${factNotErased}`,
     [tx.learner, checkedId, parsed.mode === 'pinned' ? parsed.rev : null, purpose],
   );
   return projectFactRow(tx, purpose, checkedId, parsed, options, row);
 }
-
-const failRead = (r: FactReadDenial, m: string): never => { throw new FactReadDeniedError(r, m); };
 function projectFactRow(
   tx: ReadTransaction, purpose: string, factId: FactId,
   parsed: ParsedFactOptions, options: FactReadOptions, fact: FactRow | undefined,
@@ -132,15 +129,12 @@ function projectFactRow(
   }
   if (!isJson(fact.data)) throw new Error(`Fact ${factId} revision ${targetRev} data is not valid JSON`);
   const eq = parsed.mode === 'following' && fact.equivalent_rev < fact.rev
-    ? { equivalentSince: { purpose, rev: fact.equivalent_rev as Revision } }
-    : {};
+    ? { equivalentSince: { purpose, rev: fact.equivalent_rev as Revision } } : {};
   return {
     ref: { learner: tx.learner, id: factId, rev: fact.rev as Revision },
     type: fact.type, accessEpoch: toTick(fact.access_epoch), ...eq, value: fact.data, purpose: revisionPurpose,
   };
 }
-const requireSlotType = (slotType: string): string =>
-  typeof slotType === 'string' && slotTypePattern.test(slotType) ? slotType : failReq('Slot type is invalid');
 function requireSlotRef(ref: SlotRef): SlotRef {
   if (ref === null || typeof ref !== 'object') failReq('Slot reference must be an object');
   if (typeof ref.learner !== 'string' || !ref.learner.length) failReq('Slot learner must be a non-empty string');
@@ -149,59 +143,47 @@ function requireSlotRef(ref: SlotRef): SlotRef {
   return ref;
 }
 function requireSlotMode(options: { readonly mode: SlotReadMode }): SlotReadMode {
-  if (options === null || typeof options !== 'object') failReq('Slot read options must be an object');
-  if (options.mode === 'pinned' || options.mode === 'following' || options.mode === 'asof') return options.mode;
+  if (options !== null && typeof options === 'object' &&
+      (options.mode === 'pinned' || options.mode === 'following' || options.mode === 'asof')) {
+    return options.mode;
+  }
   return failReq('Slot read mode must be pinned, following, or asof');
 }
 function encodeRangeScope(scope: JsonObject): string {
-  if (scope === null || typeof scope !== 'object' || Array.isArray(scope)) failReq('Range scope must be a JSON object');
+  if (!isPlainObj(scope)) failReq('Range scope must be a JSON object');
   try { return canonicalJsonString(scope); } catch (error) {
     return failReq(error instanceof Error ? `Range scope must be canonical JSON: ${error.message}` : 'Range scope must be canonical JSON');
   }
 }
-function terminalSlotDenial(lastError: unknown): 'denied' | 'unavailable' | undefined {
-  if (lastError === null || typeof lastError !== 'object' || Array.isArray(lastError)) return undefined;
-  const status = (lastError as Record<string, unknown>).status;
-  return status === 'denied' || status === 'unavailable' ? status : undefined;
-}
 function parseOutcome<Value>(raw: unknown, id: string): Outcome<Value> {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`Derivation ${id} outcome is not a valid object`);
+  if (!isPlainObj(raw)) throw new Error(`Derivation ${id} outcome is not a valid object`);
   const keys = Object.keys(raw);
-  const record = raw as Record<string, unknown>;
-  if (record.kind === 'value' && keys.length === 2 && Object.hasOwn(record, 'value') && isJson(record.value)) return { kind: 'value', value: record.value as Value };
-  if (record.kind === 'unknown' && keys.length === 2 && typeof record.reason === 'string') return { kind: 'unknown', reason: record.reason };
+  if (raw.kind === 'value' && keys.length === 2 && Object.hasOwn(raw, 'value') && isJson(raw.value)) {
+    return { kind: 'value', value: raw.value as Value };
+  }
+  if (raw.kind === 'unknown' && keys.length === 2 && typeof raw.reason === 'string') return { kind: 'unknown', reason: raw.reason };
   throw new Error(`Derivation ${id} outcome does not match Outcome contract`);
 }
-
-async function hasTombstonedFacts(tx: ReadTransaction, ids: readonly string[]): Promise<boolean> {
-  if (!ids.length) return false;
-  const sql = `SELECT 1 AS present FROM tombstones WHERE learner_id=$1 AND kind='fact' AND id=ANY($2::text[]) LIMIT 1`;
-  return (await tx.query<{ present: number }>(sql, [tx.learner, ids])).rows.length > 0;
-}
-
 async function readLearnerWatermark(tx: ReadTransaction): Promise<Tick> {
-  const { rows: [row] } = await tx.query<{ clock: string | bigint | number }>(
-    'SELECT clock::text AS clock FROM learners WHERE id=$1', [tx.learner],
-  );
+  const row = await readLearnerRow(tx);
   if (!row) throw new Error(`Learner ${tx.learner} does not exist`);
   return toTick(row.clock);
 }
-
 async function validateSlotDerivation<Value>(
   tx: ReadTransaction, purpose: string, slotType: string, watermark: Tick, row: SlotDerivationRow,
 ): Promise<DerivationSnapshot<Value>> {
   const fail = (reason: SlotReadFailure, msg: string): never => { throw new SlotReadError(reason, msg); };
   const label = `Slot ${slotType}:${row.slot_key}`;
   if (row.key_erased) fail('erased', `${label} has been erased`);
-  const denial = terminalSlotDenial(row.last_error);
-  if (denial) fail('denied', `${label} is ${denial}`);
+  const errStatus = isPlainObj(row.last_error) ? row.last_error.status : undefined;
+  if (errStatus === 'denied' || errStatus === 'unavailable') fail('denied', `${label} is ${errStatus}`);
   if (row.current_id === null) {
     const why = row.last_erased ? 'derivation has been erased' : 'has no current derivation';
     fail(row.last_erased ? 'erased' : 'not_found', `${label} ${why}`);
   }
-  if (row.derivation_id === null) throw new SlotReadError('not_found', `${label} current derivation is missing`);
+  if (row.derivation_id === null) fail('not_found', `${label} current derivation is missing`);
   const dLabel = `Derivation ${row.derivation_id}`;
-  if (row.value === null) throw new SlotReadError('erased', `${dLabel} payload has been erased`);
+  if (row.value === null) fail('erased', `${dLabel} payload has been erased`);
   if (row.is_shadow === true || row.lifecycle !== 'effective' || row.selection_ended_tick !== null ||
       row.invalidated_tick !== null || row.effective_tick === null || row.gather_tick === null ||
       BigInt(row.effective_tick) < BigInt(row.gather_tick) || BigInt(row.effective_tick) > BigInt(watermark)) {
@@ -214,7 +196,7 @@ async function validateSlotDerivation<Value>(
   if (manifest!.learner !== tx.learner) fail('learner_mismatch', `${dLabel} belongs to another learner`);
   if (manifest!.gatherTick !== row.gather_tick) fail('invalid', `${dLabel} gather tick does not match manifest`);
   const factInputs = await manifestFactInputs(tx, manifest!.inputs);
-  if (factInputs.length && await hasTombstonedFacts(tx, [...new Set(factInputs.map(input => input.id))])) {
+  if (factInputs.length && (await listTombstonedIds(tx, 'fact', [...new Set(factInputs.map(i => i.id))])).size > 0) {
     fail('erased', `${dLabel} depends on an erased fact`);
   }
   const ownVerdict = await revalidateManifest(tx, manifest!, manifest!.purpose);
@@ -223,35 +205,38 @@ async function validateSlotDerivation<Value>(
     fail('denied', `${dLabel} does not allow read purpose ${purpose}`);
   }
   return {
-    id: derivationId(row.derivation_id),
+    id: derivationId(row.derivation_id!),
     slot: { learner: tx.learner, type: slotType, key: row.slot_key },
-    outcome: parseOutcome<Value>(row.value, row.derivation_id),
+    outcome: parseOutcome<Value>(row.value, row.derivation_id!),
   };
 }
-
 async function readSlot<Value>(tx: ReadTransaction, purpose: string, ref: SlotRef): Promise<DerivationSnapshot<Value>> {
   const checkedRef = requireSlotRef(ref);
   if (checkedRef.learner !== tx.learner) throw new SlotReadError('learner_mismatch', 'Slot learner does not match transaction');
-  const { rows: [row] } = await tx.query<SlotDerivationRow>(
+  const row = await queryOne<SlotDerivationRow>(
+    tx,
     `SELECT ${slotDerivationColumns},
        EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=s.learner_id AND t.kind='fact' AND t.id=s.slot_key) AS key_erased,
-       EXISTS (SELECT 1 FROM derivations ld WHERE ld.learner_id=s.learner_id AND ld.id=s.last_id AND ld.value IS NULL AND ld.lifecycle='stale') AS last_erased
-     FROM slot_state s LEFT JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
+       EXISTS (SELECT 1 FROM derivations ld WHERE ld.learner_id=s.learner_id AND ld.id=s.last_id
+         AND ld.value IS NULL AND ld.lifecycle='stale') AS last_erased
+     FROM slot_state s LEFT JOIN derivations d
+       ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
     [tx.learner, checkedRef.type, checkedRef.key],
   );
   if (!row) {
-    if (await hasTombstonedFacts(tx, [checkedRef.key])) throw new SlotReadError('erased', `Slot ${checkedRef.type}:${checkedRef.key} has been erased`);
-    throw new SlotReadError('not_found', `Slot ${checkedRef.type}:${checkedRef.key} does not exist for this learner`);
+    const erased = (await listTombstonedIds(tx, 'fact', [checkedRef.key])).size > 0;
+    throw new SlotReadError(
+      erased ? 'erased' : 'not_found',
+      `Slot ${checkedRef.type}:${checkedRef.key} ${erased ? 'has been erased' : 'does not exist for this learner'}`,
+    );
   }
   return validateSlotDerivation<Value>(tx, purpose, checkedRef.type, await readLearnerWatermark(tx), row);
 }
-
 async function readRange<Value>(tx: ReadTransaction, purpose: string, slotType: string, scope: JsonObject): Promise<RangeSnapshot<Value>> {
-  const checkedType = requireSlotType(slotType);
-  const encodedScope = encodeRangeScope(scope);
-  const watermark = await readLearnerWatermark(tx);
-  const { rows } = await tx.query<SlotDerivationRow>(
+  const checkedType = requireSlotType(slotType), encodedScope = encodeRangeScope(scope), watermark = await readLearnerWatermark(tx);
+  const rows = await queryRows<SlotDerivationRow>(
+    tx,
     `SELECT ${slotDerivationColumns}, false AS key_erased, false AS last_erased
      FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.evidence_eligible AND s.scope_keys @> $3::jsonb
@@ -263,21 +248,17 @@ async function readRange<Value>(tx: ReadTransaction, purpose: string, slotType: 
   );
   const members: DerivationSnapshot<Value>[] = [];
   for (const row of rows) {
-    try {
-      members.push(await validateSlotDerivation<Value>(tx, purpose, checkedType, watermark, row));
-    } catch (error) {
+    try { members.push(await validateSlotDerivation<Value>(tx, purpose, checkedType, watermark, row)); } catch (error) {
       if (!(error instanceof SlotReadError)) throw error;
     }
   }
   return { watermark, members };
 }
-
 export function createCommandReadContext(tx: ReadTransaction, purpose: string, options?: CommandReadContextOptions): ReadContext {
   const checkedPurpose = requirePurpose(purpose), onRead = options?.onRead;
   const actor = { purpose: checkedPurpose, maySend: () => true };
   const factReaderOptions = onRead
-    ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) }
-    : undefined;
+    ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) } : undefined;
   return {
     fact: <Value = Json>(id: FactId, readOptions: FactReadOptions) =>
       guardAccess(tx, { ...readOptions, id }, actor, factReaderOptions) as Promise<FactSnapshot<Value>>,
@@ -293,62 +274,65 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
     },
   };
 }
-
-type FactWitness = { readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode']; readonly accessEpoch: Tick; readonly type?: string };
+type FactWitness = {
+  readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];
+  readonly accessEpoch: Tick; readonly type?: string;
+};
 export type FactAccessActor = { readonly purpose: string; readonly maySend: (fact: FactSnapshot) => boolean };
 export type FactAccessRef = {
   readonly id: FactId; readonly learner?: LearnerId; readonly accessEpoch?: Tick; readonly type?: string;
-} & ({ readonly mode: 'following'; readonly rev?: number; readonly requirePurpose?: string } | { readonly mode: 'pinned'; readonly rev: number; readonly requirePurpose?: string });
+} & (
+  | { readonly mode: 'following'; readonly rev?: number; readonly requirePurpose?: string }
+  | { readonly mode: 'pinned'; readonly rev: number; readonly requirePurpose?: string }
+);
 export interface AuthorizedFactReaderOptions {
   readonly guard?: ExternalSourceGuard; readonly check?: ExternalSourceCheck;
   readonly remoteOnly?: boolean; readonly recipientOverride?: 'learner';
   readonly onRead?: (fact: FactSnapshot, mode: 'following' | 'pinned') => void;
 }
-
-/** The host binds the learner transaction, purpose and recipient before accepting a reference. */
 export const guardAccess = (tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, options?: AuthorizedFactReaderOptions) =>
   guardFactAccess(tx, ref, actor, readFact, options);
-
 async function guardFactAccess(
   tx: ReadTransaction, ref: FactAccessRef, actor: FactAccessActor, load: typeof readFact, readerOptions?: AuthorizedFactReaderOptions,
 ) {
   if (!ref || typeof ref !== 'object') throw new InvalidReadRequestError('Expected a fact reference');
-  if (ref.learner !== undefined && ref.learner !== tx.learner) throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
+  if (ref.learner !== undefined && ref.learner !== tx.learner) failRead('recipient', 'Fact is unavailable to the recipient');
   const options = ref.mode === 'pinned'
     ? { ...ref, rev: ref.rev as Revision }
     : { mode: ref.mode, ...(ref.requirePurpose === undefined ? {} : { requirePurpose: ref.requirePurpose }) };
   const snapshot = await load(tx, requirePurpose(actor.purpose), ref.id, options);
-  if (actor.maySend(snapshot) !== true) throw new FactReadDeniedError('recipient', 'Fact is unavailable to the recipient');
+  if (actor.maySend(snapshot) !== true) failRead('recipient', 'Fact is unavailable to the recipient');
   if ((ref.accessEpoch !== undefined && snapshot.accessEpoch !== ref.accessEpoch) ||
       (ref.rev !== undefined && snapshot.ref.rev !== ref.rev) || (ref.type !== undefined && snapshot.type !== ref.type)) {
-    throw new FactReadDeniedError('changed', 'Fact witness no longer matches');
+    failRead('changed', 'Fact witness no longer matches');
   }
   const verified = readerOptions?.guard?.isExternalSource(snapshot)
     ? await readerOptions.guard.verifyFact(tx, snapshot, {
       purpose: actor.purpose, recipient: readerOptions.recipientOverride ?? (actor.maySend as ExternalSourceRecipient), mode: ref.mode,
-      ...(readerOptions.check ? { check: readerOptions.check } : {}), ...(readerOptions.remoteOnly !== undefined ? { remoteOnly: readerOptions.remoteOnly } : {}),
+      ...(readerOptions.check ? { check: readerOptions.check } : {}),
+      ...(readerOptions.remoteOnly !== undefined ? { remoteOnly: readerOptions.remoteOnly } : {}),
     })
     : snapshot;
   readerOptions?.onRead?.(verified, ref.mode);
   return verified;
 }
-
-function authorizedFactReader(tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, load: typeof readFact, options?: AuthorizedFactReaderOptions) {
+function authorizedFactReader(
+  tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, load: typeof readFact, options?: AuthorizedFactReaderOptions,
+) {
   const actor = { purpose: requirePurpose(purpose), maySend };
   return {
     fact: (id: FactId, readOptions: FactReadOptions) => guardFactAccess(tx, { ...readOptions, id }, actor, load, options),
     async reopen(witness: FactWitness) {
-      if (witness.rev === undefined || witness.accessEpoch === undefined) throw new InvalidReadRequestError('Reopening a witness requires revision and access epoch');
+      if (witness.rev === undefined || witness.accessEpoch === undefined) {
+        failReq('Reopening a witness requires revision and access epoch');
+      }
       return guardFactAccess(tx, witness, actor, load, options);
     },
   };
 }
-
-/** Execution-layer reader for a single snapshot or locked transaction. */
-export const createAuthorizedFactReader = (tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions) =>
-  authorizedFactReader(tx, purpose, maySend, readFact, options);
-
-/** Use only during one read-only snapshot or the read portion of a locked transaction. */
+export const createAuthorizedFactReader = (
+  tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions,
+) => authorizedFactReader(tx, purpose, maySend, readFact, options);
 export function snapshotFactReaders(tx: ReadTransaction) {
   const reads = new Map<string, Promise<FactSnapshot>>();
   const rowsByPurpose = new Map<string, Map<FactId, FactRow | undefined>>();
@@ -365,20 +349,20 @@ export function snapshotFactReaders(tx: ReadTransaction) {
   };
   return (purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions) => ({
     ...authorizedFactReader(tx, purpose, maySend, load, options),
-    /** Warms the following-row cache. Each subsequent read still checks purpose and recipient. */
     async preloadFollowing(ids: readonly FactId[]) {
       let cache = rowsByPurpose.get(purpose);
       if (!cache) rowsByPurpose.set(purpose, cache = new Map());
       const missing = [...new Set(ids.map(requireFactId))].filter(id => !cache.has(id));
       if (!missing.length) return;
-      const result = await tx.query<FactRow & { id: FactId }>(
+      const rows = await queryRows<FactRow & { id: FactId }>(
+        tx,
         `SELECT f.id, ${factColumns}, ${followingRevisionFloor('f', '$3::text')} AS equivalent_rev
          FROM facts f LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
          WHERE f.learner_id=$1 AND f.id=ANY($2::text[]) AND ${factNotErased}`,
         [tx.learner, missing, purpose],
       );
       for (const id of missing) cache.set(id, undefined);
-      for (const row of result.rows) cache.set(row.id, row);
+      for (const row of rows) cache.set(row.id, row);
     },
   });
 }

@@ -1,7 +1,10 @@
-import type { FactId, Revision, Tick } from '@mangekyo/kernel';
+import type { FactId } from '@mangekyo/kernel';
 
 export type MinefieldMistakeCrystal = {
   readonly id: string; readonly conceptId: string; readonly rule: string; readonly sourceCount?: number;
+};
+export type MinefieldThoughtPin = {
+  readonly id: string; readonly rev?: number; readonly note: string;
 };
 export type TextbookMinefieldPayload = {
   readonly pitfalls: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
@@ -36,60 +39,44 @@ export function deterministicMinefieldCreatedAt(value: Record<string, unknown>):
   return '1970-01-01T00:00:00.000Z';
 }
 
-export type TextbookMinefieldProjectInput = {
-  readonly page: MinefieldPageRef; readonly masteryPulse?: unknown;
-  readonly blockEdges: readonly FactId[]; readonly explainsEdges: readonly FactId[];
-  readonly readBlockConceptIds: (blockId: string) => Promise<readonly FactId[]>;
-  readonly readConceptFact: (conceptId: FactId) => Promise<{
-    readonly ref: { readonly id: FactId; readonly rev: Revision }; readonly accessEpoch: Tick; readonly value: unknown;
-  }>;
-  readonly readThoughtPins: (concept: {
-    readonly conceptId: FactId; readonly rev: Revision; readonly accessEpoch: Tick; readonly authorization: string;
-  }) => Promise<readonly { readonly ref: { readonly id: string; readonly rev: number }; readonly text: string }[]>;
-  readonly readMistakeCrystals?: (conceptIds: readonly FactId[]) => Promise<readonly MinefieldMistakeCrystal[]>;
-  readonly isUnavailable: (error: unknown) => boolean;
-};
-
-/** Authorized read-only projection for the explicitly opened textbook minefield (<= 6 items each, never writes mastery). */
-export async function projectTextbookMinefield(input: TextbookMinefieldProjectInput): Promise<TextbookMinefieldPayload> {
-  const pulseBlocks = (input.masteryPulse as PulsePayload | undefined)?.blocks ?? [];
-  const conceptIds = new Set<FactId>();
-  if (input.blockEdges.length <= 128) {
-    for (const block of input.page.blocks) {
-      for (const id of await input.readBlockConceptIds(block.id).catch(() => [] as readonly FactId[])) conceptIds.add(id);
-    }
-  }
+export function collectMinefieldConceptIds(
+  blockConceptIds: readonly FactId[],
+  masteryPulse?: unknown,
+  limit = 12,
+): readonly FactId[] {
+  const pulseBlocks = (masteryPulse as PulsePayload | undefined)?.blocks ?? [];
+  const conceptIds = new Set<FactId>(blockConceptIds);
   for (const block of pulseBlocks) {
     for (const c of block.concepts ?? []) if (c.conceptId) conceptIds.add(c.conceptId as FactId);
   }
-  const topConcepts = [...conceptIds].slice(0, 12);
-  const conceptTitles = new Map<string, string>();
+  return [...conceptIds].slice(0, limit);
+}
+
+export type TextbookMinefieldInput = {
+  readonly page: MinefieldPageRef;
+  readonly masteryPulse?: unknown;
+  readonly conceptTitles?: ReadonlyMap<string, string>;
+  readonly thoughtPins?: readonly MinefieldThoughtPin[];
+  readonly mistakeCrystals?: readonly MinefieldMistakeCrystal[];
+};
+
+/** Pure projection for the explicitly opened textbook minefield (<= 6 items each, never writes mastery). */
+export function projectTextbookMinefield(input: TextbookMinefieldInput): TextbookMinefieldPayload {
+  const pulseBlocks = (input.masteryPulse as PulsePayload | undefined)?.blocks ?? [];
+  const conceptTitles = input.conceptTitles ?? new Map<string, string>();
   const pinsByKey = new Map<string, { id: string; note: string }>();
-  const authorization = `textbook-minefield-l0:${input.page.id}:${input.page.rev}`;
-  for (const conceptId of topConcepts) {
-    try {
-      const fact = await input.readConceptFact(conceptId);
-      conceptTitles.set(conceptId, pickMinefieldText(fact.value, ['title', 'name', 'label']) ?? conceptId);
-      if (!input.explainsEdges.length || input.explainsEdges.length > 128) continue;
-      for (const pin of await input.readThoughtPins({ conceptId, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, authorization })) {
-        const k = `${pin.ref.id}:${pin.ref.rev}`;
-        if (!pinsByKey.has(k)) pinsByKey.set(k, { id: pin.ref.id, note: pin.text });
-      }
-    } catch (error) {
-      if (!input.isUnavailable(error)) throw error;
-    }
+  for (const pin of input.thoughtPins ?? []) {
+    const k = pin.rev === undefined ? `pin:${pin.id}` : `${pin.id}:${pin.rev}`;
+    if (!pinsByKey.has(k)) pinsByKey.set(k, { id: pin.id, note: pin.note });
   }
   for (const block of input.page.blocks) {
     const note = pickMinefieldText(block.body, ['text'])?.match(INLINE_PIN_RE)?.[1]?.trim();
     if (note && !pinsByKey.has(`inline:${block.id}`)) pinsByKey.set(`inline:${block.id}`, { id: `block-pin-${block.id}`, note });
   }
   const titleOf = (id: string) => conceptTitles.get(id) ?? id;
-  const rawCrystals = input.readMistakeCrystals && topConcepts.length
-    ? await input.readMistakeCrystals(topConcepts).catch(err => (input.isUnavailable(err) ? [] : Promise.reject(err)))
-    : [];
   const crystalsById = new Map<string, { id: string; conceptId: string; conceptTitle: string; rule: string; sourceCount: number }>();
   const crystalRuleByConcept = new Map<string, string>();
-  for (const c of rawCrystals) {
+  for (const c of input.mistakeCrystals ?? []) {
     const rule = c.rule.trim();
     if (!rule || crystalsById.has(c.id)) continue;
     crystalsById.set(c.id, { id: c.id, conceptId: c.conceptId, conceptTitle: titleOf(c.conceptId), rule, sourceCount: c.sourceCount ?? 3 });

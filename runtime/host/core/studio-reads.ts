@@ -1,23 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  createAuthorizedFactReader,
-  factId,
-  listEffectReceipts,
-  listFactsStatus,
-  listLiveFactRows,
-  listRevisionProvenance,
-  readable,
-  readEffectiveDerivation,
-  readFactCommandBirth,
-  readFactOrigin,
-  readRecordedCommand,
-  type CommandId,
-  type CommandReceipt,
-  type ExternalSourceRecipient,
-  type FactId,
-  type FactSnapshot,
-  type ReadTransaction,
-  type Revision,
+  createAuthorizedFactReader, factId, listEffectReceipts, listEffectRows, listFactsStatus, listLiveFactRows,
+  listRevisionProvenance, listSlotStates, readable, readCommandsLog, readEffectiveDerivation, readFactCommandBirth,
+  readFactOrigin, readFactRevHistory, readFactsWithRevs, readRecordedCommand, readSlotDerivations, searchFactsLexical,
+  type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '../../../kernel/src/host-api.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
@@ -47,14 +33,6 @@ export type WorkspaceAccessCatalog = {
   readonly limit: number;
 };
 
-const CURRENT_REV_JOIN = 'JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)';
-const WORKSPACE_ROW_FROM =
-  `SELECT f.id, f.type, f.current_rev, f.purpose, f.created_tick, born.author FROM facts f ${CURRENT_REV_JOIN} ` +
-  'JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)';
-const RETRACTED_SQL =
-  "(f.retracted_rev IS NOT NULL OR EXISTS(SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)) AS retracted";
-const CURRENT_DATA_SQL = '(SELECT data FROM fact_revs r WHERE (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)) AS data';
-
 export const openObjectiveActivity = (tx: ReadTransaction, id: string, purpose: string, maySend: ExternalSourceRecipient) =>
   readable(async () => {
     const fact = await createAuthorizedFactReader(tx, purpose, maySend).fact(factId(id), { mode: 'following' });
@@ -82,31 +60,23 @@ export async function openObjectiveCitations(
 export const hypothesisIsHead = (tx: ReadTransaction, id: string, ownTurn?: string, except?: string) =>
   checkMemoryClaimsCurrent(tx, [id], ownTurn, except, true, memoryAssertionType);
 
-export function bindWorkspaceAccessCatalog(lexicalSql: (parameter: number, trigram?: string) => { fts: string; score: string }) {
-  return async (tx: ReadTransaction, criteria: WorkspaceAccessCatalog, trigram?: string) => {
+const rec = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
+const hasTeaching = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
+
+export function bindWorkspaceAccessCatalog(
+  _lexicalSql?: (parameter: number, trigram?: string) => { fts: string; score: string },
+) {
+  return async (tx: ReadTransaction, criteria: WorkspaceAccessCatalog, _trigram?: string): Promise<WorkspaceAccessRow[]> => {
     const { types, studyRecordType, syntheticRecords, workspaceEntryType, assetType, kind, query, cursor, limit } = criteria;
-    const where = ['f.learner_id=$1', 'f.retracted_rev IS NULL', 'f.type = ANY($2::text[])', 'NOT (f.type=$3 AND f.id = ANY($4::text[]))'];
-    const values: (string | number | readonly string[])[] = [tx.learner, types, studyRecordType, syntheticRecords];
-    if (kind) {
-      values.push([workspaceEntryType, assetType], kind);
-      where.push(`f.type = ANY($5::text[]) AND r.data->>'kind'=$6`);
-    }
-    if (query) {
-      values.push(query);
-      const { fts, score } = lexicalSql(values.length, trigram);
-      where.push(`(${fts} OR ${score}>=0.45)`);
-    }
-    if (cursor) {
-      values.push(cursor.tick, cursor.id);
-      where.push(`(f.created_tick, f.id) < ($${values.length - 1}::bigint, $${values.length}::text)`);
-    }
-    values.push(limit + 1);
-    return (
-      await tx.query<WorkspaceAccessRow>(
-        `${WORKSPACE_ROW_FROM} WHERE ${where.join(' AND ')} ORDER BY f.created_tick DESC, f.id DESC LIMIT $${values.length}`,
-        values,
-      )
-    ).rows;
+    const { rows } = await searchFactsLexical(tx, {
+      types, excludeTypeIds: { type: studyRecordType, ids: syntheticRecords },
+      ...(kind ? { kindFilter: { types: [workspaceEntryType, assetType], kind } } : {}),
+      ...(query ? { query } : {}), ...(cursor ? { cursor } : {}),
+      includeOriginAuthor: true, order: 'created_desc', limit: limit + 1,
+    });
+    return rows.map(r => ({
+      id: r.id, type: r.type, current_rev: r.rev, purpose: r.purpose, created_tick: r.createdTick, author: r.author ?? '',
+    }));
   };
 }
 
@@ -117,25 +87,22 @@ export async function readWorkspaceAccessRow(tx: ReadTransaction, id: FactId) {
   const row = live.find(r => r.id === id);
   if (!row || !origin) return { rows: [] as WorkspaceAccessRow[] };
   return {
-    rows: [
-      {
-        id: row.id,
-        type: row.type,
-        current_rev: row.currentRev,
-        purpose: row.purpose,
-        created_tick: row.createdTick,
-        author: origin.author,
-      },
-    ],
+    rows: [{ id: row.id, type: row.type, current_rev: row.currentRev, purpose: row.purpose, created_tick: row.createdTick, author: origin.author }],
   };
 }
 
-export const listExternalSourceRevisions = (tx: ReadTransaction, factType: string, ids: readonly FactId[]) =>
-  tx.query<{ id: string; rev: number }>(
-    `SELECT f.id,r.rev FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-     WHERE f.learner_id=$1 AND f.type=$2 AND f.id=ANY($3) AND (r.data ? 'sourceSelectionId' OR r.data ? 'connectorId')`,
-    [tx.learner, factType, ids],
-  );
+export async function listExternalSourceRevisions(tx: ReadTransaction, factType: string, ids: readonly FactId[]) {
+  if (!ids.length) return { rows: [] as { id: string; rev: number }[] };
+  const revs = await readFactRevHistory(tx, { factIds: ids, types: [factType] });
+  return {
+    rows: revs
+      .filter(r => {
+        const d = rec(r.data);
+        return Boolean(d && ('sourceSelectionId' in d || 'connectorId' in d));
+      })
+      .map(r => ({ id: r.factId as string, rev: r.rev })),
+  };
+}
 
 export async function readPaperReturnAssignment(tx: ReadTransaction, sourceId: string, commandType: string) {
   const birth = await readFactCommandBirth(tx, factId(sourceId), { rev: 1, commandTypes: [commandType] });
@@ -143,37 +110,71 @@ export async function readPaperReturnAssignment(tx: ReadTransaction, sourceId: s
   return { rows: birth ? [{ assignment: inner?.paperReturn ?? null }] : [] };
 }
 
-export const listRecentStudyConversations = (tx: ReadTransaction, slotType: string) =>
-  tx.query<{ id: string; isCrisis: boolean; generatedTitle: string | null; firstReply: string | null }>(
-    `SELECT r.data->>'sessionId' AS id, COALESCE(d.value ? 'carePause', FALSE) AS "isCrisis", MAX(et.result->>'title') AS "generatedTitle", MAX(d.value->>'reply') AS "firstReply"
-     FROM facts f ${CURRENT_REV_JOIN}
-     LEFT JOIN slot_state s ON s.learner_id=f.learner_id AND s.slot_type=$2 AND s.slot_key=r.data->>'sessionId'
-     LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=COALESCE(s.current_id, s.last_id)
-     LEFT JOIN effects et ON et.learner_id=f.learner_id AND et.owner_kind='session' AND et.owner_id=r.data->>'sessionId'
-       AND et.step_key='session-title:v1' AND et.label='companion:session-title' AND et.state='done'
-     WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND f.retracted_rev IS NULL AND r.data->>'caseId' IN ('companion','riding') AND NOT (r.data ? 'classroom')
-     GROUP BY r.data->>'sessionId', COALESCE(d.value ? 'carePause', FALSE) ORDER BY MAX(f.created_tick) DESC LIMIT 100`,
-    [tx.learner, slotType],
-  );
+export async function listRecentStudyConversations(tx: ReadTransaction, slotType: string) {
+  const turns = await readFactsWithRevs(tx, { types: ['activity.studyTurn'], includeTombstoned: true });
+  const latest = new Map<string, bigint>();
+  for (const t of turns) {
+    const d = rec(t.data);
+    if (!d || (d.caseId !== 'companion' && d.caseId !== 'riding') || 'classroom' in d || typeof d.sessionId !== 'string') continue;
+    const tick = BigInt(t.createdTick);
+    if ((latest.get(d.sessionId) ?? -1n) < tick) latest.set(d.sessionId, tick);
+  }
+  const sessionIds = [...latest.entries()].sort((a, b) => (b[1] > a[1] ? 1 : b[1] < a[1] ? -1 : 0)).slice(0, 100).map(([id]) => id);
+  if (!sessionIds.length) {
+    return { rows: [] as { id: string; isCrisis: boolean; generatedTitle: string | null; firstReply: string | null }[] };
+  }
+  const [slots, derivs, effects] = await Promise.all([
+    listSlotStates(tx, { slotTypes: [slotType], slotKeys: sessionIds }),
+    readSlotDerivations(tx, { slotTypes: [slotType], slotKeys: sessionIds }),
+    listEffectRows(tx, {
+      ownerKind: 'session', ownerIds: sessionIds, stepKey: 'session-title:v1', label: 'companion:session-title', state: 'done',
+    }),
+  ]);
+  const slotByKey = new Map(slots.map(s => [s.slotKey, s]));
+  const derivById = new Map(derivs.map(d => [d.id, d]));
+  const titleBySession = new Map(effects.map(e => [e.ownerId, rec(e.result)?.title != null ? String(rec(e.result)!.title) : null]));
+  return {
+    rows: sessionIds.map(id => {
+      const slot = slotByKey.get(id);
+      const val = rec(derivById.get(slot?.currentId ?? slot?.lastId ?? '')?.value);
+      return {
+        id, isCrisis: Boolean(val && 'carePause' in val),
+        generatedTitle: titleBySession.get(id) ?? null,
+        firstReply: val?.reply != null ? String(val.reply) : null,
+      };
+    }),
+  };
+}
 
-export const listPriorTeachingWrites = <Receipt>(tx: ReadTransaction, slotType: string, turnIds: readonly string[]) =>
-  tx.query<{ id: string; writes: Receipt[] }>(
-    `SELECT s.slot_key AS id, d.value->'writes' AS writes FROM slot_state s JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.last_id
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=ANY($3::text[]) AND jsonb_typeof(d.value->'writes')='array'`,
-    [tx.learner, slotType, turnIds],
-  );
+export async function listPriorTeachingWrites<Receipt>(tx: ReadTransaction, slotType: string, turnIds: readonly string[]) {
+  if (!turnIds.length) return { rows: [] as { id: string; writes: Receipt[] }[] };
+  const derivs = await readSlotDerivations(tx, { slotTypes: [slotType], slotKeys: turnIds, lastOnly: true });
+  return {
+    rows: derivs.flatMap(d => (Array.isArray(rec(d.value)?.writes) ? [{ id: d.slotKey, writes: rec(d.value)!.writes as Receipt[] }] : [])),
+  };
+}
 
-export const listPinnedTeachingMetadata = (tx: ReadTransaction, ids: readonly string[], revisions: readonly number[]) =>
-  tx.query<{ id: string; type: string; purpose: readonly string[]; epoch: string; rev: number; data: FactSnapshot['value'] }>(
-    `SELECT f.id, f.type, f.purpose, f.access_epoch::text AS epoch, r.rev, r.data
-     FROM unnest($2::text[], $3::int[]) AS req(id, rev) JOIN facts f ON f.learner_id=$1 AND f.id=req.id
-     JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev)=(f.learner_id, f.id, req.rev)
-     WHERE f.retracted_rev IS NULL AND r.kind='value' AND ('teaching'=ANY(f.purpose) OR 'all'=ANY(f.purpose))
-       AND ('teaching'=ANY(r.purpose) OR 'all'=ANY(r.purpose) OR EXISTS (
-         SELECT 1 FROM fact_revs cur WHERE (cur.learner_id, cur.fact_id, cur.rev)=(f.learner_id, f.id, f.current_rev)
-           AND cur.kind='value' AND cur.data = r.data AND ('teaching'=ANY(cur.purpose) OR 'all'=ANY(cur.purpose))))`,
-    [tx.learner, ids, revisions],
-  );
+export async function listPinnedTeachingMetadata(tx: ReadTransaction, ids: readonly string[], revisions: readonly number[]) {
+  type Row = { id: string; type: string; purpose: readonly string[]; epoch: string; rev: number; data: FactSnapshot['value'] };
+  if (!ids.length) return { rows: [] as Row[] };
+  const uniqueIds = [...new Set(ids)];
+  const [facts, revs] = await Promise.all([
+    readFactsWithRevs(tx, { ids: uniqueIds, includeTombstoned: true }),
+    readFactRevHistory(tx, { factIds: uniqueIds, kind: 'value' }),
+  ]);
+  const factById = new Map(facts.filter(f => hasTeaching(f.purpose)).map(f => [f.id as string, f]));
+  const revByKey = new Map(revs.map(r => [`${r.factId}:${r.rev}`, r]));
+  const rows: Row[] = [];
+  for (let i = 0; i < ids.length; i += 1) {
+    const f = factById.get(ids[i]!);
+    const r = f ? revByKey.get(`${ids[i]!}:${revisions[i]!}`) : undefined;
+    if (!f || !r) continue;
+    const cur = revByKey.get(`${ids[i]!}:${f.currentRev}`);
+    if (!hasTeaching(r.purpose) && !(cur && hasTeaching(cur.purpose) && isDeepStrictEqual(cur.data, r.data))) continue;
+    rows.push({ id: f.id, type: f.type, purpose: f.purpose, epoch: f.accessEpoch, rev: r.rev, data: r.data as FactSnapshot['value'] });
+  }
+  return { rows };
+}
 
 export async function readClassroomCarePause(tx: ReadTransaction, slotType: string, sessionId: FactId) {
   const turns = (await listLiveFactRows(tx, { types: ['activity.studyTurn'] })).filter(
@@ -272,21 +273,33 @@ export async function sourcesExistedAtTurnStart(tx: ReadTransaction, turn: strin
   return prov.every(p => BigInt(p.tick) <= turnTick);
 }
 
-export const listGardeningContent = (tx: ReadTransaction) =>
-  tx.query(
-    `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS "accessEpoch", f.purpose, f.sticky, ${RETRACTED_SQL},
-       EXISTS(SELECT 1 FROM fact_revs r WHERE r.learner_id=f.learner_id AND r.fact_id=f.id AND r.author='learner') AS "anyLearnerRev",
-       ${CURRENT_DATA_SQL}, f.changed_tick::text AS "changedTick"
-     FROM facts f WHERE f.learner_id=$1 AND f.type IN ('content.asset', 'content.textbookPage', 'content.knowledgeEdge', 'activity.organizerNote')`,
-    [tx.learner],
-  );
+export const listGardeningContent = async (tx: ReadTransaction) => ({
+  rows: (
+    await readFactsWithRevs(tx, {
+      types: ['content.asset', 'content.textbookPage', 'content.knowledgeEdge', 'activity.organizerNote'],
+      includeRetracted: true, includeTombstoned: true, includeAnyLearnerRev: true,
+    })
+  ).map(r => ({
+    id: r.id, type: r.type, rev: r.currentRev as Revision, accessEpoch: r.accessEpoch, purpose: [...r.purpose],
+    sticky: r.sticky, retracted: r.retractedRev !== null || r.tombstoned, anyLearnerRev: r.anyLearnerRev,
+    data: r.data as Record<string, unknown>, changedTick: r.changedTick,
+  })),
+});
 
-export const listGardeningDependencies = (tx: ReadTransaction) =>
-  tx.query(
-    `SELECT f.id, f.type, f.current_rev AS rev, f.access_epoch::text AS "accessEpoch", f.purpose, ${RETRACTED_SQL}, ${CURRENT_DATA_SQL}
-     FROM facts f WHERE f.learner_id=$1 AND f.type IN ('activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source', 'activity.workspaceEntry', 'companion.memoryAssertion', 'companion.mistakeCrystal')`,
-    [tx.learner],
-  );
+export const listGardeningDependencies = async (tx: ReadTransaction) => ({
+  rows: (
+    await readFactsWithRevs(tx, {
+      types: [
+        'activity.workbookAttempt', 'activity.workbookPaper', 'content.questionState', 'capture.source',
+        'activity.workspaceEntry', 'companion.memoryAssertion', 'companion.mistakeCrystal',
+      ],
+      includeRetracted: true, includeTombstoned: true,
+    })
+  ).map(r => ({
+    id: r.id, type: r.type, rev: r.currentRev as Revision, accessEpoch: r.accessEpoch, purpose: [...r.purpose],
+    retracted: r.retractedRev !== null || r.tombstoned, data: r.data as Record<string, unknown>,
+  })),
+});
 
 export const listStoredQuestionIds = async (tx: ReadTransaction, assetType: string, teachingPurpose: string) => ({
   rows: (await listLiveFactRows(tx, { types: [assetType], purposes: ['storage', teachingPurpose], order: 'id' }))
@@ -323,9 +336,14 @@ export const listKnowledgeEdgeCandidateIds = async (
   return { rows };
 };
 
-export const findTextbookEditReceipt = (tx: ReadTransaction, commandType: string, purpose: string, id: FactId, editSequence: string) =>
-  tx.query<{ id: CommandId; receipt: CommandReceipt; input: unknown }>(
-    `SELECT id,receipt,input FROM commands WHERE learner_id=$1 AND type=$2 AND state='done'
-     AND input->>'purpose'=$3 AND input->'input'->>'id'=$4 AND input->'input'->>'clientEditSeq'=$5 ORDER BY tick,id LIMIT 1`,
-    [tx.learner, commandType, purpose, id, editSequence],
-  );
+export async function findTextbookEditReceipt(
+  tx: ReadTransaction, commandType: string, purpose: string, id: FactId, editSequence: string,
+) {
+  const cmds = await readCommandsLog(tx, { types: [commandType], states: ['done'], order: 'tick_asc' });
+  const hit = cmds.find(c => {
+    const ci = rec(typeof c.input === 'string' ? JSON.parse(c.input) : c.input);
+    const inner = rec(ci?.input);
+    return ci?.purpose === purpose && inner?.id === id && inner.clientEditSeq != null && String(inner.clientEditSeq) === editSequence;
+  });
+  return { rows: hit ? [{ id: hit.id, receipt: hit.receipt as CommandReceipt, input: hit.input }] : [] };
+}

@@ -7,6 +7,7 @@ import {
 } from './intake-operations.ts';
 
 const sha = 'b'.repeat(64);
+const hash = () => sha;
 const materialId = factId('B'.repeat(26));
 const intakeId = factId('C'.repeat(26));
 const makeWebp = (payload = 'VP8X\x00\x00\x00\x00') =>
@@ -16,13 +17,6 @@ const makePdf = (pages: number, withTree = true) => {
   const leaves = withTree ? '' : Array.from({ length: pages }, (_, i) => `${i + 2} 0 obj << /Type /Page >> endobj\n`).join('');
   return Uint8Array.from(Buffer.from(`%PDF-1.7\n${tree}${leaves}%%EOF`, 'latin1'));
 };
-const makeDeps = (identify: (b: Uint8Array, ext: string, declared: unknown) => { kind: string; mediaType: string } | null) => ({
-  isBuffer: (v: unknown): boolean => v instanceof Uint8Array,
-  parseWatermark: () => '0',
-  materialIdFor: () => materialId,
-  identify,
-  sha256: () => sha,
-});
 
 describe('WebP magic-byte detection in intake-operations', () => {
   it('recognizes RIFF....WEBP magic bytes and rejects non-WebP RIFF containers', () => {
@@ -35,23 +29,23 @@ describe('WebP magic-byte detection in intake-operations', () => {
 
   it('detects WebP across single, multi-page, and append-pages even when local identify returns null or text', () => {
     const webp = makeWebp();
-    const nullDeps = makeDeps(() => null);
-    const single = prepareIntakeCapture({ requestId: 'webp-single-1', filename: 'exam.webp', bytes: webp }, nullDeps);
+    const nullIdentify = () => null;
+    const single = prepareIntakeCapture({ requestId: 'webp-single-1', filename: 'exam.webp', bytes: webp }, nullIdentify, hash);
     expect(single.detected).toEqual({ kind: 'image', mediaType: 'image/webp' });
     expect(single.original.mediaType).toBe('image/webp');
     expect(single.pdfBatchPlan).toBeUndefined();
 
-    const textMisclassDeps = makeDeps(() => ({ kind: 'text', mediaType: 'text/plain' }));
+    const textMisclass = () => ({ kind: 'text', mediaType: 'text/plain' });
     const multi = prepareIntakeMultiPageCapture({
       requestId: 'webp-multi-1',
       pages: [{ filename: 'p1.webp', bytes: webp }, { filename: 'p2.webp', bytes: webp }],
-    }, textMisclassDeps);
+    }, textMisclass, hash);
     expect(multi.originals.map(o => o.mediaType)).toEqual(['image/webp', 'image/webp']);
 
     const append = prepareIntakeAppendPages({
       materialId, requestId: 'webp-append-1', expectedRev: 1,
       pages: [{ filename: 'p3.webp', bytes: webp }],
-    }, () => intakeId, nullDeps);
+    }, nullIdentify, hash, () => intakeId);
     expect(append.pages[0]?.original.mediaType).toBe('image/webp');
   });
 });
@@ -76,11 +70,11 @@ describe('Long PDF (>6 pages) estimation and streaming batch processing', () => 
     expect(capped.batches.length).toBe(Math.ceil(MAX_LONG_PDF_PAGES / PDF_PAGE_BATCH_SIZE));
     expect(() => planPdfPageBatches(0)).toThrow(/PDF 页数无效/);
 
-    const pdfDeps = makeDeps(() => ({ kind: 'pdf', mediaType: 'application/pdf' }));
-    const shortPdf = prepareIntakeCapture({ requestId: 'pdf-short', filename: 'short.pdf', bytes: makePdf(6) }, pdfDeps);
+    const pdfIdentify = () => ({ kind: 'pdf', mediaType: 'application/pdf' });
+    const shortPdf = prepareIntakeCapture({ requestId: 'pdf-short', filename: 'short.pdf', bytes: makePdf(6) }, pdfIdentify, hash);
     expect(shortPdf.pdfBatchPlan).toBeUndefined();
 
-    const longPdf = prepareIntakeCapture({ requestId: 'pdf-long', filename: 'long.pdf', bytes: makePdf(14) }, pdfDeps);
+    const longPdf = prepareIntakeCapture({ requestId: 'pdf-long', filename: 'long.pdf', bytes: makePdf(14) }, pdfIdentify, hash);
     expect(longPdf.pdfBatchPlan?.batches.length).toBe(3);
     expect(longPdf.pdfBatchPlan?.totalPages).toBe(14);
   });

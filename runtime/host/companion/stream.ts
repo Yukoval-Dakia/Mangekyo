@@ -1,11 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '../../../executors/teaching/index.ts';
 import {
-  listCurrentSlotFacts,
-  type Db,
-  type ExternalSourceReadScope,
-  type Manifest,
-  type ReadTransaction,
+  listCurrentSlotFacts, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
@@ -63,12 +59,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       limit: 1,
     });
     if (!row) throw new RequestError(404, '这次学习会话不存在。');
-    const {
-      rows: [stream],
-    } = await tx.query<{ phase: Phase | null; revision: number | null; draft: string | null; draftManifest: unknown }>(
-      `SELECT phase, revision, message AS draft, manifest AS "draftManifest" FROM studio_turn_stream WHERE learner_id=$1 AND turn_id=$2`,
-      [tx.learner, row.id],
-    );
+    const [stream] = await readTurnStreamEvents(tx, { turnId: row.id });
     const submission = studyTurn((await requireSessionTurn(tx, row.id)).value);
     const value = row.value as { message?: unknown; studyKit?: unknown } | null;
     let message = typeof value?.message === 'string' ? value.message : null;
@@ -81,7 +72,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       tx,
       row.id,
       submission,
-      status === 'pending' ? stream?.draftManifest : row.manifest,
+      status === 'pending' ? stream?.manifest : row.manifest,
       allowed,
       grantCurrent,
       check,
@@ -108,9 +99,9 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
         message,
         hasStudyKit,
         studyKit: value?.studyKit,
-        phase: stream?.phase ?? null,
+        phase: (stream?.phase as Phase | undefined) ?? null,
         revision: stream?.revision ?? null,
-        draft: authority === 'authorized' ? (stream?.draft ?? null) : null,
+        draft: authority === 'authorized' ? (stream?.message ?? null) : null,
       },
     };
   });

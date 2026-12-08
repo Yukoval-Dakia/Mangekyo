@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { sameRoute } from '@mangekyo/executor-llm-transport/consent';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
-import type { ReadTransaction } from '../../../kernel/src/index.ts';
+import {
+  listEffectRows, listWorkRows, readCommandsLog, readFactRevHistory, readSlotDerivations, type ReadTransaction,
+} from '../../../kernel/src/host-api.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
 import { nextTurn, slotType, stableId } from './identity.ts';
 import { teachingOrigin } from './reading.ts';
@@ -24,31 +27,39 @@ async function completedAttachmentAccount(tx: ReadTransaction, turn: StoredTurn)
   const origin = await teachingOrigin(tx, turn);
   if (!origin.attachment || !origin.attachmentBasis || origin.accountRevision !== turn.accountRevision) return false;
   const id = turn.parentId ? nextTurn(turn.sessionId, turn.parentId) : turn.sessionId;
-  const {
-    rows: [row],
-  } = await tx.query<{ work: string; generation: string; result: string }>(
-    `
-    SELECT w.id AS work,w.generation::text,d.id AS result FROM fact_revs r
-    JOIN commands c ON (c.learner_id,c.id,c.tick)=(r.learner_id,r.command_id,r.tick)
-    JOIN work w ON (w.learner_id,w.slot_key)=(r.learner_id,r.fact_id)
-    JOIN work_outbox o ON (o.learner_id,o.work_id,o.generation,o.intent_id)=(w.learner_id,w.id,w.generation,w.execution_ref)
-    JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)
-    JOIN derivations d ON (d.learner_id,d.id,d.slot_type,d.slot_key,d.deriver)=(s.learner_id,s.current_id,w.slot_type,w.slot_key,w.deriver)
-    WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=1 AND r.kind='value' AND r.author='learner' AND r.data=$4::jsonb
-      AND c.type='activity.submitTurn' AND c.state='done' AND c.input->>'actor'='learner' AND c.input->>'purpose'='teaching'
-      AND c.input#>>'{input,id}'=r.fact_id AND c.input#>>'{input,data}'=r.data
-      AND c.receipt->'wrote' @> jsonb_build_array(jsonb_build_object('id',r.fact_id,'rev',1,'learner',r.learner_id))
-      AND w.slot_type=$3 AND w.deriver='activity/evidence-tutor-jit-v1' AND w.state='satisfied' AND o.state='routed_delivered'
-      AND d.lifecycle='effective' AND d.freshness='current' AND d.value->>'action'='companion_reply'
-      AND EXISTS (SELECT 1 FROM effects e WHERE e.learner_id=w.learner_id AND e.owner_kind='session'
-        AND e.owner_id=w.slot_key AND e.label='teaching-model' AND e.state='done' AND e.provider_effect_id IS NOT NULL
-        AND e.started_tick>=r.tick AND e.ended_tick<=d.effective_tick)`,
-    [tx.learner, id, slotType, JSON.stringify(turn)],
+  const [rev] = await readFactRevHistory(tx, { factIds: [id], rev: 1, kind: 'value', author: 'learner', limit: 1 });
+  const normalizedTurn = JSON.parse(JSON.stringify(turn)) as unknown;
+  if (!rev || !isDeepStrictEqual(rev.data, normalizedTurn)) return false;
+  const deriver = 'activity/evidence-tutor-jit-v1';
+  const [[cmd], works, [deriv], effects] = await Promise.all([
+    readCommandsLog(tx, { ids: [rev.commandId], types: ['activity.submitTurn'], states: ['done'], limit: 1 }),
+    listWorkRows(tx, { slotTypes: [slotType], slotKey: id, deriver, states: ['satisfied'], outboxState: 'routed_delivered' }),
+    readSlotDerivations(tx, { slotTypes: [slotType], slotKey: id, derivers: [deriver], lifecycles: ['effective'], currentOnly: true, limit: 1 }),
+    listEffectRows(tx, { ownerKind: 'session', ownerId: id, label: 'teaching-model', state: 'done' }),
+  ]);
+  const cmdInput = (typeof cmd?.input === 'string' ? JSON.parse(cmd.input) : cmd?.input) as {
+    actor?: unknown; purpose?: unknown; input?: { id?: unknown; data?: unknown };
+  } | null;
+  const wrote = (cmd?.receipt as { wrote?: readonly { id?: unknown; rev?: unknown; learner?: unknown }[] } | null)?.wrote;
+  const cmdOk = Boolean(
+    cmd && cmd.tick === rev.tick && cmdInput?.actor === 'learner' && cmdInput.purpose === 'teaching' &&
+    cmdInput.input?.id === id && isDeepStrictEqual(cmdInput.input?.data, rev.data) &&
+    Array.isArray(wrote) && wrote.some(w => w.id === id && w.rev === 1 && w.learner === tx.learner),
   );
-  return Boolean(
-    row &&
-      row.result === stableId('feedback', tx.learner, row.work, row.generation) &&
-      sameRoute(turn, await loadSettings(turnTask(turn.caseId, origin.attachment.mode === 'prepare'))),
+  const derivOk = Boolean(
+    deriv && deriv.freshness === 'current' && deriv.effectiveTick !== null &&
+    (deriv.value as { action?: unknown } | null)?.action === 'companion_reply',
+  );
+  if (!cmdOk || !derivOk || !works.length) return false;
+  const revTick = BigInt(rev.tick);
+  const effTick = BigInt(deriv!.effectiveTick!);
+  const hasEffect = effects.some(
+    e => e.providerEffectId !== null && BigInt(e.startedTick) >= revTick && e.endedTick !== null && BigInt(e.endedTick) <= effTick,
+  );
+  return (
+    hasEffect &&
+    works.some(w => deriv!.id === stableId('feedback', tx.learner, w.id, w.generation)) &&
+    sameRoute(turn, await loadSettings(turnTask(turn.caseId, origin.attachment.mode === 'prepare')))
   );
 }
 

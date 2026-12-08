@@ -2,6 +2,7 @@ import type { BoundWorkbookMount } from './workbook-context-read.ts';
 
 const kinds = ['archetype','backtrace','external'] as const;
 export type WorkbookCapsuleKind = typeof kinds[number];
+export type CapsuleHandle = { kind: WorkbookCapsuleKind; ref: string };
 
 /** Two 128-bit MACs preserve the opaque 43-character handle. The outer MAC
  * authenticates the category and mount before any candidate reads. */

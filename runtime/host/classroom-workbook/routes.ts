@@ -11,7 +11,7 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';
 import type { CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
-import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../../modules/activity/exam-pacing-slice.ts';
+import { gatherExamPacingSlice, verifyExamPacingSlice } from '../../../modules/activity/exam-pacing-slice.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
@@ -67,7 +67,7 @@ import { factId as cid, type openClassrooms } from './classroom.ts';
 import type { openLibrary } from './library.ts';
 import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
-import { isPracticeWorkbook, type openPracticeAdmission } from './sealed-practice.ts';
+import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
   grantsPurpose, loadWorkbookAttempt, manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
 } from './shared.ts';
@@ -120,18 +120,19 @@ export async function runExamPacingHostReview<T extends { readonly slice: Canoni
 
 function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver } } = {}): RoutePack {
   const host = openUnconfirmedHost(db);
-  const pacingDeps = (tx: ReadTransaction, check: ExternalSourceCheck): ExamPacingSliceDeps => ({
-    read: createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
-    isPracticeWorkbook,
-    readFormal: (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
-  });
+  const pacingRead = (tx: ReadTransaction, check: ExternalSourceCheck) =>
+    createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true });
   return kit =>
     kit.get('/api/papers/exam-pacing', (_params, url) => {
       const rawPaper = url.searchParams.get('paperId');
       const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
       return runExamPacingHostReview({
-        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
-        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
+        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(
+          tx, pacingRead(tx, check),
+          (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
+          paperId,
+        )),
+        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(pacingRead(tx, check), gathered)),
         ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
       });
     });

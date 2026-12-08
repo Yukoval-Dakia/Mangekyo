@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import { learningPythonReadLabel, questionNegativeRefs } from '../../../executors/teaching/question-read-receipts.ts';
 import {
   createAuthorizedFactReader,
@@ -7,9 +8,14 @@ import {
   isFactNotFound,
   isFactUnavailable,
   listCompletedEffects,
+  listEffectRows,
+  listErasureRequestsRows,
+  listSlotStates,
   parseManifest,
   readable,
+  readCommandsLog,
   readFactOrigin,
+  readFactRevHistory,
   snapshotFactReaders,
   turnOnlyPurpose,
   type ExternalSourceCheck,
@@ -390,7 +396,7 @@ export function resolveSource(
 
 export function createKnowledgeGraphAccess(
   tx: ReadTransaction,
-  read: Pick<ReadContext, 'fact'>,
+  read: Pick<ReadContext, 'fact'> & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> },
   use: string,
   check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
@@ -400,19 +406,22 @@ export function createKnowledgeGraphAccess(
       () => true,
       () => false,
     );
+  const boundRead = preloadFollowing && !read.preloadFollowing ? { ...read, preloadFollowing } : read;
   return {
     learner: tx.learner,
     purpose: use,
     recipient: tx.learner,
-    read,
+    read: boundRead,
     isUnavailable: isFactUnavailable,
-    ...(preloadFollowing ? { preloadFollowing } : {}),
-    verifyLegacyBasis,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
       return fact.accessEpoch === ref.accessEpoch && (await verifyLegacyBasis(fact.ref.id, fact));
     },
-    openExternalSource: (fact: FactSnapshot) => readable(() => verifyExternalSourceFact(tx, fact, use, check, true)),
+    verifyFact: async (fact: FactSnapshot) => {
+      if (fact.type === workspaceEntryType) return verifyLegacyBasis(fact.ref.id, fact);
+      if (fact.type === captureSourceType) return Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
+      return true;
+    },
   };
 }
 
@@ -564,24 +573,30 @@ export async function readKnowledgeGraph<Result>(
   const root = rootWitnesses.find(([fact]) => fact.ref.id === query.conceptId)?.[0];
   if (concept?.kind !== 'concept' || !root || !isEndpointType(root.type)) return;
   rootWitnesses.forEach(w => access.track?.(...w));
-  return traverseKnowledgeGraph(query, concept, root, {
-    candidates: async endpoints =>
-      (
-        await listKnowledgeEdgeCandidateIds(
-          tx,
-          knowledgeEdgeType,
-          sourcePurpose(access),
-          query.edgeKinds,
-          JSON.stringify(endpoints),
-          query.direction,
-          query.conceptsOnly === true,
-        )
-      ).rows.map(r => r.id),
-    open: id => openKnowledgeEdge(tx, id, access),
-    select,
-    ...(fits ? { fits } : {}),
-    track: w => access.track?.(...w),
-  });
+  const traversed = await traverseKnowledgeGraph(
+    query,
+    concept,
+    root,
+    async function* (endpoints, seen) {
+      const { rows } = await listKnowledgeEdgeCandidateIds(
+        tx, knowledgeEdgeType, sourcePurpose(access), query.edgeKinds,
+        JSON.stringify(endpoints), query.direction, query.conceptsOnly === true,
+      );
+      for (const { id } of rows) {
+        if (seen.has(id)) continue;
+        const opened = await openKnowledgeEdge(tx, id, access);
+        if (opened) yield opened;
+      }
+    },
+    (source, fact, hop, edge) => {
+      const match = select(source, fact, hop);
+      if (match === undefined) return undefined;
+      if (edge && fits && !fits(edge, match)) return { kind: 'prune' as const };
+      return { kind: 'accept' as const, value: match };
+    },
+  );
+  traversed.witnesses.forEach(w => access.track?.(...w));
+  return { conceptRef: traversed.conceptRef, results: traversed.results, edges: traversed.edges, truncated: traversed.truncated };
 }
 
 export async function teachingResultAuthority(
@@ -622,63 +637,84 @@ export async function teachingResultAuthority(
 export const companionReplyStartedLabel = 'local:companion-reply-started';
 export const companionReplyTrackingLabel = 'local:companion-reply-tracking';
 
+const objRec = (v: unknown): Record<string, unknown> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+function isPhaticTeachingReply(state: string, result: unknown): boolean {
+  if (state !== 'done' || result == null) return false;
+  const raw = objRec(result).reply ?? result;
+  return objRec(typeof raw === 'string' ? tryParse(() => JSON.parse(raw)) : raw).phaticExchangeV1 === true;
+}
+
 export async function questionNegativeCurrent(tx: ReadTransaction, id: FactId, turn: string, beforeReply: boolean) {
   const candidate = await readIndependentSealedPractice(teachingRead(tx), id);
   if (!candidate) return false;
   const { paperId, practice } = candidate;
-  const {
-    rows: [window],
-  } = await tx.query<{ born: string; ambiguous: boolean }>(
-    `
-    SELECT b.tick::text AS born, (
-      EXISTS (SELECT 1 FROM effects e
-        WHERE e.learner_id=b.learner_id AND e.owner_kind='session' AND (
-          (e.label='teaching-model' AND e.owner_id<>$4 AND (e.ended_tick>=b.tick OR (e.ended_tick IS NULL AND NOT EXISTS (
-            SELECT 1 FROM slot_state s WHERE (s.learner_id,s.slot_key)=(e.learner_id,e.owner_id)
-              AND s.slot_type=$11 AND s.changed_tick<b.tick AND (s.last_error IS NOT NULL OR s.current_id IS NOT NULL)
-          )))
-            AND CASE WHEN e.state='done' AND COALESCE(e.result->>'reply',e.result#>>'{}') IS JSON OBJECT
-              THEN (COALESCE(e.result->>'reply',e.result#>>'{}')::jsonb->'phaticExchangeV1') IS DISTINCT FROM 'true'::jsonb
-              ELSE true END)
-          OR ($5::boolean AND e.label=$6 AND e.owner_id=$4)))
-      OR EXISTS (SELECT 1 FROM erasure_requests er WHERE er.learner_id=b.learner_id AND er.generation>b.tick)
-      OR EXISTS (SELECT 1 FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        WHERE r.learner_id=b.learner_id AND f.type=$7 AND r.tick>=b.tick AND r.kind='value'
-          AND (r.data->>'kind' IN ('offered','opened','displayed')) AND r.data#>>'{mount,activityId}'=$8)
-    ) AS ambiguous
-    FROM fact_revs b JOIN commands c ON (c.learner_id,c.id)=(b.learner_id,b.command_id)
-    WHERE b.learner_id=$1 AND b.fact_id=$2 AND b.rev=1 AND b.kind='value' AND b.author='learner' AND c.type=$3 AND c.state='done'
-      AND c.input#>>'{input,arithmeticPractice,generation}'=$9
-      AND EXISTS (SELECT 1 FROM effects e WHERE e.learner_id=b.learner_id AND e.owner_id=$4 AND e.label=$10 AND e.result='"tracked"'::jsonb)`,
-    [
-      tx.learner,
-      id,
-      'content.saveQuestion',
-      turn,
-      beforeReply,
-      companionReplyStartedLabel,
-      helpExposureType,
-      paperId,
-      independentArithmeticV1,
-      companionReplyTrackingLabel,
-      teachingFeedbackSlot.type,
-    ],
-  );
-  if (!window || window.ambiguous) return false;
-  const token = (n: number) => '(^|[^0-9])0*' + n + '([^0-9]|$)';
-  const { rows } = await tx.query<{ data: unknown; newer: boolean }>(
-    `
-    SELECT r.data, r.tick >= $3::bigint AS newer FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id)
-    WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND r.kind='value'
-      AND (r.rev=1 OR EXISTS (SELECT 1 FROM fact_revs first
-        WHERE (first.learner_id,first.fact_id,first.rev)=(r.learner_id,r.fact_id,1)
-          AND ROW(r.data->'paper',r.data->'feedback') IS DISTINCT FROM ROW(first.data->'paper',first.data->'feedback')))
-      AND (r.tick >= $3::bigint OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(r.data#>'{paper,questions}') q
-        WHERE q#>>'{sourceQuestionRef,id}'=$4 OR (normalize(q->>'prompt', NFKC) ~ $5 AND normalize(q->>'prompt', NFKC) ~ $6)))
-    ORDER BY r.tick DESC LIMIT 257`,
-    [tx.learner, [workbookAttemptType, posttestSubmissionType], window.born, id, token(practice.left), token(practice.right)],
-  );
+  const [birthRev] = await readFactRevHistory(tx, { factIds: [id], rev: 1, kind: 'value', author: 'learner', limit: 1 });
+  if (!birthRev) return false;
+  const [[birthCmd], trackEffects] = await Promise.all([
+    readCommandsLog(tx, { ids: [birthRev.commandId], types: ['content.saveQuestion'], states: ['done'], limit: 1 }),
+    listEffectRows(tx, { ownerId: turn, label: companionReplyTrackingLabel }),
+  ]);
+  const cmdInput = birthCmd && (typeof birthCmd.input === 'string' ? tryParse(() => JSON.parse(birthCmd.input as string)) : birthCmd.input);
+  if (
+    !birthCmd ||
+    objRec(objRec(objRec(cmdInput).input).arithmeticPractice).generation !== independentArithmeticV1 ||
+    !trackEffects.some(e => e.result === 'tracked')
+  )
+    return false;
+  const born = birthRev.tick;
+  const bornTick = BigInt(born);
+  const [replyStarted, erasures, helpRevs, teachingEffects] = await Promise.all([
+    beforeReply ? listEffectRows(tx, { ownerKind: 'session', ownerId: turn, label: companionReplyStartedLabel, limit: 1 }) : [],
+    listErasureRequestsRows(tx, { afterGeneration: born, limit: 1 }),
+    readFactRevHistory(tx, { types: [helpExposureType], minTick: born, kind: 'value' }),
+    listEffectRows(tx, { ownerKind: 'session', label: 'teaching-model' }),
+  ]);
+  const helpHit = helpRevs.some(r => {
+    const d = objRec(r.data);
+    return (d.kind === 'offered' || d.kind === 'opened' || d.kind === 'displayed') && objRec(d.mount).activityId === paperId;
+  });
+  if (replyStarted.length || erasures.length || helpHit) return false;
+  const openOwners: string[] = [];
+  for (const e of teachingEffects) {
+    if (e.ownerId === turn || isPhaticTeachingReply(e.state, e.result)) continue;
+    if (e.endedTick !== null) {
+      if (BigInt(e.endedTick) >= bornTick) return false;
+    } else openOwners.push(e.ownerId);
+  }
+  if (openOwners.length) {
+    const slots = await listSlotStates(tx, { slotTypes: [teachingFeedbackSlot.type], slotKeys: [...new Set(openOwners)] });
+    const settled = new Set(
+      slots.filter(s => BigInt(s.changedTick) < bornTick && (s.lastError !== null || s.currentId !== null)).map(s => s.slotKey),
+    );
+    if (openOwners.some(o => !settled.has(o))) return false;
+  }
+  const [leftRe, rightRe] = [practice.left, practice.right].map(n => new RegExp(`(^|[^0-9])0*${n}([^0-9]|$)`));
+  const attemptRevs = await readFactRevHistory(tx, {
+    types: [workbookAttemptType, posttestSubmissionType], kind: 'value', order: 'tick_desc',
+  });
+  const firstByFact = new Map(attemptRevs.filter(r => r.rev === 1).map(r => [r.factId, objRec(r.data)]));
+  const rows: { data: unknown; newer: boolean }[] = [];
+  for (const r of attemptRevs) {
+    const d = objRec(r.data);
+    if (r.rev !== 1) {
+      const first = firstByFact.get(r.factId);
+      if (!first || (isDeepStrictEqual(d.paper, first.paper) && isDeepStrictEqual(d.feedback, first.feedback))) continue;
+    }
+    const newer = BigInt(r.tick) >= bornTick;
+    if (!newer) {
+      const qs = objRec(d.paper).questions;
+      const hit = Array.isArray(qs) && qs.some(q => {
+        const item = objRec(q);
+        const prompt = typeof item.prompt === 'string' ? item.prompt.normalize('NFKC') : '';
+        return objRec(item.sourceQuestionRef).id === id || Boolean(prompt && leftRe!.test(prompt) && rightRe!.test(prompt));
+      });
+      if (!hit) continue;
+    }
+    rows.push({ data: r.data, newer });
+    if (rows.length >= 257) break;
+  }
   return preservesUnexposedPractice(id, practice, rows);
 }
 

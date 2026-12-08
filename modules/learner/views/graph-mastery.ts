@@ -1,6 +1,9 @@
 import type { BusWitness, FactId, Revision } from '@mangekyo/kernel';
 import { evidenceTime } from './memory-evidence.ts';
-import { isLocalMasteryWitness, readConceptMastery, type TextbookMasteryScope, type TextbookMasterySources } from './textbook-mastery.ts';
+import {
+  isLocalMasteryWitness, readConceptMastery,
+  type TextbookMasteryEvaluator, type TextbookMasteryEvidenceBatch, type TextbookMasteryScope,
+} from './textbook-mastery.ts';
 import { DECIMAL_TICK_RE, toGraphMasteryStatus, type GraphMasteryStatus } from './mastery.ts';
 
 export type GraphConceptNodeInput = {
@@ -11,7 +14,7 @@ export type GraphConceptNodeInput = {
 };
 
 export type GraphConceptMasteryRequest = TextbookMasteryScope & { readonly concepts: readonly GraphConceptNodeInput[] };
-export type GraphConceptMasterySources = TextbookMasterySources;
+export type GraphConceptMasteryEvaluator = TextbookMasteryEvaluator;
 
 export type GraphConceptEvidenceRef = {
   readonly id: FactId;
@@ -39,7 +42,8 @@ const emptyNode = (conceptId: string): GraphConceptMasteryNode => ({
 /** Batch-decorates knowledge graph concept nodes with authorized read-time mastery. */
 export async function projectGraphConceptMastery(
   request: GraphConceptMasteryRequest,
-  sources: GraphConceptMasterySources,
+  evidence: TextbookMasteryEvidenceBatch | null,
+  evaluator: GraphConceptMasteryEvaluator,
 ): Promise<GraphConceptMasteryView> {
   const { concepts: input, ...scope } = request;
   const nodes = new Map<string, BusWitness[]>();
@@ -57,7 +61,7 @@ export async function projectGraphConceptMastery(
   const localNodes = new Map([...nodes].map(([id, ws]) => [id, ws.every(ref => isLocalMasteryWitness(ref, scope)) ? ws : null] as const));
   const validIds = ids.filter(id => localNodes.get(id) !== null);
   if (!validIds.length) return empty;
-  const read = await readConceptMastery(scope, new Set(validIds), validIds.flatMap(id => localNodes.get(id) ?? []), sources);
+  const read = await readConceptMastery(scope, new Set(validIds), validIds.flatMap(id => localNodes.get(id) ?? []), evidence, evaluator);
   return {
     asOf: scope.asOf,
     concepts: ids.map(conceptId => {

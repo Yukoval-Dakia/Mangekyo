@@ -9,8 +9,9 @@ import {
   createExternalSourceReadFence, createExternalSourceReadPlan, EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner,
   externalSourceResourceKey, ExternalSourceTemporaryError, ExternalSourceUncheckedError, ExternalSourceUnconfirmedError,
   factId, FactNotFoundError, FactReadDeniedError, invalidateDerivationTree, isExternalSourceUnconfirmed, isFactUnavailable,
-  LifecycleError, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, readCurrentFactValues,
-  type CommandHooks, type CommandId, type Db, type DbTransaction, type DerivationId, type ExternalSourceAuthority,
+  LifecycleError, listExternalSourceDenials, listFactIds, listFactsStatus, listLiveFactRows, listWorkRows,
+  readCurrentFactValues, readFactRevHistory, readFactsWithRevs, readSlotDerivations,
+  type CommandHooks, type Db, type DbTransaction, type DerivationId, type ExternalSourceAuthority,
   type ExternalSourceBasis, type ExternalSourceCheck, type ExternalSourceGuard, type ExternalSourcePlannedResource,
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange,
   type FactId, type FactReadOptions, type FactSnapshot, type Json, type LearnerId, type Manifest, type ReadTransaction,
@@ -42,8 +43,8 @@ import {
   revokeExternalSourceCommand, setExternalPurposeCommand, UnchangedExternalSourceError,
 } from '../../../modules/capture/external-source.ts';
 import { externalSelectionId } from '../../../modules/capture/external-values.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { captureSourceCommand, captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { createDefaultConnectorRegistry } from './connectors.ts';
 import { registerExternalSourceGuardProvider, type ExternalSourceGuardPort } from './context.ts';
@@ -73,13 +74,8 @@ export interface ExternalSourceHost {
 
 type Access = { purpose: string; recipientId: string; maySend: (fact: FactSnapshot) => boolean };
 type ResolvedResource = {
-  readonly connectorId: string;
-  readonly selectionId: string;
-  readonly selectionEpoch: string;
-  readonly root: ConnectorRoot;
-  readonly resourceId: string;
-  readonly remote?: string;
-  readonly watermark: string;
+  readonly connectorId: string; readonly selectionId: string; readonly selectionEpoch: string;
+  readonly root: ConnectorRoot; readonly resourceId: string; readonly remote?: string; readonly watermark: string;
 };
 
 let defaultRegistryCache: ConnectorRegistry | undefined;
@@ -94,10 +90,7 @@ const accessFor = (tx: ReadTransaction, purpose: string, recipient: ExternalSour
 const sourceConnectorIds = (registry: ConnectorRegistry, connectorId?: string) => [
   ...new Set([
     ...(connectorId ? [connectorId] : []),
-    ...registry
-      .list()
-      .filter(c => c.descriptor.kind === 'source')
-      .map(c => c.descriptor.id),
+    ...registry.list().filter(c => c.descriptor.kind === 'source').map(c => c.descriptor.id),
   ]),
 ];
 const selectionFactTypes = (registry: ConnectorRegistry, connectorId?: string) => [
@@ -105,10 +98,21 @@ const selectionFactTypes = (registry: ConnectorRegistry, connectorId?: string) =
   ...sourceConnectorIds(registry, connectorId).map(cid => `capture.${cid}Selection`),
 ];
 const strOrNull = (v: unknown) => (typeof v === 'string' ? v : null);
+const cmpDesc = (a: string, b: string) => (b < a ? -1 : b > a ? 1 : 0);
 const mapBlocks = (source: ReturnType<typeof sourceEnvelope>, wanted?: Set<string>) =>
   source.unit.blocks
     .filter(b => !wanted || wanted.has(b.id))
     .map(b => ({ id: b.id, parentId: b.parentId, text: b.body.status === 'known' ? b.body.text : '' }));
+const formatSourceBlocks = (fact: FactSnapshot, wanted?: Set<string>) => {
+  const source = sourceEnvelope(fact.value);
+  return {
+    source,
+    rev: fact.ref.rev,
+    accessEpoch: fact.accessEpoch,
+    title: source.unit.title,
+    blocks: mapBlocks(source, wanted),
+  };
+};
 
 function denialOwners(selectionId: string, since: string, epoch: string, connectorIds: readonly string[]): string[] {
   const owners = new Set<string>();
@@ -168,13 +172,8 @@ const selectedAccess = (tx: ReadTransaction, access: Access, requireCurrent = fa
   async checkSelection(selection: ExternalSelection, source: ReturnType<typeof sourceEnvelope>) {
     if (requireCurrent && selection.selectionEpoch !== source.sourceSelectionEpoch) throw new ExternalSelectionUnavailable();
     await checkDenials(
-      tx,
-      selection.id,
-      selection.selectionEpoch,
-      source.externalId,
-      source.sourceSelectionEpoch,
-      resolveConnectorId(source, selection, registry),
-      registry,
+      tx, selection.id, selection.selectionEpoch, source.externalId,
+      source.sourceSelectionEpoch, resolveConnectorId(source, selection, registry), registry,
     );
   },
 });
@@ -252,12 +251,8 @@ const confirmConnectorAccess = (
   signal?: AbortSignal,
 ) =>
   connector.confirmResourceAccess!({
-    ...(remote ? { remote } : {}),
-    root,
-    resourceId,
-    authorize: async () => {
-      await authorize();
-    },
+    ...(remote ? { remote } : {}), root, resourceId,
+    authorize: async () => void (await authorize()),
     ...(signal ? { signal } : {}),
   });
 
@@ -273,11 +268,7 @@ export async function checkStudioExternalFact(
   if (reopen) return reopen(fact);
   try {
     return await readStudioExternalSource(
-      tx,
-      fact.ref.id,
-      { mode: 'pinned', rev: fact.ref.rev },
-      accessFor(tx, purpose, recipient),
-      registry,
+      tx, fact.ref.id, { mode: 'pinned', rev: fact.ref.rev }, accessFor(tx, purpose, recipient), registry,
     );
   } catch {
     throw new FactReadDeniedError('recipient', '外部来源或选源对当前接收人已不可用。');
@@ -306,20 +297,10 @@ export function createExternalSourceReader<
 >(
   tx: ReadTransaction,
   {
-    purpose: use,
-    recipient = 'learner',
-    check,
-    remoteOnly = false,
-    base,
-    track,
-    registry,
+    purpose: use, recipient = 'learner', check, remoteOnly = false, base, track, registry,
   }: {
-    purpose: string;
-    recipient?: ExternalSourceRecipient | 'learner';
-    check?: ExternalSourceCheck;
-    remoteOnly?: boolean;
-    base?: Base;
-    track?: (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
+    purpose: string; recipient?: ExternalSourceRecipient | 'learner'; check?: ExternalSourceCheck;
+    remoteOnly?: boolean; base?: Base; track?: (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
     registry?: ConnectorRegistry;
   },
 ) {
@@ -341,15 +322,7 @@ export function createExternalSourceReader<
 export async function savedExternalSourceWitnesses(tx: ReadTransaction, inputs: Manifest['inputs']): Promise<ExternalSourceBasis[]> {
   const facts = await manifestFactInputs(tx, inputs);
   if (!facts.length) return [];
-  const ids = new Set(
-    (
-      await listExternalSourceRevisions(
-        tx,
-        captureSourceType,
-        facts.map(i => i.id),
-      )
-    ).rows.map(r => `${r.id}:${r.rev}`),
-  );
+  const ids = new Set((await listExternalSourceRevisions(tx, captureSourceType, facts.map(i => i.id))).rows.map(r => `${r.id}:${r.rev}`));
   return facts.filter(f => ids.has(`${f.id}:${f.rev}`)).map(f => ({ id: f.id, rev: f.rev, epoch: f.accessEpoch, type: captureSourceType }));
 }
 
@@ -367,22 +340,16 @@ export async function externalSourceSendBasis(
   for (const witness of witnesses) {
     if (witness.type !== captureSourceType) continue;
     const fact = await reader.reopen({
-      id: factId(witness.id),
-      rev: witness.rev,
-      accessEpoch: witness.epoch as FactSnapshot['accessEpoch'],
-      type: witness.type,
-      mode: 'pinned',
+      id: factId(witness.id), rev: witness.rev, accessEpoch: witness.epoch as FactSnapshot['accessEpoch'],
+      type: witness.type, mode: 'pinned',
     });
     if (!(await checkStudioExternalFact(tx, fact, readPurpose, recipient, undefined, registry))) continue;
     if (!check) {
       const r = await resolveExternalResource(tx, fact, registry);
       if (r) {
         resources.push({
-          connectorId: r.connectorId,
-          selectionId: r.selectionId,
-          selectionEpoch: r.selectionEpoch,
-          resourceId: r.resourceId,
-          watermark: r.watermark,
+          connectorId: r.connectorId, selectionId: r.selectionId, selectionEpoch: r.selectionEpoch,
+          resourceId: r.resourceId, watermark: r.watermark,
           metadata: { root: { kind: r.root.kind, id: r.root.id }, ...(r.remote ? { remote: r.remote } : {}) },
         });
       }
@@ -420,13 +387,7 @@ function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): 
       if (expectedGrant && connector.activeGrantId?.('mcp') !== expectedGrant) throw new RequestError(503, '外部连接凭据已变更。');
       await host.snapshot(tx =>
         assertLiveSelection(
-          tx,
-          resolved.selectionId,
-          resolved.selectionEpoch,
-          resolved.watermark,
-          resolved.resourceId,
-          resolved.connectorId,
-          registry,
+          tx, resolved.selectionId, resolved.selectionEpoch, resolved.watermark, resolved.resourceId, resolved.connectorId, registry,
         ),
       );
     };
@@ -439,9 +400,7 @@ function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): 
             recordLocalRead(
               host.boundDb(tx),
               {
-                learner,
-                ownerKind: 'session',
-                ownerId: externalSourceDenialOwner(resolved.selectionId, resolved.selectionEpoch),
+                learner, ownerKind: 'session', ownerId: externalSourceDenialOwner(resolved.selectionId, resolved.selectionEpoch),
                 stepKey: outcome === 'selection-withdrawn' ? 'root' : resolved.resourceId,
                 label: EXTERNAL_SOURCE_DENIAL_LABEL,
                 input: { connectorId: resolved.connectorId, selectionId: resolved.selectionId },
@@ -465,36 +424,23 @@ function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): 
     hasRemote: () => registry.hasActiveRemote(),
     checkFact: (tx, fact, purpose, recipient, reopen) => checkStudioExternalFact(tx, fact, purpose, recipient, reopen, registry),
     verifyFact: ((
-      tx: ReadTransaction,
-      fact: FactSnapshot,
-      arg: string | ExternalSourceVerifyOptions,
-      check?: ExternalSourceCheck,
-      remoteOnly?: boolean,
-      recipient?: ExternalSourceRecipient | 'learner',
+      tx: ReadTransaction, fact: FactSnapshot, arg: string | ExternalSourceVerifyOptions,
+      check?: ExternalSourceCheck, remoteOnly?: boolean, recipient?: ExternalSourceRecipient | 'learner',
     ) =>
       typeof arg === 'string'
         ? verifyExternalSourceFact(tx, fact, arg, check, remoteOnly, recipient, registry)
-        : verifyExternalSourceFact(
-            tx,
-            fact,
-            arg.purpose,
-            arg.check,
-            arg.remoteOnly,
-            arg.recipient,
-            registry,
-          )) as ExternalSourceGuard['verifyFact'] & ExternalSourceGuardPort['verifyFact'],
+        : verifyExternalSourceFact(tx, fact, arg.purpose, arg.check, arg.remoteOnly, arg.recipient, registry)
+    ) as ExternalSourceGuard['verifyFact'] & ExternalSourceGuardPort['verifyFact'],
     readScope(learner, options = {}) {
       const host = studioHost(db, { learner });
       const readOnly = options.readOnly ?? false;
       const lockedReadOnly = readOnly
         ? <T>(project: (tx: ReadTransaction) => Promise<T>) =>
-            host
-              .snapshot(project, { lockLearner: true })
-              .catch(e =>
-                Promise.reject(
-                  e instanceof Error && 'code' in e && e.code === '40001' ? new RequestError(503, '课堂依据正在更新，请重试。') : e,
-                ),
-              )
+            host.snapshot(project, { lockLearner: true }).catch(e =>
+              Promise.reject(
+                e instanceof Error && 'code' in e && e.code === '40001' ? new RequestError(503, '课堂依据正在更新，请重试。') : e,
+              ),
+            )
         : undefined;
       const planner = createExternalSourceReadPlan<ExternalSourcePlannedResource & ResolvedResource>(
         (item, signal) => verifyRemoteResource(item, learner, signal, !readOnly),
@@ -503,20 +449,15 @@ function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): 
       );
       const describe = async (tx: ReadTransaction, fact: FactSnapshot) => {
         const r = await resolveExternalResource(tx, fact, registry);
-        return (
-          r && {
-            ...r,
-            key: externalSourceResourceKey(r),
-            witness: `${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`,
-            selectionKey: `${r.connectorId}:${r.selectionId}:${r.selectionEpoch}`,
-          }
-        );
+        return r && {
+          ...r, key: externalSourceResourceKey(r),
+          witness: `${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`,
+          selectionKey: `${r.connectorId}:${r.selectionId}:${r.selectionEpoch}`,
+        };
       };
       return createExternalSourceReadFence(planner, describe, {
-        snapshot: host.snapshot,
-        locked: host.lockedTx,
-        ...(lockedReadOnly ? { lockedReadOnly } : {}),
-        ...(options.signal ? { signal: options.signal } : {}),
+        snapshot: host.snapshot, locked: host.lockedTx,
+        ...(lockedReadOnly ? { lockedReadOnly } : {}), ...(options.signal ? { signal: options.signal } : {}),
       });
     },
     sendBasis: (tx, witnesses, recipient, check, readPurpose = 'teaching') =>
@@ -537,20 +478,15 @@ function createStudioExternalSourceGuard(db: Db, registry = defaultRegistry()): 
 }
 
 export const externalSourceReadScope = (
-  db: Db,
-  learner: LearnerId,
-  options?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
+  db: Db, learner: LearnerId, options?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
 ) => createStudioExternalSourceGuard(db).readScope(learner, options);
 export const confirmExternalSourceRead = <T>(
-  db: Db,
-  learner: LearnerId,
+  db: Db, learner: LearnerId,
   read: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>,
   publish?: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>,
 ) => (publish ? externalSourceReadScope(db, learner).read(read, publish) : externalSourceReadScope(db, learner).read(read));
 export const confirmExternalSourceDispatch = (
-  db: Db,
-  resources: readonly ExternalSourceResourceAuthority[],
-  learner: LearnerId = studioLearner,
+  db: Db, resources: readonly ExternalSourceResourceAuthority[], learner: LearnerId = studioLearner,
 ) => createStudioExternalSourceGuard(db).confirmDispatch(resources, learner);
 
 registerExternalSourceGuardProvider({
@@ -562,37 +498,47 @@ registerExternalSourceGuardProvider({
   verifyFact: verifyExternalSourceFact,
 });
 
-const liveDerivationSql = `NOT d.is_shadow AND d.invalidated_tick IS NULL AND (d.lifecycle='candidate' OR (d.lifecycle IN ('effective','superseded') AND d.effective_tick IS NOT NULL))`;
-const turnJoinSql = (a: string) =>
-  `LEFT JOIN facts tf ON tf.learner_id=${a}.learner_id AND tf.id=${a}.slot_key AND ${a}.slot_type=$4 AND tf.type='activity.studyTurn' LEFT JOIN fact_revs tr ON (tr.learner_id,tr.fact_id,tr.rev)=(tf.learner_id,tf.id,tf.current_rev)`;
-const slotJoinSql = 'JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)';
+const isLiveDerivation = (d: { lifecycle: string; effectiveTick: Tick | null }) =>
+  d.lifecycle === 'candidate' || ((d.lifecycle === 'effective' || d.lifecycle === 'superseded') && d.effectiveTick !== null);
+const jsonSlotId = (slotKey: string): string | undefined => {
+  try {
+    const id = (JSON.parse(slotKey) as { id?: unknown } | null)?.id;
+    return typeof id === 'string' ? id : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const manifestUsesAnySource = (manifest: unknown, sourceIds: ReadonlySet<string>) => {
+  const inputs = (manifest as { inputs?: unknown } | null)?.inputs;
+  return Array.isArray(inputs) && inputs.some(e => {
+    const item = e && typeof e === 'object' ? (e as { kind?: unknown; id?: unknown }) : null;
+    return item?.kind === 'fact' && typeof item.id === 'string' && sourceIds.has(item.id);
+  });
+};
 const turnModelRecipient = (data: unknown) => {
   const t = data && typeof data === 'object' ? (data as Record<string, unknown>) : undefined;
-  return t &&
-    typeof t.providerId === 'string' &&
-    typeof t.baseUrl === 'string' &&
-    typeof t.protocol === 'string' &&
-    typeof t.model === 'string' &&
-    typeof t.workspaceRevision === 'string'
-    ? modelRecipientKey(t.providerId, t.baseUrl, t.protocol, t.model, t.workspaceRevision)
-    : undefined;
+  return t && typeof t.providerId === 'string' && typeof t.baseUrl === 'string' && typeof t.protocol === 'string' &&
+    typeof t.model === 'string' && typeof t.workspaceRevision === 'string'
+    ? modelRecipientKey(t.providerId, t.baseUrl, t.protocol, t.model, t.workspaceRevision) : undefined;
 };
+const loadLiveDerivsAndWork = (tx: ReadTransaction, slotTypes?: readonly string[]) =>
+  Promise.all([
+    readSlotDerivations(tx, { ...(slotTypes ? { slotTypes } : {}), lifecycles: ['candidate', 'effective', 'superseded'], onlyLive: true }),
+    listWorkRows(tx, { ...(slotTypes ? { slotTypes } : {}), states: ['ready', 'waiting', 'blocked'] }),
+  ]);
 
 async function readFactTransition(tx: ReadTransaction, change: FactChange) {
   if (change.ref.rev <= 1) return null;
-  const { rows } = await tx.query<ExternalFactTransitionRow>(
-    `SELECT f.type, f.access_epoch::text AS "accessEpoch", r.rev, r.kind, r.purpose, r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id) WHERE f.learner_id=$1 AND f.id=$2 AND r.rev IN ($3,$4) ORDER BY r.rev`,
-    [tx.learner, change.ref.id, change.ref.rev - 1, change.ref.rev],
-  );
+  const rows: ExternalFactTransitionRow[] = (
+    await readFactRevHistory(tx, { factIds: [change.ref.id], revs: [change.ref.rev - 1, change.ref.rev], order: 'rev_asc' })
+  ).map(r => ({
+    type: r.factType, accessEpoch: r.accessEpoch, rev: r.rev, kind: r.kind, purpose: [...r.purpose], data: r.data as Json,
+  }));
   return reconstructExternalFactPair(tx.learner, change.ref.id, change.kind, rows);
 }
 
 async function retireTargets(
-  tx: DbTransaction,
-  tick: Tick,
-  derivIds: DerivationId[],
-  pending: Parameters<typeof cancelPendingWork>[2],
-  reason: string,
+  tx: DbTransaction, tick: Tick, derivIds: DerivationId[], pending: Parameters<typeof cancelPendingWork>[2], reason: string,
 ) {
   if (derivIds.length) await invalidateDerivationTree(tx, tick, derivIds, reason);
   if (pending.length) await cancelPendingWork(tx, tick, pending, reason, { includeBlockedSlotTypes: [externalBlockSlot] });
@@ -600,14 +546,11 @@ async function retireTargets(
 
 async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: readonly FactChange[]) {
   type LiveRow = {
-    id: string;
-    slotType: string;
-    slotKey: string;
-    scopeKeys?: unknown;
-    slotScopeKeys?: unknown;
-    manifest?: unknown;
-    turnData?: unknown;
+    id: string; slotType: string; slotKey: string; scopeKeys?: unknown; slotScopeKeys?: unknown; manifest?: unknown; turnData?: unknown;
   };
+  const toWorkRow = (w: { id: string; slotType: string; slotKey: string; slotScopeKeys: unknown; gatherManifest: unknown }) => ({
+    id: w.id, slotType: w.slotType, slotKey: w.slotKey, scopeKeys: w.slotScopeKeys, manifest: w.gatherManifest,
+  });
   const toTarget = (row: LiveRow) =>
     buildExternalInvalidationTarget(row, {
       blockSlotType: externalBlockSlot,
@@ -616,56 +559,51 @@ async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: rea
     });
   for (const change of changes) {
     const isSel = (change.factType === externalSelectionType || change.factType.endsWith('Selection')) && change.kind === 'correct';
-    const isSrc =
-      change.factType === captureSourceType && (change.kind === 'revise' || change.kind === 'set_purpose' || change.kind === 'retract');
+    const isSrc = change.factType === captureSourceType &&
+      (change.kind === 'revise' || change.kind === 'set_purpose' || change.kind === 'retract');
     if (!isSel && !isSrc) continue;
     const pair = await readFactTransition(tx, change);
     if (!pair) continue;
     if (isSel) {
       const inv = planExternalSelectionInvalidation(
-        externalSelectionFromSnapshot(pair.previous),
-        externalSelectionFromSnapshot(pair.current),
+        externalSelectionFromSnapshot(pair.previous), externalSelectionFromSnapshot(pair.current),
       );
       if (!inv.retracted.length) continue;
       const sourceIds = await listFactIds(tx, { types: [captureSourceType], jsonField: ['sourceSelectionId', inv.selectionId] });
       if (!sourceIds.length) continue;
+      const sourceIdSet = new Set<string>(sourceIds);
       const sourceRows = (await readCurrentFactValues(tx, sourceIds)).map(({ id, value }) => {
         const d = (value ?? {}) as Record<string, unknown>;
         return {
-          id,
-          sourceSelectionId: strOrNull(d.sourceSelectionId),
-          sourceSelectionEpoch: strOrNull(d.sourceSelectionEpoch),
-          externalId: strOrNull(d.externalId),
+          id, sourceSelectionId: strOrNull(d.sourceSelectionId),
+          sourceSelectionEpoch: strOrNull(d.sourceSelectionEpoch), externalId: strOrNull(d.externalId),
         };
       });
-      const [{ rows: derivs }, { rows: pending }] = await Promise.all([
-        tx.query<LiveRow>(
-          `SELECT d.id, d.slot_type AS "slotType", d.slot_key AS "slotKey",
-                  d.scope_keys AS "scopeKeys", s.scope_keys AS "slotScopeKeys",
-                  d.manifest, tr.data AS "turnData"
-             FROM derivations d
-        LEFT JOIN slot_state s
-               ON (s.learner_id,s.slot_type,s.slot_key)=(d.learner_id,d.slot_type,d.slot_key)
-                  ${turnJoinSql('d')}
-            WHERE d.learner_id=$1
-              AND ${liveDerivationSql}
-              AND (
-                (CASE WHEN d.slot_type=$3 THEN (d.slot_key::jsonb)->>'id' END)=ANY($2::text[])
-                OR EXISTS (
-                  SELECT 1 FROM jsonb_array_elements(d.manifest->'inputs') e
-                   WHERE e->>'kind'='fact' AND e->>'id'=ANY($2::text[])
-                )
-              )`,
-          [tx.learner, sourceIds, externalBlockSlot, teachingSlotType],
-        ),
-        tx.query<LiveRow>(
-          `SELECT w.id, w.slot_type AS "slotType", w.slot_key AS "slotKey", s.scope_keys AS "scopeKeys", w.gather_manifest AS manifest, tr.data AS "turnData" FROM work w ${slotJoinSql} ${turnJoinSql('w')} WHERE w.learner_id=$1 AND (w.state IN ('ready','waiting') OR (w.slot_type=$3 AND w.state='blocked')) AND ((CASE WHEN w.slot_type=$3 THEN (w.slot_key::jsonb)->>'id' END)=ANY($2::text[]) OR (w.gather_manifest IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(w.gather_manifest->'inputs') e WHERE e->>'kind'='fact' AND e->>'id'=ANY($2::text[]))))`,
-          [tx.learner, sourceIds, externalBlockSlot, teachingSlotType],
-        ),
-      ]);
+      const [allDerivs, allWork] = await loadLiveDerivsAndWork(tx);
+      const matchesSource = (slotType: string, slotKey: string, manifest: unknown) =>
+        (slotType === externalBlockSlot && sourceIdSet.has(jsonSlotId(slotKey) ?? '')) || manifestUsesAnySource(manifest, sourceIdSet);
+      const hitDerivs = allDerivs.filter(d => isLiveDerivation(d) && matchesSource(d.slotType, d.slotKey, d.manifest));
+      const hitWork = allWork.filter(
+        w => (w.state !== 'blocked' || w.slotType === externalBlockSlot) && matchesSource(w.slotType, w.slotKey, w.gatherManifest),
+      );
+      const turnIds = [...new Set([
+        ...hitDerivs.filter(d => d.slotType === teachingSlotType).map(d => d.slotKey),
+        ...hitWork.filter(w => w.slotType === teachingSlotType).map(w => w.slotKey),
+      ])];
+      const turnData = new Map(
+        (turnIds.length
+          ? await readFactsWithRevs(tx, { types: ['activity.studyTurn'], ids: turnIds, includeRetracted: true, includeTombstoned: true })
+          : []
+        ).map(r => [r.id as string, r.data]),
+      );
+      const attachTurn = (row: LiveRow): LiveRow =>
+        row.slotType === teachingSlotType ? { ...row, turnData: turnData.get(row.slotKey) } : row;
+      const derivs = hitDerivs.map(d => attachTurn({
+        id: d.id, slotType: d.slotType, slotKey: d.slotKey, scopeKeys: d.scopeKeys, slotScopeKeys: d.slotScopeKeys, manifest: d.manifest,
+      }));
+      const pending = hitWork.map(w => attachTurn(toWorkRow(w)));
       await retireTargets(
-        tx,
-        tick,
+        tx, tick,
         filterInvalidatedExternalTargets(inv, sourceRows, derivs.map(toTarget)).map(h => h.id as DerivationId),
         filterInvalidatedExternalTargets(inv, sourceRows, pending.map(toTarget)),
         'external-selection-invalidated',
@@ -673,25 +611,11 @@ async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: rea
     } else {
       const { retire } = planExternalBlockRetirements(pair.previous, pair.current);
       if (!retire.length) continue;
-      const [{ rows: derivs }, { rows: pending }] = await Promise.all([
-        tx.query<{ id: string; slotKey: string; manifest: unknown }>(
-          `SELECT d.id, d.slot_key AS "slotKey", d.manifest FROM derivations d WHERE d.learner_id=$1 AND d.slot_type=$2 AND ${liveDerivationSql} AND (d.slot_key::jsonb)->>'id'=$3`,
-          [tx.learner, externalBlockSlot, change.ref.id],
-        ),
-        tx.query<{ id: string; slotType: string; slotKey: string; scopeKeys: unknown; manifest: unknown }>(
-          `SELECT w.id, w.slot_type AS "slotType", w.slot_key AS "slotKey",
-                  s.scope_keys AS "scopeKeys", w.gather_manifest AS manifest
-             FROM work w ${slotJoinSql}
-            WHERE w.learner_id=$1
-              AND w.slot_type=$2
-              AND w.state IN ('ready','waiting','blocked')
-              AND (w.slot_key::jsonb)->>'id'=$3`,
-          [tx.learner, externalBlockSlot, change.ref.id],
-        ),
-      ]);
+      const [allDerivs, allWork] = await loadLiveDerivsAndWork(tx, [externalBlockSlot]);
+      const derivs = allDerivs.filter(d => isLiveDerivation(d) && jsonSlotId(d.slotKey) === change.ref.id);
+      const pending = allWork.filter(w => jsonSlotId(w.slotKey) === change.ref.id).map(toWorkRow);
       await retireTargets(
-        tx,
-        tick,
+        tx, tick,
         derivs
           .filter(r => externalBlockRetirementMatchesSlot(retire, r.slotKey, externalRecordPurpose(r.manifest)))
           .map(r => r.id as DerivationId),
@@ -704,10 +628,7 @@ async function retireExternalChanges(tx: DbTransaction, tick: Tick, changes: rea
 
 const blockPolicy = { slot: { type: externalBlockSlot }, deriver: externalBlockDeriver, purpose: externalLearningReader.purpose };
 const blockRecovery = {
-  slotType: externalBlockSlot,
-  deriver: externalBlockDeriver,
-  code: 'external-remote-unconfirmed',
-  migrateDefaultLane: true,
+  slotType: externalBlockSlot, deriver: externalBlockDeriver, code: 'external-remote-unconfirmed', migrateDefaultLane: true,
 };
 const blockScopeKeys = JSON.stringify({ purpose: blockPolicy.purpose, recipientId: externalLearningReader.id });
 const blockWithdrawn = (e: unknown) =>
@@ -723,11 +644,9 @@ const createExternalHooks = (afterFactsChanged?: CommandHooks['onFactsChanged'])
       await retireExternalChanges(tx, tick, changes);
       for await (const basis of changedExternalBlockWork(storageRead(tx), blockPolicy.purpose, changes)) {
         await requestCatalogedWork(
-          tx,
-          tick,
+          tx, tick,
           { slotType: externalBlockSlot, slotKey: externalBlockWorkKey(basis), deriver: externalBlockDeriver },
-          blockScopeKeys,
-          { pendingState: 'routed_pending' },
+          blockScopeKeys, { pendingState: 'routed_pending' },
         );
       }
       await afterFactsChanged?.(tx, tick, changes);
@@ -739,8 +658,7 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
   const blockAccess = (tx: ReadTransaction) => selectedAccess(tx, learningAccess, true);
   const exhaust = (bound: Db, remote: boolean) =>
     blockRoutedWork(
-      bound,
-      ref,
+      bound, ref,
       remote ? blockRecovery.code : 'external-execution-exhausted',
       remote ? '暂时无法确认外部来源。' : '外部块处理重试已耗尽。',
     );
@@ -768,9 +686,7 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
         return;
       }
       const sealed = await sealCandidate(
-        bound,
-        ref,
-        blockPolicy,
+        bound, ref, blockPolicy,
         await gatherSnapshot(bound, { learner: tx.learner, purpose: blockPolicy.purpose }, ctx => gatherExternalBlock(ctx, work.slotKey)),
       );
       if (sealed.kind !== 'sealed') return;
@@ -795,10 +711,9 @@ export async function executeExternalBlockWork(db: Db, ref: WorkRef, terminal: b
             .map(r => ({ target: { id: r.id, rev: r.currentRev as Revision, accessEpoch: r.accessEpoch }, confidence: 0.78 }));
         });
         const settled = settleExternalBlock(slice, [{ request: req, state: 'done', result: links as unknown as Json }]);
-        outcome =
-          settled.kind === 'value'
-            ? { kind: 'value', value: settled.value as unknown as Json }
-            : { kind: 'failed', reason: settled.reason };
+        outcome = settled.kind === 'value'
+          ? { kind: 'value', value: settled.value as unknown as Json }
+          : { kind: 'failed', reason: settled.reason };
       } catch (error) {
         outcome = { kind: 'failed', reason: error instanceof Error ? error.message : '外部块解析失败。' };
       }
@@ -832,10 +747,16 @@ export function openStudioExternalSourceHost(
 
   const runCmd = (
     tx: DbTransaction,
-    input: { type: string; id: CommandId; input: Json; actor?: 'learner' | 'companion' },
+    type: string,
+    idParts: readonly string[],
+    input: unknown,
     watermark: string,
-    legacyType?: string,
-  ) => host.boundHandler([moduleFor(legacyType)], hooks, tx)({ purpose: 'storage', ...input, deletionWatermark: watermark });
+    opts?: { actor?: 'learner' | 'companion'; legacyType?: string },
+  ) =>
+    host.boundHandler([moduleFor(opts?.legacyType)], hooks, tx)({
+      purpose: 'storage', ...(opts?.actor ? { actor: opts.actor } : {}),
+      type, id: commandId(stableId(...idParts)), input: input as Json, deletionWatermark: watermark,
+    });
   const openFollowing = (tx: ReadTransaction, id: FactId, access: Access) =>
     readStudioExternalSource(tx, id, { mode: 'following' }, access, registry);
   const live = (tx: ReadTransaction, selectionId: string, epoch: string, watermark: string, resourceId?: string, connectorId?: string) =>
@@ -847,18 +768,13 @@ export function openStudioExternalSourceHost(
     authorize: () => Promise<unknown>,
   ) =>
     connector.fetchSelectionResources!({
-      ...(selection.remote ? { remote: selection.remote } : {}),
-      root: selection.root,
-      ...extra,
-      authorize,
+      ...(selection.remote ? { remote: selection.remote } : {}), root: selection.root, ...extra, authorize,
     });
 
   async function listConnectorSelections(tx: ReadTransaction, connectorId: string) {
     const result: { id: FactId; type: string; selection: ExternalSelection }[] = [];
     for (const id of await listFactIds(tx, { types: selectionFactTypes(registry, connectorId), order: 'changed_desc' })) {
-      const snap = await storageRead(tx)
-        .fact(id, { mode: 'following' })
-        .catch(() => null);
+      const snap = await storageRead(tx).fact(id, { mode: 'following' }).catch(() => null);
       if (!snap) continue;
       const selection = externalSelectionFromSnapshot(snap);
       if (!selection.connectorId || selection.connectorId === connectorId) result.push({ id, type: snap.type, selection });
@@ -867,9 +783,9 @@ export function openStudioExternalSourceHost(
   }
 
   const externalSourcesFor = async (tx: ReadTransaction, selection: ExternalSelection) => {
-    const live = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
+    const liveRows = await listLiveFactRows(tx, { types: [captureSourceType, externalResourceObservationType] });
     const obsBySource = new Map<string, string>();
-    for (const row of live) {
+    for (const row of liveRows) {
       if (row.type !== externalResourceObservationType) continue;
       const d = row.data as { sourceId?: unknown; selectionEpoch?: unknown; lastEditedTime?: unknown } | null;
       if (typeof d?.sourceId === 'string' && d.selectionEpoch === selection.selectionEpoch && typeof d.lastEditedTime === 'string') {
@@ -878,39 +794,26 @@ export function openStudioExternalSourceHost(
       }
     }
     const out: { id: string; rev: number; pageId: string; lastEditedTime: string }[] = [];
-    for (const row of live) {
+    for (const row of liveRows) {
       if (row.type !== captureSourceType) continue;
       const d = row.data as Record<string, unknown> | null;
       if (!d || d.sourceSelectionId !== selection.id || d.sourceSelectionEpoch !== selection.selectionEpoch) continue;
-      if (!('sourceSelectionId' in d || 'connectorId' in d)) continue;
       const occ = typeof d.occurredAt === 'string' ? d.occurredAt : '';
       const obs = obsBySource.get(row.id) ?? '';
-      const lastEditedTime = obs > occ ? obs : occ;
-      out.push({ id: row.id, rev: row.currentRev, pageId: typeof d.externalId === 'string' ? d.externalId : '', lastEditedTime });
+      out.push({
+        id: row.id, rev: row.currentRev, pageId: typeof d.externalId === 'string' ? d.externalId : '',
+        lastEditedTime: obs > occ ? obs : occ,
+      });
     }
-    return out.sort((a, b) =>
-      b.lastEditedTime < a.lastEditedTime
-        ? -1
-        : b.lastEditedTime > a.lastEditedTime
-          ? 1
-          : b.pageId < a.pageId
-            ? -1
-            : b.pageId > a.pageId
-              ? 1
-              : 0,
-    );
+    return out.sort((a, b) => cmpDesc(a.lastEditedTime, b.lastEditedTime) || cmpDesc(a.pageId, b.pageId));
   };
 
   const recordReceipt = (tx: DbTransaction, requestId: string, input: Json, run: () => Promise<string>, authorize: () => Promise<void>) =>
     recordLocalRead(
       host.boundDb(tx),
       {
-        learner: studioLearner,
-        ownerKind: 'session',
-        ownerId: stableId('external-source-requests'),
-        stepKey: requestId,
-        label: 'external-source-request',
-        input,
+        learner: studioLearner, ownerKind: 'session', ownerId: stableId('external-source-requests'),
+        stepKey: requestId, label: 'external-source-request', input,
       },
       run,
       authorize,
@@ -939,9 +842,9 @@ export function openStudioExternalSourceHost(
       const refs: { id: string; rev: number }[] = [];
       for (const item of prepared) {
         const fact = existing.has(item.envelope.externalId) ? await openFollowing(tx, item.id, ownerAccess).catch(() => null) : null;
-        const cmdId = commandId(stableId('external-sync-row', requestId, item.id));
+        const idParts = ['external-sync-row', requestId, item.id];
         if (!fact) {
-          const saved = await runCmd(tx, { type: captureSourceCommand, id: cmdId, input: item as unknown as Json }, watermark);
+          const saved = await runCmd(tx, captureSourceCommand, idParts, item, watermark);
           refs.push({ id: item.id, rev: saved.wrote[0]?.rev ?? 1 });
           continue;
         }
@@ -950,16 +853,13 @@ export function openStudioExternalSourceHost(
           sourceEnvelope(fact.value),
           item.envelope,
         );
-        const saved = await runCmd(
-          tx,
-          { type: refreshExternalSourceCommand, id: cmdId, input: refresh as unknown as Json },
-          watermark,
-        ).catch(e => Promise.reject(e instanceof Error && e.message.includes('已过时') ? stale() : e));
+        const saved = await runCmd(tx, refreshExternalSourceCommand, idParts, refresh, watermark).catch(e =>
+          Promise.reject(e instanceof Error && e.message.includes('已过时') ? stale() : e),
+        );
         refs.push({ id: item.id, rev: saved.wrote.find(r => r.id === item.id)?.rev ?? fact.ref.rev });
       }
       await reconcileRoutedWork(
-        tx,
-        blockRecovery,
+        tx, blockRecovery,
         planExternalBlockRecovery(selectedAccess(tx, learningAccess, true, registry), new Set(refs.map(r => factId(r.id))), blockWithdrawn),
       );
       return { selectionId, epoch, sources: refs };
@@ -979,31 +879,20 @@ export function openStudioExternalSourceHost(
           const selections = await Promise.all(
             (await listConnectorSelections(tx, connectorId)).map(async ({ selection: sel }) => {
               const rows = sel.active ? await externalSourcesFor(tx, sel) : [];
-              const facts = await Promise.all(rows.map(s => openFollowing(tx, factId(s.id), ownerAccess).catch(() => null)));
-              const sources = rows.flatMap((s, i) =>
-                facts[i]
-                  ? [
-                      {
-                        id: facts[i]!.ref.id,
-                        rev: facts[i]!.ref.rev,
-                        accessEpoch: facts[i]!.accessEpoch,
-                        purpose: [...facts[i]!.purpose],
-                        pageId: s.pageId,
-                        lastEditedTime: s.lastEditedTime,
-                      },
-                    ]
-                  : [],
-              );
+              const sources = (
+                await Promise.all(
+                  rows.map(async s => {
+                    const f = await openFollowing(tx, factId(s.id), ownerAccess).catch(() => null);
+                    return f && {
+                      id: f.ref.id, rev: f.ref.rev, accessEpoch: f.accessEpoch, purpose: [...f.purpose],
+                      pageId: s.pageId, lastEditedTime: s.lastEditedTime,
+                    };
+                  }),
+                )
+              ).filter((x): x is NonNullable<typeof x> => Boolean(x));
               return {
-                selectionId: sel.id,
-                epoch: sel.selectionEpoch,
-                active: sel.active,
-                label: sel.root.id,
-                root: sel.root,
-                preset: sel.preset,
-                recipients: sel.recipients,
-                remote: sel.remote ?? 'rest',
-                sources,
+                selectionId: sel.id, epoch: sel.selectionEpoch, active: sel.active, label: sel.root.id,
+                root: sel.root, preset: sel.preset, recipients: sel.recipients, remote: sel.remote ?? 'rest', sources,
               };
             }),
           );
@@ -1012,11 +901,7 @@ export function openStudioExternalSourceHost(
       ]);
       const connected = connector.hasActiveRemote();
       return {
-        descriptor: connector.descriptor,
-        connected,
-        configured: connected,
-        presets,
-        ...snapshot,
+        descriptor: connector.descriptor, connected, configured: connected, presets, ...snapshot,
         ...(typeof authStatus === 'object' && authStatus ? authStatus : { status: authStatus }),
       };
     },
@@ -1035,31 +920,24 @@ export function openStudioExternalSourceHost(
         const target = parseSettings(() => externalSourceTarget({ id: sourceId, selectionId, expectedRev, accessEpoch }));
         return host.lockedTx(async tx => {
           const saved = await recordReceipt(
-            tx,
-            requestId,
-            { action, target, expectedEpoch, watermark },
+            tx, requestId, { action, target, expectedEpoch, watermark },
             async () => {
               const fact = await openFollowing(tx, target.id, ownerAccess);
               if (
                 sourceEnvelope(fact.value).sourceSelectionId !== selectionId ||
-                fact.ref.rev !== expectedRev ||
-                fact.accessEpoch !== accessEpoch
+                fact.ref.rev !== expectedRev || fact.accessEpoch !== accessEpoch
               )
                 throw stale();
               const r = await runCmd(
                 tx,
-                {
-                  type: isPurpose ? setExternalPurposeCommand : revokeExternalSourceCommand,
-                  id: commandId(stableId(isPurpose ? 'external-purpose' : 'external-retract', requestId)),
-                  input: (isPurpose ? { ...target, preset: 'storage' } : target) as Json,
-                },
+                isPurpose ? setExternalPurposeCommand : revokeExternalSourceCommand,
+                [isPurpose ? 'external-purpose' : 'external-retract', requestId],
+                isPurpose ? { ...target, preset: 'storage' } : target,
                 watermark,
               );
               return String(r.wrote[0]?.rev ?? expectedRev);
             },
-            async () => {
-              await live(tx, selectionId, expectedEpoch, watermark);
-            },
+            async () => void (await live(tx, selectionId, expectedEpoch, watermark)),
           );
           if (!isPurpose) {
             const [row] = await listFactsStatus(tx, [target.id]);
@@ -1082,9 +960,7 @@ export function openStudioExternalSourceHost(
       const type = action === 'grant' ? grantExternalSelectionCommand : revokeExternalSelectionCommand;
       return host.lockedTx(async tx => {
         const epoch = await recordReceipt(
-          tx,
-          requestId,
-          { action, fields: withConnector as Json, watermark },
+          tx, requestId, { action, fields: withConnector as Json, watermark },
           async () => {
             if ('settings' in change) {
               if (change.settings.remote === 'mcp' && !connector.activeGrantId?.('mcp')) throw new RequestError(409, 'MCP 连接已失效。');
@@ -1095,14 +971,9 @@ export function openStudioExternalSourceHost(
             if ((found?.selection.selectionEpoch ?? '0') !== expectedEpoch) throw stale();
             if (!found && action === 'revoke') throw new RequestError(404, '没有该选源。');
             const saved = await runCmd(
-              tx,
-              {
-                type,
-                id: commandId(stableId('external-choice', requestId)),
-                input: (found ? { ...withConnector, selectionFactId: found.id } : withConnector) as Json,
-              },
-              watermark,
-              found?.type,
+              tx, type, ['external-choice', requestId],
+              found ? { ...withConnector, selectionFactId: found.id } : withConnector,
+              watermark, { ...(found ? { legacyType: found.type } : {}) },
             );
             return String(saved.wrote[0]?.rev ?? expectedEpoch);
           },
@@ -1121,15 +992,8 @@ export function openStudioExternalSourceHost(
           await guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
             const fact = await openFollowing(tx, factId(id), view === null ? ownerAccess : learningAccess);
             await check(fact);
-            const source = sourceEnvelope(fact.value);
-            return {
-              id: fact.ref.id,
-              rev: fact.ref.rev,
-              accessEpoch: fact.accessEpoch,
-              connectorId: source.connectorId ?? connectorId,
-              title: source.unit.title,
-              blocks: mapBlocks(source),
-            };
+            const { source, rev, accessEpoch, title, blocks } = formatSourceBlocks(fact);
+            return { id: fact.ref.id, rev, accessEpoch, connectorId: source.connectorId ?? connectorId, title, blocks };
           }),
         );
       } catch (error) {
@@ -1161,14 +1025,9 @@ export function openStudioExternalSourceHost(
         for (const { id, type, selection: sel } of await listConnectorSelections(tx, connectorId)) {
           if (!sel.active || (mode === 'mcp' ? sel.remote !== 'mcp' : sel.remote === 'mcp')) continue;
           await runCmd(
-            tx,
-            {
-              type: revokeExternalSelectionCommand,
-              id: commandId(stableId('external-disconnect', connectorId, sel.id, sel.selectionEpoch)),
-              input: { selectionId: sel.id, expectedEpoch: sel.selectionEpoch, connectorId, selectionFactId: id },
-            },
-            wm,
-            type,
+            tx, revokeExternalSelectionCommand, ['external-disconnect', connectorId, sel.id, sel.selectionEpoch],
+            { selectionId: sel.id, expectedEpoch: sel.selectionEpoch, connectorId, selectionFactId: id },
+            wm, { legacyType: type },
           );
         }
       });
@@ -1178,14 +1037,8 @@ export function openStudioExternalSourceHost(
       const open = (tx: ReadTransaction) => openFollowing(tx, sourceId, access);
       const wanted = input.blockIds ? new Set(input.blockIds) : undefined;
       const snapshotOf = (fact: FactSnapshot) => {
-        const source = sourceEnvelope(fact.value);
-        return {
-          sourceId: fact.ref.id,
-          rev: fact.ref.rev,
-          accessEpoch: fact.accessEpoch,
-          title: source.unit.title,
-          blocks: mapBlocks(source, wanted),
-        };
+        const { source: _s, ...rest } = formatSourceBlocks(fact, wanted);
+        return { sourceId: fact.ref.id, ...rest };
       };
       const emit = (
         fact: FactSnapshot,
@@ -1216,9 +1069,7 @@ export function openStudioExternalSourceHost(
         const connector = registry.require(connectorId);
         if (!connector.fetchSelectionResources) return { ok: false, kind: 'unconfirmed', message: '该连接器不支持来源刷新。' };
         const [fetched] = await fetchFromConnector(
-          connector,
-          selection,
-          previous.externalId ? { resourceId: previous.externalId } : {},
+          connector, selection, previous.externalId ? { resourceId: previous.externalId } : {},
           () => host.snapshot(tx => live(tx, selection.id, selection.selectionEpoch, watermark, previous.externalId)),
         );
         if (!fetched) return { ok: false, kind: 'not_found', message: '未找到获准的外部来源。' };
@@ -1226,8 +1077,7 @@ export function openStudioExternalSourceHost(
         if (!externalRefreshHasChanges(previous, received)) return { ok: false, kind: 'unchanged', snapshot: snapshotOf(fact) };
         const refresh = await prepareExternalRefreshInput(
           { id: input.sourceId, expectedRev: fact.ref.rev, accessEpoch: fact.accessEpoch, selectionId: selection.id },
-          previous,
-          received,
+          previous, received,
         );
         const ensureSame = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
           const current = await readChecked(tx, check);
@@ -1239,14 +1089,8 @@ export function openStudioExternalSourceHost(
           data: await scope.read(ensureSame, async (tx, check) => {
             await ensureSame(tx, check);
             await runCmd(
-              tx,
-              {
-                actor: 'companion',
-                type: refreshExternalSourceCommand,
-                id: commandId(stableId('external-read-refresh', input.sourceId, String(step), String(fact.ref.rev))),
-                input: refresh as unknown as Json,
-              },
-              watermark,
+              tx, refreshExternalSourceCommand, ['external-read-refresh', input.sourceId, String(step), String(fact.ref.rev)],
+              refresh, watermark, { actor: 'companion' },
             );
             return emit((lastFact = await open(tx)), 'refreshed', externalRevisionDiff(previous, sourceEnvelope(lastFact.value)));
           }),
@@ -1254,17 +1098,10 @@ export function openStudioExternalSourceHost(
       } catch (error) {
         if (error instanceof UnchangedExternalSourceError && lastFact)
           return { ok: false, kind: 'unchanged', snapshot: snapshotOf(lastFact) };
-        const message = error instanceof Error ? { message: error.message } : {};
-        return {
-          ok: false,
-          kind:
-            error instanceof RequestError
-              ? error.status === 403
-                ? 'withdrawn'
-                : 'unconfirmed'
-              : (classifyAccessError(error) ?? 'unconfirmed'),
-          ...message,
-        };
+        const kind = error instanceof RequestError
+          ? error.status === 403 ? 'withdrawn' : 'unconfirmed'
+          : (classifyAccessError(error) ?? 'unconfirmed');
+        return { ok: false, kind, ...(error instanceof Error ? { message: error.message } : {}) };
       }
     },
   };

@@ -22,26 +22,35 @@ const sliceOf = (s: TextbookMasteryScope, events: readonly EvidenceEventV1[], om
   ({ clock_watermark: s.clockWatermark, as_of_at: s.asOf, events, omissions, constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [] });
 
 const host = (events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSliceV1['omissions'] = [], deny = '') => {
-  const counts = { readEvidence: 0, derive: 0, reopen: 0, prepareEvidence: 0 };
-  return { counts, sources: {
-    prepareEvidence: () => { counts.prepareEvidence++; },
-    async readEvidence(s: TextbookMasteryScope, ids: readonly string[]) { counts.readEvidence++; return { completeConceptIds: ids, anchors: events.map(ev => anchor(ev)), slice: sliceOf(s, events, omissions) }; },
-    async derive(_s: TextbookMasteryScope, method: PythonRetentionMethod, slice: CanonicalEvidenceSliceV1): Promise<CognitionOutput> {
-      counts.derive++;
-      return { method_version: `${method.id}@${method.version}`, state_vector: slice.events.filter(ev => ev.concept_ids.length && ev.help_level === 'independent' && ev.outcome !== 'unknown')
-        .map(ev => ({ state: 'known', concept_id: ev.concept_ids[0]!, item_novelty: ev.item_novelty, representation: null, context: null, method: null,
-          uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: [{ ref: ev.ref, rev: ev.rev }],
-          r_now: ev.outcome === 'incorrect' ? .45 : ev.concept_ids[0] === 'fading' ? .5 : .8 })) };
+  const counts = { derive: 0, reopen: 0 };
+  const evidenceFor = (ids: readonly string[]) => ({
+    completeConceptIds: ids, anchors: events.map(ev => anchor(ev)), slice: sliceOf(scope, events, omissions),
+  });
+  return {
+    counts,
+    evidenceFor,
+    evaluator: {
+      async derive(_s: TextbookMasteryScope, method: PythonRetentionMethod, slice: CanonicalEvidenceSliceV1): Promise<CognitionOutput> {
+        counts.derive++;
+        return { method_version: `${method.id}@${method.version}`, state_vector: slice.events.filter(ev => ev.concept_ids.length && ev.help_level === 'independent' && ev.outcome !== 'unknown')
+          .map(ev => ({ state: 'known', concept_id: ev.concept_ids[0]!, item_novelty: ev.item_novelty, representation: null, context: null, method: null,
+            uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: [{ ref: ev.ref, rev: ev.rev }],
+            r_now: ev.outcome === 'incorrect' ? .45 : ev.concept_ids[0] === 'fading' ? .5 : .8 })) };
+      },
+      async reopen(_s: TextbookMasteryScope, witnesses: readonly BusWitness[]) { counts.reopen++; return witnesses.filter(ref => ref.id !== deny); },
     },
-    async reopen(_s: TextbookMasteryScope, witnesses: readonly BusWitness[]) { counts.reopen++; return witnesses.filter(ref => ref.id !== deny); },
-  } };
+  };
 };
 
 it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', async () => {
-  const { counts, sources } = host([event('solid', 1, 'correct'), event('fading', 2, 'correct'), event('weak', 3, 'incorrect')]);
-  const view = await projectGraphConceptMastery({ ...scope, concepts: [{ conceptId: 'solid', proof: [use(80, 'content.asset')] }, { conceptId: 'solid', witness: use(80, 'content.asset') },
-    { conceptId: 'fading' }, { conceptId: 'weak' }, { conceptId: 'unknown' }] }, sources);
-  expect(counts).toEqual({ readEvidence: 1, derive: 1, reopen: 1, prepareEvidence: 1 });
+  const { counts, evidenceFor, evaluator } = host([event('solid', 1, 'correct'), event('fading', 2, 'correct'), event('weak', 3, 'incorrect')]);
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: 'solid', proof: [use(80, 'content.asset')] }, { conceptId: 'solid', witness: use(80, 'content.asset') },
+      { conceptId: 'fading' }, { conceptId: 'weak' }, { conceptId: 'unknown' }] },
+    evidenceFor(['solid', 'fading', 'weak', 'unknown']),
+    evaluator,
+  );
+  expect(counts).toEqual({ derive: 1, reopen: 1 });
   expect(view.concepts.map(c => [c.conceptId, c.status, c.retrievability, c.independentAttempts, c.lastEvidenceAt, c.recentEvidenceRefs.length])).toEqual([
     ['solid', 'solid', .8, 1, asOf, 1], ['fading', 'fading', .5, 1, asOf, 1], ['weak', 'weak', .45, 1, asOf, 1], ['unknown', 'unknown', null, 0, null, 0],
   ]);
@@ -49,10 +58,14 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
 });
 
 it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-learner evidence', async () => {
-  const { sources } = host([event('helped', 1, 'correct', 'hinted'), event('omitted', 2, 'correct'), event('revoked', 3, 'correct'), event('future', 4, 'correct')],
+  const { evidenceFor, evaluator } = host([event('helped', 1, 'correct', 'hinted'), event('omitted', 2, 'correct'), event('revoked', 3, 'correct'), event('future', 4, 'correct')],
     [{ ref: { id: id(2), rev: 1 }, reason: 'withheld' }], use(3, 'activity.workbookAttempt').id);
-  const view = await projectGraphConceptMastery({ ...scope, concepts: [{ conceptId: 'helped' }, { conceptId: 'omitted' }, { conceptId: 'revoked' },
-    { conceptId: 'future', witness: { ...use(81, 'content.asset'), accessEpoch: '11' as Tick } }, { conceptId: 'foreign', witness: { ...use(82, 'content.asset'), learner: 'other' as LearnerId } }] }, sources);
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: 'helped' }, { conceptId: 'omitted' }, { conceptId: 'revoked' },
+      { conceptId: 'future', witness: { ...use(81, 'content.asset'), accessEpoch: '11' as Tick } }, { conceptId: 'foreign', witness: { ...use(82, 'content.asset'), learner: 'other' as LearnerId } }] },
+    evidenceFor(['helped', 'omitted', 'revoked']),
+    evaluator,
+  );
   expect(view.concepts.map(c => [c.status, c.retrievability, c.independentAttempts, c.recentEvidenceRefs])).toEqual(Array(5).fill(['unknown', null, 0, []]));
 });
 
@@ -68,17 +81,20 @@ it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nod
       const ev = event('c-live', 5, 'incorrect', 'independent', '2026-01-01T12:00:00.000Z');
       const liveAnchor: TextbookMasteryEvidenceAnchor = { ...anchor(ev, epochs.get(subW.id) as Tick), submission: live(subW), question: live(qW), recordedAt: epochs.get(subW.id) as Tick };
       const req = { ...scope, clockWatermark: '999999999' as Tick, concepts: [{ conceptId: 'c-live', proof: [live(nodeW)] }] };
-      const run = () => db.snapshot({ learner }, tx => projectGraphConceptMastery(req, {
-        readEvidence: async (s, ids) => ({ completeConceptIds: ids, anchors: [liveAnchor], slice: sliceOf(s, [ev]) }),
-        derive: async (_s, method, slice) => { const out = await python.derive(method.deriver, slice); return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null; },
-        reopen: async (_s, refs) => {
-          const reader = snapshotFactReaders(tx)('teaching', () => true);
-          await reader.preloadFollowing(refs.map(r => r.id));
-          const opened: BusWitness[] = [];
-          for (const ref of refs) if (await readable(() => reader.reopen(ref))) opened.push(ref);
-          return opened;
+      const run = () => db.snapshot({ learner }, tx => projectGraphConceptMastery(
+        req,
+        { completeConceptIds: ['c-live'], anchors: [liveAnchor], slice: sliceOf(req, [ev]) },
+        {
+          derive: async (_s, method, slice) => { const out = await python.derive(method.deriver, slice); return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null; },
+          reopen: async (_s, refs) => {
+            const reader = snapshotFactReaders(tx)('teaching', () => true);
+            await reader.preloadFollowing(refs.map(r => r.id));
+            const opened: BusWitness[] = [];
+            for (const ref of refs) if (await readable(() => reader.reopen(ref))) opened.push(ref);
+            return opened;
+          },
         },
-      }));
+      ));
       const before = await run();
       expect(before.concepts[0]).toMatchObject({ conceptId: 'c-live', status: 'weak', independentAttempts: 1 });
       expect(before.concepts[0]!.retrievability).toBeTypeOf('number');
@@ -92,14 +108,17 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
   onTestFinished(python.close);
   const asOfMulti = '2026-11-22T00:00:00.000Z';
   const runPy = (concepts: string[], events: readonly EvidenceEventV1[], anchors = events.map(ev => anchor(ev))) =>
-    projectGraphConceptMastery({ ...scope, asOf: asOfMulti, concepts: concepts.map(conceptId => ({ conceptId })) }, {
-      readEvidence: async (s, ids) => ({ completeConceptIds: ids, anchors, slice: sliceOf(s, events) }),
-      derive: async (_s, method, slice) => {
-        const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@6.1' ? { priorBundle: 'builtin' } : undefined);
-        return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
+    projectGraphConceptMastery(
+      { ...scope, asOf: asOfMulti, concepts: concepts.map(conceptId => ({ conceptId })) },
+      { completeConceptIds: concepts, anchors, slice: sliceOf({ ...scope, asOf: asOfMulti }, events) },
+      {
+        derive: async (_s, method, slice) => {
+          const out = await python.derive(method.deriver, slice, method.deriver === 'learner/cognition@6.1' ? { priorBundle: 'builtin' } : undefined);
+          return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
+        },
+        reopen: async (_s, refs) => refs,
       },
-      reopen: async (_s, refs) => refs,
-    });
+    );
   const view = await runPy(['c-prog', 'c-rep'], [
     event('c-prog', 11, 'incorrect', 'independent', '2026-11-10T10:00:00.000Z', 'same'),
     event('c-prog', 12, 'correct', 'independent', '2026-11-13T10:00:00.000Z', 'isomorphic'),

@@ -44,6 +44,10 @@ export type NetworkSignal = {
 export type RecallGraphEdge = {
   readonly targetId: string; readonly relation: string; readonly direction: 'in' | 'out'; readonly sourceId: string | null; readonly edgeFactId?: string;
 };
+export type RecallGraphSnapshot<Ref extends { id: string; rev: number }> = {
+  readonly nodes: ReadonlyMap<string, { readonly ref: Ref; readonly label: string }>;
+  readonly edges: ReadonlyMap<string, readonly (RecallGraphEdge & { readonly basis?: readonly Ref[] })[]>;
+};
 
 export function memoryHoldValue(input: unknown): { target: FactId; held: boolean } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('暂不带入标记格式无效。');
@@ -109,13 +113,9 @@ export function assembleKeypointBrief(input: {
   };
 }
 
-export async function walkMemoryGraph<Ref extends { id: string; rev: number }>(
+export function walkMemoryGraph<Ref extends { id: string; rev: number }>(
   anchors: readonly string[],
-  ports: {
-    neighbors(id: string): readonly RecallGraphEdge[];
-    open(id: string): Promise<{ ref: Ref; label: string } | undefined>;
-    verify(from: string, edge: RecallGraphEdge): Promise<readonly Ref[] | undefined>;
-  },
+  snapshot: RecallGraphSnapshot<Ref>,
 ) {
   const nodes = new Map<string, { labels: string[]; refs: readonly Ref[] }>();
   let capped = anchors.length > MAX_NODES;
@@ -124,7 +124,7 @@ export async function walkMemoryGraph<Ref extends { id: string; rev: number }>(
   const candidates: KeypointCandidate[] = [];
   const witnesses: Ref[] = [];
   for (const id of [...new Set(anchors)].slice(0, MAX_NODES)) {
-    const node = await ports.open(id);
+    const node = snapshot.nodes.get(id);
     if (node) nodes.set(id, { labels: [node.label], refs: [node.ref] });
     else omitted += 1;
   }
@@ -133,15 +133,15 @@ export async function walkMemoryGraph<Ref extends { id: string; rev: number }>(
     const next: string[] = [];
     for (const id of frontier) {
       const path = nodes.get(id)!;
-      for (const edge of ports.neighbors(id).slice(0, 24)) {
+      for (const edge of (snapshot.edges.get(id) ?? []).slice(0, 24)) {
         if (!edge.sourceId || nodes.has(edge.targetId)) continue;
         if (nodes.size >= MAX_NODES || edgeCount >= MAX_EDGES) {
           capped = true;
           break;
         }
-        const target = await ports.open(edge.targetId);
-        const basis = target && await ports.verify(id, edge);
-        if (!target || !basis?.length) {
+        const target = snapshot.nodes.get(edge.targetId);
+        const basis = target && edge.basis?.length ? edge.basis : undefined;
+        if (!target || !basis) {
           omitted += 1;
           continue;
         }

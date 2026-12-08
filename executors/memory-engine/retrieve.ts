@@ -1,10 +1,13 @@
-import { isRecord, listLiveFactRows, manifestFactInputs, parseManifest, revalidateManifest } from '@mangekyo/kernel';
+import {
+  isRecord, listLiveFactRows, manifestFactInputs, parseManifest, queryRetrievalEmbeddings,
+  queryRetrievalIndexText, readRetrievalStalenessState, revalidateManifest,
+} from '@mangekyo/kernel';
 import {
   coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval, type RankingCandidate, type Tier,
 } from './ranking.ts';
 import { deriveCognitivePprWeights, recallGraph, type GraphPorts } from './retrieval-graph.ts';
 import {
-  asReadTx, detectPgVector, enableHnswIterativeScan, vectorLiteral,
+  asReadTx, detectPgVector,
   type ConclusionTier, type Point, type RetrievalChannel, type RetrievalTransaction, type StalenessWatermark, type Witness,
 } from './types.ts';
 
@@ -40,34 +43,6 @@ export function queryTerms(query: string) {
   const words = query.normalize('NFKC').toLowerCase().match(/[a-z0-9_]+/gu) ?? [];
   return [...new Set([...words, ...[...ngrams(query)].filter(token => /\p{Script=Han}/u.test(token))])].slice(0, 128);
 }
-
-const ELIGIBLE_PREDICATE = `
-  i.learner_id=$1
-  AND i.valid_at<=$2
-  AND (i.invalid_at IS NULL OR i.invalid_at>$2)
-  AND (i.valid_until IS NULL OR i.valid_until>$2)
-  AND i.cognitive_state<>'resolved'
-  AND i.resolved_at IS NULL
-  AND (i.fact_type NOT IN ('companion.memoryAssertion','companion.mistakeCrystal','activity.workbookAttempt')
-       OR i.exposure_kind IS DISTINCT FROM 'solution_seen')
-  AND NOT (i.fact_id=ANY($3::text[]) OR i.basis_ids && $3::text[])
-  AND f.retracted_rev IS NULL
-  AND f.purpose && ARRAY['teaching','all']
-  AND r.purpose && ARRAY['teaching','all']
-  AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=i.learner_id AND t.kind='fact' AND t.id=i.fact_id)
-`;
-
-const SELECT_FIELDS = `
-  i.fact_id AS id, i.rev, f.access_epoch::text AS epoch, i.fact_type AS type, i.tier,
-  i.concept_ids AS concepts, COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text) AS terms,
-  i.tag_terms AS tags, i.occurred_at AS "occurredAt", i.last_used_at AS "lastUsedAt",
-  i.valid_until AS "validUntil", i.importance_floor AS floor,
-  i.utilization_hits AS hits, i.utilization_misses AS misses, i.miss_streak AS streak,
-  i.basis_ids AS basis, i.conclusion_tier AS "conclusionTier", i.source_ids AS "sourceIds",
-  i.source_max_tick::text AS "sourceMaxTick", i.cognitive_state AS "cognitiveState",
-  i.exposure_kind AS "exposureKind", i.procedure_kind AS "procedureKind",
-  NULL::text AS "examId"
-`;
 
 /** Filter out workbookAttempt rows whose incorrect items have all been formally corrected. */
 async function filterCorrectedAttempts(tx: RetrievalTransaction, rows: readonly IndexCandidate[]): Promise<IndexCandidate[]> {
@@ -111,49 +86,17 @@ async function querySemanticLane(
 ): Promise<{ rows: IndexCandidate[]; hnswUsed: boolean }> {
   if (!embedding?.vector.length) return { rows: [], hnswUsed: false };
   const vec = embedding.vector;
-  if (pgvec.schema && vec.length === 512) {
-    if (pgvec.hasIterativeScan) await enableHnswIterativeScan(tx);
-    const ext = pgvec.schema;
-    const vecLit = vectorLiteral(vec);
-    // Single Filtered HNSW Index Scan (returns top-56 active+cold non-resolved rows; cold puncture enforced below)
-    const { rows } = await tx.query<IndexCandidate>(
-      `SELECT ${SELECT_FIELDS},
-              0::real AS lexical, NULL::int AS "recentRank",
-              GREATEST(0::real, (1 - (e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512)))::real) AS cosine
-       FROM retrieval_embeddings e
-       JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
-       JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-       WHERE e.learner_id=$1 AND e.model=$5 AND e.vec_half IS NOT NULL AND ${ELIGIBLE_PREDICATE}
-       ORDER BY e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512) ASC
-       LIMIT 56`,
-      [tx.learner, now, held, vecLit, embedding.model],
-    );
-    const activeRows = rows.filter(r => r.tier !== 'cold');
-    const coldRows = rows.filter(r => r.tier === 'cold');
-    const punctureThreshold = coldPoolPunctureThreshold(activeRows.map(r => r.cosine ?? 0));
-    const puncturedCold = coldRows.filter(r => (r.cosine ?? 0) >= punctureThreshold);
-    const merged = [...activeRows, ...puncturedCold].sort((a, b) => (b.cosine ?? 0) - (a.cosine ?? 0)).slice(0, 48);
-    return { rows: merged, hnswUsed: true };
-  }
-
-  // Bounded fallback for non-512 dims or PGlite without pgvector extension.
-  const { rows } = await tx.query<IndexCandidate>(
-    `SELECT ${SELECT_FIELDS}, 0::real AS lexical, NULL::int AS "recentRank", e.vec
-     FROM retrieval_embeddings e
-     JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE e.learner_id=$1 AND e.model=$4 AND ${ELIGIBLE_PREDICATE}
-     ORDER BY i.occurred_at DESC, i.fact_id
-     LIMIT 96`,
-    [tx.learner, now, held, embedding.model],
-  );
-  const scored = rows.map(row => ({ ...row, cosine: row.vec ? Math.max(0, cosineSimilarity(vec, row.vec)) : 0 }));
-  const active = scored.filter(r => r.tier !== 'cold').sort((a, b) => (b.cosine ?? 0) - (a.cosine ?? 0));
+  const { rows, hnswUsed } = await queryRetrievalEmbeddings(asReadTx(tx), {
+    now, held, model: embedding.model, vector: vec, pgvec, hnswLimit: 56, fallbackLimit: 96,
+  });
+  const scored = hnswUsed
+    ? rows
+    : rows.map(row => ({ ...row, cosine: row.vec ? Math.max(0, cosineSimilarity(vec, row.vec)) : 0 }));
+  const active = scored.filter(r => r.tier !== 'cold');
+  if (!hnswUsed) active.sort((a, b) => (b.cosine ?? 0) - (a.cosine ?? 0));
   const threshold = coldPoolPunctureThreshold(active.map(r => r.cosine ?? 0));
   const cold = scored.filter(r => r.tier === 'cold' && (r.cosine ?? 0) >= threshold);
-  return { rows: [...active, ...cold].sort((a, b) => (b.cosine ?? 0) - (a.cosine ?? 0)).slice(0, 48), hnswUsed: false };
+  return { rows: [...active, ...cold].sort((a, b) => (b.cosine ?? 0) - (a.cosine ?? 0)).slice(0, 48), hnswUsed };
 }
 
 /** Lane B: Native GIN tsvector retrieval (uses retrieval_search_gin index; bounded trgm fallback only on 0 hits). */
@@ -165,54 +108,10 @@ async function queryLexicalLane(
 ): Promise<IndexCandidate[]> {
   const tokens = queryTerms(query).join(' | ');
   if (!tokens) return [];
-  const { rows } = await tx.query<IndexCandidate>(
-    `WITH q AS (SELECT to_tsquery('simple', $4) AS terms),
-     hits AS (
-       SELECT i.fact_id, i.rev, ts_rank_cd(i.search_tsv, q.terms)::real AS lexical
-       FROM retrieval_index i CROSS JOIN q
-       WHERE i.learner_id=$1 AND i.tier<>'cold' AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-         AND i.search_tsv @@ q.terms
-       LIMIT 64
-     )
-     SELECT ${SELECT_FIELDS},
-            (h.lexical + retrieval_trgm(i.alias_text, $5))::real AS lexical,
-            NULL::int AS "recentRank"
-     FROM hits h
-     JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=($1,h.fact_id,h.rev)
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE ${ELIGIBLE_PREDICATE}
-     ORDER BY lexical DESC, i.valid_at DESC, i.fact_id
-     LIMIT 32`,
-    [tx.learner, now, held, tokens, query.trim()],
-  );
+  const readTx = asReadTx(tx);
+  const rows = await queryRetrievalIndexText(readTx, { mode: 'lexical', now, held, tsQuery: tokens, rawQuery: query, limit: 32 });
   if (rows.length > 0) return [...rows];
-  // Bounded pg_trgm fallback using retrieval_current_tier_idx per tier (avoids sorting all hot+warm rows!)
-  const { rows: trgmRows } = await tx.query<IndexCandidate>(
-    `WITH recent AS (
-       (SELECT i.fact_id, i.rev
-        FROM retrieval_index i
-        WHERE i.learner_id=$1 AND i.tier='hot' AND i.invalid_at IS NULL AND i.valid_at<=$2
-        ORDER BY i.valid_at DESC LIMIT 64)
-       UNION ALL
-       (SELECT i.fact_id, i.rev
-        FROM retrieval_index i
-        WHERE i.learner_id=$1 AND i.tier='warm' AND i.invalid_at IS NULL AND i.valid_at<=$2
-        ORDER BY i.valid_at DESC LIMIT 64)
-     )
-     SELECT ${SELECT_FIELDS},
-            retrieval_trgm(i.alias_text, $4)::real AS lexical,
-            NULL::int AS "recentRank"
-     FROM recent c
-     JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=($1,c.fact_id,c.rev)
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE ${ELIGIBLE_PREDICATE} AND retrieval_trgm_match(i.alias_text, $4)
-     ORDER BY lexical DESC, i.fact_id
-     LIMIT 16`,
-    [tx.learner, now, held, query.trim()],
-  );
-  return [...trgmRows];
+  return [...await queryRetrievalIndexText(readTx, { mode: 'trgm', now, held, rawQuery: query, limit: 16 })];
 }
 
 /** Lane G helper: Index-backed UNION (PK + GIN retrieval_concepts_gin) for PPR-expanded graph nodes. */
@@ -223,26 +122,7 @@ async function queryGraphNodesLane(
   held: readonly string[],
 ): Promise<IndexCandidate[]> {
   if (!nodeIds.length) return [];
-  const { rows } = await tx.query<IndexCandidate>(
-    `WITH matched AS (
-       SELECT i.fact_id, i.rev FROM retrieval_index i
-       WHERE i.learner_id=$1 AND i.fact_id=ANY($4::text[]) AND i.tier<>'cold' AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-       UNION
-       SELECT i.fact_id, i.rev FROM retrieval_index i
-       WHERE i.learner_id=$1 AND i.concept_ids && $4::text[] AND i.tier<>'cold' AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-       LIMIT 32
-     )
-     SELECT ${SELECT_FIELDS}, 0::real AS lexical, NULL::int AS "recentRank"
-     FROM matched m
-     JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=($1,m.fact_id,m.rev)
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE ${ELIGIBLE_PREDICATE}
-     ORDER BY i.valid_at DESC, i.fact_id
-     LIMIT 32`,
-    [tx.learner, now, held, [...nodeIds]],
-  );
-  return [...rows];
+  return [...await queryRetrievalIndexText(asReadTx(tx), { mode: 'graph', now, held, nodeIds, limit: 32 })];
 }
 
 /** Lane T: Index-backed stratified temporal uniform window sampling (0-3d / 3-14d / >14d via retrieval_current_tier_idx). */
@@ -251,44 +131,7 @@ async function queryTemporalLane(
   now: Date,
   held: readonly string[],
 ): Promise<IndexCandidate[]> {
-  const { rows } = await tx.query<IndexCandidate>(
-    `WITH w1 AS (
-       SELECT i.fact_id, i.rev, 1 AS bucket
-       FROM retrieval_index i
-       WHERE i.learner_id=$1 AND i.tier='hot' AND i.invalid_at IS NULL AND i.valid_at<=$2 AND i.valid_at >= $2 - interval '3 days'
-         AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-       ORDER BY i.valid_at DESC LIMIT 8
-     ),
-     w2 AS (
-       SELECT i.fact_id, i.rev, 2 AS bucket
-       FROM retrieval_index i
-       WHERE i.learner_id=$1 AND i.tier='hot' AND i.invalid_at IS NULL AND i.valid_at < $2 - interval '3 days' AND i.valid_at >= $2 - interval '14 days'
-         AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-       ORDER BY i.valid_at DESC LIMIT 8
-     ),
-     w3 AS (
-       SELECT i.fact_id, i.rev, 3 AS bucket
-       FROM retrieval_index i
-       WHERE i.learner_id=$1 AND i.tier='warm' AND i.invalid_at IS NULL AND i.valid_at<=$2
-         AND i.cognitive_state<>'resolved' AND i.resolved_at IS NULL
-       ORDER BY i.valid_at DESC LIMIT 8
-     ),
-     sampled AS (
-       SELECT fact_id, rev, bucket, row_number() OVER (PARTITION BY bucket) AS rn
-       FROM (SELECT * FROM w1 UNION ALL SELECT * FROM w2 UNION ALL SELECT * FROM w3) u
-     )
-     SELECT ${SELECT_FIELDS},
-            0::real AS lexical,
-            ((s.rn - 1) * 3 + s.bucket)::int AS "recentRank"
-     FROM sampled s
-     JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=($1,s.fact_id,s.rev)
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE ${ELIGIBLE_PREDICATE}
-     ORDER BY "recentRank" ASC`,
-    [tx.learner, now, held],
-  );
-  return [...rows];
+  return [...await queryRetrievalIndexText(asReadTx(tx), { mode: 'temporal', now, held })];
 }
 
 type RawCognitionSlot = { readonly value: unknown; readonly manifest: unknown };
@@ -303,33 +146,8 @@ async function checkStalenessAndRawFallback(
   watermark: StalenessWatermark; staleFallbackUsed: boolean;
   rawRows: IndexCandidate[]; cognitionSlots: readonly RawCognitionSlot[];
 }> {
-  const { rows: [ticks] } = await tx.query<{
-    clock: string | null; consolidated_tick: string | null; cognition_slots: unknown;
-  }>(
-    `SELECT
-       (SELECT clock::text FROM learners WHERE id=$1) AS clock,
-       (SELECT COALESCE(MAX(i.source_max_tick), 0)::text FROM retrieval_index i
-        WHERE i.learner_id=$1 AND i.cognitive_state IN ('active','disputed','relapse_watch')
-          AND i.fact_type IN ('companion.memoryAssertion','companion.mistakeCrystal') AND i.invalid_at IS NULL) AS consolidated_tick,
-       (SELECT COALESCE(
-          jsonb_agg(jsonb_build_object('value', t.value, 'manifest', t.manifest) ORDER BY t.effective_tick DESC, t.id),
-          '[]'::jsonb
-        )
-        FROM (
-          SELECT d.id, d.effective_tick, d.value, d.manifest
-          FROM slot_state s JOIN derivations d
-            ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
-          WHERE s.learner_id=$1 AND s.slot_type IN ('predict.forecast','learner.cognition')
-            AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
-            AND NOT d.is_shadow AND d.effective_tick >= d.gather_tick AND d.value->>'kind'='value'
-          ORDER BY d.effective_tick DESC, d.id LIMIT 32
-        ) t) AS cognition_slots`,
-    [tx.learner],
-  );
-  const cognitionSlots: RawCognitionSlot[] = Array.isArray(ticks?.cognition_slots)
-    ? (ticks.cognition_slots as RawCognitionSlot[]) : [];
-  const learnerClock = ticks?.clock ?? '0';
-  const consolidatedTick = ticks?.consolidated_tick ?? '0';
+  const readTx = asReadTx(tx);
+  const { learnerClock, consolidatedTick, cognitionSlots } = await readRetrievalStalenessState(readTx);
   const scopeKey = scopeConcepts.length ? `concepts:${scopeConcepts.slice(0, 3).join(',')}` : 'learner_scope';
   // Fast-path: when learner clock has not advanced past consolidatedTick, zero raw facts can be unconsolidated.
   if (BigInt(consolidatedTick) === 0n || BigInt(learnerClock) <= BigInt(consolidatedTick)) {
@@ -339,20 +157,11 @@ async function checkStalenessAndRawFallback(
     };
   }
 
-  const { rows: rawRows } = await tx.query<IndexCandidate>(
-    `SELECT ${SELECT_FIELDS}, 0::real AS lexical, 0::int AS "recentRank"
-     FROM retrieval_index i
-     JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-     JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(i.learner_id,i.fact_id,i.rev)
-     WHERE i.tier<>'cold' AND ${ELIGIBLE_PREDICATE}
-       AND i.fact_type IN ('activity.workbookAttempt','content.asset')
-       AND f.changed_tick > $4::bigint
-     ORDER BY f.changed_tick DESC, i.fact_id
-     LIMIT 8`,
-    [tx.learner, now, held, consolidatedTick],
-  );
+  const rawRows = await queryRetrievalIndexText(readTx, {
+    mode: 'raw_fallback', now, held, afterTick: consolidatedTick, limit: 8,
+  });
   const heldSet = new Set(held);
-  const recentRaw = await listLiveFactRows(asReadTx(tx), {
+  const recentRaw = await listLiveFactRows(readTx, {
     types: ['activity.workbookAttempt', 'activity.studyTurn', 'content.asset'],
     purpose: 'teaching',
     order: 'changed_desc',

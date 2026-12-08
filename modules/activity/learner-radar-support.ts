@@ -1,6 +1,8 @@
 import {
   derivationId,
   listFactsStatus,
+  listSlotStates,
+  readSlotDerivations,
   type ExternalSourceRecipient,
   type FactSnapshot,
   type ManifestInput,
@@ -8,7 +10,7 @@ import {
   type Tick,
 } from '@mangekyo/kernel';
 import { posttestOpensAt, posttestSubmissionType, retentionPaperType } from './views/retention-posttest.ts';
-import { tryOr } from './validation.ts';
+import { recordAt, tryOr } from './validation.ts';
 import { retentionEvidenceLink } from './views/workspace.ts';
 import { isStandaloneWorkbookPaper, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 
@@ -229,19 +231,21 @@ export function createLearnerRadarSupport(deps: Record<string, any>) {
     const { asOf, watermark, horizonHours } = options;
     const now = Date.parse(asOf);
     const end = now + horizonHours * 3_600_000;
-    const { rows: candidates } = await tx.query<{ slot_key: string }>(
-      `SELECT s.slot_key FROM slot_state s WHERE s.learner_id=$1 AND s.slot_type=$2
-         AND EXISTS (SELECT 1 FROM derivations d
-           WHERE (d.learner_id,d.slot_type,d.slot_key)=(s.learner_id,s.slot_type,s.slot_key)
-             AND NOT d.is_shadow AND d.effective_tick <= $5::bigint AND starts_with(d.deriver,$6))
-         AND COALESCE(scope_keys #>> '{window,scheduledAt}', scope_keys #>> '{window,requestedAt}', '') <= $3
-         AND (scope_keys #>> '{window,through}' IS NULL OR scope_keys #>> '{window,through}' > $3)
-       ORDER BY changed_tick DESC, slot_key LIMIT $4`,
-      [tx.learner, forecastType, asOf, candidateLimit + 1, watermark, retentionDeriverPrefix(forecastType)],
-    );
+    const inWindow = (await listSlotStates(tx, { slotTypes: [forecastType], order: 'changed_desc' })).filter(s => {
+      const w = recordAt(s.scopeKeys, 'window');
+      const start = w?.scheduledAt != null ? String(w.scheduledAt) : w?.requestedAt != null ? String(w.requestedAt) : '';
+      return start <= asOf && (w?.through == null || String(w.through) > asOf);
+    });
+    const watermarkTick = BigInt(watermark);
+    const derivs = await readSlotDerivations(tx, {
+      slotTypes: [forecastType], slotKeys: inWindow.map(s => s.slotKey),
+      deriverPrefix: retentionDeriverPrefix(forecastType), isShadow: false,
+    });
+    const validKeys = new Set(derivs.filter(d => d.effectiveTick !== null && BigInt(d.effectiveTick) <= watermarkTick).map(d => d.slotKey));
+    const candidates = inWindow.filter(s => validKeys.has(s.slotKey)).slice(0, candidateLimit + 1);
     const risks = [];
     let classified = 0;
-    for (const { slot_key: key } of candidates.slice(0, candidateLimit)) {
+    for (const { slotKey: key } of candidates.slice(0, candidateLimit)) {
       const [row] = await currentSelections(tx, forecastType, undefined, key);
       const selected =
         row && BigInt(row.effective_tick) <= BigInt(watermark)

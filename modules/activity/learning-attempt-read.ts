@@ -1,13 +1,16 @@
 import {
   createAuthorizedFactReader, createCommandReadContext, createPropagationHooks, derivationId,
-  isJson, parseManifest, revalidateManifest, revisionsOnlyChangeGrants, stableId, storeSettledValue,
+  isJson, parseManifest, readSlotDerivations, revalidateManifest, revisionsOnlyChangeGrants, stableId, storeSettledValue,
   type CanonicalEvidenceSliceV1, type DbTransaction, type FactChange, type FactId, type FactRef,
   type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { gatherAuthorizedExamTimeValueBundle, revalidateAuthorizedExamTimeValueBundle, type AuthorizedExamTimeValueBundle, type ExamTimeValueEstimate } from './exam-time-value.ts';
+import {
+  gatherAuthorizedExamTimeValueBundle, revalidateAuthorizedExamTimeValueBundle,
+  type AuthorizedExamTimeValueBundle, type ExamTimeValueEstimate,
+} from './exam-time-value.ts';
 import { storagePurpose } from './library-values.ts';
-import { allowsPurpose, openFactOrNull, pushToMap, tryOr } from './validation.ts';
+import { allowsPurpose, asReadTx, compareAscii, openFactOrNull, optionalRecord, pushToMap, recordAt, tryOr } from './validation.ts';
 import { matchingRubricAssessment } from './workbook-assessment-values.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaperType,
@@ -26,32 +29,61 @@ type SlotDerivationQuery =
   | { mode: 'effective'; slotType: string; attemptId: string; paperId: string }
   | { mode: 'formal'; slotType: string; submissionId: string };
 
-const CURRENT_JOIN = `SELECT d.id, d.slot_key, d.value, d.manifest, d.scope_keys->>'originalAssessmentId' AS original_id, true AS current
-  FROM derivations d JOIN slot_state s ON (s.learner_id,s.slot_type,s.current_id)=(d.learner_id,d.slot_type,d.id)`;
-const ARCHIVED_JOIN = `SELECT d.id, d.slot_key, d.value, d.manifest, d.scope_keys->>'originalAssessmentId' AS original_id, false AS current
-  FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.last_id)
-  WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.current_id IS NULL AND d.lifecycle='stale' AND NOT d.is_shadow
-    AND d.effective_tick >= d.gather_tick AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NOT NULL`;
-const EFFECTIVE_GUARD = `AND d.lifecycle='effective' AND NOT d.is_shadow AND d.invalidated_tick IS NULL AND d.selection_ended_tick IS NULL AND d.effective_tick >= d.gather_tick`;
+type SlotDeriv = Awaited<ReturnType<typeof readSlotDerivations>>[number];
+const textOf = (v: unknown) => (v == null ? null : String(v));
+const scopeText = (r: SlotDeriv, key: string) => textOf(optionalRecord(r.scopeKeys)?.[key]);
+const toSlotRow = (r: SlotDeriv, current: boolean): SlotDerivationRow => ({
+  id: r.id, slot_key: r.slotKey, value: r.value, manifest: r.manifest, original_id: scopeText(r, 'originalAssessmentId'), current,
+});
+const isSettled = (r: SlotDeriv) =>
+  !r.isShadow && r.selectionEndedTick === null && r.effectiveTick !== null && BigInt(r.effectiveTick) >= BigInt(r.gatherTick);
+const isArchived = (r: SlotDeriv) => isSettled(r) && r.slotCurrentId === null && r.lifecycle === 'stale' && r.invalidatedTick !== null;
+const isEffective = (r: SlotDeriv) => isSettled(r) && r.lifecycle === 'effective' && r.invalidatedTick === null;
 
 export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: SlotDerivationQuery): Promise<readonly SlotDerivationRow[]> {
-  let sql: string;
-  let params: readonly (string | null | readonly string[])[];
+  const readTx = asReadTx(tx);
   if (q.mode === 'archived') {
-    sql = `${ARCHIVED_JOIN} AND (d.scope_keys->>'paperId'=ANY($3::text[]) OR d.scope_keys->>'attemptId'=ANY($3::text[]))`;
-    params = [tx.learner, q.slotType, q.ids];
-  } else if (q.mode === 'all') {
-    const scope = `AND ($3::text IS NULL OR d.scope_keys->>'paperId'=$3) AND ($4::text IS NULL OR s.slot_key=$4)`;
-    sql = `${CURRENT_JOIN} WHERE d.learner_id=$1 AND d.slot_type=$2 ${scope} UNION ALL ${ARCHIVED_JOIN} ${scope}`;
-    params = [tx.learner, q.slotType, q.paperId ?? null, q.slotKey ?? null];
-  } else if (q.mode === 'effective') {
-    sql = `${CURRENT_JOIN} WHERE d.learner_id=$1 AND d.slot_type=$2 AND d.scope_keys->>'attemptId'=$3 AND d.scope_keys->>'paperId'=$4 AND s.slot_key=d.slot_key ${EFFECTIVE_GUARD} ORDER BY d.slot_key`;
-    params = [tx.learner, q.slotType, q.attemptId, q.paperId];
-  } else {
-    sql = `${CURRENT_JOIN} WHERE d.learner_id=$1 AND d.slot_type=$2 AND (d.scope_keys->>'attemptId'=$3 OR d.scope_keys->'submissionRef'->>'id'=$3 OR d.value->'result'->'submissionRef'->>'id'=$3 OR (d.value->>'kind'='value' AND d.value->'value'->'result'->'submissionRef'->>'id'=$3)) ${EFFECTIVE_GUARD} ORDER BY d.effective_tick DESC, d.slot_key`;
-    params = [tx.learner, q.slotType, q.submissionId];
+    const idSet = new Set(q.ids);
+    const rows = idSet.size
+      ? await readSlotDerivations(readTx, { slotTypes: [q.slotType], lastOnly: true, lifecycles: ['stale'], isShadow: false })
+      : [];
+    return rows.filter(r => {
+      if (!isArchived(r)) return false;
+      const [paperId, attemptId] = [scopeText(r, 'paperId'), scopeText(r, 'attemptId')];
+      return (paperId !== null && idSet.has(paperId)) || (attemptId !== null && idSet.has(attemptId));
+    }).map(r => toSlotRow(r, false));
   }
-  return (await tx.query<SlotDerivationRow>(sql, params)).rows;
+  if (q.mode === 'all') {
+    const base = { slotTypes: [q.slotType], ...(q.slotKey !== undefined ? { slotKey: q.slotKey } : {}) };
+    const [cur, last] = await Promise.all([
+      readSlotDerivations(readTx, { ...base, currentOnly: true }),
+      readSlotDerivations(readTx, { ...base, lastOnly: true, lifecycles: ['stale'], isShadow: false }),
+    ]);
+    const matchPaper = (r: SlotDeriv) => q.paperId === undefined || scopeText(r, 'paperId') === q.paperId;
+    return [
+      ...cur.filter(matchPaper).map(r => toSlotRow(r, true)),
+      ...last.filter(r => isArchived(r) && matchPaper(r)).map(r => toSlotRow(r, false)),
+    ];
+  }
+  const rows = await readSlotDerivations(readTx, {
+    slotTypes: [q.slotType], currentOnly: true, lifecycles: ['effective'], isShadow: false,
+    order: q.mode === 'effective' ? 'slot_key' : 'effective_desc',
+  });
+  if (q.mode === 'effective') {
+    return rows
+      .filter(r => isEffective(r) && scopeText(r, 'attemptId') === q.attemptId && scopeText(r, 'paperId') === q.paperId)
+      .map(r => toSlotRow(r, true));
+  }
+  return rows.filter(r => {
+    if (!isEffective(r)) return false;
+    const val = optionalRecord(r.value);
+    return scopeText(r, 'attemptId') === q.submissionId || textOf(recordAt(r.scopeKeys, 'submissionRef')?.id) === q.submissionId
+      || textOf(recordAt(val, 'result', 'submissionRef')?.id) === q.submissionId
+      || (val?.kind === 'value' && textOf(recordAt(val, 'value', 'result', 'submissionRef')?.id) === q.submissionId);
+  }).sort((a, b) => {
+    const diff = BigInt(b.effectiveTick!) - BigInt(a.effectiveTick!);
+    return diff < 0n ? -1 : diff > 0n ? 1 : compareAscii(a.slotKey, b.slotKey);
+  }).map(r => toSlotRow(r, true));
 }
 
 async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {

@@ -1,59 +1,30 @@
 import {
-  commandId,
-  createCommandReadContext,
-  factId,
-  FactReadDeniedError,
-  isFactNotFound,
-  isFactUnavailable,
-  stableId,
-  type CommandReceipt,
-  type CommandRequest,
-  type DbTransaction,
-  type ExternalSourceCheck,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type ReadContext,
-  type ReadTransaction,
-  type Tick,
+  commandId, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, stableId,
+  type CommandReceipt, type CommandRequest, type DbTransaction, type DerivationId, type ExternalSourceCheck,
+  type FactId, type FactRef, type FactSnapshot, type Json, type ReadContext, type ReadTransaction, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { readPosttestIssuanceBirth } from '../../../modules/activity/evidence-read.ts';
-import { reopenControlledHelpBasis } from '../../../modules/activity/help-exposure-values.ts';
+import { reopenControlledHelpBasis, type HelpRef } from '../../../modules/activity/help-exposure-values.ts';
 import type { SourceRefV1 } from '../../../modules/activity/source-values.ts';
 import { factIdParser, isStorable, openFactOrNull } from '../../../modules/activity/validation.ts';
 import {
-  closedPosttest,
-  insideFrozenPosttestWindow,
-  issuePosttestCommand,
-  posttestIssuance,
-  posttestIssuanceType,
-  posttestSubmissionType,
-  retentionPaper,
-  retentionPaperType,
-  retentionTeachingPurpose,
-  type RetentionWindow,
+  closedPosttest, insideFrozenPosttestWindow, issuePosttestCommand, posttestIssuance, posttestSubmissionType,
+  retentionPaper, retentionPaperType, retentionTeachingPurpose, type RetentionWindow,
 } from '../../../modules/activity/views/retention-posttest.ts';
 import {
-  gradeWorkbook,
-  sameWorkbookJson,
-  saveWorkbookPaperCommand,
-  submitWorkbookAttemptCommand,
-  workbookAttempt,
-  workbookDraft,
-  workbookQuestionView,
-  workbookRequestId,
-  type WorkbookPaper,
+  gradeWorkbook, sameWorkbookJson, saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttempt,
+  workbookDraft, workbookQuestionView, workbookRequestId,
+  type WorkbookAttempt, type WorkbookPaper, type WorkbookSourceQuestionRef,
 } from '../../../modules/activity/views/workbook-values.ts';
-import { workbookEvidenceReader } from '../../../modules/activity/workbook-evidence-reader.ts';
+import * as wer from '../../../modules/activity/workbook-evidence-reader.ts';
 import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '../../../modules/capture/external-source.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType, workspaceEntryType } from '../../../modules/content/views/knowledge-edge.ts';
+import { workspaceEntryType } from '../../../modules/content/views/knowledge-edge.ts';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { readStudioExternalSource } from '../core/external-source-host.ts';
 import { openKnowledgeEdge, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { isResearchUnavailable } from './research-shared.ts';
 
 export { retentionExposure } from '../../../modules/activity/evidence-slice.ts';
 export const retentionPurpose = retentionTeachingPurpose;
@@ -65,21 +36,12 @@ export const posttestIdFor = (forecast: string) => factId(stableId('retention-po
 export const posttestAttemptFor = (issuance: string) => factId(stableId('retention-posttest-attempt', issuance));
 export const recordId = factIdParser(() => new Error('需要记录标识。'));
 
-export async function readPosttestIssuance(
+export const readPosttestIssuance = (
   tx: ReadTransaction,
   read: PosttestFactReader,
   id: FactId,
   readBirth = readPosttestIssuanceBirth,
-) {
-  const fact = await read.fact(id, { mode: 'following' });
-  if (fact.type !== posttestIssuanceType || fact.ref.rev !== 1) throw new RequestError(422, '需要原始后测发放记录。');
-  const issuance = posttestIssuance(fact.value);
-  const birth = await readBirth(tx, id);
-  if (!birth || BigInt(birth.tick) <= BigInt(issuance.effectiveTick)) {
-    throw new RequestError(422, '后测缺少预测生效后的发放回执。');
-  }
-  return { fact, issuance, tick: birth.tick };
-}
+) => wer.readWorkbookPosttestIssuance(tx, read, id, readBirth);
 
 export function createPosttestWriter(writeCommand: (tx: DbTransaction, request: CommandRequest) => Promise<CommandReceipt>) {
   const reader = (tx: ReadTransaction) => createCommandReadContext(tx, retentionTeachingPurpose);
@@ -237,30 +199,60 @@ async function trackSource(
   return source;
 }
 
+export function studioWorkbookSourceResolver(as: string, maySend: WorkspaceSourceRecipient): wer.WorkbookSourceResolver<ReadTransaction> {
+  return async (tx, read, target) => {
+    if (target.kind === 'capsule') {
+      const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
+      if (!(await reopenControlledHelpBasis(teaching, tx.learner, target.basis)) || !(await reopenControlledHelpBasis(read, tx.learner, target.basis))) {
+        throw new FactReadDeniedError('changed', '受控帮助见证已变化。');
+      }
+      return {};
+    }
+    return trackSource(tx, read, target.ref, as, maySend);
+  };
+}
+
 export function studioWorkbookEvidence(
   as: string,
   maySend: WorkspaceSourceRecipient,
   readIssuance: typeof readPosttestIssuance = (...args) => readPosttestIssuance(...args),
   questionType: string | readonly string[] = [workspaceEntryType, assetType],
 ) {
-  return workbookEvidenceReader<ReadTransaction>({
-    trackSource: (tx, read, ref) => trackSource(tx, read, ref, as, maySend),
-    async reopenCapsule(tx, read, basis) {
-      const teaching = selectedWorkbookRead(tx, retentionPurpose, createCommandReadContext(tx, retentionPurpose));
-      if (!(await reopenControlledHelpBasis(teaching, tx.learner, basis)) || !(await reopenControlledHelpBasis(read, tx.learner, basis))) {
-        throw new FactReadDeniedError('changed', '受控帮助见证已变化。');
-      }
-    },
-    openEdge: (tx, id) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend }),
-    readPosttestIssuance: readIssuance,
-    readFormalAssessment: (tx, ...args) => readSavedWorkbookAssessment(tx, ...args),
-    createRead: tx => createCommandReadContext(tx, as),
-    unavailable: isFactUnavailable,
-    unavailableRelease: isResearchUnavailable,
-    reject: (status, message) => new RequestError(status, message),
-    edgeType: knowledgeEdgeType,
-    questionType,
-  });
+  const resolveTarget = studioWorkbookSourceResolver(as, maySend);
+  const openEdge = (tx: ReadTransaction, id: FactId) => openKnowledgeEdge(tx, id, { recipient: 'workspace', purpose: as, maySend });
+  const readFormal: wer.WorkbookFormalAssessmentReader<ReadTransaction> = (tx, release, submission, source, cutoff) =>
+    readSavedWorkbookAssessment(tx, release, submission, source, cutoff);
+  const readEvidence = (
+    tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId,
+    expectedForecast?: DerivationId, cutoff?: Tick,
+  ) => wer.readWorkbookEvidence(tx, read, as, opened, id, resolveTarget, questionType, readFormal, expectedForecast, cutoff, readIssuance);
+  return {
+    openRetentionTarget: (tx: ReadTransaction, read: PosttestFactReader, paperId: FactId, itemId: string) =>
+      wer.openRetentionTarget(tx, read, paperId, itemId, resolveTarget, questionType),
+    openControlledSubmission: (
+      tx: ReadTransaction, read: PosttestFactReader, attempt: WorkbookAttempt, admittedAt: Tick,
+      opened?: wer.OpenedRetentionTarget, expectedForecast?: DerivationId,
+    ) => wer.openControlledSubmission(tx, read, attempt, admittedAt, resolveTarget, questionType, opened, expectedForecast, readIssuance),
+    readWorkbookObservation: async (
+      tx: ReadTransaction, read: PosttestFactReader, opened: wer.OpenedRetentionTarget, id: FactId, expectedForecast?: DerivationId,
+    ) => (await readEvidence(tx, read, opened, id, expectedForecast)).observation,
+    readWorkbookEvidence: readEvidence,
+    readComparableWorkbookEvidence: (
+      tx: ReadTransaction, read: PosttestFactReader, target: wer.OpenedRetentionTarget, id: FactId, cutoff: Tick,
+    ) => wer.readComparableWorkbookEvidence(
+      tx, read, as, target, id, cutoff, resolveTarget, eid => openEdge(tx, eid), questionType, readFormal, readIssuance,
+    ),
+    readItemDimensions: (
+      tx: ReadTransaction, read: PosttestFactReader, source: WorkbookSourceQuestionRef | undefined, cutoff: Tick,
+      open?: (id: FactId) => Promise<wer.OpenedWorkbookEdge | undefined>,
+    ) => wer.readItemDimensions(tx, read, source, cutoff, open ?? (id => openEdge(tx, id))),
+    readItemConceptLinks: (
+      tx: ReadTransaction, source: WorkbookSourceQuestionRef | undefined, cutoff: Tick,
+      open: (id: FactId) => Promise<wer.OpenedWorkbookEdge | undefined>,
+    ) => wer.readItemConceptLinks(tx, source, cutoff, open),
+    readPreSubmitIndependence: (tx: ReadTransaction, paper: HelpRef, itemId: string, submission: FactRef, cutoff: Tick) =>
+      wer.readPreSubmitIndependence(tx, as, paper, itemId, submission, cutoff),
+  };
 }
 
 export const {

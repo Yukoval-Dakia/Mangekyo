@@ -1,7 +1,6 @@
 import type { Json } from '../declarations/types.ts';
 
-export type CanonicalJsonOptions = { readonly omitUndefined?: boolean };
-
+export type CanonicalJsonOptions = Readonly<{ omitUndefined?: boolean }>;
 function canonicalize(value: unknown, ancestors: readonly object[], omitUndefined: boolean): Json {
   if (value === undefined && omitUndefined) return null;
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
@@ -21,13 +20,11 @@ function canonicalize(value: unknown, ancestors: readonly object[], omitUndefine
     return items;
   }
   if (Object.getPrototypeOf(value) !== Object.prototype) throw new Error('JSON input must contain only plain objects and arrays');
-  const entries = Object.entries(value)
+  return Object.fromEntries(Object.entries(value)
     .filter(([, item]) => !omitUndefined || item !== undefined)
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nested, omitUndefined)]);
-  return Object.fromEntries(entries);
+    .map(([key, item]): readonly [string, Json] => [key, canonicalize(item, nested, omitUndefined)]));
 }
-
 export const canonicalizeJson = (value: Json, options?: CanonicalJsonOptions): Json =>
   canonicalize(value, [], options?.omitUndefined ?? false);
 export const canonicalJsonString = (value: unknown, options?: CanonicalJsonOptions): string =>

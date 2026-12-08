@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
@@ -222,22 +223,8 @@ export type WorkbookAssessmentReadAccess = {
   readonly releaseEpoch?: string;
   readonly submissionEpoch?: string;
 };
-type SavedAssessmentRow = {
-  id: string;
-  scope_keys: AssessmentScope;
-  manifest: unknown;
-  value: { kind: 'value'; value: FormalAssessmentValue } | null;
-};
-
 const propagation = k.createPropagationHooks([]);
 const maxOutputTokens = 512;
-const SAVED_ASSESSMENT_SQL = `SELECT d.id, s.scope_keys, d.manifest, d.value FROM slot_state s
- LEFT JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,COALESCE(s.current_id,s.last_id))
-   AND NOT d.is_shadow AND d.deriver=$6 AND d.scope_keys=s.scope_keys AND d.effective_tick>=d.gather_tick AND d.selection_ended_tick IS NULL
-   AND ($7::bigint IS NULL OR d.effective_tick<=$7::bigint)
-   AND ((d.id=s.current_id AND d.lifecycle='effective' AND d.invalidated_tick IS NULL) OR (s.current_id IS NULL AND d.lifecycle='stale' AND d.error->>'reason'='fact-access-changed'))
- WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.scope_keys->'releaseRef'=$3::jsonb AND s.scope_keys->'submissionRef'->>'id'=$4 AND (s.scope_keys->'submissionRef'->>'rev')::int<=$5
- ORDER BY (s.scope_keys->'submissionRef'->>'rev')::int DESC LIMIT 1`;
 const isAssessmentReadFailure = (error: unknown) =>
   k.isFactUnavailable(error) || error instanceof WorkbookSourceMismatch || error instanceof wb.AssessmentInputUnavailable;
 
@@ -485,23 +472,39 @@ export async function readSavedWorkbookAssessment(
   )
     return;
   if (selectedPolicy === wb.workbookBankAssessmentPolicy) await authorizeBankBasis(tx, releaseRef, requiredPurpose, maySend);
-  const row = (
-    await tx.query<SavedAssessmentRow>(SAVED_ASSESSMENT_SQL, [
-      tx.learner,
-      workbookAssessmentSlot,
-      JSON.stringify(releaseRef),
-      submission.ref.id,
-      submission.ref.rev,
-      selectedPolicy.deriver,
-      cutoff ?? null,
-    ])
-  ).rows[0];
-  if (row?.value?.kind !== 'value') return;
-  const { value } = row.value;
-  const { submissionRef, releaseEpoch, submissionEpoch } = row.scope_keys;
+  const expectedRelease = JSON.parse(JSON.stringify(releaseRef)) as unknown;
+  const bestSlot = (await k.listSlotStates(tx, { slotTypes: [workbookAssessmentSlot] }))
+    .map(slot => ({ slot, scope: slot.scopeKeys as Partial<AssessmentScope> | null }))
+    .filter((e): e is { slot: Awaited<ReturnType<typeof k.listSlotStates>>[number]; scope: AssessmentScope } => {
+      const subRev = Number(e.scope?.submissionRef?.rev);
+      return Boolean(
+        e.scope?.releaseRef && isDeepStrictEqual(e.scope.releaseRef, expectedRelease) &&
+        e.scope.submissionRef?.id === submission.ref.id && Number.isInteger(subRev) && subRev <= submission.ref.rev,
+      );
+    })
+    .sort((a, b) => Number(b.scope.submissionRef.rev) - Number(a.scope.submissionRef.rev))[0];
+  const derivId = bestSlot?.slot.currentId ?? bestSlot?.slot.lastId;
+  if (!bestSlot || !derivId) return;
+  const [deriv] = await k.readSlotDerivations(tx, {
+    slotTypes: [workbookAssessmentSlot], slotKey: bestSlot.slot.slotKey, id: derivId, derivers: [selectedPolicy.deriver],
+    isShadow: false, limit: 1,
+  });
+  if (!deriv) return;
+  const stateOk =
+    (deriv.id === bestSlot.slot.currentId && deriv.lifecycle === 'effective' && deriv.invalidatedTick === null) ||
+    (bestSlot.slot.currentId === null && deriv.lifecycle === 'stale' &&
+      (deriv.error as { reason?: unknown } | null)?.reason === 'fact-access-changed');
+  const usable =
+    stateOk && isDeepStrictEqual(deriv.scopeKeys, bestSlot.slot.scopeKeys) && deriv.effectiveTick !== null &&
+    BigInt(deriv.effectiveTick) >= BigInt(deriv.gatherTick) && deriv.selectionEndedTick === null &&
+    (cutoff === undefined || BigInt(deriv.effectiveTick) <= BigInt(cutoff));
+  const envelope = usable ? (deriv.value as { kind?: unknown; value?: FormalAssessmentValue } | null) : null;
+  if (envelope?.kind !== 'value' || !envelope.value) return;
+  const { value } = envelope;
+  const { submissionRef, releaseEpoch, submissionEpoch } = bestSlot.scope;
   if (!wb.sameAssessmentRef(value.result.releaseRef, releaseRef) || !wb.sameAssessmentRef(value.result.submissionRef, submissionRef))
     return;
-  const manifest = k.parseManifest(row.manifest);
+  const manifest = k.parseManifest(deriv.manifest);
   if (manifest.learner !== tx.learner || manifest.purpose !== selectedPolicy.purpose || manifest.inputs.length < 2) return;
   for (const [original, current, epoch, mode] of [
     [releaseRef, paper.ref, releaseEpoch, 'pinned'],
@@ -542,7 +545,7 @@ export async function readSavedWorkbookAssessment(
     releaseRef,
     submissionRef,
     state: settledAssessmentState(value),
-    derivationId: row.id,
+    derivationId: deriv.id,
   };
 }
 

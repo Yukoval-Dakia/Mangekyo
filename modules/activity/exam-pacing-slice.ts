@@ -16,6 +16,7 @@ import {
 } from '@mangekyo/kernel';
 import type { AssessmentRelease, AssessmentRevisionRef, FormalAssessmentValue } from './views/assessment-values.ts';
 import { gradeRefsOf } from './exam-time-value.ts';
+import { practiceCustodyId, readPracticeCustody } from './sealed-practice.ts';
 import { isInt32Revision, isUlid, openFactOrNull, sameJsonValue, tryOr } from './validation.ts';
 import { workbookExamPacingEvent, workbookExamPacingItems } from './views/evidence.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
@@ -27,16 +28,12 @@ type ExamPacingFormalResult = {
   readonly score?: FormalAssessmentValue['score'] | null;
   readonly result?: FormalAssessmentValue['result'];
 };
-export type ExamPacingSliceDeps = {
-  readonly read: Pick<ReadContext, 'fact'>;
-  readonly isPracticeWorkbook: (tx: ReadTransaction, paperId: FactId) => Promise<boolean>;
-  readonly readFormal: (
-    tx: ReadTransaction,
-    release: AssessmentRelease,
-    submissionRef: AssessmentRevisionRef,
-    epochs: { readonly releaseEpoch: string; readonly submissionEpoch: string },
-  ) => Promise<ExamPacingFormalResult>;
-};
+export type ExamPacingFormalReader = (
+  tx: ReadTransaction,
+  release: AssessmentRelease,
+  submissionRef: AssessmentRevisionRef,
+  epochs: { readonly releaseEpoch: string; readonly submissionEpoch: string },
+) => Promise<ExamPacingFormalResult>;
 export type GatheredExamPacingSlice = {
   readonly slice: CanonicalEvidenceSliceV1;
   readonly checked: readonly {
@@ -83,27 +80,27 @@ async function verifyWitnesses(read: Pick<ReadContext, 'fact'>, fact: FactSnapsh
 }
 
 async function verifyAttemptPaper(
-  tx: ReadTransaction,
-  deps: ExamPacingSliceDeps,
+  read: Pick<ReadContext, 'fact'>,
   attemptFact: FactSnapshot,
   paperId: FactId,
   paperRev: Revision,
 ) {
-  if (await deps.isPracticeWorkbook(tx, paperId)) return;
-  const paperFact = await deps.read.fact(paperId, { mode: 'pinned', rev: paperRev });
+  if ((await readPracticeCustody(read, await practiceCustodyId(paperId)))?.value.paper.id === paperId) return;
+  const paperFact = await read.fact(paperId, { mode: 'pinned', rev: paperRev });
   if (paperFact.type !== workbookPaperType) return;
   const attempt = workbookAttempt(attemptFact.value);
   if (attempt.paper.materialId !== null)
-    await verifyWitnesses(deps.read, await deps.read.fact(factId(attempt.paper.materialId), { mode: 'following' }));
-  await readFrozenWorkbookBank(deps.read, attempt.paper);
-  await verifyWitnesses(deps.read, paperFact);
-  await verifyWitnesses(deps.read, attemptFact);
+    await verifyWitnesses(read, await read.fact(factId(attempt.paper.materialId), { mode: 'following' }));
+  await readFrozenWorkbookBank(read, attempt.paper);
+  await verifyWitnesses(read, paperFact);
+  await verifyWitnesses(read, attemptFact);
   return { paperFact, attempt };
 }
 
 export async function gatherExamPacingSlice(
   tx: ReadTransaction,
-  deps: ExamPacingSliceDeps,
+  read: Pick<ReadContext, 'fact'>,
+  readFormal: ExamPacingFormalReader,
   paperIdFilter?: string,
   limit = 16,
 ): Promise<GatheredExamPacingSlice> {
@@ -121,14 +118,14 @@ export async function gatherExamPacingSlice(
   const checked: GatheredExamPacingSlice['checked'][number][] = [];
   let maxOccurredAt = new Date().toISOString();
   for (const id of candidates) {
-    const attemptFact = await openFactOrNull(deps.read, id, { mode: 'following' }, isUnavailableError);
+    const attemptFact = await openFactOrNull(read, id, { mode: 'following' }, isUnavailableError);
     if (!attemptFact || attemptFact.type !== workbookAttemptType) continue;
     const attempt = tryOr(() => workbookAttempt(attemptFact.value));
     if (!attempt || (paperIdFilter !== undefined && attempt.paperId !== paperIdFilter)) continue;
     const [paperId, paperRev] = [factId(attempt.paperId), (attempt.paperRev ?? 1) as Revision];
     let verified;
     try {
-      verified = await verifyAttemptPaper(tx, deps, attemptFact, paperId, paperRev);
+      verified = await verifyAttemptPaper(read, attemptFact, paperId, paperRev);
     } catch (error) {
       if (isSkipError(error)) continue;
       throw error;
@@ -137,14 +134,14 @@ export async function gatherExamPacingSlice(
     const paperRef: AssessmentRevisionRef = { id: paperId, rev: paperRev };
     const release = attempt.paper.assessmentRelease;
     const formal = release
-      ? await deps.readFormal(
+      ? await readFormal(
           tx,
           release,
           { id: attemptFact.ref.id, rev: attemptFact.ref.rev },
           { releaseEpoch: verified.paperFact.accessEpoch, submissionEpoch: attemptFact.accessEpoch },
         )
       : undefined;
-    const appeals = await readWorkbookAppealGrades(deps.read, paperId, attemptFact.ref, attempt.paper.questions);
+    const appeals = await readWorkbookAppealGrades(read, paperId, attemptFact.ref, attempt.paper.questions);
     const { effectiveDurationMs, ...attemptWithoutDuration } = attempt;
     const completeFormal =
       formal?.state === 'complete' && formal.releaseRef
@@ -190,17 +187,16 @@ export async function gatherExamPacingSlice(
 }
 
 export async function verifyExamPacingSlice(
-  tx: ReadTransaction,
-  deps: ExamPacingSliceDeps,
+  read: Pick<ReadContext, 'fact'>,
   gathered: GatheredExamPacingSlice,
 ): Promise<boolean> {
   for (const item of gathered.checked) {
     try {
-      const attemptFact = await deps.read.fact(item.attemptId, { mode: 'following' });
+      const attemptFact = await read.fact(item.attemptId, { mode: 'following' });
       if (attemptFact.ref.rev !== item.attemptRev || attemptFact.accessEpoch !== item.attemptEpoch) return false;
-      const verified = await verifyAttemptPaper(tx, deps, attemptFact, item.paperId, item.paperRev);
+      const verified = await verifyAttemptPaper(read, attemptFact, item.paperId, item.paperRev);
       if (!verified || verified.paperFact.accessEpoch !== item.paperEpoch) return false;
-      const appeals = await readWorkbookAppealGrades(deps.read, item.paperId, attemptFact.ref, verified.attempt.paper.questions);
+      const appeals = await readWorkbookAppealGrades(read, item.paperId, attemptFact.ref, verified.attempt.paper.questions);
       if (!sameJsonValue(gradeRefsOf(appeals), item.gradeRefs ?? [])) return false;
     } catch (error) {
       if (isSkipError(error)) return false;

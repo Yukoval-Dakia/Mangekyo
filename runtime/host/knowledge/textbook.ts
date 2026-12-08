@@ -9,7 +9,7 @@ import { readCommandProposals, readRecordedCommand } from '../../../kernel/src/c
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {
   classifyKernelError, commandId, createCommandReadContext, factId, FactReadDeniedError, isFactReadDenied, isFactUnavailable,
-  isKernelErrorKind, learnerId, listFactIds, mapKernelError, readAvailable, snapshotFactReaders, stableId,
+  isKernelErrorKind, learnerId, listFactIds, mapKernelError, readAvailable, readFactRevHistory, snapshotFactReaders, stableId,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
@@ -55,9 +55,11 @@ import {
 } from '../../../modules/content/workspace-slice.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import { textbookShelfMetadata } from '../../../modules/learner/views/record-flow.ts';
-import { projectTextbookMastery, type TextbookMasteryScope } from '../../../modules/learner/views/textbook-mastery.ts';
+import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
+import type { TextbookMasteryScope } from '../../../modules/learner/views/textbook-mastery.ts';
 import {
-  deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield, type TextbookMinefieldPayload,
+  collectMinefieldConceptIds, deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield,
+  type MinefieldThoughtPin, type TextbookMinefieldPayload,
 } from '../../../modules/plan/textbook-minefield.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
@@ -68,7 +70,8 @@ import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/exte
 import { parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '../core/studio-reads.ts';
-import { studioWorkbookEvidence } from '../research/retention-posttest.ts';
+import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
+import { studioWorkbookSourceResolver } from '../research/retention-posttest.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
@@ -85,7 +88,7 @@ export type TextbookPulseHost = {
   readonly python: Pick<PythonDeriverHost, 'derive'>;
   readonly backtrace: (
     tx: ReadTransaction, read: { fact: SnapshotReader['fact'] }, facts: ReturnType<typeof snapshotFactReaders>,
-  ) => Parameters<typeof projectTextbookPulse>[0]['backtrace'];
+  ) => Parameters<typeof projectTextbookPulse>[2];
 };
 const makePulseAccess = <R extends { preloadFollowing(ids: readonly FactId[]): Promise<void> }>(
   tx: ReadTransaction, purpose: string, read: R,
@@ -100,7 +103,13 @@ export async function textbookMasteryPulse(tx: ReadTransaction, check: ExternalS
   const read = bindPulseReader(snapshot(teaching, own), async fact => {
     await checkStudioExternalFact(tx, fact, teaching, 'learner');
   }) as SnapshotReader;
-  const access = makePulseAccess(tx, teaching, read);
+  const access = {
+    ...makePulseAccess(tx, teaching, read),
+    reopenLegacyQuestion: async (pin: { id: string; rev: number }) => {
+      const source = await resolveSource(tx, pin.id, { recipient: 'workspace', purpose: teaching, maySend: own });
+      return source?.kind === 'question' && source.sourceRef.fact.id === pin.id && source.sourceRef.fact.rev === pin.rev;
+    },
+  };
   const reopen = (_scope: TextbookMasteryScope, refs: readonly BusWitness[]) =>
     reopenPulseWitnesses(refs, async ref => {
       const fact = await read.reopen(ref);
@@ -108,26 +117,28 @@ export async function textbookMasteryPulse(tx: ReadTransaction, check: ExternalS
       await checkStudioExternalFact(tx, fact, teaching, 'learner', source => check(source).then(() => fact));
       return ref;
     });
-  type PulseArgs = Parameters<typeof projectTextbookPulse>[0];
-  return projectTextbookPulse({
-    tx, page, access: access as unknown as PulseArgs['access'], read: read as unknown as PulseArgs['read'],
-    reopen: reopen as unknown as PulseArgs['reopen'],
-    resolveLegacyQuestion: async pin => {
-      const source = await resolveSource(tx, pin.id, { recipient: 'workspace', purpose: teaching, maySend: own });
-      return source?.kind === 'question' && source.sourceRef.fact.id === pin.id && source.sourceRef.fact.rev === pin.rev;
+  type PulseCtx = Parameters<typeof projectTextbookPulse>[0];
+  return projectTextbookPulse(
+    {
+      tx, page, access: access as unknown as PulseCtx['access'], read: read as unknown as PulseCtx['read'],
+      slot: readCurrentQuestionVerification(tx),
+      resolveSource: studioWorkbookSourceResolver(teaching, () => true) as unknown as PulseCtx['resolveSource'],
+      readFormalAssessment: ((inner, ...args) =>
+        readSavedWorkbookAssessment(inner as ReadTransaction, ...args)) as NonNullable<PulseCtx['readFormalAssessment']>,
+      limit: pythonAttemptsLimit,
     },
-    slot: readCurrentQuestionVerification(tx),
-    evidence: studioWorkbookEvidence(teaching, () => true, undefined, [workspaceEntryType, assetType]) as unknown as PulseArgs['evidence'],
-    backtrace: host.backtrace(tx, { fact: read.fact }, snapshot),
-    limit: pythonAttemptsLimit,
-    derive: async (deriver, payload, refs) => {
-      const result = await host.python.derive(deriver, payload);
-      return result.kind === 'ok' && result.outcome.kind === 'value' &&
-        (await reopen({} as TextbookMasteryScope, refs)).length === refs.length
-        ? result.outcome.value : null;
+    {
+      reopen,
+      derive: async (deriveScope, method, payload, refs) => {
+        if ((await reopen(deriveScope, refs)).length !== refs.length) return null;
+        const result = await host.python.derive(method.deriver, payload);
+        return result.kind === 'ok' && result.outcome.kind === 'value' &&
+          (await reopen(deriveScope, refs)).length === refs.length
+          ? result.outcome.value as CognitionOutput : null;
+      },
     },
-    project: projectTextbookMastery as unknown as PulseArgs['project'],
-  });
+    host.backtrace(tx, { fact: read.fact }, snapshot),
+  );
 }
 
 export async function readTextbookMinefield(
@@ -147,50 +158,56 @@ export async function readTextbookMinefield(
   const blockEdges = edgeRows.filter(r => r.kind === 'explains' || r.kind === 'maps_to_chapter').map(r => r.id);
   const explainsEdges = edgeRows.filter(r => r.kind === 'explains').map(r => r.id);
   const pagePin = { id: factId(page.id), rev: page.rev as Revision, accessEpoch: page.accessEpoch as Tick };
-  return projectTextbookMinefield({
-    page, masteryPulse, blockEdges, explainsEdges, isUnavailable: isTextbookPulseUnavailable,
-    readBlockConceptIds: async blockId => {
-      const ids: FactId[] = [];
+  const blockConceptIds: FactId[] = [];
+  if (blockEdges.length <= 128) {
+    for (const block of page.blocks) {
       await readTextbookBlockConcepts(
         baseAccess as Parameters<typeof readTextbookBlockConcepts>[0],
-        { block: { ...pagePin, blockId }, edges: { complete: true, edgeIds: blockEdges } },
-        proof => { for (const link of proof.concepts) ids.push(link.conceptId); },
+        { block: { ...pagePin, blockId: block.id }, edges: { complete: true, edgeIds: blockEdges } },
+        proof => { for (const link of proof.concepts) blockConceptIds.push(link.conceptId); },
+      ).catch(() => {});
+    }
+  }
+  const topConcepts = collectMinefieldConceptIds(blockConceptIds, masteryPulse);
+  if (explainsEdges.length && explainsEdges.length <= 128) await read.preloadFollowing(explainsEdges);
+  const conceptTitles = new Map<string, string>();
+  const thoughtPins: MinefieldThoughtPin[] = [];
+  const authorization = `textbook-minefield-l0:${page.id}:${page.rev}`;
+  const readNote = async ({ source }: { readonly source: { readonly id: FactId; readonly rev: Revision } }) => {
+    const noteFact = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
+    const [meta] = await readFactRevHistory(tx, { factIds: [source.id], rev: source.rev, kind: 'value', limit: 1 });
+    const text = pickMinefieldText(noteFact.value, ['text', 'markdown', 'title']);
+    if (!meta?.sticky || !text) return undefined;
+    const raw = noteFact.value as Record<string, unknown>;
+    return {
+      ref: noteFact.ref, text, sticky: true, purpose: noteFact.purpose, accessEpoch: noteFact.accessEpoch,
+      createdAt: deterministicMinefieldCreatedAt(raw),
+      ...(raw.source !== undefined ? { source: raw.source as Exclude<ThoughtPinNoteSnapshot['source'], undefined> } : {}),
+    };
+  };
+  for (const conceptId of topConcepts) {
+    try {
+      const fact = await read.fact(conceptId, { mode: 'following' });
+      conceptTitles.set(conceptId, pickMinefieldText(fact.value, ['title', 'name', 'label']) ?? conceptId);
+      if (!explainsEdges.length || explainsEdges.length > 128) continue;
+      const pins = await readThoughtPinsByConcept(
+        { ...baseAccess, read: read as Parameters<typeof readThoughtPinsByConcept>[0]['read'] },
+        { conceptId, concept: { id: conceptId, rev: fact.ref.rev, accessEpoch: fact.accessEpoch }, edgeIds: explainsEdges, gate: { kind: 'explicit-l0', authorization } },
+        readNote,
       );
-      return ids;
-    },
-    readConceptFact: conceptId => read.fact(conceptId, { mode: 'following' }),
-    readMistakeCrystals: async conceptIds => {
-      if (!conceptIds.length) return [];
-      const { crystals } = await readMistakeCrystals(tx, fact => fact.ref.learner === tx.learner, conceptIds);
-      return crystals.map(({ fact, value }) => ({
-        id: fact.ref.id, conceptId: value.conceptId, rule: value.rule, sourceCount: value.sourceRefs.length,
-      }));
-    },
-    readThoughtPins: ({ conceptId, rev, accessEpoch, authorization }) =>
-      readThoughtPinsByConcept(
-        {
-          ...baseAccess,
-          read: read as Parameters<typeof readThoughtPinsByConcept>[0]['read'],
-          authorize: async () => true,
-          readNote: async ({ source }) => {
-            const noteFact = await read.fact(source.id, { mode: 'pinned', rev: source.rev });
-            const { rows: [meta] } = await tx.query<{ sticky: boolean }>(
-              `SELECT sticky FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3 AND kind='value'`,
-              [tx.learner, source.id, source.rev],
-            );
-            const text = pickMinefieldText(noteFact.value, ['text', 'markdown', 'title']);
-            if (!meta?.sticky || !text) return undefined;
-            const raw = noteFact.value as Record<string, unknown>;
-            return {
-              ref: noteFact.ref, text, sticky: true, purpose: noteFact.purpose, accessEpoch: noteFact.accessEpoch,
-              createdAt: deterministicMinefieldCreatedAt(raw),
-              ...(raw.source !== undefined ? { source: raw.source as Exclude<ThoughtPinNoteSnapshot['source'], undefined> } : {}),
-            };
-          },
-        },
-        { conceptId, concept: { id: conceptId, rev, accessEpoch }, edgeIds: explainsEdges, gate: { kind: 'explicit-l0', authorization } },
-      ),
-  });
+      for (const pin of pins) thoughtPins.push({ id: pin.ref.id, rev: pin.ref.rev, note: pin.text });
+    } catch (error) {
+      if (!isTextbookPulseUnavailable(error)) throw error;
+    }
+  }
+  const mistakeCrystals = topConcepts.length
+    ? await readMistakeCrystals(tx, fact => fact.ref.learner === tx.learner, topConcepts)
+        .then(({ crystals }) => crystals.map(({ fact, value }) => ({
+          id: fact.ref.id, conceptId: value.conceptId, rule: value.rule, sourceCount: value.sourceRefs.length,
+        })))
+        .catch(err => (isTextbookPulseUnavailable(err) ? [] : Promise.reject(err)))
+    : [];
+  return projectTextbookMinefield({ page, masteryPulse, conceptTitles, thoughtPins, mistakeCrystals });
 }
 
 export function openTextbook(

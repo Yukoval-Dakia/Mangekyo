@@ -1,15 +1,22 @@
 import {
-  listLiveFactRows, readFactCommandBirth,
-  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
+  isFactUnavailable, listLiveFactRows, readFactCommandBirth,
+  type FactId, type FactSnapshot, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
+import { discoverPaperCapsules, verifyPaperCapsule } from '@mangekyo/module-content/views/paper-capsules';
 import {
   frozenWorkbookRevision, jsonContains, readActivitySubmissionBirth, type ActivityEvidenceReadScope,
 } from './evidence-read.ts';
-import { sameHelpRef, type HelpRef } from './help-exposure-values.ts';
+import { helpExposureType, sameHelpRef, type HelpPresentation, type HelpRef } from './help-exposure-values.ts';
 import { memoAsync, openFactOrNull, optionalRecord } from './validation.ts';
+import { posttestIssuanceType } from './views/retention-posttest.ts';
+import { workbookWitnessReader } from './workbook-backtrace-values.ts';
+import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from './workbook-presentation.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
-import { verifyWorkspaceEntryBasis, workspaceEntry, workspaceEntryType } from './workspace-values.ts';
+import {
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+  WorkbookSourceMismatch, type WorkbookPaper,
+} from './views/workbook-values.ts';
+import { verifyWorkspaceEntryBasis, workspaceEntry, workspaceEntryType, WorkspaceInputError } from './workspace-values.ts';
 
 export { memoAsync as memoWorkbookRead } from './validation.ts';
 export const localWorkbookCapsuleKinds = ['archetype', 'backtrace'] as const;
@@ -92,4 +99,71 @@ export async function verifyWorkbookQuestionPermit(
   return Boolean(await readFactCommandBirth(tx as unknown as ReadTransaction, id, {
     rev: 1, commandTypes: [recordWorkbookPresentationCommand], author: 'learner',
   }));
+}
+
+export async function resolveWorkbookMount(
+  tx: ActivityEvidenceReadScope, read: ReadContext, id: FactId, paperRev: number,
+  issuedMount: () => Promise<{ mount: BoundWorkbookMount; paper: WorkbookPaper }>,
+  attemptRef?: HelpRef,
+): Promise<{ mount: BoundWorkbookMount; paper: WorkbookPaper } | null> {
+  const surface = await read.fact(id, { mode: 'following' });
+  if (surface.type === posttestIssuanceType && !attemptRef) {
+    const bound = await issuedMount();
+    if (bound.mount.paper.rev === paperRev) return bound;
+  }
+  if (surface.type === workbookPaperType) {
+    if (!attemptRef && surface.ref.rev === paperRev) {
+      const paper = workbookPaper(surface.value);
+      await readFrozenWorkbookBank(read, paper);
+      return { mount: { paper: { id, rev: surface.ref.rev }, epoch: surface.accessEpoch }, paper };
+    }
+    if (attemptRef) {
+      const submitted = await read.fact(attemptRef.id, { mode: 'pinned', rev: attemptRef.rev });
+      if (submitted.type !== workbookAttemptType) return null;
+      const unavailable = (error: unknown) => isFactUnavailable(error) || error instanceof WorkbookSourceMismatch;
+      const mount = await historicalWorkbookMount(tx, id, submitted, read, unavailable);
+      if (mount?.paper.rev === paperRev) {
+        const paper = workbookAttempt(submitted.value).paper;
+        await readFrozenWorkbookBank(read, paper);
+        return { mount, paper };
+      }
+    }
+  }
+  return null;
+}
+
+export async function verifyWorkbookDisplayedOpening(
+  read: Pick<ReadContext, 'fact'>, openingId: FactId, presentation: HelpPresentation,
+): Promise<boolean> {
+  const opened = await read.fact(openingId, { mode: 'pinned', rev: 1 as Revision });
+  return opened.type === helpExposureType && sameWorkbookJson(opened.value, { ...presentation, kind: 'opened' });
+}
+
+export async function openWorkbookPaperCapsule(
+  learner: LearnerId, purpose: string, read: Pick<ReadContext, 'fact'>, question: HelpRef, edges: readonly FactId[],
+  kind: 'archetype' | 'external', requested: string | undefined,
+  seal: (binding: unknown) => string,
+  reopenLegacyQuestion: (reader: Pick<ReadContext, 'fact'>, ref: HelpRef) => Promise<(HelpRef & { accessEpoch: Tick }) | undefined>,
+) {
+  const isUnavailable = (error: unknown) =>
+    isFactUnavailable(error) || error instanceof WorkbookSourceMismatch || error instanceof WorkspaceInputError;
+  const access = {
+    learner, purpose, recipient: learner, read: withWorkbookWorkspaceBasis(read), isUnavailable,
+    reopenLegacyQuestion(this: { read: Pick<ReadContext, 'fact'> }, ref: HelpRef) { return reopenLegacyQuestion(this.read, ref); },
+  };
+  const [found] = await discoverPaperCapsules(access, question, edges, kind === 'external' ? 'external-block' : kind);
+  if (!found) return null;
+  const ref = seal(found.binding);
+  if (ref !== requested) return { ref };
+  const proof = workbookWitnessReader(read, { learner });
+  const matched = await verifyPaperCapsule(
+    { ...access, read: withWorkbookWorkspaceBasis(proof.read) }, found.binding,
+    found.binding.trail.map(step => step.edge.id), question,
+  );
+  if (!matched) return { ref };
+  const { id, rev } = found.binding.trail.at(-1)!.endpoint.sourceUse;
+  return {
+    ref,
+    card: { kind, text: matched.kind === 'external-block' ? matched.text : matched.title, content: { id, rev }, basis: proof.witnesses() },
+  };
 }

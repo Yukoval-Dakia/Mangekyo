@@ -17,13 +17,14 @@ export type PaperCapsuleBinding = {
   readonly question: KnowledgeSourceUse; readonly kind: CapsuleKind; readonly trail: Trail;
 };
 
+export type PaperCapsuleContent = { readonly kind: 'external-block'; readonly text: string } | { readonly kind: 'archetype'; readonly title: string };
+export type PaperCapsuleDiscovery = { readonly binding: PaperCapsuleBinding; readonly content: PaperCapsuleContent };
+
 export type PaperCapsuleAccess = {
   readonly learner: LearnerId; readonly purpose: string; readonly recipient: string;
   readonly read: AssetReadContext['read'];
   readonly reopenLegacyQuestion?: (ref: FrozenQuestionRef) => Promise<KnowledgeSourceUse | undefined>;
   readonly isUnavailable: (error: unknown) => boolean;
-  readonly seal: (binding: PaperCapsuleBinding) => Promise<string>;
-  readonly unseal: (ref: string) => Promise<PaperCapsuleBinding | null>;
 };
 
 function acceptedPaperEdge(question: KnowledgeSourceUse, edge: KnowledgeEdge) {
@@ -99,9 +100,10 @@ async function discover(access: PaperCapsuleAccess, sourceQuestionRef: FrozenQue
   }
 }
 
-/** Candidate IDs come from the host's authorized graph query. Only opaque handles leave discovery. */
-export const listPaperCapsules = async (access: PaperCapsuleAccess, sourceQuestionRef: FrozenQuestionRef, edgeIds: readonly FactId[], only?: CapsuleKind) =>
-  Promise.all((await discover(access, sourceQuestionRef, edgeIds, only)).map(async ({ binding }) => ({ kind: binding.kind, ref: await access.seal(binding) })));
+/** Candidate IDs come from the host's authorized graph query. */
+export const discoverPaperCapsules = (
+  access: PaperCapsuleAccess, sourceQuestionRef: FrozenQuestionRef, edgeIds: readonly FactId[], only?: CapsuleKind,
+): Promise<readonly PaperCapsuleDiscovery[]> => discover(access, sourceQuestionRef, edgeIds, only);
 
 const sameTrail = (left: Trail, right: Trail) =>
   left.length === right.length && left.every((step, i) => {
@@ -111,12 +113,11 @@ const sameTrail = (left: Trail, right: Trail) =>
       knowledgeUseKey(step.endpoint.sourceUse) === knowledgeUseKey(other.endpoint.sourceUse);
   });
 
-/** The host reopens the current issuance and supplies its frozen item ref and freshly authorized edge IDs. */
-export async function openPaperCapsule(
-  access: PaperCapsuleAccess, ref: string, edgeIds: readonly FactId[], expectedQuestionRef: FrozenQuestionRef,
-) {
-  const binding = await access.unseal(ref);
-  if (!binding || !expectedQuestionRef || binding.version !== 1 || binding.learner !== access.learner ||
+/** The host supplies the unsealed binding, frozen item ref, and freshly authorized edge IDs. */
+export async function verifyPaperCapsule(
+  access: PaperCapsuleAccess, binding: PaperCapsuleBinding, edgeIds: readonly FactId[], expectedQuestionRef: FrozenQuestionRef,
+): Promise<PaperCapsuleContent | undefined> {
+  if (!expectedQuestionRef || binding.version !== 1 || binding.learner !== access.learner ||
       binding.purpose !== access.purpose || binding.recipient !== access.recipient ||
       binding.question.id !== expectedQuestionRef.id || binding.question.rev !== expectedQuestionRef.rev) return;
   return (await discover(access, binding.question, edgeIds)).find(m => m.binding.kind === binding.kind &&

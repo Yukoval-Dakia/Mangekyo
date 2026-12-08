@@ -1,15 +1,20 @@
-import type { RetrievalTransaction } from './types.ts';
+import { recordRetrievalUseInDb } from '@mangekyo/kernel';
+import { asReadTx, type RetrievalTransaction } from './types.ts';
 
 type RetrievalScene = 'companion_turn' | 'classroom_prep' | 'today_plan';
 type Feedback = 'used' | 'unused' | 'hold' | 'forget' | 'posttest_positive' | 'posttest_negative';
 type Reference = { id: string; rev: number };
 
-export async function recordMemoryUtilization(tx: RetrievalTransaction, scene: RetrievalScene, eventSource: string, suggestions: readonly {
-  fact: Reference; feedback: Feedback;
-}[]) {
-  for (const { fact, feedback } of suggestions)
-    await tx.query('SELECT record_retrieval_use($1,$2,$3,$4,$5,$6,$7)',
-      [tx.learner, fact.id, fact.rev, eventSource, scene, feedback, eventSource]);
+export async function recordMemoryUtilization(
+  tx: RetrievalTransaction,
+  scene: RetrievalScene,
+  eventSource: string,
+  suggestions: readonly { fact: Reference; feedback: Feedback }[],
+) {
+  await recordRetrievalUseInDb(
+    asReadTx(tx),
+    suggestions.map(({ fact, feedback }) => ({ factId: fact.id, rev: fact.rev, eventSource, scene, feedback })),
+  );
 }
 
 type Keypoint = { factRef?: Reference; sourceRefs?: Reference[]; text?: string };

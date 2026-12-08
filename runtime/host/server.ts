@@ -14,7 +14,7 @@ import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../exec
 import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
 import { createPgDb } from '../../kernel/src/db/pg.ts';
 import {
-  attachPgNotificationListener, createAuthorizedFactReader, ExternalSourceTemporaryError, factId,
+  attachPgNotificationListener, createAuthorizedFactReader, ensureDatabaseSchema, ExternalSourceTemporaryError, factId,
   getDbNotificationBus, openDurableJobs, readAvailable, WORK_OUTBOX_CHANNEL,
 } from '../../kernel/src/host-api.ts';
 import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
@@ -61,6 +61,8 @@ import {
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
+import { sovereigntyRoutePack } from './research/routes.ts';
+import { openSovereigntyService } from './research/sovereignty.ts';
 import type { StudioJitCounter } from './companion/first-turn-jit.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
@@ -114,7 +116,7 @@ const pool = new pg.Pool({
 pool.on('error', error => console.error('[studio-pg] pool error', error.name));
 const db = createPgDb(pool, { schema });
 if (mode !== 'worker') {
-  await pool.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
+  await ensureDatabaseSchema(pool, schema);
   await applyKernelSchema(db);
   await ensureRoutedTodoTrigger(db);
   await prepareSessionEvents(db);
@@ -343,6 +345,7 @@ async function openWeb() {
       w5RoutePack(db, { pythonHost, hooks: studioHooks, ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}) }),
       openShadowAudio(db, [activity], studioHooks).routes,
       openMemorize(db, studioHooks).routes,
+      sovereigntyRoutePack(openSovereigntyService({ db, loadSettings, retentionComparison, learner, companion, hooks: studioHooks })),
       systemReleaseRoutePack(db),
     ],
     playbooks: openPlaybookEffectiveness(db, learner),

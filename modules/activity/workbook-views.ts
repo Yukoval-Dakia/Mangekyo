@@ -103,3 +103,40 @@ export async function projectWorkbookReview(
   }
   return result;
 }
+
+export function matchWorkbookMisconceptions<W>(
+  facts: readonly FactSnapshot[], submissionId: string, itemId: string,
+  subWitness: W, toWitness: (fact: FactSnapshot) => W,
+): { readonly ref: W; readonly stage: 'supported'; readonly basis: [W] }[] {
+  return facts.flatMap(mf => {
+    const refs = (mf.value as { evidence_refs?: unknown }).evidence_refs;
+    const matched = Array.isArray(refs) && refs.some(r =>
+      r && typeof r === 'object' && (r as { id?: unknown }).id === submissionId &&
+      (r as { anchor?: unknown }).anchor === itemId && (r as { direction?: unknown }).direction === 'support',
+    );
+    return matched ? [{ ref: toWitness(mf), stage: 'supported' as const, basis: [subWitness] as [W] }] : [];
+  });
+}
+
+export function formatWorkbookErrorCluster(
+  ref: string,
+  cluster: {
+    readonly count: number;
+    readonly anchors: readonly {
+      readonly submissionRef: { readonly id: string; readonly rev: number };
+      readonly itemId: string; readonly occurredAt: string; readonly activityRef: { readonly id: string };
+      readonly errorStage?: string; readonly divergenceSummary?: string;
+    }[];
+  },
+  paperTitles: ReadonlyMap<string, string>,
+) {
+  return {
+    ref, count: cluster.count,
+    anchors: cluster.anchors.map(anchor => ({
+      ref: `${anchor.submissionRef.id}:${anchor.submissionRef.rev}:${anchor.itemId}`,
+      occurredAt: anchor.occurredAt, sourceLabel: paperTitles.get(anchor.activityRef.id) ?? '历史练习',
+      ...(anchor.errorStage ? { errorStage: anchor.errorStage } : {}),
+      ...(anchor.divergenceSummary ? { divergenceSummary: anchor.divergenceSummary } : {}),
+    })),
+  };
+}

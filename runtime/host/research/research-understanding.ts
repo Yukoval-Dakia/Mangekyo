@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import {
-  commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, parseManifest, revalidateManifest,
-  stableId, type Db, type FactSnapshot, type Json, type ReadTransaction, type Revision, type Tick,
+  commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, listWorkRows, parseManifest,
+  readCommandsLog, readFactRevHistory, readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,
+  type Json, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/effects.ts';
@@ -38,11 +39,10 @@ import {
 import { textSlice } from '../core/reading.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { undoTextbookCommand } from '../knowledge/textbook.ts';
-import { completedCompanionTurns, listResearchForeground, readResearchWatermark } from './research-reads.ts';
+import { listCompletedCompanionTurns, listResearchForeground, readResearchWatermark } from './research-reads.ts';
 import { purposeAllows } from './research-shared.ts';
 import { currentResearchSettings, researchReader, whenAvailable } from './research-sources.ts';
 
-export { completedCompanionTurns };
 export const companionTeachingMethods = [methodName, confirmedTeachingMethod, learningToolsMethod];
 const FOREGROUND_LIMIT = 4;
 
@@ -159,27 +159,34 @@ async function openUnderstandingActivity(
   });
   const fact = await whenAvailable(() => createAuthorizedFactReader(tx, activePurpose, allows).fact(factId(id), { mode: 'following' }));
   if (!fact) return null;
-  const {
-    rows: [provenance],
-  } = await tx.query<{ author: string | null; born: Tick }>(
-    `
-    SELECT CASE WHEN origin.type=$4 THEN NULL ELSE last.author END AS author,f.created_tick::text AS born
-    FROM facts f JOIN LATERAL (
-      WITH RECURSIVE body AS (
-        SELECT rev,data,author,command_id FROM fact_revs WHERE (learner_id,fact_id,rev)=(f.learner_id,f.id,f.current_rev)
-        UNION ALL
-        SELECT previous.rev,previous.data,previous.author,previous.command_id FROM body
-        LEFT JOIN commands c ON (c.learner_id,c.id)=(f.learner_id,body.command_id)
-        JOIN fact_revs previous ON (previous.learner_id,previous.fact_id)=(f.learner_id,f.id)
-          AND previous.rev=CASE WHEN c.type=$4 THEN (c.input#>>'{input,priorRev}')::int ELSE body.rev-1 END
-        WHERE f.type=$3 AND previous.rev<body.rev AND previous.kind='value' AND previous.data=body.data
-      ) SELECT author,command_id FROM body ORDER BY rev LIMIT 1
-    ) last ON true
-    LEFT JOIN commands origin ON (origin.learner_id,origin.id)=(f.learner_id,last.command_id)
-    WHERE f.learner_id=$1 AND f.id=$2`,
-    [tx.learner, id, textbookPageType, undoTextbookCommand],
-  );
-  if (provenance?.author !== 'learner') return null;
+  const [factRow] = await readFactsWithRevs(tx, { ids: [id], includeRetracted: true, includeTombstoned: true, limit: 1 });
+  if (!factRow) return null;
+  const revs = await readFactRevHistory(tx, {
+    factIds: [id],
+    ...(factRow.type === textbookPageType ? {} : { rev: factRow.currentRev }),
+  });
+  const revByNum = new Map(revs.map(r => [r.rev, r]));
+  let cur = revByNum.get(factRow.currentRev);
+  if (!cur) return null;
+  const cmdIds = [...new Set(revs.map(r => r.commandId))];
+  const cmdById = new Map((cmdIds.length ? await readCommandsLog(tx, { ids: cmdIds }) : []).map(c => [c.id, c]));
+  if (factRow.type === textbookPageType) {
+    while (true) {
+      const cmd = cmdById.get(cur.commandId);
+      const cmdIn = cmd && (typeof cmd.input === 'string' ? JSON.parse(cmd.input) : cmd.input);
+      const prevRev =
+        cmd?.type === undoTextbookCommand
+          ? Number((cmdIn as { input?: { priorRev?: unknown } } | null)?.input?.priorRev)
+          : cur.rev - 1;
+      if (!Number.isInteger(prevRev) || prevRev >= cur.rev) break;
+      const prev = revByNum.get(prevRev);
+      if (!prev || prev.kind !== 'value' || !isDeepStrictEqual(prev.data, cur.data)) break;
+      cur = prev;
+    }
+  }
+  const origin = cmdById.get(cur.commandId);
+  const provenance = { author: origin?.type === undoTextbookCommand ? null : cur.author, born: factRow.createdTick };
+  if (provenance.author !== 'learner') return null;
   const ref = claimWitness(fact);
   const basis: WorkspaceWitness[] = [{ id: ref.id, rev: ref.rev, epoch: ref.accessEpoch, type: fact.type, mode: 'following' }];
   const track = (source: FactSnapshot, mode: 'following' | 'pinned' = 'following') => {
@@ -259,34 +266,69 @@ export async function discoverUnderstandingTodos(
   recipient?: WorkspaceSourceRecipient,
   budgetCap = 0,
 ) {
-  const { rows } = await tx.query<{ id: string; anchor: string | null }>(
-    `
-    SELECT f.id, item.anchor FROM facts f
-    JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-    CROSS JOIN LATERAL (SELECT NULL::text AS anchor UNION ALL
-      SELECT q->>'id' FROM jsonb_array_elements(r.data#>'{paper,questions}') q WHERE f.type=$8 AND q ? 'sourceQuestionRef') item
-    LEFT JOIN (${completedCompanionTurns}) done ON f.type=$7 AND done.id=f.id
-    WHERE f.learner_id=$1 AND f.type=ANY($4::text[]) AND f.retracted_rev IS NULL
-      AND f.purpose && ARRAY[$5,'all'] AND (f.type<>$7 OR
-        (done.id IS NOT NULL AND r.data->'allowBackgroundUnderstanding'='true'::jsonb AND $5=ANY(f.purpose)))
-      AND (GREATEST(f.changed_tick,done.effective_tick)>$6::bigint OR item.anchor IS NOT NULL AND EXISTS (
-        SELECT 1 FROM facts dep WHERE dep.learner_id=f.learner_id AND dep.changed_tick>$6::bigint
-          AND (dep.id=r.data->>'paperId' OR jsonb_path_exists(r.data,
-            '$.paper.questions[*].sourceQuestionRef.id ? (@ == $id)', jsonb_build_object('id',dep.id)))))
-      AND NOT EXISTS (SELECT 1 FROM work t WHERE t.family='todo' AND t.learner_id=f.learner_id
-        AND t.dedup_key='understanding:'||f.id||':'||CASE WHEN f.type=$7 THEN 1 ELSE f.current_rev END||COALESCE(':question:'||item.anchor,''))
-    ORDER BY GREATEST(f.changed_tick,done.effective_tick),f.id,item.anchor`,
-    [
-      tx.learner,
-      teachingSlotType,
-      companionTeachingMethods,
-      activityEvidenceTypes,
-      researchPurpose,
-      reviewed,
-      turnEvidenceType,
-      workbookAttemptType,
-    ],
+  const [factRows, doneList] = await Promise.all([
+    readFactsWithRevs(tx, { types: activityEvidenceTypes, includeTombstoned: true }),
+    listCompletedCompanionTurns(tx, teachingSlotType, companionTeachingMethods),
+  ]);
+  const doneById = new Map(doneList.map(d => [d.id, d.effectiveTick]));
+  const eligibleFacts = factRows.filter(f =>
+    (f.purpose.includes(researchPurpose) || f.purpose.includes('all')) &&
+    (f.type !== turnEvidenceType || (
+      doneById.has(f.id) &&
+      (f.data as { allowBackgroundUnderstanding?: unknown } | null)?.allowBackgroundUnderstanding === true &&
+      f.purpose.includes(researchPurpose)
+    )),
   );
+  const qsOf = (data: unknown) => {
+    const qs = (data as { paper?: { questions?: unknown } } | null)?.paper?.questions;
+    return Array.isArray(qs) ? qs.filter((q): q is Record<string, unknown> => Boolean(q && typeof q === 'object')) : [];
+  };
+  const depIds = new Set<string>();
+  for (const f of eligibleFacts) {
+    if (f.type !== workbookAttemptType) continue;
+    const pid = (f.data as { paperId?: unknown } | null)?.paperId;
+    if (typeof pid === 'string') depIds.add(pid);
+    for (const q of qsOf(f.data)) {
+      const qid = (q.sourceQuestionRef as { id?: unknown } | undefined)?.id;
+      if (typeof qid === 'string') depIds.add(qid);
+    }
+  }
+  const changedDeps = depIds.size
+    ? new Set<string>((await readFactsWithRevs(tx, {
+        ids: [...depIds], afterChangedTick: reviewed, includeRetracted: true, includeTombstoned: true,
+      })).map(d => d.id))
+    : new Set<string>();
+  const reviewedTick = BigInt(reviewed);
+  const candidates: { id: string; anchor: string | null; sortTick: bigint; dedupKey: string }[] = [];
+  for (const f of eligibleFacts) {
+    const doneTick = f.type === turnEvidenceType ? doneById.get(f.id) : undefined;
+    const changed = BigInt(f.changedTick);
+    const sortTick = doneTick !== undefined && BigInt(doneTick) > changed ? BigInt(doneTick) : changed;
+    const qs = f.type === workbookAttemptType ? qsOf(f.data) : [];
+    const pid = (f.data as { paperId?: unknown } | null)?.paperId;
+    const hasChangedDep = (typeof pid === 'string' && changedDeps.has(pid))
+      || qs.some(q => typeof (q.sourceQuestionRef as { id?: unknown } | undefined)?.id === 'string'
+        && changedDeps.has((q.sourceQuestionRef as { id: string }).id));
+    const anchors: (string | null)[] = [
+      null, ...qs.filter(q => Object.hasOwn(q, 'sourceQuestionRef')).map(q => (q.id == null ? null : String(q.id))),
+    ];
+    for (const anchor of anchors) {
+      if (sortTick <= reviewedTick && !(anchor !== null && hasChangedDep)) continue;
+      const revPart = f.type === turnEvidenceType ? 1 : f.currentRev;
+      const dedupKey = `understanding:${f.id}:${revPart}${anchor !== null ? `:question:${anchor}` : ''}`;
+      candidates.push({ id: f.id, anchor, sortTick, dedupKey });
+    }
+  }
+  const existingDedup = candidates.length
+    ? new Set((await listWorkRows(tx, { family: 'todo', dedupKeys: [...new Set(candidates.map(c => c.dedupKey))] })).map(w => w.dedupKey))
+    : new Set<string | null>();
+  const cmpAnchor = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
+  const rows = candidates
+    .filter(c => !existingDedup.has(c.dedupKey))
+    .sort((a, b) =>
+      a.sortTick !== b.sortTick ? (a.sortTick < b.sortTick ? -1 : 1)
+        : a.id !== b.id ? (a.id < b.id ? -1 : 1) : cmpAnchor(a.anchor, b.anchor),
+    );
   const todos: TodoSpec[] = [];
   for (const row of rows) {
     const source = await openUnderstandingActivity(tx, row.id, researchPurpose, recipient, row.anchor ?? undefined);
@@ -339,9 +381,7 @@ export async function eligibleExtraction(
     return null;
   if (
     source.kind === 'conversation' &&
-    (!source.quoteOnly ||
-      !(await tx.query(`${completedCompanionTurns} AND s.slot_key=$4`, [tx.learner, teachingSlotType, companionTeachingMethods, id]))
-        .rowCount)
+    (!source.quoteOnly || !(await listCompletedCompanionTurns(tx, teachingSlotType, companionTeachingMethods, id)).length)
   )
     return null;
   return source;
@@ -416,15 +456,18 @@ async function existingUnderstandings(tx: ReadTransaction, sourceId: string, rec
 }
 
 async function learnerGovernedSince(tx: ReadTransaction, tick: string, sourceId: string) {
-  const { rowCount } = await tx.query(
-    `
-    SELECT 1 FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
-    WHERE f.learner_id=$1 AND f.type=ANY($2::text[])
-      AND ((r.author='learner' AND f.changed_tick>$3::bigint) OR (f.type=$4 AND r.data#>>'{evidence_refs,0,id}'=$5))
-    LIMIT 1`,
-    [tx.learner, [claimType, memoryAssertionType, 'learner.preference'], tick, claimType, sourceId],
-  );
-  return Boolean(rowCount);
+  const rows = await readFactsWithRevs(tx, {
+    types: [claimType, memoryAssertionType, 'learner.preference'],
+    includeRetracted: true,
+    includeTombstoned: true,
+  });
+  const since = BigInt(tick);
+  return rows.some(row => {
+    if (row.author === 'learner' && BigInt(row.changedTick) > since) return true;
+    if (row.type !== claimType) return false;
+    const refs = (row.data as { evidence_refs?: unknown } | null)?.evidence_refs;
+    return Array.isArray(refs) && (refs[0] as { id?: unknown } | undefined)?.id === sourceId;
+  });
 }
 
 export function openUnderstandingExtraction(db: Db, companion: LoadedModule, transport: UnderstandingTransport | undefined) {
