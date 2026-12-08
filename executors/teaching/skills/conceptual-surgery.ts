@@ -16,12 +16,6 @@ const loadStatusLabel = (c: ModelCompetitionOutputV1) =>
 export const shouldActivateConceptualSurgery = (competition: ModelCompetitionOutputV1 | undefined): boolean =>
   Boolean(competition?.state === 'observed' && competition.competing_models.some(m => m.sprt_state === 'plausible' || m.sprt_state === 'dominant'));
 
-export const CONCEPTUAL_SURGERY_SKILL_PROMPT =
-  '安静概念手术（严格遵守安静证据铁律）：仅当系统已观测到反复出现的竞争旧直觉时才轻声切入。' +
-  '严禁为凑样本主动弹窗、发微探针或强推变式题；严禁居高临下重复讲知识点或把经典人类直觉污名化为「粗心/低级错误」。' +
-  '命中思想史经典直觉时，用 3 句「发明现场」（绝境→旧说→突破反例）先给旧直觉平反，再把去题面、零剧透的三元抑制锚' +
-  '「[诱饵线索] → [按住旧直觉] → [10 秒自检]」安静递给学习者。';
-
 export function composeConceptualSurgeryPrompt(input: ConceptualSurgeryInput): string | null {
   if (!shouldActivateConceptualSurgery(input.competition)) return null;
   const active = [...input.competition.competing_models]

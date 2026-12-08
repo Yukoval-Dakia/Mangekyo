@@ -62,9 +62,7 @@ export class ProviderTransportFailure extends LlmTransportError {
 }
 
 export class RouteCapabilityError extends LlmTransportError {
-  constructor(message: string) {
-    super('provider_configuration', message);
-  }
+  constructor(message: string) { super('provider_configuration', message); }
 }
 
 export function providerIdentifier(value: unknown, apiKey: string | undefined): string | undefined {
@@ -85,11 +83,6 @@ export function resolveDefaultTeachingProfile(env: NodeJS.ProcessEnv = process.e
 
 export const teachingProfile: Readonly<TeachingProfile> = resolveDefaultTeachingProfile();
 
-/**
- * Parse configurable model alias map from `MANGEKYO_MODEL_ALIASES`:
- * - JSON object: `{"canonical":["alias1","alias2"]}` or `{"alias":"canonical"}`
- * - Semicolon list: `canonical=alias1,alias2;other=alias3`
- */
 export function resolveModelAliases(raw: string | undefined = process.env.MANGEKYO_MODEL_ALIASES): ModelAliasMap {
   const map = new Map<string, Set<string>>();
   const add = (canonical: string, alias: string) => {
@@ -97,10 +90,7 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
     const a = alias.trim();
     if (!c || !a) return;
     let set = map.get(c);
-    if (!set) {
-      set = new Set();
-      map.set(c, set);
-    }
+    if (!set) map.set(c, (set = new Set()));
     set.add(a);
   };
   const trimmed = raw?.trim();
@@ -109,13 +99,9 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (isRecord(parsed)) {
-        for (const [key, value] of Object.entries(parsed)) {
-          if (typeof value === 'string') add(value, key);
-          else if (Array.isArray(value)) {
-            for (const entry of value) {
-              if (typeof entry === 'string') add(key, entry);
-            }
-          }
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string') add(v, k);
+          else if (Array.isArray(v)) v.forEach(e => { if (typeof e === 'string') add(k, e); });
         }
       }
     } catch { /* ignore malformed alias map */ }
@@ -123,9 +109,7 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
   }
   for (const segment of trimmed.split(';')) {
     const eq = segment.indexOf('=');
-    if (eq <= 0) continue;
-    const canonical = segment.slice(0, eq).trim();
-    for (const alias of segment.slice(eq + 1).split(',')) add(canonical, alias);
+    if (eq > 0) segment.slice(eq + 1).split(',').forEach(alias => add(segment.slice(0, eq), alias));
   }
   return map;
 }
@@ -168,11 +152,7 @@ export function checkProviderOutcome(result: object): void {
 
 export function providerEndpoint(provider: TeachingProvider): string {
   let url: URL;
-  try {
-    url = new URL(provider.baseUrl);
-  } catch {
-    throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。');
-  }
+  try { url = new URL(provider.baseUrl); } catch { throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。');
   }

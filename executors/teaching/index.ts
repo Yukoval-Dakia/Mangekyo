@@ -5,8 +5,9 @@ export {
   TeachingError, teachingProfile, profileFor, type TeachingErrorCode, type TeachingProfile, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 export {
-  composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode,
-  selectTeachingSkills, TEACHING_SKILLS, MAINTENANCE_ASSET_TEMPLATES,
+  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, composeCompanionSystemPrompt,
+  createTeachingSkillRegistry, DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, renderStudyMethodSkill,
+  resolveProactivityMode, selectTeachingSkills, TEACHING_SKILLS, MAINTENANCE_ASSET_TEMPLATES,
   type CompanionPromptInput, type MaintenanceAssetTemplate, type MaintenanceAssetTemplateId,
   type ProactivityMode, type TeachingCraftInferenceInput, type TeachingCraftSignals,
   type TeachingSkill, type TeachingSkillCategory, type TeachingSkillId, type TeachingSkillSelection, type TensionForkKind,

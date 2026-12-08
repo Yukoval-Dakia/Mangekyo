@@ -36,14 +36,11 @@ const cfgError = (message: string) => new LlmTransportError('provider_configurat
 function toolArguments(value: unknown): Record<string, unknown> {
   if (typeof value !== 'string') throw new Error('Invalid tool arguments');
   if (!value.trim()) return {};
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
-  } catch {
-    throw new Error('Invalid tool arguments');
-  }
-  if (!isRecord(parsed)) throw new Error('Invalid tool arguments');
-  return parsed;
+    const parsed: unknown = JSON.parse(value);
+    if (isRecord(parsed)) return parsed;
+  } catch { /* throw below */ }
+  throw new Error('Invalid tool arguments');
 }
 
 function userImageBlock(part: Record<string, unknown>): AnthropicBlock {
@@ -52,18 +49,13 @@ function userImageBlock(part: Record<string, unknown>): AnthropicBlock {
   const dataMatch = dataImageRe.exec(rawUrl);
   if (dataMatch) {
     const rawMedia = dataMatch[1]!.toLowerCase();
-    const mediaType = rawMedia === 'image/jpg' ? 'image/jpeg' : rawMedia;
     const data = dataMatch[2]!.replace(/\s+/g, '');
     if (!data) throw cfgError('教学模型图片数据为空。');
-    return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
+    return { type: 'image', source: { type: 'base64', media_type: rawMedia === 'image/jpg' ? 'image/jpeg' : rawMedia, data } };
   }
   if (rawUrl.toLowerCase().startsWith('data:')) throw cfgError('教学模型图片数据格式不支持或无效。');
   let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw cfgError('教学模型图片链接无效。');
-  }
+  try { parsed = new URL(rawUrl); } catch { throw cfgError('教学模型图片链接无效。'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw cfgError('Anthropic 协议仅支持 base64 data URL 或 HTTPS 图片链接。');
   }
@@ -181,7 +173,7 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
       const content = image?.mediaType === 'image/png' && typeof image.data === 'string'
         ? [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } }]
         : text;
-      push('user', [{ type: 'tool_result', tool_use_id: id, content }]);
+      push('user', [{ type: 'tool_result', tool_use_id: id, content, ...(message.is_error === true ? { is_error: true } : {}) }]);
       continue;
     }
     throw cfgError('教学模型消息角色无效。');
@@ -218,6 +210,13 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
         ...(cacheTtl !== undefined && idx === lastToolIdx ? { cache_control: cacheControl() } : {}),
       };
     });
+    const tc = body.tool_choice;
+    if (tc === 'auto') request.tool_choice = { type: 'auto' };
+    else if (tc === 'required') request.tool_choice = { type: 'any' };
+    else if (tc === 'none') request.tool_choice = { type: 'none' };
+    else if (isRecord(tc) && tc.type === 'function' && isRecord(tc.function) && typeof tc.function.name === 'string') {
+      request.tool_choice = { type: 'tool', name: tc.function.name };
+    }
   }
   const effort = body.reasoning_effort;
   if (effort !== undefined && effort !== 'default') {

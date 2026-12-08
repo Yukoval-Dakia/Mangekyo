@@ -1,6 +1,11 @@
 import { expect, it } from 'vitest';
-import { composeCompanionSystemPrompt, inferTeachingCraftSignals, renderStudyMethodSkill, resolveProactivityMode, runCompanionTurn, selectTeachingSkills, TEACHING_SKILLS } from './index.ts';
-import { buildCompanionTurnMessages } from './companion-tools.ts';
+import { prepareOpenAiCacheTopology } from '@mangekyo/executor-llm-transport';
+import {
+  composeCompanionSystemPrompt, DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals,
+  renderStudyMethodSkill, resolveProactivityMode, runCompanionTurn, selectTeachingSkills, TEACHING_SKILLS,
+} from './index.ts';
+import { buildCompanionSpecs, buildCompanionTurnMessages } from './companion-tools.ts';
+import { learningHostDefinitions } from './learning-tools.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages } from './first-turn-jit.ts';
 import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1, type ModelCompetitionOutputV1 } from '@mangekyo/kernel';
@@ -269,4 +274,53 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
     },
   );
   expect(feedback.message).toContain('复述完毕');
+});
+
+it('backs all 13 teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
+  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(13);
+  expect(DEFAULT_TEACHING_SKILL_REGISTRY.readSkill('master-teacher-craft').ok).toBe(true);
+  const rubric = DEFAULT_TEACHING_SKILL_REGISTRY.readResource('master-teacher-craft', 'references/first-30s-rubric.md');
+  expect(rubric.ok && rubric.content.includes('题眼（problemEye）')).toBe(true);
+  const anchorRef = DEFAULT_TEACHING_SKILL_REGISTRY.readResource('conceptual-surgery', 'references/inhibition-anchor.md');
+  expect(anchorRef.ok && anchorRef.content.includes('三元抑制锚')).toBe(true);
+
+  const mockLearningTools = {
+    definitions: learningHostDefinitions(false, ['tutoring']),
+    freezeDiscoveredTools: true,
+    execute: async () => ({ ok: true as const, data: {} }),
+    writes: () => [],
+    writeKeys: () => [],
+    preparePython: async () => ({ ok: true as const, values: [] }),
+    authorizeHandles: async () => ({ ok: true as const }),
+  };
+  const q1Msgs = buildCompanionTurnMessages('能不能换个角度打个比方，帮我理解电容？', [], undefined, { ...deps, learningTools: mockLearningTools }, false);
+  const q2Msgs = buildCompanionTurnMessages('这个知识点高考考纲考不考？', [], undefined, { ...deps, learningTools: mockLearningTools }, false);
+  const q3Msgs = buildCompanionTurnMessages('别展开，直接说结论。', [], undefined, { ...deps, learningTools: mockLearningTools }, false);
+
+  // Static system prefix (position 0) must be byte-for-byte identical across different regex triggers and hold <available_skills>
+  expect(q1Msgs[0]?.role === 'system' && q1Msgs[0].cache).toBe('static');
+  expect(q1Msgs[0]?.content).toContain('<available_skills>');
+  expect(q1Msgs[0]?.content).toBe(q2Msgs[0]?.content);
+  expect(q1Msgs[0]?.content).toBe(q3Msgs[0]?.content);
+  // Dynamic per-turn rhythm lives in cache: 'dynamic', never mutating the static prefix
+  expect(q3Msgs.some(m => m.role === 'system' && m.cache === 'dynamic' && m.content.includes('静默收敛'))).toBe(true);
+
+  const key1 = JSON.parse(prepareOpenAiCacheTopology(JSON.stringify({ model, messages: q1Msgs }), deps.provider)).prompt_cache_key;
+  const key2 = JSON.parse(prepareOpenAiCacheTopology(JSON.stringify({ model, messages: q2Msgs }), deps.provider)).prompt_cache_key;
+  const key3 = JSON.parse(prepareOpenAiCacheTopology(JSON.stringify({ model, messages: q3Msgs }), deps.provider)).prompt_cache_key;
+  expect(key1).toMatch(/^mgy:/);
+  expect(key2).toBe(key1);
+  expect(key3).toBe(key1);
+
+  const built = await buildCompanionSpecs({
+    provider: deps.provider,
+    runEffect: deps.runEffect,
+    learningTools: mockLearningTools,
+    connections: { closeAll: async () => {}, hasStatefulSession: () => false } as never,
+    getPrivateSources: () => [],
+    onResultMeta: () => {},
+  });
+  const specNames = built.specs.map(s => s.name);
+  expect(specNames).toContain('read_skill');
+  expect(specNames).toContain('read_skill_resource');
 });

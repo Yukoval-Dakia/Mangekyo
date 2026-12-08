@@ -219,4 +219,36 @@ describe('@mangekyo/executor-llm-transport', () => {
     );
     await expect(readProviderCompletion(quotaSse, {})).rejects.toThrow(/insufficient_quota/);
   });
+
+  it('preserves OpenAI reasoning_content and translates Anthropic tool_choice & tool_result.is_error', async () => {
+    const { readProviderCompletion } = await import('./provider-stream.ts');
+    const { anthropicRequestBody } = await import('./anthropic-provider.ts');
+    const streamedTools = new Response(
+      [
+        'data: {"id":"c2","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"先算合力"}}]}',
+        'data: {"id":"c2","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"calc","arguments":"{\\"x\\":1}"}}]},"finish_reason":"tool_calls"}]}',
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+    await expect(readProviderCompletion(streamedTools, { allowTools: true })).resolves.toMatchObject({
+      reasoningContent: '先算合力',
+      toolCalls: [{ id: 'tc1', function: { name: 'calc', arguments: '{"x":1}' } }],
+    });
+
+    const antBody = anthropicRequestBody({
+      model: 'claude-sonnet-5',
+      max_tokens: 512,
+      tools: [{ type: 'function', function: { name: 'emit_json', description: 'emit', parameters: { type: 'object', properties: {} } } }],
+      tool_choice: { type: 'function', function: { name: 'emit_json' } },
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'tu_1', type: 'function', function: { name: 'emit_json', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'tu_1', content: '{"ok":false}', is_error: true },
+      ],
+    });
+    expect(antBody.tool_choice).toEqual({ type: 'tool', name: 'emit_json' });
+    const toolUserMsg = (antBody.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>)[2];
+    expect(toolUserMsg?.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu_1', is_error: true });
+  });
 });

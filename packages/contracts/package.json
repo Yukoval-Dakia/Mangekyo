@@ -13,6 +13,8 @@
     "./pipeline": "./pipeline.ts",
     "./learner-context": "./learner-context.ts",
     "./faculty-flywheel": "./faculty-flywheel.ts",
-    "./answer-control": "./answer-control.ts"
+    "./answer-control": "./answer-control.ts",
+    "./skill-spec": "./skill-spec.ts",
+    "./agent-harness": "./agent-harness.ts"
   }
 }

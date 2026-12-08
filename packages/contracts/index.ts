@@ -7,3 +7,5 @@ export * from './micro-canvas-kit.ts';
 export * from './learner-context.ts';
 export type * from './faculty-flywheel.ts';
 export * from './answer-control.ts';
+export * from './skill-spec.ts';
+export * from './agent-harness.ts';

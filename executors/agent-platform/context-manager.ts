@@ -1,18 +1,27 @@
 /**
- * Pure token-window context management:
- * Stage 1 — Proportional Tool-Output Pruning outside `keepRecentTokens`.
- * Stage 2 — Overflow Auto-Compaction preserving system prompts, `tool_calls`/`tool` pairs,
- * and the recent tail verbatim.
+ * Token-window context management (ADR-0015):
+ * Committed Compaction Checkpoints keep normal rounds' KV-cache prefix invariant;
+ * pluggable LLM compactor falls back to structured deterministic summarization preserving goals, ULIDs, handles & errors.
  */
-import { isRecord } from '@mangekyo/kernel';
+import { buildDeterministicCompactionSummary, type CompactionCheckpoint } from '@mangekyo/contracts/agent-harness';
 import type { ModelCapabilities } from '@mangekyo/executor-llm-transport/discovery';
+import { isRecord } from '@mangekyo/kernel';
 
 export type ContextBudget = Readonly<{
   contextWindow: number; maxOutputTokens: number; reservedOutputTokens: number; usableInputTokens: number;
   autoCompactTokenLimit: number; historyTokenBudget: number; pruneTriggerTokens: number; keepRecentTokens: number;
 }>;
+export type ContextMessageLike = {
+  readonly role: 'system' | 'user' | 'assistant' | 'tool';
+  readonly content: string | readonly unknown[] | null;
+  readonly name?: string; readonly tool_call_id?: string; readonly tool_calls?: readonly unknown[];
+  readonly [key: string]: unknown;
+};
+export type ContextCompactor = (messages: readonly ContextMessageLike[], maxTokens: number) => Promise<string | null>;
+export type ManagedContextResult<T extends ContextMessageLike> = Readonly<{
+  messages: T[]; prunedToolMessages: number; compactedMessages: number; estimatedTokens: number; checkpoint?: CompactionCheckpoint;
+}>;
 
-/** Deterministic token estimator calibrated for mixed CJK + English + JSON/LaTeX. */
 export function estimateTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
@@ -39,21 +48,13 @@ export function computeContextBudget(capabilities?: Partial<ModelCapabilities>):
   };
 }
 
-export type ContextMessageLike = {
-  readonly role: 'system' | 'user' | 'assistant' | 'tool';
-  readonly content: string | readonly unknown[] | null;
-  readonly name?: string; readonly tool_call_id?: string; readonly tool_calls?: readonly unknown[];
-  readonly [key: string]: unknown;
-};
-
 function messageTokens(msg: ContextMessageLike): number {
   let tokens = 6;
   if (typeof msg.content === 'string') tokens += estimateTokens(msg.content);
   else if (Array.isArray(msg.content)) {
     for (const part of msg.content) {
       if (!isRecord(part)) continue;
-      if (typeof part.text === 'string') tokens += estimateTokens(part.text);
-      else if (part.type === 'image_url') tokens += 1024;
+      tokens += typeof part.text === 'string' ? estimateTokens(part.text) : part.type === 'image_url' ? 1024 : 0;
     }
   }
   if (Array.isArray(msg.tool_calls)) tokens += estimateTokens(JSON.stringify(msg.tool_calls));
@@ -62,16 +63,30 @@ function messageTokens(msg: ContextMessageLike): number {
 
 const sumTokens = (msgs: readonly ContextMessageLike[]) => msgs.reduce((sum, m) => sum + messageTokens(m), 0);
 const toolCompactStub = (label: string, len: number) => `[较早工具输出已折叠 · ${label} · 原约 ${len} 字；如需细节可重新调用读取]`;
-const oneLineExcerpt = (text: string, maxChars: number) => {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`;
-};
+
+function headEndOf(messages: readonly ContextMessageLike[]): number {
+  let i = 0;
+  while (i < messages.length && messages[i]!.role === 'system') i += 1;
+  return i;
+}
+
+function findKeepFrom(messages: readonly ContextMessageLike[], start: number, keepRecentTokens: number): number {
+  let kept = 0, keepFrom = messages.length;
+  for (let i = messages.length - 1; i >= start; i -= 1) {
+    const t = messageTokens(messages[i]!);
+    if (keepFrom < messages.length && kept + t > keepRecentTokens) break;
+    kept += t;
+    keepFrom = i;
+  }
+  while (keepFrom > start && messages[keepFrom]!.role === 'tool') keepFrom -= 1;
+  return keepFrom;
+}
 
 function truncateToolContent(text: string, label: string, maxTokens: number): string {
-  const tinyStub = '[已折叠]', shortStub = `[已折叠 · ${label} · ${text.length}字]`, compactStub = toolCompactStub(label, text.length);
-  if (maxTokens <= 16 || maxTokens < estimateTokens(shortStub)) return tinyStub;
-  if (maxTokens < estimateTokens(compactStub)) return shortStub;
-  if (maxTokens <= estimateTokens(compactStub) + 8) return compactStub;
+  const tiny = '[已折叠]', short = `[已折叠 · ${label} · ${text.length}字]`, compact = toolCompactStub(label, text.length);
+  if (maxTokens <= 16 || maxTokens < estimateTokens(short)) return tiny;
+  if (maxTokens < estimateTokens(compact)) return short;
+  if (maxTokens <= estimateTokens(compact) + 8) return compact;
   const header = `[工具输出过长已截断 · ${label} · 原约 ${text.length} 字]\n`;
   let keepChars = Math.max(40, Math.floor(maxTokens * 2.5));
   for (let attempt = 0; attempt < 12; attempt += 1) {
@@ -82,12 +97,80 @@ function truncateToolContent(text: string, label: string, maxTokens: number): st
     if (keepChars <= 40) break;
     keepChars = Math.max(40, Math.floor(keepChars * 0.65));
   }
-  return estimateTokens(compactStub) <= maxTokens ? compactStub : estimateTokens(shortStub) <= maxTokens ? shortStub : tinyStub;
+  return estimateTokens(compact) <= maxTokens ? compact : estimateTokens(short) <= maxTokens ? short : tiny;
 }
 
-export type ManagedContextResult<T extends ContextMessageLike> = Readonly<{
-  messages: T[]; prunedToolMessages: number; compactedMessages: number; estimatedTokens: number;
-}>;
+function pruneOversizedTools<T extends ContextMessageLike>(working: T[], limit: number): { pruned: number; total: number } {
+  let pruned = 0, total = sumTokens(working);
+  if (total <= limit) return { pruned, total };
+  const indices: number[] = [];
+  let fixed = 0;
+  for (let i = 0; i < working.length; i += 1) {
+    const m = working[i]!;
+    if (m.role === 'tool' && typeof m.content === 'string' && estimateTokens(m.content) > 5) {
+      indices.push(i);
+      fixed += 6;
+    } else fixed += messageTokens(m);
+  }
+  if (indices.length > 0) {
+    const perTool = Math.max(0, Math.floor((limit - fixed) / indices.length));
+    for (const idx of indices) {
+      const msg = working[idx]!, content = msg.content as string;
+      if (estimateTokens(content) <= perTool) continue;
+      const next = truncateToolContent(content, typeof msg.name === 'string' && msg.name ? msg.name : 'tool', perTool);
+      if (next !== content) {
+        working[idx] = { ...msg, content: next };
+        pruned += 1;
+      }
+    }
+    total = sumTokens(working);
+  }
+  return { pruned, total };
+}
+
+export function applyCompactionCheckpoint<T extends ContextMessageLike>(
+  messages: readonly T[], checkpoint: CompactionCheckpoint | undefined,
+): T[] {
+  if (!checkpoint || checkpoint.compactedCount <= 0) return [...messages];
+  const headEnd = headEndOf(messages);
+  const cut = Math.min(messages.length, headEnd + checkpoint.compactedCount);
+  if (cut <= headEnd) return [...messages];
+  return [...messages.slice(0, headEnd), { role: 'user', content: checkpoint.summary } as unknown as T, ...messages.slice(cut)];
+}
+
+export async function manageCommittedContextWindow<T extends ContextMessageLike>(
+  messages: readonly T[],
+  options: { readonly capabilities?: Partial<ModelCapabilities>; readonly checkpoint?: CompactionCheckpoint; readonly round: number; readonly compactor?: ContextCompactor },
+): Promise<ManagedContextResult<T>> {
+  const budget = computeContextBudget(options.capabilities);
+  let working = applyCompactionCheckpoint(messages, options.checkpoint);
+  if (sumTokens(working) <= budget.autoCompactTokenLimit) {
+    return {
+      messages: working, prunedToolMessages: 0, compactedMessages: 0, estimatedTokens: sumTokens(working),
+      ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
+    };
+  }
+  const headEnd = headEndOf(messages);
+  const keepFromRaw = findKeepFrom(messages, headEnd, budget.keepRecentTokens);
+  let checkpoint = options.checkpoint;
+  let compactedMessages = 0;
+  if (keepFromRaw > headEnd + 1) {
+    const toFold = messages.slice(headEnd, keepFromRaw);
+    const maxSummaryTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sumTokens(messages.slice(0, headEnd))) * 0.25));
+    const llmText = options.compactor ? await options.compactor(toFold, maxSummaryTokens).catch(() => null) : null;
+    const summary = llmText?.trim()
+      ? `[上下文自动压缩摘要 · 已提交结构化检查点]\n${llmText.trim()}`
+      : buildDeterministicCompactionSummary(toFold, Math.max(80, Math.floor(maxSummaryTokens / 1.5)));
+    checkpoint = { compactedCount: keepFromRaw - headEnd, summary, committedAtRound: options.round, strategy: llmText?.trim() ? 'llm' : 'deterministic' };
+    working = applyCompactionCheckpoint(messages, checkpoint);
+    compactedMessages = toFold.length;
+  }
+  const trimmed = pruneOversizedTools(working, budget.autoCompactTokenLimit);
+  return {
+    messages: working, prunedToolMessages: trimmed.pruned, compactedMessages, estimatedTokens: trimmed.total,
+    ...(checkpoint ? { checkpoint } : {}),
+  };
+}
 
 export function manageAgentContextWindow<T extends ContextMessageLike>(
   messages: readonly T[], capabilities?: Partial<ModelCapabilities>,
@@ -100,84 +183,29 @@ export function manageAgentContextWindow<T extends ContextMessageLike>(
   let working: T[] = [...messages];
   let trailingToolStart = working.length;
   while (trailingToolStart > 0 && working[trailingToolStart - 1]!.role === 'tool') trailingToolStart -= 1;
-
-  let tailTokens = 0, protectFrom = working.length;
-  for (let i = working.length - 1; i >= 0; i -= 1) {
-    const msg = working[i]!, t = messageTokens(msg);
-    if (msg.role === 'system' || (msg.role === 'tool' && t > budget.keepRecentTokens) || tailTokens + t > budget.keepRecentTokens) break;
-    tailTokens += t;
-    protectFrom = i;
-  }
-
   let prunedToolMessages = 0;
-  const pruneLimit = Math.min(protectFrom, trailingToolStart);
-  for (let i = 0; i < pruneLimit; i += 1) {
+  for (let i = 0; i < Math.min(findKeepFrom(working, 0, budget.keepRecentTokens), trailingToolStart); i += 1) {
     const msg = working[i]!;
     if (msg.role !== 'tool' || typeof msg.content !== 'string' || estimateTokens(msg.content) <= 60) continue;
     const oldTokens = messageTokens(msg);
-    const label = typeof msg.name === 'string' && msg.name ? msg.name : 'tool';
-    working[i] = { ...msg, content: toolCompactStub(label, msg.content.length) };
+    working[i] = { ...msg, content: toolCompactStub(typeof msg.name === 'string' && msg.name ? msg.name : 'tool', msg.content.length) };
     total -= Math.max(0, oldTokens - messageTokens(working[i]!));
     prunedToolMessages += 1;
     if (total <= budget.pruneTriggerTokens) break;
   }
-  if (total <= budget.autoCompactTokenLimit) {
-    return { messages: working, prunedToolMessages, compactedMessages: 0, estimatedTokens: total };
-  }
-
-  let firstNonSystem = 0;
-  while (firstNonSystem < working.length && working[firstNonSystem]!.role === 'system') firstNonSystem += 1;
-  let keptTokens = 0, keepFrom = working.length;
-  for (let i = working.length - 1; i >= firstNonSystem; i -= 1) {
-    const t = messageTokens(working[i]!);
-    if (keepFrom < working.length && keptTokens + t > budget.keepRecentTokens) break;
-    keptTokens += t;
-    keepFrom = i;
-  }
-  while (keepFrom > firstNonSystem && working[keepFrom]!.role === 'tool') keepFrom -= 1;
-
+  if (total <= budget.autoCompactTokenLimit) return { messages: working, prunedToolMessages, compactedMessages: 0, estimatedTokens: total };
+  const headEnd = headEndOf(working), keepFrom = findKeepFrom(working, headEnd, budget.keepRecentTokens);
   let compactedMessages = 0;
-  if (keepFrom > firstNonSystem + 1) {
-    const compactSlice = working.slice(firstNonSystem, keepFrom);
-    const maxDigestTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sumTokens(working.slice(0, firstNonSystem))) * 0.25));
-    const digestLines: string[] = ['[上下文自动压缩摘要 · 较早回合已折叠，保留近期对话原文]'];
-    for (const m of compactSlice) {
-      const prefix = m.role === 'user' ? '- 问：' : m.role === 'assistant' ? '- 答：' : '';
-      if (prefix && typeof m.content === 'string' && m.content.trim()) {
-        const line = `${prefix}${oneLineExcerpt(m.content, 90)}`;
-        if (estimateTokens(`${digestLines.join('\n')}\n${line}`) > maxDigestTokens) break;
-        digestLines.push(line);
-      }
-      if (digestLines.length >= 20) break;
-    }
-    working = [...working.slice(0, firstNonSystem), { role: 'user', content: digestLines.join('\n') } as unknown as T, ...working.slice(keepFrom)];
-    compactedMessages = compactSlice.length;
-    total = sumTokens(working);
+  if (keepFrom > headEnd + 1) {
+    const slice = working.slice(headEnd, keepFrom);
+    const maxSummaryTokens = Math.max(48, Math.floor((budget.autoCompactTokenLimit - sumTokens(working.slice(0, headEnd))) * 0.25));
+    working = [
+      ...working.slice(0, headEnd),
+      { role: 'user', content: buildDeterministicCompactionSummary(slice, Math.max(80, Math.floor(maxSummaryTokens / 1.5))) } as unknown as T,
+      ...working.slice(keepFrom),
+    ];
+    compactedMessages = slice.length;
   }
-
-  if (total > budget.autoCompactTokenLimit) {
-    const oversizedIndices: number[] = [];
-    let fixedTokens = 0;
-    for (let i = 0; i < working.length; i += 1) {
-      const m = working[i]!;
-      if (m.role === 'tool' && typeof m.content === 'string' && estimateTokens(m.content) > 5) {
-        oversizedIndices.push(i);
-        fixedTokens += 6;
-      } else fixedTokens += messageTokens(m);
-    }
-    if (oversizedIndices.length > 0) {
-      const perToolTokens = Math.max(0, Math.floor((budget.autoCompactTokenLimit - fixedTokens) / oversizedIndices.length));
-      for (const idx of oversizedIndices) {
-        const msg = working[idx]!, content = msg.content as string;
-        if (estimateTokens(content) <= perToolTokens) continue;
-        const nextContent = truncateToolContent(content, typeof msg.name === 'string' && msg.name ? msg.name : 'tool', perToolTokens);
-        if (nextContent !== content) {
-          working[idx] = { ...msg, content: nextContent };
-          prunedToolMessages += 1;
-        }
-      }
-      total = sumTokens(working);
-    }
-  }
-  return { messages: working, prunedToolMessages, compactedMessages, estimatedTokens: total };
+  const trimmed = pruneOversizedTools(working, budget.autoCompactTokenLimit);
+  return { messages: working, prunedToolMessages: prunedToolMessages + trimmed.pruned, compactedMessages, estimatedTokens: trimmed.total };
 }

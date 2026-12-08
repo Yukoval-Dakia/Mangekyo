@@ -659,7 +659,7 @@ export function buildLearningToolSpecs(
         : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return {
       name, description: def.function.description, parameters: def.function.parameters, access, discoverable,
-      journaled: false, label: toolDisplayLabel(name),
+      journaled: false, validateArgs: false, label: toolDisplayLabel(name),
       summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
       async execute(args, ctx) {
         const refs = name === 'save_page'
@@ -690,7 +690,7 @@ export function buildLearningToolSpecs(
   };
   const calcSpec: ToolSpec = {
     name: runCalculationDefinition.function.name, description: runCalculationDefinition.function.description,
-    parameters: runCalculationDefinition.function.parameters, access: 'serial', journaled: false,
+    parameters: runCalculationDefinition.function.parameters, access: 'serial', journaled: false, validateArgs: false,
     label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
       if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k)))
@@ -740,6 +740,7 @@ export function buildLearningToolSpecs(
     description: '按本轮句柄读取工具原始结果的一段。',
     access: 'read',
     journaled: false,
+    validateArgs: false,
     label: '展开工具结果',
     parameters: {
       type: 'object',

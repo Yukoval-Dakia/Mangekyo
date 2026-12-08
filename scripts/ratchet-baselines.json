@@ -48,14 +48,14 @@
       "plan": 8086
     },
     "executors": {
-      "agent-platform": 2645,
+      "agent-platform": 2642,
       "code-sandbox": 1001,
       "connectors": 2006,
       "document-extraction": 3482,
       "llm-transport": 3082,
       "memory-engine": 1757,
       "python-deriver": 968,
-      "teaching": 9649,
+      "teaching": 9642,
       "temporal": 1503
     }
   },
