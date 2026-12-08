@@ -11,6 +11,7 @@ import {
 import {
   buildFallbackPocketItems, ExamTaperCard, reconcilePocketCard, verbalizeRecapForTts, type ExamTaperCardData,
 } from './ExamTaperCard';
+import { fetchTodayPlanWithRecovery, sanitizeLastOpenedAt } from './today-plan';
 import { persistCommuteBookmark } from './TodayCommuteAudio';
 
 const quietData: ExamTaperCardData = {
@@ -156,5 +157,48 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
     const composerHtml = renderToStaticMarkup(createElement(SpeechDictationButton, { append: () => {}, disabled: false, send: null }));
     expect(composerHtml).toContain('companion-composer-bar');
     expect(composerHtml).toContain('开始口述（最长 60 秒）');
+  });
+
+  it('MAN-130: renders calm empty state with disabled print button when ExamTaperCard has no pocket topics', () => {
+    const emptyHtml = renderToStaticMarkup(createElement(ExamTaperCard, {
+      data: { ...quietData, pocketTopics: [], stableTopics: [] },
+    }));
+    expect(emptyHtml).toContain('近期暂无需要特别防雷的错因，安心休息即可。');
+    expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*>打印 A4 三折口袋卡<\/button>/);
+  });
+
+  it('MAN-130: sanitizes future lastOpenedAt and self-heals on HTTP 400 without bricking /today', async () => {
+    const nowMs = Date.parse('2026-12-08T15:30:00.000Z');
+    expect(sanitizeLastOpenedAt('2026-12-08T15:30:05.000Z', nowMs)).toBeNull();
+    expect(sanitizeLastOpenedAt('2026-12-08T16:30:00.000Z', nowMs)).toBeNull();
+    expect(sanitizeLastOpenedAt('invalid-date', nowMs)).toBeNull();
+    expect(sanitizeLastOpenedAt('2026-12-08T10:00:00.000Z', nowMs)).toBe('2026-12-08T10:00:00.000Z');
+
+    storage.set('mangekyo:today-last-open', '2026-12-08T15:30:05.000Z');
+    const seenUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('lastOpenedAt=')) {
+        return new Response(JSON.stringify({ error: '上次打开时间无效。' }), {
+          status: 400, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({
+        day: '2026-12-08', items: [], protectedItems: [], rules: [], alternatives: [], totalMinutes: 0,
+        openedAt: '2026-12-08T15:30:00.000Z',
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const params = new URLSearchParams({ mode: 'any', timeZone: 'Asia/Shanghai', lastOpenedAt: '2026-12-08T15:30:05.000Z' });
+    let cleared = false;
+    const plan = await fetchTodayPlanWithRecovery(params, new AbortController().signal, () => { cleared = true; });
+    expect(plan.day).toBe('2026-12-08');
+    expect(cleared).toBe(true);
+    expect(storage.has('mangekyo:today-last-open')).toBe(false);
+    expect(seenUrls).toHaveLength(2);
+    expect(seenUrls[0]).toContain('lastOpenedAt=');
+    expect(seenUrls[1]).not.toContain('lastOpenedAt=');
   });
 });

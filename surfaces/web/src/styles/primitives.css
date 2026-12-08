@@ -133,6 +133,7 @@
   transform: translateX(0); visibility: visible; pointer-events: auto;
   transition: transform var(--dur-expressive-spatial-default) var(--motion-expressive-spatial-default), visibility 0s linear 0s;
 }
+.m3-sheet[hidden] { display: none; }
 .m3-sheet-header {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: calc(16px + env(safe-area-inset-top)) 22px 16px; border-bottom: 1px solid var(--surface-card-ring);

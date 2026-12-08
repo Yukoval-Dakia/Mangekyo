@@ -22,8 +22,8 @@ export function todaySettings(params: URLSearchParams, now: string) {
   const timeZone = params.get('timeZone') ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'Asia/Shanghai';
   const clock = new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' });
   const previous = params.get('lastOpenedAt');
-  const lastOpenedAt = previous === null ? undefined : new Date(previous).toISOString();
-  if (lastOpenedAt && lastOpenedAt > now) throw new Error('上次打开时间无效。');
+  const parsed = previous ? tryOr(() => new Date(previous).toISOString()) : undefined;
+  const lastOpenedAt = parsed && Date.parse(parsed) > Date.parse(now) ? now : parsed;
   return { mode, timeZone, now, ...(lastOpenedAt ? { lastOpenedAt } : {}), dayOf: (at: string) => clock.format(new Date(at)) };
 }
 

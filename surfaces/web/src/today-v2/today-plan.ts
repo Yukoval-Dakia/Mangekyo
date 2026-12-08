@@ -126,6 +126,30 @@ export function useMemorizeOverview(enabled: boolean): Overview | undefined {
   return overview;
 }
 
+export function sanitizeLastOpenedAt(raw: string | null | undefined, nowMs = Date.now()): string | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms <= nowMs ? new Date(ms).toISOString() : null;
+}
+
+export async function fetchTodayPlanWithRecovery(
+  params: URLSearchParams,
+  signal: AbortSignal,
+  clearLastVisit?: () => void,
+): Promise<TodayPlanV2> {
+  try {
+    return await api<TodayPlanV2>('/today?' + params, { signal });
+  } catch (failure) {
+    if (signal.aborted || !(failure instanceof ApiError) || failure.status !== 400 || !params.has('lastOpenedAt')) {
+      throw failure;
+    }
+    params.delete('lastOpenedAt');
+    remember('today-last-open', null);
+    clearLastVisit?.();
+    return api<TodayPlanV2>('/today?' + params, { signal });
+  }
+}
+
 export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, timeZone: string, probeOptIn: boolean, reducedPressure: boolean) {
   const [plan, setPlan] = useState<TodayPlanV2 | null>(null);
   const [error, setError] = useState('');
@@ -175,7 +199,12 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     const controller = new AbortController();
     const params = todayParams(mode, duration);
     params.set('timeZone', timeZone);
-    if (lastVisitRef.current) params.set('lastOpenedAt', lastVisitRef.current);
+    const safeLastOpen = sanitizeLastOpenedAt(lastVisitRef.current);
+    if (safeLastOpen) params.set('lastOpenedAt', safeLastOpen);
+    else if (lastVisitRef.current) {
+      lastVisitRef.current = null;
+      remember('today-last-open', null);
+    }
     if (probeOptIn) params.set('probe', '1');
     if (reducedPressure) params.set('reducedPressure', '1');
     if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
@@ -196,7 +225,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     }
     setLoading(true);
     setError('');
-    void api<TodayPlanV2>('/today?' + params, { signal: controller.signal })
+    void fetchTodayPlanWithRecovery(params, controller.signal, () => { lastVisitRef.current = null; })
       .then(value => {
         if (controller.signal.aborted) return;
         if (!isValidTodayPlan(value)) throw new Error('今日安排回执不完整。');

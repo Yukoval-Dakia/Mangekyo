@@ -148,5 +148,7 @@
   @media (max-width: 600px) {
     .mn-keypoint { flex-direction: column; }
     .mn-cal-row { grid-template-columns: minmax(0, 1fr); }
+    .mn .m3-connected-group { display: flex; flex-wrap: wrap; overflow-x: visible; gap: 6px; }
+    .mn .m3-connected-item { border-radius: var(--shape-full); white-space: normal; }
   }
 }
