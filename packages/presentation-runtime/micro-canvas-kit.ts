@@ -1,5 +1,5 @@
 // Pure ES2024 zero-dependency GenUI 3.5 visual kit for `/sandbox/micro-canvas` and neutral capability docs.
-// Shared across `packages/contracts`, `runtime/host`, `surfaces/web`, and `executors/teaching`.
+// Shared across `packages/presentation-runtime`, `runtime/host`, `surfaces/web`, and `executors/teaching`.
 
 export const MICRO_CANVAS_KIT_CSS = [
   '*, *::before, *::after { box-sizing: border-box; }',

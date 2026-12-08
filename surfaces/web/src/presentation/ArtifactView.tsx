@@ -3,7 +3,7 @@ import {
   interpolateReactiveText, isRecord, type Answer, type ArtifactAction, type ArtifactVisualMode,
   type Interaction, type InteractiveArtifact, type InteractiveNodeV2, type MangekyoBridge,
   type PivotActionsNodeV2, type ViewNode,
-} from '@mangekyo/contracts/presentation';
+} from '@mangekyo/presentation-runtime';
 import {
   artifactNodes, compileArtifact, operationLocks,
   type ArtifactIntentV1, type ArtifactMount, type HostStateV1,

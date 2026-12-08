@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Artifact, GraphNodeV2, InteractiveArtifactV2, MangekyoBridge } from '@mangekyo/contracts/presentation';
-import { validateArtifact } from '@mangekyo/contracts/presentation';
+import { validateArtifact } from '@mangekyo/presentation-runtime';
 import type { Session } from '../api.ts';
 import { parseActivityEvent, upsertArtifactPreview } from '../stream-delta.ts';
 import { assessmentMessage, decodeAssessment, sameAssessment } from './artifact-assessment.ts';

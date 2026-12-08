@@ -11,6 +11,7 @@ FROM base AS deps
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY kernel/package.json kernel/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/presentation-runtime/package.json packages/presentation-runtime/package.json
 COPY modules/activity/package.json modules/activity/package.json
 COPY modules/capture/package.json modules/capture/package.json
 COPY modules/companion/package.json modules/companion/package.json

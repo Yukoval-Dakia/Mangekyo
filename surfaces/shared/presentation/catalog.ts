@@ -1,8 +1,4 @@
 export {
-  artifactSchema,
-  presentationCatalog,
-  type Artifact,
-  type CompareNode,
-  type Drawing,
-  type ViewNode,
-} from '../../../kernel/src/presentation-contract.ts';
+  artifactSchema, type Artifact, type CompareNode, type Drawing, type ViewNode,
+} from '../../../packages/contracts/presentation.ts';
+export { presentationCatalog } from '../../../packages/presentation-runtime/index.ts';

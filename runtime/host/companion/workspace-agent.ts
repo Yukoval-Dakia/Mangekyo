@@ -15,7 +15,7 @@ import {
   isKernelErrorKind, readable, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
   type Json, type LearnerHost, type Manifest, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
-import { validateInteractiveArtifactV1 } from '../../../kernel/src/presentation-contract.ts';
+import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';
 import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';

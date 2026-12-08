@@ -1,4 +1,4 @@
-import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/contracts/presentation';
+import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import type { FactId, JsonObject, Revision, Tick } from '@mangekyo/kernel';
 import { applyTextbookEdit, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {

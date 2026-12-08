@@ -1,4 +1,4 @@
-import { extractStreamingArtifactPreview, type InteractiveArtifactV2 } from '@mangekyo/contracts/presentation';
+import { extractStreamingArtifactPreview, type InteractiveArtifactV2 } from '@mangekyo/presentation-runtime';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,

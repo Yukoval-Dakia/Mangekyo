@@ -1,4 +1,4 @@
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/contracts/micro-canvas-kit';
+import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
 import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';

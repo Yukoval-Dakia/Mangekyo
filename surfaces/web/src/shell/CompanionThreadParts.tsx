@@ -1,4 +1,4 @@
-import { splitInterleavedTurn, type InterleavedArtifactRef } from '@mangekyo/contracts/presentation';
+import { splitInterleavedTurn, type InterleavedArtifactRef } from '@mangekyo/presentation-runtime';
 import { memo, useContext, useMemo, type ReactNode } from 'react';
 import { isCarePauseTurn, type Turn } from '../api';
 import type { useConversation } from '../conversation';

@@ -8,7 +8,8 @@
     "@mangekyo/module-capture": "workspace:*",
     "@mangekyo/module-content": "workspace:*",
     "@mangekyo/module-learner": "workspace:*",
-    "@mangekyo/module-plan": "workspace:*"
+    "@mangekyo/module-plan": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*"
   },
   "exports": {
     ".": "./module.ts",

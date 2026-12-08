@@ -1,5 +1,4 @@
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/contracts/micro-canvas-kit';
-import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/contracts/presentation';
+import { GENUI_CAPABILITY_REFERENCE, normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import { cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';

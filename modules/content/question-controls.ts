@@ -1,4 +1,5 @@
-import { normalizeArtifact, verifyArtifactSecurityAndBindings, type Json, type JsonObject } from '@mangekyo/kernel';
+import type { Json, JsonObject } from '@mangekyo/kernel';
+import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import type { AnswerSlot } from './views/assessment.ts';
 import { isPlainObject } from './views/parse.ts';
 

@@ -5,7 +5,7 @@ export default defineConfig({
     ...(!process.env.CI && { maxWorkers: 2 }),
     include: [
       'kernel/src/**/*.test.ts',
-      'packages/contracts/**/*.test.ts',
+      'packages/**/*.test.ts',
       'modules/**/*.test.ts',
       'executors/**/*.test.ts',
       'ops/**/*.test.ts',

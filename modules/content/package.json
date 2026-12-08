@@ -44,6 +44,7 @@
   },
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",
-    "@mangekyo/kernel": "workspace:*"
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*"
   }
 }

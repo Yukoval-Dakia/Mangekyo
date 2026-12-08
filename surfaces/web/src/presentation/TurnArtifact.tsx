@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
-import { drawingStroke, isRecord, type PivotActionsNodeV2 } from '@mangekyo/contracts/presentation';
+import { drawingStroke, isRecord, type PivotActionsNodeV2 } from '@mangekyo/presentation-runtime';
 import { artifactRequiresSubmission } from '../../../shared/presentation/index.ts';
 import { ApiError } from '../api';
 import { ErrorBoundary } from '../ui/ErrorBoundary';

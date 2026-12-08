@@ -1,7 +1,5 @@
-import {
-  answerControlView, validateArtifact, type EffectRequest, type FactId, type GatherContext, type GatherInput,
-  type Json, type Outcome, type Revision,
-} from '@mangekyo/kernel';
+import { answerControlView, type EffectRequest, type FactId, type GatherContext, type GatherInput, type Json, type Outcome, type Revision } from '@mangekyo/kernel';
+import { validateArtifact } from '@mangekyo/presentation-runtime';
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionAsset, questionPrompt,
   type AssetReadContext, type Block, type QuestionAsset,

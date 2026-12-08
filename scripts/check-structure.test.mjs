@@ -269,6 +269,35 @@ describe('check-structure Gate v2', () => {
     });
     expect(impureContracts.ok).toBe(false);
     expect(impureContracts.violations.some(v => v.includes('packages/contracts must be zero-dependency'))).toBe(true);
+
+    const validRuntime = await check({
+      'packages/contracts/package.json': '{"name":"@mangekyo/contracts"}',
+      'packages/contracts/presentation.ts': 'export type Artifact = { id: string };',
+      'packages/presentation-runtime/package.json': '{"name":"@mangekyo/presentation-runtime"}',
+      'packages/presentation-runtime/index.ts': "import type { Artifact } from '@mangekyo/contracts/presentation';\nexport const check = (a: Artifact) => a.id;",
+      'modules/demo/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const m = check;",
+      'executors/demo/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const e = check;",
+      'runtime/host/core/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const r = check;",
+      'surfaces/shared/a.ts': "import { check } from '../../packages/presentation-runtime/index.ts';\nexport const s = check;",
+      'surfaces/web/src/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const w = check;",
+    });
+    expect(validRuntime.ok).toBe(true);
+    expect(validRuntime.stats.presentationRuntimeFiles).toBe(1);
+
+    const impureRuntime = await check({
+      'packages/presentation-runtime/package.json': '{"name":"@mangekyo/presentation-runtime"}',
+      'packages/presentation-runtime/bad.ts': "import { factId } from '@mangekyo/kernel';\nexport { factId };",
+    });
+    expect(impureRuntime.ok).toBe(false);
+    expect(impureRuntime.violations.some(v => v.includes('packages/presentation-runtime may only depend on'))).toBe(true);
+
+    const kernelDependsRuntime = await check({
+      'packages/presentation-runtime/package.json': '{"name":"@mangekyo/presentation-runtime"}',
+      'packages/presentation-runtime/index.ts': 'export const x = 1;',
+      'kernel/src/bad.ts': "import { x } from '@mangekyo/presentation-runtime';\nexport { x };",
+    });
+    expect(kernelDependsRuntime.ok).toBe(false);
+    expect(kernelDependsRuntime.violations.some(v => v.includes('kernel must not depend on'))).toBe(true);
   });
 
   it('enforces MAN-22 No-Orphan Wiring across commands, derivers, tools, and all runtime/**/*.ts routes', async () => {

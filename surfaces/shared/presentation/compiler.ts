@@ -1,17 +1,10 @@
 // Forgiving GenUI 2.0 compiler, Epiphany Contract normalizer, 1-round self-heal diagnostics,
 // and unified MangekyoBridge postMessage protocol validation.
 import {
-  MICRO_CANVAS_CSP,
-  normalizeArtifact,
-  verifyArtifactSecurityAndBindings,
-  type ArtifactVisualMode,
-  type InteractiveArtifact,
-  type InteractiveArtifactV2,
-  type InteractiveNodeV2,
-  type InteractiveSectionV2,
-  type PlotNodeV2,
-  type SemanticTone,
-} from '../../../kernel/src/presentation-contract.ts';
+  MICRO_CANVAS_CSP, type ArtifactVisualMode, type InteractiveArtifact, type InteractiveArtifactV2,
+  type InteractiveNodeV2, type InteractiveSectionV2, type PlotNodeV2, type SemanticTone,
+} from '../../../packages/contracts/presentation.ts';
+import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '../../../packages/presentation-runtime/normalize.ts';
 import { isRecord } from './schema.ts';
 
 export type SelfHealHint = {
@@ -620,8 +613,8 @@ export function artifactRequiresSubmission(view: InteractiveArtifact): boolean {
 
 export function artifactNodes(
   view: InteractiveArtifact,
-): readonly (import('../../../kernel/src/presentation-contract.ts').ViewNode | InteractiveNodeV2)[] {
-  const out: (import('../../../kernel/src/presentation-contract.ts').ViewNode | InteractiveNodeV2)[] = [];
+): readonly (import('../../../packages/contracts/presentation.ts').ViewNode | InteractiveNodeV2)[] {
+  const out: (import('../../../packages/contracts/presentation.ts').ViewNode | InteractiveNodeV2)[] = [];
   for (const section of view.sections) {
     for (const node of section.nodes) out.push(node);
   }

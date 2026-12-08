@@ -10,6 +10,7 @@
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*",
     "katex": "^0.16.47",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

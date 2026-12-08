@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { factId, type CommandId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { factId, type CommandId, type FactId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import type { CommandReceipt, JsonObject } from '../../../kernel/src/declarations/types.ts';
 import {
   compileArtifact,
@@ -13,7 +13,6 @@ import {
   type InteractiveNodeV2,
   type ViewNode,
 } from './index.ts';
-import { assessmentSubmission, type AssessmentRelease } from '../../../modules/activity/views/assessment-values.ts';
 import { isRecord } from './schema.ts';
 import { exerciseView, operationLocks, type HostStateV1 } from './mount.ts';
 
@@ -392,13 +391,37 @@ export async function handleArtifactIntent(
   return { ok: true as const, kind: 'command-done' as const, commandId: key.commandId };
 }
 
+type SubmissionReleaseRef = { readonly id: FactId; readonly rev: Revision };
+type SyntheticSubmissionRelease = {
+  readonly releaseRef: SubmissionReleaseRef;
+  readonly items: readonly {
+    readonly itemId: string;
+    readonly slots: readonly {
+      readonly slotId: string;
+      readonly schemaVersion: string;
+      readonly fields: readonly { readonly path: string; readonly kind: 'structured' }[];
+    }[];
+  }[];
+};
+type ReleaseLike = {
+  readonly releaseRef: SubmissionReleaseRef;
+  readonly items: readonly { readonly itemId: string; readonly slots: readonly { readonly slotId: string; readonly schemaVersion: string }[] }[];
+};
+
 // Exploration also records a structured handoff, using its original slot contract.
-export function projectArtifactSubmission(mountId: string, view: InteractiveArtifact, id: string, action: ArtifactAction, release?: AssessmentRelease) {
+export function projectArtifactSubmission<TRelease extends ReleaseLike, TSubmission>(
+  mountId: string,
+  view: InteractiveArtifact,
+  id: string,
+  action: ArtifactAction,
+  buildSubmission: (input: unknown, release: TRelease | SyntheticSubmissionRelease) => TSubmission,
+  release?: TRelease,
+): TSubmission | undefined {
   if (release) {
     const item = release.items[0]!;
     const slot = item.slots[0]!;
     const answer = action.answers[slot.slotId];
-    return assessmentSubmission({
+    return buildSubmission({
       releaseRef: release.releaseRef, submissionRef: { id, rev: 1 },
       answers: answer?.kind === 'selection' && answer.ids.length ? [{
         itemId: item.itemId, slotId: slot.slotId, schemaVersion: slot.schemaVersion, path: '',
@@ -406,7 +429,7 @@ export function projectArtifactSubmission(mountId: string, view: InteractiveArti
       }] : [],
     }, release);
   }
-  const releaseRef = { id: factId(mountId), rev: 1 as Revision };
+  const releaseRef: SubmissionReleaseRef = { id: factId(mountId), rev: 1 as Revision };
   const schemaVersion = 'artifact-v1';
   const itemId = action.nodeId;
   const declared = allNodes(view).find((n) => n.id === itemId);
@@ -416,7 +439,7 @@ export function projectArtifactSubmission(mountId: string, view: InteractiveArti
     schemaVersion,
     fields: [{ path: '', kind: 'structured' as const }],
   }));
-  return assessmentSubmission(
+  return buildSubmission(
     {
       releaseRef,
       submissionRef: { id, rev: 1 },

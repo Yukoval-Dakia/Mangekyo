@@ -26,6 +26,7 @@
     "@mangekyo/module-content": "workspace:*",
     "@mangekyo/module-learner": "workspace:*",
     "@mangekyo/module-plan": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*",
     "@mangekyo/python-deriver": "workspace:*",
     "@mangekyo/teaching": "workspace:*",
     "@mangekyo/temporal": "workspace:*",

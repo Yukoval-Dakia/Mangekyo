@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
-import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/contracts/micro-canvas-kit';
+import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { MangekyoBridge, MicroCanvasNodeV2 } from '@mangekyo/contracts/presentation';
 import { validateBridgeMessage } from '../../../shared/presentation/index.ts';
 
