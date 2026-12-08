@@ -199,7 +199,7 @@ type CompanionCiteState = {
 };
 
 function App() {
-  const [routeState, setRouteState] = useState(readRoute);
+  const [routeState, setRouteState] = useState(() => ({ ...readRoute(), seq: 0 }));
   const [legacyError, setLegacyError] = useState(false);
   const navigate = useCallback((href: string, replace = false) => {
     const target = new URL(href, location.origin);
@@ -207,12 +207,12 @@ function App() {
     const samePath = target.pathname === location.pathname;
     if (replace) history.replaceState(null, '', nextUrl);
     else if (!samePath || target.search !== location.search || target.hash !== location.hash) history.pushState(null, '', nextUrl);
-    setRouteState({ pathname: target.pathname, search: target.search });
+    setRouteState(prev => ({ pathname: target.pathname, search: target.search, seq: prev.seq + 1 }));
     if (!target.hash && !samePath) window.scrollTo(0, 0);
   }, []);
 
   useEffect(() => {
-    const handlePop = () => setRouteState(readRoute());
+    const handlePop = () => setRouteState(prev => ({ ...readRoute(), seq: prev.seq + 1 }));
     window.addEventListener('popstate', handlePop);
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
@@ -441,7 +441,9 @@ function App() {
       <p role="status">请从课堂选择要继续的课程。</p>
     );
   } else if (path === '/companion') {
-    content = <Companion key={surfaceKey} chats={chats} settings={settings.data} />;
+    content = (
+      <Companion key={surfaceKey} search={routeState.search} navSeq={routeState.seq} chats={chats} settings={settings.data} onNavigate={navigate} />
+    );
   } else if (path === '/me' || path === '/me/memory') {
     content = (
       <MeSurface
@@ -460,14 +462,9 @@ function App() {
     content = (
       <section className="tv2" aria-label="页面不存在">
         <header className="tv2-bar">
-          <div className="tv2-bar-title">
-            <h1>这个页面不存在</h1>
-            <span className="tv2-muted">地址可能已经变化。</span>
-          </div>
+          <div className="tv2-bar-title"><h1>这个页面不存在</h1><span className="tv2-muted">地址可能已经变化。</span></div>
         </header>
-        <div className="tv2-focus-actions">
-          <Button variant="filled" href="/today" onNavigate={navigate}>返回今天</Button>
-        </div>
+        <div className="tv2-focus-actions"><Button variant="filled" href="/today" onNavigate={navigate}>返回今天</Button></div>
       </section>
     );
   }
@@ -490,8 +487,7 @@ function App() {
         {dialog === 'textbook-access' && <TextbookAccessDialog onClose={close} onNavigate={navigate} />}
         {dialog === 'settings' && (
           <SettingsDialog
-            onOpenResearch={() => { close(); navigate('/me?section=models'); }}
-            onClose={close}
+            onOpenResearch={() => { close(); navigate('/me?section=models'); }} onClose={close}
             onSave={value => { settings.replace(value); setNotice('设置已保存。'); }}
           />
         )}
@@ -502,8 +498,7 @@ function App() {
           saved={id => {
             close();
             library.reload();
-            if (id) navigate(materialPath(id));
-            else setNotice('学习目标已保存。');
+            if (id) navigate(materialPath(id)); else setNotice('学习目标已保存。');
           }}
         />
       )}
@@ -512,8 +507,7 @@ function App() {
 }
 
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<ErrorBoundary scope="root"><App /></ErrorBoundary>,
-  );
+if (root) createRoot(root).render(<ErrorBoundary scope="root"><App /></ErrorBoundary>);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/offline-shell.js').catch(() => {});
 }

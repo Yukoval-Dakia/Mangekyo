@@ -12,56 +12,59 @@ import { chatPath, PageTitle, ReadState, useResource, type ChatLink, type Materi
 
 export { canSteerCompanionTurn, isTurnOnlySession, materialSections, providerDisplayName };
 
-type CompanionRouteProps = { settings: Settings | undefined; chats: Resource<ChatLink[]>; onOpenSettings?: (() => void) | undefined };
+type CompanionRouteProps = {
+  settings: Settings | undefined; chats: Resource<ChatLink[]>;
+  search?: string | undefined; navSeq?: number | undefined;
+  onNavigate?: ((href: string, replace?: boolean) => void) | undefined;
+  onOpenSettings?: (() => void) | undefined;
+};
+type RoomProps = CompanionRouteProps & { onNewChat: () => void };
 
-function LinkedChat({ id, ...rest }: CompanionRouteProps & { id: string }) {
+function LinkedChat({ id, onNewChat, ...rest }: RoomProps & { id: string }) {
   const record = useResource<Session>(sessionPath(id));
   if (!record.data) {
-    return (
-      <>
-        <PageTitle title="同伴" /><ReadState resource={record} />
-        <Button variant="text" href="/companion">开始新对话</Button>
-      </>
-    );
+    return <><PageTitle title="同伴" /><ReadState resource={record} /><Button variant="text" onClick={onNewChat}>开始新对话</Button></>;
   }
   if (record.data.id !== id) return <p role="alert">无法读取这次对话。</p>;
   if (!['companion', 'riding'].includes(record.data.caseId)) {
     return <><PageTitle title="学习课堂" /><a href={`/classroom?session=${encodeURIComponent(id)}`}>打开这次课堂记录</a></>;
   }
-  return <ChatRoom mode={record.data.caseId} initial={record.data} {...rest} />;
+  return <ChatRoom key={record.data.id} mode={record.data.caseId} initial={record.data} onNewChat={onNewChat} {...rest} />;
 }
 
-function MaterialChat({ id, prepare, ...rest }: CompanionRouteProps & { id: string; prepare: boolean }) {
+function MaterialChat({ id, prepare, ...rest }: RoomProps & { id: string; prepare: boolean }) {
   const source = useResource<Material>(`/materials/${encodeURIComponent(id)}/reading`);
   if (!source.data) return <><PageTitle title="读取材料" /><ReadState resource={source} /><a href="/materials">返回材料</a></>;
-  return <ChatRoom mode="companion" source={source.data} prepare={prepare} {...rest} />;
+  return <ChatRoom key={`material:${id}:${prepare}`} mode="companion" source={source.data} prepare={prepare} {...rest} />;
 }
 
-export function Companion(props: CompanionRouteProps) {
-  const [query] = useState(() => new URLSearchParams(typeof location !== 'undefined' ? location.search : ''));
+export function Companion({ search, navSeq = 0, onNavigate, ...props }: CompanionRouteProps) {
+  const [freshSeq, setFreshSeq] = useState(0);
+  const query = new URLSearchParams(search ?? (typeof location !== 'undefined' ? location.search : ''));
+  const startNewChat = useCallback(() => {
+    setFreshSeq(n => n + 1);
+    if (onNavigate) onNavigate('/companion');
+    else if (typeof location !== 'undefined') location.assign('/companion');
+  }, [onNavigate]);
+  const roomProps: RoomProps = { ...props, onNavigate, onNewChat: startNewChat };
   const id = query.get('session');
-  if (id) return <LinkedChat id={id} {...props} />;
+  if (id) return <LinkedChat key={id} id={id} {...roomProps} />;
   const materialId = query.get('material');
-  if (materialId) return <MaterialChat id={materialId} prepare={query.get('mode') === 'prepare'} {...props} />;
+  if (materialId) {
+    return <MaterialChat key={`${materialId}:${query.get('mode') ?? ''}`} id={materialId} prepare={query.get('mode') === 'prepare'} {...roomProps} />;
+  }
   const context = query.get('context');
-  if (context && findBuiltinPack(context)) return <ChatRoom mode="riding" {...props} />;
+  if (context && findBuiltinPack(context)) return <ChatRoom key={`riding:${context}:${freshSeq}`} mode="riding" {...roomProps} />;
   const entry = recordFromQuery(query);
   if (query.has('record') && !entry) {
-    return (
-      <>
-        <PageTitle title="同伴" /><p role="alert">记录链接已失效，请从原记录重新进入。</p>
-        <a href="/companion">开始普通对话</a>
-      </>
-    );
+    return <><PageTitle title="同伴" /><p role="alert">记录链接已失效，请从原记录重新进入。</p><Button variant="text" onClick={startNewChat}>开始普通对话</Button></>;
   }
-  return <ChatRoom mode="companion" entry={entry} {...props} />;
+  return <ChatRoom key={`new:${entry ? `${entry.kind}:${entry.id}` : 'companion'}:${freshSeq}:${navSeq}`} mode="companion" entry={entry} {...roomProps} />;
 }
 
 function ChatRoom({
-  mode, initial, chats, source, entry, settings, prepare = false, onOpenSettings,
-}: CompanionRouteProps & {
-  mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean;
-}) {
+  mode, initial, chats, source, entry, settings, prepare = false, onOpenSettings, onNavigate, onNewChat,
+}: RoomProps & { mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean }) {
   const [activeId, setActiveId] = useState<string | undefined>(initial?.id);
   const handleSessionCreated = useCallback((id: string) => {
     setActiveId(id);
@@ -72,14 +75,12 @@ function ChatRoom({
   return (
     <>
       <PageTitle title="同伴">
-        <div className="companion-title-actions">
-          <Button variant="tonal" href="/companion" icon={<Icon name="plus" />}>新对话</Button>
-        </div>
+        <div className="companion-title-actions"><Button variant="tonal" icon={<Icon name="plus" />} onClick={onNewChat}>新对话</Button></div>
       </PageTitle>
       <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
         <CompanionCorePane
           mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
-          prepare={prepare} entry={entry} onOpenSettings={onOpenSettings}
+          prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
           onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
         />
         {(historyList.length > 0 || !chats.data) && (
@@ -87,9 +88,7 @@ function ChatRoom({
             <div className="subhead"><h2>最近对话</h2></div>
             <ReadState resource={chats} />
             {historyList.map(c => (
-              <a href={chatPath(c.id)} key={c.id} aria-current={activeId === c.id ? 'page' : undefined}>
-                <Icon name="chat" /><span>{c.title}</span>
-              </a>
+              <a href={chatPath(c.id)} key={c.id} aria-current={activeId === c.id ? 'page' : undefined}><Icon name="chat" /><span>{c.title}</span></a>
             ))}
           </aside>
         )}

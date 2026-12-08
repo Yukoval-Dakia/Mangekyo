@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 
-import { canSteerCompanionTurn, isTurnOnlySession, materialSections, providerDisplayName } from './companion.tsx';
+import { canSteerCompanionTurn, Companion, isTurnOnlySession, materialSections, providerDisplayName } from './companion.tsx';
 import { playReadAloudChunk, ReadAloud, ReadAloudPurposeContext } from './classroom-voice.tsx';
 import { normalizeKnowledgeGraphResponse } from './knowledge-graph/normalize';
 import { FacultyDeskCard } from './me-v2/FacultyDeskCard.tsx';
@@ -117,4 +117,19 @@ it('renders AI-Native FacultyDeskCard without heavy creation forms', () => {
   expect(html).toContain('教学法实证本');
   expect(html).toContain('盲审草稿架');
   expect(html).not.toContain('<form');
+});
+
+it('renders Companion new-chat button as a live reset trigger and reacts to live search params', () => {
+  const chats = { data: [{ id: 's-old', title: '旧对话', caseId: 'companion' }], error: false, reload() {} };
+  const freshHtml = renderToStaticMarkup(
+    createElement(Companion, { search: '', navSeq: 1, settings, chats, onNavigate() {} }),
+  );
+  expect(freshHtml).toContain('<button');
+  expect(freshHtml).toContain('新对话');
+  expect(freshHtml).toContain('旧对话');
+
+  const linkedHtml = renderToStaticMarkup(
+    createElement(Companion, { search: '?session=s-old', navSeq: 2, settings, chats, onNavigate() {} }),
+  );
+  expect(linkedHtml).toContain('开始新对话');
 });
