@@ -45,7 +45,7 @@ type GardeningPlanResponse = {
 const YELLOW_LABELS: Record<CalmGardeningYellowKind, string> = {
   merge_duplicate_concepts: '重复概念合并',
   propose_emergency_card: '应急速查卡',
-  cleanup_dangling_reference: '断链引用清理',
+  cleanup_dangling_reference: '失效引用清理',
   propose_split_coarse_concept: '粗粒度概念拆分',
   retire_playbook: '策略卡退场',
 };
@@ -171,12 +171,12 @@ export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => 
       <div className="calm-gardening-head">
         <div>
           <h3>知识库整理建议{calmBadge > 0 ? ` · ${calmBadge}` : ''}</h3>
-          <p className="field-help">所有黄灯整理均需你主动确认，不会打扰学习节奏或自动删除你的原创内容。</p>
+          <p className="field-help">所有整理建议均需你主动确认，不会打扰学习节奏或自动删除你的原创内容。</p>
         </div>
         <Button variant="text" size="sm" disabled={loading} onClick={() => void load()}>刷新</Button>
       </div>
 
-      <div className="calm-gardening-kinds" role="list" aria-label="四类黄灯整理覆盖状态">
+      <div className="calm-gardening-kinds" role="list" aria-label="四类整理建议状态">
         {visibleKinds.map(kind => {
           const count = countsByKind.get(kind) ?? 0;
           return <Chip key={kind} tone={count > 0 ? 'amber' : 'sage'}>{YELLOW_LABELS[kind]} · {count > 0 ? `${count} 项待确认` : '已清爽'}</Chip>;
@@ -187,7 +187,7 @@ export function CalmGardeningPanel({ onChanged }: { readonly onChanged?: (() => 
       {error && <Banner tone="danger">{error}</Banner>}
       {loading && !plan && <p className="field-help" role="status">正在整理知识库建议…</p>}
       {!loading && yellow.length === 0 && (
-        <p className="field-help">当前没有需要确认的整理建议，重复概念、速查卡、断链与概念拆分均处于清爽状态。</p>
+        <p className="field-help">当前没有需要确认的整理建议，重复概念、速查卡、失效引用与概念拆分均处于清爽状态。</p>
       )}
 
       {yellow.length > 0 && (

@@ -90,7 +90,7 @@ export function PacketTriageView({ triageId, initialData }: {
               <div className="pt-chips">
                 <Chip tone={item.bucket === 'must_do' ? 'sage' : 'info'}>{item.bucket === 'must_do' ? '必做真骨头' : '可选加练'}</Chip>
                 {item.numberLabel && <Chip>{item.numberLabel}</Chip>}
-                {item.pageNumber && <Chip>P{item.pageNumber}</Chip>}
+                {item.pageNumber && <Chip>第 {item.pageNumber} 页</Chip>}
               </div>
               <Button size="sm" variant="text" disabled={busyId === item.id} onClick={() => void toggleItem(item.id, 'skip')}>先跳过</Button>
             </div>
@@ -128,7 +128,7 @@ export function PacketTriageView({ triageId, initialData }: {
         </div>
       </Disclosure>
       {data.reconciliation?.notationDiffs.length ? (
-        <Disclosure variant="card" summary={`多源口径对照：${data.reconciliation.chapterTitle}（${data.reconciliation.notationDiffs.length} 处冲突）`}>
+        <Disclosure variant="card" summary={`不同资料的说法对照：${data.reconciliation.chapterTitle}（${data.reconciliation.notationDiffs.length} 处冲突）`}>
           <div className="pt-stack">
             {data.reconciliation.notationDiffs.map(d => (
               <div key={d.term} className="pt-row"><strong>{d.term}</strong><span>{d.recommendedSymbol ?? '—'} · {d.recommendedDefinition}</span></div>
@@ -140,7 +140,7 @@ export function PacketTriageView({ triageId, initialData }: {
         <Disclosure variant="card" summary={`《阅读铺路单》${data.preflight.title}（零读前测验）`}>
           <div className="pt-stack">
             {data.preflight.skimRoute.map(s => <div key={s.sectionId} className="pt-row"><strong>{s.heading}</strong><span>{s.reason}</span></div>)}
-            {data.preflight.prereqMicroPatches.map(p => <div key={p.prereqId} className="pt-row"><strong>前置微补丁 · {p.label}</strong><span>{p.patch}</span></div>)}
+            {data.preflight.prereqMicroPatches.map(p => <div key={p.prereqId} className="pt-row"><strong>先修补读 · {p.label}</strong><span>{p.patch}</span></div>)}
           </div>
         </Disclosure>
       )}

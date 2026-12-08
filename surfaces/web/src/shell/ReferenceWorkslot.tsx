@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, readReadingAids, type ReadingAidAddress, type ReadingAidDetails, type ReadingAidSelection } from "../api";
+import { api, readReadingAids, sanitizeLearnerText, type ReadingAidAddress, type ReadingAidDetails, type ReadingAidSelection } from "../api";
 import { Icon } from "../icons";
 import { DialogHost } from "../ui";
 import { showUndoToast } from "../ui/UndoToast";
@@ -157,7 +157,7 @@ function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(hr
           <article key={item.ref} className="reference-preview">
             <header className="reference-preview-head">
               <strong>{item.title}</strong>
-              <span className="reference-rev">v{item.rev}{item.latestRev > item.rev ? ` · 最新 v${item.latestRev}` : ""}</span>
+              <span className="reference-rev">{item.latestRev > item.rev ? `版本 ${item.rev} · 已有更新（版本 ${item.latestRev}）` : `版本 ${item.rev}`}</span>
             </header>
             {comparison && <small>{comparison.conditions[idx]}</small>}
             <blockquote className="reference-passage"><mark>{item.quote}</mark></blockquote>
@@ -170,7 +170,7 @@ function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(hr
         <p className="field-help">
           {prerequisite.evidence.href
             ? <button type="button" className="text-button" onClick={() => navigate(prerequisite.evidence.href!)}>查看独立作答</button>
-            : "独立作答依据"} · v{prerequisite.evidence.rev} · {prerequisite.evidence.itemId}
+            : "独立作答依据"} · 第 {prerequisite.evidence.rev} 版
         </p>
       )}
     </>
@@ -208,7 +208,7 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
     return (
       <DialogHost
         open={open} variant="side" dockable onClose={back} showScrim={false} className="reference-workslot"
-        title={aid.mode === "comparison" ? "固定版本对读" : "先修补读"} ariaLabel="出处查阅工作位"
+        title={aid.mode === "comparison" ? "固定版本对读" : "先修补读"} ariaLabel="出处查阅面板"
         headerActions={<button type="button" className="m3-btn m3-btn--text" onClick={back}>回到原句</button>}
       >
         <ReadingAidBody key={JSON.stringify([aid.address, aid.refs])} aid={aid} navigate={(href) => onNavigateOriginal(href, back)} />
@@ -244,7 +244,7 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
   return (
     <DialogHost
       open={open} variant="side" dockable onClose={onClose} showScrim={false} className="reference-workslot"
-      title={request?.title?.trim() || "出处查阅"} ariaLabel="出处查阅工作位"
+      title={request?.title?.trim() || "出处查阅"} ariaLabel="出处查阅面板"
       headerActions={anchor ? <button type="button" className="m3-btn m3-btn--text" onClick={backToAnchor}>回到原处</button> : undefined}
     >
       {!result && !error && <p className="muted" role="status">正在读取出处…</p>}
@@ -259,7 +259,7 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
         <article className="reference-preview">
           <header className="reference-preview-head">
             <strong>{result.title}</strong>
-            <span className="reference-rev">v{result.pinnedRev ?? result.rev}</span>
+            <span className="reference-rev">版本 {result.pinnedRev ?? result.rev}</span>
             {result.spoilerProtected && <em className="dw-pill">未作答·防剧透</em>}
             {passage?.degraded && <em className="dw-pill">定位已降级</em>}
           </header>
@@ -272,8 +272,8 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
           ) : (
             result.summary && <p className="reference-summary">{result.summary}</p>
           )}
-          {passage?.degraded && passage.degradationReason && <p className="field-help">原文精确定位不可用：{passage.degradationReason}</p>}
-          {passage?.staleRevision && <p className="field-help">此引文锚定在旧版本{passage.latestRev ? `，最新为 v${passage.latestRev}` : ""}，文字可能已有修订。</p>}
+          {passage?.degraded && passage.degradationReason && <p className="field-help">原文精确定位不可用：{sanitizeLearnerText(passage.degradationReason) || '已改在最近的段落处定位'}</p>}
+          {passage?.staleRevision && <p className="field-help">此引文来自较早的版本，原文可能已有修订。</p>}
           <div className="reference-actions">
             <button type="button" className="tonal-button" onClick={openOriginal}>打开原件定位 ↗</button>
             {anchor && <button type="button" className="text-button" onClick={backToAnchor}>回到原处</button>}

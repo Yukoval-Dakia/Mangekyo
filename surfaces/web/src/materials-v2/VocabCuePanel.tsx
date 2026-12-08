@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { formatLearnerError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { useResource } from '../workspace';
@@ -117,7 +118,7 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
       else cue.reload();
       if (state === 'cleared') setSelected(null);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : '这次标记没有保存，请重试。');
+      setError(formatLearnerError(failure, '这次标记没有保存，请重试。'));
     } finally {
       setBusy(false);
     }

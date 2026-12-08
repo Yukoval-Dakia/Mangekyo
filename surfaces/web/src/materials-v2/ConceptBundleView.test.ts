@@ -153,7 +153,7 @@ describe('MAN-58 ConceptBundleView & buildConceptBundles', () => {
     expect(html).toContain('生成活教材');
     expect(html).toContain('抽题巩固');
     expect(html).toContain('开 10 分钟微课');
-    expect(html).toContain('引用到透镜');
+    expect(html).toContain('引用到同伴');
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toMatch(/数理仿真台|人文对读台|表达精评台|母工作台/);
   });

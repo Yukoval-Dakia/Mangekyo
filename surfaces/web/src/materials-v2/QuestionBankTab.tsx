@@ -1,6 +1,6 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin,
+  api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, formatLearnerError,
   listDurableJobs, requestId, submissionId, subscribeDurableJobEvents,
   type AuthoringUiError, type AuthorQuestionsResponse, type DurableJobRecord, type QuestionSelectionPlan,
 } from '../api';
@@ -47,7 +47,7 @@ const readServerMessage = (failure: unknown): string | undefined =>
 function describeCompoundGaps(gaps: readonly string[]): string {
   if (gaps.includes('question_unavailable')) return '部分小问当前不可读取或未获准教学授权。';
   if (gaps.some(g => g === 'draft' || g === 'needs_verification' || g === 'restricted')) return '部分小问尚未通过独立验收。';
-  return gaps.includes('duration_unestimated') ? '整组练习时长尚未估算完成。' : '题版校验未通过，请刷新后再试。';
+  return gaps.includes('duration_unestimated') ? '整组练习时长尚未估算完成。' : '题目信息校验未通过，请刷新后再试。';
 }
 
 const matchesQuery = (query: string, fields: readonly (string | null | undefined)[]): boolean =>
@@ -385,7 +385,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       }
     } catch (failure) {
       const fallback = onPracticeQuestion ? '暂时未能进入作答，请重试。' : '暂时未能开卷，请重试。';
-      setActionNotice(failure instanceof ApiError || (onPracticeQuestion && failure instanceof Error) ? failure.message : fallback);
+      setActionNotice(formatLearnerError(failure, fallback));
     } finally {
       busyRefs.current.practice = false;
       setBusyActionKey(null);
@@ -402,7 +402,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       if (citeTimerRef.current !== null) window.clearTimeout(citeTimerRef.current);
       citeTimerRef.current = window.setTimeout(() => setCitedKey(null), 2400);
     } catch (failure) {
-      setActionNotice(failure instanceof Error ? failure.message : '暂时未能引用到学习同伴。');
+      setActionNotice(formatLearnerError(failure, '暂时未能引用到学习同伴。'));
     }
   }, [navigateTo, onCiteToCompanion]);
 

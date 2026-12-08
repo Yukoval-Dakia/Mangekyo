@@ -12,10 +12,11 @@ import {
   generatePersonalTextbook,
   issueGraphQuickPaper,
   readReadingAids,
+  sanitizeLearnerText,
   submissionId,
   updateTodayGoalStatus,
 } from '../api.ts';
-import { attemptVerdictLabel, errorStageLabel, humanizeAgentStepLabel } from '../learning-labels.ts';
+import { attemptVerdictLabel, errorStageLabel, humanizeAgentStepLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
 import { isUlid, parseQuickPaperResponse, parseStructuredBankAnswerRows } from './safe-values.ts';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -111,6 +112,17 @@ describe('api transport core & helpers', () => {
     expect(formatLearnerError(new ApiError(409, '记录已变更'))).toBe('记录已变更');
   });
 
+  it('never leaks internal addresses, transport codes or raw JSON payloads to learners', () => {
+    expect(formatLearnerError(new Error('connect ECONNREFUSED http://host.docker.internal:8420/api'))).toContain('本机服务暂时连不上');
+    expect(formatLearnerError(new Error('UND_ERR_SOCKET'))).toContain('本机服务暂时连不上');
+    expect(formatLearnerError(new Error('connect ETIMEDOUT 127.0.0.1:3000'))).toBe('等待响应超时了，请稍后重试。');
+    expect(formatLearnerError(new ApiError(500, '请求失败：http://127.0.0.1:3000/api/settings 未响应')))
+      .not.toMatch(/https?:\/\/|127\.0\.0\.1|localhost|host\.docker/i);
+    expect(formatLearnerError(new Error('{"ok":false,"error":{"message":"boom"}}'))).toBe('操作暂时没有完成，请稍后重试。');
+    expect(formatLearnerError(new ApiError(500, '{"error":"boom"}'))).toBe('服务遇到了一点小问题，请稍后重试。');
+    expect(sanitizeLearnerText('失败 host.docker.internal:8420/api')).toBe('失败');
+  });
+
   it('rejects guarded POST without requestId and binds deletionWatermark when requestId is present', async () => {
     await expect(apiPost('/materials', { title: '讲义', text: '正文' })).rejects.toThrow('缺少提交标识');
 
@@ -200,7 +212,13 @@ describe('safe-values & learning-labels', () => {
     expect(errorStageLabel('modeling')).toBe('概念与建模');
     expect(errorStageLabel('unknown_slug')).toBe('其他失分环节');
     expect(attemptVerdictLabel('correct')).toBe('答对');
+    expect(recordKindLabel('note')).toBe('笔记');
+    expect(recordKindLabel('material')).toBe('材料');
+    expect(recordKindLabel('weird_internal_kind')).toBe('记录');
+    expect(relationLabel('references')).toBe('引用');
     expect(humanizeAgentStepLabel('vision-ocr')).toBe('正在识别试卷内容');
+    expect(humanizeAgentStepLabel('概念（1-hop）')).toBe('概念');
+    expect(humanizeAgentStepLabel('引用到透镜')).toBe('引用到同伴');
     expect(humanizeAgentStepLabel('step 01ARZ3NDEKTSV4RRFFQ69G5FAV')).toBe('step');
     expect(humanizeAgentStepLabel('internal_tool_slug')).toBe('同伴正在处理…');
   });
