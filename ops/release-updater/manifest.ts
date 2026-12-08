@@ -194,10 +194,12 @@ export async function resolveRunningRelease(env: NodeJS.ProcessEnv = process.env
   } catch { /* readonly fallback below */ }
   try {
     const meta = parseReleaseMeta(await readJson(path.join(releaseDir, 'release-meta.json')));
-    const build = env.MANGEKYO_COMMIT_SHA || env.MANGEKYO_BUILD_ID || 'local';
+    const build = env.MANGEKYO_COMMIT_SHA?.trim() || env.MANGEKYO_BUILD_ID?.trim() || 'local';
+    const builtAt = env.MANGEKYO_BUILT_AT?.trim() || null;
     return view({
       releaseId: `${meta.version}+${shortSha(build)}`, commitSha: build, version: meta.version, channel: meta.channel,
-      codename: meta.codename, title: meta.title, highlights: meta.highlights, fixes: meta.fixes, builtAt: null, minSchemaVersion: meta.minSchemaVersion,
+      codename: meta.codename, title: meta.title, highlights: meta.highlights, fixes: meta.fixes,
+      builtAt, minSchemaVersion: meta.minSchemaVersion,
     }, { managementMode: 'readonly', source: 'meta' });
   } catch {
     return view({ releaseId: 'unknown', commitSha: 'unknown', version: 'dev', channel: 'stable', codename: '', title: '', highlights: [], fixes: [],

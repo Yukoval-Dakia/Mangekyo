@@ -501,4 +501,47 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       ),
     ).rejects.toThrow('too_large');
   });
+
+  it('exposes X-Mangekyo-Web-Commit on HEAD /today when MANGEKYO_COMMIT_SHA is set', async () => {
+    const dist = mkdtempSync(join(tmpdir(), 'mangekyo-http-commit-'));
+    dirs.push(dist);
+    writeFileSync(join(dist, 'index.html'), '<!doctype html><html><body>SPA</body></html>');
+    const port = await new Promise<number>((resolve, reject) => {
+      const probe = createNetServer();
+      probe.once('error', reject);
+      probe.listen(0, '127.0.0.1', () => {
+        const assigned = (probe.address() as { port: number }).port;
+        probe.close(() => resolve(assigned));
+      });
+    });
+    const server = createLocalSpaHttpServer({
+      port,
+      webDistRoot: dist,
+      spaPages: new Set(['/']),
+      spaPageRegex: /^\/today$/,
+      routes: [],
+      makeError: (status, message) => Object.assign(new Error(message), { status }),
+      isExpectedRequestError: e =>
+        typeof (e as { status?: unknown })?.status === 'number'
+          ? { status: (e as { status: number }).status, message: (e as Error).message }
+          : undefined,
+    });
+    await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
+    const prevCommit = process.env.MANGEKYO_COMMIT_SHA;
+    try {
+      delete process.env.MANGEKYO_COMMIT_SHA;
+      const withoutEnv = await httpReq('HEAD', port, '/today');
+      expect(withoutEnv.status).toBe(200);
+      expect(withoutEnv.headers['x-mangekyo-web-commit']).toBeUndefined();
+
+      process.env.MANGEKYO_COMMIT_SHA = '  0123456789abcdef0123456789abcdef01234567  ';
+      const withEnv = await httpReq('HEAD', port, '/today');
+      expect(withEnv.status).toBe(200);
+      expect(withEnv.headers['x-mangekyo-web-commit']).toBe('0123456789abcdef0123456789abcdef01234567');
+    } finally {
+      if (prevCommit === undefined) delete process.env.MANGEKYO_COMMIT_SHA;
+      else process.env.MANGEKYO_COMMIT_SHA = prevCommit;
+      await new Promise<void>(r => server.close(() => r()));
+    }
+  });
 });
