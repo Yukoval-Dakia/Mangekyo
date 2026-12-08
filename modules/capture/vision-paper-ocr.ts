@@ -166,7 +166,7 @@ export function normalizeSchoolPulseMeta(row: Record<string, unknown>, fallback?
     paperPageRoute: paperPageRoute.length ? paperPageRoute : fallback?.paperPageRoute,
   });
 }
-const unclearMarkers = /^[\[\(（【\s]*(?:看不清|无法辨认|无法识别|看不清楚|无法看清|模糊不清|辨认不清|难以辨认|无法确认|无法判断|unclear|illegible|unreadable|unrecognizable|\?+)(?:[\s:：,，;；\-—]*(?:[（(][^()（）]{0,40}[)）]|[\[\【][^\[\]【】]{0,40}[\]\】]))?[\]\)）】\s]*$/i;
+const unclearMarkers = /^[\[\(（【\s]*(?:看不清|无法辨认|无法识别|看不清楚|无法看清|模糊不清|辨认不清|难以辨认|无法确认|无法判断|unclear|illegible|unreadable|unrecognizable|[?？]+)(?:[\s:：,，;；\-—]*(?:[（(][^()（）]{0,40}[)）]|[\[\【][^\[\]【】]{0,40}[\]\】]))?[\]\)）】\s]*$/i;
 const unclearAnswer = (note: string | undefined, extra: string | null): StructuredPaperStudentAnswer => {
   const parts = [note, extra].filter((part): part is string => Boolean(part));
   return compact({ status: 'unclear' as const, text: null, note: parts.length ? parts.join('；').slice(0, noteLimit) : undefined });

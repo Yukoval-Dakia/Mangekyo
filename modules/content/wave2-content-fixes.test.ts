@@ -1,6 +1,7 @@
 import { factId, FactNotFoundError, learnerId, stableId, type CommandContext, type FactSnapshot } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import confirmIntake from './commands/confirm-intake-questions.ts';
+import { parseTextbookBlockBody } from './views/asset-contract.ts';
 import type { AssessmentCriterion } from './views/assessment.ts';
 import { intakeQuestionId, IntakeQuestionConfirmConflict, materialType } from './views/intake-question-bank.ts';
 import { evaluateNumericEquivalence, numericEquivalenceEvaluator } from './question-evaluators.ts';
@@ -106,4 +107,10 @@ it('uses the spelling of a numeric string for the precision audit', () => {
   expect(evaluateNumericEquivalence(criterion, [{ kind: 'numeric', value: '1.50', unit: null }])).toMatchObject({
     earned: 1, grader_audit: { earned: 1, precisionMismatches: [] },
   });
+});
+
+it('fails closed when interaction payload nests forbidden assessment_contract deeper than 24 levels (B4-01)', () => {
+  let nested: Record<string, unknown> = { assessment_contract: { leak: true } };
+  for (let i = 0; i < 26; i += 1) nested = { a: nested };
+  expect(() => parseTextbookBlockBody({ kind: 'interaction', view: { payload: nested } })).toThrow();
 });

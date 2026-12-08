@@ -3,7 +3,9 @@ import { expect, it } from 'vitest';
 import { pageLayoutManifest } from './anchored-pdf.ts';
 import correctIntake from './commands/intake-correction.ts';
 import { examPostmortem } from './exam-postmortem.ts';
+import { prepareIntakeCorrection } from './intake-operations.ts';
 import { openIssuedPaper, paperIssuance, paperIssuanceType, projectNewPaper } from './paper.ts';
+import { RequestError } from './views/request.ts';
 import { capturedPaperProcessRun } from './paper-process-intake.ts';
 import type { PaperProcessPage } from './paper-process.ts';
 import {
@@ -114,4 +116,17 @@ it('retains the selected questions’ materials when reopening an earlier anchor
   expect(printed.pages.map(page => page.pieces.map(piece => piece.text))).toEqual([
     ['材料 q1', '题干 q1', '材料 q2', '题干 q2'], ['材料 q3', '题干 q3'],
   ]);
+});
+
+it('recognizes full-width Chinese question marks as unclear and wraps bad materialId as 400 RequestError (B4-02/03)', () => {
+  const ocr = parseStructuredPaperOcr({
+    questions: [{ number: '1', questionType: 'calculation', stem: '求合力', studentAnswer: { status: 'present', text: '（？？？）' } }],
+  });
+  expect(ocr.questions[0]?.studentAnswer?.status).toBe('unclear');
+  expect(() =>
+    prepareIntakeCorrection(
+      { requestId: 'req-12345678', materialId: 'bad-id', expectedRev: 1, text: '修正' },
+      id => id,
+    ),
+  ).toThrowError(RequestError);
 });

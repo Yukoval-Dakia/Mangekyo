@@ -244,7 +244,8 @@ export function parseTextbookReference(input: unknown): TextbookReference {
 }
 
 function containsForbiddenKey(value: unknown, forbidden: string, depth = 0): boolean {
-  if (depth > 24 || !value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 24) return true;
   if (Array.isArray(value)) return value.some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
   return Object.hasOwn(value, forbidden) || Object.values(value).some(entry => containsForbiddenKey(entry, forbidden, depth + 1));
 }
