@@ -6,31 +6,20 @@ import { evaluateCrisisSupport } from '../../../executors/teaching/crisis-suppor
 import { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
 import { projectTeachingFeedback, unavailableReply, type TeachingFeedback } from '../../../executors/teaching/session-feedback.ts';
 import {
-  projectStaleWorkspaceWrite,
-  revokedReplyWriteReceipts,
-  workspaceWriteNeedsCurrentFact,
-  type WorkspaceWriteReceipt,
-  type WorkspaceWriteView,
+  projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNeedsCurrentFact,
+  type WorkspaceWriteReceipt, type WorkspaceWriteView,
 } from '../../../executors/teaching/workspace-tools.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import {
-  ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable,
+  ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable, readSlotStatus,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
 import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
 import {
-  isStudyCaseId,
-  matchesStudyTurnReplay,
-  requestedStudyBackgroundUnderstanding,
-  studyAttachmentRequest,
-  studyCurrentObjectRequest,
-  studyMcpGrants,
-  studyTurn,
-  studyTurnForRouting,
-  turnResearchAccess,
-  type StudyTurnReplay,
+  isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyAttachmentRequest,
+  studyCurrentObjectRequest, studyMcpGrants, studyTurn, studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,
 } from '../../../modules/activity/values.ts';
 import { intakeFactType, materialType } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError } from '../../../modules/capture/views/request.ts';
@@ -40,29 +29,12 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import {
-  mcpRevision,
-  requiresAccountConfirmation,
-  resolveMcpGrants,
-  routeMatchesInput,
-  sameRoute,
-  workspaceGrantChecker,
-  workspaceRouteRevision,
+  mcpRevision, requiresAccountConfirmation, resolveMcpGrants, routeMatchesInput, sameRoute,
+  workspaceGrantChecker, workspaceRouteRevision,
 } from '../core/harness.ts';
 import {
-  confirmedTeachingMethod,
-  firstTurn,
-  learningToolsMethod,
-  methodName,
-  modelRecipientId,
-  nextTurn,
-  purpose,
-  requestCommand,
-  slotType,
-  studioHost,
-  studioLearner,
-  studioModule,
-  textbookUndoId,
-  ulidExact,
+  confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
+  requestCommand, slotType, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact,
 } from '../core/identity.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../core/reading.ts';
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
@@ -151,11 +123,8 @@ export function scheduleSessionTitle(
       { question: input.question, ...(input.reply ? { reply: input.reply } : {}) },
       {
         provider: {
-          baseUrl: settings.baseUrl,
+          baseUrl: settings.baseUrl, protocol: settings.protocol, model: settings.model, reasoningEffort: settings.reasoningEffort,
           ...(settings.apiKey ? { apiKey: settings.apiKey } : {}),
-          protocol: settings.protocol,
-          model: settings.model,
-          reasoningEffort: settings.reasoningEffort,
           ...(settings.capabilities ? { capabilities: settings.capabilities } : {}),
         },
         timeoutMs: 25_000,
@@ -163,34 +132,20 @@ export function scheduleSessionTitle(
     );
     const title = sanitizeConversationTitle(result.output);
     if (!title) return null;
-    const digest = createHash('sha256')
-      .update(`${input.sessionId}:${input.question.slice(0, 400)}`)
-      .digest('hex')
-      .slice(0, 32);
+    const digest = createHash('sha256').update(`${input.sessionId}:${input.question.slice(0, 400)}`).digest('hex').slice(0, 32);
     await db.tx({ learner: studioLearner }, tx =>
       tx.withLearnerWrite(tick =>
         recordCompletedEffect(tx, tick, {
-          ownerKind: 'session',
-          ownerId: input.sessionId,
-          stepKey: SESSION_TITLE_STEP_KEY,
-          label: SESSION_TITLE_LABEL,
-          input: { digest },
-          result: { title },
+          ownerKind: 'session', ownerId: input.sessionId, stepKey: SESSION_TITLE_STEP_KEY,
+          label: SESSION_TITLE_LABEL, input: { digest }, result: { title },
         }),
       ),
     );
     return title;
   })()
-    .then(saved => {
-      if (saved) titleFailedAt.delete(input.sessionId);
-      else titleFailedAt.set(input.sessionId, Date.now());
-    })
-    .catch(() => {
-      titleFailedAt.set(input.sessionId, Date.now());
-    })
-    .finally(() => {
-      titleInFlight.delete(input.sessionId);
-    });
+    .then(saved => { if (saved) titleFailedAt.delete(input.sessionId); else titleFailedAt.set(input.sessionId, Date.now()); })
+    .catch(() => { titleFailedAt.set(input.sessionId, Date.now()); })
+    .finally(() => { titleInFlight.delete(input.sessionId); });
 }
 
 export { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
@@ -293,12 +248,15 @@ async function readSessionHistory(tx: ReadTransaction, session: string, check?: 
     let feedback = authority === 'authorized' ? (row.value as DisplayTurn | null) : null;
     if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
     const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
+    const isPreparedSeed =
+      stored.classroom?.mode === 'prepared' ||
+      (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));
     result.push({
       id: row.id,
       submission,
       feedback,
       derivationId: row.derivationId,
-      status: row.error?.status ?? (feedback ? 'ready' : 'pending'),
+      status: row.error?.status ?? (feedback || isPreparedSeed ? 'ready' : 'pending'),
       ...(submission.caseId === 'companion' && !isCrisis ? { backgroundUnderstanding: turnResearchAccess(snapshot) } : {}),
       ...(row.error ? { error: row.error.message } : {}),
     });
@@ -441,23 +399,15 @@ async function readSessionView(
   );
   const isTurnOnly = Boolean(timeline[0]?.submission.turnOnly || last.submission.turnOnly);
   return {
-    id: last.submission.sessionId,
-    caseId: last.submission.caseId,
-    currentTurnId: last.id,
-    status: last.status,
+    id: last.submission.sessionId, caseId: last.submission.caseId, currentTurnId: last.id, status: last.status,
     ...(isTurnOnly ? { privacyProfile: 'turn_only' as const } : {}),
     ...(last.backgroundUnderstanding ? { backgroundUnderstanding: last.backgroundUnderstanding } : {}),
     ...(timeline[0]?.submission.attachment ? { attachment: timeline[0].submission.attachment } : {}),
-    ...(currentObject
-      ? { currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev } }
-      : {}),
+    ...(currentObject ? { currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev } } : {}),
     ...(last.status !== 'ready' && last.submission.answer ? { pendingAnswer: last.submission.answer } : {}),
     ...(last.error ? { error: last.error } : {}),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),
-    ...mountPermissionFields(
-      [...mounts.values()].flatMap(turn => turn.unconfirmed),
-      knownMounts,
-    ),
+    ...mountPermissionFields([...mounts.values()].flatMap(turn => turn.unconfirmed), knownMounts),
     turns,
   };
 }
@@ -554,6 +504,7 @@ export async function openStudio(
         if (change.factType !== 'activity.studyTurn' || change.kind !== 'create') continue;
         const { id } = change.ref;
         const submission = studyTurn((await readOwnStudyTurn(tx, id)).value);
+        if (submission.classroom?.mode === 'prepared') continue;
         const origin = submission.parentId ? await readOriginTurn(tx, submission.sessionId) : submission;
         const guarded = requiresAccountConfirmation(submission) || requiresAccountConfirmation(origin);
         if (guarded && (!submission.accountConfirmation || !submission.accountRevision || !origin.accountConfirmation))
@@ -673,10 +624,7 @@ export async function openStudio(
     }
 
     const data = {
-      caseId: selected,
-      sessionId: session,
-      parentId: parent,
-      answer,
+      caseId: selected, sessionId: session, parentId: parent, answer,
       ...(turnOnly ? { turnOnly: true } : {}),
       ...(effectiveAllowBackground ? { allowBackgroundUnderstanding: true } : {}),
       ...(attachmentInfo ? { attachment: attachmentInfo.attachment, attachmentBasis: attachmentInfo.basis.digest } : {}),
@@ -685,22 +633,13 @@ export async function openStudio(
       ...(jitCounter ? { jitContextVersion: 1, jitCounterId: jitCounter.id } : {}),
       ...(accountRevision ? { accountRevision, accountConfirmation: 1 } : {}),
       ...(!turnOnly && (selected === 'companion' || selected === 'riding')
-        ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch }
-        : {}),
+        ? { agentVersion: workspaceRevision ? 2 : 1, allowSearch: settings.allowSearch } : {}),
       ...(workspaceRevision ? { workspaceRevision, memoryVersion: 1 } : {}),
-      model: settings.model,
-      reasoningEffort: settings.reasoningEffort,
-      providerId: settings.activeProviderId,
-      protocol: settings.protocol,
-      baseUrl: settings.baseUrl,
+      model: settings.model, reasoningEffort: settings.reasoningEffort, providerId: settings.activeProviderId,
+      protocol: settings.protocol, baseUrl: settings.baseUrl,
       ...(effectiveGrants?.length ? { mcpGrants: effectiveGrants, mcpRevision: mcpRevision(effectiveGrants, settings) } : {}),
     };
-    await handleSubmit({
-      purpose: turnOnly ? 'storage' : purpose,
-      id: requestCommand(req),
-      type: 'activity.submitTurn',
-      input: { id, data } as Json,
-    });
+    await handleSubmit({ purpose: turnOnly ? 'storage' : purpose, id: requestCommand(req), type: 'activity.submitTurn', input: { id, data } as Json });
     return sessionReply(session, turnOnly);
   }
 
@@ -766,23 +705,16 @@ export async function openStudio(
         }
         return loadSession(session);
       }
-      if (last.status !== 'ready') throw new RequestError(409, '请先等同伴完成这一轮。');
+      if (last.status === 'pending') throw new RequestError(409, '请先等同伴完成这一轮。');
       return submitOrReplay(req, last.submission.caseId);
     },
     cancel: async (session: string) => {
       const last = (await loadHistory(db, session)).at(-1);
       if (!last) throw new RequestError(404, '学习会话不存在。');
-      const cancelled =
-        last.status === 'pending' &&
-        (await cancelPendingTurnWork({
-          db,
-          learner: studioLearner,
-          slotType,
-          purpose,
-          turnId: last.id,
-          model: last.submission.model,
-          turnOnly: last.submission.turnOnly,
-        }));
+      const cancelled = last.status === 'pending' && (await cancelPendingTurnWork({
+        db, learner: studioLearner, slotType, purpose, turnId: last.id,
+        model: last.submission.model, turnOnly: last.submission.turnOnly,
+      }));
       return { cancelled, session: await loadSession(session) };
     },
   };

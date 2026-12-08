@@ -1,7 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '../../../executors/teaching/index.ts';
 import {
-  listCurrentSlotFacts, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
+  listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
@@ -64,8 +64,12 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
     const value = row.value as { message?: unknown; studyKit?: unknown } | null;
     let message = typeof value?.message === 'string' ? value.message : null;
     let hasStudyKit = Boolean(value && Object.hasOwn(value, 'studyKit'));
+    const isPreparedSeed =
+      submission.classroom?.mode === 'prepared' ||
+      (!row.derivationId && !row.settled && !row.error && submission.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));
     const status =
-      (row.error as { status?: 'failed' | 'unknown' } | null)?.status ?? (row.settled || message !== null ? 'ready' : 'pending');
+      (row.error as { status?: 'failed' | 'unknown' } | null)?.status ??
+      (row.settled || message !== null || isPreparedSeed ? 'ready' : 'pending');
     const allowed = await teachingTurnAllowed(tx, submission, grantCurrent);
     if (!allowed && status === 'pending') throw new RequestError(409, '本次教学引用的依据已经变更。请重新开始一轮。');
     const authority = await resolveTurnAuthority(
@@ -78,7 +82,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       check,
       status === 'ready' ? 'history' : 'publish',
     );
-    if (status === 'ready' && (authority !== 'authorized' || message === null)) {
+    if (status === 'ready' && !isPreparedSeed && (authority !== 'authorized' || message === null)) {
       message = authority === 'unconfirmed' ? unconfirmedReplyMessage : unavailableReplyMessage;
       hasStudyKit = false;
     }

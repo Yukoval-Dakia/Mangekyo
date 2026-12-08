@@ -16,61 +16,42 @@ function isModelOrNetworkDetail(detail: string | undefined): boolean {
 }
 
 export function RecoveryGuide({
-  status,
-  detail,
-  onResend,
-  resendLabel = "重新发送",
-  resendDisabled,
-  onOpenPrivacy,
-  children,
+  status, detail, onResend, resendLabel = '重新发送', resendDisabled, onOpenPrivacy, onOpenLink, children,
 }: {
-  status: "unknown" | "failed" | "blocked";
-  detail?: string | undefined;
-  onResend?: (() => void) | undefined;
-  resendLabel?: string;
-  resendDisabled?: boolean | undefined;
-  onOpenPrivacy?: (() => void) | undefined;
-  children?: ReactNode;
+  status: 'unknown' | 'failed' | 'blocked'; detail?: string | undefined; onResend?: (() => void) | undefined;
+  resendLabel?: string; resendDisabled?: boolean | undefined; onOpenPrivacy?: (() => void) | undefined;
+  onOpenLink?: ((href: string) => void) | undefined; children?: ReactNode;
 }) {
   const rawSummary = readableDetail(detail);
-  const friendlyDetail = detail ? formatLearnerError(detail, "") : "";
-  const modelIssue = status !== "blocked" && isModelOrNetworkDetail(detail);
-  const text = status === "unknown"
-    ? "刚才的执行尚未收到确认，请重新发送或检查设置。"
-    : status === "blocked"
-      ? "这项任务已暂停，核对权限并放行后再继续。"
+  const friendlyDetail = detail ? formatLearnerError(detail, '') : '';
+  const modelIssue = status !== 'blocked' && isModelOrNetworkDetail(detail);
+  const target = modelIssue ? MODELS_HREF : PRIVACY_HREF;
+  const text = status === 'unknown'
+    ? '刚才的执行尚未收到确认，请重新发送或检查设置。'
+    : status === 'blocked'
+      ? '这项任务已暂停，核对权限并放行后再继续。'
       : modelIssue
-        ? "模型或网络暂时没能完成回复，你的输入已保留，可以直接重试或切换模型。"
-        : "这一轮没有顺利完成，你的输入已保留，可以直接重新发送。";
+        ? '模型或网络暂时没能完成回复，你的输入已保留，可以直接重试或切换模型。'
+        : '这一轮没有顺利完成，你的输入已保留，可以直接重新发送。';
   return (
     <div className="notice problem recovery-guide" role="alert">
-      <p>
-        {text}
-        {friendlyDetail && <span className="recovery-detail">原因：{friendlyDetail}</span>}
-      </p>
+      <p>{text}{friendlyDetail && <span className="recovery-detail">原因：{friendlyDetail}</span>}</p>
       {rawSummary && rawSummary !== friendlyDetail && (
-        <details className="m3-error-boundary-details">
-          <summary>技术详情</summary>
-          <p>{rawSummary}</p>
-        </details>
+        <details className="m3-error-boundary-details"><summary>技术详情</summary><p>{rawSummary}</p></details>
       )}
       {children}
       <div className="recovery-actions">
         {onResend && (
-          <button type="button" className="tonal-button" onClick={onResend} disabled={resendDisabled}>
-            {resendLabel}
-          </button>
+          <button type="button" className="tonal-button" onClick={onResend} disabled={resendDisabled}>{resendLabel}</button>
         )}
         <a
-          className="text-button"
-          href={modelIssue ? MODELS_HREF : PRIVACY_HREF}
+          className="text-button" href={target}
           onClick={event => {
-            if (!onOpenPrivacy) return;
-            event.preventDefault();
-            onOpenPrivacy();
+            if (onOpenLink) { event.preventDefault(); onOpenLink(target); }
+            else if (onOpenPrivacy && !modelIssue) { event.preventDefault(); onOpenPrivacy(); }
           }}
         >
-          {modelIssue ? "去切换或检查模型" : "前往检查工作区权限"}
+          {modelIssue ? '去切换或检查模型' : '前往检查工作区权限'}
         </a>
       </div>
     </div>

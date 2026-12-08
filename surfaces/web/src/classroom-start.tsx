@@ -87,19 +87,12 @@ export function ClassroomStart({
   const reviewQueue = useResource<ReviewSuggestionSource>('/review');
   const sending = useRef(false);
   const startAbort = useRef<AbortController | null>(null);
-
   const patchLaunch = (p: Partial<LaunchState>) => setLaunch(prev => ({ ...prev, ...p }));
-  const selectTemplate = (id: string) => {
-    selectTemplateId(id);
-    remember('study-method-selected:v1', id);
-  };
+  const selectTemplate = (id: string) => { selectTemplateId(id); remember('study-method-selected:v1', id); };
 
   useEffect(() => {
     if (!sessionParam) return;
-    if (!ULID_RE.test(sessionParam)) {
-      setSessionLinkState('failed');
-      return;
-    }
+    if (!ULID_RE.test(sessionParam)) return setSessionLinkState('failed');
     const controller = new AbortController();
     setSessionLinkState('loading');
     void api<Classroom>(roomApi(sessionParam), { signal: controller.signal, cache: 'no-store' })
@@ -260,19 +253,13 @@ export function ClassroomStart({
       const res = await prepClassroom({ topic: course.title, minutes: Number(course.minutes) });
       if (res.mode === 'ready' && res.classroom) {
         rememberRoom(res.classroom.id, res.classroom.topic);
-        setCardPreps(prev => ({
-          ...prev, [course.key]: { status: 'ready', roomId: res.classroom!.id, message: '活讲义已就绪，点击即可 0 秒上课' },
-        }));
+        setCardPreps(prev => ({ ...prev, [course.key]: { status: 'ready', roomId: res.classroom!.id, message: '活讲义已就绪，点击即可 0 秒上课' } }));
         activeClassrooms.reload();
       } else {
-        setCardPreps(prev => ({
-          ...prev, [course.key]: { status: 'queued', message: '教研团正在后台备讲义，就绪后自动出现在顶部' },
-        }));
+        setCardPreps(prev => ({ ...prev, [course.key]: { status: 'queued', message: '教研团正在后台备讲义，就绪后自动出现在顶部' } }));
       }
     } catch (failure) {
-      setCardPreps(prev => ({
-        ...prev, [course.key]: { status: 'error', message: formatLearnerError(failure, '后台备课请求失败，请稍后重试。') },
-      }));
+      setCardPreps(prev => ({ ...prev, [course.key]: { status: 'error', message: formatLearnerError(failure, '后台备课请求失败，请稍后重试。') } }));
     }
   }
 
@@ -456,7 +443,7 @@ export function ClassroomStart({
         <section className="classroom-room-list" aria-label="历史课堂与活讲义归档">
           <div className="classroom-section-head">
             <h2>历史课堂与活讲义归档</h2>
-            <span>冻结讲义随时可回看与打印</span>
+            <span>已归档讲义随时可回看与打印</span>
           </div>
           <SegmentedList>
             {historyRooms.map(room => {

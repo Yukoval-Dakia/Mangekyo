@@ -7,6 +7,8 @@ import { workbookAttempt, workbookAttemptType } from '../../../../modules/activi
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
+import { getSession } from '../../companion/sessions.ts';
+import { classroomPrepSkill } from '../../research/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
 
@@ -45,6 +47,11 @@ it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze gua
       expect(prepped.handout?.preparedByJobId).toBe('job-prep-001');
       expect(prepped.handout?.blocks).toHaveLength(3);
       expect((await rooms.listActive()).items.some(i => i.id === prepped.id && i.handoutReady === true)).toBe(true);
+
+      // MAN-72: Prepared classroom session starts immediately ready (never hangs on pending/queued)
+      const session = await getSession(db, prepped.sessionId);
+      expect(session.status).toBe('ready');
+      expect(session.turns).toEqual([]);
 
       // 2. Right-pane AI tool edit_handout_blocks mutates unpresented blocks and refuses frozen presented block
       const aiOk = JSON.parse(await executeEditHandoutBlocksTool(db, prepped.sessionId, {
@@ -239,3 +246,27 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     { postgres: Boolean(testDatabaseUrl) },
   );
 }, 30_000);
+
+it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves valid artifacts & drops fake non-ULID conceptIds', () => {
+  const prompt = classroomPrepSkill.buildPrompt({ topic: 'v-t 图像面积', minutes: 15 });
+  expect(prompt[0]?.content).toContain('micro_canvas');
+  expect(prompt[0]?.content).toContain('MangekyoBridge');
+  const parsed = classroomPrepSkill.parse(
+    {
+      blocks: [
+        { id: 'blk-1', kind: 'explanation', title: '直觉引入', markdown: '面积表示位移。', conceptId: 'mechanics.vt-graph' },
+        {
+          id: 'blk-2', kind: 'artifact', title: 'v-t 交互图',
+          view: { sections: [{ id: 's1', title: '演示', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '拖动速度滑块' }] }] },
+        },
+        { id: 'blk-3', kind: 'question', title: '随堂检验', snapshot: { prompt: '匀加速直线运动面积代表什么？', kind: 'short-answer', conceptId: 'fake.slug' }, gradingKey: { expected: '位移', explanation: '面积等于位移。' } },
+      ],
+    },
+    '',
+    { topic: 'v-t 图像面积', minutes: 15 },
+  );
+  expect(parsed).toHaveLength(3);
+  expect(parsed[0]).not.toHaveProperty('conceptId');
+  expect(parsed[1]?.kind).toBe('artifact');
+  expect((parsed[2]?.snapshot as Record<string, unknown>)?.conceptId).toBeUndefined();
+});

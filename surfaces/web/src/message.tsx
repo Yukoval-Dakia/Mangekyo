@@ -11,14 +11,16 @@ export const ReadReply = createContext(false);
 export const Message = memo(function Message({
   text,
   streaming = false,
+  hideReadAloud = false,
   onNavigate,
 }: {
   text: string;
   streaming?: boolean;
+  hideReadAloud?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const readReply = useContext(ReadReply);
+  const readReply = useContext(ReadReply) && !hideReadAloud;
   const displayed = streaming ? stripPendingCiteTail(remendStreamingMarkdown(text)) : text;
   const spokenText = useMemo(
     () => (!streaming && readReply ? stripCitationsText(text) : ''),

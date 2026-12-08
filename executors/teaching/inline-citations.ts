@@ -1,6 +1,7 @@
 const exactUlidRegex = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ulidTokenRegex = /(?<![0-9A-Za-z])[0-9A-HJKMNP-TV-Z]{26}(?![0-9A-Za-z])/g;
 const citeTagRegex = /\[\[\s*cite\s*:([^\]]*)\]\]/gi;
+const emptyFootnoteRegex = /\[\^\s*\]/g;
 const incompleteCiteSuffix = /\[(?:\[(?:\s*(?:c(?:i(?:t(?:e(?:\s*(?::[^\]\r\n]{0,64}\]?)?)?)?)?)?)?)?)?$/i;
 const closingPunctuationOrLineBreak = /^[\r\n，。！？；：、,.!?;:）)》】\]」』]/;
 
@@ -21,11 +22,12 @@ function appendAfterStrippedCite(out: string, chunk: string): string {
 }
 
 export function sanitizeInlineCitations(text: string, allowedIds: ReadonlySet<string>): string {
-  if (!text.includes('[[')) return text;
+  const cleaned = text.includes('[^') ? text.replace(emptyFootnoteRegex, '') : text;
+  if (!cleaned.includes('[[')) return cleaned;
   let out = '', cursor = 0, justStripped = false, matchedAny = false;
-  for (const match of text.matchAll(citeTagRegex)) {
+  for (const match of cleaned.matchAll(citeTagRegex)) {
     matchedAny = true;
-    const index = match.index ?? 0, between = text.slice(cursor, index), id = (match[1] ?? '').trim();
+    const index = match.index ?? 0, between = cleaned.slice(cursor, index), id = (match[1] ?? '').trim();
     if (exactUlidRegex.test(id) && allowedIds.has(id)) {
       out = (justStripped ? appendAfterStrippedCite(out, between) : out + between) + `[[cite:${id}]]`;
       justStripped = false;
@@ -36,7 +38,7 @@ export function sanitizeInlineCitations(text: string, allowedIds: ReadonlySet<st
     }
     cursor = index + match[0].length;
   }
-  if (!matchedAny) return text;
-  const tail = text.slice(cursor);
+  if (!matchedAny) return cleaned;
+  const tail = cleaned.slice(cursor);
   return justStripped ? appendAfterStrippedCite(out, tail) : out + tail;
 }

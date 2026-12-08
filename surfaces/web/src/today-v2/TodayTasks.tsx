@@ -188,7 +188,7 @@ export function ResumeCard({
 export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNavigate?: Nav }) {
   const ready = Boolean(room.handoutReady || room.preparedByJobId);
   const why = ready
-    ? '后台已编排好完整活讲义（讲解 + 真题 + 交互图解），点开即讲。'
+    ? '后台已备好本课讲义，点开即讲。'
     : room.activeStepTitle ? `上次停在：${room.activeStepTitle}` : '顺着上次的讲义与思路继续。';
   const chips = (
     <><Chip tone="sage">{ready ? '已备好活讲义 · 立即开讲' : '进行中的课堂'}</Chip>{room.blockCount ? <Chip>{room.blockCount} 块讲义</Chip> : null}</>

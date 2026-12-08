@@ -1,10 +1,11 @@
 import { splitInterleavedTurn, type InterleavedArtifactRef } from '@mangekyo/contracts/presentation';
-import { memo, type ReactNode } from 'react';
+import { memo, useContext, useMemo, type ReactNode } from 'react';
 import { isCarePauseTurn, type Turn } from '../api';
 import type { useConversation } from '../conversation';
 import { Mark } from '../icons';
-import { Message } from '../message';
+import { Message, ReadReply } from '../message';
 import { RelationReceipt } from '../relation-receipt';
+import { SpeechReadAloudButton } from '../shared/SpeechControls';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
 import { StudyCards } from '../study-tools';
 import { ArtifactView } from '../presentation/ArtifactView';
@@ -13,6 +14,7 @@ import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import type { LiveArtifactPreview } from '../stream-delta';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps';
 import { CarePauseNotice } from './CarePauseNotice';
+import { stripCitationsText } from './inline-citations';
 import { CompanionWriteReceipt, TurnConsentControl } from './turn-receipts';
 
 type RenderableArtifactSlot = InterleavedArtifactRef & (
@@ -68,15 +70,25 @@ export function InterleavedTurnBody({
     usedKeys.add(key);
     slots.push({ kind: 'preview', key, matchIds: [preview.id, preview.view.id], isPractice: false, preview });
   }
+  const readReply = useContext(ReadReply);
   const byKey = new Map(slots.map(s => [s.key, s]));
   const segments = splitInterleavedTurn(message, slots, { streaming });
   let lastTextIdx = -1;
   for (let i = 0; i < segments.length; i++) if (segments[i]!.kind === 'text') lastTextIdx = i;
+  const fullSpokenText = useMemo(
+    () => (!streaming && readReply ? stripCitationsText(segments.filter(s => s.kind === 'text').map(s => s.text).join('\n\n')).trim() : ''),
+    [streaming, readReply, segments],
+  );
   return (
     <>
       {segments.map((seg, idx) => {
         if (seg.kind === 'text') {
-          return <Message key={`t:${idx}`} text={seg.text} streaming={Boolean(streaming && idx === lastTextIdx)} onNavigate={onNavigate} />;
+          return (
+            <Message
+              key={`t:${idx}`} text={seg.text} streaming={Boolean(streaming && idx === lastTextIdx)}
+              hideReadAloud onNavigate={onNavigate}
+            />
+          );
         }
         const slot = byKey.get(seg.key);
         if (!slot) return null;
@@ -91,6 +103,7 @@ export function InterleavedTurnBody({
           </div>
         );
       })}
+      {fullSpokenText && <div className="companion-turn-audio"><SpeechReadAloudButton text={fullSpokenText} /></div>}
     </>
   );
 }
@@ -124,10 +137,58 @@ const THREAD_CLASSES: Record<ThreadVariant, Record<'turn' | 'user' | 'reply', st
 };
 export const threadClass = (variant: ThreadVariant, part: 'turn' | 'user' | 'reply') => THREAD_CLASSES[variant][part];
 
+const PIVOT_PROMPT_RE = /^【(换个视角看|微支架|温和止损|概念偏差)[^】]*】([^\n]*)(?:\n([\s\S]*))?$/;
+const QUOTE_HEADER_RE = /^【引用(?:学习项|当前页面)：([^】]+)】\n([\s\S]*)$/;
+const FEYNMAN_PROMPT_RE = /^\[活动：我来教同伴\]\n([\s\S]*)$/;
+
+export function formatUserBubbleText(raw: string): { readonly badge?: string; readonly text: string } {
+  const trimmed = raw.trim();
+  const feynman = FEYNMAN_PROMPT_RE.exec(trimmed);
+  if (feynman) {
+    const rest = feynman[1]!.replace(/^我想用自己的话把「([^」]+)」的思路讲给你听，请按四轮费曼反驳协议[^\n]*\n?/, '用自己的话讲「$1」\n').trim();
+    return { badge: '我来教同伴', text: rest || '我来用自己的话讲给你听' };
+  }
+  const pivot = PIVOT_PROMPT_RE.exec(trimmed);
+  if (pivot) {
+    const [, kind, head = '', rest = ''] = pivot;
+    const topic = /「([^」]+)」/.exec(head)?.[1];
+    const idea = /(?:^|\n)我目前的思路：([^\n]+)/.exec(rest)?.[1]?.trim();
+    const summary =
+      kind === '换个视角看' ? (topic ? `想换个视角理解「${topic}」` : '想换个角度看这道题')
+        : kind === '微支架' ? (topic ? `在「${topic}」这一步需要一点提示` : '需要这一步的思路提示')
+        : kind === '温和止损' ? (topic ? `先看清「${topic}」的关键思路` : '先看清这道题的关键思路')
+        : (topic ? `请帮我拆解「${topic}」的概念卡点` : '请帮我拆解这个概念卡点');
+    return { badge: kind!, text: idea ? `${summary}\n我的思路：${idea}` : summary };
+  }
+  const quote = QUOTE_HEADER_RE.exec(trimmed);
+  if (quote) {
+    const [, title, body = ''] = quote;
+    const split = body.split('\n\n');
+    const userNote = split.length > 1 ? split.slice(1).join('\n\n').trim() : '';
+    const snippet = split[0]!.replace(/^主题：[^\n]*\n?/, '').trim();
+    const text = userNote || (snippet.length > 140 ? `${snippet.slice(0, 140)}…` : snippet) || title!;
+    return { badge: `引用 · ${title!.trim()}`, text };
+  }
+  return { text: trimmed };
+}
+
 function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text?: string | undefined }) {
   if (!text) return null;
-  if (variant === 'drawer') return <div className={threadClass(variant, 'user')}>{text}</div>;
-  return <div className={threadClass(variant, 'user')}><span>你</span><p>{text}</p></div>;
+  const formatted = formatUserBubbleText(text);
+  if (variant === 'drawer') {
+    return (
+      <div className={threadClass(variant, 'user')}>
+        {formatted.badge && <span className="learner-message-badge">{formatted.badge}</span>}
+        <p>{formatted.text}</p>
+      </div>
+    );
+  }
+  return (
+    <div className={threadClass(variant, 'user')}>
+      <span>你{formatted.badge ? ` · ${formatted.badge}` : ''}</span>
+      <p>{formatted.text}</p>
+    </div>
+  );
 }
 
 /** One completed turn in either Companion surface. */

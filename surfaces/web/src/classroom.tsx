@@ -25,11 +25,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   const [reload, setReload] = useState(0);
   const focusKey = `classroom:focus:${id}`;
   const [focus, setFocus] = useState<{ blockId: string | null; prefill?: string | undefined }>(() => {
-    try {
-      return { blockId: sessionStorage.getItem(focusKey) };
-    } catch {
-      return { blockId: null };
-    }
+    try { return { blockId: sessionStorage.getItem(focusKey) }; } catch { return { blockId: null }; }
   });
   const sending = useRef(false);
   const reads = useRef(0);
@@ -93,50 +89,33 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         });
       }
     }
-    const visibility = () => {
-      if (!document.hidden) void read(true);
-    };
+    const onVisibility = () => { if (!document.hidden) void read(true); };
     void read(false);
-    document.addEventListener('visibilitychange', visibility);
-    window.addEventListener('pageshow', visibility);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onVisibility);
     return () => {
       controller.abort();
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('pageshow', visibility);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onVisibility);
     };
   }, [applyRoom, id, patchIo, reload]);
 
   const flushPresentQueue = useCallback(async () => {
     if (presentingRef.current) return;
     const current = roomRef.current;
-    if (!current || current.status !== 'active' || !current.handout?.blocks.length) {
-      presentQueueRef.current.clear();
-      return;
-    }
-    const candidates = [...presentQueueRef.current]
-      .filter(bid => {
-        const blk = current.handout?.blocks.find(b => b.id === bid);
-        return blk?.kind === 'explanation' && blk.status === 'unpresented' && !presentSentRef.current.has(bid);
-      })
-      .slice(0, 8);
-    if (!candidates.length) {
-      presentQueueRef.current.clear();
-      return;
-    }
+    if (!current || current.status !== 'active' || !current.handout?.blocks.length) return presentQueueRef.current.clear();
+    const candidates = [...presentQueueRef.current].filter(bid => {
+      const blk = current.handout?.blocks.find(b => b.id === bid);
+      return blk?.kind === 'explanation' && blk.status === 'unpresented' && !presentSentRef.current.has(bid);
+    }).slice(0, 8);
+    if (!candidates.length) return presentQueueRef.current.clear();
     presentingRef.current = true;
-    for (const bid of candidates) {
-      presentQueueRef.current.delete(bid);
-      presentSentRef.current.add(bid);
-    }
+    for (const bid of candidates) { presentQueueRef.current.delete(bid); presentSentRef.current.add(bid); }
     try {
       const next = await api<Classroom>(`${roomApi(current.id)}/handout-patch`, {
         method: 'POST',
-        body: {
-          requestId: requestId(),
-          expectedRev: current.rev,
-          operations: candidates.map(targetBlockId => ({ op: 'present', targetBlockId })),
-        },
+        body: { requestId: requestId(), expectedRev: current.rev, operations: candidates.map(targetBlockId => ({ op: 'present', targetBlockId })) },
       });
       if (next.id === current.id) applyRoom(next);
     } catch {
@@ -174,19 +153,19 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         const blockId = entry.target.getAttribute('data-observe-block');
         if (!blockId) continue;
         const prevTimer = timers.get(blockId);
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.4) {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
           if (!prevTimer) {
             timers.set(blockId, setTimeout(() => {
               timers.delete(blockId);
               queuePresentExplanation(blockId);
-            }, 600));
+            }, 1800));
           }
         } else if (prevTimer) {
           clearTimeout(prevTimer);
           timers.delete(blockId);
         }
       }
-    }, { threshold: [0.4] });
+    }, { threshold: [0.65] });
     for (const blockId of ids) {
       const el = document.getElementById(`handout-block-${blockId}`);
       if (el) {
@@ -253,7 +232,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(
       hasUnansweredQuestions
-        ? { active: true, label: '随堂题防剧透隔离', reason: '讲义内仍有未作答真题，右侧透镜仅给启发不剧透答案' }
+        ? { active: true, label: '随堂题防剧透隔离', reason: '讲义内仍有未作答题目，右侧透镜仅给启发不剧透答案' }
         : { active: false },
     );
     return () => { setDeskLensSpoilerShield({ active: false }); };

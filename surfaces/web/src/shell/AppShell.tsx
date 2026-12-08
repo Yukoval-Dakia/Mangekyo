@@ -272,6 +272,11 @@ export function AppShell({
     typeof location !== 'undefined' && location.pathname !== '/me/memory' &&
     new URLSearchParams(location.search).get('from') === '/me/memory';
   const onCompanionPage = route === '/companion' || route.startsWith('/companion?');
+  const onClassroomRoom =
+    /^\/classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26})(?:\/|\?|$)/.test(route) || /^\/classroom\?(?:.*&)?session=/.test(route);
+  useEffect(() => {
+    if (onClassroomRoom && drawer === 'companion') setDrawer('none');
+  }, [onClassroomRoom, drawer]);
   const focusBackHref = route.startsWith('/today?')
     ? '/today'
     : active === '/materials'
@@ -357,7 +362,7 @@ export function AppShell({
                 <i className="m3-breathe" aria-hidden="true" />
               </button>
             )}
-            {!onCompanionPage && (
+            {!onCompanionPage && !onClassroomRoom && (
               <button className="drawer-switch" type="button" aria-pressed={lensOpen} aria-label="学习同伴"
                 onClick={() => (lensOpen ? setDrawer('none') : openLens(lensSlot))}>
                 <Icon name="chat" /><span className="drawer-switch-label">同伴</span>

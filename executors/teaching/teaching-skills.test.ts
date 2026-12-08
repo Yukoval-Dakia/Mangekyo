@@ -12,8 +12,9 @@ import { classifyArtifactPedagogicalRole, type InteractiveArtifactV1, type Model
 import { MAINTENANCE_ASSET_PLANNING, MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetTask, type MaintenanceAssetTemplateId } from './skills/living-mine-skill.ts';
 import {
   classroomExplanationCraftGuidance, companionGenerativeUiGuidance, FEYNMAN_REBUTTAL_PHASES,
-  inferFeynmanPhase, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
+  inferFeynmanPhase, isPhaticGreeting, teachCompanionExitMarker, teachCompanionMarker, teachCompanionPrompt,
 } from './teaching-skills.ts';
+import { sanitizeInlineCitations } from './inline-citations.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import { bodyOf, deps, mockChat, mockSettings, model, providerModel, stubCompanionPorts, watchFetch } from './test/chat.ts';
@@ -323,4 +324,20 @@ it('backs all 13 teaching skills with real SKILL.md files and keeps static promp
   const specNames = built.specs.map(s => s.name);
   expect(specNames).toContain('read_skill');
   expect(specNames).toContain('read_skill_resource');
+});
+
+it('MAN-73 keeps phatic greetings concise (quiet mode) and strips dangling [^] and malformed citations', () => {
+  for (const text of ['你好', '你好，测试一下路线', '嗨！', 'hello', 'ping']) {
+    expect(isPhaticGreeting(text)).toBe(true);
+    const sig = inferTeachingCraftSignals({ question: text, publicHistory: [], hasCurrentObject: false });
+    expect(sig.coldStartEmpty).toBeUndefined();
+    expect(sig.prefersBrief).toBe(true);
+    expect(resolveProactivityMode(sig)).toBe('quiet');
+  }
+  expect(isPhaticGreeting('帮我规划路线')).toBe(false);
+  expect(resolveProactivityMode(inferTeachingCraftSignals({ question: '帮我规划路线', publicHistory: [], hasCurrentObject: false }))).toBe('navigator');
+  expect(companionGenerativeUiGuidance).toContain('切勿在画布上方写成「上面这张图」');
+
+  const validId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+  expect(sanitizeInlineCitations(`结论[^]见[[cite:${validId}]]与[[cite:bad-id]]。`, new Set([validId]))).toBe(`结论见[[cite:${validId}]]与。`);
 });

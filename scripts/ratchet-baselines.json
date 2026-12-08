@@ -34,9 +34,9 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39410,
+    "runtimeTotal": 39406,
     "surfacesShared": 1501,
-    "surfacesWeb": 54111,
+    "surfacesWeb": 54100,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
@@ -45,7 +45,7 @@
       "companion": 5965,
       "content": 12433,
       "learner": 10963,
-      "plan": 8019
+      "plan": 7998
     },
     "executors": {
       "agent-platform": 2642,
@@ -55,7 +55,7 @@
       "llm-transport": 3071,
       "memory-engine": 1757,
       "python-deriver": 968,
-      "teaching": 9598,
+      "teaching": 9590,
       "temporal": 1503
     }
   },

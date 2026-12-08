@@ -480,9 +480,17 @@ export function TodaySurface({
           />
         ) : plan.resting ? (
           <QuietStatusCard
-            ariaLabel="今天休息" title="今晚先休息"
-            body={<p className="tv2-focus-why">今天已标记为休息，不会计入任何欠账。</p>}
-            actions={restRule && <Button variant="tonal" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>}
+            ariaLabel="今天休息" title={restRule ? '今晚先休息' : '今天安心休息'}
+            body={
+              <p className="tv2-focus-why">
+                {restRule
+                  ? '今天已标记为休息，不会计入任何欠账。'
+                  : plan.budgetBasis || '今天已按你的学习规则设为休息日，不会计入任何欠账。'}
+              </p>
+            }
+            actions={restRule
+              ? <Button variant="tonal" disabled={locked} onClick={() => clearRule(restRule)}>恢复今天的安排</Button>
+              : <Button variant="tonal" href="/me?section=memory" onNavigate={onNavigate}>查看或调整学习规则</Button>}
           />
         ) : (
           <>

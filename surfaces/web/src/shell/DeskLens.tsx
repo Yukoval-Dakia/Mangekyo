@@ -250,11 +250,9 @@ export function CompanionCorePane({
   const textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id);
   const pending = busy || session?.status === 'pending';
-  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(
-    isPage
-      ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
-      : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] },
-  );
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(isPage
+    ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
+    : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] });
 
   useEffect(() => {
     if (!sessionId || sessionId === lastId.current) return;
@@ -270,7 +268,9 @@ export function CompanionCorePane({
   }, [isPage, sessionId, session?.status, session?.turns.length, onReloadChats]);
   useEffect(() => setExcerptIndex(0), [source?.id]);
 
-  const unavailable = session?.status === 'failed' || session?.status === 'unknown' || chat.invalidated;
+  const sessionFailed = session?.status === 'failed' || session?.status === 'unknown';
+  const fatalLock = Boolean(chat.invalidated);
+  const unavailable = sessionFailed || fatalLock;
   const rawDraft = sessionId ? chat.draft : opening;
   const teaching = caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
@@ -278,15 +278,9 @@ export function CompanionCorePane({
   const allowBg = (caseId === 'companion' && !isTurnOnly && !teaching) || undefined;
   const edit = useCallback((text: string) => {
     if (sessionId) chat.editDraft(text);
-    else {
-      setOpening(text);
-      remember(draftKey, text || null);
-    }
+    else { setOpening(text); remember(draftKey, text || null); }
   }, [sessionId, chat.editDraft, draftKey]);
-  const editText = useCallback(
-    (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
-    [edit, teaching, maxLength],
-  );
+  const editText = useCallback((text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)), [edit, teaching, maxLength]);
   const bodyWithItems = pickedItems.length > 0 ? formatStudyObjectCompanionContext(pickedItems, value) : value;
   const composedPayload = (teaching ? teachCompanionMarker : '') + [quote, bodyWithItems].filter(Boolean).join('\n\n');
   const messageTooLong = composedPayload.length > 4000;
@@ -300,14 +294,12 @@ export function CompanionCorePane({
   const turnArtifactCallbacks = useMemo<TurnArtifactCallbacks>(() => ({
     onPivotAction(prompt) {
       const text = prompt.trim();
-      if (!text || pending || unavailable || Boolean(chat.retryOperation)) return;
+      if (!text || pending || fatalLock || Boolean(chat.retryOperation)) return;
       editText(appendCanvasSummary(text, bridgeStatesRef.current) ?? text);
       textarea.current?.focus();
     },
-    onBridgeStateChange(mountId, patch) {
-      bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch };
-    },
-  }), [pending, unavailable, chat.retryOperation, editText]);
+    onBridgeStateChange(mountId, patch) { bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch }; },
+  }), [pending, fatalLock, chat.retryOperation, editText]);
 
   useEffect(() => {
     if (session?.status !== 'pending') setSteer(prev => (prev.list.length || prev.error ? { ...prev, list: [], error: '' } : prev));
@@ -326,10 +318,7 @@ export function CompanionCorePane({
     try {
       await api<Session>(`${sessionPath(sessionId)}/answers`, {
         method: 'POST',
-        body: {
-          parentId: session.currentTurnId, answer: text, requestId: reqId,
-          route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg,
-        },
+        body: { parentId: session.currentTurnId, answer: text, requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg },
       });
       setSteer(prev => ({ ...prev, draft: '', sending: false, list: [...prev.list, { id: reqId, text }] }));
       pinToBottom();
@@ -341,7 +330,7 @@ export function CompanionCorePane({
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (canSteer) return void submitSteer();
-    if (pending || sendBlocked || unavailable || !canSendContent || messageTooLong ||
+    if (pending || sendBlocked || fatalLock || !canSendContent || messageTooLong ||
       chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
     const fallbackObj = extractSingleCurrentObject(pickedItems);
@@ -360,10 +349,7 @@ export function CompanionCorePane({
     }
     if (ok) {
       bridgeStatesRef.current = {};
-      if (!sessionId) {
-        setOpening('');
-        remember(draftKey, null);
-      }
+      if (!sessionId) { setOpening(''); remember(draftKey, null); }
       if (pickedItems.length > 0) setPickedItems([]);
       if (quote || attachment) onClearQuote?.();
     }
@@ -373,8 +359,8 @@ export function CompanionCorePane({
   const turns = session?.turns ?? [];
   const pendingMounts =
     session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
-  const toolbarLocked = pending || unavailable || Boolean(chat.retryOperation);
-  const inputLocked = (pending && !canSteer) || unavailable || Boolean(chat.retryOperation) || (!isPage && !route);
+  const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
+  const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
   const activeEdit = (text: string) => (canSteer ? patchSteer({ draft: text.slice(0, 4000) }) : editText(text));
   const ridingPack = isPage && caseId === 'riding' ? findBuiltinPack('riding', 'lesson') : undefined;
@@ -436,7 +422,7 @@ export function CompanionCorePane({
             <CoreTurnItem key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id}
               turnOnly={isTurnOnly} mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
               applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
-              discuss={isPage && !pending && !unavailable ? (q, a) => {
+              discuss={isPage && !pending && !fatalLock ? (q, a) => {
                 chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`);
                 textarea.current?.focus();
               } : undefined} />
@@ -462,7 +448,15 @@ export function CompanionCorePane({
     <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
     <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
       {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'} detail={session?.error}
-        onResend={chat.retry} resendLabel="重新发送" onOpenPrivacy={onNavigate ? () => onNavigate('/me?section=privacy') : undefined} />}
+        onResend={() => {
+          if (sessionFailed && session?.pendingAnswer && !sendBlocked && !pending && !chat.retryOperation) {
+            const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord);
+            pinToBottom();
+            void chat.send(permitted, route, effectiveRecord, allowBg, session.pendingAnswer);
+          } else chat.retry();
+        }}
+        resendLabel="重新发送" resendDisabled={pending}
+        onOpenLink={onNavigate ? href => onNavigate(href) : undefined} />}
       {chat.problem && (
         <Banner tone="danger" action={chat.retryOperation || chat.problem.source === 'read'
           ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined}>{chat.problem.message}</Banner>
