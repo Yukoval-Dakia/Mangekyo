@@ -1,0 +1,157 @@
+import { describe, expect, it } from 'vitest';
+import { factId, type Json, type Revision } from '@mangekyo/kernel';
+import { assessmentRelease, assessmentSubmission } from './views/assessment-values.ts';
+import { evaluateCodeSandboxCriterion, selectMinimalFailingCounterexample } from './code-sandbox-assessment.ts';
+
+const ref = (suffix: number) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: 1 as Revision });
+const releaseRef = ref(40);
+const submissionRef = ref(41);
+const source = { kind: 'product-rubric' as const, ref: ref(42), path: '/rubric' };
+const limits = { timeoutMs: 2000, memoryMb: 128, maxOutputBytes: 4096 };
+const publicCases = [
+  { caseId: 'long', input: '12345678', expectedOutput: '8', weight: 1 },
+  { caseId: 'tiny', input: '', expectedOutput: '0', weight: 1 },
+];
+
+function codeRelease(cases: readonly unknown[], parameters: Record<string, unknown> = {}) {
+  return assessmentRelease({ releaseRef, items: [{
+    itemId: 'code', promptRef: releaseRef, slots: [{ slotId: 'answer', schemaVersion: 'v1', fields: [{ path: '', kind: 'text' }] }],
+    criteria: [{
+      criterionId: 'c1', inputs: [{ slotId: 'answer', path: '' }], maximum: 2, source, missingEvidence: 'insufficient-evidence',
+      evaluator: { id: 'code-test-suite', version: '1' },
+      parameters: { language: 'javascript', limits, cases, qualitativeDimensions: ['code_quality'], ...parameters },
+    }],
+  }] });
+}
+function submission(release: ReturnType<typeof codeRelease>, value: unknown) {
+  return assessmentSubmission({ releaseRef, submissionRef, answers: [{ itemId: 'code', slotId: 'answer', path: '', schemaVersion: 'v1', value }] }, release);
+}
+async function evaluate(release: ReturnType<typeof codeRelease>, value: unknown, report: unknown) {
+  const outcome = await evaluateCodeSandboxCriterion(release.items[0]!, release.items[0]!.criteria[0]!, submission(release, value), async () => report);
+  return { outcome, sandbox: (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null };
+}
+const baseReport = { executorKind: 'isolated-code-sandbox', language: 'javascript' };
+
+describe('MAN-108 minimal failing counterexample selection', () => {
+  it('orders by input bytes, then frame count, then original case order, skipping non-logical failures', () => {
+    expect(selectMinimalFailingCounterexample([
+      { caseId: 'long', input: '12345678', status: 'failed' },
+      { caseId: 'tiny', input: '', status: 'failed' },
+      { caseId: 'mid', input: '12', status: 'runtime_error' },
+    ])).toEqual({ caseId: 'tiny', inputBytes: 0, frameCount: 0 });
+    expect(selectMinimalFailingCounterexample([
+      { caseId: 'many-frames', input: 'ab', status: 'failed', frameCount: 9 },
+      { caseId: 'one-frame', input: 'cd', status: 'failed', frameCount: 1 },
+    ])?.caseId).toBe('one-frame');
+    expect(selectMinimalFailingCounterexample([
+      { caseId: 'first', input: 'ab', status: 'failed', frameCount: 2 },
+      { caseId: 'second', input: 'cd', status: 'failed', frameCount: 2 },
+    ])?.caseId).toBe('first');
+    // UTF-8 字节数而非 UTF-16 码元数：'汉'=3 字节 > 'ab'=2 字节。
+    expect(selectMinimalFailingCounterexample([
+      { caseId: 'han', input: '汉', status: 'failed' }, { caseId: 'ascii', input: 'ab', status: 'failed' },
+    ])?.caseId).toBe('ascii');
+    expect(selectMinimalFailingCounterexample([
+      { caseId: 'ok', input: '', status: 'passed' },
+      { caseId: 'hidden', input: '', status: 'failed', hidden: true },
+      { caseId: 'slow', input: '', status: 'timeout' },
+      { caseId: 'broken', input: '', status: 'syntax_error' },
+      { caseId: 'absent', input: '', status: 'missing', passed: false },
+      { caseId: 'real', input: 'xy', status: 'runtime_error' },
+    ])?.caseId).toBe('real');
+    expect(selectMinimalFailingCounterexample([{ caseId: 'ok', input: '', status: 'passed' }])).toBeNull();
+  });
+
+  it('picks the shortest public failing case and parses its true breakpoint line', async () => {
+    const release = codeRelease(publicCases);
+    const { outcome, sandbox } = await evaluate(release, { kind: 'text', value: 'console.log("x")' }, {
+      ...baseReport,
+      results: [
+        { caseId: 'long', status: 'failed', actualOutput: 'x', durationMs: 3 },
+        { caseId: 'tiny', status: 'runtime_error', stderr: 'Traceback\n  File "<student>", line 3, in <module>\nTypeError: boom' },
+      ],
+    });
+    expect(outcome).toMatchObject({ state: 'scored', earned: 0 });
+    expect(sandbox).toMatchObject({ verdict: 'failed', minimalFailingCaseId: 'tiny', breakpointLine: 3 });
+    expect(sandbox?.abstainReason).toBeUndefined();
+    expect(sandbox?.qualitativeDimensions).toEqual([expect.objectContaining({ state: 'unknown', countsTowardMastery: false })]);
+  });
+});
+
+describe('MAN-108 epistemic abstention for interrupted or unfinished runs', () => {
+  it('returns verdict unknown with breakpointLine instead of a zero score on syntax interruption', async () => {
+    const release = codeRelease(publicCases, { language: 'python' });
+    const diagnostic = '{"detail":"invalid syntax at line 2","lineno":2,"offset":4}';
+    const { outcome, sandbox } = await evaluate(release, { kind: 'text', value: 'def solve(:\n  pass' }, {
+      ...baseReport, language: 'python', compileError: diagnostic,
+      results: publicCases.map(c => ({ caseId: c.caseId, status: 'syntax_error', stderr: diagnostic, durationMs: 0 })),
+    });
+    expect(outcome.state).toBe('partial');
+    expect(outcome).not.toMatchObject({ state: 'scored', earned: 0 });
+    expect(sandbox).toMatchObject({ verdict: 'unknown', breakpointLine: 2 });
+    expect(sandbox?.abstainReason).toContain('语法');
+    expect(sandbox?.abstainReason).toContain('不判 0 分');
+    expect(outcome.state === 'partial' && outcome.reason).toBe(sandbox?.abstainReason);
+    expect(sandbox?.minimalFailingCaseId).toBeUndefined();
+  });
+
+  it('abstains on timeout instead of inventing a logical error', async () => {
+    const release = codeRelease(publicCases, { language: 'python' });
+    const { outcome, sandbox } = await evaluate(release, { kind: 'text', value: 'while True: pass' }, {
+      ...baseReport, language: 'python', timedOut: true,
+      results: [{ caseId: 'long', status: 'timeout', durationMs: 2000 }],
+    });
+    expect(outcome.state).toBe('partial');
+    expect(sandbox).toMatchObject({ verdict: 'unknown' });
+    expect(sandbox?.abstainReason).toContain('超时');
+    expect(sandbox?.abstainReason).toContain('不扣掌握度');
+  });
+
+  it('abstains with the marker line for half-written pseudocode that never passed a case', async () => {
+    const release = codeRelease(publicCases, { language: 'python' });
+    const { outcome, sandbox } = await evaluate(release, { kind: 'text', value: 'def solve():\n  pass\n' }, {
+      ...baseReport, language: 'python',
+      results: publicCases.map(c => ({ caseId: c.caseId, status: 'failed', actualOutput: '' })),
+    });
+    expect(outcome.state).toBe('partial');
+    expect(sandbox).toMatchObject({ verdict: 'unknown', breakpointLine: 2 });
+    expect(sandbox?.abstainReason).toContain('未写完');
+  });
+});
+
+describe('MAN-108 traceFrames backward compatibility', () => {
+  it('keeps MANGEKYO_TRACE_FRAMES_V1 frames for failing public cases and marks the minimal one', async () => {
+    const release = assessmentRelease({ releaseRef, items: [{
+      itemId: 'code', promptRef: releaseRef, slots: [{ slotId: 'answer', schemaVersion: 'v1', fields: [{ path: '', kind: 'structured' }] }],
+      criteria: [{
+        criterionId: 'c1', inputs: [{ slotId: 'answer', path: '' }], maximum: 2, source, missingEvidence: 'insufficient-evidence',
+        evaluator: { id: 'code-test-suite', version: '1' },
+        parameters: {
+          language: 'python', limits, templateCode: 'n = int(input())\ntotal = ①\nprint(total)',
+          cases: [
+            { caseId: 'long', input: '12345678', expectedOutput: '8', weight: 1 },
+            { caseId: 'tiny', input: '', expectedOutput: '0', weight: 1 },
+            { caseId: 'secret', input: '9', expectedOutput: '9', weight: 1, hidden: true },
+          ],
+        },
+      }],
+    }] });
+    const run = async (input: { sourceCode: string; cases: readonly { caseId: string }[] }) => ({
+      executorKind: 'isolated-code-sandbox', language: 'python',
+      results: input.cases.map(c => ({
+        caseId: c.caseId, status: 'failed', actualOutput: 'x',
+        stderr: `boom\nMANGEKYO_TRACE_FRAMES_V1=[{"line":2,"event":"line","variables":{"n":1}},{"line":3,"event":"return","variables":{"n":1,"total":0}}]`,
+      })),
+    });
+    const answer = { kind: 'structured', value: { slotAnswers: { '①': '0' } } };
+    const outcome = await evaluateCodeSandboxCriterion(release.items[0]!, release.items[0]!.criteria[0]!, submission(release, answer), run);
+    const sandbox = (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null;
+    expect(outcome).toMatchObject({ state: 'scored', earned: 0 });
+    expect(sandbox).toMatchObject({ verdict: 'failed', minimalFailingCaseId: 'tiny', breakpointLine: 3 });
+    const frames = sandbox?.traceFrames as { caseId: string; line: number; event: string; variables: unknown }[];
+    expect(frames).toHaveLength(4);
+    expect(frames.map(f => f.caseId)).toEqual(['long', 'long', 'tiny', 'tiny']);
+    expect(frames.every(f => f.caseId !== 'secret')).toBe(true);
+    expect(frames[0]).toEqual({ caseId: 'long', line: 2, event: 'line', variables: { n: 1 } });
+  });
+});

@@ -179,6 +179,6 @@ describe('frozen assessment values', () => {
     expect([...new Set(observed.map(frame => frame.caseId))]).toEqual(['empty', 'boundary']);
     expect(observed.filter(frame=>frame.caseId==='boundary'&&frame.line===4)).toEqual([{caseId:'boundary',line:4,event:'line',variables:{n:2,total:0,i:1}},{caseId:'boundary',line:4,event:'line',variables:{n:2,total:1,i:2}},]);
     expect(await run({ slotAnswers, templateCode: 'print(91)' })).toMatchObject({ state: 'scored', earned: 0 });
-    expect(await run({ slotAnswers: { ...slotAnswers, '③': 'i = 3' } })).toMatchObject({ state: 'scored', earned: 0 });
+    expect(await run({ slotAnswers: { ...slotAnswers, '③': 'i = 3' } })).toMatchObject({ state: 'partial', sandboxResult: { verdict: 'unknown' } });
   });
 });
