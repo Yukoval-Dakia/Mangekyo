@@ -1,4 +1,4 @@
-import { isRecord, type ArtifactPreset } from '@mangekyo/contracts/presentation';
+import { isRecord, type ArtifactPreset } from '../../../packages/contracts/presentation.ts';
 
 export function isPresetActive(preset: ArtifactPreset, state: Readonly<Record<string, unknown>>): boolean {
   const entries = Object.entries(preset.values);

@@ -6,12 +6,11 @@ import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type O
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
+import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
 import {
   hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX, MK_SYM_VAL_PREFIX, parseSymHref,
-  sanitizeSymKey, SYM_KEY_RE, transformSymSpansToMarkdown,
-} from '@mangekyo/presentation-runtime';
-import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
-import { usePageDocState } from './presentation/page-doc-state.ts';
+  sanitizeSymKey, SYM_KEY_RE, transformSymSpansToMarkdown, usePageDocState,
+} from './presentation/page-doc-state.ts';
 import { handleSpaNavigation } from './today-v2/shared';
 import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
 

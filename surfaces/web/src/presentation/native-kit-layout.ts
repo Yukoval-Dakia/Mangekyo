@@ -2,7 +2,7 @@ import type { AnnotatedTextNodeV2, GraphNodeV2 } from '@mangekyo/contracts/prese
 
 export {
   buildAxisTicks, formatTick, isPresetActive, readSketchPoints, resolveFieldRefPoints,
-} from '@mangekyo/presentation-runtime';
+} from '../../../shared/presentation/plot-helpers.ts';
 
 type GraphItem = GraphNodeV2['nodes'][number];
 
