@@ -196,4 +196,27 @@ describe('@mangekyo/executor-llm-transport', () => {
     const fromJson = resolveModelAliases(JSON.stringify({ 'gateway/mapped': 'team/main' }));
     expect(verifyTeachingModel('gateway/mapped', undefined, 'team/main', fromJson)).toBe('gateway/mapped');
   });
+
+  it('preserves upstream SSE error details and converts reasoning-length exhaustion to truncated completion', async () => {
+    const { readProviderCompletion } = await import('./provider-stream.ts');
+    const reasoningCutSse = new Response(
+      [
+        'data: {"id":"c1","model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"reasoning_content":"thinking"}}]}',
+        'data: {"error":{"message":"cut at its length, the whole output spent on reasoning (limit was 1200 tokens)","type":"api_error"}}',
+        'data: [DONE]',
+      ].join('\n\n') + '\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+    await expect(readProviderCompletion(reasoningCutSse, {})).resolves.toMatchObject({
+      id: 'c1',
+      model: 'deepseek-v4.1-flash',
+      truncated: true,
+    });
+
+    const quotaSse = new Response(
+      'data: {"error":{"message":"insufficient_quota on upstream account","type":"api_error"}}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+    await expect(readProviderCompletion(quotaSse, {})).rejects.toThrow(/insufficient_quota/);
+  });
 });

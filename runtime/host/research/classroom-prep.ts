@@ -54,7 +54,7 @@ function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Rec
 }
 
 export const classroomPrepSkill: StructuredSkillSpec<ClassroomPrepSkillInput, readonly Record<string, unknown>[]> = {
-  id: 'classroom-prep-v1', mode: 'background', autoRepairRounds: 1, maxTokens: 4_096,
+  id: 'classroom-prep-v1', mode: 'background', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
   buildPrompt: input => [
     { role: 'system', content: PREP_SYSTEM_PROMPT },
     { role: 'user', content: '请为以下课堂任务生成结构化讲义 JSON：\n' + JSON.stringify(input) },

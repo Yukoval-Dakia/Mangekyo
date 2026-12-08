@@ -149,7 +149,7 @@ const buildLayeredMessages = (sys: string, assembled: AssembledLearnerContext | 
 export const TextbookAuthorSkill: StructuredSkillSpec<
   { readonly context: ConceptAuthoringContext; readonly mode: TextbookAuthorMode }, AuthoredTextbookDraft
 > = {
-  id: 'textbook-author', mode: 'background_deep', autoRepairRounds: 0,
+  id: 'textbook-author', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
   buildPrompt: ({ context, mode }) => {
     const { assembledContext, ...serializable } = context;
     const user = `请围绕「${context.topic.trim()}」生成${mode === 'full' ? '完整教材' : '考前速查页'}。上下文：\n${JSON.stringify(serializable)}`;
@@ -172,7 +172,7 @@ const ASSIST_PROMPTS: Record<TextbookAssistAction, string> = {
     + '仅输出 JSON：{"heading":string,"question":string,"options":[{"text":string,"correct":boolean}],"explanation":string}。',
 };
 export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, TextbookAssistBlockBody> = {
-  id: 'textbook-assist', mode: 'background_deep', autoRepairRounds: 0,
+  id: 'textbook-assist', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
   buildPrompt: ({ assembledContext, ...payload }) =>
     buildLayeredMessages(ASSIST_PROMPTS[payload.action], assembledContext, `教材段落共创请求：\n${JSON.stringify(payload)}`),
   parse: (raw, _text, { action }) => {

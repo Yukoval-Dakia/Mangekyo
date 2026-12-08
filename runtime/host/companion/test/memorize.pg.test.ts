@@ -88,10 +88,9 @@ it('memorize: 同词两题合一项各回原题，水位≥1 三种写全成功�
       expect(JSON.stringify((await api('GET', '/api/memorize/overview')).body)).not.toContain('Herons');
       await grant(reading.id, true, 3);
       expect((await api('POST', '/api/memorize/marks', { requestId: 'mark-reading-again', kind: 'material', materialId: reading.id, materialRev: 2, language: 'en', region: 'passage', head: 'wade', start: 7, end: 11, deletionWatermark: await watermark() })).status).toBe(201);
-      // 词书队列不需要任何历史即可打开并推进。
-      const deck = (await api('GET', '/api/memorize/queue?deck=english-ngsl-12-core-100')).body.deck;
-      expect(deck.cards[0].sentence).toBe('The river runs through the old town.');
-      expect((await api('POST', '/api/memorize/complete', { requestId: 'catalog-complete-1', kind: 'catalog', id: 'english-ngsl-12-core-100', entryId: 'the', day, deletionWatermark: await watermark() })).status).toBe(200);
+      // 已移除内置起步记忆包：overview 不含 catalogs，legacy catalog 完成请求返回 400。
+      expect((await api('GET', '/api/memorize/overview')).body).not.toHaveProperty('catalogs');
+      expect((await api('POST', '/api/memorize/complete', { requestId: 'catalog-complete-1', kind: 'catalog', id: 'english-ngsl-12-core-100', entryId: 'the', day, deletionWatermark: await watermark() })).status).toBe(400);
       // P0-3 闭环：标词返回顶层 {id, rev}；撤回 → 原位再标 → overview 可见（retract 不再墓碑化 factId）。
       const shallow = { kind: 'material', materialId: reading.id, materialRev: 2, language: 'en', region: 'passage', head: 'shallow', start: 19, end: 26 };
       const topMark = await api('POST', '/api/memorize/marks', { ...shallow, requestId: 'p0-top-mark', deletionWatermark: await watermark() });

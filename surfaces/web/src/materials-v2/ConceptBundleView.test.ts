@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { KnowledgeGraphNode } from '../knowledge-graph/types';
-import { MOTHER_WORKBENCHES, inferMotherWorkbench } from '../workbook-v2/DisciplineWorkbenchHost';
 import {
   ConceptBundleView,
   buildConceptBundles,
@@ -91,7 +90,7 @@ const sampleReviews: readonly BundleReviewInput[] = [
 ];
 
 describe('MAN-58 ConceptBundleView & buildConceptBundles', () => {
-  it('groups concepts with mastery state badges, textbooks, archetypes, mistakes, notes, and mother workbench', () => {
+  it('groups concepts with mastery state badges, textbooks, archetypes, mistakes, and notes', () => {
     const bundles = buildConceptBundles({
       nodes: sampleNodes,
       textbooks: sampleTextbooks,
@@ -107,19 +106,16 @@ describe('MAN-58 ConceptBundleView & buildConceptBundles', () => {
     expect(momentum.archetypeTitles).toEqual(['一维弹性碰撞母题', '系统合外力判定母题']);
     expect(momentum.mistakeCount).toBe(2);
     expect(momentum.originalsAndNotesCount).toBe(3);
-    expect(momentum.workbenchKind).toBe('stem_lab');
 
     const history = bundles[1]!;
     expect(history.masteryState).toBe('inferred');
     expect(history.textbooks.map(t => t.id)).toEqual(['tb-history-1']);
     expect(history.mistakeCount).toBe(0);
-    expect(history.workbenchKind).toBe('humanities_reading');
 
     const essay = bundles[2]!;
     expect(essay.masteryState).toBe('observed');
     expect(essay.textbookCount).toBe(0);
     expect(essay.originalsAndNotesCount).toBe(3);
-    expect(essay.workbenchKind).toBe('studio_expression');
   });
 
   it('filters bundles by instant filter chips and search query', () => {
@@ -154,10 +150,12 @@ describe('MAN-58 ConceptBundleView & buildConceptBundles', () => {
     expect(html).toContain('已有活教材');
     expect(html).toContain('含错题');
     expect(html).toContain('开活教材');
+    expect(html).toContain('生成活教材');
     expect(html).toContain('抽题巩固');
     expect(html).toContain('开 10 分钟微课');
     expect(html).toContain('引用到透镜');
     expect(html).not.toContain('role="tablist"');
+    expect(html).not.toMatch(/数理仿真台|人文对读台|表达精评台|母工作台/);
   });
 
   it('preserves all existing MaterialsSurface tab aliases while exposing bundle as primary tab', () => {
@@ -169,25 +167,5 @@ describe('MAN-58 ConceptBundleView & buildConceptBundles', () => {
     expect(readMaterialsTabFromSearch('?tab=originals')).toBe('textbooks');
     expect(readMaterialsTabFromSearch('?tab=memorize')).toBe('memorize');
     expect(readMaterialsTabFromSearch('?tab=graph')).toBe('graph');
-  });
-});
-
-describe('MAN-58 Three Cross-Discipline Mother Workbenches', () => {
-  it('defines all three mother workbenches and classifies subjects accurately', () => {
-    expect(MOTHER_WORKBENCHES.stem_lab.label).toBe('数理推导与仿真代码台');
-    expect(MOTHER_WORKBENCHES.humanities_reading.label).toBe('人文精读与多源对读台');
-    expect(MOTHER_WORKBENCHES.studio_expression.label).toBe('开放表达与精评工作台');
-
-    expect(inferMotherWorkbench('高中物理 · 电磁感应')).toBe('stem_lab');
-    expect(inferMotherWorkbench('Python 算法仿真')).toBe('stem_lab');
-    expect(inferMotherWorkbench('formula')).toBe('stem_lab');
-
-    expect(inferMotherWorkbench('世界近代史料对读')).toBe('humanities_reading');
-    expect(inferMotherWorkbench('English Literature Reading')).toBe('humanities_reading');
-    expect(inferMotherWorkbench('哲学文献精读')).toBe('humanities_reading');
-
-    expect(inferMotherWorkbench('议论文写作与修辞')).toBe('studio_expression');
-    expect(inferMotherWorkbench('Studio Critique & Design Portfolio')).toBe('studio_expression');
-    expect(inferMotherWorkbench('开放演讲与作品精评')).toBe('studio_expression');
   });
 });

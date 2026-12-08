@@ -24,10 +24,9 @@
     padding: 8px 12px; border-radius: var(--shape-md); font-size: var(--type-body-sm); color: var(--on-surface-variant);
   }
   .tb-elastic-invariant { flex: 1 1 220px; font-size: var(--type-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tb-elastic-block, .dw-host, .dw-pane { display: grid; gap: 10px; min-width: 0; }
+  .tb-elastic-block { display: grid; gap: 10px; min-width: 0; }
   .tb-elastic-block[data-elastic-state="rethickening"] { padding-inline-start: 14px; border-inline-start: 3px solid var(--primary); }
-  .tb-elastic-meta, .tb-deep-provenance, .dw-bar, .dw-modes, .dw-actions,
-  .dw-subbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tb-elastic-meta, .tb-deep-provenance { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .tb-elastic-meta, .tb-deep-provenance,
   .tb-minefield em { font-size: var(--type-meta); color: var(--on-surface-variant); font-style: normal; }
   .tb-elastic-pin { color: var(--on-surface); font-weight: 540; }
@@ -35,7 +34,7 @@
   .tb-minefield { display: grid; gap: 14px; margin: 14px 0; padding: 18px 20px; border: 1px solid var(--surface-card-ring); }
   .tb-minefield h4 { margin: 0 0 8px; font-size: var(--type-title-md); }
   .tb-minefield > header { padding-bottom: 12px; border-bottom: 1px solid var(--surface-card-ring); justify-content: space-between; }
-  .tb-minefield > header p, .dw-subtitle { margin: 4px 0 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
+  .tb-minefield > header p { margin: 4px 0 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
   .tb-minefield ul { margin: 0; padding-inline-start: 20px; display: grid; gap: 8px; }
   .tb-minefield li { font-size: var(--type-body-sm); line-height: 1.65; overflow-wrap: anywhere; }
   .tb-minefield-text p { display: inline; margin: 0; }
@@ -46,7 +45,4 @@
   .tb-deep-provenance { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--outline-variant); }
   .tb-workspace main[data-reading-mode="outline"] .tb-blocks article[data-block-id] { padding: 6px 4px; }
   @media (prefers-reduced-motion: reduce) { .tb-mode-btn { transition: none; } }
-  .dw-bar { justify-content: space-between; }
-  .dw-notes-field { display: grid; gap: 6px; font-size: var(--type-body-sm); }
-  .dw-notes-field textarea { width: 100%; padding: 10px 12px; border-radius: var(--shape-md); }
 }

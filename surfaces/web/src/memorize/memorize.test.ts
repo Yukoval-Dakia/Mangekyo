@@ -2,7 +2,6 @@ import { expect, it } from 'vitest';
 import { guardedPath } from '../deletion-watermark';
 import { vocabRehearsalId } from '../../../../modules/learner/vocab-rehearsal.ts';
 import { studyKey, studyMark, studySentence } from '../../../../modules/learner/study-mark.ts';
-import { catalogHead, memorizeCatalogs } from '../../../../modules/content/views/memorize-catalog.ts';
 import { answerLabel, sourceLabel } from './answer-label';
 
 it('P0-1/P1-2/D2: 水印守卫覆盖 memorize 写入口，回执键含修订号，归并与高亮按每处偏移', () => {
@@ -18,17 +17,12 @@ it('P0-1/P1-2/D2: 水印守卫覆盖 memorize 写入口，回执键含修订号�
   expect(studyMark({ kind: 'material', materialId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', materialRev: 1, language: 'zh', region: 'passage', head: '潜蛟', start: 14, end: 16 }).key).toBe('潜蛟');
 });
 
-it('D1/D7/S3: 内置词书与语文包从空历史可读，无释义不伪造，作答胶囊如实', () => {
-  const english = memorizeCatalogs.find(catalog => catalog.language === 'en')!, classics = memorizeCatalogs.find(catalog => catalog.language === 'zh')!;
-  expect(english.entries).toHaveLength(100);
-  expect(english.entries.every(entry => entry.language === 'en' && entry.definition && entry.example.toLowerCase().includes(entry.word.toLowerCase()))).toBe(true);
-  expect(classics.entries.length).toBeGreaterThanOrEqual(20);
-  expect(classics.entries.every(entry => entry.language === 'zh' && entry.miss.length > 0)).toBe(true);
-  expect(catalogHead(english, 'mitigate')).toBeUndefined();
-  expect(catalogHead(english, 'the')).toMatchObject({ word: 'the' });
+it('D1/D7/S3: 作答胶囊与出处标签如实，词库页彻底无内置起步记忆包', async () => {
   expect(answerLabel({ state: 'unsubmitted', text: null })?.text).toBe('当时未交卷');
   expect(answerLabel({ state: 'incorrect', text: 'B' })?.tone).toBe('warn');
   expect(sourceLabel({ id: 'X', rev: 1, sentence: 's', wordIndex: 0, title: '模拟卷二', text: 's', mark: { kind: 'question', language: 'en', key: 'k', head: 'h', region: 'stem', start: 0, end: 1, questionId: 'q24' }, questionTitle: '第 24 题' })).toBe('模拟卷二 · 第 24 题');
+  const librarySrc = (await import('../materials-v2/VocabLibraryPanel.tsx?raw')).default as string;
+  expect(librarySrc).not.toMatch(/内置起步|英语核心阅读词书|语文古诗文易错句|overview\.catalogs/);
 });
 
 it('Wave E: encounter/import-commit 纳入删除水位守卫；会话队列 incorrect 队尾复检一次、零自评', async () => {

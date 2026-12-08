@@ -259,7 +259,11 @@ const durableJobs = openDurableJobs(db, {
     onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },
     textbook_generate: {
       lane: 'user-async',
-      run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId, learner: studioLearner }, ctx.signal),
+      run: ctx => textbook.generate(
+        { ...ctx.input, requestId: ctx.requestId, learner: studioLearner },
+        ctx.signal,
+        stage => ctx.setStage(stage),
+      ),
     },
     iqdb_author: { lane: 'user-async', run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal) },
     adversarial_activity: { ...createAdversarialActivity(db).durableHandler(), lane: 'interactive-fast' },

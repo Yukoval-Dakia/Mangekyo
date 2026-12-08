@@ -379,7 +379,7 @@ export async function runDurableJob<TResult = unknown>(
 }
 async function runJobWithFallback<TResult>(
   kind: string, fallbackPath: string, reqId: string, jobInput: Record<string, unknown>,
-  options?: Pick<DurableJobOptions<TResult>, 'signal' | 'onJob'>, fallbackBody: object = jobInput,
+  options?: Pick<DurableJobOptions<TResult>, 'signal' | 'onJob' | 'onEvent'>, fallbackBody: object = jobInput,
 ): Promise<TResult> {
   try { return await runDurableJob<TResult>(kind, reqId, jobInput, options); } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
@@ -438,7 +438,7 @@ export interface AuthoringUiError {
 }
 
 export const generatePersonalTextbook = (
-  input: GenerateTextbookInput, options?: Pick<DurableJobOptions<GenerateTextbookResponse>, 'signal' | 'onJob'>,
+  input: GenerateTextbookInput, options?: Pick<DurableJobOptions<GenerateTextbookResponse>, 'signal' | 'onJob' | 'onEvent'>,
 ): Promise<GenerateTextbookResponse> =>
   runJobWithFallback('textbook_generate', '/textbooks/generate', input.requestId, input as unknown as Record<string, unknown>, options);
 export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';

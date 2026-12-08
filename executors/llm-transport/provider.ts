@@ -6,8 +6,8 @@ import type { ModelCapabilities } from './model-discovery.ts';
 import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
 import {
-  classifyFatalProviderError, createStreamWatchdog, DEFAULT_IDLE_MS, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
-  DEFAULT_TTFT_MS, normalizeWatchdogMs, retryBackoffMs, runWithWatchdog, sleepWithAbort, type StreamWatchdog,
+  classifyFatalProviderError, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
+  retryBackoffMs, runWithWatchdog, sleepWithAbort, type StreamWatchdog,
 } from './stream-watchdog.ts';
 
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
@@ -230,30 +230,17 @@ function guardHook<Args extends unknown[], Result>(hook: (...args: Args) => Resu
 }
 
 function buildTrackedHooks(hooks: ProviderHooks, watchdog: StreamWatchdog, guarded: boolean): ProviderHooks {
-  if (guarded) {
-    return {
-      ...hooks,
-      onActivity: guardHook(() => {
-        watchdog.touch();
-        hooks.onActivity?.();
-      }),
-      ...(hooks.model ? { model: guardHook(hooks.model) } : {}),
-      ...(hooks.content ? { content: guardHook(hooks.content) } : {}),
-      ...(hooks.thinking ? { thinking: guardHook(hooks.thinking) } : {}),
-      ...(hooks.toolCallsStart ? { toolCallsStart: guardHook(hooks.toolCallsStart) } : {}),
-      ...(hooks.toolCallDelta ? { toolCallDelta: guardHook(hooks.toolCallDelta) } : {}),
-    };
-  }
+  const wrap = <Args extends unknown[], Result>(fn: (...args: Args) => Result) => (guarded ? guardHook(fn) : fn);
+  const track = <Args extends unknown[], Result>(fn: (...args: Args) => Result) =>
+    wrap((...args: Args) => { watchdog.touch(); return fn(...args); });
   return {
     ...hooks,
-    onActivity() { watchdog.touch(); hooks.onActivity?.(); },
-    model(value) { watchdog.touch(); hooks.model?.(value); },
-    async thinking(delta) { watchdog.touch(); await hooks.thinking?.(delta); },
-    async toolCallsStart(call) { watchdog.touch(); await hooks.toolCallsStart?.(call); },
-    ...(hooks.toolCallDelta
-      ? { async toolCallDelta(info) { watchdog.touch(); await hooks.toolCallDelta?.(info); } }
-      : {}),
-    async content(text) { watchdog.touch(); await hooks.content?.(text); },
+    onActivity: track(() => hooks.onActivity?.()),
+    ...(hooks.model ? { model: track(hooks.model) } : {}),
+    ...(hooks.content ? { content: track(hooks.content) } : {}),
+    ...(hooks.thinking ? { thinking: track(hooks.thinking) } : {}),
+    ...(hooks.toolCallsStart ? { toolCallsStart: track(hooks.toolCallsStart) } : {}),
+    ...(hooks.toolCallDelta ? { toolCallDelta: track(hooks.toolCallDelta) } : {}),
   };
 }
 
@@ -443,11 +430,7 @@ export async function invokeWatchedCompletion(
     return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   }
   checkCompletionRequest(provider, body);
-  const watchdog = createStreamWatchdog({
-    ttftMs: normalizeWatchdogMs(hooks.ttftMs, DEFAULT_TTFT_MS),
-    idleMs: normalizeWatchdogMs(hooks.idleMs, DEFAULT_IDLE_MS),
-    signal: externalSignal,
-  });
+  const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
   return runWithWatchdog(
     transport(endpoint, body, provider.apiKey, clientRequestId, buildTrackedHooks(hooks, watchdog, false), provider, watchdog.signal),
     watchdog,

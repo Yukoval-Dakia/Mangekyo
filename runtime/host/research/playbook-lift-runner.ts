@@ -717,7 +717,8 @@ const distillerSkill: StructuredSkillSpec<readonly DistillSource[], { readonly c
   id: 'faculty-playbook-distiller-v1',
   mode: 'background_deep',
   cacheTtl: '5m',
-  maxTokens: 1200,
+  retryOnEmpty: 1,
+  retryOnTruncated: true,
   autoRepairRounds: 0,
   buildPrompt: sources => [
     {

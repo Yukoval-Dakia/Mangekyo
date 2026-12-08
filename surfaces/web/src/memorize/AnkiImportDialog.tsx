@@ -183,7 +183,7 @@ export function AnkiImportDialog({
             }}
           >
             <strong>{file ? `${file.name}（${formatBytes(file.size)}）` : '把词书文件拖到这里'}</strong>
-            <span>{file ? '已选择，正在解析词书内容' : '或点击选择文件'}</span>
+            <span>{file ? (busy ? '已选择，正在解析词书内容' : error ? '解析未完成，点击可重新选择文件' : '已选择文件') : '或点击选择文件'}</span>
             <small>支持 Anki 导出的 .apkg，以及 .tsv / .csv / .txt 词表（单文件不超过 64MB）</small>
             <input
               ref={inputRef}

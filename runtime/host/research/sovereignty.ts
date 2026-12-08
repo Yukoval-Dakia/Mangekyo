@@ -188,7 +188,7 @@ export function openSovereigntyService(deps: SovereigntyDeps) {
       const t0 = Date.now();
       try {
         const res = await invokeBackgroundCompletion(p, messages, {
-          requestPrefix: 'dual-test-drive', maxTokens: 512, timeoutMs: 20_000,
+          requestPrefix: 'dual-test-drive', timeoutMs: 30_000,
           ...(deps.transport ? { transport: deps.transport } : {}),
         });
         return { providerId: p.id, label: p.label, model: res.reportedModel ?? res.model,

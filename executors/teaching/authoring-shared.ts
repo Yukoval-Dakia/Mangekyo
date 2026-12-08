@@ -85,6 +85,7 @@ export function resolveBackgroundProvider(raw: BackgroundLlmProvider | null | un
     baseUrl: raw.baseUrl.trim(), protocol: providerProtocol(raw),
     ...(raw.apiKey ? { apiKey: raw.apiKey } : {}), ...(raw.model ? { model: raw.model } : {}),
     ...(raw.reasoningEffort ? { reasoningEffort: raw.reasoningEffort } : {}),
+    ...(raw.capabilities ? { capabilities: raw.capabilities } : {}),
   };
   const endpoint = providerEndpoint(provider), profile = profileFor(provider);
   return { provider, endpoint, profile, reasoningEffort: profile.reasoningEffort };
@@ -95,21 +96,18 @@ export type BackgroundSkillOptions = {
   readonly timeoutMs?: number; readonly now?: () => Date; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
 };
 
-const positiveFinite = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined;
-const positiveInt = (n: number | undefined) => {
-  const v = n === undefined ? Number.NaN : Math.trunc(n);
-  return Number.isSafeInteger(v) && v > 0 ? v : undefined;
-};
+const positiveFinite = (n: number | undefined) => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined);
+const positiveInt = (n: number | undefined) => (n !== undefined && Number.isSafeInteger(Math.trunc(n)) && Math.trunc(n) > 0 ? Math.trunc(n) : undefined);
 
 export async function runBackgroundSkill<TInput, TOutput>(
   skill: StructuredSkillSpec<TInput, TOutput>, input: TInput, options: BackgroundSkillOptions = {},
 ): Promise<{ readonly output: TOutput; readonly usage: AuthoringUsage }> {
   const { provider } = resolveBackgroundProvider(options.provider);
   const configured = positiveInt(options.maxTokens);
-  const maxTokens = configured !== undefined ? Math.min(8_192, configured) : (skill.maxTokens ?? 4_096);
   const timeoutMs = positiveFinite(options.timeoutMs);
   const result = await runStructuredSkill(skill, input, {
-    provider, maxTokens,
+    provider,
+    ...(configured !== undefined ? { maxTokens: configured } : {}),
     ...(options.requestId !== undefined ? { requestId: options.requestId } : {}),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(options.transport ? { transport: options.transport } : {}),

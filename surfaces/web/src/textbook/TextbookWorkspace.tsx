@@ -7,11 +7,10 @@ import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize';
 import { navigateSpa } from '../shared/safe-navigation';
 import { parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
-import { isImeComposing, SideSheet } from '../ui';
+import { isImeComposing } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
-import { DisciplineWorkbenchHost } from '../workbook-v2/DisciplineWorkbenchHost.tsx';
 import { BlockTree, BodyView, Fields, blockNames, extractBlockThoughtPin, newBodies, type TextbookAssistAction } from './blocks.tsx';
 import { fromHash, link, type Address, type Block, type Edit, type Page } from './contract.ts';
 import {
@@ -208,7 +207,6 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [narrow, setNarrow] = useState(false);
   const [menu, setMenu] = useState<'chapter' | 'more' | null>(null);
-  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [assistingId, setAssistingId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
@@ -272,11 +270,10 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const invalid = edit && edit.kind !== 'move' && edit.kind !== 'delete_block' &&
     ((edit.body.kind === 'text' && !edit.body.text.trim()) || (edit.body.kind === 'formula' && !edit.body.latex.trim()));
 
-  const { elasticMap, blockMeta, firstArtifact, pageExcerpt, readMinutes, interactiveCount, tocItems } = useMemo(() => {
+  const { elasticMap, blockMeta, pageExcerpt, readMinutes, interactiveCount, tocItems } = useMemo(() => {
     const map = new Map<string, ElasticBlockView>();
     const meta = new Map<string, { readonly kind: string; readonly summary: string }>();
     const serverById = new Map((page?.elastic?.blocks ?? []).map(b => [b.blockId, b]));
-    let artifact: unknown;
     let chars = 0;
     let labs = 0;
     const excerpts: string[] = [];
@@ -285,7 +282,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       chars += rawTitle.length;
       const isHeading = b.body.kind === 'text' && /^#{1,4}\s/.test(b.body.text.trim());
       meta.set(b.id, { kind: isHeading ? 'heading' : b.body.kind, summary: rawTitle.slice(0, 72) || blockNames[b.body.kind] });
-      if (b.body.kind === 'interaction') { labs += 1; if (artifact === undefined) artifact = b.body.view; }
+      if (b.body.kind === 'interaction') labs += 1;
       if (rawTitle && excerpts.length < 4) excerpts.push(rawTitle);
       const pin = extractBlockThoughtPin(b.body);
       map.set(b.id, serverById.get(b.id) ?? {
@@ -303,7 +300,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       };
     }) : [];
     return {
-      elasticMap: map, blockMeta: meta, firstArtifact: artifact, pageExcerpt: excerpts.join('\n'),
+      elasticMap: map, blockMeta: meta, pageExcerpt: excerpts.join('\n'),
       readMinutes: Math.max(1, Math.round(chars / 320)), interactiveCount: labs, tocItems: toc,
     };
   }, [page]);
@@ -357,8 +354,6 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" disabled={!page} onClick={() => page && openDeskLens(
             'companion', { title: page.title, conceptId: page.id, conceptTitle: page.title, summary: pageExcerpt.slice(0, 180) },
           )}>问同伴</button>
-          <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" aria-pressed={workbenchOpen} disabled={!page}
-            onClick={() => setWorkbenchOpen(v => !v)}>演算台</button>
           {page && (
             <Disclosure className="tb-popover tb-popover--end" variant="inline" summary="⋯" triggerLabel="更多章节工具"
               triggerClassName="m3-btn m3-btn--text m3-btn--sm" open={menu === 'more'} onOpenChange={o => setMenu(o ? 'more' : null)}>
@@ -468,16 +463,6 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} />
         )}
       </div>
-      {page && (
-        <SideSheet open={workbenchOpen} onClose={() => setWorkbenchOpen(false)}
-          title={`演算台 · ${page.title}`} subtitle="交互图解、仿真验证与深度推导" mobileMode="bottom-sheet">
-          {workbenchOpen && (
-            <DisciplineWorkbenchHost
-              topicTitle={page.title} conceptId={page.id} excerpt={pageExcerpt} artifactView={firstArtifact} compact
-            />
-          )}
-        </SideSheet>
-      )}
     </>
   );
 }

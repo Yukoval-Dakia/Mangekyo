@@ -2,7 +2,6 @@ import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listF
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/views/asset-contract';
 import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { declareVocabCueCommand, vocabCueType } from './vocab-cue.ts';
-import { memorizeCatalogs } from '@mangekyo/module-content/views/memorize-catalog';
 import { vocabEncounterType } from './views/vocab-encounter.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
 import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark.ts';
@@ -83,9 +82,6 @@ export async function eraseVocabDeckPlan(tx: ReadTransaction, deckId: string, ex
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [studyMarkType] }))) {
     const value = row.value as { key?: string; language?: 'en' | 'zh'; withdrawn?: boolean };
     if (typeof value.key === 'string' && value.withdrawn !== true) kept.add(keyOf(value.language ?? 'en', value.key));
-  }
-  for (const catalog of memorizeCatalogs) {
-    for (const entry of catalog.entries) kept.add(entry.language === 'en' ? keyOf('en', entry.word) : entry.id);
   }
   for (const row of await readCurrentFactValues(tx, await listFactIds(tx, { types: [vocabDeckType] }))) {
     const value = row.value as { entryCount?: number; enabled?: boolean };

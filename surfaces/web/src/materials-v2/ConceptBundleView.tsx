@@ -1,5 +1,8 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { api, generatePersonalTextbook, issueGraphQuickPaper, requestId, type Settings } from '../api';
+import {
+  api, cancelDurableJob, describeAuthoringError, generatePersonalTextbook, issueGraphQuickPaper, requestId,
+  type AuthoringUiError, type DurableJobRecord, type Settings,
+} from '../api';
 import { rememberRoom, roomPath, writeRoom } from '../classroom-contract';
 import { Icon } from '../icons';
 import { microLessonTopic } from '../knowledge-graph/layout';
@@ -10,10 +13,9 @@ import { navigateHref } from '../shared/safe-navigation';
 import { isRecord, parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { link as textbookLink } from '../textbook/contract';
-import { Banner, Button, Chip, EmptyState, LoadingIndicator, SurfaceCard, type ChipTone } from '../ui';
 import {
-  DisciplineWorkbenchHost, MOTHER_WORKBENCHES, inferMotherWorkbench, type MotherWorkbenchKind,
-} from '../workbook-v2/DisciplineWorkbenchHost';
+  Banner, Button, Chip, DurableJobProgressBar, EmptyState, LoadingIndicator, SurfaceCard, type ChipTone,
+} from '../ui';
 import type { Material } from '../workspace';
 import { normalizeArchetypeFolding } from './archetype-adapter';
 import type { RawMistakeEntry, RawQuestionCatalogResponse } from './types';
@@ -41,7 +43,7 @@ export type ConceptBundle = Readonly<{
   id: string; title: string; node: KnowledgeGraphNode; masteryState: ConceptBundleMasteryState; masteryLabel: string;
   textbooks: readonly BundleTextbookInput[]; textbookCount: number; questions: readonly BundleQuestionInput[];
   questionCount: number; archetypeTitles: readonly string[]; reviewItems: readonly BundleReviewInput[];
-  mistakeCount: number; originalsAndNotesCount: number; workbenchKind: MotherWorkbenchKind;
+  mistakeCount: number; originalsAndNotesCount: number;
 }>;
 export type ConceptBundleViewProps = Readonly<{
   materials?: readonly Material[]; settings?: Settings | undefined; initialData?: ConceptBundleInput | undefined;
@@ -93,7 +95,6 @@ export function buildConceptBundles({ nodes, textbooks, questions, reviewItems }
       );
       const archetypeTitles = [...new Set(linkedQuestions.map(q => q.archetypeTitle?.trim()).filter((v): v is string => Boolean(v)))];
       const masteryState = classifyMasteryState(node);
-      const subjectCue = [linkedTextbooks[0]?.subject, node.title, linkedTextbooks[0]?.title].filter(Boolean).join(' ');
       return {
         id: node.id, title: node.title, node, masteryState, masteryLabel: MASTERY_UI[masteryState].label,
         textbooks: linkedTextbooks, textbookCount: Math.max(linkedTextbooks.length, node.counts.textbooks),
@@ -101,7 +102,6 @@ export function buildConceptBundles({ nodes, textbooks, questions, reviewItems }
         archetypeTitles, reviewItems: linkedReviews,
         mistakeCount: Math.max(linkedReviews.length, node.mastery.recentPaperReview?.incorrect ?? 0),
         originalsAndNotesCount: node.counts.notes + node.counts.notionBlocks,
-        workbenchKind: inferMotherWorkbench(subjectCue),
       } satisfies ConceptBundle;
     })
     .sort((a, b) =>
@@ -150,8 +150,11 @@ export function ConceptBundleView({
   const deferredSearch = useDeferredValue(searchText);
   const [selectedId, setSelectedId] = useState<string | null>(readConceptParam);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [notice, setNotice] = useState<{
+    readonly tone: 'sage' | 'danger'; readonly message: string;
+    readonly actionHref?: string; readonly actionLabel?: string;
+  } | null>(null);
+  const [tbJob, setTbJob] = useState<{ readonly topic: string; readonly job: DurableJobRecord } | null>(null);
 
   useEffect(() => {
     const sync = () => { const id = readConceptParam(); if (id) setSelectedId(id); };
@@ -190,22 +193,46 @@ export function ConceptBundleView({
   const selected = useMemo(() => visible.find(b => b.id === selectedId) ?? visible[0] ?? null, [selectedId, visible]);
   const navigateTo = useCallback((href: string) => navigateHref(href, onNavigate), [onNavigate]);
 
-  const runBundleAction = async (key: string, fn: () => Promise<void>, onError: () => void) => {
+  const runBundleAction = async (key: string, fn: () => Promise<void>, onError: (err: unknown) => void) => {
     setBusyKey(key);
     setNotice(null);
-    try { await fn(); } catch { onError(); } finally { setBusyKey(null); }
+    try { await fn(); } catch (err) { onError(err); } finally { setBusyKey(null); }
   };
   const openTextbook = (bundle: ConceptBundle) => {
     if (bundle.textbooks[0]) return navigateTo(textbookHref(bundle.textbooks[0].id));
+    if (busyKey) return;
     void runBundleAction(`tb:${bundle.id}`, async () => {
-      const res = await generatePersonalTextbook({ requestId: requestId(), conceptId: bundle.id, topic: bundle.title, mode: 'full' });
-      if (res.href) navigateTo(res.href);
-    }, () => setNotice(`暂时未能为「${bundle.title}」生成活教材，请先从教材架查看。`));
+      try {
+        const res = await generatePersonalTextbook(
+          { requestId: requestId(), conceptId: bundle.id, topic: bundle.title, mode: 'full' },
+          {
+            onJob: job => setTbJob({ topic: bundle.title, job }),
+            onEvent: ev => {
+              if (ev.event === 'stage' && isRecord(ev.data) && typeof ev.data.stage === 'string') {
+                const nextStage = ev.data.stage;
+                setTbJob(prev => (prev ? { ...prev, job: { ...prev.job, stage: nextStage } } : prev));
+              }
+            },
+          },
+        );
+        setTbJob(null);
+        if (res.href) navigateTo(res.href);
+      } catch (err) {
+        setTbJob(null);
+        throw err;
+      }
+    }, err => {
+      const info: AuthoringUiError = describeAuthoringError(err);
+      setNotice({
+        tone: 'danger', message: `「${bundle.title}」活教材生成失败：${info.message}`,
+        ...(info.actionHref && info.actionLabel ? { actionHref: info.actionHref, actionLabel: info.actionLabel } : {}),
+      });
+    });
   };
   const drawPractice = (bundle: ConceptBundle) => void runBundleAction(`pq:${bundle.id}`, async () => {
     const res = parseQuickPaperResponse(await issueGraphQuickPaper(bundle.id, requestId()), '');
     if (res.kind === 'paper') navigateTo(`/papers/${encodeURIComponent(res.paperId)}`);
-    else setNotice(res.message || `「${bundle.title}」暂无可直接抽出的巩固题，已可在题与卷区补题。`);
+    else setNotice({ tone: 'sage', message: res.message || `「${bundle.title}」暂无可直接抽出的巩固题，已可在题与卷区补题。` });
   }, () => navigateTo('/materials?tab=papers'));
   const startMicroLesson = (bundle: ConceptBundle) => {
     const route = settings && chatRoute(settings, 'companion');
@@ -215,7 +242,7 @@ export function ConceptBundleView({
       const room = await writeRoom({ path: '/classrooms', body: { requestId: requestId(), topic, minutes: 10, route } });
       rememberRoom(room.id, topic);
       navigateTo(roomPath(room.id));
-    }, () => setNotice(`暂时未能开启「${bundle.title}」的 10 分钟微课，请稍后重试。`));
+    }, () => setNotice({ tone: 'danger', message: `暂时未能开启「${bundle.title}」的 10 分钟微课，请稍后重试。` }));
   };
   const citeToLens = (bundle: ConceptBundle) => {
     const firstMistake = bundle.reviewItems[0];
@@ -224,7 +251,7 @@ export function ConceptBundleView({
       summary: `${bundle.masteryLabel} · 活教材 ${bundle.textbookCount} · 题 ${bundle.questionCount} · 错题 ${bundle.mistakeCount}`,
       ...(firstMistake ? { paperId: firstMistake.paperId, mistakeSummary: firstMistake.prompt || firstMistake.title } : {}),
     });
-    setNotice(`已将「${bundle.title}」推送至桌面透镜。`);
+    setNotice({ tone: 'sage', message: `已将「${bundle.title}」推送至桌面透镜。` });
   };
 
   if (loading) {
@@ -246,10 +273,10 @@ export function ConceptBundleView({
     );
   }
 
-  const cardActions: readonly [string, 'tonal' | 'outlined', string, (b: ConceptBundle) => void][] = [
-    ['tb', 'tonal', '开活教材', openTextbook],
-    ['pq', 'outlined', '抽题巩固', drawPractice],
-    ['ml', 'outlined', '开 10 分钟微课', startMicroLesson],
+  const cardActions: readonly [string, 'tonal' | 'outlined', (b: ConceptBundle) => string, (b: ConceptBundle) => void][] = [
+    ['tb', 'tonal', b => (b.textbooks.length > 0 ? '开活教材' : '生成活教材'), openTextbook],
+    ['pq', 'outlined', () => '抽题巩固', drawPractice],
+    ['ml', 'outlined', () => '开 10 分钟微课', startMicroLesson],
   ];
 
   return (
@@ -273,7 +300,29 @@ export function ConceptBundleView({
           )}
         </label>
       </div>
-      {notice && <Banner tone="sage" onDismiss={() => setNotice(null)}>{notice}</Banner>}
+      {tbJob && (
+        <DurableJobProgressBar
+          job={tbJob.job}
+          label={`正在为「${tbJob.topic}」起草活教材…`}
+          stageLabels={{ connect: '正在整理学情依据…', thinking: '正在撰写活教材与互动实验…', writing: '正在保存教材章节…' }}
+          onCancel={() => {
+            const id = tbJob.job.id;
+            setTbJob(null);
+            void cancelDurableJob(id).catch(() => undefined);
+          }}
+        />
+      )}
+      {notice && (
+        <Banner
+          tone={notice.tone}
+          onDismiss={() => setNotice(null)}
+          action={notice.actionHref && notice.actionLabel ? (
+            <Button variant="tonal" size="sm" onClick={() => navigateTo(notice.actionHref!)}>{notice.actionLabel}</Button>
+          ) : undefined}
+        >
+          {notice.message}
+        </Banner>
+      )}
       {!visible.length ? (
         <EmptyState compact title="当前筛选下没有匹配的概念包" description="试试切换筛选条件或清空搜索关键词。" />
       ) : (
@@ -286,10 +335,7 @@ export function ConceptBundleView({
                   className={`cb-card${isSelected ? ' is-selected' : ''}`} role="listitem" onClick={() => setSelectedId(bundle.id)}>
                   <div className="cb-card-head">
                     <h3>{bundle.title}</h3>
-                    <div className="mv2-chip-row">
-                      <Chip tone={MASTERY_UI[bundle.masteryState].tone}>{bundle.masteryLabel}</Chip>
-                      <Chip tone="neutral">{MOTHER_WORKBENCHES[bundle.workbenchKind].shortLabel}</Chip>
-                    </div>
+                    <Chip tone={MASTERY_UI[bundle.masteryState].tone}>{bundle.masteryLabel}</Chip>
                   </div>
                   <div className="cb-stats">
                     <span>活教材 {bundle.textbookCount}</span>
@@ -298,9 +344,9 @@ export function ConceptBundleView({
                     <span>原件/笔记 {bundle.originalsAndNotesCount}</span>
                   </div>
                   <div className="mv2-item-actions" onClick={e => e.stopPropagation()}>
-                    {cardActions.map(([prefix, variant, label, fn]) => (
+                    {cardActions.map(([prefix, variant, labelOf, fn]) => (
                       <Button key={prefix} variant={variant} size="sm" loading={busyKey === `${prefix}:${bundle.id}`}
-                        onClick={() => fn(bundle)}>{label}</Button>
+                        onClick={() => fn(bundle)}>{labelOf(bundle)}</Button>
                     ))}
                     <Button variant="text" size="sm" onClick={() => citeToLens(bundle)}>引用到透镜</Button>
                   </div>
@@ -345,18 +391,11 @@ export function ConceptBundleView({
                 ) : <p className="cb-muted">当前概念暂无未消化错题。</p>}
               </div>
               <div className="mv2-item-actions">
-                <Button variant="outlined" size="sm" onClick={() => setWorkbenchOpen(v => !v)}>
-                  {workbenchOpen ? '收起母工作台' : `展开${MOTHER_WORKBENCHES[selected.workbenchKind].shortLabel}`}
-                </Button>
                 <Button variant="text" size="sm"
                   onClick={() => navigateTo(`/materials?tab=graph&focus=${encodeURIComponent(selected.id)}`)}>
                   在图谱定位
                 </Button>
               </div>
-              {workbenchOpen && (
-                <DisciplineWorkbenchHost compact initialMode={selected.workbenchKind} topicTitle={selected.title}
-                  conceptId={selected.id} excerpt={selected.reviewItems[0]?.prompt ?? ''} />
-              )}
             </SurfaceCard>
           )}
         </div>

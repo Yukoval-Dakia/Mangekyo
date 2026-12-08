@@ -2,7 +2,7 @@ import { factId, stableId, type FactId } from '@mangekyo/kernel';
 
 export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
-export type MemorizeOrigin = 'personal' | 'imported' | 'catalog';
+export type MemorizeOrigin = 'personal' | 'imported';
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 export type ObjectiveMemorizeSignal = {
@@ -89,7 +89,7 @@ export function objectiveMemorizeSignal(input: unknown): ObjectiveMemorizeSignal
     outcome: oneOf(value.outcome, ['correct', 'incorrect', 'revealed'] as const, '作答结果'),
     hintUsed: value.hintUsed === true, latencyMs: Math.min(30_000, Math.round(latency)),
     taskMode: oneOf(value.taskMode, ['recognize', 'cloze', 'shadow', 'transfer'] as const, '任务形态'),
-    sourceOrigin: oneOf(value.sourceOrigin, ['personal', 'imported', 'catalog'] as const, '词条来源'),
+    sourceOrigin: oneOf(value.sourceOrigin, ['personal', 'imported'] as const, '词条来源'),
   };
 }
 export function vocabEncounter(input: unknown): VocabEncounter {

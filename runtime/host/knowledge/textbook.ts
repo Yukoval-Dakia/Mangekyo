@@ -782,7 +782,7 @@ export function openTextbook(
         return translateWrite(error);
       }
     },
-    generate: async (input: Record<string, unknown>, signal?: AbortSignal) => {
+    generate: async (input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void) => {
       const [learner, requestId] = [defaultLearner(input.learner), clientRequest(input.requestId)];
       const mode = input.mode ?? 'full';
       if (mode !== 'full' && mode !== 'cheatsheet') return invalid('教材模式无效。');
@@ -794,6 +794,7 @@ export function openTextbook(
       const primaryConceptId = conceptId ?? extraConceptIds[0];
       const allConceptIds = [...new Set([...(primaryConceptId ? [primaryConceptId] : []), ...extraConceptIds])];
       if (!topic && !primaryConceptId) invalid('请提供主题或知识点标识。');
+      await onStage?.('connect');
       let prepared!: { context: ReturnType<typeof buildConceptAuthoringContext>; witnesses: ReturnType<typeof authoringWitnesses> };
       const authored = await runAuthoringEffect({
         scope: 'textbook-generate', requestId, learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
@@ -830,6 +831,7 @@ export function openTextbook(
               ...(allConceptIds.length ? { conceptIds: allConceptIds } : {}), provider: resolution.provider.model,
             } as Json,
             run: async providerEffectId => {
+              await onStage?.('thinking');
               let representationPlan;
               if (mode === 'full' && researchFn) {
                 try {
@@ -839,7 +841,10 @@ export function openTextbook(
                     stickingPoints: context.stickingPoints.map(s => (typeof s === 'string' ? s : s.excerpt)).slice(0, 6),
                     sourceTitles: context.sourceSnippets.map(s => s.title).slice(0, 6),
                     ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
-                  }, { provider: resolution.provider, requestId: stableId(providerEffectId, 'rep-research'), ...(signal ? { signal } : {}) });
+                  }, {
+                    provider: resolution.provider, requestId: stableId(providerEffectId, 'rep-research'),
+                    timeoutMs: 60_000, ...(signal ? { signal } : {}),
+                  });
                   representationPlan = res.plan;
                 } catch (err) {
                   if (signal?.aborted) throw err;
@@ -853,6 +858,7 @@ export function openTextbook(
           };
         },
       });
+      await onStage?.('writing');
       const built = await buildAuthoredTextbookCommands({
         requestId, draft: authored.draft, purpose: teaching,
         context: {

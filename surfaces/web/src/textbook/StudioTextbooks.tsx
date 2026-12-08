@@ -126,10 +126,18 @@ export default function StudioTextbooks({
         ? pagePath((await api<{ id: string }>('/textbooks', {
             method: 'POST', body: { requestId: id, clientEditSeq: 0, page: { title: topic, blocks: [] } },
           })).id)
-        : (await generatePersonalTextbook({ requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode }))
-            .href;
+        : (await generatePersonalTextbook(
+            { requestId: id, ...(conceptId ? { conceptId } : {}), topic, mode: conceptId ? 'full' : mode },
+            { onJob: job => setBgJob(job) },
+          )).href;
+      intent.current = null;
       location.assign(href);
-    } catch (f) { setError(describeAuthoringError(f)); setBusy(false); }
+    } catch (f) {
+      intent.current = null;
+      setBgJob(null);
+      setError(describeAuthoringError(f));
+      setBusy(false);
+    }
   }
 
   if (editor) return (<><ReadState resource={index} />{shelf && <TextbookWorkspace pages={shelf.pages} />}</>);

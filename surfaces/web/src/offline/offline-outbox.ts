@@ -14,7 +14,7 @@ export type VocabEncounterPayload = {
   readonly key: string; readonly lang: 'en' | 'zh'; readonly deckId?: string; readonly day: string;
   readonly signal: {
     readonly outcome: 'correct' | 'incorrect' | 'revealed'; readonly hintUsed: boolean; readonly latencyMs: number;
-    readonly taskMode: 'recognize' | 'cloze' | 'shadow' | 'transfer'; readonly sourceOrigin: 'personal' | 'imported' | 'catalog';
+    readonly taskMode: 'recognize' | 'cloze' | 'shadow' | 'transfer'; readonly sourceOrigin: 'personal' | 'imported';
   };
 };
 type EntityScope = { readonly entityId?: string; readonly entityIds?: readonly string[] };

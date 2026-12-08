@@ -1,10 +1,9 @@
 import {
-  createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues, stableId,
+  createCommandReadContext, factId, listFactIds, readable, readCurrentFactValues,
   type CanonicalEvidenceSliceV2, type ConceptGraphNodeV2, type EvidenceEventV2,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { catalogById, catalogHead, memorizeCatalogs, type Catalog } from '@mangekyo/module-content/views/memorize-catalog';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/views/vocab-deck';
 import { buildCanonicalEvidenceSliceV2 } from './views/evidence-slice-v2.ts';
 import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './views/retention.ts';
@@ -13,21 +12,13 @@ import {
   type MemorizeCardKind, type MemorizeSourceContext, type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
 } from './views/vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
-import { markStudyText, studyKey, studyMark, studyMarkId, studyMarkType, withdrawStudyMark, type StudyReaders } from './study-mark.ts';
+import { markStudyText, studyMark, studyMarkId, studyMarkType, withdrawStudyMark, type StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
 import { arr, indexBeliefsByKc, rec, str } from './views/mastery.ts';
 
 export type { MemorizeCardKind, MemorizeSourceContext } from './views/vocab-encounter.ts';
-export const catalogReadType = 'learner.catalogRead';
-export const readCatalogEntry = 'learner.readCatalogEntry';
 
-export type DeckCard =
-  | (StudyEntry & { readonly kind: 'personal'; readonly title: string; readonly definition?: string; readonly catalogBadge?: string })
-  | {
-      readonly kind: 'catalog'; readonly key: string; readonly language: 'en' | 'zh'; readonly head: string;
-      readonly title: string; readonly definition?: string; readonly sentence: string; readonly wordIndex: number;
-      readonly occurrences: StudyEntry['occurrences']; readonly entryId: string; readonly completed: boolean;
-    };
+export type DeckCard = StudyEntry & { readonly kind: 'personal'; readonly title: string; readonly definition?: string };
 export type MemorizeSessionRow = SessionRow & {
   readonly kind?: MemorizeCardKind; readonly conceptId?: string; readonly dripId?: string;
   readonly topic?: string; readonly sourceContext?: MemorizeSourceContext; readonly lapseStreak?: number;
@@ -54,20 +45,6 @@ const STAGE_LABELS: Record<string, string> = {
 };
 const FORMULA_HINT = /[$=^√∫∑±×÷≤≥≠≈]/;
 
-export function catalogRead(input: unknown) {
-  const v = rec(input);
-  if (typeof v.catalogId !== 'string' || typeof v.entryId !== 'string' || typeof v.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.day)) {
-    throw new Error('背诵记录无效。');
-  }
-  const catalog = catalogById(v.catalogId);
-  const entry = catalog?.entries.find(item => item.id === v.entryId);
-  if (!catalog || !entry) throw new Error('这个词条不在内置词书里。');
-  return { catalogId: catalog.id, entryId: entry.id, day: v.day };
-}
-
-export const catalogReadId = (catalogId: string, entryId: string, day: string) => factId(stableId('catalog-read', catalogId, entryId, day));
-export const catalogReadToday = async (read: ReadContext, catalogId: string, entryId: string, day: string) =>
-  (await readable(() => read.fact(catalogReadId(catalogId, entryId, day), { mode: 'following' })))?.type === catalogReadType;
 export const readMemorizeOccurrence = (tx: ReadTransaction, readers: StudyReaders, answer: AnswerReader, id: string) =>
   readStudyOccurrence(tx, readers, id, answer);
 export const prepareStudyMark = (input: unknown) => {
@@ -76,24 +53,9 @@ export const prepareStudyMark = (input: unknown) => {
 };
 export const prepareStudyWithdraw = (id: string) => ({ type: withdrawStudyMark, id, input: { id } });
 
-async function catalogProgress(tx: ReadTransaction, read: ReadContext, catalog: Catalog, day: string) {
-  let todayRead = 0;
-  let totalRead = 0;
-  for (const id of await listFactIds(tx, { types: [catalogReadType] })) {
-    const fact = await readable(() => read.fact(id, { mode: 'following' }));
-    if (fact?.type !== catalogReadType) continue;
-    const data = fact.value as { catalogId?: string; day?: string };
-    if (data.catalogId !== catalog.id) continue;
-    totalRead += 1;
-    if (data.day === day) todayRead += 1;
-  }
-  return { todayRead, totalRead, total: catalog.entries.length };
-}
-
 export async function readDeckCards(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader, day: string, limit = 8,
 ): Promise<readonly DeckCard[]> {
-  const english = memorizeCatalogs[0]!;
   const personal: DeckCard[] = [];
   for (const entry of await readStudyEntries(tx, readers, answer)) {
     let rehearsed = false;
@@ -104,10 +66,7 @@ export async function readDeckCards(
       }
     }
     if (rehearsed) continue;
-    const head = entry.language === 'en' ? catalogHead(english, entry.key) : undefined;
-    const enMeta =
-      head?.language === 'en' ? { definition: head.definition, catalogBadge: `内置词书 + ${entry.occurrences.length} 道真题` } : {};
-    personal.push({ kind: 'personal', ...entry, title: entry.head, ...enMeta });
+    personal.push({ kind: 'personal', ...entry, title: entry.head });
     if (personal.length === limit) break;
   }
   return personal;
@@ -117,37 +76,24 @@ export async function readMemorizeOverview(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
   day: string, limit: number, storage?: ReadContext, options?: ScheduleOpts,
 ) {
-  const [personal, progress, decks] = await Promise.all([
+  const [personal, decks] = await Promise.all([
     readDeckCards(tx, readers, progressRead, answer, day, limit),
-    Promise.all(memorizeCatalogs.map(catalog => catalogProgress(tx, progressRead, catalog, day))),
     storage ? readVocabDecks(tx, storage, options) : Promise.resolve([]),
   ]);
-  return {
-    day, personal, decks,
-    catalogs: memorizeCatalogs.map((c, i) => ({ id: c.id, title: c.title, language: c.language, builtin: true, progress: progress[i] })),
-  };
+  return { day, personal, decks };
 }
 
 export async function readMemorizeQueue(
   tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
   day: string, deckId: string | null, size: number, options?: ScheduleOpts,
 ) {
-  const deck = deckId && deckId !== 'personal' ? await readCatalogQueue(tx, readers, progressRead, answer, deckId, day, size) : undefined;
-  return {
-    deck,
-    ...(await readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8, undefined, options)),
-  };
+  return readMemorizeOverview(tx, readers, progressRead, answer, day, deckId === 'personal' ? size : 8, undefined, options);
 }
 
 export async function prepareMemorizeCompletion(
-  tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
-  input: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string },
+  tx: ReadTransaction, readers: StudyReaders, _progressRead: ReadContext, answer: AnswerReader,
+  input: { readonly kind: 'personal'; readonly id: string; readonly day: string },
 ) {
-  if (input.kind === 'catalog') {
-    const entry = catalogRead({ catalogId: input.id, entryId: input.entryId, day: input.day });
-    if (await catalogReadToday(progressRead, entry.catalogId, entry.entryId, entry.day)) return undefined;
-    return { type: readCatalogEntry, id: `${entry.catalogId}:${entry.entryId}:${entry.day}`, input: entry };
-  }
   const found = await readStudyOccurrence(tx, readers, input.id, answer);
   if (!found) return null;
   return {
@@ -156,37 +102,6 @@ export async function prepareMemorizeCompletion(
       cueId: found.id, cueRev: found.rev, day: input.day,
       materialId: found.mark.kind === 'material' ? found.mark.materialId : found.mark.paperId,
     },
-  };
-}
-
-async function readCatalogQueue(
-  tx: ReadTransaction, readers: StudyReaders, progressRead: ReadContext, answer: AnswerReader,
-  catalogId: string, day: string, size = 20,
-) {
-  const catalog = catalogById(catalogId);
-  if (!catalog || (catalog.language !== 'en' && catalog.language !== 'zh')) return undefined;
-  const personalByKey = new Map((await readStudyEntries(tx, readers, answer)).map(item => [item.key, item.occurrences]));
-  const queue: DeckCard[] = [];
-  for (const entry of catalog.entries) {
-    if (queue.length >= size) break;
-    if (await catalogReadToday(progressRead, catalog.id, entry.id, day)) continue;
-    const isEn = entry.language === 'en';
-    const sentence = isEn ? entry.example : entry.sentence;
-    const at = isEn ? sentence.toLowerCase().indexOf(entry.word.toLowerCase()) : entry.miss[0]!;
-    const key = isEn ? studyKey('en', entry.word) : entry.id;
-    queue.push({
-      kind: 'catalog', key, language: entry.language, head: isEn ? entry.word : entry.work,
-      title: catalog.title, entryId: entry.id, definition: isEn ? entry.definition : entry.hint,
-      sentence, wordIndex: Math.max(0, at), occurrences: personalByKey.get(key) ?? [], completed: false,
-      ...(!isEn ? { work: entry.work, author: entry.author, miss: entry.miss } : {}),
-    });
-  }
-  return {
-    catalog: {
-      id: catalog.id, title: catalog.title, language: catalog.language as 'en' | 'zh',
-      builtin: true as const, license: catalog.license,
-    },
-    cards: queue,
   };
 }
 
@@ -409,16 +324,14 @@ export async function readMemorizeSessionRows(
     }
   | undefined
 > {
-  const catalog = catalogById(options.deckId ?? null);
   const blocks =
-    catalog || options.deckId === 'personal'
+    options.deckId === 'personal'
       ? []
       : (await readVocabDeckBlocks(tx, read)).filter(b => (options.deckId ? b.id === options.deckId : b.deck.enabled));
-  if (options.deckId && !catalog && options.deckId !== 'personal' && !blocks.length) return undefined;
+  if (options.deckId && options.deckId !== 'personal' && !blocks.length) return undefined;
   const rows = new Map<string, MemorizeSessionRow>();
   const backtraces = new Map<string, readonly string[]>();
   const includePersonal = !options.deckId || options.deckId === 'personal';
-  const english = memorizeCatalogs[0]!;
   for (const entry of await readStudyEntries(tx, readers, answer)) {
     const first = entry.occurrences[0];
     const key = vocabStudyKey(entry.language, entry.key);
@@ -426,8 +339,7 @@ export async function readMemorizeSessionRows(
     if (trace.length) backtraces.set(key, trace);
     if (!includePersonal) continue;
     rows.set(key, {
-      key, head: entry.head, lang: entry.language, origin: 'personal',
-      gloss: entry.language === 'en' ? ((catalogHead(english, entry.key) as { definition?: string } | undefined)?.definition ?? '') : '',
+      key, head: entry.head, lang: entry.language, origin: 'personal', gloss: '',
       ...(first
         ? {
             example: first.sentence, backtrace: trace,
@@ -460,23 +372,13 @@ export async function readMemorizeSessionRows(
       });
     }
   }
-  for (const entry of catalog?.entries ?? []) {
-    const isEn = entry.language === 'en';
-    const key = isEn ? vocabStudyKey('en', entry.word) : entry.id;
-    const backtrace = backtraces.get(key);
-    rows.set(key, {
-      key, head: isEn ? entry.word : entry.miss.map(at => entry.sentence[at]).join(''),
-      lang: entry.language, origin: 'catalog', gloss: isEn ? entry.definition : entry.hint,
-      example: isEn ? entry.example : entry.sentence, ...(backtrace !== undefined ? { backtrace } : {}),
-    });
-  }
   const scheduleState = await readScheduleState(tx, options);
   return {
     rows: [...rows.values()], schedules: scheduleState.schedules,
     ...(scheduleState.stoppingSignal ? { stoppingSignal: scheduleState.stoppingSignal } : {}),
     source: {
       kind: options.deckId ? 'deck' : 'today',
-      label: catalog ? catalog.title : options.deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),
+      label: options.deckId === 'personal' ? '个人生词本' : (blocks[0]?.deck.title ?? '今日一组'),
     },
   };
 }

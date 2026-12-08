@@ -429,6 +429,10 @@ export function createLocalSpaHttpServer(options: {
       headers['Content-Length'] = payload.length;
       res.writeHead(200, headers).end(isHead ? undefined : payload);
     } catch (error) {
+      if (!req.complete) {
+        res.setHeader('Connection', 'close');
+        req.resume();
+      }
       const { status, body } = formatError(error);
       sendHttpJson(res, status, body);
     }

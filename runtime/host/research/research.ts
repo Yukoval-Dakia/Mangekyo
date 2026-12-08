@@ -560,7 +560,7 @@ function invokeWorksheetModelCall(
                 const response = invokeBackgroundCompletion(
                   resolution.provider,
                   [{ role: 'system', content: instructions }, { role: 'user', content: input }],
-                  { requestId: providerEffectId, requestPrefix: 'research-worksheet', maxTokens: 1600, timeoutMs: 60_000, signal },
+                  { requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal },
                 );
                 void response.catch(() => {});
                 return { response };

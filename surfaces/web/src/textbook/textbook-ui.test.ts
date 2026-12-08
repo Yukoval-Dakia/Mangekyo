@@ -26,7 +26,8 @@ import { ReadingTocRail } from './ReadingOrbitRail.tsx';
 import { BlockPulseMarks, TextbookPulse } from './TextbookPulse.tsx';
 import { CoverConceptStrip } from './TextbookWorkspace.tsx';
 
-const FORBIDDEN_JARGON_RE = /\bZ[0-3]\b|Alt\+3\/2\/1\/0|连续变焦|已稳不变量锚点|临近遗忘阈值|收折为不变量|母工作台|添加块|data-zoom-level/;
+const FORBIDDEN_JARGON_RE =
+  /\bZ[0-3]\b|Alt\+3\/2\/1\/0|连续变焦|已稳不变量锚点|临近遗忘阈值|收折为不变量|母工作台|数理仿真台|人文对读台|表达精评台|演算台|添加块|data-zoom-level/;
 
 const samplePage: Page = {
   id: '01ARZ3NDEKTSV4RRFFQ69G5TB1',

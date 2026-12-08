@@ -189,24 +189,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const key = reqId(input.requestId);
       const { kind, day } = input;
       if (
-        (kind !== 'personal' && kind !== 'catalog') ||
+        kind !== 'personal' ||
         typeof day !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
         !Number.isFinite(Date.parse(day)) ||
         new Date(day).toISOString().slice(0, 10) !== day
       )
         throw fail(400, '回看记录无效。');
-      let completion: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string };
-      if (kind === 'catalog') {
-        try {
-          const entry = memRead.catalogRead({ catalogId: input.id, entryId: input.entryId, day });
-          completion = { kind, id: entry.catalogId, entryId: entry.entryId, day };
-        } catch {
-          throw fail(404, '这个词条不在内置词书里。');
-        }
-      } else {
-        completion = { kind, id: memorizeUlid(input.id), day };
-      }
+      const completion = { kind, id: memorizeUlid(input.id), day } as const;
       const plan = await memRead.prepareMemorizeCompletion(tx, readers(tx), teaching(tx), answerOf(tx), completion);
       if (plan === null) throw fail(404, '这条原句当前无法回看。');
       if (plan) await run(tx, plan, key, watermark);
@@ -233,16 +223,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     );
   const queue = (params: URLSearchParams) =>
     host.snapshot(tx =>
-      memRead.readMemorizeQueue(
-        tx,
-        readers(tx),
-        teaching(tx),
-        answerOf(tx),
-        dayOf(params),
-        params.get('deck'),
-        limitOf(params.get('size'), 20),
-        { derive: deriveMemorizeCognition, asOf: new Date().toISOString() },
-      ),
+      memRead.readMemorizeQueue(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), params.get('deck'), limitOf(params.get('size'), 20), {
+        derive: deriveMemorizeCognition,
+        asOf: new Date().toISOString(),
+      }),
     );
   const session = (params: URLSearchParams) =>
     host.snapshot(async tx => {

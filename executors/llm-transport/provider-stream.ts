@@ -172,28 +172,38 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
   return Object.keys(usage).length ? usage : undefined;
 }
 
+const reasoningLengthErrorRe = /cut at its length|spent on reasoning|output.*spent.*reason|reasoning.*max_tokens|empty reply.*length/i;
+
+function classifyProviderError(error: unknown, prefix: string, fallback: string): 'truncated' | Error {
+  const detail = typeof error === 'string'
+    ? error.trim().slice(0, 400)
+    : isRecord(error)
+      ? [...new Set([(isRecord(error.error) ? error.error : error)].flatMap(n =>
+          [n.message, n.detail, n.code, n.type].filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()),
+        ))].join(' · ').slice(0, 400)
+      : '';
+  if (detail && reasoningLengthErrorRe.test(detail)) return 'truncated';
+  return new Error(detail ? `${prefix}: ${detail}` : fallback);
+}
+
 export async function readProviderCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
     const raw = await readBoundedText(response, maximumStream);
     hooks.onActivity?.();
     let value: unknown;
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      throw new Error('Invalid completion');
-    }
-    const completion = value && typeof value === 'object' && !Array.isArray(value)
-      ? (value as {
-          id?: unknown; model?: unknown; error?: unknown; usage?: unknown;
-          choices?: {
-            finish_reason?: string;
-            message?: { role?: string; content?: unknown; tool_calls?: unknown; function_call?: unknown };
-          }[];
-        })
-      : null;
+    try { value = JSON.parse(raw); } catch { throw new Error('Invalid completion'); }
+    const completion = isRecord(value) ? (value as {
+      id?: unknown; model?: unknown; error?: unknown; usage?: unknown;
+      choices?: { finish_reason?: string; message?: { role?: string; content?: unknown; tool_calls?: unknown; function_call?: unknown } }[];
+    }) : null;
     const usage = completionUsage(completion?.usage);
     const choice = Array.isArray(completion?.choices) ? completion.choices[0] : undefined;
-    if (!completion || completion.error || !choice) throw new Error('Invalid completion');
+    if (completion?.error) {
+      const outcome = classifyProviderError(completion.error, 'Provider response error', 'Invalid completion');
+      if (outcome === 'truncated') return { id: completion.id, model: completion.model, truncated: true, ...(usage ? { usage } : {}) };
+      throw outcome;
+    }
+    if (!completion || !choice) throw new Error('Invalid completion');
     const model = completion.model;
     if (model !== undefined && model !== null) hooks.model?.(model);
     if (choice.finish_reason === 'length') {
@@ -230,7 +240,12 @@ export async function readProviderCompletion(response: Response, hooks: Provider
   await readSseData(response, async (payload): Promise<boolean | void> => {
     if (payload === '[DONE]') return true;
     const chunk: ProviderChunk | null = JSON.parse(payload);
-    if (!chunk || typeof chunk !== 'object' || chunk.error) throw new Error('Invalid completion event');
+    if (!chunk || typeof chunk !== 'object') throw new Error('Invalid completion event');
+    if (chunk.error) {
+      const outcome = classifyProviderError(chunk.error, 'Provider stream error', 'Invalid completion event');
+      if (outcome === 'truncated') { truncated = true; return true; }
+      throw outcome;
+    }
     if (chunk.model !== undefined && chunk.model !== null) {
       hooks.model?.(chunk.model);
       model = chunk.model;

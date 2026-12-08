@@ -3,7 +3,7 @@ import { synchronizeDeletion } from '../deletion-watermark';
 
 export type MemorizeTaskMode = 'recognize' | 'cloze' | 'shadow' | 'transfer';
 export type MemorizeOutcome = 'correct' | 'incorrect' | 'revealed';
-export type MemorizeOrigin = 'personal' | 'imported' | 'catalog';
+export type MemorizeOrigin = 'personal' | 'imported';
 export type MemorizeCardKind = 'vocab' | 'formula' | 'concept_pair' | 'fact';
 export type MemorizeSourceContext = { readonly label: string; readonly href?: string };
 
@@ -97,7 +97,6 @@ export type PersonalCard = {
   readonly head: string;
   readonly title: string;
   readonly definition?: string;
-  readonly catalogBadge?: string;
   readonly occurrences: readonly Occurrence[];
   readonly cardKind?: MemorizeCardKind;
   readonly sourceContext?: MemorizeSourceContext;
@@ -107,13 +106,6 @@ export type PersonalCard = {
 export type Overview = {
   readonly day: string;
   readonly personal: readonly PersonalCard[];
-  readonly catalogs: readonly {
-    readonly id: string;
-    readonly title: string;
-    readonly language: 'en' | 'zh';
-    readonly builtin: true;
-    readonly progress: { readonly todayRead: number; readonly totalRead: number; readonly total: number };
-  }[];
   readonly decks?: readonly MemorizeDeckSummary[];
 };
 
@@ -193,7 +185,12 @@ export async function previewVocabImport(file: File): Promise<ImportPreview> {
   if (file.size > VOCAB_IMPORT_MAX_BYTES) throw new Error('文件超过 64MB 上限。');
   const form = new FormData();
   form.append('file', file, file.name);
-  const res = await fetch('/api/memorize/import/preview', { method: 'POST', body: form });
+  let res: Response;
+  try {
+    res = await fetch('/api/memorize/import/preview', { method: 'POST', body: form });
+  } catch {
+    throw new Error('上传连接中断（可能服务刚重启或本地文件无法读取），请刷新页面后重试。');
+  }
   if (!res.ok) {
     if (res.status === 413) throw new Error('文件超过 64MB 上限。');
     const failure = await res.json().catch(() => null);

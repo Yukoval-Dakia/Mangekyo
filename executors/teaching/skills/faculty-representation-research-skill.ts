@@ -33,10 +33,11 @@ export const facultyRepresentationResearchSkill: StructuredSkillSpec<
   RepresentationResearchPlan
 > = {
   id: 'faculty-representation-research-v1',
-  mode: 'background_deep',
+  mode: 'background_light',
   cacheTtl: '5m',
-  maxTokens: 1_200,
-  autoRepairRounds: 0,
+  retryOnEmpty: 1,
+  retryOnTruncated: true,
+  autoRepairRounds: 1,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },
     {

@@ -141,7 +141,7 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
   it('prunes stale outbox, frozen submissions, and kv on synchronizeDeletion with zero resurrection', async () => {
     localStorage.setItem(latestKey, '1');
     const encId = submissionId(), paperReq = submissionId();
-    await enqueue({ kind: 'memorize-encounter', id: encId, payload: { key: 'beta', lang: 'en', day: '2026-12-05', signal: { outcome: 'incorrect', hintUsed: true, latencyMs: 900, taskMode: 'cloze', sourceOrigin: 'catalog' } } });
+    await enqueue({ kind: 'memorize-encounter', id: encId, payload: { key: 'beta', lang: 'en', day: '2026-12-05', signal: { outcome: 'incorrect', hintUsed: true, latencyMs: 900, taskMode: 'cloze', sourceOrigin: 'imported' } } });
     await freezeSubmission('P2', paperReq, () => true, () => ({ requestId: paperReq, answers: { q1: 'B' }, deletionWatermark: '1' }));
     await writeGuardedValue(TODAY_PLAN_CACHE_KEY, { day: '2026-12-05' }, '1');
     vi.stubGlobal('fetch', vi.fn(async () => lifecycleResp('2', [{ id: 't1', generation: '2' }])));
