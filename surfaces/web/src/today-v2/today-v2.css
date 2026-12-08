@@ -43,6 +43,7 @@
 
   /* 备好任务行 */
   .tv2-ready-item[data-done="true"] { opacity: 0.74; }
+  .tv2-ready-item[data-offline-unavailable="true"], .tv2-focus--offline-muted { opacity: 0.62; }
   .tv2-ready-row {
     display: flex; align-items: center; justify-content: space-between; gap: 14px 18px; padding: 16px 20px; min-width: 0;
   }
@@ -131,6 +132,8 @@
   @media (max-width: 599px) {
     .tv2 { gap: 14px; }
     .tv2-bar-controls, .tv2-bar-controls > .m3-connected-group, .tv2-focus-actions > .m3-btn { width: 100%; }
+    .tv2[data-offline="true"] .tv2-focus-actions > .m3-btn,
+    .tv2[data-offline="true"] .tv2-ready-action > .m3-btn { min-height: 48px; width: 100%; }
     .tv2-ready-row, .tv2-intake-link { flex-wrap: wrap; align-items: flex-start; }
     .tv2-ready-action { width: 100%; display: flex; justify-content: flex-end; }
     .tv2-intake-end { width: 100%; justify-content: space-between; padding-inline-start: 64px; }

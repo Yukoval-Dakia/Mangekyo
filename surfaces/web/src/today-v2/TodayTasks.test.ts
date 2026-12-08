@@ -1,10 +1,14 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { offlinePackCacheKey, offlinePaperCacheKey } from '../offline/client-store.ts';
+import { partitionOfflineEntries } from './today-plan.ts';
 import {
   classifyExamLossScopes,
+  FocusTaskCard,
   OfflinePackCard,
   PostExamRecoveryCard,
+  ReadyTaskItem,
   TodayArrangementPanel,
   TodayReentryCard,
   TomorrowWarmupCard,
@@ -128,5 +132,66 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
     );
     expect(reentryHtml).toContain('还稳着：牛顿第二定律、能量守恒');
     expect(reentryHtml).toContain('值得 5 分钟热身：电磁感应');
+  });
+
+  it('MAN-111 partitions cached offline items first, mutes online-only items, and shows honest pending-grade state', () => {
+    const onlineOnlyEntry = {
+      candidate: {
+        kind: 'review' as const, id: 'paper-uncached', title: '需联网物理新卷', minutes: 15, topic: '物理',
+        open: { kind: 'activity' as const, id: 'PAPER_REMOTE', rev: 1 }, reason: '需要联网拉取',
+      },
+      why: [], actions: [], isProtected: false,
+    };
+    const cachedPackEntry = {
+      candidate: {
+        kind: 'review' as const, id: 'pack-cached', title: '离线三分钟小练', minutes: 3, topic: '力学',
+        open: { kind: 'pack' as const, id: 'pack/mech', rev: 2 }, reason: '本机已缓存',
+      },
+      why: [], actions: [], isProtected: false,
+    };
+    const cachedPaperEntry = {
+      candidate: {
+        kind: 'exam' as const, id: 'paper-cached', title: '缓存真题', minutes: 10, topic: '数学',
+        open: { kind: 'activity' as const, id: 'PAPER_LOCAL', rev: 1 }, reason: '本机已缓存',
+      },
+      why: [], actions: [], isProtected: false,
+    };
+    const cachedKeys = new Set([offlinePackCacheKey('pack/mech', 2), offlinePaperCacheKey('PAPER_LOCAL')]);
+    const partitioned = partitionOfflineEntries([onlineOnlyEntry, cachedPackEntry, cachedPaperEntry], cachedKeys);
+    expect(partitioned.ready.map(e => e.candidate.id)).toEqual(['pack-cached', 'paper-cached']);
+    expect(partitioned.onlineOnly.map(e => e.candidate.id)).toEqual(['paper-uncached']);
+
+    const mutedFocusHtml = renderToStaticMarkup(
+      createElement(FocusTaskCard, {
+        entry: onlineOnlyEntry, mode: 'one-hand', duration: '3min', issuingConceptId: '', offlineUnavailable: true,
+        onStartConceptPractice: () => {},
+      }),
+    );
+    expect(mutedFocusHtml).toContain('联网后可用');
+    expect(mutedFocusHtml).toContain('disabled');
+
+    const mutedReadyHtml = renderToStaticMarkup(
+      createElement(ReadyTaskItem, {
+        entry: onlineOnlyEntry, mode: 'one-hand', duration: '3min', issuingConceptId: '', offlineUnavailable: true,
+        onStartConceptPractice: () => {},
+      }),
+    );
+    expect(mutedReadyHtml).toContain('data-offline-unavailable="true"');
+    expect(mutedReadyHtml).toContain('联网后可用');
+
+    const pendingPackHtml = renderToStaticMarkup(
+      createElement(OfflinePackCard, {
+        pack: { id: 'pack/mech', rev: 2, source: '内置包', title: '受力分析三分钟', prompt: '斜面上物块受几个力？', choices: ['2个', '3个'] },
+        submitting: false,
+        queuedOffline: true,
+        result: null,
+        onSubmit: () => {},
+        onClose: () => {},
+      }),
+    );
+    expect(pendingPackHtml).toContain('已保存，待判');
+    expect(pendingPackHtml).toContain('本地不伪造对错');
+    expect(pendingPackHtml).not.toContain('判断准确');
+    expect(pendingPackHtml).not.toContain('已定位偏差');
   });
 });

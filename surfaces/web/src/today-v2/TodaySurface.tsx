@@ -3,9 +3,10 @@ import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
 } from '../api';
-import { bindDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { summarizeTodayMemorize } from '../memorize/session-model';
-import { enqueue } from '../offline/offline-outbox';
+import { offlinePackCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store';
+import { enqueue, queueChanged, type OutboxReplayEvent } from '../offline/offline-outbox';
 import { navigateHref } from '../shared/safe-navigation';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import {
@@ -13,7 +14,10 @@ import {
   DurableJobProgressBar, LoadingIndicator, SegmentedList, SurfaceCard, type ConnectedOption,
 } from '../ui';
 import { ExamTaperSection } from './ExamTaperToday';
-import { formatExpiredWindowLabel, useMemorizeOverview, useTodayPlan } from './today-plan';
+import {
+  formatExpiredWindowLabel, isEntryOfflineReady, partitionOfflineEntries,
+  useCachedOfflineKeys, useMemorizeOverview, useTodayPlan,
+} from './today-plan';
 import {
   formatDayLabel, openLink, todayParams, type ActivityRef, type CompanionCitation, type Duration,
   type RuleAction, type ScheduledEntry, type StoredRule, type TodayCandidate,
@@ -96,9 +100,9 @@ export function TodaySurface({
   const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
   const [dismissed, setDismissed] = useState({ signOff: false, warmup: false });
   const [triageEntries, setTriageEntries] = useState<readonly TriagePolicyEntryView[]>([]);
-  const [pack, setPack] = useState<{ active: OpenedOfflinePack | null; submitting: boolean; result: PackResult | null }>({
-    active: null, submitting: false, result: null,
-  });
+  const [pack, setPack] = useState<{
+    active: OpenedOfflinePack | null; submitting: boolean; queued: boolean; result: PackResult | null;
+  }>({ active: null, submitting: false, queued: false, result: null });
 
   const locksRef = useRef({ busy: false, issue: false, author: false });
   const quickPaperIdsRef = useRef(new Map<string, string>());
@@ -109,6 +113,7 @@ export function TodaySurface({
   const { plan: rawPlan, error, offline, cachedSavedAt, loading, activeRoom, reload } = useTodayPlan(
     mode, duration, timeZone, probeOptIn, friction !== null,
   );
+  const cachedOfflineKeys = useCachedOfflineKeys();
   const plan = rawPlan as TodayPlanExtended | null;
   const memorizeActive = Boolean(plan && !plan.paused && !plan.resting && !offline && !plan.roamMode?.active);
   const memorizeOverview = useMemorizeOverview(memorizeActive);
@@ -128,6 +133,48 @@ export function TodaySurface({
       .catch(() => {});
     return () => ac.abort();
   }, [inPostExam, timeZone]);
+
+  useEffect(() => {
+    if (offline || !plan || typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const packs = [...plan.protectedItems, ...plan.items.map(i => i.candidate)]
+      .filter(c => c.state !== 'completed' && c.open?.kind === 'pack')
+      .slice(0, 2);
+    if (!packs.length) return;
+    const ac = new AbortController();
+    const wm = observedDeletionWatermark();
+    for (const c of packs) {
+      const ref = c.open!;
+      const cacheKey = offlinePackCacheKey(ref.id, ref.rev);
+      if (cachedOfflineKeys.has(cacheKey)) continue;
+      const q = new URLSearchParams({ kind: 'pack', id: ref.id, rev: String(ref.rev) });
+      void api<OpenedOfflinePack>(`/today/open?${q}`, { signal: ac.signal, cache: 'no-store' })
+        .then(opened => writeGuardedValue(cacheKey, opened, wm))
+        .catch(() => {});
+    }
+    return () => ac.abort();
+  }, [offline, plan, cachedOfflineKeys]);
+
+  useEffect(() => {
+    if (!pack.active || !pack.queued) return;
+    const { id, rev } = pack.active;
+    const onQueueChange = (event: Event) => {
+      const raw = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
+      const ev = raw && typeof raw === 'object' ? (raw as Partial<OutboxReplayEvent>) : null;
+      if (ev?.kind === 'replayed' && ev.commandKind === 'today-pack' && ev.packId === id && ev.rev === rev) {
+        setPack(prev => (prev.active?.id === id && prev.active.rev === rev
+          ? { ...prev, queued: false, result: { result: ev.result!, explanation: ev.explanation ?? '' } }
+          : prev));
+        reload();
+      }
+    };
+    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
+    channel?.addEventListener('message', onQueueChange);
+    window.addEventListener(queueChanged, onQueueChange);
+    return () => {
+      channel?.close();
+      window.removeEventListener(queueChanged, onQueueChange);
+    };
+  }, [pack.active, pack.queued]);
 
   async function runLocked(key: 'busy' | 'issue' | 'author', fn: () => Promise<void>) {
     if (locksRef.current[key]) return;
@@ -254,11 +301,28 @@ export function TodaySurface({
 
   async function openPackActivity(ref: ActivityRef) {
     setMutationError('');
-    setPack(prev => ({ ...prev, result: null }));
+    setPack(prev => ({ ...prev, queued: false, result: null }));
+    const cacheKey = offlinePackCacheKey(ref.id, ref.rev);
+    const wm = observedDeletionWatermark();
+    if (!navigator.onLine) {
+      const cached = await readGuardedValue<OpenedOfflinePack>(cacheKey, wm).catch(() => null);
+      if (cached) {
+        setPack({ active: cached, submitting: false, queued: false, result: null });
+        return;
+      }
+      setMutationError('这项练习尚未缓存在本机，联网后可用。');
+      return;
+    }
     try {
       const q = new URLSearchParams({ kind: 'pack', id: ref.id, rev: String(ref.rev) });
-      setPack({ active: await api<OpenedOfflinePack>(`/today/open?${q}`, { cache: 'no-store' }), submitting: false, result: null });
-    } catch (failure) { setApiError(failure, '暂时无法打开这项三分钟练习。'); }
+      const opened = await api<OpenedOfflinePack>(`/today/open?${q}`, { cache: 'no-store' });
+      void writeGuardedValue(cacheKey, opened, wm).catch(() => {});
+      setPack({ active: opened, submitting: false, queued: false, result: null });
+    } catch (failure) {
+      const cached = await readGuardedValue<OpenedOfflinePack>(cacheKey, wm).catch(() => null);
+      if (cached) setPack({ active: cached, submitting: false, queued: false, result: null });
+      else setApiError(failure, '暂时无法打开这项三分钟练习。');
+    }
   }
 
   async function submitPackChoice(choice: number) {
@@ -267,15 +331,27 @@ export function TodaySurface({
     setMutationError('');
     const id = submissionId();
     const payload = { id: pack.active.id, rev: pack.active.rev, choice, consent: 'teaching' as const };
+    const queuePackOffline = async () => {
+      await enqueue({ kind: 'today-pack', id, packId: pack.active!.id, rev: pack.active!.rev, choice, consent: 'teaching' });
+      setPack(prev => ({ ...prev, queued: true, result: null }));
+      setQueuedNotice('已保存，待判 · 已稳妥存本机，出站恢复联网后自动判分。');
+    };
     try {
-      if (!navigator.onLine) return setQueuedNotice('当前离线，连网后再提交即可保存这条练习记录。');
+      if (!navigator.onLine) {
+        await queuePackOffline();
+        return;
+      }
       const res = await api<PackResult>('/today/submit', {
         method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
       });
-      setPack(prev => ({ ...prev, result: res }));
+      setPack(prev => ({ ...prev, queued: false, result: res }));
       reload();
-    } catch (failure) { setApiError(failure, '提交练习失败，请重试。'); }
-    finally { setPack(prev => ({ ...prev, submitting: false })); }
+    } catch (failure) {
+      if (!navigator.onLine || !(failure instanceof ApiError)) {
+        try { await queuePackOffline(); return; } catch { /* fall through */ }
+      }
+      setApiError(failure, '提交练习失败，请重试。');
+    } finally { setPack(prev => ({ ...prev, submitting: false })); }
   }
 
   const authorTodayPaper = () => {
@@ -310,7 +386,10 @@ export function TodaySurface({
     ...plan.protectedItems.map(candidate => ({ candidate, why: [], actions: [] as RuleAction[], isProtected: true })),
     ...plan.items.map(item => ({ ...item, isProtected: false })),
   ];
-  const openEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
+  const rawOpenEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
+  const partitionedOffline = offline ? partitionOfflineEntries(rawOpenEntries, cachedOfflineKeys) : null;
+  const openEntries = partitionedOffline ? [...partitionedOffline.ready, ...partitionedOffline.onlineOnly] : rawOpenEntries;
+  const isOfflineUnavailable = (entry: ScheduledEntry) => offline && !isEntryOfflineReady(entry, cachedOfflineKeys);
   const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
   const hasScheduledVocab = openEntries.some(e => e.candidate.open?.kind === 'vocab');
   const todayMemorize = memorizeActive ? summarizeTodayMemorize(memorizeOverview, hasScheduledVocab) : null;
@@ -367,7 +446,9 @@ export function TodaySurface({
     onStartConceptPractice: startConceptPractice, onOpenPack: (ref: ActivityRef) => void openPackActivity(ref), onNavigate,
   };
   const renderReadyItems = (entries: readonly ScheduledEntry[]) =>
-    entries.map(entry => <ReadyTaskItem key={entry.candidate.id} entry={entry} {...taskSharedProps} />);
+    entries.map(entry => (
+      <ReadyTaskItem key={entry.candidate.id} entry={entry} offlineUnavailable={isOfflineUnavailable(entry)} {...taskSharedProps} />
+    ));
   const renderReadyDisclosure = (entries: readonly ScheduledEntry[], summary: string, ariaLabel: string) =>
     entries.length > 0 && (
       <Disclosure variant="inline" summary={summary}>
@@ -376,7 +457,7 @@ export function TodaySurface({
     );
 
   return (
-    <section className="tv2" aria-busy={loading} aria-label="今天">
+    <section className="tv2" aria-busy={loading} aria-label="今天" data-offline={offline ? 'true' : undefined}>
       <header className="tv2-bar">
         <div className="tv2-bar-title">
           <h1>今天</h1>
@@ -398,7 +479,11 @@ export function TodaySurface({
           根据你近期的学习节奏，今天切到「只听不考」漫游模式会更省力。
         </Banner>
       )}
-      {offline && cachedSavedAt && <Banner tone="info">离线模式 · 展示上次同步的安排（仍可进入已缓存练习并离线排队提交）</Banner>}
+      {offline && cachedSavedAt && (
+        <Banner tone="info">
+          离线单手模式 · 已将本机缓存轻项置顶，需联网项已温和标灰；作答与拍笔记会先稳妥存本机，出站后自动判分。
+        </Banner>
+      )}
       {queuedNotice && <Banner tone="info">{queuedNotice}</Banner>}
       {mutationError && (
         <Banner
@@ -519,9 +604,9 @@ export function TodaySurface({
             )}
             {pack.active && (
               <OfflinePackCard
-                pack={pack.active} submitting={pack.submitting} result={pack.result}
+                pack={pack.active} submitting={pack.submitting} queuedOffline={pack.queued} result={pack.result}
                 onSubmit={choice => void submitPackChoice(choice)}
-                onClose={() => setPack({ active: null, submitting: false, result: null })}
+                onClose={() => setPack({ active: null, submitting: false, queued: false, result: null })}
               />
             )}
             {focusKind === 'resume' && resumeSnapshot && (
@@ -529,7 +614,12 @@ export function TodaySurface({
             )}
             {focusKind === 'room' && activeRoom && <FocusRoomCard room={activeRoom} onNavigate={onNavigate} />}
             {focusKind === 'task' && openEntries[0] && (
-              <FocusTaskCard entry={openEntries[0]} {...taskSharedProps} onSignalFriction={c => recordLocalFriction(c.title)} />
+              <FocusTaskCard
+                entry={openEntries[0]}
+                offlineUnavailable={isOfflineUnavailable(openEntries[0])}
+                {...taskSharedProps}
+                onSignalFriction={c => recordLocalFriction(c.title)}
+              />
             )}
             {focusKind === 'memorize' && todayMemorize && (
               <ReadyMemorizeItem summary={todayMemorize} featured onNavigate={onNavigate} />

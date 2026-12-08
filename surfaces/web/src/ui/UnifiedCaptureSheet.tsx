@@ -160,6 +160,7 @@ export function UnifiedCaptureSheet({
 
     try {
       if (!navigator.onLine) {
+        if (purposePreset === 'ephemeral_24h') throw new Error('不留存临时 24h 严禁写入本机持久队列，请联网后再使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
         const pending = { id, title: finalTitle, purposePreset, extraction } as const;
         const learnerNote = note ? { learnerNote: note } : {};
@@ -329,10 +330,10 @@ export function UnifiedCaptureSheet({
       {receipt && (
         <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
           <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件'
-              : receipt.recognizeOffline ? '已存本机 · 连网后识别' : '已存本机'}</strong>
+              : receipt.recognizeOffline ? '已稳妥存本机 · 出站自动识别' : '已稳妥存本机 · 待同步'}</strong>
           <span className="m3-capture-receipt-copy">
             {receipt.pageCount && receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
-            {receipt.state === 'synced' ? '已收进材料库。' : '在这台设备上，连网后自动同步，可以放心锁屏。'}
+            {receipt.state === 'synced' ? '已收进材料库。' : '已稳妥存本机，出站恢复联网后自动静默同步，可以放心锁屏。'}
           </span>
           {receipt.note && <span className="m3-capture-receipt-note">你的原话已存：{receipt.note}</span>}
           <span className="m3-capture-receipt-actions">

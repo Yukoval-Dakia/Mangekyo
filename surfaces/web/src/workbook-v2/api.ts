@@ -1,4 +1,6 @@
 import { api, ApiError, deletedSubmission, requestId, submissionId } from '../api.ts';
+import { observedDeletionWatermark } from '../deletion-watermark.ts';
+import { offlinePaperCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store.ts';
 import type { ItemPacing } from '../workbook-pacing.ts';
 import type {
   AppealView, AttachmentReceipt, AttachmentScope, CodePublicSampleResult, DualBacktraceResult, L0Source, NearMissVerifyResult,
@@ -19,7 +21,25 @@ const getNoStore = <T>(path: string, signal?: AbortSignal) =>
   api<T>(path, { ...(signal ? { signal } : {}), cache: 'no-store' });
 const post = <T>(path: string, body: object) => api<T>(path, { method: 'POST', body });
 
-export const loadPaper = (paperId: string, signal?: AbortSignal) => getNoStore<WorkbookV2Detail>(paperPath(paperId), signal);
+export async function loadPaper(paperId: string, signal?: AbortSignal): Promise<WorkbookV2Detail> {
+  const cacheKey = offlinePaperCacheKey(paperId);
+  const wm = observedDeletionWatermark();
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const cached = await readGuardedValue<WorkbookV2Detail>(cacheKey, wm).catch(() => null);
+    if (cached) return cached;
+  }
+  try {
+    const detail = await getNoStore<WorkbookV2Detail>(paperPath(paperId), signal);
+    if (detail?.id === paperId) void writeGuardedValue(cacheKey, detail, wm).catch(() => {});
+    return detail;
+  } catch (failure) {
+    if (!(failure instanceof ApiError)) {
+      const cached = await readGuardedValue<WorkbookV2Detail>(cacheKey, wm).catch(() => null);
+      if (cached) return cached;
+    }
+    throw failure;
+  }
+}
 
 // Progress reporting requires XHR; fetch does not expose upload progress.
 export function uploadAttachment(
