@@ -384,10 +384,8 @@ export function createLocalSpaHttpServer(options: {
         }
         throw options.makeError(405, '这个入口只接受指定操作。');
       }
-      if (accessToken && isApi && !isOAuth) {
-        if (!tokenMatches(extractRequestToken(req), accessToken)) {
-          throw options.makeError(401, '需要有效访问令牌。', 'auth_required');
-        }
+      if (accessToken && isApi && !isOAuth && !tokenMatches(extractRequestToken(req), accessToken)) {
+        throw options.makeError(401, '需要有效访问令牌。', 'auth_required');
       }
       if (path === '/sandbox/micro-canvas' && (method === 'GET' || method === 'HEAD')) {
         res.writeHead(200, {
@@ -417,9 +415,11 @@ export function createLocalSpaHttpServer(options: {
       const compressible = compressibleExts.has(asset.ext) && asset.entry.raw.length >= 256;
       const encoding = compressible ? selectEncoding(req.headers['accept-encoding']) : undefined;
       const etag = encoding ? `${asset.entry.etag.slice(0, -1)}-${encoding}"` : asset.entry.etag;
+      const webCommit = process.env.MANGEKYO_COMMIT_SHA?.trim();
       const headers: Record<string, string | number> = {
         'Content-Type': asset.mime, 'Cache-Control': staticCacheControl(asset.rel), ETag: etag,
         ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+        ...(webCommit ? { 'X-Mangekyo-Web-Commit': webCommit } : {}),
       };
       if (etagMatches(req.headers['if-none-match'], etag)) return void res.writeHead(304, headers).end();
       const payload = encoding === 'br'

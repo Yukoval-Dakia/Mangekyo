@@ -67,3 +67,39 @@ it('a legacy manifest without the bound derives it from the release own kernel t
   expect(await kernelSchemaVersion(dir)).toBe(7);
   expect(await kernelSchemaVersion(path.join(dir, 'missing'))).toBeNull();
 });
+
+it('propagates MANGEKYO_COMMIT_SHA and MANGEKYO_BUILT_AT in readonly release-meta fallback', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'mk-readonly-meta-'));
+  await writeFile(
+    path.join(dir, 'release-meta.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      version: '0.17.2',
+      codename: 'Test',
+      channel: 'stable',
+      minSchemaVersion: 24,
+      title: 'Readonly Build',
+      highlights: [],
+      fixes: [],
+    }),
+  );
+  const builtAt = '2026-12-08T15:00:00Z';
+  const resolved = await resolveRunningRelease({
+    MANGEKYO_RELEASE_DIR: dir,
+    MANGEKYO_COMMIT_SHA: K1_SHA,
+    MANGEKYO_BUILT_AT: builtAt,
+  });
+  expect(resolved).toMatchObject({
+    commitSha: K1_SHA,
+    releaseId: `0.17.2+${K1_SHA.slice(0, 7)}`,
+    builtAt,
+    managementMode: 'readonly',
+    source: 'meta',
+  });
+  const withoutBuiltAt = await resolveRunningRelease({
+    MANGEKYO_RELEASE_DIR: dir,
+    MANGEKYO_COMMIT_SHA: K1_SHA,
+    MANGEKYO_BUILT_AT: '   ',
+  });
+  expect(withoutBuiltAt.builtAt).toBeNull();
+});
