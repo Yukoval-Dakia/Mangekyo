@@ -95,21 +95,12 @@ export type DraftRevisionDiff = {
 export type RewriteGuardResult = { readonly allowed: boolean; readonly ratio: number; readonly reason?: string };
 
 const FULL_REWRITE_MARKERS = [
-  '以下是为您重写',
-  '修改后的完整版本',
-  '完整改写稿',
-  'here is the rewritten',
-  'full rewritten version',
+  '以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten', 'full rewritten version',
 ] as const;
 const trimmed = (value: unknown, label: string) => text(value, label).trim();
 const trimmedList = (items: readonly unknown[], label: string) => items.map(item => trimmed(item, label));
 const normalizeTokens = (input: string) =>
-  input
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  input.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
 
 export const isStudioProjectExcludedFromCognition = (fact: { readonly type?: string; readonly value?: unknown }): boolean =>
   fact.type === studioProjectType || (isPlainObject(fact.value) && fact.value.excludeFromCognition === true);

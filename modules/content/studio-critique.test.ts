@@ -4,6 +4,7 @@ import {
   appendDraftRevision,
   applyLayeredCritique,
   attachMentorSpecimen,
+  buildStudioSummaryMarkdown,
   computeDraftRevisionDiff,
   createStudioProject,
   isStudioProjectExcludedFromCognition,
@@ -68,6 +69,10 @@ describe('MAN-20 Studio Critique + Curiosity Wilderness + Autonomy Fading', () =
     p = setReaderLens(p, 'reviewer', T1);
     p = markPortfolioSaved(p, T1);
     expect(p.portfolioSaved).toBe(true);
+    const md = buildStudioSummaryMarkdown(p);
+    expect(md).toContain('散文');
+    expect(md).toContain('已定主干');
+    expect(md).not.toMatch(/\(essay\)|`draft`|v0-spine \(pinned\)|零污染/);
     expect(() => recordVoiceHabit([], { id: 'h1', trait: '结尾偏总结', guardrailNote: '留白', evidenceProjectIds: ['proj-1'], observedAt: T1 })).toThrow();
     expect(recordVoiceHabit([], { id: 'h1', trait: '结尾偏总结', guardrailNote: '留白', evidenceProjectIds: ['proj-1', 'proj-2'], observedAt: T1 })).toHaveLength(1);
   });

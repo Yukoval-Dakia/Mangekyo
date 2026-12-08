@@ -62,40 +62,35 @@ async function loadStudioState(tx: ReadTransaction) {
     readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project'),
     readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit'),
   ]);
-  const byId = new Map(rawProjects.map(raw => {
-    const project = parseStudioProject(raw);
-    return [project.id, project] as const;
-  }));
+  const byId = new Map(rawProjects.map(parseStudioProject).map(project => [project.id, project] as const));
   return { projects: [...byId.values()].map(enrichProject), habits };
 }
 
-const CRITIQUE_FALLBACK_PROMPTS: Record<CritiqueLayer, { obs: string; q: string }> = {
+const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
   macro: { obs: '主干与开篇切入的张力还可再明确。', q: '这一段是否直接承接了你的已定主干？' },
   meso: { obs: '段间过渡或模块接口的因果衔接偏紧。', q: '下一段或模块依赖的最小前提是什么？' },
   micro: { obs: '局部措辞或命名还可更贴近读者预期。', q: '有没有更具体而不失个人语气的说法？' },
 };
 
+function buildSafeAnchor(
+  layer: CritiqueLayer, draftBody: string, title: string, id: string, preferredQuote?: string,
+): StudioAnchorAnnotation {
+  const { obs, q } = CRITIQUE_FALLBACK[layer];
+  const quote = preferredQuote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
+  return { id, layer, quote, observation: obs.slice(0, 22), promptQuestion: q.slice(0, 24) };
+}
+
 function fitAnnotationsToRewriteGuard(
-  draftBody: string,
-  layer: CritiqueLayer,
-  title: string,
-  annotations: readonly StudioAnchorAnnotation[],
+  draftBody: string, layer: CritiqueLayer, title: string, annotations: readonly StudioAnchorAnnotation[],
 ): { annotations: StudioAnchorAnnotation[]; degraded: boolean } {
   const combined = annotations.map(a => `${a.observation} ${a.promptQuestion}`).join('\n');
-  const allOk =
+  const ok =
     annotations.length > 0 &&
     noFullRewriteGuard(draftBody, combined).allowed &&
     annotations.every(a => noFullRewriteGuard(draftBody, `${a.observation} ${a.promptQuestion}`).allowed);
-  if (allOk) return { annotations: [...annotations], degraded: false };
+  if (ok) return { annotations: [...annotations], degraded: false };
   const first = annotations[0];
-  const fallback = CRITIQUE_FALLBACK_PROMPTS[layer];
-  const quote = first?.quote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
-  const observation = fallback.obs.slice(0, 22);
-  const promptQuestion = fallback.q.slice(0, 24);
-  return {
-    degraded: true,
-    annotations: [{ id: first?.id || `anchor-${layer}-1`, layer, quote, observation, promptQuestion }],
-  };
+  return { degraded: true, annotations: [buildSafeAnchor(layer, draftBody, title, first?.id || `anchor-${layer}-1`, first?.quote)] };
 }
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
@@ -106,9 +101,8 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
   }
   if (input.action === 'layered_critique') {
     const layer = input.critiqueLayer ?? 'macro';
-    const quote = (input.draftBody ?? '').split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || input.title;
-    const { obs: observation, q: promptQuestion } = CRITIQUE_FALLBACK_PROMPTS[layer];
-    return { action: 'layered_critique', layer, annotations: [{ id: `fallback-${layer}-1`, quote, observation, promptQuestion }] };
+    const { id, quote, observation, promptQuestion } = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
+    return { action: 'layered_critique', layer, annotations: [{ id, quote, observation, promptQuestion }] };
   }
   if (input.action === 'specimen_dissection') {
     return {
@@ -124,19 +118,12 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
 
 type SkillCallResult = { output: StudioCritiqueSkillOutput; skillSource: 'llm' | 'fallback'; degraded: boolean; degradedReason?: string };
 const skillMetaOf = (res: SkillCallResult, extra?: Record<string, unknown>) => ({
-  skillSource: res.skillSource,
-  degraded: res.degraded,
-  ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}),
-  ...extra,
+  skillSource: res.skillSource, degraded: res.degraded, ...(res.degradedReason ? { degradedReason: res.degradedReason } : {}), ...extra,
 });
-const wrapProjectOp = async <T>(fn: () => Promise<T>): Promise<T> => {
-  try {
-    return await fn();
-  } catch (error) {
-    if (error instanceof RequestError) throw error;
-    throw new RequestError(400, error instanceof Error ? error.message : '作品操作无效。');
-  }
-};
+const wrapProjectOp = <T>(fn: () => Promise<T>): Promise<T> =>
+  fn().catch(error => {
+    throw error instanceof RequestError ? error : new RequestError(400, error instanceof Error ? error.message : '作品操作无效。');
+  });
 
 async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCritiqueSkillInput): Promise<SkillCallResult> {
   const fallback = (degradedReason: string): SkillCallResult => ({
@@ -169,34 +156,28 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
   const rawForecasts = await readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 40);
   const validForecasts: RetentionForecast[] = [];
   for (const row of rawForecasts) {
-    const method = row.value.kind === 'value' ? `${row.value.value.method.id}@${row.value.value.method.version}` : '';
-    if (method !== 'cognition@6.1' && !row.deriver.includes('cognition@6.1')) continue;
-    try {
-      const verdict = await revalidateManifest(tx, parseManifest(row.manifest));
-      if (verdict.kind === 'valid' && row.value.kind === 'value') validForecasts.push(row.value.value);
-    } catch {
-      continue;
-    }
+    if (row.value.kind !== 'value') continue;
+    const { method } = row.value.value;
+    if (`${method.id}@${method.version}` !== 'cognition@6.1' && !row.deriver.includes('cognition@6.1')) continue;
+    const verdict = await revalidateManifest(tx, parseManifest(row.manifest)).catch(() => null);
+    if (verdict?.kind === 'valid') validForecasts.push(row.value.value);
   }
-  const indepObs = new Map<string, { at: string; result: 'correct' | 'incorrect'; errorStage?: string }>();
+  const indepObs = new Map<string, { at: string; result: 'correct' | 'incorrect' }>();
   for (const fc of validForecasts) {
     for (const obs of fc.input.observations ?? []) {
       if (obs.exposure.kind !== 'independent' || (obs.result !== 'correct' && obs.result !== 'incorrect')) continue;
       const key = `${obs.submission.id}:${obs.submission.rev}:${fc.input.target.itemId}`;
-      if (!indepObs.has(key)) {
-        indepObs.set(key, { at: obs.submittedAt, result: obs.result, ...(obs.errorStage ? { errorStage: obs.errorStage } : {}) });
-      }
+      if (!indepObs.has(key)) indepObs.set(key, { at: obs.submittedAt, result: obs.result });
     }
   }
   const sortedObs = [...indepObs.values()].sort((a, b) => a.at.localeCompare(b.at));
-  let [streak, consecutiveFailures] = [0, 0];
-  for (let i = sortedObs.length - 1; i >= 0; i -= 1) {
-    if (sortedObs[i]!.result === 'correct') {
-      if (consecutiveFailures === 0) streak += 1;
-      else break;
-    } else if (streak === 0) consecutiveFailures += 1;
-    else break;
-  }
+  const revObs = [...sortedObs].reverse();
+  const countLeading = (target: 'correct' | 'incorrect') => {
+    const idx = revObs.findIndex(o => o.result !== target);
+    return idx === -1 ? revObs.length : idx;
+  };
+  let streak = countLeading('correct');
+  const consecutiveFailures = countLeading('incorrect');
   const recent = sortedObs.slice(-12);
   let recentCount = recent.length;
   let recentAccuracy = recentCount > 0 ? recent.filter(o => o.result === 'correct').length / recentCount : 0;
@@ -226,16 +207,13 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
     const d = r.value as { active?: unknown; resumedAt?: unknown } | null;
     return d?.active !== false && !d?.resumedAt;
   });
-  let hoursToExam: number | null = null;
-  for (const r of goalRows) {
-    const d = r.value as { deadline?: unknown; targetDate?: unknown; examDate?: unknown } | null;
-    const raw = [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim()));
-    const ts = raw ? Date.parse(raw) : Number.NaN;
-    if (Number.isFinite(ts) && ts > nowMs) {
-      const hrs = (ts - nowMs) / 3_600_000;
-      hoursToExam = hoursToExam === null ? hrs : Math.min(hoursToExam, hrs);
-    }
-  }
+  const examHours = goalRows
+    .map(r => r.value as { deadline?: unknown; targetDate?: unknown; examDate?: unknown } | null)
+    .map(d => [d?.examDate, d?.deadline, d?.targetDate].find((v): v is string => typeof v === 'string' && Boolean(v.trim())))
+    .map(raw => (raw ? Date.parse(raw) : Number.NaN))
+    .filter(ts => Number.isFinite(ts) && ts > nowMs)
+    .map(ts => (ts - nowMs) / 3_600_000);
+  const hoursToExam = examHours.length ? Math.min(...examHours) : null;
   const tactics = tacticRows.flatMap(r => {
     const d = r.value as { strategy_steps?: unknown; text?: unknown } | null;
     const step = Array.isArray(d?.strategy_steps) && typeof d.strategy_steps[0] === 'string' ? d.strategy_steps[0].trim() : '';
@@ -252,12 +230,8 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
     pushFlaw(stage, `c61-${fc.input.target.itemId}`, `高频易错点（${fc.input.target.itemId}）`);
   }
   for (const r of attemptRows) {
-    let parsed: ReturnType<typeof workbookAttempt>;
-    try {
-      parsed = workbookAttempt(r.value);
-    } catch {
-      continue;
-    }
+    let parsed: ReturnType<typeof workbookAttempt> | null = null;
+    try { parsed = workbookAttempt(r.value); } catch { continue; }
     for (const fb of parsed.feedback) {
       if (fb.result === 'incorrect' || fb.result === 'partial') {
         pushFlaw(fb.errorStage, `${r.id}:${fb.questionId}`, `${parsed.paper.title} · ${fb.questionId}`);
