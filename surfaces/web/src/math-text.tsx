@@ -1,9 +1,17 @@
-import { memo, useMemo, type AnchorHTMLAttributes, type MouseEvent } from 'react';
+import {
+  memo, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
+  type MouseEvent, type PointerEvent, type ReactNode,
+} from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
 import 'katex/dist/katex.min.css';
+import {
+  hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX, MK_SYM_VAL_PREFIX, parseSymHref,
+  sanitizeSymKey, SYM_KEY_RE, transformSymSpansToMarkdown,
+} from '@mangekyo/presentation-runtime';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
+import { usePageDocState } from './presentation/page-doc-state.ts';
 import { handleSpaNavigation } from './today-v2/shared';
 import { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks } from './math-blocks';
 
@@ -11,15 +19,23 @@ export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
-const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [[renderMath, { trust: false, throwOnError: false }]];
+const trustSymHtmlData = (ctx: { command?: string; attributes?: Record<string, string> }) =>
+  ctx.command === '\\htmlData' && Boolean(ctx.attributes) && Object.keys(ctx.attributes!).length > 0 &&
+  Object.entries(ctx.attributes!).every(([k, v]) => (k === 'data-sym' || k === 'data-sym-value') && SYM_KEY_RE.test(v));
+const REHYPE_PLUGINS: NonNullable<Options['rehypePlugins']> = [
+  [renderMath, { trust: trustSymHtmlData, strict: 'ignore', throwOnError: false }],
+];
 const RICH_TEXT_RE = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 const INLINE_CELL_COMPONENTS: Components = { p: ({ children }) => <>{children}</> };
 
-const urlTransform = (url: string) => (url.startsWith(MK_CITE_PREFIX) ? url : defaultUrlTransform(url));
+const isInternalHref = (url: string) =>
+  url.startsWith(MK_CITE_PREFIX) || url.startsWith(MK_SYM_PREFIX) ||
+  url.startsWith(MK_SYM_VAL_PREFIX) || url.startsWith(MK_SYM_BOTH_PREFIX);
+const urlTransform = (url: string) => (isInternalHref(url) ? url : defaultUrlTransform(url));
 
 function preprocessMathText(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
   // Chat providers use both TeX and Markdown math delimiters. Leave code examples alone.
-  return transformCitationsToMarkdown(text, citations)
+  return transformSymSpansToMarkdown(transformCitationsToMarkdown(text, citations))
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
     .map((part, i) => (i % 2 ? part : part
       .replace(/\\\[([\s\S]*?)\\\]/g, (_, v: string) => `\n\n$$\n${v}\n$$\n\n`)
@@ -99,37 +115,105 @@ export function HighlightedMathText({ text, start, end }: { text: string; start:
   return <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={plugins} urlTransform={urlTransform}>{source}</Markdown>;
 }
 
-const MathText = memo(function MathText({ text, streaming = false, citations, onNavigate }: {
+type SymSpanProps = HTMLAttributes<HTMLSpanElement> & ExtraProps & {
+  'data-sym'?: string | undefined;
+  'data-sym-value'?: string | undefined;
+};
+
+function SymInline({
+  scopeId, symKey, valKey, baseClass, extra, children,
+}: {
+  readonly scopeId?: string | undefined;
+  readonly symKey?: string | undefined;
+  readonly valKey?: string | undefined;
+  readonly baseClass?: string | undefined;
+  readonly extra?: HTMLAttributes<HTMLSpanElement> | undefined;
+  readonly children?: ReactNode;
+}) {
+  const { activeSym, values, setActiveSym } = usePageDocState(scopeId);
+  const active = Boolean(symKey && activeSym === symKey);
+  const liveVal = valKey && Object.hasOwn(values, valKey) ? values[valKey] : undefined;
+  const cls = [baseClass, symKey ? 'mk-sym' : '', valKey ? 'mk-sym-value' : '', active ? 'is-sym-active' : '']
+    .filter(Boolean).join(' ');
+  const interactive = symKey ? {
+    role: 'button' as const,
+    tabIndex: 0,
+    onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') setActiveSym(symKey); },
+    onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch' && active) setActiveSym(null); },
+    onClick: () => setActiveSym(active ? null : symKey),
+    onKeyDown: (e: KeyboardEvent<HTMLSpanElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        setActiveSym(active ? null : symKey);
+      }
+    },
+  } : {};
+  return (
+    <span
+      {...extra}
+      {...interactive}
+      className={cls || undefined}
+      data-sym={symKey}
+      data-sym-value={valKey}
+      data-sym-active={active ? 'true' : undefined}
+    >
+      {liveVal !== undefined ? String(liveVal) : children}
+    </span>
+  );
+}
+
+const MathText = memo(function MathText({ text, streaming = false, citations, onNavigate, symScopeId }: {
   text: string; streaming?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
+  symScopeId?: string | undefined;
 }) {
-  const plainFastPath = !citations?.size && !RICH_TEXT_RE.test(text);
+  const hasSym = useMemo(() => hasSymDirective(text), [text]);
+  const plainFastPath = !citations?.size && !hasSym && !RICH_TEXT_RE.test(text);
   const blocks = useMemo(() => {
     if (plainFastPath) return [] as string[];
     return splitMarkdownBlocks(preprocessMathText(streaming ? remendStreamingMarkdown(text) : text, citations));
   }, [plainFastPath, text, streaming, citations]);
 
   const components = useMemo<Components | undefined>(() => {
-    if (!citations?.size) return undefined;
-    return {
-      a(props: AnchorHTMLAttributes<HTMLAnchorElement>) {
+    if (!citations?.size && !hasSym) return undefined;
+    const out: Components = {
+      a(props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
         const href = typeof props.href === 'string' ? props.href : '';
-        if (!href.startsWith(MK_CITE_PREFIX)) return <a {...props} />;
-        const entry = citations.get(href.slice(MK_CITE_PREFIX.length));
-        if (!entry) return null;
-        const title = `${entry.badge} · ${entry.label}`;
-        const ariaLabel = `参考来源 ${entry.index}：${title}`;
-        return entry.href ? (
-          <a className="mk-cite-badge" href={entry.href} title={title} aria-label={ariaLabel} onClick={(e: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(e, entry.href!, onNavigate)}>
-            {entry.index}
-          </a>
-        ) : (
-          <span className="mk-cite-badge mk-cite-badge--static" title={title} aria-label={ariaLabel}>{entry.index}</span>
-        );
+        if (hasSym) {
+          const parsed = parseSymHref(href);
+          if (parsed) {
+            return <SymInline scopeId={symScopeId} symKey={parsed.symKey} valKey={parsed.valKey}>{props.children}</SymInline>;
+          }
+        }
+        if (citations?.size && href.startsWith(MK_CITE_PREFIX)) {
+          const entry = citations.get(href.slice(MK_CITE_PREFIX.length));
+          if (!entry) return null;
+          const title = `${entry.badge} · ${entry.label}`;
+          const ariaLabel = `参考来源 ${entry.index}：${title}`;
+          return entry.href ? (
+            <a className="mk-cite-badge" href={entry.href} title={title} aria-label={ariaLabel} onClick={(e: MouseEvent<HTMLAnchorElement>) => handleSpaNavigation(e, entry.href!, onNavigate)}>
+              {entry.index}
+            </a>
+          ) : (
+            <span className="mk-cite-badge mk-cite-badge--static" title={title} aria-label={ariaLabel}>{entry.index}</span>
+          );
+        }
+        const { node: _node, ...rest } = props;
+        return <a {...rest} />;
       },
     };
-  }, [citations, onNavigate]);
+    if (hasSym) {
+      out.span = (props: SymSpanProps) => {
+        const { node: _node, className, children, 'data-sym': rawSym, 'data-sym-value': rawVal, ...rest } = props;
+        const symKey = sanitizeSymKey(rawSym) ?? undefined;
+        const valKey = sanitizeSymKey(rawVal) ?? undefined;
+        if (!symKey && !valKey) return <span {...rest} className={className}>{children}</span>;
+        return <SymInline scopeId={symScopeId} symKey={symKey} valKey={valKey} baseClass={className} extra={rest}>{children}</SymInline>;
+      };
+    }
+    return out;
+  }, [citations, onNavigate, hasSym, symScopeId]);
 
   if (plainFastPath) return text ? <p>{text}</p> : null;
   return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={components} />)}</>;

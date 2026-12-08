@@ -3,6 +3,7 @@ import katex from 'katex';
 import { MICRO_CANVAS_KIT_CSS } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { MangekyoBridge, MicroCanvasNodeV2 } from '@mangekyo/contracts/presentation';
 import { validateBridgeMessage } from '../../../shared/presentation/index.ts';
+import { extractSymBridgePatch, usePageDocState } from './page-doc-state.ts';
 
 const TOKEN_NAMES = [
   '--surface', '--surface-container-lowest', '--surface-container-low', '--surface-container', '--surface-container-high',
@@ -100,11 +101,12 @@ export function dispatchMicroCanvasLocked(
   return true;
 }
 
-export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, locked, hideLabel, streaming }: {
+export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, locked, hideLabel, streaming, scopeId }: {
   readonly node: MicroCanvasNodeV2; readonly bridge: MangekyoBridge;
   readonly calcSnapshots?: Readonly<Record<string, unknown>> | undefined;
   readonly bridgeState?: Readonly<Record<string, unknown>> | undefined;
-  readonly locked?: boolean | undefined; readonly hideLabel?: boolean | undefined; readonly streaming?: boolean | undefined;
+  readonly locked?: boolean | undefined; readonly hideLabel?: boolean | undefined;
+  readonly streaming?: boolean | undefined; readonly scopeId?: string | undefined;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rawMarkup = node.markup ?? node.html ?? node.svg ?? '';
@@ -112,6 +114,10 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
   const userStyle = node.style ?? '';
   const userScript = node.script ?? '';
   const [retrySeq, setRetrySeq] = useState(0);
+  const { scopeId: symScopeId, store: symStore, activeSym, values: symValues } = usePageDocState(scopeId);
+  const symScopeRef = useRef({ scopeId: symScopeId, store: symStore });
+  symScopeRef.current = { scopeId: symScopeId, store: symStore };
+  const lastSymJsonRef = useRef(safeJson([activeSym, symValues]));
 
   // Stable identity per node.id: markup/style/script updates patch in-place without restarting the iframe.
   const nonce = useMemo(() => makeNonce(), [node.id, retrySeq]);
@@ -146,8 +152,13 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
   postMountRef.current = (frameWin: Window, force = false) => {
     if (mountSentRef.current && !force) return;
     mountSentRef.current = true;
-    const initialState = { ...(node.initialState ?? {}), ...bridgeRef.current.getState(), ...(bridgeStateRef.current ?? {}) };
+    const symSnap = symScopeRef.current.scopeId ? symScopeRef.current.store.getSnapshot(symScopeRef.current.scopeId) : null;
+    const initialState = {
+      ...(node.initialState ?? {}), ...bridgeRef.current.getState(), ...(bridgeStateRef.current ?? {}),
+      ...(symSnap ? { __symActive: symSnap.activeSym, __symValues: symSnap.values } : {}),
+    };
     knownStateJsonRef.current = safeJson(initialState);
+    if (symSnap) lastSymJsonRef.current = safeJson([symSnap.activeSym, symSnap.values]);
     lastPatchedRef.current = { bodyMarkup, userStyle, userScript };
     const { theme, tokens } = readM3ETokens();
     frameWin.postMessage(
@@ -198,9 +209,19 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
       } else if (msg.type === 'mangekyo:height') {
         setHeight(msg.height);
       } else if (msg.type === 'mangekyo:setState') {
-        const patch = { [node.id]: msg.patch, ...msg.patch };
-        knownStateJsonRef.current = safeJson({ ...bridgeRef.current.getState(), ...(bridgeStateRef.current ?? {}), ...patch });
-        bridgeRef.current.setState(patch);
+        const { hasSymActive, activeSym: nextSym, symValues: nextVals, restPatch } = extractSymBridgePatch(msg.patch);
+        const { scopeId: curScope, store: curStore } = symScopeRef.current;
+        if (curScope && (hasSymActive || nextVals)) {
+          if (hasSymActive) curStore.setActiveSym(curScope, nextSym);
+          if (nextVals) curStore.setSymValues(curScope, nextVals);
+          const after = curStore.getSnapshot(curScope);
+          lastSymJsonRef.current = safeJson([after.activeSym, after.values]);
+        }
+        if (Object.keys(restPatch).length > 0) {
+          const patch = { [node.id]: restPatch, ...restPatch };
+          knownStateJsonRef.current = safeJson({ ...bridgeRef.current.getState(), ...(bridgeStateRef.current ?? {}), ...patch });
+          bridgeRef.current.setState(patch);
+        }
       } else if (msg.type === 'mangekyo:submit') {
         if (!lockedRef.current) bridgeRef.current.submit(msg.capturePayload);
       } else if (msg.type === 'mangekyo:math') {
@@ -239,6 +260,16 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     knownStateJsonRef.current = serialized;
     frameWin.postMessage({ nonce: nonceRef.current, type: 'mangekyo:state', state: latest }, '*');
   }, [ready, bridgeState]);
+
+  // View-only scoped data-sym brushing sync (prose/formula -> micro-canvas). Echo-free, zero PG writes.
+  useEffect(() => {
+    const frameWin = ready && readyRef.current && symScopeId ? iframeRef.current?.contentWindow : null;
+    if (!frameWin) return;
+    const serialized = safeJson([activeSym, symValues]);
+    if (serialized === lastSymJsonRef.current) return;
+    lastSymJsonRef.current = serialized;
+    frameWin.postMessage({ nonce: nonceRef.current, type: 'mangekyo:state', state: { __symActive: activeSym, __symValues: symValues } }, '*');
+  }, [ready, symScopeId, activeSym, symValues]);
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
