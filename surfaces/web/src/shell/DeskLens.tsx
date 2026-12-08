@@ -23,8 +23,9 @@ import { materialPath, type ChatLink, type Material, type Resource } from '../wo
 import type { CompanionCitationPayload, ReferenceRequest } from './AppShell';
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './CompanionThreadParts';
 import {
-  clearPendingScratchAsk, consumePendingScratchAsk, OPEN_DESK_LENS_EVENT,
-  type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type ScratchAskPayload, type SpoilerShieldState,
+  clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
+  OPEN_DESK_LENS_EVENT, type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail,
+  type ScratchAskPayload, type SpoilerShieldState,
 } from './desk-lens-events';
 import { ReferenceWorkslot } from './ReferenceWorkslot';
 const EXCERPT_LIMIT = 3000, SPLIT_SEPS = ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', ' '];
@@ -488,6 +489,15 @@ export interface CompanionLensSlotProps {
   open: boolean; route: string; pageLabel: string; settings: Settings | undefined; chats: Resource<ChatLink[]>;
   onOpenCompanion: (href: string) => void; onOpenSettings: () => void; pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
 }
+function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
+  const parts = [
+    incoming.mistakeSummary?.trim(),
+    incoming.prompt?.trim(),
+    incoming.anchorText?.trim() ? `锚点片段：${incoming.anchorText.trim()}` : '',
+    incoming.summary?.trim(),
+  ].filter(Boolean);
+  return `【${incoming.title.trim()}】${parts.length ? `\n${parts.join('\n')}` : ''}`.slice(0, 1200);
+}
 export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion, onOpenSettings, pendingCitation }: CompanionLensSlotProps) {
   const [cite, setCite] = useState<{ quote: string; attachment?: StudyAttachment | undefined; seq: number }>({ quote: '', seq: 0 });
   const [scratchAsk, setScratchAsk] = useState<ScratchAskPayload | null>(() => consumePendingScratchAsk());
@@ -499,6 +509,12 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   const [dismissedFocusKey, setDismissedFocusKey] = useState('');
   const patchHistory = (p: Partial<typeof historyUi>) => setHistoryUi(prev => ({ ...prev, ...p }));
   const patchCite = (p: Partial<typeof cite>) => setCite(prev => ({ ...prev, ...p }));
+  const acceptBacktrace = useCallback((incoming: BacktraceLensPayload) => {
+    setDismissedFocusKey('');
+    patchHistory({ show: false });
+    setCitationFocus({ label: incoming.conceptTitle?.trim() || incoming.title.trim() });
+    patchCite({ attachment: undefined, quote: formatBacktraceCompanionQuote(incoming) });
+  }, []);
   const acceptScratchAsk = useCallback((incoming: ScratchAskPayload) => {
     setDismissedFocusKey('');
     patchHistory({ show: false });
@@ -509,16 +525,22 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       void api(`/papers/${encodeURIComponent(incoming.context.paperId)}/help-exposure`, { method: 'POST', body: { itemId: incoming.context.questionId, level: 'hint_l1' } }).catch(() => {});
     }
   }, []);
-  useEffect(() => { if (scratchAsk) acceptScratchAsk(scratchAsk); }, []);
+  useEffect(() => {
+    if (scratchAsk) acceptScratchAsk(scratchAsk);
+    const pendingBacktrace = consumePendingCompanionBacktrace();
+    if (pendingBacktrace) acceptBacktrace(pendingBacktrace);
+  }, []);
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onOpenLens = (event: Event) => {
       const detail = (event as CustomEvent<OpenDeskLensDetail>).detail;
-      if (detail?.slot === 'companion' && detail.scratchAsk) { clearPendingScratchAsk(); acceptScratchAsk(detail.scratchAsk); }
+      if (detail?.slot !== 'companion') return;
+      if (detail.scratchAsk) { clearPendingScratchAsk(); acceptScratchAsk(detail.scratchAsk); }
+      else if (detail.backtrace) { clearPendingCompanionBacktrace(); acceptBacktrace(detail.backtrace); }
     };
     window.addEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
     return () => window.removeEventListener(OPEN_DESK_LENS_EVENT, onOpenLens);
-  }, [acceptScratchAsk]);
+  }, [acceptScratchAsk, acceptBacktrace]);
   useEffect(() => { if (open) setContextTitle(document.querySelector<HTMLHeadingElement>('#main-content h1, #main-content h2')?.textContent?.trim() || pageLabel); }, [open, route, pageLabel]);
   useEffect(() => {
     if (!pendingCitation || pendingCitation.seq === lastCitationSeq.current) return;
@@ -543,6 +565,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     prevRoutePath.current = routePath;
     setScratchAsk(null);
     clearPendingScratchAsk();
+    clearPendingCompanionBacktrace();
   }, [route, routePath]);
   const routeRecordId = RECORD_ROUTE.exec(route)?.[1];
   const recordRes = useLiveResource<FocusableRecord>({ path: routeRecordId ? `/workspace/access/records/${encodeURIComponent(routeRecordId)}` : null, enabled: open && Boolean(routeRecordId) });

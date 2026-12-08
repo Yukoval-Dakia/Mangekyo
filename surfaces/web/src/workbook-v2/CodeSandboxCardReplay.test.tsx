@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
-import { OPEN_DESK_LENS_EVENT } from '../shell/desk-lens-events.ts';
+import { CompanionLensSlot } from '../shell/DeskLens.tsx';
+import { clearPendingCompanionBacktrace, OPEN_DESK_LENS_EVENT } from '../shell/desk-lens-events.ts';
 import {
   buildBreakpointCompanionPayload, CodeSandboxCard, detectCodeQuestion, normalizeCodeSandboxResult, selectMinimalFailingCaseId,
 } from './CodeSandboxCard.tsx';
+import { WorkbookBottomDock, WorkbookHeader, WorkbookSubmitConfirm } from './WorkbookChrome.tsx';
 
 const spec = detectCodeQuestion({ id: 'q1', kind: 'bank', prompt: '求和', codeSandbox: true, codeLanguage: 'python' })!;
 const sourceCode = 'n = int(input())\ntotal = n + 1\nprint(total)';
@@ -102,15 +105,92 @@ describe('MAN-108 minimal failing counterexample live replay', () => {
       expect(view.container.textContent).toContain('保持 unknown，不判 0 分、不扣掌握度');
       expect(view.container.textContent).toContain('断点在第 2 行');
       expect(view.container.textContent).not.toContain('得分 0');
+      expect(view.container.textContent).not.toContain('最小失败反例单步现场');
+      expect(view.container.textContent).not.toContain('Python python');
+      expect(selectMinimalFailingCaseId(normalizeCodeSandboxResult(unknownResult)!)).toBeNull();
       await clickElement(button(view.container, '带着这一行问同伴')!);
       expect(events).toHaveLength(1);
       expect(events[0]!.slot).toBe('companion');
       expect(events[0]!.prompt).toContain('第 2 行');
       expect(events[0]!.prompt).toContain('total = n + 1');
       expect(events[0]!.prompt).toContain('绝不给出完整可复制修复代码');
+      // 懒挂载 CompanionLensSlot 时消费 pendingCompanionBacktrace，同伴引用卡非空白。
+      const lens = await mountComponent(createElement(CompanionLensSlot, {
+        open: true, route: '/papers/01ARZ3NDEKTSV4RRFFQ69G5FAV', pageLabel: '试卷',
+        settings: undefined, chats: { data: [], error: false, reload: () => {} },
+        onOpenCompanion: () => {}, onOpenSettings: () => {},
+      }));
+      try {
+        const chip = lens.container.querySelector('.companion-quote-chip')?.textContent ?? '';
+        expect(chip).toContain('带着这一行问同伴');
+        expect(chip).toContain('第 2 行');
+        expect(chip).toContain('total = n + 1');
+      } finally {
+        await lens.unmount();
+      }
     } finally {
       await view.unmount();
+      clearPendingCompanionBacktrace();
       window.removeEventListener(OPEN_DESK_LENS_EVENT, listener);
     }
+  });
+
+  it('MAN-143 suppresses numeric scores for unknown/code-sandbox papers and prevents duplicate submit buttons', () => {
+    const basePaper = {
+      id: 'p1', title: 'Python 代码练习',
+      questions: [{ id: 'q1', kind: 'bank' as const, prompt: '求和', codeSandbox: true, codeLanguage: 'python' }],
+    };
+    const headerProps = {
+      paperId: 'p1', paper: basePaper, sitting: null, currentId: 'q1', answeredCount: 1, total: 1,
+      singleQuestionOnly: false, busy: false, preSubmitOpen: false, busyAction: false, watermarkReady: true,
+      retryIds: [], reviewHeadingRef: { current: null },
+      onSelectAttempt: () => {}, onContinueDraft: () => {}, onRequestDiscard: () => {},
+      onStartRedo: () => {}, onRefreshPaper: () => {}, onJumpToQuestion: () => {},
+    };
+    const sandboxBase = {
+      criterionId: 'c1', executorKind: 'isolated-code-sandbox' as const, language: 'python' as const,
+      verifiedIsolatedExecutor: true, timedOut: false, proportion: 0, earned: 0, maximum: 4, failedCount: 0,
+      caseOutcomes: [], missingCaseIds: [], qualitativeDimensions: [],
+    };
+    const unknownHeader = renderToStaticMarkup(createElement(WorkbookHeader, {
+      ...headerProps,
+      submittedAttempt: {
+        id: 'a1', requestId: 'r1', submittedAt: '2026-12-09T00:00:00.000Z',
+        formalAssessment: { state: 'partial', score: { earned: 0, maximum: 4 } },
+        assessments: [{ id: 'as1', questionId: 'q1', verdict: 'partial', feedback: '', evidence: [], sandboxResult: {
+          ...sandboxBase, state: 'partial', verdict: 'unknown', passedCount: 0, totalCount: 4,
+        } }],
+      },
+    }));
+    expect(unknownHeader).toContain('保持 unknown · 暂无法评分');
+    expect(unknownHeader).not.toContain('0 / 4 分');
+
+    const passedSandboxHeader = renderToStaticMarkup(createElement(WorkbookHeader, {
+      ...headerProps,
+      submittedAttempt: {
+        id: 'a2', requestId: 'r2', submittedAt: '2026-12-09T00:00:00.000Z',
+        formalAssessment: { state: 'scored', score: { earned: 3, maximum: 4 } },
+        assessments: [{ id: 'as2', questionId: 'q1', verdict: 'partial', feedback: '', evidence: [], sandboxResult: {
+          ...sandboxBase, state: 'scored', verdict: 'failed', passedCount: 3, totalCount: 4, proportion: 0.75, earned: 3,
+        } }],
+      },
+    }));
+    expect(passedSandboxHeader).toContain('客观断言已核验（不折算总分）');
+    expect(passedSandboxHeader).not.toContain('3 / 4 分');
+
+    const confirmHtml = renderToStaticMarkup(createElement(WorkbookSubmitConfirm, {
+      answeredCount: 1, total: 1, loading: false, unavailable: false, pitfalls: [],
+      modelGradingIdsCount: 0, modelGradingTotal: 0, submissionBlocked: false,
+      onJumpToItem: () => {}, onSubmit: () => {}, onBackToBlank: () => {},
+    }));
+    expect(confirmHtml).toContain('确认交卷');
+    const dockDuringConfirm = renderToStaticMarkup(createElement(WorkbookBottomDock, {
+      questions: basePaper.questions, currentId: 'q1', index: 0, total: 1,
+      lock: { locked: false, uploading: 0, failed: 0, blockedItemIds: [] },
+      queuedOffline: false, error: '', frozen: false, busy: false, watermarkNotice: null,
+      flagged: false, submissionBlocked: false, preSubmitOpen: true,
+      onGo: () => {}, onToggleFlag: () => {}, onBeginSubmit: () => {},
+    }));
+    expect(dockDuringConfirm).not.toContain('>交卷<');
   });
 });

@@ -60,8 +60,8 @@ export type CodeTraceFrameWire = {
   readonly variables: Readonly<Record<string, unknown>>;
 };
 export type CodeSandboxResultWire =
-  | (CodeSandboxProjectionWire & { readonly traceFrames?: readonly CodeTraceFrameWire[] })
-  | (CodeSandboxRunReportWire & { readonly traceFrames?: readonly CodeTraceFrameWire[] })
+  | (CodeSandboxProjectionWire & { readonly verdict?: 'passed' | 'failed' | 'unknown'; readonly traceFrames?: readonly CodeTraceFrameWire[] })
+  | (CodeSandboxRunReportWire & { readonly verdict?: 'passed' | 'failed' | 'unknown'; readonly traceFrames?: readonly CodeTraceFrameWire[] })
   | null;
 export type CodePublicSampleResult = {
   readonly available: boolean;

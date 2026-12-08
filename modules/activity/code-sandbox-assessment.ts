@@ -45,96 +45,83 @@ function diagnosticLine(text: string | undefined): number | undefined {
   return found;
 }
 const traceMarker = '\nMANGEKYO_TRACE_FRAMES_V1='; const frameLimit = 64;
-const templateHarness = String.raw`
-import ast, contextlib, io, json, math, sys; template, answers, entrypoint, trace, byte_limit, frame_limit, marker = json.loads(PAYLOAD)
+const pythonHarness = String.raw`
+import ast, contextlib, io, json, math, sys; source, answers, entrypoint, trace, byte_limit, frame_limit, marker = json.loads(PAYLOAD)
 safe_calls = {'abs', 'all', 'any', 'bool', 'enumerate', 'float', 'int', 'len', 'list', 'max', 'min', 'range', 'round', 'set', 'sorted', 'str', 'sum', 'tuple', 'zip'}
 allowed = (ast.Constant, ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Subscript, ast.Slice, ast.Call, ast.keyword, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
 def expression(text):
     tree = ast.parse(text, mode='eval').body; nodes = list(ast.walk(tree))
-    if len(nodes) > 128:
-        raise ValueError('Slot expression is too complex')
+    if len(nodes) > 128: raise ValueError('Slot expression is too complex')
     for node in nodes:
-        if not isinstance(node, allowed):
-            raise ValueError('Slot must be a restricted expression')
-        if isinstance(node, ast.Name) and node.id.startswith('_'):
-            raise ValueError('Private slot name')
-        if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name) or node.func.id not in safe_calls):
-            raise ValueError('Unsupported function in slot expression')
-        if isinstance(node, ast.keyword) and (node.arg is None or node.arg.startswith('_')):
-            raise ValueError('Unsupported keyword in slot expression')
+        if not isinstance(node, allowed): raise ValueError('Slot must be a restricted expression')
+        if isinstance(node, ast.Name) and node.id.startswith('_'): raise ValueError('Private slot name')
+        if isinstance(node, ast.Call) and (not isinstance(node.func, ast.Name) or node.func.id not in safe_calls): raise ValueError('Unsupported function in slot expression')
+        if isinstance(node, ast.keyword) and (node.arg is None or node.arg.startswith('_')): raise ValueError('Unsupported keyword in slot expression')
     return tree
-seen = set()
-class FillSlots(ast.NodeTransformer):
-    def visit_Name(self, node):
-        if node.id not in answers:
-            return node
-        if not isinstance(node.ctx, ast.Load):
-            raise ValueError('Slot must be in an expression position')
-        seen.add(node.id); replacement = expression(answers[node.id])
-        for child in ast.walk(replacement):
-            if hasattr(child, 'lineno'):
-                ast.copy_location(child, node)
-        return replacement
-code = FillSlots().visit(ast.parse(template, '<template>', 'exec'))
-if seen != answers.keys():
-    raise ValueError('Every template slot must occur as an expression')
+if answers is not None:
+    seen = set()
+    class FillSlots(ast.NodeTransformer):
+        def visit_Name(self, node):
+            if node.id not in answers: return node
+            if not isinstance(node.ctx, ast.Load): raise ValueError('Slot must be in an expression position')
+            seen.add(node.id); replacement = expression(answers[node.id])
+            for child in ast.walk(replacement):
+                if hasattr(child, 'lineno'): ast.copy_location(child, node)
+            return replacement
+    target_file = '<template>'; code = FillSlots().visit(ast.parse(source, target_file, 'exec'))
+    if seen != answers.keys(): raise ValueError('Every template slot must occur as an expression')
+else:
+    target_file = '<student>'; code = source
 frames = []
 def trace_value(value, depth=0):
     t = type(value)
-    if value is None or t is bool:
-        return value
-    if t is int:
-        return value if abs(value) <= 9007199254740991 else '<large integer>'
-    if t is float:
-        return value if math.isfinite(value) else '<non-finite>'
-    if t is str:
-        return value[:80].replace('\x00', '\ufffd').encode('utf-8', 'replace').decode('utf-8')
-    if t in (tuple, list) and depth < 2:
-        return [trace_value(item, depth + 1) for item in value[:8]]
+    if value is None or t is bool: return value
+    if t is int: return value if abs(value) <= 9007199254740991 else '<large integer>'
+    if t is float: return value if math.isfinite(value) else '<non-finite>'
+    if t is str: return value[:80].replace('\x00', '\ufffd').encode('utf-8', 'replace').decode('utf-8')
+    if t in (tuple, list) and depth < 2: return [trace_value(item, depth + 1) for item in value[:8]]
     return '<unsupported>'
 def snapshot(frame, event, arg):
-    if frame.f_code.co_filename != '<template>':
-        return None
+    if frame.f_code.co_filename != target_file: return None
     if event in ('line', 'return') and len(frames) < frame_limit:
         keys = sorted(k for k, v in frame.f_locals.items() if not k.startswith('_') and type(v) in (type(None), bool, int, float, str, tuple, list))
         frames.append({'line': frame.f_lineno, 'event': event, 'variables': {k: trace_value(frame.f_locals[k]) for k in keys[:12]}})
     return snapshot if len(frames) < frame_limit else None
 namespace = {'__name__': '<student>' if entrypoint else '__main__'}
-def run_template():
-    exec(compile(code, '<template>', 'exec'), namespace)
+def run_body():
+    exec(compile(code, target_file, 'exec'), namespace)
     if entrypoint:
         result = namespace[entrypoint](sys.stdin.read())
-        if result is not None:
-            print(result if isinstance(result, str) else json.dumps(result), end='')
+        if result is not None: print(result if isinstance(result, str) else json.dumps(result), end='')
 if not trace:
-    run_template()
+    run_body()
 else:
     class BoundedOutput(io.StringIO):
         bytes = 0
         def write(self, text):
             self.bytes += len(text.encode('utf-8', errors='replace'))
-            if self.bytes > byte_limit:
-                raise ValueError('Output limit exceeded')
+            if self.bytes > byte_limit: raise ValueError('Output limit exceeded')
             return super().write(text)
     out, err = BoundedOutput(), BoundedOutput()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             sys.settrace(snapshot)
-            try:
-                run_template()
-            finally:
-                sys.settrace(None)
+            try: run_body()
+            finally: sys.settrace(None)
     finally:
         sys.stdout.write(out.getvalue()); sys.stderr.write(err.getvalue())
-    remaining = byte_limit - out.bytes - err.bytes - len(marker); encoded = []
-    for frame in frames:
-        row = json.dumps(frame, separators=(',', ':'), ensure_ascii=True); remaining -= len(row) + 1
-        if remaining < 2:
-            break
-        encoded.append(row)
-    if encoded:
-        sys.stderr.write(marker + '[' + ','.join(encoded) + ']')
+        remaining = byte_limit - out.bytes - err.bytes - len(marker); encoded = []
+        for frame in frames:
+            row = json.dumps(frame, separators=(',', ':'), ensure_ascii=True); remaining -= len(row) + 1
+            if remaining < 2: break
+            encoded.append(row)
+        if encoded: sys.stderr.write(marker + '[' + ','.join(encoded) + ']')
 `.trim();
+const encodePyHarness = (source: string, answers: Record<string, string> | null, rule: Suite, trace: boolean): string => {
+  const payload = JSON.stringify(JSON.stringify([source, answers, rule.entrypoint ?? null, trace, rule.limits.maxOutputBytes, frameLimit, traceMarker]))
+    .replace(/[\u2028\u2029]/gu, ch => (ch === '\u2028' ? '\\u2028' : '\\u2029'));
+  return pythonHarness.replace('PAYLOAD', () => payload);
+};
 function buildTemplateSource(template: string, answer: unknown, rule: Suite, trace: boolean): string | null {
   if (!isRecord(answer) || !isRecord(answer.slotAnswers) || Object.keys(answer).some(key => key !== 'slotAnswers') || template.includes('__mangekyo_slot_')) return null;
   const slots = answer.slotAnswers; const expressions: Record<string, string> = {};
@@ -148,9 +135,7 @@ function buildTemplateSource(template: string, answer: unknown, rule: Suite, tra
     return id;
   });
   if (!names.size || names.size > 20 || Object.keys(expressions).length !== names.size || Object.keys(slots).length !== names.size) return null;
-  const payload = JSON.stringify(JSON.stringify([substituted, expressions, rule.entrypoint ?? null, trace, rule.limits.maxOutputBytes, frameLimit, traceMarker]))
-    .replace(/[\u2028\u2029]/gu, ch => ch === '\u2028' ? '\\u2028' : '\\u2029');
-  return templateHarness.replace('PAYLOAD', () => payload);
+  return encodePyHarness(substituted, expressions, rule, trace);
 }
 function parseTraceFrames(stderr: string, caseId: string) {
   const markerAt = stderr.lastIndexOf(traceMarker); if (markerAt < 0) return { stderr, frames: [] };
@@ -226,12 +211,26 @@ export async function evaluateCodeSandboxCriterion(
   const abstainReason = interrupted ? '代码在语法/缩进处中断，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
     : stalled ? '执行超时，无法完成完整追踪：保持 unknown，不判 0 分、不扣掌握度。'
     : unfinished ? '检测到未写完的伪代码标记（TODO/pass/...），无法判定逻辑正误：保持 unknown，不判 0 分、不扣掌握度。' : undefined;
-  const frames = traceFrames ?? []; const lastFrame = frames.at(-1);
-  const minimal = selectMinimalFailingCounterexample(rule.cases.map(testCase => {
+  let frames = traceFrames ?? [];
+  const minimal = verdict === 'unknown' ? null : selectMinimalFailingCounterexample(rule.cases.map(testCase => {
     const outcome = outcomes.find(c => c.caseId === testCase.caseId);
     return { caseId: testCase.caseId, hidden: testCase.hidden, passed: outcome?.passed, status: outcome?.status,
       input: testCase.hidden === true ? undefined : testCase.input, frameCount: frames.filter(f => isRecord(f) && f.caseId === testCase.caseId).length };
   }));
+  // 自由编写 Python 题在最小公开失败反例上补充受控 sys.settrace 采集（仅公开反例，隐藏用例零传入、零泄露）。
+  const targetCase = rule.templateCode === undefined && rule.language === 'python' && verdict === 'failed' && minimal && sourceText
+    ? rule.cases.find(c => c.caseId === minimal.caseId && c.hidden !== true) : undefined;
+  if (targetCase && sourceText) {
+    const traced = await run({
+      language: 'python', limits: rule.limits, sourceCode: encodePyHarness(sourceText, null, rule, true),
+      cases: [Object.freeze({ caseId: targetCase.caseId, input: targetCase.input })],
+    }).catch(() => null);
+    const rows = isRecord(traced) && traced.executorKind === isolatedCodeSandboxExecutorKind && Array.isArray(traced.results) ? traced.results : [];
+    const row = rows.find(r => isRecord(r) && r.caseId === targetCase.caseId);
+    const parsed = isRecord(row) && typeof row.stderr === 'string' ? parseTraceFrames(row.stderr, targetCase.caseId).frames : [];
+    if (parsed.length > 0) { frames = parsed; traceFrames = parsed; }
+  }
+  const lastFrame = frames.at(-1);
   const breakpointLine = diagnosticLine(projection.compileError) ?? diagnosticLine(outcomes.find(c => c.status === 'syntax_error')?.stderr)
     ?? unfinishedAt ?? diagnosticLine(outcomes.find(c => c.caseId === minimal?.caseId)?.stderr)
     ?? (isRecord(lastFrame) && isPositiveRevision(lastFrame.line) ? lastFrame.line : undefined);

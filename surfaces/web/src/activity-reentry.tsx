@@ -1,21 +1,8 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { remember, remembered } from './api';
-import { bindDeletionWatermark, latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
 import { isRecord, safeParseJson } from './shared/safe-values';
-import { Disclosure } from './ui/Disclosure';
 
 const ACTIVITY_EVENTS = ['input', 'focusin', 'pointerdown'] as const;
-
-export function useCurrentDraft(requestId?: string) {
-  return useSyncExternalStore(subscribeDeletionWatermark, () => {
-    try {
-      const current = localStorage.getItem(latestKey);
-      return !!requestId && validWatermark(current) && bindDeletionWatermark(requestId) === current;
-    } catch {
-      return false;
-    }
-  });
-}
 
 type CardProps = {
   slot: string; binding: string; itemId: string; label: string;
@@ -75,58 +62,5 @@ export function ActivityReentry({ slot, binding, itemId, label, onContinue, onCo
       {onCover && <button type="button" className="text-button" onClick={() => dismiss(onCover)}>盖住重做</button>}
       <button type="button" className="text-button" onClick={() => dismiss()}>收起</button>
     </div>
-  );
-}
-
-function focusScratch(itemId: string) {
-  const target = document.getElementById('draft-' + itemId);
-  if (!(target instanceof HTMLElement)) return;
-  const trigger = target.querySelector<HTMLElement>('.m3e-disclosure-trigger');
-  if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click();
-  requestAnimationFrame(() => target.querySelector('textarea')?.focus());
-}
-
-export function ScratchReentry({ itemId, label, slot, binding, cover, scratch }: Omit<CardProps, 'onContinue' | 'onCover'> & {
-  cover: (item: string) => void; scratch: string | undefined;
-}) {
-  const excerpt = scratch?.trim().replace(/\s+/g, ' ');
-  const summary = excerpt ? `${label} · 草稿停在“${[...excerpt].slice(0, 24).join('')}”` : label;
-  return <ActivityReentry slot={slot} binding={binding} itemId={itemId} label={summary} onContinue={() => focusScratch(itemId)} onCover={() => cover(itemId)} />;
-}
-
-function CoveredScratch({ change, cancel, disabled }: { change: (value: string) => void; cancel: () => void; disabled: boolean }) {
-  const [replacement, setReplacement] = useState('');
-  return (
-    <>
-      <label className="field">重新演算（原稿已盖住）
-        <textarea autoFocus rows={3} maxLength={4000} value={replacement} disabled={disabled} onChange={e => setReplacement(e.currentTarget.value)} />
-      </label>
-      <button type="button" className="text-button" onClick={cancel}>保留原稿</button>
-      <button type="button" className="tonal-button" disabled={disabled || !replacement.trim()} onClick={() => { change(replacement); cancel(); }}>
-        用新演算替换本题草稿
-      </button>
-    </>
-  );
-}
-
-export function ResumeScratch({ itemId, value, change, disabled, children, covered, finish }: {
-  itemId: string; value: string; change: (value: string) => void; disabled: boolean; children: ReactNode;
-  covered: boolean; finish: () => void;
-}) {
-  const wasCovered = useRef(false);
-  useLayoutEffect(() => {
-    if (wasCovered.current && !covered) focusScratch(itemId);
-    wasCovered.current = covered;
-  }, [covered, itemId]);
-  if (covered) return <CoveredScratch change={change} cancel={finish} disabled={disabled} />;
-  return (
-    <>
-      <Disclosure id={'draft-' + itemId} variant="inline" summary="本题草稿">
-        <label className="field">演算或思路（仅本机）
-          <textarea rows={3} maxLength={4000} disabled={disabled} value={value} onChange={e => change(e.target.value)} />
-        </label>
-      </Disclosure>
-      {children}
-    </>
   );
 }

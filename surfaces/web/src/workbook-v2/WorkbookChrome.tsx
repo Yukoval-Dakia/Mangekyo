@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Banner, Button, Chip, FloatingToolbar } from '../ui';
+import { normalizeCodeSandboxResult } from './CodeSandboxCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
 import type { PaperUploadLock, UploadSummary } from './QuestionAttachmentUploader.tsx';
@@ -41,12 +42,17 @@ export function WorkbookHeader({
     );
   }
   const formalCriteria = submittedAttempt.formalAssessment?.criteria;
-  const score = submittedAttempt.formalAssessment?.score;
+  const sandboxList = [...(submittedAttempt.assessments ?? []), ...(submittedAttempt.feedback ?? [])]
+    .map(item => normalizeCodeSandboxResult(item.sandboxResult ?? item.codeSandboxResult)).filter(Boolean);
+  const hasUnknownSandbox = sandboxList.some(item => item!.verdict === 'unknown');
+  const qs = paper.questions.length > 0 ? paper.questions : (submittedAttempt.questions ?? []);
+  const allCodeSandbox = sandboxList.length > 0 && (qs.length === 0 || qs.every(q => q.kind === 'bank' && Boolean(q.codeSandbox)));
+  const score = hasUnknownSandbox || allCodeSandbox ? undefined : submittedAttempt.formalAssessment?.score;
   const auditScore = score && formalCriteria?.some(c => c.grader_audit)
-    ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0)
-    : undefined;
-  const scoreLabel = score
-    ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
+    ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0) : undefined;
+  const scoreLabel = hasUnknownSandbox ? '保持 unknown · 暂无法评分'
+    : allCodeSandbox ? '客观断言已核验（不折算总分）'
+    : score ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
     : submittedAttempt.total && typeof submittedAttempt.correctCount === 'number'
       ? `答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}` : '已交卷';
   const hasHistory = (paper.attempts?.length ?? 0) > 1;
@@ -55,7 +61,7 @@ export function WorkbookHeader({
       <div className="wbv2-digest-row">
         <div className="wbv2-digest-title">
           <h1 className="wbv2-paper-title" ref={reviewHeadingRef} tabIndex={-1}>{paper.title || '试卷'}</h1>
-          <Chip tone="sage" className="tnum">{scoreLabel}</Chip>
+          <Chip tone={hasUnknownSandbox ? 'info' : 'sage'} className="tnum">{scoreLabel}</Chip>
           {auditScore !== undefined && score && <Chip className="tnum">阅卷 {auditScore} / {score.maximum} 分</Chip>}
         </div>
         <div className="wbv2-digest-actions">
@@ -174,7 +180,7 @@ export function WorkbookSubmitConfirm({
       <div className="wbv2-confirm-actions">
         {modelGradingIdsCount > 0 && <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并请已选模型批改</Button>}
         <Button variant={modelGradingIdsCount ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>
-          {modelGradingTotal ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '交卷'}
+          {modelGradingTotal ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
         </Button>
         <Button variant="text" size="sm" onClick={onBackToBlank}>回去看</Button>
       </div>
@@ -221,9 +227,11 @@ export function WorkbookBottomDock({
             {flagged ? '取消存疑' : '存疑'}
           </Button>
         )}
-        <Button variant="filled" loading={busy} disabled={submissionBlocked || preSubmitOpen} onClick={onBeginSubmit}>
-          {busy ? '交卷中…' : frozen ? '重试交卷' : '交卷'}
-        </Button>
+        {!preSubmitOpen && (
+          <Button variant="filled" loading={busy} disabled={submissionBlocked} onClick={onBeginSubmit}>
+            {busy ? '交卷中…' : frozen ? '重试交卷' : '交卷'}
+          </Button>
+        )}
       </FloatingToolbar>
     </div>
   );
