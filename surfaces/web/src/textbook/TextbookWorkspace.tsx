@@ -326,14 +326,19 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         rethickenedByClock: false, inlineMeta: pin ? { thoughtPin: pin } : {}, tripwireMaskCount: 0,
       });
     });
-    const toc: TocHeading[] = page ? outline(page.blocks).entries.slice(0, 24).map(({ block: b, depth }) => {
-      const st = page.pulse?.initial.get(b.id)?.[0]?.state;
+    const allEntries = page ? outline(page.blocks).entries : [];
+    const keyEntries = allEntries.filter(({ block: b }) =>
+      b.body.kind === 'interaction' ||
+      (b.body.kind === 'text' && /^#{1,4}\s|^>\s*\[!(?:example|experiment|theorem|summary|warning|tip|pitfall)\]/i.test(b.body.text.trim())),
+    );
+    const toc: TocHeading[] = (keyEntries.length >= 2 ? keyEntries : allEntries).slice(0, 24).map(({ block: b, depth }) => {
+      const st = page?.pulse?.initial.get(b.id)?.[0]?.state;
       const entry = tocEntryText(b.body);
       return {
         id: 'tb-' + b.id, title: entry.title, ...(entry.isFormula ? { isFormula: true } : {}),
         depth, ...(st && st !== 'unknown' ? { retention: STATE_RETENTION[st] } : {}),
       };
-    }) : [];
+    });
     return {
       elasticMap: map, blockMeta: meta, pageExcerpt: excerpts.join('\n'),
       readMinutes: Math.max(1, Math.round(chars / 320)), interactiveCount: labs, tocItems: toc,

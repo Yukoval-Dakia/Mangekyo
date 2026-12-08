@@ -36,7 +36,7 @@
     "kernel": 7834,
     "runtimeTotal": 39156,
     "surfacesShared": 1501,
-    "surfacesWeb": 53019,
+    "surfacesWeb": 52968,
     "surfacesWebFileMax": 1650,
     "singleFileMax": 15000,
     "modules": {
@@ -45,7 +45,7 @@
       "companion": 5965,
       "content": 12431,
       "learner": 10959,
-      "plan": 7972
+      "plan": 7941
     },
     "executors": {
       "agent-platform": 2641,

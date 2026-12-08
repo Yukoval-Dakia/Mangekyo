@@ -18,11 +18,11 @@
     border-radius: var(--shape-md); padding: 10px 12px; font: inherit; min-width: 0; max-width: 100%;
   }
   .tb-topbar {
-    position: sticky; top: 0; z-index: 15; display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: var(--top-bar-height, 60px); z-index: 14; display: flex; align-items: center; justify-content: space-between;
     gap: 10px 14px; flex-wrap: wrap; padding: 10px clamp(14px, 2.6vw, 28px);
-    background: color-mix(in srgb, var(--surface) 90%, transparent); backdrop-filter: blur(12px);
-    border-bottom: 1px solid var(--surface-card-ring);
+    background: var(--surface); border-bottom: 1px solid var(--surface-card-ring);
   }
+  .product-shell[data-focus] .tb-topbar { top: 0; }
   .tb-topbar-left, .tb-topbar-actions, .tb-meta, .tb-actions, .tb-inline-signals, .tb-callout-head,
   .tb-step-controls, .tb-concept-strip, .tb-speech { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
   .tb-speech { gap: 6px; }
