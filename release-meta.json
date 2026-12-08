@@ -1,22 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.17.2",
-  "codename": "Botanical M3E · Study Picker, Highlighter & Universal Lenses",
+  "version": "0.17.3",
+  "codename": "Agentic M3E · Standard Skills, Living Textbook & Classroom Reliability",
   "channel": "stable",
   "minSchemaVersion": 24,
-  "title": "平台化学习项选择器、划选荧光笔与标句菜单、领域无关横向视角、LLM 对话标题与模型自适应输出上限",
+  "title": "标准 SKILL.md 渐进技能与 AgentHarness v2、活教材 2.0 知识图谱双向联动、GenUI 3.5/3.6 视觉微画布、预制课堂与同伴可靠性修复、冷启动与维护循环自愈",
   "highlights": [
-    "新增平台级学习项选择器 StudyObjectPicker，统一接入课堂开课台、学习同伴、侧边伴学抽屉与手工出卷，支持一键选取错因、错题、知识点、题目、讲义与笔记，零手打启动。",
-    "移除做题页顶部常驻「标句」按钮，改为划选文本后就地浮出四色荧光笔（黄/绿/蓝/粉 + 擦除）与「标句/标词入复习」菜单；阅读页划选条同步升级四色荧光笔。",
-    "重构「换个视角看」为领域无关的通用认知视角（反例与边界 / 拆解结构 / 生活类比），不做任何学科硬编码，适用于任意知识领域。",
-    "合并「手写过程图」与「草稿/解题思路」为紧贴作答框的统一辅助工具条（演草纸仅存本机 · 手写图随卷提交），消除重复录入感。",
-    "伴学历史对话标题改由后台 LLM 自动概括生成，不再截取首句原文。",
-    "统一由模型自身 capabilities.maxOutputTokens 与上下文剩余窗口动态决定输出上限，移除伴学/批改/编排/出题技能中的硬编码 token 截断。"
+    "ADR-0015 落地：13 个内置技能迁移为标准 SKILL.md 三层渐进披露（元数据 → 正文 → 引用资料），按需加载；AgentHarness v2 支持原生 json_schema / tool_choice、reasoning_content 回传、已提交压缩、防死循环熔断、失败工具隔离子代理与逐轮遥测，长任务更稳更省。",
+    "GenUI 3.5/3.6：新增视觉运行时与教师形象承载，图解可在流式回答中内联逐步变形生长并超时自愈；活教材 2.0 与知识图谱双向联动，教材生成、实验与内联图解回到同一事实源。",
+    "AI-Native 零表单与统一桌面：开箱即用的 60/40 统一桌透镜、尊严转折（Dignity Pivot）、概念包、季节蜕皮（Season Molt）与双层心智胶囊，可导出可移植 Markdown 与安全向量 SVG 的六年学习档案。",
+    "内置起步包与母工作台清理：移除伪跨学科母工作台与硬编码起步记忆目录，修复活教材生成 effect_outcome_unknown / 输出上限截断，并加固大体积 APKG 导入（提前断连、体积上限、错误回执）。",
+    "同伴路由与表达：新建对话按钮与历史链接随 SPA 路由即时响应；自动剥离用户气泡中的提示词工程指令、畸形引用标记与原始工具 JSON 报错，语音朗读按钮归位到回合底部。",
+    "预制课堂与同伴体验修复（MAN-72/73）：修复随堂讲师卡在「准备回复…」、恢复 GenUI 图解并拒绝幻影概念 ID、诚实标注题目来源与简化工程黑话；休息日规则在 /today 与同伴之间保持一致，失败/未知会话可继续追问与重试。",
+    "P0 Agent 与冷启动可靠性（MAN-68/69/71）：网关别名与跨命名空间同族模型校验不再误拒；后台维护循环加入每日上限、同基失败退避与三振熔断；冷启动 onboarding 更快（轮次 4→2、工具预算 3→1）、离线可用，并正确落库休息日与日预算规则。"
   ],
   "fixes": [
-    "executors/llm-transport/routing-policy.ts & executors/agent-platform/{agent-runner,structured-runner}.ts: 新增 resolveModelMaxOutputTokens，所有 Agent 与结构化技能默认按模型能力自动伸缩输出上限。",
-    "runtime/companion/session-titles.ts: 接入平台 runStructuredSkill（background_light）后台生成对话标题，严格隔离隐私与危机对话。",
-    "runtime/knowledge/bus-surface.ts: /api/bus/query 支持 kinds、actions=0 与 workspaceEntry 笔记项。",
-    "surfaces/web: 新增 StudyObjectPicker 与 highlighter.ts 共享原语，重构 MarkLayer、SelectionAskBar、MasterCraftPanel 与 FocusedQuestionCard 辅助台。"
+    "ADR-0015 技能引擎：packages/contracts/{skill-spec,agent-harness}.ts，executors/agent-platform/{skill-registry,subagent,agent-runner,context-manager,structured-runner,tool-registry}.ts 与 executors/teaching/skills-md/ 13 份 SKILL.md；修复 companion-tools.ts 静态前缀导致的 Prompt Cache 失效。",
+    "架构救援（PR #419）：5 个 runtime 包收敛为 runtime/host，清除 74 个伪 ./facts/* 导出与 26 个 DI 袋，非内核 rawSql 89→0，安装 Anti-Goodhart Gate v2 与 Shrink-Only 行数棘轮。",
+    "门禁加固（PR #421，MAN-91）：冻结契约扩至 24 份并新增防空壳重导校验；新增 runtimeHostLayerViolations 与 moduleRootSubpathExports 两项语义棘轮，docs/ARCHITECTURE.md 与 AGENTS.md 同步。",
+    "前端传输收口（PR #422）：21 处裸 fetch() 全部迁移至 apiFetch，删除 /api/lifecycle 删除水位重复实现，锁定 webRawFetchCalls=0 并将 surfacesWeb 行数棘轮收紧。",
+    "部署自省与滚动更新（PR #424）：静态/SPA 响应输出 X-Mangekyo-Web-Commit，MANGEKYO_BUILT_AT 与 COMMIT_SHA 同步注入容器；auto-roll-orb.sh 改为跟踪 origin/main、隔离 git archive 构建、校验 /api/system/version 并写入 current-release.json，回滚保留上一版本标识。",
+    "P0 修复（PR #423，MAN-68/69/71）：llm-transport 增加路由器别名归一化与同族判定；维护策略接入真实 mastery、每日上限 6、同基失败退避与三振熔断；onboarding 确定性解析技术学科/考试/休息日并禁用冷启动默认 Exa 检索。",
+    "预制课堂与同伴修复（PR #425，MAN-72/73）：activity/classroom 增加 prepared 回合模式并修复 seed 回合 ready 判定；备课注入 GENUI_CAPABILITY_REFERENCE、补齐 artifact 信封字段并严格校验 26 位 ULID conceptId；plan/today 与 today-c5-signals 打通休息日与常驻指令，companion 失败会话解锁并对引用与错误脱敏。"
   ]
 }
