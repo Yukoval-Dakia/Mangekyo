@@ -136,6 +136,12 @@ def main(argv):
         source = handle.read()
     sys.argv = ['<student>']
     sys.modules['__main__'] = types.ModuleType('__main__')
+    # os.kill is not covered by any rlimit; student code must not signal the host (A8-02).
+    def blocked_kill(pid, sig, *rest):
+        raise PermissionError('os.kill is blocked inside the student sandbox')
+    os.kill = blocked_kill
+    if hasattr(os, 'killpg'):
+        os.killpg = blocked_kill
     if argv[3] == 'entry':
         require_argc(7)
         if not argv[6].isidentifier():

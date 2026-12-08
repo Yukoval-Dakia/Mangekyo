@@ -39,6 +39,28 @@ describe('CredentialVault', () => {
     expect(await vault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).toBe('vault-wins');
     await vault.delete('connector:demo');
     expect(await vault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).toBe('env-loses');
+
+    // A8-24: a tampered vault record fails closed — it must never silently fall back to env credentials.
+    await vault.set('connector:demo', { apiKey: 'sealed-secret' });
+    const sealedRaw = await readFile(join(dir, 'connector__demo.enc'));
+    const corrupted = Buffer.from(sealedRaw);
+    corrupted[corrupted.byteLength - 1] = corrupted[corrupted.byteLength - 1]! ^ 0xff;
+    await writeFile(join(dir, 'connector__demo.enc'), corrupted);
+    await expect(vault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).rejects.toThrow();
+    // A malformed record format fails closed too.
+    await writeFile(join(dir, 'connector__demo.enc'), Buffer.from('not-a-vault-record'));
+    await expect(vault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).rejects.toThrow();
+    // Missing vault file again → env fallback is fine.
+    await vault.delete('connector:demo');
+    expect(await vault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).toBe('env-loses');
+    // Missing master key (env unset, no master.key file) is "no vault secret" → env fallback.
+    const keyless = await mkdtemp(join(tmpdir(), 'mangekyo-vault-keyless-'));
+    onTestFinished(() => rm(keyless, { recursive: true, force: true }));
+    const keylessVault = createCredentialVault({ dir: keyless });
+    const masterKey = process.env.MANGEKYO_VAULT_MASTER_KEY;
+    delete process.env.MANGEKYO_VAULT_MASTER_KEY;
+    onTestFinished(() => { if (masterKey !== undefined) process.env.MANGEKYO_VAULT_MASTER_KEY = masterKey; });
+    expect(await keylessVault.resolveSecret('connector:demo', 'apiKey', ['TEST_VAULT_FALLBACK_KEY'])).toBe('env-loses');
   });
 });
 
@@ -62,6 +84,64 @@ describe('BoundedHttp', () => {
     await expect(assertPublicUrl('https://public.example/doc', async () => [{ address: '93.184.216.34' }])).resolves.toBeInstanceOf(URL);
     expect(() => assertSafeEndpointUrl('http://127.0.0.1:8080/mcp')).not.toThrow();
     expect(() => assertSafeEndpointUrl('http://remote.example/mcp')).toThrow();
+  });
+});
+
+describe('Notion REST transport & incremental rows (A8-10/11/13)', () => {
+  it('fails malformed 200 JSON through the controlled 502 boundary, never a raw SyntaxError', async () => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' }).end('not-json-at-all');
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+    const { openRestNotionReadTransport } = await import('./notion/transport.ts');
+    const { notionConfirmPageAccess } = await import('./notion/api.ts');
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const unavailable = (status: 502 | 503, message: string) => Object.assign(new Error(message), { status });
+    const transport = openRestNotionReadTransport(origin, 'secret-token', '2026-03-11', unavailable);
+    await expect(transport.read(
+      notionConfirmPageAccess({ kind: 'page', id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' }, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+      async () => {},
+    )).rejects.toMatchObject({ cause: expect.objectContaining({ status: 502 }) });
+  });
+
+  it('lists moved-in rows with older timestamps instead of skipping them at a server-side watermark', async () => {
+    const queries: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      const body = JSON.parse((await req.setEncoding('utf8').toArray()).join(''));
+      if (req.url?.startsWith('/v1/data_sources/')) {
+        queries.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          object: 'list', has_more: false, next_cursor: null,
+          results: [
+            { object: 'page', id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', archived: false, in_trash: false,
+              last_edited_time: '2026-11-01T00:00:00.000Z', parent: { type: 'data_source_id', data_source_id: 'dddddddd-dddd-dddd-dddd-dddddddddddd' },
+              properties: { title: { id: 'title', type: 'title', title: [{ plain_text: 'old moved-in page' }] } } },
+            { object: 'page', id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', archived: false, in_trash: false,
+              last_edited_time: '2026-12-01T10:00:00.000Z', parent: { type: 'data_source_id', data_source_id: 'dddddddd-dddd-dddd-dddd-dddddddddddd' },
+              properties: { title: { id: 'title', type: 'title', title: [{ plain_text: 'checkpoint page' }] } } },
+          ],
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+    const { openRestNotionReadTransport } = await import('./notion/transport.ts');
+    const { notionReadRows } = await import('./notion/api.ts');
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const unavailable = (status: 502 | 503, message: string) => Object.assign(new Error(message), { status });
+    const transport = openRestNotionReadTransport(origin, 'secret-token', '2026-03-11', unavailable);
+    const root = { kind: 'data-source', id: 'dddddddd-dddd-dddd-dddd-dddddddddddd' } as const;
+    const since = { pageId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', lastEditedTime: '2026-12-01T10:00:00.000Z' };
+    const rows = await transport.read(notionReadRows(root, since), async () => {});
+    // A8-11: the older page moved into the data source is NOT hidden by the checkpoint timestamp,
+    // and no server-side last_edited_time filter is sent.
+    expect(rows.map(r => r.pageId).sort()).toEqual(['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']);
+    const allRows = await transport.read(notionReadRows(root), async () => {});
+    expect(allRows.map(r => r.pageId).sort()).toEqual(['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb']);
+    for (const q of queries) expect(JSON.stringify(q)).not.toContain('on_or_after');
   });
 });
 

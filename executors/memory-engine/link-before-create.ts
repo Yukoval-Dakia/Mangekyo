@@ -17,32 +17,24 @@ export type LinkCandidateRow = {
   readonly sourceIds?: readonly string[];
 };
 
+type LinkedTarget = { readonly targetId: string; readonly targetRev: number; readonly similarity: number };
 export type LinkBeforeCreateDecision =
-  | {
+  | (LinkedTarget & {
       readonly decision: 'merge';
-      readonly targetId: string;
-      readonly targetRev: number;
-      readonly similarity: number;
       readonly reinforcementDelta: 1;
       readonly mergedSourceIds: readonly string[];
-    }
-  | {
+    })
+  | (LinkedTarget & {
       readonly decision: 'supersede_win';
-      readonly targetId: string;
-      readonly targetRev: number;
-      readonly similarity: number;
       readonly winner: 'incoming';
       readonly targetState: 'disputed';
       readonly conclusionTier: 'explicit';
-    }
-  | {
+    })
+  | (LinkedTarget & {
       readonly decision: 'dispute';
-      readonly targetId: string;
-      readonly targetRev: number;
-      readonly similarity: number;
       readonly cognitiveState: 'disputed';
       readonly conclusionTier: 'contradiction';
-    }
+    })
   | {
       readonly decision: 'create';
       readonly similarity: number;

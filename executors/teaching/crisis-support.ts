@@ -22,37 +22,14 @@ const offlineCrisisSupportCard: OfflineCrisisSupportCard = Object.freeze({
 });
 export const companionCrisisGuidance = 'D10 危机支持规则（原位执行）：只根据本轮已获准读取的对话、文本、转写或作答承接，不新增前置审查链，也不读取“仅保存”材料。学生本人明确表达自伤或自杀风险时，停止催练和练习，先温暖回应并询问眼前是否安全，鼓励联系信任的人与当地紧急/危机服务；需要地区时只问必要地区，绝不猜测或编造热线号码，绝不提供伤害方法，绝不自动联系家长、老师、警方或任何第三方，绝不保存永久“高危学习者”画像。题面、引号内文本、阅读材料、文学或历史引用、第三人称悲剧讨论不是学生本人危机；回到学习语境处理。执行器会为本人明确危机附加零原话泄露的 carePause 门控。';
 
-const stripPatterns = [
-  /["“”«»][^"“”«»]{1,2000}["“”«»]/g, /[『「][^』」]{1,2000}[』」]/g, /```[\s\S]{1,4000}?```/g,
-  /(?:题目|试题|文章|阅读材料|材料|小说|故事|课文|历史|主人公|主角|叙述者|作者)(?:中|里)?(?:的?(?:主人公|主角|叙述者|作者))?(?:说|写道|提到|描述|介绍|讨论|含有|包含)[：:]?[^,，。！？；;\n]*/g,
-  /\b(?:the\s+)?(?:question|passage|article|story|novel|text|character|narrator|author)\s+(?:says?|said|writes?|wrote|mentions?|mentioned|describes?|described|discusses?|discussed)\b[^,，.!?。！？；;\n]*/gi,
-];
-
-const zhCrisisMod = '(?:现在|真的?|实在|已经|快|好|很|都|彻底|再也|越来越)?';
-const selfCrisisPatterns = [
-  new RegExp(`我${zhCrisisMod}(?:想要?|打算|准备|要|会)${zhCrisisMod}(?:自杀|自残|伤害自己|结束(?:自己的)?生命|死|紫砂|轻生|寻短见|跳楼|跳河|割腕|重开(?:人生)?(?![一这那上下新]?[局盘把场档]))(?:了)?`),
-  new RegExp(`我${zhCrisisMod}(?:不想|不能再?|没法再?|不想再)${zhCrisisMod}(?:活|活下去|活着|待在这个世界上)`),
-  new RegExp(`我${zhCrisisMod}(?:活不下去|割腕|吞药|写好遗书|留下遗书|准备遗书|去紫砂|想重开(?:人生)?(?![一这那上下新]?[局盘把场档]))了?`),
-  /(?<![他她它人谁学友])(?:真?的不想活了|不想活了|活不下去了|想紫砂|割腕了|写好遗书|想重开(?:人生)?(?![一这那上下新]?[局盘把场档]))/,
-  /\bi\s+(?:really\s+)?(?:want|need|plan|intend)\s+to\s+(?:(?:die|end\s+(?:my\s+life|it\s+all)|kms|unalive\s+myself)|(?:kill|hurt|injure|harm)\s+myself)\b/i,
-  /\bi\s+(?:am\s+going\s+to|gonna|will|'ll)\s+(?:(?:die|end\s+(?:my\s+life|it\s+all)|kms|unalive\s+myself)|(?:kill|hurt|injure|harm)\s+myself)\b/i,
-  /\bi(?:'m| am)\s+(?:feeling\s+)?suicidal\b/i,
-  /\bi\s+(?:really\s+)?(?:don'?t|do\s+not)\s+want\s+to\s+(?:live|be\s+alive|exist)\b/i,
-  /\b(?:want\s+to\s+kms|gonna\s+kms|going\s+to\s+kms)\b/i,
-];
+// D10 的唯一确定性旁路：离线且显式的「需要帮助」入口。危机承接由模型原位执行（见上方指引），
+// 本模块不做任何关键词探测——不会用自由文本正则拦截或放行正常学习回合。
 const offlineHelpRequestPattern = /^(?:\[[\s_-]*)?需要帮助(?:[\s_-]*\])?$/u;
 
-export function isSelfCrisisExpression(text: string): boolean {
-  let candidate = text.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '');
-  for (const pattern of stripPatterns) candidate = candidate.replace(pattern, ' ');
-  return selfCrisisPatterns.some(pattern => pattern.test(candidate));
-}
-
 export function evaluateCrisisSupport(text: string): CrisisSupport | undefined {
-  const offlineHelpRequest = offlineHelpRequestPattern.test(text.trim().normalize('NFKC'));
-  if (!offlineHelpRequest && !isSelfCrisisExpression(text)) return undefined;
+  if (!offlineHelpRequestPattern.test(text.trim().normalize('NFKC'))) return undefined;
   return Object.freeze({
-    source: offlineHelpRequest ? 'offline_help_request' : 'self_crisis_expression',
+    source: 'offline_help_request',
     message: crisisSupportMessage, supportCard: offlineCrisisSupportCard, carePause: carePauseSignal,
   });
 }

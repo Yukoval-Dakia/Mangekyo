@@ -39,6 +39,12 @@ export function deriveCognitivePprWeights(
   const setIfMissing = (kcId: unknown, weight: number) => {
     if (typeof kcId === 'string' && kcId && !weights.has(kcId)) weights.set(kcId, weight);
   };
+  const applyObserved = (kcId: unknown, rNow: number, mastery: number, ctrl: Record<string, unknown> | undefined) =>
+    setIfMissing(kcId, riskWeight(rNow, mastery, ctrl?.cramming_risk === true, asNum(ctrl?.exam_urgency) ?? 0));
+  const applyPrior = (kcId: unknown, probability: unknown) => {
+    const p = asNum(probability);
+    setIfMissing(kcId, p !== null && p < 0.6 ? 1.35 : 1.15);
+  };
   for (const raw of slotValues) {
     const outer = isRecord(raw) ? raw : undefined;
     const val = outer?.kind === 'value' && isRecord(outer.value) ? outer.value : outer;
@@ -54,14 +60,10 @@ export function deriveCognitivePprWeights(
         const rNow = asNum(est.probability);
         if (rNow !== null) {
           const ctrl = isRecord(est.controlState) ? est.controlState : undefined;
-          const weight = riskWeight(
-            rNow, asNum(est.masteryProb) ?? rNow, ctrl?.cramming_risk === true, asNum(ctrl?.exam_urgency) ?? 0,
-          );
-          setIfMissing(kcId, weight);
+          applyObserved(kcId, rNow, asNum(est.masteryProb) ?? rNow, ctrl);
         }
       } else if (est.kind === 'unknown' && isRecord(est.priorBelief)) {
-        const p = asNum(est.priorBelief.probability);
-        setIfMissing(kcId, p !== null && p < 0.6 ? 1.35 : 1.15);
+        applyPrior(kcId, est.priorBelief.probability);
       }
       continue;
     }
@@ -72,12 +74,10 @@ export function deriveCognitivePprWeights(
           const score = asNum(item.probability);
           const rNow = asNum(item.r_now) ?? score;
           if (score !== null && rNow !== null) {
-            const ctrl = isRecord(item.control_state) ? item.control_state : undefined;
-            setIfMissing(item.kc_id, riskWeight(rNow, score, ctrl?.cramming_risk === true, asNum(ctrl?.exam_urgency) ?? 0));
+            applyObserved(item.kc_id, rNow, score, isRecord(item.control_state) ? item.control_state : undefined);
           }
         } else if (item.state === 'prior_belief') {
-          const p = asNum(item.probability);
-          setIfMissing(item.kc_id, p !== null && p < 0.6 ? 1.35 : 1.15);
+          applyPrior(item.kc_id, item.probability);
         }
       }
     }
@@ -185,6 +185,7 @@ const EDGE_ORDER: Readonly<Record<string, number>> = {
   prereq_of: 0, encompasses: 0, subskill_of: 1, confuses_with: 1, addresses_pitfall: 1, contrasts_with: 2,
 };
 const MAX_ADJ_CACHE_ENTRIES = 16;
+const byEdgeOrder = (a: GraphEdge, b: GraphEdge) => (EDGE_ORDER[a.kind] ?? 3) - (EDGE_ORDER[b.kind] ?? 3) || a.id.localeCompare(b.id);
 type AdjacencyCacheEntry = { readonly key: string; readonly adj: ReadonlyMap<string, readonly GraphEdge[]> };
 const adjacencyCache = new Map<string, AdjacencyCacheEntry>();
 
@@ -200,9 +201,7 @@ function buildAdjacencyMap(rows: readonly GraphEdge[]): Map<string, GraphEdge[]>
     add(edge.from, edge);
     if (edge.to !== edge.from) add(edge.to, edge);
   }
-  for (const list of adj.values()) {
-    list.sort((a, b) => (EDGE_ORDER[a.kind] ?? 3) - (EDGE_ORDER[b.kind] ?? 3) || a.id.localeCompare(b.id));
-  }
+  for (const list of adj.values()) list.sort(byEdgeOrder);
   return adj;
 }
 function lookupFromAdjacency(adj: ReadonlyMap<string, readonly GraphEdge[]>, roots: readonly string[], limit: number): GraphEdge[] {
@@ -214,7 +213,7 @@ function lookupFromAdjacency(adj: ReadonlyMap<string, readonly GraphEdge[]>, roo
       out.push(edge);
     }
   }
-  return out.sort((a, b) => (EDGE_ORDER[a.kind] ?? 3) - (EDGE_ORDER[b.kind] ?? 3) || a.id.localeCompare(b.id)).slice(0, limit);
+  return out.sort(byEdgeOrder).slice(0, limit);
 }
 async function loadLearnerEdgeAdjacency(tx: RetrievalTransaction): Promise<Map<string, GraphEdge[]>> {
   const rows = await listLiveFactRows(asReadTx(tx), { types: ['content.knowledgeEdge'], purpose: 'teaching' });

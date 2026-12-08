@@ -686,7 +686,7 @@ export async function runAgentStep<TInput, TOutput>(
             if (name === callDiscoveredToolName) {
               const targetName = typeof parsedArgs.tool === 'string' ? parsedArgs.tool : '', targetArgs = parsedArgs.arguments;
               const targetSpec = targetName ? toolRegistry.get(targetName) : undefined;
-              if (targetSpec?.discoverable && !activeSet.has(targetName)) {
+              if (targetSpec?.discoverable && !state.activeDiscoveredTools.includes(targetName)) {
                 return toolFail('tool_unavailable', `工具 ${targetName} 尚未在本轮通过 find_tools 授权。`, `工具未授权 · ${targetName}`, {
                   next: { tool: 'find_tools', args: { query: targetName } },
                 });
@@ -697,7 +697,7 @@ export async function runAgentStep<TInput, TOutput>(
               );
               return { ...out, summary: out.summary ?? (isRecord(targetArgs) ? targetSpec?.summarizeResult?.(targetArgs, out.content) : undefined) ?? `${targetSpec?.label ?? label} · ${safeSlice(out.content, 120)}` };
             }
-            if (!toolSpec || (toolSpec.discoverable && !activeSet.has(name))) {
+            if (!toolSpec || (toolSpec.discoverable && !state.activeDiscoveredTools.includes(name))) {
               const msg = toolSpec?.discoverable ? `工具 ${name} 须经 call_discovered_tool 代理调用（先由 find_tools 授权）。` : `当前回合未开放工具 ${name}。`;
               return toolFail('tool_unavailable', msg, `工具不可用 · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
             }

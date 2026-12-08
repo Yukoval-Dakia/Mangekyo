@@ -49,10 +49,10 @@ const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 function extractFactSummary(type: string, data: Record<string, unknown>): string {
-  if (typeof data.text === 'string' && data.text.trim()) return data.text.trim().slice(0, 240);
-  if (typeof data.rule === 'string' && data.rule.trim()) return data.rule.trim().slice(0, 240);
-  if (typeof data.answer === 'string' && data.answer.trim()) return data.answer.trim().slice(0, 240);
-  if (typeof data.title === 'string' && data.title.trim()) return data.title.trim().slice(0, 160);
+  for (const [key, cap] of [['text', 240], ['rule', 240], ['answer', 240], ['title', 160]] as const) {
+    const value = data[key];
+    if (typeof value === 'string' && value.trim()) return value.trim().slice(0, cap);
+  }
   if (Array.isArray(data.strategy_steps)) {
     return data.strategy_steps.filter((s): s is string => typeof s === 'string').slice(0, 2).join('；').slice(0, 240);
   }
@@ -68,9 +68,9 @@ function extractUpstreamIds(data: Record<string, unknown>): string[] {
   if (Array.isArray(data.source_ids)) {
     for (const s of data.source_ids) if (typeof s === 'string' && s.trim()) ids.add(s.trim());
   }
-  if (Array.isArray(data.evidence_refs)) data.evidence_refs.forEach(addRef);
-  if (Array.isArray(data.sourceRefs)) data.sourceRefs.forEach(addRef);
-  if (Array.isArray(data.evidence)) data.evidence.forEach(addRef);
+  for (const key of ['evidence_refs', 'sourceRefs', 'evidence'] as const) {
+    if (Array.isArray(data[key])) data[key].forEach(addRef);
+  }
   addRef(data.supersedes);
   addRef(asRecord(data.belief).supersedes);
   return [...ids];
@@ -142,14 +142,8 @@ export async function getReasoningChain(
           : row.type === 'companion.claim' || row.type === 'learner.preference' ? 'explicit' : 'deductive');
       const cognitiveState: CognitiveState = row.cognitiveState ?? 'active';
       nodes.push({
-        id: row.id,
-        rev: row.rev,
-        type: row.type,
-        text: extractFactSummary(row.type, data),
-        conclusionTier,
-        cognitiveState,
-        sourceIds: upstream,
-        depth,
+        id: row.id, rev: row.rev, type: row.type, depth, conclusionTier, cognitiveState,
+        text: extractFactSummary(row.type, data), sourceIds: upstream,
       });
       witnesses.push({ id: row.id, rev: row.rev, epoch: row.epoch, type: row.type, mode: 'following' });
       for (const up of upstream) if (!visited.has(up)) nextFrontier.push(up);
@@ -196,26 +190,17 @@ export async function queryLearnerModel(
     entry.witnesses.forEach(addWitness);
     const id = entry.point.factRef?.id ?? entry.witnesses[0]?.id ?? '';
     return {
-      id,
-      text: entry.point.text,
-      topic: entry.point.topic,
-      state: entry.point.state,
-      why: entry.point.why,
+      id, text: entry.point.text, topic: entry.point.topic, state: entry.point.state, why: entry.point.why,
       conclusionTier: entry.conclusionTier ?? entry.point.conclusionTier ?? 'deductive',
-      stale: entry.stale === true || entry.point.stale === true,
-      sourceRefs: entry.point.sourceRefs,
+      stale: entry.stale === true || entry.point.stale === true, sourceRefs: entry.point.sourceRefs,
     };
   });
 
   if (depth === 'quick') {
     return {
-      question,
-      depth,
-      hnswUsed: recalled.hnswUsed,
-      staleFallbackUsed: recalled.staleFallbackUsed,
-      watermark: recalled.watermark,
-      items,
-      witnesses: [...witnessMap.values()],
+      question, depth, items,
+      hnswUsed: recalled.hnswUsed, staleFallbackUsed: recalled.staleFallbackUsed,
+      watermark: recalled.watermark, witnesses: [...witnessMap.values()],
     };
   }
 

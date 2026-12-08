@@ -13,7 +13,7 @@ vi.mock('@temporalio/worker', () => ({
 }));
 
 import { setTimeout as delay } from 'node:timers/promises';
-import { reportActivityProgress, runWithActivityHeartbeat } from './activity-heartbeat.ts';
+import { activeActivitySignal, reportActivityProgress, runWithActivityHeartbeat } from './activity-heartbeat.ts';
 import { createWorkWorker } from './worker.ts';
 
 it('retries one failed bundle, then shares the successful bundle across task queues', async () => {
@@ -72,4 +72,67 @@ it('stops heartbeating stalled or aborted activities, and renews lease on real p
     sendHeartbeat: () => { abortedBeats += 1; },
   });
   expect(abortedBeats).toBe(0);
+});
+
+it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', async () => {
+  // Without a local abort, a stalled activity keeps holding its model stream and database
+  // transaction while the heartbeat-timeout retry executes the same work concurrently.
+  let observedAbort = false;
+  let finished = false;
+  const run = runWithActivityHeartbeat(async stallSignal => {
+    expect(activeActivitySignal()?.aborted).toBe(false);
+    stallSignal?.addEventListener('abort', () => { observedAbort = true; });
+    await delay(120);
+    finished = true;
+  }, {
+    intervalMs: 10,
+    stallTimeoutMs: 40,
+    sendHeartbeat: () => {},
+  });
+  await run;
+  expect(finished).toBe(true);
+  expect(observedAbort).toBe(true);
+  expect(activeActivitySignal()).toBeUndefined();
+
+  // The lease signal stays live while progress is reported within the stall window.
+  let leaseAborted = false;
+  await runWithActivityHeartbeat(async stallSignal => {
+    stallSignal?.addEventListener('abort', () => { leaseAborted = true; });
+    for (let step = 0; step < 4; step += 1) {
+      await delay(30);
+      reportActivityProgress();
+    }
+  }, {
+    intervalMs: 10,
+    stallTimeoutMs: 60,
+    sendHeartbeat: () => {},
+  });
+  expect(leaseAborted).toBe(false);
+  // A progress report after the stall abort must not resume heartbeats.
+  let postStallBeats = 0;
+  await runWithActivityHeartbeat(async () => {
+    await delay(80);
+    expect(reportActivityProgress()).toBe(false);
+  }, {
+    intervalMs: 10,
+    stallTimeoutMs: 30,
+    sendHeartbeat: () => { postStallBeats += 1; },
+  });
+  expect(postStallBeats).toBeLessThanOrEqual(4);
+
+  // The server cancellation signal flows into the same lease signal.
+  const ac = new AbortController();
+  let cancelSeen = false;
+  const pending = runWithActivityHeartbeat(async stallSignal => {
+    stallSignal?.addEventListener('abort', () => { cancelSeen = true; });
+    await delay(200);
+  }, {
+    intervalMs: 10,
+    stallTimeoutMs: 500,
+    signal: ac.signal,
+    sendHeartbeat: () => {},
+  });
+  ac.abort();
+  await pending;
+  expect(cancelSeen).toBe(true);
 });

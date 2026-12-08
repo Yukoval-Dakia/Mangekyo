@@ -47,14 +47,14 @@ export function registerBuiltinConnectors(registry: ConnectorRegistry, vault: Cr
   const specs: [ConnectorDescriptor, readonly string[]][] = [
     [{
       id: 'mineru', kind: 'ocr', label: 'MinerU 云端解析', description: '复杂 PDF / 扫描件云端版面解析与公式识别。',
-      authModes: ['api_key'], configSchema: [
+      authModes: ['api_key'],
+      configSchema: [
         { key: 'apiKey', label: 'API Token', type: 'secret', required: true, placeholder: '输入 MinerU Token' },
         { key: 'baseUrl', label: '服务地址（可选）', type: 'url', required: false, placeholder: 'https://mineru.net' },
       ],
     }, ['MANGEKYO_MINERU_TOKEN']],
     [{
-      id: 'exa', kind: 'search', label: 'Exa 在线检索',
-      description: '高质量学术与网页检索（未配置密钥时使用免密 MCP 模式）。',
+      id: 'exa', kind: 'search', label: 'Exa 在线检索', description: '高质量学术与网页检索（未配置密钥时使用免密 MCP 模式）。',
       authModes: ['api_key', 'none'],
       configSchema: [{ key: 'apiKey', label: 'Exa API Key', type: 'secret', required: false, placeholder: '输入 Exa API Key' }],
     }, ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']],
@@ -63,8 +63,7 @@ export function registerBuiltinConnectors(registry: ConnectorRegistry, vault: Cr
       configSchema: [{ key: 'apiKey', label: 'Speech API Key', type: 'secret', required: false }],
     }, ['MANGEKYO_SPEECH_API_KEY']],
     [{
-      id: 'vision-ocr', kind: 'ocr', label: '视觉 OCR',
-      description: '手写拍照与图片题目视觉识别模型。', authModes: ['api_key'],
+      id: 'vision-ocr', kind: 'ocr', label: '视觉 OCR', description: '手写拍照与图片题目视觉识别模型。', authModes: ['api_key'],
       configSchema: [{ key: 'apiKey', label: 'Vision OCR API Key', type: 'secret', required: false }],
     }, ['MANGEKYO_VISION_OCR_API_KEY']],
   ];

@@ -66,8 +66,7 @@ function verifyPageReply(reply: NotionMcpReply, target: string): NotionMcpReply 
   return {
     status: 200,
     body: {
-      object: 'page', id: target, last_edited_time: page.page_last_edited_at,
-      properties: { title: { type: 'title', title: [{ plain_text: page.title }] } },
+      object: 'page', id: target, last_edited_time: page.page_last_edited_at, properties: { title: { type: 'title', title: [{ plain_text: page.title }] } },
     },
   };
 }
@@ -143,7 +142,15 @@ export function openRestNotionReadTransport(
           continue;
         }
         if (typeof reply.body === 'string') {
-          const body: unknown = JSON.parse(reply.body);
+          // A8-13: malformed 200 JSON stays inside the 502 boundary; a token echo stays fatal.
+          let body: unknown;
+          try {
+            body = JSON.parse(reply.body);
+          } catch {
+            cancelled?.throwIfAborted();
+            step = await requests.throw(unavailable(502, '未能确认 Notion 来源。'));
+            continue;
+          }
           if (JSON.stringify(body).includes(token)) throw new Error('Invalid Notion response');
           reply = { status: reply.status, body };
         }

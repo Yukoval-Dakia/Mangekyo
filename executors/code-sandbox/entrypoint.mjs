@@ -90,9 +90,7 @@ async function main() {
   const req = JSON.parse((await readStdin()) || '{}');
   const workDir = mkdtempSync(join(realpathSync(tmpdir()), 'mgkyo-box-'));
   const results = [];
-  let timedOut = false;
-  let compileError;
-  let peakRssKb = 0;
+  let timedOut = false, compileError, peakRssKb = 0;
 
   try {
     const ext = req.language === 'python' ? 'py' : req.language === 'typescript' ? 'mts' : 'mjs';

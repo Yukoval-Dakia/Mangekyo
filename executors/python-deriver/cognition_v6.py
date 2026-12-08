@@ -626,7 +626,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         is_obs = belief["state"] == "observed"
         info = observed_summary[kc] if is_obs else None
         is_gated = bool(is_obs and info["n_indep"] >= 2 and info["var"] <= TAU_PROBE_SQ)
-        has_hc_err = bool(extracted["high_conf_errors_by_kc"].get(kc))
+        # Intervention tracks the ACTIVE high-confidence misconception set (cleared after two
+        # independent passes); the all-time error history stays only in anomalies for audit (A4-19).
+        has_hc_err = kc in state.active_hc_error_kcs
         has_assist = bool(extracted["assisted_by_kc"].get(kc))
 
         if study_stage in ("not_started", "excluded"):

@@ -44,8 +44,7 @@ function restOrigin(): string {
   return process.env.MANGEKYO_NOTION_API_ORIGIN?.trim() || 'https://api.notion.com';
 }
 
-const restAccessToken = (vault: CredentialVault) =>
-  process.env.MANGEKYO_NOTION_TEST_ORIGIN?.trim() ? 'isolated-notion-fixture' : legacyNotionAccessToken(vault);
+const restAccessToken = (vault: CredentialVault) => process.env.MANGEKYO_NOTION_TEST_ORIGIN?.trim() ? 'isolated-notion-fixture' : legacyNotionAccessToken(vault);
 
 export function createNotionConnector(vault: CredentialVault = createCredentialVault()): SourceConnector {
   const unavailable = (status: 502 | 503, message: string) => new NotionOAuthError(message, status, 'notion_unavailable');
@@ -97,9 +96,10 @@ export function createNotionConnector(vault: CredentialVault = createCredentialV
     },
     async fetchSelectionResources({ remote, root, resourceId, since, authorize, signal }): Promise<readonly ConnectorFetchedSource[]> {
       const notionRoot = toNotionRoot(root), transport = openTransport(remote);
+      const cursor = since ? { pageId: notionId(since.resourceId), lastEditedTime: since.lastEditedTime } : undefined;
       const targets: string[] = resourceId ? [notionId(resourceId)]
         : notionRoot.kind === 'page' ? [notionRoot.id]
-          : (await transport.read(notionReadRows(notionRoot, since ? { pageId: notionId(since.resourceId), lastEditedTime: since.lastEditedTime } : undefined), authorize, signal)).map(r => r.pageId);
+          : (await transport.read(notionReadRows(notionRoot, cursor), authorize, signal)).map(r => r.pageId);
       const fetched: ConnectorFetchedSource[] = [];
       for (const pageId of targets) {
         const page = await transport.read(notionReadPage(notionRoot, pageId), authorize, signal);

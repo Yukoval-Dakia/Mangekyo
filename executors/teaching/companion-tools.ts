@@ -259,16 +259,20 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     return { ...pub, summary, ...(extra?.image ? { image: extra.image } : {}) };
   };
 
+  // createMcpToolSpecs emits specs in exact flattened server-tools iteration order (prefix truncation only),
+  // so routing must come from this positional pairing — never from parsing the human-facing label.
+  const routing = discoveredByServer.flatMap(d => d.tools.map(tool => ({ server: d.server, toolName: tool.name, stateful: d.stateful })));
   const mcpSpecs = createMcpToolSpecs(mcpPort, discoveredByServer, {
     model,
     discoverable: Boolean(cfg.learningTools || (tools && cfg.discoverTools)),
-  }).map(s => ({
+  }).map((s, specIndex) => ({
     ...s,
     journaled: false,
     async execute(args: Record<string, unknown>, ctx: Parameters<ToolSpec['execute']>[1]) {
-      const serverEntry = discoveredByServer.find(d => s.label.includes(d.server.id))!;
+      const serverEntry = routing[specIndex];
+      if (!serverEntry) throw new TeachingError('invalid_decision', `工具 ${s.name} 没有对应的本轮 MCP 路由。`);
       const server = serverEntry.server;
-      const toolName = s.label.split(' / ').at(-1)!;
+      const toolName = serverEntry.toolName;
       const digest = hash(JSON.stringify({ name: s.name, args, step: ctx.step }));
       const raw = await cfg.runEffect(
         { index: ctx.step, model, provider: `tool:mcp:${server.id}`, requestDigest: digest },

@@ -20,6 +20,7 @@ export type CodeSandboxRunRequest = {
   readonly language: CodeLanguageWire; readonly sourceCode: string; readonly limits: CodeSandboxLimitsInput;
   readonly cases: readonly CodeSandboxCaseInput[]; readonly entrypoint?: string; readonly mode?: CodeSandboxMode;
   readonly containerImage?: string; readonly totalTimeoutMs?: number; readonly signal?: AbortSignal;
+  readonly allowUnsafeProcessMode?: boolean;
 };
 export type NormalizedRequest = Omit<CodeSandboxRunRequest, 'mode'> & { readonly mode: CodeSandboxMode };
 
@@ -33,7 +34,7 @@ const BLOCKED_ENTRYPOINTS = new Set([
   '__proto__', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'eval', 'exec',
   '__import__', '__builtins__', 'globalThis', 'process', 'require', 'module', 'exports',
 ]);
-const REQUEST_KEYS = new Set(['language', 'sourceCode', 'limits', 'cases', 'entrypoint', 'mode', 'containerImage', 'totalTimeoutMs', 'signal']);
+const REQUEST_KEYS = new Set(['language', 'sourceCode', 'limits', 'cases', 'entrypoint', 'mode', 'containerImage', 'totalTimeoutMs', 'signal', 'allowUnsafeProcessMode']);
 const LIMIT_KEYS = new Set(['timeoutMs', 'memoryMb', 'maxOutputBytes']);
 const CASE_KEYS = new Set(['caseId', 'input']);
 
@@ -107,6 +108,11 @@ export function validateRequest(request: CodeSandboxRunRequest): NormalizedReque
   must(mode === 'process' || mode === 'container', '执行模式必须是 process 或 container。');
   const containerImage = raw.containerImage !== undefined ? validImageRef(raw.containerImage, '容器镜像') : undefined;
   must(mode !== 'container' || containerImage !== undefined, '容器模式必须提供 containerImage。');
+  // 进程模式以同 UID 运行学生代码，不是安全边界：须显式批准，默认走容器模式（A8-01/02）。
+  must(
+    mode !== 'process' || raw.allowUnsafeProcessMode === true || process.env.MANGEKYO_ALLOW_UNSAFE_PROCESS_SANDBOX === '1',
+    '进程模式不是安全边界，须显式 allowUnsafeProcessMode 或容器模式。',
+  );
   const totalTimeoutMs = raw.totalTimeoutMs !== undefined
     ? intInRange(raw.totalTimeoutMs, 1, limits.timeoutMs * (cases.length + 1), '总超时预算') : undefined;
   must(raw.signal === undefined || raw.signal instanceof AbortSignal, 'signal 必须是 AbortSignal。');

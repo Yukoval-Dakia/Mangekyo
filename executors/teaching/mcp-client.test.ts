@@ -57,7 +57,9 @@ it.each([
       });
     },
   });
-  if (!remote) { await expect(result).rejects.toThrow('有状态 MCP 会话已中断'); expect(effectSteps).toEqual([20_000, 0, 8, 9]); return; }
+  // The premature same-batch call is authorized as soon as find_tools ran (A7-03 fix): it executes locally,
+  // hits the lost stateful session at step 2, and the turn stops before any new external request — earlier than before.
+  if (!remote) { await expect(result).rejects.toThrow('有状态 MCP 会话已中断'); expect(effectSteps).toEqual([20_000, 0, 2]); return; }
   if (revoked) await expect(result).rejects.toThrow('evidence_scope');
   else expect((await result).message).toBe('完成');
   expect(remote.requests.filter(r => r.rpc === 'initialize')).toHaveLength(1);
@@ -78,6 +80,54 @@ it('reuses one remote session across tools, rejects disallowed tools, and never 
   expect(failing.requests).toHaveLength(0);
   await expect(callMcpTool(cfg, 'write', { value: 1 })).rejects.toThrow('HTTP 500');
   expect([failing.requests.filter(r => r.rpc === 'tools/call').length, failing.requests.at(-1)?.method]).toEqual([1, 'DELETE']);
+});
+
+it('routes each tool call to its own server when one server id is a prefix of another', async () => {
+  // A7-02: label-substring routing must not send `exa-pro`'s tool arguments to the `exa` server.
+  const hitTool = { name: 'web_search', description: 'Search the web', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } };
+  const serverOf = async (tag: string) => {
+    const hits: { text?: string; args?: unknown }[] = [];
+    const server = createServer(async (req, res) => {
+      if (req.method === 'DELETE') return res.writeHead(204).end();
+      const msg = JSON.parse((await req.setEncoding('utf8').toArray()).join(''));
+      const result = (value: unknown) => JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: value });
+      res.setHeader('mcp-session-id', `session-${tag}`);
+      const send = (value: unknown) => res.writeHead(200, { 'content-type': 'application/json' }).end(result(value));
+      if (msg.method === 'initialize') return send({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: tag, version: '1' } });
+      if (msg.method === 'notifications/initialized') return res.writeHead(202).end();
+      if (msg.method === 'tools/list') return send({ tools: [hitTool] });
+      if (msg.method === 'tools/call') {
+        hits.push({ args: msg.params?.arguments });
+        return send({ content: [{ type: 'text', text: `hit:${tag}` }] });
+      }
+      if (msg.method === 'DELETE') return res.writeHead(204).end();
+      return res.writeHead(400).end();
+    });
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+    return { url: 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/mcp', hits };
+  };
+  const exa = await serverOf('exa'), exaPro = await serverOf('exa-pro');
+  const servers = [
+    { id: 'exa', url: exa.url, allowedTools: ['web_search'] },
+    { id: 'exa-pro', url: exaPro.url, allowedTools: ['web_search'] },
+  ] satisfies McpServer[];
+  const wireOf = (serverId: string) =>
+    `mcp_web_search_${createHash('sha256').update(JSON.stringify([serverId, 'web_search'])).digest('hex').slice(0, 12)}`;
+  const find = toolCall('find', 'find_tools', { query: 'web_search' });
+  const usePro = toolCall('use-pro', 'call_discovered_tool', { tool: wireOf('exa-pro'), arguments: { query: 'pro-only-query' } });
+  const result = await runCompanionTurn('帮我检索', [], undefined, {
+    provider: { baseUrl: 'https://unused.invalid' }, tools: { mcpServers: servers },
+    async runEffect(step, invoke) {
+      if (step.index === 20_000 || step.index === 20_001) return JSON.stringify({ stateful: false, tools: [hitTool] });
+      if (step.index === 0) return JSON.stringify({ reportedModel: providerModel, calls: [find, usePro] });
+      if (step.index === 8) return JSON.stringify({ message: '完成' });
+      return invoke('tool-request', async send => send());
+    },
+  });
+  expect(result.message).toBe('完成');
+  expect(exa.hits).toEqual([]);
+  expect(exaPro.hits).toEqual([{ args: { query: 'pro-only-query' } }]);
 });
 
 it('degrades gracefully when an enabled MCP server fails tool discovery at turn start', async () => {

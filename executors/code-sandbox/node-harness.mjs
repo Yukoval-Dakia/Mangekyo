@@ -71,13 +71,14 @@ const stringifyValue = (value) => {
   }
 };
 
-const runScriptMode = async (studentPath) => {
-  await import(pathToFileURL(studentPath).href);
-};
-
 const scrubProcessSurface = () => {
   process.argv = process.argv.slice(0, 1);
   process.argv[1] = '<student>';
+  // --permission never gates signals, so student code must not reach process.kill/process._kill
+  // (A8-01). The originals are never captured, so nothing student-run can restore them; the real
+  // security boundary stays container mode.
+  const blockedSignal = () => { throw new Error('process kill is blocked inside the student sandbox'); };
+  for (const key of ['kill', '_kill']) Object.defineProperty(process, key, { configurable: true, writable: true, value: blockedSignal });
 };
 
 const runEntryMode = async (studentPath, entrypoint) => {
@@ -119,7 +120,7 @@ const main = async (argv) => {
     return runEntryMode(studentPath, entrypoint);
   }
   scrubProcessSurface();
-  await runScriptMode(studentPath);
+  await import(pathToFileURL(studentPath).href);
   return 0;
 };
 

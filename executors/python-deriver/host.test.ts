@@ -77,6 +77,36 @@ it('filters omissions and emits error_stage anomalies on cognition@6.1', async (
   expect(await host.derive(cognition, input)).toMatchObject({ kind: 'ok', outcome: { value: { anomalies: [{ refs: ['wrong'], evidence_refs: [{ ref: 'wrong', rev: 2 }], error_stage: 'execution' }] } } });
 });
 
+it('stops issuing counterexamples once the active high-confidence error clears (A4-19)', async () => {
+  // One high-confidence miss followed by nine independent passes: the env policy must track the
+  // ACTIVE misconception set (cleared after two independent passes), not the all-time error history.
+  const base = sample.events[0]!;
+  const events = [
+    { ...base, ref: 'hc-miss', rev: 1, occurred_at: '2026-11-01T00:00:00Z', outcome: 'incorrect', confidence: 0.9, error_stage: 'modeling' },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      ...base, ref: `pass-${i}`, rev: 1, occurred_at: `2026-11-${String(3 + i).padStart(2, '0')}T00:00:00Z`, outcome: 'correct' as const,
+    })),
+  ];
+  const result = await host.derive(cognition, { ...sample, as_of_at: '2026-11-20T00:00:00Z', events });
+  if (result.kind !== 'ok' || result.outcome.kind !== 'value' || !isCognitionResult(result.outcome.value)) throw new Error('derive failed');
+  const belief = result.outcome.value.beliefs_v2?.find(b => b.state === 'observed');
+  expect(belief).toBeDefined();
+  // The historical anomaly remains visible for review/audit...
+  expect(result.outcome.value.anomalies.some(a => a.type === 'high-confidence-error')).toBe(true);
+  // ...but the intervention policy no longer targets a misconception the learner has disproven.
+  const policy = (belief as { env_policy?: { micro_response?: string; action?: string } }).env_policy;
+  expect(policy?.micro_response).not.toBe('counterexample');
+  expect(policy?.action).not.toBe('counterexample');
+  // Contrast: before the two-pass clearance the counterexample intervention is correct.
+  const early = await host.derive(cognition, {
+    ...sample, as_of_at: '2026-11-04T00:00:00Z',
+    events: [events[0]!, events[1]!],
+  });
+  if (early.kind !== 'ok' || early.outcome.kind !== 'value' || !isCognitionResult(early.outcome.value)) throw new Error('derive failed');
+  const earlyPolicy = (early.outcome.value.beliefs_v2?.find(b => b.state === 'observed') as { env_policy?: { micro_response?: string } } | undefined)?.env_policy;
+  expect(earlyPolicy?.micro_response).toBe('counterexample');
+});
+
 it('starts worker from warmup without respawning on derive', async ({ onTestFinished }) => {
   let starts = 0;
   const h = createPythonDeriverHost({ spawnProcess: (py, args) => (++starts, spawn(py, args, { stdio: ['pipe', 'pipe', 'ignore'], env: {} })) });

@@ -6,7 +6,7 @@ import { buildContainerRunArgs } from './container.ts';
 import type { CodeSandboxRunRequest } from './validate.ts';
 
 const limits = { timeoutMs: 500, memoryMb: 128, maxOutputBytes: 256 } as const;
-const base = { language: 'python', sourceCode: 'pass', limits, cases: [{ caseId: 'c1', input: 'hi' }] } as const;
+const base = { language: 'python', sourceCode: 'pass', limits, cases: [{ caseId: 'c1', input: 'hi' }], allowUnsafeProcessMode: true } as const;
 type Report = Awaited<ReturnType<typeof runCodeSandbox>>;
 type RunInput = Partial<CodeSandboxRunRequest> & Pick<CodeSandboxRunRequest, 'language' | 'sourceCode'>;
 const firstOf = (r: Report) => r.results[0] as NonNullable<Report['results'][number]>;
@@ -51,6 +51,46 @@ describe('runCodeSandbox process mode', () => {
       [undefined, 'import fs from "node:fs"\nfs.writeFileSync("evil.txt", "x")'],
       [undefined, 'import cp from "node:child_process"\ncp.execSync("id")'],
     ] as const) await expectFirst(run({ language: 'javascript', sourceCode, ...(entrypoint ? { entrypoint } : {}) }), { status: 'runtime_error' });
+  }, 20000);
+
+  it('blocks host-killing signals in process mode and rejects unapproved process mode (A8-01/02)', async () => {
+    // process.kill must not reach the runtime host — blocked inside both script and entry harness paths.
+    for (const [language, entrypoint, sourceCode] of [
+      ['javascript', undefined, 'process.kill(process.ppid, "SIGKILL")'],
+      ['javascript', 'solve', 'export function solve() { process.kill(process.ppid, "SIGKILL"); return "x" }'],
+      ['javascript', undefined, 'import p from "node:process"\np._kill(process.ppid, 9)'],
+    ] as const) {
+      const report = await run({ language, sourceCode, ...(entrypoint ? { entrypoint } : {}) });
+      expect(firstOf(report).status).toBe('runtime_error');
+      expect(JSON.stringify(report)).not.toContain('unexpected');
+    }
+    // os.kill / os.killpg are blocked in the Python harness.
+    await expectFirst(py('import os\nos.kill(os.getppid(), 9)'), { status: 'runtime_error' });
+    await expectFirst(py('import os\ntry:\n    os.killpg(os.getpgrp(), 9)\nexcept PermissionError:\n    print("blocked")'), { status: 'passed', actualOutput: 'blocked\n' });
+    // Process mode without an explicit opt-in is rejected at the validation boundary.
+    const { allowUnsafeProcessMode: _drop, ...unsigned } = base;
+    await expect(runCodeSandbox({ ...unsigned, sourceCode: 'print(1)' })).rejects.toBeInstanceOf(CodeSandboxInputError);
+    await expect(runCodeSandbox({ ...unsigned, sourceCode: 'print(1)', mode: 'process' })).rejects.toBeInstanceOf(CodeSandboxInputError);
+  }, 20000);
+
+  it('cleanup never follows a symlinked case root into the victim tree (A8-05)', async () => {
+    // The student unlinks its own files, removes the case dir, and symlinks a victim directory in
+    // its place. Recursive chmod must not destroy permissions inside the victim tree.
+    const fs = await import('node:fs/promises');
+    const victim = await fs.mkdtemp((await import('node:os')).tmpdir() + '/mgkyo-victim-');
+    await fs.writeFile(victim + '/precious.txt', 'data', { mode: 0o644 });
+    await fs.mkdir(victim + '/subdir', { mode: 0o755 });
+    const escape = `import os
+real = os.getcwd()
+os.unlink(real + "/student.py")
+os.chdir("/")
+os.rmdir(real)
+os.symlink(${JSON.stringify(victim)}, real)`;
+    await run({ language: 'python', sourceCode: escape, cases: [{ caseId: 'c1', input: '' }, { caseId: 'c2', input: '' }] });
+    const mode = (await fs.stat(victim + '/precious.txt')).mode & 0o777;
+    const dirMode = (await fs.stat(victim + '/subdir')).mode & 0o777;
+    expect([mode, dirMode]).toEqual([0o644, 0o755]);
+    await fs.rm(victim, { recursive: true, force: true });
   }, 20000);
 
   it('rejects hostile input shapes and container cli injection', async () => {

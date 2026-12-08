@@ -15,7 +15,7 @@ export {
 export type { FirstTurnJitContext, FirstTurnJitRoute, FirstTurnJitSlots, FirstTurnJitTokenizer, JitEvidence } from './first-turn-jit.ts';
 export {
   companionCrisisGuidance, crisisSupportMessage, crisisSupportVersion, evaluateCrisisSupport,
-  isSelfCrisisExpression, offlineCrisisSupportCard, type CarePauseSignal, type CrisisSupport, type OfflineCrisisSupportCard,
+  offlineCrisisSupportCard, type CarePauseSignal, type CrisisSupport, type OfflineCrisisSupportCard,
 } from './crisis-support.ts';
 export { first45Answer, first45Diagnostic, first45Histories, first45Question } from './examples.ts';
 export {

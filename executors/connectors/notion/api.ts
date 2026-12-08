@@ -42,10 +42,6 @@ export function notionRecord(input: unknown): Record<string, unknown> {
   if (!isRecord(input)) throw new Error('Notion 记录格式无效。');
   return input;
 }
-async function notionHash(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
-}
 function response({ status, body }: NotionReadResponse, sourceBoundary?: NotionInvalidatedSource) {
   const invalidated = status === 401 ? { kind: 'selection' } as const : status === 403 || status === 404 ? sourceBoundary : undefined;
   if (invalidated) throw new NotionSourceUnavailable('Notion 来源已不可用。', invalidated);
@@ -97,20 +93,23 @@ function pageMetadata(value: unknown, root: NotionRoot, expectedId?: string) {
   return { pageId, lastEditedTime: notionTimestamp(page.last_edited_time), title, properties };
 }
 
+// A8-10: a hostile or huge source must not drive unbounded request/memory growth.
+const MAX_ROW_PAGES = 40, MAX_ROWS = 4_000, MAX_BLOCK_PAGES = 40, MAX_BLOCKS = 20_000, MAX_BLOCK_DEPTH = 12;
+
 export function* notionReadRows(
   root: Extract<NotionRoot, { kind: 'data-source' }>,
   since?: NotionCursor,
 ): Generator<NotionReadRequest, readonly NotionCursor[], NotionReadResponse> {
   const selected = { ...root, id: notionId(root.id) };
   const cursors = new Set<string>(), rows = new Map<string, NotionCursor>();
-  let cursor: string | null = null;
+  let cursor: string | null = null, pages = 0;
   do {
+    if (++pages > MAX_ROW_PAGES || rows.size > MAX_ROWS) throw new Error('Notion 数据源规模超出本轮同步上限。');
     const reply = yield {
       method: 'POST', path: `/v1/data_sources/${selected.id}/query`,
       body: {
         page_size: 100, result_type: 'page', sorts: [{ timestamp: 'last_edited_time', direction: 'ascending' }],
         ...(cursor === null ? {} : { start_cursor: cursor }),
-        ...(since === undefined ? {} : { filter: { timestamp: 'last_edited_time', last_edited_time: { on_or_after: notionTimestamp(since.lastEditedTime) } } }),
       },
     };
     const page = pagination(reply, cursors, { kind: 'selection' });
@@ -121,7 +120,11 @@ export function* notionReadRows(
     }
     cursor = page.next;
   } while (cursor !== null);
-  return [...rows.values()];
+  // A8-11: `since` is not a watermark — joining a data source does not bump last_edited_time,
+  // so a server-side on_or_after filter would hide moved-in pages forever.
+  if (since === undefined) return [...rows.values()];
+  const floor = notionTimestamp(since.lastEditedTime);
+  return [...rows.values()].filter(row => row.pageId === since.pageId || row.lastEditedTime >= floor);
 }
 
 function blockText(kind: string, data: Record<string, unknown>): string {
@@ -133,33 +136,33 @@ function blockText(kind: string, data: Record<string, unknown>): string {
   return text || (['audio', 'embed', 'file', 'image', 'pdf', 'video'].includes(kind) ? `[Notion ${kind}]` : '');
 }
 
-function unsignedFileLocator(value: Json): Json {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { url } = value as JsonObject;
-  if (typeof url !== 'string') return null;
-  try {
-    const location = new URL(url);
-    if (location.protocol === 'https:' && !location.username && !location.password) return { origin: location.origin, path: location.pathname };
-  } catch { /* unreadable locator */ }
-  return null;
-}
-
 function semanticBody(value: Json): Json {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map(semanticBody);
   const item = value as Record<string, Json>;
   const signedFile = item.type === 'file';
+  // Signed file URLs are reduced to an unsigned origin+path locator so expiring signatures never persist.
+  const locator = (child: Json): Json => {
+    const url = child !== null && typeof child === 'object' && !Array.isArray(child) ? (child as JsonObject).url : undefined;
+    if (typeof url !== 'string') return null;
+    try {
+      const location = new URL(url);
+      return location.protocol === 'https:' && !location.username && !location.password ? { origin: location.origin, path: location.pathname } : null;
+    } catch { return null; }
+  };
   return Object.fromEntries(Object.entries(item)
     .filter(([key]) => key !== 'expiry_time')
-    .map(([key, child]) => [key, signedFile && key === 'file' ? unsignedFileLocator(child) : semanticBody(child)]));
+    .map(([key, child]) => [key, signedFile && key === 'file' ? locator(child) : semanticBody(child)]));
 }
 
 function* notionReadChildren(
   pageId: string, parentId: string | null, seenBlocks: Set<string>, blocks: NotionProjectedBlock[], boundary: NotionInvalidatedSource,
+  depth = 0, budget: { pages: number } = { pages: 0 },
 ): Generator<NotionReadRequest, void, NotionReadResponse> {
   const cursors = new Set<string>();
   let cursor: string | null = null;
   do {
+    if (++budget.pages > MAX_BLOCK_PAGES || blocks.length > MAX_BLOCKS) throw new Error('Notion 页面块规模超出本轮同步上限。');
     const query: string = cursor === null ? 'page_size=100' : `page_size=100&start_cursor=${encodeURIComponent(cursor)}`;
     const reply = yield { method: 'GET', path: `/v1/blocks/${parentId ?? pageId}/children?${query}` };
     if (parentId !== null && (reply.status === 403 || reply.status === 404)) throw new NotionChildUnavailable('Notion 子块已不可用。');
@@ -176,7 +179,10 @@ function* notionReadChildren(
       const data = notionRecord(block[type] ?? (type === 'unsupported' ? {} : null));
       if (!isJson(data)) throw new Error('Notion 块内容无效。');
       blocks.push({ id, parentId, text: blockText(type, data), body: { type, data: semanticBody(data), ...(type === 'unsupported' ? { availability: 'unavailable' } : {}) } });
-      if (block.has_children && type !== 'child_page' && type !== 'child_database') yield* notionReadChildren(pageId, id, seenBlocks, blocks, boundary);
+      if (block.has_children && type !== 'child_page' && type !== 'child_database') {
+        if (depth + 1 >= MAX_BLOCK_DEPTH) throw new Error('Notion 块嵌套深度超出本轮同步上限。');
+        yield* notionReadChildren(pageId, id, seenBlocks, blocks, boundary, depth + 1, budget);
+      }
     }
     cursor = page.next;
   } while (cursor !== null);
@@ -208,7 +214,8 @@ async function notionRowProperties(page: ReturnType<typeof pageMetadata>): Promi
     const raw = entry[type];
     const available = isJson(raw);
     const value = type === 'title' ? richText(raw) : rowPropertyText(type, raw);
-    const uid = (await notionHash(JSON.stringify(['notion-property', page.pageId, id]))).slice(0, 32);
+    const hashed = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['notion-property', page.pageId, id])));
+    const uid = [...new Uint8Array(hashed)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
     blocks.push({
       id: notionId(uid), parentId: null, text: `${name}: ${value || (available ? '' : '[Notion 未返回值]')}`,
       body: { type: 'property', propertyType: type, id, name, value: available ? semanticBody(raw) : null, availability: !available ? 'unavailable' : entry.has_more === true ? 'partial' : 'available' },

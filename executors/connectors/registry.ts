@@ -25,12 +25,9 @@ export function createConnectorRegistry(): ConnectorRegistry {
     },
     list: all,
     descriptors: () => all().map(c => c.descriptor),
-    legacyPrefixOwners: () =>
-      all().flatMap(connector =>
-        connector.descriptor.legacyRoutePrefix
-          ? [{ prefix: connector.descriptor.legacyRoutePrefix.replace(/\/+$/, ''), connector }]
-          : [],
-      ),
+    legacyPrefixOwners: () => all().flatMap(connector =>
+      connector.descriptor.legacyRoutePrefix ? [{ prefix: connector.descriptor.legacyRoutePrefix.replace(/\/+$/, ''), connector }] : [],
+    ),
     hasActiveRemote: () => all().some(c => c.hasActiveRemote()),
   };
 }

@@ -48,7 +48,6 @@ export type McpTool = { name: string; description: string; inputSchema: Record<s
 
 const errOf = (code: McpTransportErrorCode, msg: string, status?: number) => new McpTransportError(code, msg, status);
 const validName = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && visibleAscii.test(v);
-const mediaType = (r: Response): string => r.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
 const isValidToken = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 4096 && visibleAscii.test(v);
 const ssrfError = () => errOf('ssrf_blocked', 'MCP endpoint address is blocked by SSRF policy', 403);
 const isAllowedLoopback = (url: URL, allow: boolean): boolean => allow && url.protocol === 'http:' && isLoopbackHost(url.hostname);
@@ -96,10 +95,6 @@ function assertNoCredentialLeak(payload: unknown, token: string | undefined): vo
     throw errOf('credential_leak', 'MCP response contains credential material');
   }
 }
-
-const isDegradableFailure = (e: unknown): e is McpTransportError =>
-  e instanceof McpTransportError &&
-  (e.code === 'circuit_open' || (e.code === 'transport' && /timed out|connection failed/i.test(e.message)));
 
 async function sendMcpPost(
   url: URL, allowLoopback: boolean, lookup: DnsLookup | undefined,
@@ -160,7 +155,7 @@ async function readRpcResult(
   response: Response, id: number, signal: AbortSignal, maxResponseBytes: number, maxEventBytes: number,
 ): Promise<unknown> {
   if (!response.ok) await failResponse(response, errOf('http_error', `MCP request failed with HTTP ${response.status}`, response.status));
-  const type = mediaType(response);
+  const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
   let message: JsonObject | undefined;
   if (!type || type === 'application/json' || type.endsWith('+json')) {
     const text = await readBoundedText(response, maxResponseBytes, () => errOf('transport', 'MCP response exceeds the byte limit'));
@@ -509,7 +504,8 @@ export async function callMcpTool(
       return rendered;
     }, connections);
   } catch (error) {
-    if (isDegradableFailure(error)) {
+    if (error instanceof McpTransportError &&
+        (error.code === 'circuit_open' || (error.code === 'transport' && /timed out|connection failed/i.test(error.message)))) {
       const reason = error.code === 'circuit_open' ? '已触发熔断保护' : '暂时不可用或连接超时';
       const msg = `远程 MCP 服务${reason}，本次已跳过该外部工具，请在不依赖该工具的情况下继续回答。`;
       return JSON.stringify(createToolError('execution_failed', msg));
