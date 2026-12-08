@@ -34,9 +34,10 @@ const startTurnData = (
   sessionId: k.FactId, state: cls.Classroom,
   s: { activeProviderId: string; protocol: string; model: string; baseUrl: string; reasoningEffort: string },
   extra: Record<string, unknown> = {},
+  mode: 'start' | 'prepared' = 'start',
 ) => studyTurn({
   caseId: 'companion', sessionId, parentId: null, answer: cls.classroomPrompt('start', state),
-  classroom: { mode: 'start', evidence: [] }, agentVersion: 1, ...extra,
+  classroom: { mode, evidence: [] }, agentVersion: 1, ...extra,
   providerId: s.activeProviderId, protocol: s.protocol, model: s.model, baseUrl: s.baseUrl, reasoningEffort: s.reasoningEffort,
 });
 const followUpTurn = (origin: StudyTurnData, parentId: string | null, answer: string, classroom: Record<string, unknown>) =>
@@ -278,7 +279,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
         ? ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true, preparedByJobId: jobTag })
         : ho.buildFallbackHandout(start.topic, undefined, undefined, jobTag);
       const state = cls.seedClassroom(start, sessionId, undefined, handout);
-      return { state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings) } };
+      return { state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
     });
   };
   return {
@@ -343,7 +344,10 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           if (!source) throw unavailable();
           extra.currentObject = { ...start.currentObject, basisDigest: source.basisDigest };
         }
-        return { state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, extra) } };
+        return {
+          state,
+          turn: { id: sessionId, data: startTurnData(sessionId, state, settings, extra, customHandout ? 'prepared' : 'start') },
+        };
       });
     },
     mutate: async (id: k.FactId, op: cls.ClassroomOperation, raw: Record<string, unknown>) => {

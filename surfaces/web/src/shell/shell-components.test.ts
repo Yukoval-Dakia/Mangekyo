@@ -22,7 +22,10 @@ import {
 import { AppShell, destinations } from './AppShell.tsx';
 import { CarePauseNotice } from './CarePauseNotice.tsx';
 import { CompanionDrawer } from './CompanionDrawer.tsx';
-import { DEFAULT_SPOILER_LABEL, resolveSpoilerShield, UnifiedDeskLens } from './DeskLens.tsx';
+import { ClassroomHandoutPane } from '../ClassroomHandoutPane.tsx';
+import { humanizeAgentStepLabel } from '../learning-labels.ts';
+import { CompanionCorePane, DEFAULT_SPOILER_LABEL, resolveSpoilerShield, UnifiedDeskLens } from './DeskLens.tsx';
+import { formatUserBubbleText } from './CompanionThreadParts.tsx';
 import {
   resolveTurnCitations,
   stripCitationsText,
@@ -95,6 +98,21 @@ describe('AppShell navigation & product invariants', () => {
     expect(html).not.toContain('class="mobile-nav"');
     expect(html).not.toContain('class="mobile-capture-fab"');
     expect(html).toContain('返回材料');
+  });
+
+  it('MAN-72 hides global Companion drawer switch on classroom room routes to prevent dual AI sidebars', () => {
+    const roomHtml = renderToStaticMarkup(createElement(AppShell, {
+      route: `/classroom/${ULID_A}`, active: '/classroom', breadcrumb: ['课堂', '全反射'], settings: undefined, chats: stubChats,
+      materials: [], onNavigate: noop, onOpenSettings: noop, onSavedMaterial: noop, running: false,
+      children: createElement('div', null, '随堂课堂'),
+    }));
+    expect(roomHtml).not.toContain('class="drawer-switch"');
+    const shelfHtml = renderToStaticMarkup(createElement(AppShell, {
+      route: '/classroom', active: '/classroom', breadcrumb: ['课堂'], settings: undefined, chats: stubChats,
+      materials: [], onNavigate: noop, onOpenSettings: noop, onSavedMaterial: noop, running: false,
+      children: createElement('div', null, '课程架'),
+    }));
+    expect(shelfHtml).toContain('class="drawer-switch"');
   });
 });
 
@@ -240,6 +258,67 @@ describe('inline-citations & aiActivity helpers', () => {
 
     expect(stripPendingCiteTail('推导完成[[cite:01ARZ')).toBe('推导完成');
     expect(stripCitationsText(`结论[[cite:${ULID_A}]]结束`)).toBe('结论结束');
+    expect(transformCitationsToMarkdown('文本[[cite: bad-slug]]与[^]残留。', resolved.byId)).toBe('文本与残留。');
+    expect(stripCitationsText('文本[[cite:not-ulid]][^]收尾')).toBe('文本收尾');
+  });
+
+  it('MAN-72 & MAN-73: honest handout labels, no pivot bar on explanations, clean user bubbles, scrubbed JSON steps & unlocked failed composer', () => {
+    const handoutHtml = renderToStaticMarkup(createElement(ClassroomHandoutPane, {
+      room: {
+        id: ULID_A, rev: 2, version: 2, topic: '牛顿定律', minutes: 15, sessionId: ULID_B, status: 'active',
+        steps: [], activeStepId: null,
+        handout: {
+          version: 2, rev: 2,
+          blocks: [
+            { id: 'b1', kind: 'explanation', title: '直觉画面', status: 'presented', markdown: '力是改变运动状态的原因。' },
+            {
+              id: 'b2', kind: 'question', title: '自测题', status: 'unpresented',
+              questionRef: { id: ULID_A, rev: 1, source: 'inline' },
+              snapshot: { prompt: '合力为零时加速度为多少？', kind: 'short-answer' },
+            },
+            {
+              id: 'b3', kind: 'question', title: '真题演练', status: 'unpresented',
+              questionRef: { id: ULID_B, rev: 1, source: 'iqdb' },
+              snapshot: { prompt: '已知质量 m=2kg...', kind: 'short-answer' },
+            },
+          ],
+        },
+      },
+      focusedBlockId: 'b1', onFocusBlock: noop, onRoomUpdated: noop, onArchive: async () => true, archiving: false,
+    }));
+    expect(handoutHtml).toContain('随堂检验');
+    expect(handoutHtml).toContain('题库真题');
+    expect(handoutHtml).toContain('本课讲义');
+    expect(handoutHtml).not.toContain('已呈现 · 冻结');
+    expect(handoutHtml).not.toContain('活讲义 · 第');
+    // Explanation block must not render DignityPivotBar; only the 2 unanswered question blocks render it
+    expect((handoutHtml.match(/wbv2-pivot-bar/g) ?? []).length).toBe(2);
+
+    const pivotDisplay = formatUserBubbleText(
+      '【换个视角看·生活/图像角度】我在「第 1 题」想换个切入角。请用生活类比或几何图像帮我看清直觉与结构，只启发不剧透步骤或答案。\n我目前的思路：先画受力图',
+    );
+    expect(pivotDisplay.badge).toBe('换个视角看');
+    expect(pivotDisplay.text).toContain('第 1 题');
+    expect(pivotDisplay.text).toContain('先画受力图');
+    expect(pivotDisplay.text).not.toContain('不剧透');
+
+    expect(humanizeAgentStepLabel('read_context: {"ok":false,"code":"invalid_args","message":"bad"}')).toBe('正在回顾相关学习记录');
+    expect(humanizeAgentStepLabel('{"ok":false,"code":"invalid_args"}', '已核对相关学习资料')).toBe('已核对相关学习资料');
+
+    const failedComposerHtml = renderToStaticMarkup(createElement(CompanionCorePane, {
+      mode: 'page',
+      initial: {
+        id: ULID_A, caseId: 'companion', currentTurnId: ULID_B, status: 'failed',
+        pendingAnswer: '刚才发的消息', error: 'model timeout', turns: [],
+      },
+      settings: {
+        activeProviderId: 'p1',
+        providers: [{ id: 'p1', label: 'Test', protocol: 'openai', baseUrl: 'http://127.0.0.1/v1', model: 'm', reasoningEffort: 'low', hasApiKey: true, accountRevision: '00000000-0000-4000-8000-000000000001' }],
+        mcpServers: [],
+      } as never,
+    }));
+    expect(failedComposerHtml).toContain('重新发送');
+    expect(failedComposerHtml).not.toMatch(/<textarea[^>]*disabled/);
   });
 
   it('formats aiActivity model names, routing details, and token summaries', () => {

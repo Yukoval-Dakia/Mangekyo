@@ -247,7 +247,7 @@ export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Cla
 
 export function classroomTurn(value: unknown) {
   const { mode, evidence, evidenceTurn, noteOnly, blockId } = object(value);
-  const parsedMode = parseEnum(mode, ['start', 'adjust', 'advance', 'chat'] as const, () => new Error('课堂回合无效。'));
+  const parsedMode = parseEnum(mode, ['start', 'adjust', 'advance', 'chat', 'prepared'] as const, () => new Error('课堂回合无效。'));
   if (
     !Array.isArray(evidence) ||
     evidence.length > 16 ||

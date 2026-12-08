@@ -46,6 +46,12 @@ export type MaintenanceAssetTemplate = {
 };
 
 const briefPatterns = ['直接说结论', '直接给结论', '别展开', '不要展开', '简短答', '不要扩展', '只回答这个'];
+const PHATIC_RE =
+  /^(?:你好|您好|嗨|哈喽|在吗|早上好|下午好|晚上好|hi|hello|hey|ping|test|测试(?:一下)?)(?:[\s，,。！!？?~～、·]*(?:测试(?:一下)?(?:路线|连接|连通性|响应|模型)?|在吗|你好|hello|hi|ping))?[\s，,。！!？?~～]*$/i;
+export const isPhaticGreeting = (text: string): boolean => {
+  const clean = text.replace(/\p{Cf}/gu, '').trim();
+  return clean.length > 0 && clean.length <= 28 && PHATIC_RE.test(clean);
+};
 const lostPatterns = ['不知道从哪学', '接下来学什么', '怎么入门', '帮我规划路线', '帮我规划学习路线'];
 const lateralPatterns = ['换个角度', '换种说法', '打个比方', '生活类比', '直观理解', '直觉上', '几何意义', '几何画面', '极限情况', '看特例', '形象一点'];
 const first30sPatterns = ['第一步怎么想', '怎么想到这一步', '怎么想到这步', '从哪下手', '怎么破题', '找题眼', '题眼在哪', '起手思路', '答案看懂了', '怎么切入'];
@@ -71,7 +77,8 @@ const inferTensionFork = (question: string): TensionForkKind | undefined =>
 
 export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): TeachingCraftSignals {
   const question = typeof input.question === 'string' ? input.question : '', slots = input.jitSlots, bridge = slots?.bridge;
-  const coldStartEmpty = (input.publicHistory?.length ?? 0) === 0 && input.hasCurrentObject === false &&
+  const phatic = Boolean(question && isPhaticGreeting(question));
+  const coldStartEmpty = !phatic && (input.publicHistory?.length ?? 0) === 0 && input.hasCurrentObject === false &&
     input.hasContextMaterial !== true && !slots?.anchor && !bridge && !slots?.misconception;
   const o = input.override ?? {};
   const flag = (a: boolean | undefined, b?: boolean) => (a === true || b === true ? true : undefined);
@@ -88,7 +95,7 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
     hasOldMistake: flag(Boolean(bridge?.oldMistake), o.hasOldMistake),
     hasMasteredAnchor: flag(Boolean(bridge?.masteredProblem), o.hasMasteredAnchor),
     hasMisconception: flag(Boolean(slots?.misconception), o.hasMisconception),
-    prefersBrief: flag(Boolean(question && hasAny(question, briefPatterns)), o.prefersBrief),
+    prefersBrief: flag(phatic || Boolean(question && hasAny(question, briefPatterns)), o.prefersBrief),
     learnerLostOrExploring: flag(Boolean(question && hasAny(question, lostPatterns)), o.learnerLostOrExploring),
     wantsLateralIntuition: flag(Boolean(question && hasAny(question, lateralPatterns)), o.wantsLateralIntuition),
     wantsMasterFirst30s: flag(Boolean(question && hasAny(question, first30sPatterns)), o.wantsMasterFirst30s),
@@ -123,21 +130,15 @@ export function createTeachingSkillRegistry(playbooks?: readonly PlaybookSkillIn
 
 export const DEFAULT_TEACHING_SKILL_REGISTRY: SkillRegistry = createTeachingSkillRegistry();
 
-export const TEACHING_SKILLS: readonly TeachingSkill[] = Object.freeze(
-  TEACHING_SKILL_ORDER.map(id => {
-    const loaded = DEFAULT_TEACHING_SKILL_REGISTRY.get(id);
-    if (!loaded) throw new Error(`Missing built-in teaching skill SKILL.md: ${id}`);
-    const fm = loaded.document.frontmatter;
-    return Object.freeze({
-      id,
-      category: (fm.category ?? 'bridge_extend') as TeachingSkillCategory,
-      title: fm.title ?? id,
-      role: (fm.role ?? 'primary') as TeachingSkill['role'],
-      estimatedTokens: estimateTokens(loaded.document.body),
-      prompt: loaded.document.body,
-    });
-  }),
-);
+export const TEACHING_SKILLS: readonly TeachingSkill[] = Object.freeze(TEACHING_SKILL_ORDER.map(id => {
+  const loaded = DEFAULT_TEACHING_SKILL_REGISTRY.get(id);
+  if (!loaded) throw new Error(`Missing built-in teaching skill SKILL.md: ${id}`);
+  const fm = loaded.document.frontmatter;
+  return Object.freeze({
+    id, category: (fm.category ?? 'bridge_extend') as TeachingSkillCategory, title: fm.title ?? id,
+    role: (fm.role ?? 'primary') as TeachingSkill['role'], estimatedTokens: estimateTokens(loaded.document.body), prompt: loaded.document.body,
+  });
+}));
 
 const skillById = new Map(TEACHING_SKILLS.map(entry => [entry.id, entry]));
 
@@ -292,34 +293,25 @@ export function composeCompanionStaticSystemPrompt(
   return [buildLayer0(input.hasWorkspace, input.toolsOpen), ...(catalog ? ['', catalog] : []), '', crisisGuidance].join('\n');
 }
 
-export function composeCompanionDynamicPrompt(
-  input: CompanionPromptInput & { readonly progressiveSkillTools?: boolean | undefined },
-): string {
+export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { readonly progressiveSkillTools?: boolean | undefined }): string {
   const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
   const parts = [layer1For(selection.mode, signals, toolsOpen)];
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
-    ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment })
-    : null;
+    ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment }) : null;
   const cards: string[] = input.progressiveSkillTools
     ? [
         ...(selection.skills.length ? [`本轮候选技能建议（按需调用 read_skill 加载细则）：${selection.skills.map(s => `${s.id}（${s.title}）`).join('、')}`] : []),
         ...(surgeryPrompt ? [surgeryPrompt] : []),
       ]
-    : selection.skills.map(entry => {
-        if (!toolsOpen && entry.id === 'micro-sprint-guide') {
-          return `教学技能·${entry.title}：冷启动、长空白归来或明确迷茫时：拿出 1 条主线加 2 个轻量分支的微冲刺路线，每条都说明第一步做什么。不堆课程表，让学习者自己选。`;
-        }
-        return entry.id === 'conceptual-surgery' && surgeryPrompt
-          ? `教学技能·${entry.title}：${entry.prompt}\n${surgeryPrompt}`
-          : `教学技能·${entry.title}：${entry.prompt}`;
-      });
+    : selection.skills.map(entry =>
+        !toolsOpen && entry.id === 'micro-sprint-guide'
+          ? `教学技能·${entry.title}：冷启动、长空白归来或明确迷茫时：拿出 1 条主线加 2 个轻量分支的微冲刺路线，每条都说明第一步做什么。不堆课程表，让学习者自己选。`
+          : entry.id === 'conceptual-surgery' && surgeryPrompt ? `教学技能·${entry.title}：${entry.prompt}\n${surgeryPrompt}` : `教学技能·${entry.title}：${entry.prompt}`,
+      );
   if (!isQuietBlock(signals) && (selection.mode !== 'quiet' || signals.sealedAssessment === true) && signals.studyMethodTemplate) {
-    cards.push(renderStudyMethodSkill(
-      signals.studyMethodTemplate,
-      signals.sealedAssessment !== undefined ? { sealedAssessment: signals.sealedAssessment } : undefined,
-    ));
+    cards.push(renderStudyMethodSkill(signals.studyMethodTemplate, signals.sealedAssessment !== undefined ? { sealedAssessment: signals.sealedAssessment } : undefined));
   }
   if (selection.tensionContrast) cards.push(selection.tensionContrast);
   if (cards.length) parts.push('', '本轮教学技能槽位（渐进披露，按节律克制使用）：', ...cards);
@@ -353,7 +345,7 @@ export const teachingPrompt = `你是 Mangekyō 的学习同伴。这一轮要�
 有 followUp 时，优先回应学生刚说的话。学生询问定义、题目条件或提出第三种解释时，先用 clarifying_question 说清双方还需要确认什么；此刻重出计算题会把学生的问题搁置。结合你上次实际给的任务理解追答，不凭数字或关键词分类。证据不足时不作长期诊断。nextStep 写给学生并直接给出教学动作，不写“我打算给你一道题”。rationale 用简短中文说明本轮实际依据，不输出内部推理、思考过程或工作记录。nextStep 也用中文。仅依据本轮作答时，将 evidenceIds 设为空数组。`;
 
 export const companionToolDiscipline =
-  '工具与回合纪律：常规问答、概念解释或引导追问力争 1–2 轮内干净收口。当前对话与已给上下文足以回答时直接回复，无需为了形式调用检索或记忆工具；需要查历史记录时优先在同一轮并行调用所需只读工具，若无匹配记录立即基于现有问题清晰答复，不要反复试探。为桥接旧知、唤起旧错因或定位当前起点时，允许发起一轮并行只读检索（如 search_learning、read_context、open_learning），结果到手立即基于证据作答。严禁在学习者未明确要求新建讲义、保存教材、建题或记录长期记忆时，主动串行多轮调用写入工具（如 save_page、save_belief、save_question、save_edge）拖长单轮耗时。多轮对话沉淀出清晰新认知时，先用一句话向学习者提议「要不要把这个记下来」，经明确同意后再一步调用写工具落库，绝不静默擅写。需要调用工具的中间轮次不要先输出面向学生的长段正式回复，等工具完成后一次性给出完整答复。';
+  '工具与回合纪律：常规问答、概念解释或引导追问力争 1–2 轮内干净收口。面对单纯寒暄或连通性测试（如「你好」「测试一下」），直接用 1–2 句温暖自然的话回应，严禁调用联网检索或输出长篇学习路线。当前对话与已给上下文足以回答时直接回复，无需为了形式调用检索或记忆工具；需要查历史记录时优先在同一轮并行调用所需只读工具，若无匹配记录立即基于现有问题清晰答复，不要反复试探。为桥接旧知、唤起旧错因或定位当前起点时，允许发起一轮并行只读检索（如 search_learning、read_context、open_learning），结果到手立即基于证据作答。严禁在学习者未明确要求新建讲义、保存教材、建题或记录长期记忆时，主动串行多轮调用写入工具（如 save_page、save_belief、save_question、save_edge）拖长单轮耗时。多轮对话沉淀出清晰新认知时，先用一句话向学习者提议「要不要把这个记下来」，经明确同意后再一步调用写工具落库，绝不静默擅写。需要调用工具的中间轮次不要先输出面向学生的长段正式回复，等工具完成后一次性给出完整答复。';
 export const classroomExplanationCraftGuidance =
   '低熵深度讲解四步法：1）生活或直觉锚点：先用一个可触摸的生活画面、具体数字或直觉悬念把问题落地；2）大白话拆透底层道理：逐层讲清因果与为什么成立，禁止堆叠晦涩术语、空洞套话与高熵压缩句；3）穿插 1–2 个具体微例题：用小数字或典型情境完整走完审题、列式/推导与算步，让学习者先真看懂、有底气；4）点出 1 句常见误区对照：明确点出最容易混淆的边界或直觉陷阱，再自然引向后续独立的练习或检验步骤。';
 export const companionGenerativeUiGuidance = [
@@ -362,7 +354,7 @@ export const companionGenerativeUiGuidance = [
   '具体采用何种信息层次、多视角切换与交互教具，不套固定模板，而是依据当前认知瓶颈与上下文已召回的教研经验（Playbooks）自主设计。',
   GENUI_CAPABILITY_REFERENCE,
   '调用时所有字段放 view 内；严禁往演示画板里硬塞选择题、判断题或伪小测，正规练习与检验全部留在独立题目与作答步骤。',
-  '挂载交互活文档后正文仍须把道理讲透；需要精确指定画布在正文中的位置时，可在段落间单行写 [[artifact:<view.id>]]（或 [[artifact]]），否则自动穿插在开篇导语之后；普通纯文字问答无需硬塞组件。',
+  '挂载交互活文档后正文仍须把道理讲透；需要精确指定画布在正文中的位置时，可在段落间单行写 [[artifact:<view.id>]]（或 [[artifact]]），否则自动穿插在开篇导语之后；正文提及画布位置须与实际落位一致（未写锚点时画布展示在导语下方，切勿在画布上方写成「上面这张图」）；普通纯文字问答无需硬塞组件。',
 ].join('\n');
 export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): string | undefined {
   if (mode === 'simple') {
@@ -423,23 +415,21 @@ export {
   type ConceptualSurgeryAnchor, type ConceptualSurgeryGenesis, type ConceptualSurgeryInput,
 } from './skills/conceptual-surgery.ts';
 export {
-  buildFallbackMasterFirst30s, composeLateralIntuitionPrompt, composeMasterFirst30sPrompt,
-  LATERAL_CHANNEL_LABELS, parseMasterFirst30s,
-  type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput, type MasterFirst30sCard,
+  buildFallbackMasterFirst30s, composeLateralIntuitionPrompt, composeMasterFirst30sPrompt, LATERAL_CHANNEL_LABELS,
+  parseMasterFirst30s, type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput,
+  type MasterFirst30sCard,
 } from './skills/master-teacher-craft.ts';
 export const EXAM_SPEC_INTEL_SKILL_PROMPT = DEFAULT_TEACHING_SKILL_REGISTRY.get('exam-spec-intel')!.document.body;
 export const GROUNDED_CORPUS_SKILL_PROMPT = DEFAULT_TEACHING_SKILL_REGISTRY.get('grounded-corpus')!.document.body;
 export {
-  resolveExamSpecIntel, sanitizePublicQuery,
-  type ExamIntelAuthorityTier, type ExamIntelQuestionSlot, type ExamIntelSource,
-  type ExamSpecIntelProfile, type ExamSpecIntelQuery, type ExamSpecIntelResult,
-  type ExternalSearchHit, type ExternalSearchProvider,
+  resolveExamSpecIntel, sanitizePublicQuery, type ExamIntelAuthorityTier, type ExamIntelQuestionSlot, type ExamIntelSource,
+  type ExamSpecIntelProfile, type ExamSpecIntelQuery, type ExamSpecIntelResult, type ExternalSearchHit,
+  type ExternalSearchProvider,
 } from './skills/exam-spec-intel.ts';
 export {
-  BUILTIN_PUBLIC_DOMAIN_CORPUS,
-  composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim,
-  type CorpusFetchProvider, type GroundedCorpusQuery, type GroundedPassage,
-  type GroundedReadingPartInput, type GroundedReadingQuestionPayload, type PassageVerbatimVerification,
+  BUILTIN_PUBLIC_DOMAIN_CORPUS, composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim,
+  type CorpusFetchProvider, type GroundedCorpusQuery, type GroundedPassage, type GroundedReadingPartInput,
+  type GroundedReadingQuestionPayload, type PassageVerbatimVerification,
 } from './skills/grounded-corpus.ts';
 export {
   buildStudioCritiquePrompt, runStudioCritiqueSkill, studioCritiqueSkillSpec,

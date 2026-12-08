@@ -11,7 +11,7 @@ import {
   evaluateFrictionSignal,
   parseStormDeclaration,
 } from './school-copilot.ts';
-import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals } from './today-c5-signals.ts';
+import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './today-c5-signals.ts';
 import { planToday, type PlanCandidate } from './today.ts';
 
 const cand = (overrides: Partial<PlanCandidate> & { id: string; title: string; topic: string }): PlanCandidate => ({
@@ -124,5 +124,43 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
     expect(other.segments.map((s) => s.segmentId)).not.toEqual(audio.segments.map((s) => s.segmentId));
     expect(audio.segments.every((s) => !/[$\\^{}]/.test(s.spokenText))).toBe(true);
     expect(audio.mediaSession.bookmarkActionLabel).toBe('记一下这里');
+  });
+
+  it('MAN-73 honors recurring rest-day directives from C5 B0/B2 inside planToday without polluting topic refusals', () => {
+    expect(parseRestWeekdays('每周六彻底休息，不要排任何学习任务')).toEqual([6]);
+    expect(parseRestWeekdays('周末放假不学习')).toEqual([0, 6]);
+    expect(parseRestWeekdays('周六不休息，照常学习')).toEqual([]);
+
+    const assembled: AssembledLearnerContext = {
+      version: 1, surface: 'today', privacyProfile: 'standard', totalEstimatedTokens: 0, witnesses: [], omissions: [],
+      staleFallbackUsed: false, watermark: [], digest: 'd-rest',
+      blocks: [
+        {
+          id: 'B0', cache: 'dynamic', provenance: 'learner_declared', renderedText: '', estimatedTokens: 0,
+          items: [{ text: '每周六彻底休息，不要排任何学习任务', sourceLabel: '明确拒绝边界', surfacesVisible: ['today'] }],
+        },
+      ],
+    };
+    const c5Signals = extractTodaySignalsFromC5(assembled);
+    expect(c5Signals.restWeekdays).toEqual([6]);
+    expect(c5Signals.refusedTopics).toEqual([]);
+
+    const candidates = [cand({ id: 'r1', title: '受力分析', topic: '力学' })];
+    // 2026-12-05 is Saturday (UTC day 6); 2026-12-06 is Sunday (UTC day 0)
+    const sat = planToday({
+      now: '2026-12-05T08:00:00.000Z', timeZone: 'UTC', includeBuiltinPacks: false,
+      constraints: { budget_min: 30, locks: [], deadlines: [] }, candidates, c5Signals,
+    });
+    expect(sat.resting).toBe(true);
+    expect(sat.budgetMinutes).toBe(0);
+    expect(sat.items).toEqual([]);
+    expect(sat.budgetBasis).toContain('每周六彻底休息');
+
+    const sun = planToday({
+      now: '2026-12-06T08:00:00.000Z', timeZone: 'UTC', includeBuiltinPacks: false,
+      constraints: { budget_min: 30, locks: [], deadlines: [] }, candidates, c5Signals,
+    });
+    expect(sun.resting).toBe(false);
+    expect(sun.items).toHaveLength(1);
   });
 });

@@ -71,28 +71,15 @@ const days = (first: string, last: string) => (Date.parse(last) - Date.parse(fir
 
 function localClock(at: string, zone: string) {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
+    timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(new Date(instant(at)));
   const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)!.value;
   return { day: `${get('year')}-${get('month')}-${get('day')}`, minute: Number(get('hour')) * 60 + Number(get('minute')) };
 }
 
-export function sessionRule(
-  now: string,
-  timeZone: string,
-  minutes: number,
-  condition: 'time' | 'tired' | 'anxious',
-  sessionEnd?: string,
-): PlanRule {
+export function sessionRule(now: string, timeZone: string, minutes: number, condition: 'time' | 'tired' | 'anxious', sessionEnd?: string): PlanRule {
   const day = localClock(now, timeZone).day;
-  let low = Date.parse(now),
-    high = low + 2 * DAY_MS;
+  let low = Date.parse(now), high = low + 2 * DAY_MS;
   while (high - low > 1) {
     const mid = Math.floor((low + high) / 2);
     if (localClock(new Date(mid).toISOString(), timeZone).day === day) low = mid;
@@ -119,15 +106,11 @@ function availableWindows(rules: readonly PlanRule[], day: string, minute: numbe
 }
 
 type ExamSummaryBase = {
-  readonly date: string;
-  readonly title: string | null;
-  readonly scope: readonly string[];
+  readonly date: string; readonly title: string | null; readonly scope: readonly string[];
   readonly weights: readonly { readonly topic: string; readonly weight: number }[];
 };
 export type ProjectedExamMilestone = ExamSummaryBase & {
-  readonly daysUntil: number;
-  readonly maximumScore?: number;
-  readonly status: 'upcoming' | 'today' | 'recent_past' | 'past';
+  readonly daysUntil: number; readonly maximumScore?: number; readonly status: 'upcoming' | 'today' | 'recent_past' | 'past';
 };
 export type TodayExamSchedule = {
   readonly next: (ExamSummaryBase & { readonly daysToExam: number }) | null;
@@ -193,13 +176,10 @@ function witnessedProbeResults(completed: readonly PlanCandidate[]) {
 }
 
 function computeTrackBudgets(
-  recipe: SubjectTrackRecipe,
-  day: string,
-  pendingProtected: readonly PlanCandidate[],
+  recipe: SubjectTrackRecipe, day: string, pendingProtected: readonly PlanCandidate[],
   lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>,
 ) {
-  const caps = zeroTracks(),
-    floors = zeroTracks();
+  const caps = zeroTracks(), floors = zeroTracks();
   const cooldownDays = new Map<CurriculumTrack, number>();
   for (const rule of recipe.tracks) {
     if (!rule.enabled || rule.maxMinutes <= 0) continue;
@@ -223,25 +203,13 @@ function computeTrackBudgets(
 }
 
 function bundle(
-  pool: Ranked[],
-  minutes: number,
-  limit: number,
-  windows: number[],
-  trackCaps?: Readonly<TrackRecord>,
-  trackFloors?: Readonly<TrackRecord>,
-  preferredIds?: ReadonlySet<string>,
+  pool: Ranked[], minutes: number, limit: number, windows: number[],
+  trackCaps?: Readonly<TrackRecord>, trackFloors?: Readonly<TrackRecord>, preferredIds?: ReadonlySet<string>,
 ) {
   function fits(items: Ranked[], free: number[]): boolean {
     const [item, ...rest] = items;
     if (!item) return true;
-    return free.some(
-      (size, i) =>
-        size >= item.candidate.minutes &&
-        fits(
-          rest,
-          free.map((v, idx) => (idx === i ? v - item.candidate.minutes : v)),
-        ),
-    );
+    return free.some((size, i) => size >= item.candidate.minutes && fits(rest, free.map((v, idx) => (idx === i ? v - item.candidate.minutes : v))));
   }
   if (limit === 0 || !pool.length) return [];
   const groups = new Map<string, Ranked[]>();
@@ -265,13 +233,7 @@ function bundle(
           nextByTrack = { ...held.byTrack, [t]: used };
         }
         const items = [...held.items, item];
-        const baseKey =
-          windows.length === 1
-            ? `${items.length}/${total}`
-            : items
-                .map(i => i.candidate.minutes)
-                .sort((a, b) => a - b)
-                .join(',');
+        const baseKey = windows.length === 1 ? `${items.length}/${total}` : items.map(i => i.candidate.minutes).sort((a, b) => a - b).join(',');
         const key = trackCaps ? `${baseKey}|${ALL_CURRICULUM_TRACKS.map(t => nextByTrack[t]).join(',')}` : baseKey;
         const score = held.score + item.score;
         if (score <= (next.get(key)?.score ?? -Infinity) || !fits(items, windows)) continue;
@@ -333,10 +295,13 @@ export function planToday(input: TodayInput) {
     (r): r is Extract<PlanRule, { kind: 'session' }> =>
       r.kind === 'session' && r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now),
   );
-  const weekday = new Date(day).getUTCDay();
-  const resting = rules.some(
-    r => ((r.kind === 'rest' || r.kind === 'exception') && r.date === day) || (r.kind === 'rest_weekday' && r.weekday === weekday),
-  );
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  const directiveResting = Boolean(input.c5Signals?.restWeekdays?.includes(weekday));
+  const resting =
+    directiveResting ||
+    rules.some(
+      r => ((r.kind === 'rest' || r.kind === 'exception') && r.date === day) || (r.kind === 'rest_weekday' && r.weekday === weekday),
+    );
   const dailyBudgets = rules.filter((r): r is Extract<PlanRule, { kind: 'daily_budget' }> => r.kind === 'daily_budget');
   const stormActive = activeStormRule(rules, day) !== null;
   const roamActive = input.roamMode === true || rules.some(r => r.kind === 'roam' && r.date === day);
@@ -352,9 +317,12 @@ export function planToday(input: TodayInput) {
     sessions.length > 0 || dailyBudgets.length > 0 || rules.some(r => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
   const assumedMinutes =
     input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? (deepAssumed ?? presetMinutes ?? 15) : null;
+  const restDirectiveNote = directiveResting ? input.c5Signals?.restDayNotices?.[0] : undefined;
   const budgetBasis = stormActive
     ? '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。'
-    : adhocWindow
+    : directiveResting
+      ? (restDirectiveNote ? `已按你的学习规则安排今日休息：${restDirectiveNote}` : '已按你的学习规则安排今日休息，不计欠账。')
+      : adhocWindow
       ? `常规时段已过，按临时加练 ${presetMinutes} 分钟${duration?.endsWith('+') ? '以上' : ''}排程。`
       : input.constraints.budget_min !== null
         ? '本人时间预算'
@@ -616,45 +584,19 @@ export function planToday(input: TodayInput) {
     : null;
   const forecast = examForecast(exam, input.frozenExamForecast, input.now);
   return {
-    day,
-    campaign,
-    examSchedule,
-    ...(taper
-      ? {
-          examTaper: {
-            stage: taper.stage,
-            date: taper.date,
-            title: taper.title ?? null,
-            ...examTaperReviewTopics(taper, input.candidates),
-          },
-        }
-      : {}),
+    day, campaign, examSchedule,
+    ...(taper ? { examTaper: { stage: taper.stage, date: taper.date, title: taper.title ?? null, ...examTaperReviewTopics(taper, input.candidates) } } : {}),
     returning,
     reentryConstraint: reentryFirstDay
-      ? {
-          active: true as const,
-          maxExtraItems: 1,
-          maxMinutes: Math.max(8, selected[0]?.candidate.minutes ?? 0),
-          restOffered: true as const,
-          suppressedOverdueCount: 0,
-        }
+      ? { active: true as const, maxExtraItems: 1, maxMinutes: Math.max(8, selected[0]?.candidate.minutes ?? 0), restOffered: true as const, suppressedOverdueCount: 0 }
       : null,
-    overview,
-    forecast,
+    overview, forecast,
     scoreReview: campaign === 'recovery' ? reviewExamScore(exam, forecast, input.examScore, input.now) : null,
-    activeGoal,
-    protectedItems,
-    warmup,
-    items: input.reducedPressure ? [] : items,
-    manualItems: input.reducedPressure ? items : [],
-    shortlist: feasible.map(({ candidate }) => candidate.id),
-    tradeoffs,
-    actions: taper?.practice === 'none' ? [] : actions,
-    resting,
-    budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes,
-    budgetBasis,
-    assumedMinutes,
-    schoolMinutes,
+    activeGoal, protectedItems, warmup,
+    items: input.reducedPressure ? [] : items, manualItems: input.reducedPressure ? items : [],
+    shortlist: feasible.map(({ candidate }) => candidate.id), tradeoffs,
+    actions: taper?.practice === 'none' ? [] : actions, resting,
+    budgetMinutes: taper?.practice === 'none' ? 0 : budgetMinutes, budgetBasis, assumedMinutes, schoolMinutes,
     totalMinutes: reserved + (input.reducedPressure ? [] : items).reduce((n, i) => n + i.candidate.minutes, 0),
     conflicts,
   };

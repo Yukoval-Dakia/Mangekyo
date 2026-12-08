@@ -551,8 +551,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
+    const canFollowUp = session && (session.status === 'ready' || session.status === 'failed' || session.status === 'unknown');
     if (
-      !session || session.status !== 'ready' || !answer || !parentId ||
+      !canFollowUp || !answer || !parentId ||
       (!hasOverride && draft?.parentId !== parentId) || retryOperation || ui.accountConflict
     ) return Promise.resolve(false);
     return perform({

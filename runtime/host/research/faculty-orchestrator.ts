@@ -13,7 +13,7 @@ import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
 } from '../../../kernel/src/faculty-flywheel-contracts.ts';
 import {
-  createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable,
+  createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, listLiveFactRows, readAvailable,
   stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
   type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext,
   type ReadTransaction,
@@ -737,7 +737,10 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 
 export type FacultyOrchestrator = ReturnType<typeof openFacultyOrchestrator>;
 
-type StandingDirectiveRow = { readonly id: FactId; readonly rev: number; readonly directive: StandingDirective };
+type StandingDirectiveRow = {
+  readonly id: FactId; readonly rev: number; readonly directive: StandingDirective;
+  readonly source?: 'standing' | 'companion_directive';
+};
 type MandateWakeEvent = {
   readonly kind: string; readonly summary: string;
   readonly factChanges?: readonly { readonly factType: string; readonly factId: string }[];
@@ -762,11 +765,39 @@ export async function readActiveMandate(
     ? fact : undefined;
 }
 
+async function listAllLearnerDirectives(tx: ReadTransaction): Promise<StandingDirectiveRow[]> {
+  const standing = await listStandingDirectives(tx);
+  const claimRows = await listLiveFactRows(tx, { types: ['companion.claim'], order: 'changed_desc' });
+  const nowMs = Date.now();
+  const superseded = new Set<string>();
+  for (const row of claimRows) {
+    const sup = row.data && typeof row.data === 'object' ? (row.data as { supersedes?: { id?: unknown } }).supersedes?.id : undefined;
+    if (typeof sup === 'string') superseded.add(sup);
+  }
+  const seenText = new Set(standing.map(r => r.directive.text.trim()));
+  const fromCompanion: StandingDirectiveRow[] = [];
+  for (const row of claimRows) {
+    if (superseded.has(row.id) || !row.data || typeof row.data !== 'object') continue;
+    const d = row.data as Record<string, unknown>;
+    if (d.authority !== 'directive' || d.action === 'forget') continue;
+    if (d.category !== 'preference' && d.category !== 'refusal') continue;
+    if (typeof d.valid_until === 'string' && Date.parse(d.valid_until) <= nowMs) continue;
+    const text = typeof d.text === 'string' ? d.text.trim().slice(0, 800) : '';
+    if (!text || seenText.has(text)) continue;
+    seenText.add(text);
+    fromCompanion.push({
+      id: row.id, rev: row.currentRev, source: 'companion_directive',
+      directive: { text, match: { kind: 'any_delta' }, status: 'active', directivesVersion: 1, fireCount: 0 },
+    });
+  }
+  return [...standing, ...fromCompanion];
+}
+
 export function openStandingMandates(db: Db, companion: LoadedModule) {
   const host = studioHost(db);
   const command = host.boundHandler([companion], createStudioCommandHooks());
   return {
-    read: () => host.snapshot(listStandingDirectives),
+    read: () => host.snapshot(listAllLearnerDirectives),
     write(input: Record<string, unknown>, deletionWatermark: string) {
       if (input.action === 'mark_fired') throw requestError(400, '不能直接写入触发回执。');
       const requestId = clientRequest(input.requestId);

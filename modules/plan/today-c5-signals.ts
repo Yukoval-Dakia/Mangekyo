@@ -8,12 +8,14 @@ export type TodayC5Signals = {
   readonly ruleDirectives: readonly string[]; readonly rubricTopics: readonly string[];
   readonly mistakeCrystals: readonly TodayC5MistakeCrystal[]; readonly cognitionCues: readonly string[];
   readonly optimalStopMinutes: number | null; readonly fatigueDetected: boolean; readonly totalEstimatedTokens: number;
+  readonly restWeekdays?: readonly number[]; readonly restDayNotices?: readonly string[];
 };
 export type TodayC5Summary = {
   readonly totalEstimatedTokens: number; readonly carePaused: boolean; readonly refusalCount: number;
   readonly preferredFormat: 'audio' | 'reading' | 'practice' | null; readonly preferRoam: boolean;
   readonly eveningCutoffHour: number | null; readonly mistakeCrystalCount: number;
   readonly optimalStopMinutes: number | null; readonly fatigueDetected: boolean; readonly goalText: string | null;
+  readonly restWeekdays?: readonly number[];
 };
 
 const REFUSAL_PREFIX_RE = /^(?:不要再?推?|别再?推?|不想再?做?|拒绝|跳过|暂不|不推|不做|排除|屏蔽|topic\s*[:：]|主题\s*[:：])+/iu;
@@ -24,6 +26,28 @@ const FORMAT_PATTERNS: readonly [RegExp, 'audio' | 'reading' | 'practice'][] = [
 ];
 const ROAM_PREF_RE = /只听不考|漫游|不要测|不考|轻浏览|只看不测|不刷题|\broam\b/i;
 const FATIGUE_RE = /疲惫|疲劳|倦怠|注意力下降|效率下降|卡顿|走神|状态差|很累|\bfatigue\b|\btired\b|\bslump\b/i;
+const REST_INTENT_RE =
+  /(?:彻底|完全|全面|全天)?休息|休整|放假|不排(?:任何)?(?:课|学习|任务)|不(?:要|想)?(?:排课|排任务|安排学习|学习|刷题)|暂停学习|停学|\b(?:rest\s*day|no\s+study|day\s+off|off\s+day)\b/i;
+const REST_NEGATED_RE = /(?:不|别|不要|取消|解除)休息|照常(?:学习|排课)/;
+const ZH_DAY_MAP: Readonly<Record<string, number>> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+const EN_DAY_MAP: Readonly<Record<string, readonly number[]>> = {
+  sunday: [0], monday: [1], tuesday: [2], wednesday: [3], thursday: [4], friday: [5], saturday: [6], weekend: [0, 6],
+};
+
+export function parseRestWeekdays(text: string): number[] {
+  if (!REST_INTENT_RE.test(text) || REST_NEGATED_RE.test(text)) return [];
+  const days = new Set<number>();
+  for (const m of text.matchAll(/(?:周|星期|礼拜)([一二三四五六日天末])/g)) {
+    const token = m[1]!;
+    if (token === '末') { days.add(6); days.add(0); }
+    else if (token in ZH_DAY_MAP) days.add(ZH_DAY_MAP[token]!);
+  }
+  if (/双休日/.test(text)) { days.add(6); days.add(0); }
+  for (const m of text.matchAll(/\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday|weekend)s?\b/gi)) {
+    for (const d of EN_DAY_MAP[m[1]!.toLowerCase()] ?? []) days.add(d);
+  }
+  return [...days].sort((a, b) => a - b);
+}
 
 const itemsOf = (assembled: AssembledLearnerContext, id: ContextBlockId) =>
   assembled.blocks.find(b => b.id === id)?.items ?? [];
@@ -52,10 +76,20 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
   let carePaused = false;
   const refusalNotices: string[] = [];
   const refusedSet = new Set<string>();
+  const restWeekdaySet = new Set<number>();
+  const restDayNotices: string[] = [];
+  const recordRestDays = (text: string): boolean => {
+    const matched = parseRestWeekdays(text);
+    if (!matched.length) return false;
+    for (const d of matched) restWeekdaySet.add(d);
+    if (!restDayNotices.includes(text)) restDayNotices.push(text);
+    return true;
+  };
   for (const item of itemsOf(assembled, 'B0')) {
     const text = item.text.trim();
     if (!text) continue;
     if (item.sourceLabel === '关怀暂停' || text.includes('关怀暂停')) { carePaused = true; continue; }
+    if (recordRestDays(text)) continue;
     refusalNotices.push(text);
     for (const topic of extractRefusedTopics(text)) refusedSet.add(topic);
   }
@@ -68,6 +102,7 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
   for (const item of itemsOf(assembled, 'B2')) {
     const text = item.text.trim();
     if (!text) continue;
+    recordRestDays(text);
     preferredFormat ??= FORMAT_PATTERNS.find(([re]) => re.test(text))?.[1] ?? null;
     if (ROAM_PREF_RE.test(text)) preferRoam = true;
     eveningCutoffHour ??= parseEveningCutoffHour(text);
@@ -100,10 +135,11 @@ export function extractTodaySignalsFromC5(assembled: AssembledLearnerContext): T
     if (FATIGUE_RE.test(text)) fatigueDetected = true;
   }
 
+  const restWeekdays = [...restWeekdaySet].sort((a, b) => a - b);
   return {
     carePaused, refusedTopics: [...refusedSet], refusalNotices, preferredFormat, preferRoam, eveningCutoffHour,
     goalText, ruleDirectives, rubricTopics, mistakeCrystals, cognitionCues, optimalStopMinutes, fatigueDetected,
-    totalEstimatedTokens: assembled.totalEstimatedTokens,
+    totalEstimatedTokens: assembled.totalEstimatedTokens, restWeekdays, restDayNotices,
   };
 }
 
@@ -124,5 +160,6 @@ export function summarizeTodayC5Signals(signals: TodayC5Signals): TodayC5Summary
     preferRoam: signals.preferRoam, eveningCutoffHour: signals.eveningCutoffHour,
     mistakeCrystalCount: signals.mistakeCrystals.length, optimalStopMinutes: signals.optimalStopMinutes,
     fatigueDetected: signals.fatigueDetected, goalText: signals.goalText,
+    ...(signals.restWeekdays?.length ? { restWeekdays: signals.restWeekdays } : {}),
   };
 }

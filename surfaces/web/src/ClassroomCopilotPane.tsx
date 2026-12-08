@@ -259,7 +259,7 @@ export function ClassroomCopilotPane({
         <div ref={listRef} className="classroom-copilot-messages">
           {chatTurns.length === 0 && !hasPending ? (
             <p className="classroom-copilot-empty">
-              左侧讲义的任意段落、真题或交互图解都可以随时发问；告诉我哪里卡住或哪里已会，我会直接帮你重排后面的未学讲义。
+              左侧讲义的任意段落、练习题或交互图解都可以随时发问；告诉我哪里卡住或哪里已会，我会直接帮你重排后面的未学讲义。
             </p>
           ) : (
             <ol className="drawer-thread">

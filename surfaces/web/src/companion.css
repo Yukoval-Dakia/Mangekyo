@@ -12,16 +12,12 @@
   .chat-welcome p { font-size: 14px; line-height: 1.7; margin-top: 7px; color: var(--on-surface-variant); }
   .context-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--primary); }
 
-  .chat-history {
-    border-radius: var(--shape-xl); background: var(--surface-container-low); padding: 20px; display: grid; gap: 6px;
-  }
+  .chat-history { border-radius: var(--shape-xl); background: var(--surface-container-low); padding: 20px; display: grid; gap: 6px; }
   .chat-history h2 { font-size: 16px; margin-bottom: 4px; }
   .chat-history > p { color: var(--on-surface-variant); font-size: 13px; line-height: 1.6; }
   .chat-history > a {
     display: flex; align-items: center; gap: 10px; border-radius: var(--shape-md); padding: 10px 12px; font-size: 14px;
-    transition:
-      background-color var(--dur-effects-fast) var(--motion-effects-fast),
-      transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
   }
   .chat-history > a:hover { background: var(--surface-container-high); }
   .chat-history > a:active { transform: scale(0.985); }
@@ -60,10 +56,13 @@
     border-radius: var(--shape-lg-inc) var(--shape-lg-inc) var(--shape-xs) var(--shape-lg-inc);
     padding: 12px 18px; border: 0; font-size: var(--type-body); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere;
   }
-  .personal-chat .learner-message > span {
+  .personal-chat .learner-message > span,
+  .companion-drawer-user .learner-message-badge {
     display: block; font-size: var(--type-meta); color: color-mix(in srgb, var(--on-secondary-container) 76%, transparent);
     margin-bottom: 2px;
   }
+  .companion-drawer-user > p { margin: 0; }
+  .companion-turn-audio { display: flex; align-items: center; padding-top: 2px; }
 
   .companion-footnote { display: grid; gap: 8px; margin-top: 2px; max-width: var(--measure-reading, 42em); }
   .companion-footnote-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; font-size: var(--type-meta); line-height: 1.5; color: var(--on-surface-variant); }
@@ -97,10 +96,7 @@
     position: sticky; bottom: calc(14px + var(--shell-bottom-nav-h) + env(safe-area-inset-bottom)); z-index: 10;
     border: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent); border-radius: var(--shape-xl);
     background: var(--surface-container-lowest); box-shadow: var(--elevation-2); padding: 14px 18px 14px; display: grid; gap: 10px;
-    transition:
-      background-color var(--dur-effects-fast) var(--motion-effects-fast),
-      border-color var(--dur-effects-fast) var(--motion-effects-fast),
-      box-shadow var(--dur-effects-default) var(--motion-effects-default);
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), border-color var(--dur-effects-fast) var(--motion-effects-fast), box-shadow var(--dur-effects-default) var(--motion-effects-default);
   }
   .personal-chat .chat-composer:focus-within {
     background: var(--surface-container-lowest); border-color: color-mix(in srgb, var(--primary) 45%, transparent);
@@ -131,10 +127,7 @@
   .companion-icon-button {
     display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 0;
     border-radius: var(--shape-full); background: var(--surface-container); color: var(--on-surface-variant); cursor: pointer;
-    transition:
-      background-color var(--dur-effects-fast) var(--motion-effects-fast), color var(--dur-effects-fast) var(--motion-effects-fast),
-      border-radius var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast),
-      transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), color var(--dur-effects-fast) var(--motion-effects-fast), border-radius var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
   }
   .companion-icon-button:hover:not(:disabled) {
     background: var(--secondary-container); color: var(--on-secondary-container); transform: translateY(-1px);

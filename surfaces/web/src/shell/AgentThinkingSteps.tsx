@@ -34,33 +34,27 @@ export const AgentThinkingSteps = memo(function AgentThinkingSteps({ chat, progr
   chat?: unknown; progress?: string | undefined; turn?: Turn | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
-
   if (turn) {
     const trace = turn.trace ?? [];
     if (!trace.length) return null;
     return (
       <div className="agent-done">
-        <button type="button" className="agent-done-toggle" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+        <button type="button" className="agent-done-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
           <span>已参考 {trace.length} 步过程</span>
-          <svg
-            width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
-            style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 160ms ease' }}
-          >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+            strokeLinejoin="round" aria-hidden="true" style={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 160ms ease' }}>
             <path d="m6 9 6 6 6-6" />
           </svg>
         </button>
         {expanded && (
-          <div className="agent-done-body">
-            <ol className="agent-steps agent-steps--done" aria-label="本轮处理步骤">
-              {trace.map((step, i) => (
-                <li className="agent-step agent-step--done" key={i}>
-                  <span className="agent-step-icon" aria-hidden="true">✓</span>
-                  <span className="agent-step-copy"><strong>{humanizeAgentStepLabel(step, '已核对相关学习资料')}</strong></span>
-                </li>
-              ))}
-            </ol>
-          </div>
+          <div className="agent-done-body"><ol className="agent-steps agent-steps--done" aria-label="本轮处理步骤">
+            {trace.map((step, i) => (
+              <li className="agent-step agent-step--done" key={i}>
+                <span className="agent-step-icon" aria-hidden="true">✓</span>
+                <span className="agent-step-copy"><strong>{humanizeAgentStepLabel(step, '已核对相关学习资料')}</strong></span>
+              </li>
+            ))}
+          </ol></div>
         )}
       </div>
     );
@@ -118,10 +112,7 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
   const resolved = useMemo(() => resolveTurnCitations(turn), [turn]);
   const basisItems: readonly TurnBasisChip[] = resolved.cited.length > 0 ? resolved.cited : resolved.all;
   const allItems = resolved.cited.length > 0 ? [...resolved.cited, ...resolved.background] : resolved.all;
-  const rationale = useMemo(
-    () => turn.reads.reduce((acc, item) => acc.replaceAll(item.id, item.title), turn.rationale).trim(),
-    [turn.reads, turn.rationale],
-  );
+  const rationale = useMemo(() => turn.reads.reduce((acc, item) => acc.replaceAll(item.id, item.title), turn.rationale).trim(), [turn.reads, turn.rationale]);
 
   useEffect(() => {
     if (!open) return;
@@ -145,10 +136,7 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
 
   function inspectChip(key: string) {
     if (open && selectedKey === key) setOpen(false);
-    else {
-      setSelectedKey(key);
-      setOpen(true);
-    }
+    else { setSelectedKey(key); setOpen(true); }
   }
 
   return (
@@ -166,16 +154,16 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
               </span>
             ))}
             {basisItems.length > previewChips.length && (
-              <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+              <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen(v => !v)}>
                 等 {basisItems.length} 项
               </button>
             )}
-            <button type="button" className="companion-footnote-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            <button type="button" className="companion-footnote-more" aria-expanded={open} onClick={() => setOpen(v => !v)}>
               {open ? '收起' : '详情'}
             </button>
           </>
         ) : (
-          <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen(v => !v)}>
             {trace.length > 0 ? `已参考 ${trace.length} 步过程 · 依据与详情` : '本轮依据与详情'}
           </button>
         )}
@@ -185,7 +173,7 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
         <div className="companion-footnote-panel" role="region" aria-label="本轮依据原位预览">
           {allItems.length > 1 && (
             <div className="companion-footnote-tabs" role="list" aria-label="参考来源">
-              {allItems.map((chip) => (
+              {allItems.map(chip => (
                 <button key={chip.key} type="button" className="m3-cite" aria-pressed={activeItem?.key === chip.key} onClick={() => setSelectedKey(chip.key)}>
                   {chip.badge} · {chip.label}
                 </button>
@@ -196,18 +184,12 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
             <div className="companion-footnote-preview">
               <div className="companion-footnote-preview-head">
                 <strong>{activeItem.badge} · {activeItem.label}</strong>
-                <button
-                  type="button" className="companion-footnote-jump"
-                  onClick={() => openReferenceWorkslot({
-                    id: activeItem.id,
-                    title: `${activeItem.badge} · ${activeItem.label}`,
-                    returnAnchor: { route: window.location.pathname + window.location.search + window.location.hash, scrollY: window.scrollY },
-                  })}
-                >
-                  工作位查看
-                </button>
+                <button type="button" className="companion-footnote-jump" onClick={() => openReferenceWorkslot({
+                  id: activeItem.id, title: `${activeItem.badge} · ${activeItem.label}`,
+                  returnAnchor: { route: window.location.pathname + window.location.search + window.location.hash, scrollY: window.scrollY },
+                })}>工作位查看</button>
                 {activeItem.href && (
-                  <a href={activeItem.href} className="companion-footnote-jump" onClick={(e) => { if (onNavigate) handleInternalLinkClick(e, activeItem.href!, onNavigate, false); }}>
+                  <a href={activeItem.href} className="companion-footnote-jump" onClick={e => { if (onNavigate) handleInternalLinkClick(e, activeItem.href!, onNavigate, false); }}>
                     打开原件 ↗
                   </a>
                 )}
@@ -218,14 +200,11 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
           {rationale && <p className="companion-footnote-rationale">{rationale}</p>}
           {trace.length > 0 && (
             <ol className="companion-footnote-trace" aria-label="本轮处理步骤">
-              {trace.map((step, i) => <li key={i}>{step}</li>)}
+              {trace.map((step, i) => <li key={i}>{humanizeAgentStepLabel(step, '已核对相关学习资料')}</li>)}
             </ol>
           )}
           {(modelName || extra) && (
-            <div className="companion-footnote-meta">
-              {modelName && <span>模型：{modelName}</span>}
-              {extra}
-            </div>
+            <div className="companion-footnote-meta">{modelName && <span>模型：{modelName}</span>}{extra}</div>
           )}
         </div>
       )}

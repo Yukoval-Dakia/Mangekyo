@@ -23,9 +23,7 @@
   }
   .classroom-ready-card, .classroom-course-card {
     display: grid; grid-template-rows: auto auto 1fr auto; gap: 10px; min-width: 0; align-content: start;
-    transition: border-color var(--dur-effects-fast) var(--motion-effects-fast),
-      box-shadow var(--dur-effects-default) var(--motion-effects-default),
-      transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
+    transition: border-color var(--dur-effects-fast) var(--motion-effects-fast), box-shadow var(--dur-effects-default) var(--motion-effects-default), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
   }
   .classroom-ready-card {
     border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--outline-variant));
@@ -197,9 +195,8 @@
   .classroom-outline-rail, .classroom-copilot-pane { position: sticky; top: calc(var(--top-bar-height) + 8px); min-width: 0; }
   .classroom-outline-rail {
     z-index: 10; display: grid; gap: 8px; padding: 10px 14px; border-radius: var(--shape-lg); max-width: 100%; overflow: hidden;
-    background: color-mix(in srgb, var(--surface-container-low) 92%, transparent);
-    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-    border: 1px solid color-mix(in srgb, var(--outline-variant) 70%, transparent);
+    background: var(--surface-container-low); box-shadow: var(--elevation-1);
+    border: 1px solid color-mix(in srgb, var(--outline-variant) 85%, transparent);
   }
   .classroom-outline-meta {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0;
@@ -259,10 +256,7 @@
   .classroom-choice-btn {
     text-align: left; padding: 12px 16px; border-radius: var(--shape-lg); border: 1px solid var(--outline-variant);
     background: var(--surface-container-low); color: var(--on-surface); cursor: pointer;
-    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast),
-      border-color var(--dur-effects-fast) var(--motion-effects-fast),
-      box-shadow var(--dur-effects-default) var(--motion-effects-default),
-      transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
+    transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), border-color var(--dur-effects-fast) var(--motion-effects-fast), box-shadow var(--dur-effects-default) var(--motion-effects-default), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
   }
   .classroom-choice-btn:hover:not(:disabled) {
     background: var(--surface-container); transform: translateY(-1px); box-shadow: var(--elevation-1);

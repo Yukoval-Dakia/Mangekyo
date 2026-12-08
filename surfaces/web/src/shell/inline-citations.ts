@@ -1,9 +1,11 @@
 import type { Turn, TurnWorkspaceWitness } from '../api';
 import { isUlid } from '../shared/safe-values';
 
-const CITE_PATTERN = /\[\[cite:([0-9A-HJKMNP-TV-Z]{26})\]\]/g;
+const CITE_PATTERN = /\[\[\s*cite\s*:([0-9A-HJKMNP-TV-Z]{26})\s*\]\]/gi;
+const ANY_CITE_PATTERN = /\[\[\s*cite\s*:([^\]]*)\]\]/gi;
+const EMPTY_FOOTNOTE_PATTERN = /\[\^\s*\]/g;
 const CODE_SPLIT_PATTERN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
-const PENDING_CITE_TAIL = /\[\[?\s*(?:c(?:i(?:t(?:e(?::[0-9A-HJKMNP-TV-Z]{0,26}\]?)?)?)?)?)?$/;
+const PENDING_CITE_TAIL = /\[\[?\s*(?:c(?:i(?:t(?:e(?:\s*(?::[^\]\r\n]{0,64}\]?)?)?)?)?)?)?$/i;
 
 const SKIP_WITNESS_TYPES = new Set([
   'activity.studyTurn', 'companion.researchSettings', 'companion.researchRequest',
@@ -116,11 +118,12 @@ export const stripPendingCiteTail = (text: string): string =>
   mapOutsideCode(text, (part) => part.replace(PENDING_CITE_TAIL, ''));
 
 export const stripCitationsText = (text: string): string =>
-  mapOutsideCode(text, (part) => part.replace(CITE_PATTERN, '').replace(PENDING_CITE_TAIL, ''));
+  mapOutsideCode(text, (part) => part.replace(ANY_CITE_PATTERN, '').replace(EMPTY_FOOTNOTE_PATTERN, '').replace(PENDING_CITE_TAIL, ''));
 
 export function transformCitationsToMarkdown(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
   return mapOutsideCode(text, (part) =>
-    part.replace(PENDING_CITE_TAIL, '').replace(CITE_PATTERN, (_whole, id: string) => {
+    part.replace(PENDING_CITE_TAIL, '').replace(EMPTY_FOOTNOTE_PATTERN, '').replace(ANY_CITE_PATTERN, (_whole, rawId: string) => {
+      const id = rawId.trim();
       const entry = citations?.get(id);
       return entry ? `[${entry.index}](#mk-cite-${id})` : '';
     }),

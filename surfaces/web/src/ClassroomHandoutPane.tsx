@@ -12,10 +12,15 @@ import { DignityPivotBar, SlipMisconceptionMicroProbe } from './workbook-v2/Dign
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
-const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待讲', presented: '已呈现 · 冻结', answered: '已作答 · 冻结', skipped: '已跳过',
-};
-const KIND_LABEL: Record<HandoutBlock['kind'], string> = { explanation: '讲解', question: '真题', artifact: '交互图解' };
+const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待学', presented: '已学', answered: '已作答', skipped: '已跳过' };
 const ASK_LABEL: Record<HandoutBlock['kind'], string> = { question: '就此题追问', artifact: '就此交互追问', explanation: '就此段追问' };
+function blockKindLabel(block: HandoutBlock): string {
+  if (block.kind === 'explanation') return '讲解';
+  if (block.kind === 'artifact') return '交互图解';
+  if (block.questionRef.source === 'iqdb') return '题库真题';
+  if (block.questionRef.source === 'work') return '原卷题';
+  return '随堂检验';
+}
 const VERDICT_LABEL: Record<string, { label: string; tone: 'sage' | 'amber' | 'neutral' }> = {
   correct: { label: '答对了', tone: 'sage' },
   incorrect: { label: '有偏差', tone: 'amber' },
@@ -54,10 +59,10 @@ function HandoutQuestionBody({ block, archived, draft, busy, disabled, onDraftCh
               ))}
             </div>
           ) : (
-            <textarea rows={3} maxLength={4000} value={draft} placeholder="在这里原位写下你的思路或答案，提交后写入正式学习记录…" onChange={e => onDraftChange(e.target.value)} />
+            <textarea rows={3} maxLength={4000} value={draft} placeholder="写下你的思路或答案，提交后会记入学习记录…" onChange={e => onDraftChange(e.target.value)} />
           )}
           <div className="classroom-question-submit-row">
-            <Button variant="filled" size="sm" loading={busy} disabled={disabled} onClick={onSubmit}>原位提交作答</Button>
+            <Button variant="filled" size="sm" loading={busy} disabled={disabled} onClick={onSubmit}>提交作答</Button>
           </div>
         </div>
       ) : block.answerState ? (
@@ -112,30 +117,20 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
   const flushBridgeState = useCallback(async (blockId?: string) => {
     for (const id of blockId ? [blockId] : [...pendingBridgeRef.current.keys()]) {
       const timer = bridgeTimersRef.current.get(id);
-      if (timer) {
-        clearTimeout(timer);
-        bridgeTimersRef.current.delete(id);
-      }
+      if (timer) { clearTimeout(timer); bridgeTimersRef.current.delete(id); }
       const patch = pendingBridgeRef.current.get(id);
       if (!patch) continue;
       pendingBridgeRef.current.delete(id);
       if (archived) continue;
-      try {
-        onRoomUpdated(await saveHandoutBlockState(room.id, id, patch));
-      } catch { /* non-blocking background sync */ }
+      try { onRoomUpdated(await saveHandoutBlockState(room.id, id, patch)); } catch { /* non-blocking background sync */ }
     }
-  }, [archived, onRoomUpdated, room.id],
-  );
+  }, [archived, onRoomUpdated, room.id]);
 
   useEffect(() => () => void flushBridgeState(), [flushBridgeState]);
   useEffect(() => {
     let active = true;
-    void loadFaultPatterns().then(res => {
-      if (active) setFaultPatterns(res.patterns);
-    }).catch(() => {});
-    return () => {
-      active = false;
-    };
+    void loadFaultPatterns().then(res => { if (active) setFaultPatterns(res.patterns); }).catch(() => {});
+    return () => { active = false; };
   }, [room.id]);
 
   const patternByConcept = useMemo(() => new Map(faultPatterns.map(p => [p.conceptId, p])), [faultPatterns]);
@@ -159,11 +154,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
     await runBlockAction(block.id, async () => {
       await flushBridgeState();
       onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
-      return `「${block.title}」已原位提交并记入正式学习记录。`;
-    }, '提交作答失败，请重试。',
-      );
-  }, [draftAnswers, flushBridgeState, onRoomUpdated, room.id, runBlockAction],
-  );
+      return `「${block.title}」已提交并记入学习记录。`;
+    }, '提交作答失败，请重试。');
+  }, [draftAnswers, flushBridgeState, onRoomUpdated, room.id, runBlockAction]);
 
   const handleBridgeState = useCallback((blockId: string, patch: Readonly<Record<string, unknown>>) => {
     if (archived) return;
@@ -171,44 +164,31 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
     setLocalBridgeStates(prev => ({ ...prev, [blockId]: { ...(prev[blockId] ?? {}), ...patch } }));
     const existing = bridgeTimersRef.current.get(blockId);
     if (existing) clearTimeout(existing);
-    bridgeTimersRef.current.set(blockId, setTimeout(() => void flushBridgeState(blockId), 300),
-      );
-  }, [archived, flushBridgeState],
-  );
+    bridgeTimersRef.current.set(blockId, setTimeout(() => void flushBridgeState(blockId), 300));
+  }, [archived, flushBridgeState]);
 
   const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
     if (receipt.classroom) onRoomUpdated(receipt.classroom);
     setDistilledLinks(prev => ({ ...prev, [block.id]: receipt.href }));
-    return `「${block.title}」已一键沉淀进你的个人活教材。`;
-  }, '沉淀进教材失败，请重试。',
-      ), [onRoomUpdated, room.id, runBlockAction],
-  );
+    return `「${block.title}」已收进你的个人活教材。`;
+  }, '沉淀进教材失败，请重试。'), [onRoomUpdated, room.id, runBlockAction]);
 
   const handleSkipUnpresented = useCallback((block: HandoutBlock) => {
     if (archived || block.status !== 'unpresented') return Promise.resolve();
     return runBlockAction(block.id, async () => {
       onRoomUpdated(await patchClassroomHandout(room.id, room.rev, [{ op: 'skip', targetBlockId: block.id }]));
-    }, '无法跳过该讲义块。',
-      );
-  }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction],
-  );
+    }, '无法跳过该讲义块。');
+  }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
-  const activeExplanationId = useMemo(() => {
-    const focused = handout.blocks.find(b => b.id === focusedBlockId && b.kind === 'explanation' && b.status !== 'skipped');
-    if (focused) return focused.id;
-    const nextUnpresented = handout.blocks.find(b => b.kind === 'explanation' && b.status === 'unpresented');
-    if (nextUnpresented) return nextUnpresented.id;
-    return [...handout.blocks].reverse().find(b => b.kind === 'explanation' && b.status !== 'skipped')?.id ?? null;
-  }, [handout.blocks, focusedBlockId]);
 
   return (
     <section className="classroom-handout-pane" aria-label="活讲义主体">
       <nav className="classroom-outline-rail" aria-label="讲义大纲">
         <div className="classroom-outline-meta">
-          <strong>活讲义 · 第 {handout.rev} 版</strong>
-          <span>{doneCount}/{handout.blocks.length} 块已学{archived ? ' · 已归档冻结' : ''}</span>
+          <strong>本课讲义</strong>
+          <span>{doneCount}/{handout.blocks.length} 块已学{archived ? ' · 已归档' : ''}</span>
         </div>
         <div
           ref={outlineChipsRef}
@@ -224,7 +204,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 document.getElementById(`handout-block-${blk.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
               }}
             >
-              <span>{i + 1}. {blk.title}</span><small>{KIND_LABEL[blk.kind]}</small>
+              <span>{i + 1}. {blk.title}</span><small>{blockKindLabel(blk)}</small>
             </button>
           ))}
         </div>
@@ -232,7 +212,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
 
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
       {archived && (
-        <Banner tone="sage">本课已收课归档：讲义版本、题干快照、作答与交互状态均已严格冻结，后续题库或教材修订不会改动本课回放。</Banner>
+        <Banner tone="sage">本课已收课归档：本课讲义、作答与交互记录均已保留，后续修订不会改动此次回放。</Banner>
       )}
 
       <ol className="classroom-handout-blocks">
@@ -242,10 +222,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
           const distillHref = distilledLinks[block.id] ?? (block.kind !== 'question' && block.distilledToPageId ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
           const blockConceptId = block.kind === 'explanation' ? block.conceptId : block.kind === 'question' ? block.snapshot.conceptId : undefined;
           const matchedPattern = blockConceptId ? patternByConcept.get(blockConceptId) : faultPatterns[0];
-          const showPivotBar = !archived && block.status !== 'skipped' && (
-            (block.kind === 'question' && block.status !== 'answered') ||
-            (block.kind === 'explanation' && block.id === activeExplanationId)
-          );
+          const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
           const showMicroProbe = block.kind === 'question' && Boolean(
             block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
           );
@@ -259,7 +236,7 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 <header className="classroom-block-head">
                   <div className="classroom-block-title-row"><span className="classroom-block-index">{index + 1}</span><h3>{block.title}</h3></div>
                   <div className="classroom-block-badges">
-                    <Chip tone="neutral">{KIND_LABEL[block.kind]}</Chip>
+                    <Chip tone="neutral">{blockKindLabel(block)}</Chip>
                     <Chip tone={block.status === 'answered' ? 'sage' : isAiUpdated ? 'amber' : 'neutral'}>{isAiUpdated ? 'AI 刚刚更新' : STATUS_LABEL[block.status]}</Chip>
                   </div>
                 </header>
@@ -281,25 +258,16 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 )}
                 {showMicroProbe && block.kind === 'question' && block.answerState && (
                   <SlipMisconceptionMicroProbe
-                    itemId={block.id}
-                    conceptId={block.snapshot.conceptId}
-                    title={block.title}
-                    prompt={block.snapshot.prompt.slice(0, 180)}
-                    verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
-                    tenSecondCheck={matchedPattern?.anchor.tenSecondCheck}
-                    mistakeSummary={block.answerState.explanation}
+                    itemId={block.id} conceptId={block.snapshot.conceptId} title={block.title}
+                    prompt={block.snapshot.prompt.slice(0, 180)} verdict={block.answerState.result === 'partial' ? 'partial' : 'incorrect'}
+                    tenSecondCheck={matchedPattern?.anchor.tenSecondCheck} mistakeSummary={block.answerState.explanation}
                     onRequestConceptSurgery={surgeryPrompt => onFocusBlock(block, surgeryPrompt)}
                   />
                 )}
-                {showPivotBar && (block.kind === 'question' || block.kind === 'explanation') && (
+                {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar
-                    context="classroom"
-                    compact
-                    itemId={block.id}
-                    title={block.title}
-                    prompt={block.kind === 'question' ? block.snapshot.prompt : block.markdown.slice(0, 220)}
-                    draft={block.kind === 'question' ? draftAnswers[block.id] : undefined}
-                    disabled={busyBlockId !== null}
+                    context="classroom" compact itemId={block.id} title={block.title}
+                    prompt={block.snapshot.prompt} draft={draftAnswers[block.id]} disabled={busyBlockId !== null}
                     onDefer={() => {
                       if (block.status === 'unpresented') void handleSkipUnpresented(block);
                       else {
@@ -328,9 +296,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                     <Button variant="text" size="sm" onClick={() => onFocusBlock(block)}>{ASK_LABEL[block.kind]}</Button>
                   )}
                   {distillHref ? (
-                    <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>已沉淀 · 查看教材</Button>
+                    <Button variant="tonal" size="sm" href={distillHref} icon={<Icon name="document" />}>已收进 · 查看教材</Button>
                   ) : (
-                    <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null} onClick={() => void handleDistill(block)}>沉淀进我的教材</Button>
+                    <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null} onClick={() => void handleDistill(block)}>收进教材</Button>
                   )}
                   {!archived && block.status === 'unpresented' && (
                     <Button variant="text" size="sm" disabled={busyBlockId !== null} onClick={() => void handleSkipUnpresented(block)}>已掌握 · 跳过</Button>

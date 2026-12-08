@@ -5,7 +5,10 @@ import { Banner, Button, Chip, SurfaceCard, showUndoToast, type ChipTone } from 
 import { useResource } from '../workspace';
 
 type ResearchState = { enabled: boolean; pace: string; jitPrep: boolean };
-type DirectiveRow = { id: string; rev: number; directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number } };
+type DirectiveRow = {
+  id: string; rev: number; source?: 'standing' | 'companion_directive';
+  directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number };
+};
 type PlaybookEntry = {
   id: string; rev: number; status: string; triggerWhen: readonly string[]; actionHow: readonly string[];
   governance: { sticky?: true; learnerPin?: boolean };
@@ -124,6 +127,14 @@ export function FacultyDeskCard() {
 
       <DeskSection label="长期嘱托" count={directiveRows.length} empty="暂无长期嘱托。" foot="直接对同伴说即可新增嘱托（如：下次考前帮我盯紧受力分析错题）。">
         {directiveRows.map(row => {
+          if (row.source === 'companion_directive') {
+            return (
+              <DeskRow
+                key={row.id} title={row.directive.text} sub="来自同伴对话 · 生效中"
+                actions={<Button size="sm" variant="text" href="/me?section=memory">在记忆中管理</Button>}
+              />
+            );
+          }
           const on = row.directive.status === 'active';
           const act = (action: 'pause' | 'resume' | 'cancel', done: string) =>
             offlinePost(

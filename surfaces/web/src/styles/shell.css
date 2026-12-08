@@ -90,9 +90,8 @@
 .shell-body { min-width: 0; display: flex; flex-direction: column; min-height: 100dvh; }
 .app-top-bar {
   position: sticky; top: 0; z-index: 15; min-height: var(--top-bar-height); padding: 10px var(--page-pad-x); display: flex;
-  align-items: center; justify-content: space-between; gap: 12px; background: color-mix(in srgb, var(--surface) 84%, transparent);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 35%, transparent);
+  align-items: center; justify-content: space-between; gap: 12px; background: var(--surface);
+  border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent);
   transition:
     background-color var(--dur-effects-default) var(--motion-effects-default),
     border-color var(--dur-effects-default) var(--motion-effects-default);

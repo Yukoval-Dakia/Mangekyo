@@ -47,10 +47,24 @@ const TOOL_OR_JOB_LABELS: Readonly<Record<string, string>> = {
   read_context: '正在回顾相关学习记录',
   find_tools: '正在准备所需资料',
   open_result: '正在查阅具体材料',
+  open_tool_result: '正在查阅具体材料',
+  search_learning: '正在检索学习记录',
+  open_learning: '正在查阅学习记录',
+  query_learner_model: '正在核对学习掌握状态',
   run_calculation: '正在验算关键步骤',
   python: '正在验算关键步骤',
   exa_search: '正在检索参考资料',
+  'exa-search': '正在检索参考资料',
   save_belief: '正在记录学习要点',
+  save_page: '正在整理活教材内容',
+  save_question: '正在保存题目记录',
+  save_edge: '正在关联相关概念',
+  manage_activity: '正在更新学习活动',
+  mount_artifact: '正在生成交互图解',
+  edit_handout_blocks: '正在调整后续讲义',
+  call_discovered_tool: '正在调用扩展资料工具',
+  read_skill: '正在调用教学策略',
+  read_skill_resource: '正在参考教学细则',
   read_workspace: '正在查阅相关材料',
   search_workspace: '正在检索学习资料',
 };
@@ -71,12 +85,22 @@ export const attemptVerdictLabel = (verdict: string | null | undefined) => label
 export const recordKindLabel = (kind: string | null | undefined) => labelFor(kind, RECORD_KIND_LABELS, '记录');
 export const relationLabel = (relation: string | null | undefined) => labelFor(relation, RELATION_LABELS, '关联');
 
+const EMBEDDED_JSON_RE = /\{[\s\S]*\}/;
+const TOOL_PREFIX_RE = /^([a-z0-9_.-]+)\s*(?:[:：(\s]|$)/i;
+
 /** 将内部工具 slug、ULID 或 JSON 文本清洗为学习者可读的一句话中文。 */
 export function humanizeAgentStepLabel(raw: string | null | undefined, fallback = '同伴正在处理…'): string {
   const trimmed = raw?.trim();
   if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) return fallback;
   const direct = TOOL_OR_JOB_LABELS[trimmed.toLowerCase()];
   if (direct) return direct;
+  if (EMBEDDED_JSON_RE.test(trimmed)) {
+    const prefix = TOOL_PREFIX_RE.exec(trimmed)?.[1]?.toLowerCase();
+    if (prefix && TOOL_OR_JOB_LABELS[prefix]) return TOOL_OR_JOB_LABELS[prefix]!;
+    const withoutJson = trimmed.replace(EMBEDDED_JSON_RE, '').replace(/[:：,\s·•-]+$/, '').trim();
+    if (!withoutJson) return fallback;
+    return TOOL_OR_JOB_LABELS[withoutJson.toLowerCase()] ?? (containsNonAscii(withoutJson) && !INTERNAL_SLUG_RE.test(withoutJson) ? withoutJson : fallback);
+  }
   const cleaned = trimmed.replace(ULID_TOKEN_RE, '').replace(/\s*[·•-]\s*$/, '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return fallback;
   const mapped = TOOL_OR_JOB_LABELS[cleaned.toLowerCase()];
