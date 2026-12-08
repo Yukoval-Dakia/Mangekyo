@@ -70,8 +70,13 @@ export type PlanRulePayload = {
 };
 export type StoredRule = { id: string; rev: number; data: PlanRulePayload };
 export type TodayPlanItem = { candidate: TodayCandidate; why: string[]; actions: RuleAction[] };
-export type TodayRoamMode = { readonly active: boolean; readonly source: 'rule' | 'query' | 'none'; readonly suggested: boolean; readonly badge: string | null };
-export type TodaySchoolStorm = { readonly kind: 'storm'; readonly date: string; readonly until: string; readonly note: string; readonly severity: 'overload' | 'missed_class' };
+export type TodayRoamMode = {
+  readonly active: boolean; readonly source: 'rule' | 'query' | 'none'; readonly suggested: boolean; readonly badge: string | null;
+};
+export type TodaySchoolStorm = {
+  readonly kind: 'storm'; readonly date: string; readonly until: string;
+  readonly note: string; readonly severity: 'overload' | 'missed_class';
+};
 export type TodaySignOffCard = { readonly visible: boolean; readonly line1: string; readonly line2: string };
 export type TodayPreClassHook = {
   readonly durationSec: 90;
@@ -80,11 +85,6 @@ export type TodayPreClassHook = {
   readonly bullets: readonly { readonly kind: 'turning_point' | 'trap'; readonly text: string }[];
 };
 export type TodayHomeworkTriageState = { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
-export type TodayHomeworkTriageResponse = {
-  readonly topic: string;
-  readonly writeOffSummary: string;
-  readonly unstuckTrigger: { readonly sentence: string; readonly spoilerProtected: true; readonly companionPrompt: string };
-};
 export type TodayStormResponse = { readonly summary: string };
 export type PocketCheatSheetData = {
   readonly title: string;
@@ -121,7 +121,10 @@ export type TodayPlanV2 = {
   homeworkTriage?: TodayHomeworkTriageState;
   manualItems?: TodayPlanItem[];
   assumedMinutes?: number | null;
-  postExamAutopsy?: { state: 'none' | 'window' | 'archived'; originalHref: string | null; windowEndsAt: string | null; correction: { title: string; href: string } | null } | null;
+  postExamAutopsy?: {
+    state: 'none' | 'window' | 'archived'; originalHref: string | null;
+    windowEndsAt: string | null; correction: { title: string; href: string } | null;
+  } | null;
   reentryConstraint?: { active: boolean; maxExtraItems: number; maxMinutes: number; restOffered: boolean } | null;
   totalMinutes: number;
   budgetMinutes: number;
@@ -143,7 +146,9 @@ export type TodaySurfaceProps = {
 };
 
 export type ScheduledEntry = TodayPlanItem & { isProtected: boolean };
-export type ActiveRoom = { id: string; topic: string; activeStepTitle?: string; handoutReady?: boolean; blockCount?: number; preparedByJobId?: string };
+export type ActiveRoom = {
+  id: string; topic: string; activeStepTitle?: string; handoutReady?: boolean; blockCount?: number; preparedByJobId?: string;
+};
 
 export const isConceptCandidate = (c: TodayCandidate) => c.id.startsWith('concept:') && c.open?.kind === 'activity';
 export const conceptRecordHref = (c: TodayCandidate) => '/materials/records/' + encodeURIComponent(c.open!.id);

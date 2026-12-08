@@ -9,11 +9,12 @@ import {
 import { isTemporalLane, type TemporalLane } from './lanes.ts';
 import { isOpaqueUlid, validateExecutionRef, validateTaskQueue } from './ref.ts';
 
+export { reportActivityProgress, withActivityProgressPulse } from './activity-heartbeat.ts';
 export { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 export type { CoordinatorDecision, CoordinatorRequest } from './coordinator.ts';
 export {
   FACULTY_CHILD_JOB_KIND, FACULTY_WAKE_EVENT_KINDS, facultyOrchestratorWorkflowId,
-  isFacultyWakeEventKind, isFacultyWakeHint,
+  isFacultyWakeEventKind, isFacultyWakeHint, planFacultyCruiseStep,
   type FacultyCruiseDecision, type FacultyOrchestratorRequest, type FacultyWakeEventKind, type FacultyWakeHint,
 } from './faculty-orchestrator.ts';
 export {
@@ -42,33 +43,19 @@ export function capabilityTaskQueue(taskQueue: string, capability: string): stri
 }
 
 async function signalWithStartSingleton(
-  client: Client,
-  workflowType: string,
-  workflowId: string,
-  taskQueue: string,
-  args: readonly unknown[],
-  signal: string,
-  signalArgs: readonly unknown[],
+  client: Client, workflowType: string, workflowId: string, taskQueue: string,
+  args: readonly unknown[], signal: string, signalArgs: readonly unknown[],
 ): Promise<string> {
   validateTaskQueue(taskQueue);
   await client.workflow.signalWithStart(workflowType, {
-    workflowId,
-    taskQueue,
-    args: [...args],
-    signal,
-    signalArgs: [...signalArgs],
+    workflowId, taskQueue, args: [...args], signal, signalArgs: [...signalArgs],
     workflowIdConflictPolicy: WorkflowIdConflictPolicy.USE_EXISTING,
     workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
   });
   return workflowId;
 }
 
-export function startOrWakeCoordinator(
-  client: Client,
-  coordinatorRef: string,
-  wakeRef: string,
-  config: WorkConfig,
-): Promise<string> {
+export function startOrWakeCoordinator(client: Client, coordinatorRef: string, wakeRef: string, config: WorkConfig): Promise<string> {
   if (!isCoordinatorRef(coordinatorRef)) throw new TypeError('Invalid Temporal coordinator reference');
   if (!isOpaqueUlid(wakeRef)) throw new TypeError('Invalid Temporal wake reference');
   return signalWithStartSingleton(
@@ -79,36 +66,26 @@ export function startOrWakeCoordinator(
 
 /** Idempotent per-learner orchestrator startup: signalWithStart funnels repeated boots/wakes into one run. */
 export function startOrWakeFacultyOrchestrator(
-  client: Client,
-  orchestratorRef: string,
-  wakeRef: string,
-  config: FacultyWorkConfig,
-  wakeHint?: FacultyWakeHintInput,
+  client: Client, orchestratorRef: string, wakeRef: string, config: FacultyWorkConfig, wakeHint?: FacultyWakeHintInput,
 ): Promise<string> {
   if (!isFacultyOrchestratorRef(orchestratorRef)) throw new TypeError('Invalid faculty orchestrator reference');
   if (!isOpaqueUlid(wakeRef)) throw new TypeError('Invalid faculty wake reference');
   if (wakeHint !== undefined && !isFacultyWakeHint(wakeHint)) throw new TypeError('Invalid faculty wake hint');
   return signalWithStartSingleton(
     client, facultyOrchestratorWorkflowType, facultyOrchestratorWorkflowId(orchestratorRef),
-    config.taskQueue, [{ orchestratorRef }], facultyWakeSignal,
-    wakeHint === undefined ? [wakeRef] : [wakeRef, wakeHint],
+    config.taskQueue, [{ orchestratorRef }], facultyWakeSignal, wakeHint === undefined ? [wakeRef] : [wakeRef, wakeHint],
   );
 }
 
 async function startWorkflowOnce(
-  client: Client,
-  workflowType: 'mangekyoWork' | 'mangekyoLaneWork',
-  executionRef: string,
-  args: readonly unknown[],
-  config: WorkConfig,
+  client: Client, workflowType: 'mangekyoWork' | 'mangekyoLaneWork', executionRef: string,
+  args: readonly unknown[], config: WorkConfig,
 ): Promise<string> {
   validateExecutionRef(executionRef);
   validateTaskQueue(config.taskQueue);
   try {
     await client.workflow.start(workflowType, {
-      args: [...args],
-      taskQueue: config.taskQueue,
-      workflowId: executionRef,
+      args: [...args], taskQueue: config.taskQueue, workflowId: executionRef,
       workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
       workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
     });
@@ -122,12 +99,7 @@ export function startWork(client: Client, executionRef: string, config: WorkConf
   return startWorkflowOnce(client, 'mangekyoWork', executionRef, [executionRef], config);
 }
 
-export function startLaneWork(
-  client: Client,
-  executionRef: string,
-  lane: TemporalLane,
-  config: WorkConfig,
-): Promise<string> {
+export function startLaneWork(client: Client, executionRef: string, lane: TemporalLane, config: WorkConfig): Promise<string> {
   if (!isTemporalLane(lane)) throw new TypeError('Invalid Temporal lane');
   return startWorkflowOnce(client, 'mangekyoLaneWork', executionRef, [executionRef, lane], config);
 }
@@ -136,19 +108,11 @@ export async function describeWork(client: Client, executionRef: string) {
   validateExecutionRef(executionRef);
   const execution = await client.workflow.getHandle(executionRef).describe();
   return {
-    workflowId: executionRef,
-    runId: execution.runId,
-    status: execution.status.name,
-    taskQueue: execution.taskQueue,
-    startTime: execution.startTime,
-    closeTime: execution.closeTime,
+    workflowId: executionRef, runId: execution.runId, status: execution.status.name, taskQueue: execution.taskQueue,
+    startTime: execution.startTime, closeTime: execution.closeTime,
     versioningInfo: execution.raw.workflowExecutionInfo?.versioningInfo,
-    pendingActivities: execution.raw.pendingActivities?.map((activity) => ({
-      activityId: activity.activityId,
-      state: activity.state,
-      attempt: activity.attempt,
-      lastHeartbeatTime: activity.lastHeartbeatTime,
-      lastWorkerIdentity: activity.lastWorkerIdentity,
+    pendingActivities: execution.raw.pendingActivities?.map(({ activityId, state, attempt, lastHeartbeatTime, lastWorkerIdentity }) => ({
+      activityId, state, attempt, lastHeartbeatTime, lastWorkerIdentity,
     })),
   };
 }

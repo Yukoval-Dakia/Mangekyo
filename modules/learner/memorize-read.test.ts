@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { deriveLapseStreaks, mergeMistakeMicrocardRows, projectMemorizeEvidenceForCognition } from './memorize-read.ts';
-import type { VocabEncounter } from './views/vocab-encounter.ts';
+import { factId, type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import { vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
+import {
+  countStabilizedDripEncounters,
+  deriveLapseStreaks,
+  mergeMistakeMicrocardRows,
+  projectMemorizeEvidenceForCognition,
+  readVocabPracticeWords,
+} from './memorize-read.ts';
+import { vocabEncounter, type VocabEncounter } from './views/vocab-encounter.ts';
 
 const enc = (key: string, outcome: 'correct' | 'incorrect' | 'revealed', extra: Partial<VocabEncounter['signal']> = {}, createdAt = '2026-01-01T10:00:00.000Z'): VocabEncounter => ({
   key, lang: 'en', day: createdAt.slice(0, 10), createdAt,
@@ -43,9 +51,61 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     });
     expect(merged).toHaveLength(1);
     expect(merged[0]).toMatchObject({
-      head: '动量守恒', kind: 'formula', conceptId: 'kc-m',
+      head: '动量守恒', kind: 'formula', conceptId: 'kc-m', dripId: 'drip:att1:kc-m',
       backtrace: ['att1', 'att3', 'att4'],
       sourceContext: { label: '来自近期错题 · 建模错位', href: '/papers/PAPER1' },
     });
+  });
+
+  it('vocabEncounter 保留 conceptId 与 dripId，且 countStabilizedDripEncounters 严守独立通过才稳固', () => {
+    const parsed = vocabEncounter({
+      key: 'domain', lang: 'en', conceptId: 'kc-domain', dripId: 'drip:att1:kc-domain',
+      day: '2026-12-08', createdAt: '2026-12-08T08:00:00.000Z',
+      signal: { outcome: 'correct', hintUsed: false, latencyMs: 850, taskMode: 'recognize', sourceOrigin: 'personal' },
+    });
+    expect(parsed).toMatchObject({ key: 'domain', conceptId: 'kc-domain', dripId: 'drip:att1:kc-domain' });
+    const hinted = { ...parsed, dripId: 'drip:att2:kc-hint', signal: { ...parsed.signal, hintUsed: true } };
+    const lapsed = { ...parsed, createdAt: '2026-12-08T09:00:00.000Z', signal: { ...parsed.signal, outcome: 'incorrect' as const } };
+    expect(countStabilizedDripEncounters([parsed, hinted]).get('drip:att1:kc-domain')).toBe(1);
+    expect(countStabilizedDripEncounters([parsed, hinted]).get('drip:att2:kc-hint')).toBeUndefined();
+    expect(countStabilizedDripEncounters([parsed, lapsed]).get('drip:att1:kc-domain')).toBeUndefined();
+  });
+
+  it('5000 词读取 readVocabPracticeWords 为 O(N) 查重且耗时 < 150ms', async () => {
+    const deckId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    const total = 5000;
+    const chunks = new Map<FactId, { deckId: string; index: number; entries: { head: string; lang: 'en'; gloss: string; mediaKeys: string[]; tags: string[] }[] }>();
+    for (let c = 0; c * 200 < total; c += 1) {
+      const entries = Array.from({ length: 200 }, (_, j) => ({
+        head: `word${c * 200 + j}`, lang: 'en' as const, gloss: `meaning ${c * 200 + j}`, mediaKeys: [], tags: [],
+      }));
+      chunks.set(vocabDeckChunkId(String(deckId), c), { deckId: String(deckId), index: c, entries });
+    }
+    const tx = {
+      learner: 'L1',
+      query: async (sql: string, params: readonly unknown[] = []) => {
+        const types = params.find(Array.isArray) as string[] | undefined;
+        if (sql.includes('FROM facts') && types?.includes(vocabDeckType)) return { rows: [{ id: String(deckId) }] };
+        return { rows: [] };
+      },
+    } as unknown as ReadTransaction;
+    const read = {
+      fact: async (id: FactId) => {
+        if (id === deckId) {
+          return {
+            ref: { learner: 'L1', id: deckId, rev: 1 }, type: vocabDeckType, purpose: ['storage'], accessEpoch: '1',
+            value: { title: '5K Deck', lang: 'en', entryCount: total, mediaCount: 0, enabled: true, importedAt: '2026-12-08T00:00:00Z', mediaManifest: [] },
+          };
+        }
+        const chunk = chunks.get(id);
+        if (chunk) return { ref: { learner: 'L1', id, rev: 1 }, type: 'content.vocabDeckChunk', purpose: ['storage'], accessEpoch: '1', value: chunk };
+        throw new Error('not found');
+      },
+    } as unknown as ReadContext;
+    const start = performance.now();
+    const words = await readVocabPracticeWords(tx, read, '2026-12-08');
+    const elapsedMs = performance.now() - start;
+    expect(words).toHaveLength(total);
+    expect(elapsedMs).toBeLessThan(150);
   });
 });

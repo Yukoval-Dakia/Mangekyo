@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api, requestId } from './api';
 import { Icon } from './icons';
 import { ReadState, useResource } from './workspace';
@@ -7,27 +7,43 @@ type Sheet = { id: string; title: string; steps: string[]; source: { href: strin
 type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean; pace: string; retentionDays: number };
 const researchSettingsChanged = 'research-settings-changed';
 
-export function Disclosure({ title, description, children, initiallyOpen = false }: {
+export const CARE_PAUSE_CHANGED_EVENT = 'mangekyo:care-pause-changed';
+export const CarePauseHiddenContext = createContext(false);
+
+export function Disclosure({ title, description, children, initiallyOpen = false,
+}: {
   title: string; description?: string; children: ReactNode; initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   const id = useId();
-  return <section className="settings-disclosure">
+  return (
+    <section className="settings-disclosure">
     <button type="button" className="settings-disclosure-button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
       <span><strong>{title}</strong>{description && <small>{description}</small>}</span><Icon name="chevron" />
     </button>
     <div id={id} className="m3e-collapse" data-open={open} inert={!open}>
       <div className="m3e-collapse-inner">{open && children}</div>
     </div>
-  </section>;
+  </section>
+  );
 }
 
-export function ResearchSettings({ privacy = false }: { privacy?: boolean }) {
+export function ResearchSettings({ privacy = false, hideCarePause }: { privacy?: boolean; hideCarePause?: boolean }) {
+  const hideFromContext = useContext(CarePauseHiddenContext);
+  const omitCarePause = privacy || (hideCarePause ?? hideFromContext);
   const resource = useResource<ResearchPreferences>('/research/settings');
-  const care = useResource<{ pause: { active: boolean; expiresAt: string | null } }>(privacy ? null : '/care/support');
+  const care = useResource<{ pause: { active: boolean; expiresAt: string | null } }>(omitCarePause ? null : '/care/support');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const preferences = resource.data;
+  const reloadCare = care.reload;
+
+  useEffect(() => {
+    if (omitCarePause) return;
+    const syncCare = () => reloadCare();
+    window.addEventListener(CARE_PAUSE_CHANGED_EVENT, syncCare);
+    return () => window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, syncCare);
+  }, [omitCarePause, reloadCare]);
   async function save(update: Partial<ResearchPreferences>) {
     if (!preferences || busy) return;
     setBusy(true);
@@ -35,7 +51,8 @@ export function ResearchSettings({ privacy = false }: { privacy?: boolean }) {
     try {
       resource.replace(await api<ResearchPreferences>('/research/settings', {
         method: 'PUT', body: { revision: preferences.revision, enabled: preferences.enabled, ...update, requestId: requestId() },
-      }));
+      }),
+      );
       window.dispatchEvent(new Event(researchSettingsChanged));
     } catch {
       setMessage('设置尚未保存，请核对当前状态后重试。');
@@ -48,50 +65,65 @@ export function ResearchSettings({ privacy = false }: { privacy?: boolean }) {
     try {
       await api(care.data?.pause.active ? '/care/pause/resume' : '/care/pause', { method: 'POST', body: { requestId: requestId() } });
       care.reload();
+      window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT));
     } catch { setMessage('未能确认安心暂停状态，请重试。'); }
     finally { setBusy(false); }
   }
-  return <>
+  return (
+    <>
     <ReadState resource={resource} />
-    {preferences && (privacy ? <Disclosure title="高级">
+    {preferences && (privacy ? (
+          <Disclosure title="高级">
       <label className="field">后台分析资料保留期
-        <select disabled={busy} value={preferences.retentionDays} onChange={event => void save({ retentionDays: Number(event.target.value) })}>
+        <select disabled={busy} value={preferences.retentionDays} onChange={e => void save({ retentionDays: Number(e.target.value) })}>
           <option value={7}>7 天</option><option value={30}>30 天（默认）</option><option value={90}>90 天</option><option value={0}>仅本次</option>
         </select>
       </label>
-    </Disclosure> : <>
+    </Disclosure>
+        ) : (
+          <>
       <label className="settings-toggle">
         <span><strong>自动后台整理与备课</strong><small>空闲时根据目标、学习记录和已授权资料整理教材。前台学习始终自动让路。</small></span>
-        <input type="checkbox" role="switch" checked={preferences.enabled} disabled={busy} onChange={event => void save({ enabled: event.target.checked })} />
+        <input type="checkbox" role="switch" checked={preferences.enabled} disabled={busy} onChange={e => void save({ enabled: e.target.checked })} />
       </label>
       <label className="settings-toggle">
         <span><strong>开课与做题前自动即时备课</strong><small>进入新题或新主题前，提前准备要点、错因提醒和参考素材，不必每次从零开始</small></span>
-        <input type="checkbox" role="switch" checked={preferences.jitPrep} disabled={busy} onChange={event => void save({ jitPrep: event.target.checked })} />
+        <input type="checkbox" role="switch" checked={preferences.jitPrep} disabled={busy} onChange={e => void save({ jitPrep: e.target.checked })} />
       </label>
-      <div className="research-controls">
-        {care.data?.pause.active && <span role="status">安心暂停已开启{care.data.pause.expiresAt && `，至 ${new Date(care.data.pause.expiresAt).toLocaleString()}`}</span>}
+            {!omitCarePause && (
+              <div className="research-controls">
+        {care.data?.pause.active && (
+                  <span role="status">安心暂停已开启{care.data.pause.expiresAt && `，至 ${new Date(care.data.pause.expiresAt).toLocaleString()}`}</span>
+                )}
         <button type="button" className="tonal-button" disabled={busy || !care.data} onClick={() => void togglePause()}>
           {care.data?.pause.active ? '恢复后台整理' : '安心暂停 24 小时'}
         </button>
       </div>
-      <Disclosure title="高级">
+            )}
+            <Disclosure title="高级">
         <label className="field">后台整理频率
-          <select disabled={busy} value={preferences.pace} onChange={event => void save({ pace: event.target.value })}>
+          <select disabled={busy} value={preferences.pace} onChange={e => void save({ pace: e.target.value })}>
             <option value="gentle">轻柔</option><option value="standard">标准（推荐）</option><option value="active">积极</option>
           </select>
         </label>
       </Disclosure>
-    </>)}
-    {message && <p role="alert" className="error-text">{message}</p>}
-  </>;
+    </>))}
+    {message && (
+        <p role="alert" className="error-text">{message}</p>
+      )}
+  </>
+  );
 }
 
 function WorksheetContents({ sheet }: { sheet: Sheet }) {
-  return <>
+  return (
+    <>
     <h3>{sheet.title}</h3>
     <p className="field-help">根据你这次的真实作答整理，先回看最影响下一步的地方。</p>
-    <ol>{sheet.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
-  </>;
+    <ol>{sheet.steps.map((step, i) => (
+          <li key={i}>{step}</li>))}</ol>
+  </>
+  );
 }
 
 type WorksheetFailure = 'model_unavailable';
@@ -138,20 +170,36 @@ export function ReconciliationResearch({ recordKey }: { recordKey: string }) {
     };
   }, [refresh]);
 
-  return <section className="research-choice" aria-label="后测复习单">
+  return (
+    <section className="research-choice" aria-label="后测复习单">
     <p className="field-help">当后台教研已启用时，本次对账摘要可用于生成复习单；授权状态在「学习设置」中管理。</p>
-    {!view ? <div className="research-controls">
-      {!readFailed ? <span role="status">正在读取…</span> :
-        <><span role="alert">暂时无法读取本次教研摘要。</span> <button type="button" className="text-button" onClick={refresh}>重新读取</button></>}
-    </div> : <>
+    {!view ? (
+        <div className="research-controls">
+      {!readFailed ? (
+            <span role="status">正在读取…</span>
+          ) : (
+            <><span role="alert">暂时无法读取本次教研摘要。</span>{' '}
+              <button type="button" className="text-button" onClick={refresh}>重新读取</button></>
+          )}
+    </div>
+      ) : (
+        <>
       {!view.enabled && <p>后台教研已关闭。可在「学习设置」中启用后台教研。</p>}
-      {view.enabled && view.allowed && <div className="research-sheet">
-        {view.worksheet ? <>
+      {view.enabled && view.allowed && (
+            <div className="research-sheet">
+        {view.worksheet ? (
+                <>
           <WorksheetContents sheet={view.worksheet} />
           {view.worksheet.digest && <p>{view.worksheet.digest}</p>}
           <a href="#posttest-result">查看对账来源</a>
-        </> : <p>{view.failure === 'model_unavailable' ? modelUnavailable : '此次摘要已开放，暂未生成复习单。'} <button type="button" className="text-button" onClick={refresh}>重新查看</button></p>}
-      </div>}
-    </>}
-  </section>;
+        </>
+              ) : (
+                <p>{view.failure === 'model_unavailable' ? modelUnavailable : '此次摘要已开放，暂未生成复习单。'}{' '} <button type="button" className="text-button" onClick={refresh}>重新查看</button></p>
+              )}
+      </div>
+          )}
+    </>
+      )}
+  </section>
+  );
 }

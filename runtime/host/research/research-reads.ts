@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
-import { listFactsStatus, listLiveFactRows, listWorkByFamily, readFactCommandBirth, readFactOrigin, type FactId, type ReadTransaction, type Revision, type Tick } from '../../../kernel/src/host-api.ts';
+import {
+  listEffectRows, listFactsStatus, listLiveFactRows, listTombstonedIds, listWorkByFamily, listWorkRows,
+  readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
+  type FactId, type ReadTransaction, type Revision, type Tick,
+} from '../../../kernel/src/host-api.ts';
 import { memoryHoldType } from '../../../modules/companion/memory-keypoints.ts';
 
-const notErased = (a = 'f') => `NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=${a}.learner_id AND t.kind='fact' AND t.id=${a}.id)`;
-const liveForPurpose = (p: string, f = 'f', r = 'r') =>
-  `${f}.retracted_rev IS NULL AND ${r}.kind='value' AND ${f}.purpose && ARRAY[${p},'all']::text[] AND ${r}.purpose && ARRAY[${p},'all']::text[] AND ${notErased(f)}`;
 const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const compareTickDesc = (a: string, b: string) => (BigInt(b) > BigInt(a) ? 1 : BigInt(b) < BigInt(a) ? -1 : 0);
 const ALL_WORK_STATES = ['pending', 'ready', 'waiting', 'satisfied', 'cancelled', 'blocked', 'unavailable', 'denied'] as const;
 
 function jsonContains(superset: unknown, subset: unknown): boolean {
@@ -17,50 +19,51 @@ function jsonContains(superset: unknown, subset: unknown): boolean {
   return Object.entries(subset as Record<string, unknown>).every(([k, v]) => Object.hasOwn(sup, k) && jsonContains(sup[k], v));
 }
 
-export const listAiActivityWork = (tx: ReadTransaction, feedbackSlot: string) =>
-  tx.query<{
-    id: string; family: string; slot_type: string; slot_key: string; deriver: string; state: string;
-    requested_tick: Tick; generation: number; pending: string | null; scope_keys: unknown;
-    spec: unknown; chain_id: string | null; hop_count: number | null;
-  }>(
-    `SELECT w.id, w.family, w.slot_type, w.slot_key, w.deriver, w.state, w.requested_tick::text, w.generation::int,
-            s.pending, s.scope_keys, w.spec, w.chain_id, w.hop_count
-     FROM work w LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)
-     WHERE w.learner_id=$1 AND w.state IN ('pending','ready','waiting','blocked') AND NOT (w.slot_type=$2 AND w.state='blocked')
-     ORDER BY w.requested_tick DESC, w.id LIMIT 48`,
-    [tx.learner, feedbackSlot],
-  );
+export async function listAiActivityWork(tx: ReadTransaction, feedbackSlot: string) {
+  const rows = (await listWorkRows(tx, { states: ['pending', 'ready', 'waiting', 'blocked'], order: 'requested_desc' }))
+    .filter(w => !(w.slotType === feedbackSlot && w.state === 'blocked'))
+    .slice(0, 48)
+    .map(w => ({
+      id: w.id, family: w.family, slot_type: w.slotType, slot_key: w.slotKey, deriver: w.deriver, state: w.state,
+      requested_tick: w.requestedTick, generation: Number(w.generation), pending: w.slotPending,
+      scope_keys: w.slotScopeKeys, spec: w.spec, chain_id: w.chainId, hop_count: w.hopCount,
+    }));
+  return { rows };
+}
 
-export const listAiActivityFeedback = (tx: ReadTransaction, feedbackSlot: string) =>
-  tx.query<{ slot_key: string; effective_tick: Tick; manifest: unknown; value: unknown }>(
-    `SELECT d.slot_key, d.effective_tick::text, d.manifest, d.value
-     FROM slot_state s
-     JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
-     JOIN facts f ON (f.learner_id,f.id)=(s.learner_id,s.slot_key)
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL
-       AND d.invalidated_tick IS NULL AND NOT d.is_shadow AND f.retracted_rev IS NULL
-       AND NOT COALESCE(d.value ? 'carePause', FALSE) AND ${notErased()}
-     ORDER BY d.effective_tick DESC, d.id DESC LIMIT 24`,
-    [tx.learner, feedbackSlot],
-  );
+export async function listAiActivityFeedback(tx: ReadTransaction, feedbackSlot: string) {
+  const candidates = (await readSlotDerivations(tx, {
+    slotTypes: [feedbackSlot], lifecycles: ['effective'], currentOnly: true, onlyLive: true, order: 'effective_desc',
+  })).filter(d => d.selectionEndedTick === null && d.effectiveTick !== null && !Object.hasOwn(asObj(d.value) ?? {}, 'carePause'));
+  if (!candidates.length) return { rows: [] as { slot_key: string; effective_tick: Tick; manifest: unknown; value: unknown }[] };
+  const liveIds = new Set<string>((await readFactsWithRevs(tx, { ids: candidates.map(d => d.slotKey) })).map(f => f.id));
+  const rows = candidates.filter(d => liveIds.has(d.slotKey))
+    .sort((a, b) => compareTickDesc(a.effectiveTick!, b.effectiveTick!) || compareIdAsc(b.id, a.id))
+    .slice(0, 24)
+    .map(d => ({ slot_key: d.slotKey, effective_tick: d.effectiveTick!, manifest: d.manifest, value: d.value }));
+  return { rows };
+}
 
-export const listAiActivityEffects = (tx: ReadTransaction) =>
-  tx.query<{
-    owner_kind: 'derivation' | 'session'; owner_id: string; step_key: string; label: string;
-    state: 'started' | 'done' | 'unknown'; budget_route: string | null; reserved_usd_micros: string | null;
-    actual_usd_micros: string | null; started_tick: Tick; ended_tick: Tick | null; result: unknown;
-    input_model: string | null; fact_retracted: boolean | null; fact_erased: boolean;
-  }>(
-    `SELECT e.owner_kind, e.owner_id, e.step_key, e.label, e.state, e.budget_route,
-            e.reserved_usd_micros::text, e.actual_usd_micros::text, e.started_tick::text, e.ended_tick::text,
-            e.result, e.input->>'model' AS input_model, (f.retracted_rev IS NOT NULL) AS fact_retracted,
-            EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=e.learner_id AND t.kind='fact' AND t.id=e.owner_id) AS fact_erased
-     FROM effects e LEFT JOIN facts f ON e.owner_kind='session' AND f.learner_id=e.learner_id AND f.id=e.owner_id
-     WHERE e.learner_id=$1 AND e.label NOT LIKE 'local:%'
-       AND (e.reserved_usd_micros IS NOT NULL OR e.provider_effect_id IS NOT NULL OR e.label='teaching-model')
-     ORDER BY e.started_tick DESC, e.owner_id, e.step_key LIMIT 24`,
-    [tx.learner],
-  );
+export async function listAiActivityEffects(tx: ReadTransaction) {
+  const picked = (await listEffectRows(tx, { excludeLabelPrefix: 'local:', order: 'started_desc' }))
+    .filter(e => e.reservedUsdMicros !== null || e.providerEffectId !== null || e.label === 'teaching-model')
+    .slice(0, 24);
+  const [statuses, erased] = await Promise.all([
+    listFactsStatus(tx, [...new Set(picked.filter(e => e.ownerKind === 'session').map(e => e.ownerId))]),
+    listTombstonedIds(tx, 'fact', [...new Set(picked.map(e => e.ownerId))]),
+  ]);
+  const retracted = new Map(statuses.map(s => [s.id as string, s.retractedRev !== null]));
+  return {
+    rows: picked.map(e => ({
+      owner_kind: e.ownerKind, owner_id: e.ownerId, step_key: e.stepKey, label: e.label, state: e.state,
+      budget_route: e.budgetRoute, reserved_usd_micros: e.reservedUsdMicros, actual_usd_micros: e.actualUsdMicros,
+      started_tick: e.startedTick, ended_tick: e.endedTick, result: e.result,
+      input_model: asObj(e.input)?.model == null ? null : String(asObj(e.input)!.model),
+      fact_retracted: e.ownerKind === 'session' ? (retracted.get(e.ownerId) ?? false) : false,
+      fact_erased: erased.has(e.ownerId),
+    })),
+  };
+}
 
 export const listScopedUnderstandingIds = async (tx: ReadTransaction, factType: string, context: string | null, linked: readonly string[] = []) => {
   const targets = new Set(context ? [context, ...linked] : linked);
@@ -131,41 +134,54 @@ export const readMemoryChangeCounts = async (tx: ReadTransaction, factType: stri
   return { rows: [{ corrections, forgotten }] };
 };
 
-const acceptedForeground = `FROM slot_state s
-  JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
-  JOIN facts t ON (t.learner_id,t.id)=(s.learner_id,s.slot_key)
-  JOIN fact_revs tr ON (tr.learner_id,tr.fact_id,tr.rev)=(t.learner_id,t.id,t.current_rev)
-  WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.deriver=$3 AND d.lifecycle='effective'
-    AND NOT d.is_shadow AND d.invalidated_tick IS NULL AND d.selection_ended_tick IS NULL
-    AND d.effective_tick >= d.gather_tick AND d.value ? 'foregroundDigest'
-    AND t.type='activity.studyTurn' AND ${liveForPurpose('$4::text', 't', 'tr')} AND NOT (d.value ? 'carePause')`;
+export async function listCompletedCompanionTurns(
+  tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], slotKey?: string,
+) {
+  const rows = await readSlotDerivations(tx, {
+    slotTypes: [slotType], derivers: teachingMethods, ...(slotKey !== undefined ? { slotKey } : {}), isShadow: false, lastOnly: true,
+  });
+  return rows.flatMap(d => {
+    const val = asObj(d.value);
+    return d.effectiveTick !== null && BigInt(d.effectiveTick) >= BigInt(d.gatherTick)
+      && val?.action === 'companion_reply' && !Object.hasOwn(val, 'carePause')
+      ? [{ id: d.slotKey, effectiveTick: d.effectiveTick }] : [];
+  });
+}
 
-export const completedCompanionTurns = `SELECT s.slot_key AS id, d.effective_tick
-  FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.last_id)
-  WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.deriver=ANY($3::text[]) AND NOT d.is_shadow
-    AND d.effective_tick>=d.gather_tick AND d.value->>'action'='companion_reply' AND NOT (d.value ? 'carePause')`;
+export async function readResearchWatermark(
+  tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], purpose: string,
+) {
+  const [watermark, done] = await Promise.all([readFactWatermarkState(tx), listCompletedCompanionTurns(tx, slotType, teachingMethods)]);
+  let maxObserved = BigInt(watermark.observed);
+  if (done.length) {
+    const live = await readFactsWithRevs(tx, { ids: done.map(d => d.id), types: ['activity.studyTurn'], purpose, includeTombstoned: true });
+    const allowed = new Set<string>(live.map(r => r.id));
+    for (const d of done) if (allowed.has(d.id) && BigInt(d.effectiveTick) > maxObserved) maxObserved = BigInt(d.effectiveTick);
+  }
+  return { rows: [{ observed: String(maxObserved) as Tick, reviewed: watermark.reviewed }] };
+}
 
-export const readResearchWatermark = (tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], purpose: string) =>
-  tx.query<{ observed: Tick; reviewed: Tick }>(
-    `SELECT GREATEST(
-       COALESCE((SELECT max(changed_tick) FROM facts WHERE learner_id=$1),0),
-       COALESCE((SELECT max(done.effective_tick) FROM (${completedCompanionTurns}) done
-         JOIN facts f ON (f.learner_id,f.id)=($1,done.id)
-         JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-         WHERE f.type='activity.studyTurn' AND f.retracted_rev IS NULL AND r.kind='value'
-           AND f.purpose && ARRAY[$4::text,'all'] AND r.purpose && ARRAY[$4::text,'all']),0)
-     )::text AS observed,
-     COALESCE((SELECT fact_tick FROM working_todo_watermarks WHERE learner_id=$1),0)::text AS reviewed`,
-    [tx.learner, slotType, teachingMethods, purpose],
-  );
-
-export const listResearchForeground = <Digest>(
+export async function listResearchForeground<Digest>(
   tx: ReadTransaction, slotType: string, methodName: string, purpose: string, reviewed: Tick, limit: number,
-) => tx.query<{ id: string; turn_id: string; digest: Digest | null; manifest: unknown }>(
-  `SELECT d.id, d.slot_key AS turn_id, d.value->'foregroundDigest' AS digest, d.manifest
-   ${acceptedForeground} AND d.effective_tick>$5::bigint ORDER BY d.effective_tick DESC,d.id LIMIT $6`,
-  [tx.learner, slotType, methodName, purpose, reviewed, limit],
-);
+) {
+  const candidates = (await readSlotDerivations(tx, {
+    slotTypes: [slotType], derivers: [methodName], lifecycles: ['effective'], currentOnly: true, onlyLive: true,
+    afterEffectiveTick: reviewed, order: 'effective_desc',
+  })).filter(d => {
+    const val = asObj(d.value);
+    return d.selectionEndedTick === null && d.effectiveTick !== null && BigInt(d.effectiveTick) >= BigInt(d.gatherTick)
+      && Boolean(val && Object.hasOwn(val, 'foregroundDigest') && !Object.hasOwn(val, 'carePause'));
+  });
+  if (!candidates.length) return { rows: [] as { id: string; turn_id: string; digest: Digest | null; manifest: unknown }[] };
+  const liveIds = new Set<string>(
+    (await readFactsWithRevs(tx, { ids: candidates.map(d => d.slotKey), types: ['activity.studyTurn'], purpose })).map(r => r.id),
+  );
+  return {
+    rows: candidates.filter(d => liveIds.has(d.slotKey)).slice(0, limit).map(d => ({
+      id: d.id, turn_id: d.slotKey, digest: (asObj(d.value)?.foregroundDigest ?? null) as Digest | null, manifest: d.manifest,
+    })),
+  };
+}
 
 export async function listResearchDeltas(
   tx: ReadTransaction, reviewed: Tick, settingsType: string, attemptType: string, worksheetType: string,

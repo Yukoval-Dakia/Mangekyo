@@ -24,6 +24,8 @@ const withIdb = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
   }
 };
 
+type EncounterReport = VocabEncounterPayload & { readonly conceptId?: string; readonly dripId?: string };
+
 export function useMemorizeSession(plan: string | undefined, deck: string | undefined) {
   const snapshotKey = memorizeSessionSnapshotKey(plan, deck);
   const [state, setState] = useState<DeserializedSession>(EMPTY);
@@ -42,7 +44,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     [snapshotKey],
   );
 
-  const enqueueEncounter = useCallback((payload: VocabEncounterPayload) => {
+  const enqueueEncounter = useCallback((payload: EncounterReport) => {
     const id = submissionId();
     chain.current = chain.current
       .then(async () => {
@@ -138,6 +140,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         lang: current.lang,
         day: cur.day,
         ...(current.deckId ? { deckId: current.deckId } : {}),
+        ...(current.conceptId ? { conceptId: current.conceptId } : {}),
+        ...(current.dripId ? { dripId: current.dripId } : {}),
         signal: { outcome, hintUsed, latencyMs: latency, taskMode: current.mode, sourceOrigin: current.origin },
       });
       const advanced = advanceQueue(cur.cards, cur.progress, cur.index, outcome);

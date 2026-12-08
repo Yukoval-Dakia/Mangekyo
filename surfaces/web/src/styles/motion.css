@@ -1,97 +1,105 @@
 /* ==========================================================================
  * Mangekyō M3E Continuous Physical Motion & Single Reduced-Motion Authority
- * GPU compositor-only animations (transform / opacity).
+ * GPU compositor-only animations (transform / opacity / border-radius).
  * ========================================================================== */
-
 @keyframes m3-stage-enter {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(12px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
-
+@keyframes m3-card-rise {
+  from { opacity: 0; transform: translateY(14px) scale(0.994); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
 @keyframes m3-calm-fade {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-
+@keyframes m3-pill-pop {
+  0% { transform: scale(0.9); }
+  65% { transform: scale(1.045); }
+  100% { transform: scale(1); }
+}
 @keyframes m3-pulse-ring {
   0% { opacity: 0.65; transform: scale(1); }
   70%, 100% { opacity: 0; transform: scale(2.4); }
 }
-
+@keyframes m3-ring-pulse {
+  0%, 100% { opacity: 0.92; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(1.055); }
+}
+@keyframes m3-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
 @keyframes m3-loader-morph {
   0%, 100% { transform: rotate(0deg) scale(0.92); border-radius: 50%; }
   33% { transform: rotate(120deg) scale(1); border-radius: 32% 68% 42% 58% / 58% 36% 64% 42%; }
   66% { transform: rotate(240deg) scale(0.96); border-radius: 26%; }
 }
 
-.page-stage { min-width: 0; animation: m3-stage-enter var(--dur-standard-spatial-default) var(--motion-expressive-spatial-default); }
-.m3-calm-empty { animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default); }
-.m3-calm-crossfade { transition: opacity var(--dur-effects-default) var(--motion-effects-default); }
-
-.m3-breathe {
-  position: relative;
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--pulse);
-  flex: none;
+.page-stage { min-width: 0; animation: m3-stage-enter 420ms var(--motion-expressive-spatial-default) both; }
+:is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack)
+  > :is(
+    .m3-card, .tv2-section, .me-v2-card, .me-v2-disclosures, .av-sheet,
+    .classroom-composer, .classroom-starters, .classroom-room-list
+  ):nth-child(-n + 4) {
+  animation: m3-card-rise 420ms var(--motion-expressive-spatial-default) var(--m3-stagger, 0ms) both;
+}
+:is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack) > :nth-child(1) {
+  --m3-stagger: 0ms;
+}
+:is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack) > :nth-child(2) {
+  --m3-stagger: 40ms;
+}
+:is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack) > :nth-child(3) {
+  --m3-stagger: 80ms;
+}
+:is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack) > :nth-child(4) {
+  --m3-stagger: 120ms;
 }
 
+.m3-calm-empty { animation: m3-calm-fade var(--dur-effects-default) var(--motion-effects-default); }
+.m3-calm-crossfade { transition: opacity var(--dur-effects-default) var(--motion-effects-default); }
+.m3-breathe {
+  position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--pulse); flex: none;
+}
 .m3-breathe::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--pulse);
+  content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--pulse);
   animation: m3-pulse-ring 2.2s var(--motion-effects-default) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --dur-expressive-spatial-fast: 0ms;
-    --dur-expressive-spatial-default: 0ms;
-    --dur-standard-spatial-fast: 0ms;
-    --dur-standard-spatial-default: 0ms;
-    --dur-effects-fast: 120ms;
-    --dur-effects-default: 120ms;
-    --motion-expressive-spatial-fast: linear;
-    --motion-expressive-spatial-default: linear;
-    --motion-standard-spatial-fast: linear;
+    --dur-expressive-spatial-fast: 0ms; --dur-expressive-spatial-default: 0ms; --dur-standard-spatial-fast: 0ms;
+    --dur-standard-spatial-default: 0ms; --dur-effects-fast: 120ms; --dur-effects-default: 120ms;
+    --motion-expressive-spatial-fast: linear; --motion-expressive-spatial-default: linear; --motion-standard-spatial-fast: linear;
     --motion-standard-spatial-default: linear;
   }
-
   .page-stage,
-  .m3-calm-empty,
-  .m3-breathe::after,
-  .m3-loader-shape,
-  .m3-job-progress-fill--indeterminate { animation: none !important; }
-
-  .m3-btn:active,
-  .m3-connected-item:active,
-  dialog.settings-dialog,
-  .m3-dialog,
-  .m3-dialog--bottom,
-  .m3-capture-sheet,
-  .m3-toast { transform: none !important; }
-
+  .page-stage :is(.m3-card, .tv2-section, .me-v2-card, .me-v2-disclosures, .av-sheet, .classroom-composer, .classroom-starters),
+  .page-stage .classroom-room-list, .m3-calm-empty, .m3-breathe::after, .m3-loader-shape, .m3-job-progress-fill--indeterminate,
+  .av-stream-dot, .av-graph-node.is-highlighted .av-graph-ring, .av-redpen-callout, .cmd-palette {
+    animation: none !important;
+  }
+  .m3-btn:is(:hover, :active), .tonal-button:is(:hover, :active), .primary-button:is(:hover, :active),
+  .text-button:is(:hover, :active), .icon-button:is(:hover, :active), .m3-connected-item:is(:hover, :active),
+  .m3-chip--interactive:is(:hover, :active), .rail-fab:is(:hover, :active), .drawer-switch:is(:hover, :active),
+  .rail-nav a[aria-current="page"] .rail-nav-pill svg, .mobile-nav a[aria-current="page"] .rail-nav-pill svg,
+  .list-link:is(:hover, :active), .m3-segmented-item:is(:hover, :active), .m3e-seg-item:is(:hover, :active),
+  .tb-page-card:is(:hover, :active), .me-v2-campaign-option:is(:hover, :active), .wbv2-choice:is(:hover, :active),
+  .wbv2-num:is(:hover, :active), .wbv2-arrow:is(:hover, :active), .wbv2-reading-jump:is(:hover, :active),
+  .wbv2-material-anchor:is(:hover, :active), .classroom-starter-card:is(:hover, :active),
+  .classroom-choice-btn:is(:hover, :active), .av-preset-chip:is(:hover, :active), .av-pivot-chip:is(:hover, :active),
+  .av-layer-chip:is(:hover, :active), .av-detent-chip:is(:hover, :active), .m3e-collapse-inner,
+  dialog.settings-dialog, .m3-dialog, .m3-dialog--bottom, .m3-capture-sheet {
+    transform: none !important;
+  }
+  .rail-brand:hover .mark { transform: rotate(-9deg) !important; }
   .settings-disclosure-button svg { transition: none; }
-
-  dialog.settings-dialog,
-  dialog.settings-dialog::backdrop,
-  .m3-sheet,
-  .m3-dialog,
-  .m3-dialog::backdrop,
-  .m3-job-progress-fill,
-  .m3-calm-crossfade,
-  .m3-toast,
-  .m3e-collapse,
-  .m3e-disclosure-trigger,
-  .m3e-disclosure-chevron,
-  .m3e-btn-group > *,
-  .m3e-seg-item,
-  .m3e-tonal-chip,
-  .agent-step,
-  .agent-done-toggle,
-  .agent-done-toggle svg { transition: opacity 120ms ease !important; }
+  .product-shell, .side-rail, .app-top-bar, dialog.settings-dialog, dialog.settings-dialog::backdrop, .m3-sheet, .m3-dialog,
+  .m3-dialog::backdrop, .m3-job-progress-fill, .m3-calm-crossfade, .m3-toast, .m3e-collapse, .m3e-collapse-inner,
+  .m3e-disclosure-trigger, .m3e-disclosure-chevron, .m3e-seg-item, .m3-segmented-item, .m3e-tonal-chip, .rail-nav-pill::before,
+  .rail-nav-pill svg, .agent-step, .agent-done-toggle, .agent-done-toggle svg, input[type="checkbox"][role="switch"]::before {
+    transition: opacity 120ms ease !important;
+  }
 }

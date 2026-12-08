@@ -6,10 +6,8 @@ import { Context } from '@temporalio/activity';
 import type { VersioningBehavior } from '@temporalio/common';
 import { bundleWorkflowCode, NativeConnection, Worker, type WorkerOptions } from '@temporalio/worker';
 import {
-  opaqueApplicationFailure,
-  opaqueCancelledFailure,
-  reportActivityProgress,
-  runWithActivityHeartbeat,
+  opaqueApplicationFailure, opaqueCancelledFailure, reportActivityProgress,
+  runWithActivityHeartbeat, withActivityProgressPulse,
 } from './activity-heartbeat.ts';
 import { resolveWorkflowBuildId, workflowBuildId } from './build-id.ts';
 import { createCoordinatorActivity, type AdvanceCoordinator } from './coordinator-activity.ts';
@@ -18,7 +16,7 @@ import { DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS, lanePolicy, type TemporalLane } fro
 import { isValidTemporalIdentifier, validateExecutionRef } from './ref.ts';
 import { classifiedWorkFailureTypes, type WorkFailureCause } from './work-failure.ts';
 
-export { reportActivityProgress, resolveWorkflowBuildId, workflowBuildId };
+export { reportActivityProgress, resolveWorkflowBuildId, withActivityProgressPulse, workflowBuildId };
 export type { AdvanceCoordinator } from './coordinator-activity.ts';
 export type { AdvanceFaculty, RunFacultyChild } from './faculty-activity.ts';
 export type { WorkFailureCause } from './work-failure.ts';
@@ -64,10 +62,7 @@ export const workCancellationSignal = () => Context.current().cancellationSignal
 export type ExecuteWork = (executionRef: string) => Promise<unknown>;
 
 async function runOpaqueActivity(
-  execute: ExecuteWork,
-  executionRef: string,
-  type: string,
-  isRemoteUnavailable?: WorkWorkerConfig['isRemoteUnavailable'],
+  execute: ExecuteWork, executionRef: string, type: string, isRemoteUnavailable?: WorkWorkerConfig['isRemoteUnavailable'],
 ): Promise<void> {
   try {
     validateExecutionRef(executionRef);
@@ -82,10 +77,8 @@ async function runOpaqueActivity(
     const failureType = isRemoteUnavailable
       ? classifiedWorkFailureTypes[isRemoteUnavailable(error) ? 'remote-unavailable' : 'execution']
       : type;
-    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-      ? error.code : undefined;
-    const errorCode = rawCode && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode)
-      ? rawCode : error instanceof Error ? error.name : 'unknown';
+    const rawCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+    const errorCode = rawCode && /^[A-Za-z0-9_.:-]{1,64}$/.test(rawCode) ? rawCode : error instanceof Error ? error.name : 'unknown';
     console.error('[temporal] activity failed:', failureType, errorCode);
     throw opaqueApplicationFailure('Work activity failed', failureType, false);
   }
@@ -102,19 +95,14 @@ function sharedWorkflowBundle() {
 }
 
 export async function createWorkWorker(
-  executeWork: ExecuteWork,
-  config: WorkWorkerConfig,
+  executeWork: ExecuteWork, config: WorkWorkerConfig,
 ): Promise<{ worker: Worker; connection: NativeConnection }> {
   for (const value of [config.namespace, config.taskQueue, config.deploymentName, config.buildId]) {
-    if (!isValidTemporalIdentifier(value)) {
-      throw new TypeError('Invalid Temporal worker configuration');
-    }
+    if (!isValidTemporalIdentifier(value)) throw new TypeError('Invalid Temporal worker configuration');
   }
   const policy = config.lane ? lanePolicy(config.lane) : undefined;
   const intervalMs = config.heartbeatIntervalMs ?? policy?.heartbeatIntervalMs ?? 3_000;
-  const stallTimeoutMs = config.heartbeatStallTimeoutMs
-    ?? policy?.heartbeatStallTimeoutMs
-    ?? DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS;
+  const stallTimeoutMs = config.heartbeatStallTimeoutMs ?? policy?.heartbeatStallTimeoutMs ?? DEFAULT_HEARTBEAT_STALL_TIMEOUT_MS;
   const maxConcurrent = config.maxConcurrentActivityTaskExecutions ?? policy?.maxConcurrentActivities;
   const runHeartbeated = (executionRef: string): Promise<void> =>
     runWithActivityHeartbeat(
@@ -124,9 +112,7 @@ export async function createWorkWorker(
   const connection = await NativeConnection.connect({ address: config.address });
   try {
     const options: WorkerOptions = {
-      connection,
-      namespace: config.namespace,
-      taskQueue: config.taskQueue,
+      connection, namespace: config.namespace, taskQueue: config.taskQueue,
       identity: `${config.deploymentName}.${config.buildId}:${process.pid}@${hostname()}`,
       workflowBundle: await sharedWorkflowBundle(),
       ...(maxConcurrent !== undefined ? { maxConcurrentActivityTaskExecutions: maxConcurrent } : {}),
@@ -138,21 +124,15 @@ export async function createWorkWorker(
         ),
       },
       activities: {
-        executeWork: runHeartbeated,
-        executeInteractiveFast: runHeartbeated,
-        executeUserAsync: runHeartbeated,
-        executeBgSpeculative: runHeartbeated,
+        executeWork: runHeartbeated, executeInteractiveFast: runHeartbeated,
+        executeUserAsync: runHeartbeated, executeBgSpeculative: runHeartbeated,
         recordWorkFailure: (executionRef: string, cause?: WorkFailureCause) =>
           runOpaqueActivity(id => config.onTerminalFailure(id, cause), executionRef, 'WorkFailureRecordingFailed'),
-        ...(config.advanceCoordinator === undefined
-          ? {}
-          : { advanceCoordinator: createCoordinatorActivity(config.advanceCoordinator) }),
-        ...(config.advanceCoordinator?.faculty === undefined
-          ? {}
-          : {
-            advanceFaculty: createFacultyActivity(config.advanceCoordinator.faculty.advance),
-            runFacultyChild: createFacultyChildActivity(config.advanceCoordinator.faculty.runChild),
-          }),
+        ...(config.advanceCoordinator === undefined ? {} : { advanceCoordinator: createCoordinatorActivity(config.advanceCoordinator) }),
+        ...(config.advanceCoordinator?.faculty === undefined ? {} : {
+          advanceFaculty: createFacultyActivity(config.advanceCoordinator.faculty.advance),
+          runFacultyChild: createFacultyChildActivity(config.advanceCoordinator.faculty.runChild),
+        }),
       },
     };
     return { worker: await Worker.create(options), connection };

@@ -1,6 +1,9 @@
-import { FactNotFoundError, type FactId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
+import {
+  FactNotFoundError, isFactUnavailable, readSlotDerivations,
+  type FactId, type ReadContext, type Tick,
+} from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { isTick } from './validation.ts';
+import { asReadTx, isTick, optionalRecord } from './validation.ts';
 import type { WorkspaceFactInput } from './workspace-values.ts';
 
 export type DigestSourceRef = WorkspaceFactInput;
@@ -22,37 +25,37 @@ export function buildForegroundDigest(
 }
 
 export async function readAuthorizedForegroundDigests(
-  tx: ActivityEvidenceReadScope, slotType: string, afterTick: string,
-  ports: {
-    readonly read: Pick<ReadContext, 'fact'>; readonly maySend: (fact: FactSnapshot) => boolean;
-    readonly authorize: () => Promise<void>; readonly isManifestValid: (manifest: unknown) => Promise<boolean>;
-    readonly isUnavailable: (error: unknown) => boolean;
-  },
+  tx: ActivityEvidenceReadScope,
+  slotType: string,
+  afterTick: string,
+  read: Pick<ReadContext, 'fact'>,
+  isManifestValid: (manifest: unknown) => Promise<boolean>,
 ) {
   if (!isTick(afterTick) || BigInt(afterTick) > 9223372036854775807n) throw new Error('Digest 游标无效。');
-  await ports.authorize();
-  const { rows } = await tx.query<{ digest: ForegroundDigest; manifest: unknown; tick: Tick }>(
-    `SELECT d.value->'foregroundDigest' AS digest, d.manifest, d.effective_tick::text AS tick
-     FROM slot_state s JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND d.effective_tick>$3::bigint AND d.value ? 'foregroundDigest'
-     ORDER BY d.effective_tick LIMIT 24`,
-    [tx.learner, slotType, afterTick],
-  );
+  const rows = (
+    await readSlotDerivations(asReadTx(tx), {
+      slotTypes: [slotType], currentOnly: true, afterEffectiveTick: afterTick as Tick, order: 'effective_asc',
+    })
+  ).flatMap(r => {
+    const val = optionalRecord(r.value);
+    return r.effectiveTick !== null && val && Object.hasOwn(val, 'foregroundDigest')
+      ? [{ digest: val.foregroundDigest as ForegroundDigest, manifest: r.manifest, tick: r.effectiveTick }] : [];
+  }).slice(0, 24);
   const digests: (ForegroundDigest & { readonly tick: Tick })[] = [];
   for (const row of rows) {
-    if (!await ports.isManifestValid(row.manifest)) continue;
+    if (!await isManifestValid(row.manifest)) continue;
     try {
       let visible = true;
       for (const ref of row.digest.sourceRefs) {
-        const fact = await ports.read.fact(ref.id, ref.mode === 'pinned' ? { mode: 'pinned', rev: ref.rev } : { mode: 'following' });
-        if (fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch || !ports.maySend(fact)) {
+        const fact = await read.fact(ref.id, ref.mode === 'pinned' ? { mode: 'pinned', rev: ref.rev } : { mode: 'following' });
+        if (fact.ref.rev !== ref.rev || fact.accessEpoch !== ref.accessEpoch) {
           visible = false;
           break;
         }
       }
       if (visible) digests.push({ ...row.digest, tick: row.tick });
     } catch (error) {
-      if (!(error instanceof FactNotFoundError || ports.isUnavailable(error))) throw error;
+      if (!(error instanceof FactNotFoundError || isFactUnavailable(error))) throw error;
     }
   }
   return { digests, nextAfterTick: rows.at(-1)?.tick ?? afterTick };

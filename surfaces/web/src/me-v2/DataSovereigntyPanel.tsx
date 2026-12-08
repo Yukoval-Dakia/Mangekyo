@@ -174,6 +174,143 @@ function DataExportCard() {
   );
 }
 
+type MoltResult = {
+  seasonLabel: string; dryRun: boolean; retiredCount: number; preservedPlaybookCount: number; summary: string;
+};
+type CapsuleResult = {
+  seasonLabel: string; exportedAt: string; deletionWatermark: string; markdown: string; svg: string; sha256: string;
+  preservedPlaybooks: readonly { id: string; title?: string; strategyId?: string }[];
+  replayStream: { schemaVersion: string; exportedAt: string; deletionWatermark: string; events: readonly unknown[] };
+};
+type VerifyResult = {
+  ok: boolean; replayedFactCount: number; preservedPlaybookCount: number;
+  digestValid: boolean; watermarkSafe: boolean; errors: readonly string[];
+};
+
+function SeasonMoltCapsuleCard() {
+  const [seasonLabel, setSeasonLabel] = useState(() => `${new Date().getFullYear()}-换季`);
+  const [gradePrefix, setGradePrefix] = useState('');
+  const [busy, setBusy] = useState('');
+  const [molt, setMolt] = useState<MoltResult | null>(null);
+  const [capsule, setCapsule] = useState<CapsuleResult | null>(null);
+  const [verify, setVerify] = useState<VerifyResult | null>(null);
+  const [error, setError] = useState('');
+
+  async function runMolt(dryRun: boolean) {
+    if (busy) return;
+    setBusy(dryRun ? 'preview' : 'molt');
+    setError('');
+    try {
+      const body = {
+        requestId: requestId(), seasonLabel: seasonLabel.trim() || `${new Date().getFullYear()}-换季`,
+        ...(gradePrefix.trim() ? { retiredGradePrefix: gradePrefix.trim() } : {}), dryRun,
+      };
+      setMolt(await api<MoltResult>('/sovereignty/season-molt', { method: 'POST', body }));
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : '换季蜕皮未能完成，请稍后重试。');
+    } finally { setBusy(''); }
+  }
+
+  async function exportCapsule() {
+    if (busy) return;
+    setBusy('capsule');
+    setError('');
+    try {
+      const qs = seasonLabel.trim() ? `?seasonLabel=${encodeURIComponent(seasonLabel.trim())}` : '';
+      const data = await api<CapsuleResult>(`/sovereignty/capsule${qs}`, { cache: 'no-store' });
+      setCapsule(data);
+      setVerify(null);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const href = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = `mangekyo-mind-capsule-${data.exportedAt.slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(href);
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : '导出双层心智胶囊失败，请稍后重试。');
+    } finally { setBusy(''); }
+  }
+
+  async function verifyReplay() {
+    if (busy) return;
+    setBusy('verify');
+    setError('');
+    try {
+      const target = capsule ?? (await api<CapsuleResult>('/sovereignty/capsule', { cache: 'no-store' }));
+      if (!capsule) setCapsule(target);
+      setVerify(await api<VerifyResult>('/sovereignty/capsule/verify-replay', { method: 'POST', body: { capsule: target } }));
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : '重放校验未能完成，请稍后重试。');
+    } finally { setBusy(''); }
+  }
+
+  return (
+    <SurfaceCard as="article" className="me-v2-card" aria-labelledby="me-v2-sovereignty-capsule">
+      <div className="me-v2-card-head">
+        <div>
+          <h2 id="me-v2-sovereignty-capsule">季节蜕皮与六年双层心智胶囊</h2>
+          <p className="me-v2-card-sub">
+            换季退役旧年级过期假设，完整保留跨年有效教法，并导出可离线重放的双层归档。
+          </p>
+        </div>
+        {capsule && <Chip tone="sage">SHA-256 · {capsule.sha256.slice(0, 10)}</Chip>}
+      </div>
+      <div className="me-v2-context-controls">
+        <label className="field">
+          <span>学期标签</span>
+          <input value={seasonLabel} onChange={e => setSeasonLabel(e.currentTarget.value)} placeholder="如 2026-秋" />
+        </label>
+        <label className="field">
+          <span>退役年级前缀（可选）</span>
+          <input value={gradePrefix} onChange={e => setGradePrefix(e.currentTarget.value)} placeholder="如 高一 / 七年级" />
+        </label>
+      </div>
+      <div className="me-v2-goal-actions">
+        <Button size="sm" variant="tonal" loading={busy === 'preview'} onClick={() => void runMolt(true)}>
+          预览本季蜕皮
+        </Button>
+        <Button size="sm" variant="filled" loading={busy === 'molt'} onClick={() => void runMolt(false)}>
+          执行换季蜕皮
+        </Button>
+        <Button size="sm" variant="tonal" loading={busy === 'capsule'} onClick={() => void exportCapsule()}>
+          导出双层心智胶囊（MD+SVG+事件流）
+        </Button>
+        <Button size="sm" variant="text" loading={busy === 'verify'} onClick={() => void verifyReplay()}>
+          校验胶囊重放完整性
+        </Button>
+      </div>
+      {molt && (
+        <Banner tone={molt.dryRun ? 'sage' : 'amber'}>
+          {molt.dryRun ? '蜕皮预览：' : '已完成换季蜕皮：'}{molt.summary}
+          （退役 {molt.retiredCount} 条 · 保留跨年经验 {molt.preservedPlaybookCount} 条）
+        </Banner>
+      )}
+      {capsule && (
+        <div className="me-v2-stack">
+          <img
+            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(capsule.svg)}`}
+            alt="六年双层心智胶囊成长弧线"
+            style={{ width: '100%', maxHeight: 220, borderRadius: 12 }}
+          />
+          <p className="me-v2-foot">
+            已生成双层归档（{capsule.replayStream.events.length} 条可重放事件 · 水位 {capsule.deletionWatermark}
+            {' '}· 保留 {capsule.preservedPlaybooks.length} 条经验）。
+          </p>
+        </div>
+      )}
+      {verify && (
+        <Banner tone={verify.ok ? 'sage' : 'danger'}>
+          {verify.ok
+            ? `重放通过：重建 ${verify.replayedFactCount} 条记录、${verify.preservedPlaybookCount} 条经验，摘要与水位安全。`
+            : `重放校验未通过：${verify.errors.join('；')}`}
+        </Banner>
+      )}
+      {error && <Banner tone="danger">{error}</Banner>}
+    </SurfaceCard>
+  );
+}
+
 export function DataSovereigntyPanel({ settings, onOpenSettings, renderNotionSettings, renderErasure, onNavigate }: DataSovereigntyPanelProps) {
   const params = new URLSearchParams(location.search);
   const initial = params.get('section');
@@ -194,6 +331,7 @@ export function DataSovereigntyPanel({ settings, onOpenSettings, renderNotionSet
       <CareSafetyCard />
       <DataPurposeCard />
       <DataExportCard />
+      <SeasonMoltCapsuleCard />
       <div className="me-v2-disclosures">
         <Disclosure open={open.models} onOpenChange={v => setOpen(p => ({ ...p, models: v }))} summary={<><strong>模型与后台整理</strong><span>配置同伴模型、任务分流与自动备课开关。</span></>}>
           <div className="me-v2-disclosure-body"><ModelBudgetPanel settings={settings} onOpenSettings={onOpenSettings} onNavigate={onNavigate} /></div>

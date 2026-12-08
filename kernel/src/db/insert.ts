@@ -1,9 +1,41 @@
 import type { LearnerId } from '../declarations/ids.ts';
-import type { DbQuery, DbTransaction, InsertOptions, InsertRow, QueryResult, ReadTransaction } from './types.ts';
+import type { DbQuery, DbTransaction, InsertOptions, InsertRow, QueryResult, ReadTransaction, SqlValue } from './types.ts';
 
 const identifier = /^[a-z][a-z0-9_]*$/;
 export type LearnerInsertScope = ReadTransaction & Pick<DbTransaction, 'insert'>;
-
+export type MaybeLearnerQuery = DbQuery & Readonly<{ learner?: string }>;
+export const queryOne = async <Row>(tx: DbQuery, sql: string, params: readonly SqlValue[] = []) =>
+  (await tx.query<Row>(sql, params)).rows[0];
+export const queryRows = async <Row>(tx: DbQuery, sql: string, params: readonly SqlValue[] = []) =>
+  (await tx.query<Row>(sql, params)).rows;
+export const requireLearner = (tx: MaybeLearnerQuery, id?: string): string => {
+  const learner = id ?? tx.learner;
+  if (!learner) throw new Error('Learner ID is required');
+  return learner;
+};
+export function buildWhere(
+  learnerCol: string, learner: string,
+  spec: Readonly<{
+    eq?: readonly (readonly [string, SqlValue | undefined])[];
+    any?: readonly (readonly [string, readonly SqlValue[] | undefined, string?])[];
+    cmp?: readonly (readonly [string, string, SqlValue | undefined, string?])[];
+    raw?: readonly (string | false | null | undefined)[];
+  }> = {},
+) {
+  if (spec.any?.some(([, vals]) => vals && !vals.length)) return null;
+  const where = [`${learnerCol}=$1`], params: SqlValue[] = [learner];
+  for (const r of spec.raw ?? []) if (r) where.push(r);
+  for (const [col, val] of spec.eq ?? []) if (val !== undefined) where.push(`${col}=$${params.push(val)}`);
+  for (const [col, vals, cast = 'text'] of spec.any ?? []) if (vals?.length) where.push(`${col}=ANY($${params.push(vals)}::${cast}[])`);
+  for (const [col, op, val, cast] of spec.cmp ?? []) {
+    if (val !== undefined) where.push(`${col}${op}$${params.push(val)}${cast ? `::${cast}` : ''}`);
+  }
+  return {
+    where, params,
+    tail: (order: string, limit?: number) =>
+      `WHERE ${where.join(' AND ')} ORDER BY ${order}${limit === undefined ? '' : ` LIMIT $${params.push(limit)}`}`,
+  };
+}
 export async function scopedInsert<Row>(
   tx: ReadTransaction, table: string, values: InsertRow | readonly InsertRow[], { ignoreConflict }: InsertOptions = {},
 ): Promise<QueryResult<Row>> {
@@ -18,10 +50,12 @@ export async function scopedInsert<Row>(
       throw new Error('Insert rows must have the same columns');
     }
   }
-  if (ignoreConflict !== undefined && ignoreConflict !== true && (!ignoreConflict.length || ignoreConflict.some(col => !columns.includes(col)))) {
+  if (ignoreConflict !== undefined && ignoreConflict !== true &&
+      (!ignoreConflict.length || ignoreConflict.some(col => !columns.includes(col)))) {
     throw new Error('Invalid insert conflict columns');
   }
-  const conflict = ignoreConflict === true ? ' ON CONFLICT DO NOTHING' : ignoreConflict ? ` ON CONFLICT (${ignoreConflict.join(', ')}) DO NOTHING` : '';
+  const conflict = ignoreConflict === true ? ' ON CONFLICT DO NOTHING'
+    : ignoreConflict ? ` ON CONFLICT (${ignoreConflict.join(', ')}) DO NOTHING` : '';
   const batchSize = Math.min(500, Math.floor(65_000 / columns.length));
   if (batchSize < 1) throw new Error('Insert exceeds the parameter limit');
   const rows: Row[] = [];
@@ -38,8 +72,6 @@ export async function scopedInsert<Row>(
   }
   return { rows, rowCount };
 }
-
-/** Ignore only the specified unique conflict so a retry can use the same transaction. */
 export async function updateOrInsert(
   tx: LearnerInsertScope, update: () => Promise<QueryResult<unknown>>,
   table: string, values: InsertRow, conflictColumns: readonly string[],
@@ -49,15 +81,12 @@ export async function updateOrInsert(
   const inserted = await tx.insert(table, values, { ignoreConflict: conflictColumns });
   return inserted.rowCount ? inserted : update();
 }
-
-/** Bind a learner to an existing migration transaction without changing its historical tick. */
 export function migrationInsertScope(tx: DbQuery, owner: string): LearnerInsertScope {
   const queryScope = { learner: owner as LearnerId, query: tx.query.bind(tx) };
   return { ...queryScope, insert: (table, values, options) => scopedInsert(queryScope, table, values, options) };
 }
-
 export async function insertMigratedRows(
-  tx: DbQuery, table: string, rows: readonly (InsertRow & { readonly learner_id: string })[], options?: InsertOptions,
+  tx: DbQuery, table: string, rows: readonly (InsertRow & Readonly<{ learner_id: string }>)[], options?: InsertOptions,
 ) {
   const byLearner = new Map<string, InsertRow[]>();
   for (const row of rows) {

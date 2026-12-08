@@ -1,14 +1,10 @@
-import type { LivingMineMetricBucketWire, LivingMineMetricKeyWire, LivingMineRadarHandleWire, LivingMineRadarWire } from '@mangekyo/kernel';
 import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import type { MaintenanceAssetTemplateId } from './research-draft-skill.ts';
 import { sanitizeTextbookSections, type AuthoredTextbookDraft } from './textbook-author-skill.ts';
 
 export {
-  MAINTENANCE_ASSET_TEMPLATES,
-  maintenanceAssetInstructions,
-  maintenanceAssetTask,
-  type MaintenanceAssetTemplateId,
+  MAINTENANCE_ASSET_TEMPLATES, maintenanceAssetInstructions, maintenanceAssetTask, type MaintenanceAssetTemplateId,
 } from './research-draft-skill.ts';
 export type MaintenanceAssetPlanning = { readonly profile: 'kb_gardener'; readonly priority: 'P1'; readonly maxProposalsPerRun: number };
 export const MAINTENANCE_ASSET_PLANNING: Readonly<Record<MaintenanceAssetTemplateId, MaintenanceAssetPlanning>> = Object.freeze(
@@ -18,113 +14,51 @@ export const MAINTENANCE_ASSET_PLANNING: Readonly<Record<MaintenanceAssetTemplat
     next_horizon_hook: Object.freeze({ profile: 'kb_gardener', priority: 'P1', maxProposalsPerRun: 1 }),
   }),
 );
-export type LivingMineMetricKey = LivingMineMetricKeyWire;
-export type LivingMineRadarHandle = LivingMineRadarHandleWire;
-export type LivingMineMetricBucket = LivingMineMetricBucketWire;
-export type LivingMineRadar = LivingMineRadarWire;
 export const ALLOWED_LIVE_REINTERPRETATION_SLOTS = ['derived_error_analysis', 'metacognitive_link', 'reinterpretation_note'] as const;
 export type LiveReinterpretationSlot = (typeof ALLOWED_LIVE_REINTERPRETATION_SLOTS)[number];
 export type RetroactivePattern = {
-  readonly id: string;
-  readonly label: string;
-  readonly patternKey?: string;
-  readonly errorStage?: string;
-  readonly errorStageLabel?: string;
-  readonly subjects?: readonly string[];
-  readonly preStartHint?: string;
-  readonly summary?: string;
+  readonly id: string; readonly label: string; readonly patternKey?: string; readonly errorStage?: string;
+  readonly errorStageLabel?: string; readonly subjects?: readonly string[]; readonly preStartHint?: string; readonly summary?: string;
 };
 export type RetroactiveAttempt = {
-  readonly attemptId: string;
-  readonly attemptRev?: number;
-  readonly questionId?: string;
-  readonly questionPrompt?: string;
-  readonly learnerAnswer?: string;
-  readonly verdict?: string;
-  readonly errorStage?: string;
-  readonly occurredAt?: string;
-  readonly lockedStickySlots?: readonly string[];
-  readonly sticky?: boolean;
+  readonly attemptId: string; readonly attemptRev?: number; readonly questionId?: string; readonly questionPrompt?: string;
+  readonly learnerAnswer?: string; readonly verdict?: string; readonly errorStage?: string; readonly occurredAt?: string;
+  readonly lockedStickySlots?: readonly string[]; readonly sticky?: boolean;
 };
 export type RetroactiveReinterpretationInput = {
-  readonly pattern: RetroactivePattern;
-  readonly attempts: readonly RetroactiveAttempt[];
-  readonly lockedStickySlots?: readonly string[];
+  readonly pattern: RetroactivePattern; readonly attempts: readonly RetroactiveAttempt[]; readonly lockedStickySlots?: readonly string[];
 };
 export type LiveReinterpretationProposal = {
-  readonly attemptId: string;
-  readonly targetSlot: LiveReinterpretationSlot;
-  readonly targetLayer: 'live_overlay';
-  readonly content: string;
-  readonly rationale: string;
-  readonly confidence?: number;
-  readonly mutatesFrozenAttempt: false;
-  readonly preservesSticky: true;
-  readonly provenance: 'system_inference';
-  readonly undo_token: string;
+  readonly attemptId: string; readonly targetSlot: LiveReinterpretationSlot; readonly targetLayer: 'live_overlay';
+  readonly content: string; readonly rationale: string; readonly confidence?: number;
+  readonly mutatesFrozenAttempt: false; readonly preservesSticky: true; readonly provenance: 'system_inference'; readonly undo_token: string;
 };
-export type RetroactiveReinterpretationResult = {
-  readonly proposals: readonly LiveReinterpretationProposal[];
-  readonly usage: AuthoringUsage;
-};
+export type RetroactiveReinterpretationResult = { readonly proposals: readonly LiveReinterpretationProposal[]; readonly usage: AuthoringUsage };
 export type LivingMineLlmOptions = BackgroundSkillOptions;
 export type CompressionMistakeEvidence = { readonly id?: string; readonly summary: string; readonly errorStage?: string | null };
 export type CompressionSourceSnippet = { readonly id: string; readonly title?: string; readonly excerpt: string };
 export type ChapterEmergencyCardInput = {
-  readonly candidateKey?: string;
-  readonly targetKind?: 'chapter' | 'concept';
-  readonly targetId?: string;
-  readonly targetTitle?: string;
-  readonly noteCount?: number;
-  readonly noteIds?: readonly string[];
-  readonly noteSummaries?: readonly string[];
-  readonly recommendedArtifact?: 'emergency_card' | 'decision_tree';
-  readonly hasUserAuthoredPage?: boolean;
-  readonly sticky?: boolean;
-  readonly topic?: string;
-  readonly existingPageId?: string;
-  readonly mistakes?: readonly CompressionMistakeEvidence[];
-  readonly sourceSnippets?: readonly CompressionSourceSnippet[];
-  readonly witnessFactIds?: readonly string[];
-  readonly chapterId?: string;
-  readonly chapterTitle?: string;
-  readonly conceptId?: string;
-  readonly conceptTitle?: string;
-  readonly mistakeCount?: number;
-  readonly fragmentCount?: number;
-  readonly entropyScore?: number;
-  readonly reason?: string;
+  readonly candidateKey?: string; readonly targetKind?: 'chapter' | 'concept'; readonly targetId?: string; readonly targetTitle?: string;
+  readonly noteCount?: number; readonly noteIds?: readonly string[]; readonly noteSummaries?: readonly string[];
+  readonly recommendedArtifact?: 'emergency_card' | 'decision_tree'; readonly hasUserAuthoredPage?: boolean; readonly sticky?: boolean;
+  readonly topic?: string; readonly existingPageId?: string; readonly mistakes?: readonly CompressionMistakeEvidence[];
+  readonly sourceSnippets?: readonly CompressionSourceSnippet[]; readonly witnessFactIds?: readonly string[];
+  readonly chapterId?: string; readonly chapterTitle?: string; readonly conceptId?: string; readonly conceptTitle?: string;
+  readonly mistakeCount?: number; readonly fragmentCount?: number; readonly entropyScore?: number; readonly reason?: string;
   readonly notes?: readonly (string | { readonly id?: string; readonly text?: string; readonly excerpt?: string })[];
   readonly confusablePairs?: readonly (readonly [string, string] | { readonly left?: string; readonly right?: string })[];
 };
 export type ChapterEmergencyCardResult = {
-  readonly draft: AuthoredTextbookDraft;
-  readonly undoToken: string;
-  readonly undo_token: string;
-  readonly cardKind: 'chapter_emergency_card';
-  readonly targetChapterId?: string;
-  readonly targetConceptId?: string;
-  readonly targetPageId?: string;
-  readonly recommendedArtifact?: 'emergency_card' | 'decision_tree';
-  readonly appendOnly?: true;
-  readonly sourceCount: number;
-  readonly usage: AuthoringUsage;
+  readonly draft: AuthoredTextbookDraft; readonly undoToken: string; readonly undo_token: string;
+  readonly cardKind: 'chapter_emergency_card'; readonly targetChapterId?: string; readonly targetConceptId?: string;
+  readonly targetPageId?: string; readonly recommendedArtifact?: 'emergency_card' | 'decision_tree';
+  readonly appendOnly?: true; readonly sourceCount: number; readonly usage: AuthoringUsage;
 };
 
 const allowedSlots = new Set<string>(ALLOWED_LIVE_REINTERPRETATION_SLOTS);
 const frozenFields = new Set([
-  'learnerAnswer',
-  'learner_answer',
-  'verdict',
-  'score',
-  'submittedAt',
-  'submitted_at',
-  'answers',
-  'feedback',
-  'paper',
-  'questionAttachments',
-  'question_attachments',
-  'pacing',
+  'learnerAnswer', 'learner_answer', 'verdict', 'score', 'submittedAt', 'submitted_at',
+  'answers', 'feedback', 'paper', 'questionAttachments', 'question_attachments', 'pacing',
 ]);
 
 type AttemptEntry = { attempt: RetroactiveAttempt; id: string; locks: Set<string>; stickyAll: boolean };

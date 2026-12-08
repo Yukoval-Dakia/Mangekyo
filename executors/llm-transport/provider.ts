@@ -6,17 +6,8 @@ import type { ModelCapabilities } from './model-discovery.ts';
 import { readProviderCompletion, type Completion, type ProviderHooks } from './provider-stream.ts';
 import { checkCompletionRequest } from './routing-policy.ts';
 import {
-  classifyFatalProviderError,
-  createStreamWatchdog,
-  DEFAULT_IDLE_MS,
-  DEFAULT_MAX_RETRIES,
-  DEFAULT_RETRY_BASE_MS,
-  DEFAULT_TTFT_MS,
-  normalizeWatchdogMs,
-  retryBackoffMs,
-  runWithWatchdog,
-  sleepWithAbort,
-  type StreamWatchdog,
+  classifyFatalProviderError, createStreamWatchdog, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_BASE_MS,
+  retryBackoffMs, runWithWatchdog, sleepWithAbort, type StreamWatchdog,
 } from './stream-watchdog.ts';
 
 const reasoningEffortPattern = /^[a-z][a-z0-9._-]{0,31}$/i;
@@ -29,8 +20,6 @@ export type ChatContentPart =
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'image_url'; readonly image_url: { readonly url: string; readonly detail?: 'low' | 'high' | 'auto' } };
 
-export type ChatMessageContent = string | readonly ChatContentPart[] | null;
-
 export type TeachingProvider = {
   baseUrl: string;
   apiKey?: string | undefined;
@@ -38,37 +27,25 @@ export type TeachingProvider = {
   model?: string | undefined;
   reasoningEffort?: string | undefined;
   capabilities?: ModelCapabilities | undefined;
+  visualMode?: 'auto' | 'rich' | 'simple' | undefined;
 };
 
 export type TeachingProfile = { model: string; reasoningEffort: string };
 export type ModelAliasMap = ReadonlyMap<string, ReadonlySet<string>>;
 
 export type CompletionTransport = (
-  endpoint: string,
-  body: string,
-  apiKey: string | undefined,
-  clientRequestId: string,
-  hooks: ProviderHooks,
-  provider: TeachingProvider,
-  signal?: AbortSignal,
+  endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
+  hooks: ProviderHooks, provider: TeachingProvider, signal?: AbortSignal,
 ) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>;
 
 export type LlmTransportErrorCode =
-  | 'provider_configuration'
-  | 'provider_unavailable'
-  | 'provider_timeout'
-  | 'provider_response'
-  | 'provider_incomplete'
-  | 'invalid_input'
-  | 'invalid_decision'
-  | 'evidence_scope'
-  | 'evidence_limit';
+  | 'provider_configuration' | 'provider_unavailable' | 'provider_timeout' | 'provider_response' | 'provider_incomplete'
+  | 'invalid_input' | 'invalid_decision' | 'evidence_scope' | 'evidence_limit';
 
 export type TeachingErrorCode = LlmTransportErrorCode;
 
 export class LlmTransportError extends Error {
   readonly code: LlmTransportErrorCode;
-
   constructor(code: LlmTransportErrorCode, message: string) {
     super(message);
     this.name = 'LlmTransportError';
@@ -85,9 +62,7 @@ export class ProviderTransportFailure extends LlmTransportError {
 }
 
 export class RouteCapabilityError extends LlmTransportError {
-  constructor(message: string) {
-    super('provider_configuration', message);
-  }
+  constructor(message: string) { super('provider_configuration', message); }
 }
 
 export function providerIdentifier(value: unknown, apiKey: string | undefined): string | undefined {
@@ -108,11 +83,6 @@ export function resolveDefaultTeachingProfile(env: NodeJS.ProcessEnv = process.e
 
 export const teachingProfile: Readonly<TeachingProfile> = resolveDefaultTeachingProfile();
 
-/**
- * Parse configurable model alias map from `MANGEKYO_MODEL_ALIASES`:
- * - JSON object: `{"canonical":["alias1","alias2"]}` or `{"alias":"canonical"}`
- * - Semicolon list: `canonical=alias1,alias2;other=alias3`
- */
 export function resolveModelAliases(raw: string | undefined = process.env.MANGEKYO_MODEL_ALIASES): ModelAliasMap {
   const map = new Map<string, Set<string>>();
   const add = (canonical: string, alias: string) => {
@@ -120,10 +90,7 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
     const a = alias.trim();
     if (!c || !a) return;
     let set = map.get(c);
-    if (!set) {
-      set = new Set();
-      map.set(c, set);
-    }
+    if (!set) map.set(c, (set = new Set()));
     set.add(a);
   };
   const trimmed = raw?.trim();
@@ -132,13 +99,9 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (isRecord(parsed)) {
-        for (const [key, value] of Object.entries(parsed)) {
-          if (typeof value === 'string') add(value, key);
-          else if (Array.isArray(value)) {
-            for (const entry of value) {
-              if (typeof entry === 'string') add(key, entry);
-            }
-          }
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string') add(v, k);
+          else if (Array.isArray(v)) v.forEach(e => { if (typeof e === 'string') add(k, e); });
         }
       }
     } catch { /* ignore malformed alias map */ }
@@ -146,9 +109,7 @@ export function resolveModelAliases(raw: string | undefined = process.env.MANGEK
   }
   for (const segment of trimmed.split(';')) {
     const eq = segment.indexOf('=');
-    if (eq <= 0) continue;
-    const canonical = segment.slice(0, eq).trim();
-    for (const alias of segment.slice(eq + 1).split(',')) add(canonical, alias);
+    if (eq > 0) segment.slice(eq + 1).split(',').forEach(alias => add(segment.slice(0, eq), alias));
   }
   return map;
 }
@@ -191,11 +152,7 @@ export function checkProviderOutcome(result: object): void {
 
 export function providerEndpoint(provider: TeachingProvider): string {
   let url: URL;
-  try {
-    url = new URL(provider.baseUrl);
-  } catch {
-    throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。');
-  }
+  try { url = new URL(provider.baseUrl); } catch { throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new LlmTransportError('provider_configuration', '教学模型服务地址无效。');
   }
@@ -253,34 +210,22 @@ function guardHook<Args extends unknown[], Result>(hook: (...args: Args) => Resu
 }
 
 function buildTrackedHooks(hooks: ProviderHooks, watchdog: StreamWatchdog, guarded: boolean): ProviderHooks {
-  if (guarded) {
-    return {
-      ...hooks,
-      onActivity: guardHook(() => {
-        watchdog.touch();
-        hooks.onActivity?.();
-      }),
-      ...(hooks.model ? { model: guardHook(hooks.model) } : {}),
-      ...(hooks.content ? { content: guardHook(hooks.content) } : {}),
-      ...(hooks.thinking ? { thinking: guardHook(hooks.thinking) } : {}),
-      ...(hooks.toolCallsStart ? { toolCallsStart: guardHook(hooks.toolCallsStart) } : {}),
-    };
-  }
+  const wrap = <Args extends unknown[], Result>(fn: (...args: Args) => Result) => (guarded ? guardHook(fn) : fn);
+  const track = <Args extends unknown[], Result>(fn: (...args: Args) => Result) =>
+    wrap((...args: Args) => { watchdog.touch(); return fn(...args); });
   return {
     ...hooks,
-    onActivity() { watchdog.touch(); hooks.onActivity?.(); },
-    model(value) { watchdog.touch(); hooks.model?.(value); },
-    async thinking(delta) { watchdog.touch(); await hooks.thinking?.(delta); },
-    async toolCallsStart(call) { watchdog.touch(); await hooks.toolCallsStart?.(call); },
-    async content(text) { watchdog.touch(); await hooks.content?.(text); },
+    onActivity: track(() => hooks.onActivity?.()),
+    ...(hooks.model ? { model: track(hooks.model) } : {}),
+    ...(hooks.content ? { content: track(hooks.content) } : {}),
+    ...(hooks.thinking ? { thinking: track(hooks.thinking) } : {}),
+    ...(hooks.toolCallsStart ? { toolCallsStart: track(hooks.toolCallsStart) } : {}),
+    ...(hooks.toolCallDelta ? { toolCallDelta: track(hooks.toolCallDelta) } : {}),
   };
 }
 
 export async function postWatchedCompletion<T>(
-  endpoint: string,
-  headers: Headers,
-  body: string,
-  hooks: ProviderHooks,
+  endpoint: string, headers: Headers, body: string, hooks: ProviderHooks,
   externalSignal: AbortSignal | undefined,
   read: (response: Response, trackedHooks: ProviderHooks) => Promise<T>,
   logTag = 'invalid response',
@@ -325,7 +270,10 @@ export async function postWatchedCompletion<T>(
         retryReason = `HTTP ${response.status}`;
         finalOutcome = response.status === 429
           ? { kind: 'reject', status: 429 }
-          : { kind: 'throw', error: new ProviderTransportFailure('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status) };
+          : {
+              kind: 'throw',
+              error: new ProviderTransportFailure('provider_unavailable', `教学模型服务返回 HTTP ${response.status}。`, response.status),
+            };
       } else {
         try {
           const readPromise = read(response, trackedHooks);
@@ -374,13 +322,8 @@ export async function postWatchedCompletion<T>(
 }
 
 export async function requestCompletion(
-  endpoint: string,
-  body: string,
-  apiKey: string | undefined,
-  clientRequestId: string,
-  hooks: ProviderHooks = {},
-  provider?: TeachingProvider,
-  externalSignal?: AbortSignal,
+  endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
+  hooks: ProviderHooks = {}, provider?: TeachingProvider, externalSignal?: AbortSignal,
 ) {
   if (typeof clientRequestId !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(clientRequestId)) {
     throw new LlmTransportError('provider_configuration', '教学模型请求缺少有效的跟踪 ID。');
@@ -460,24 +403,14 @@ export function prepareOpenAiCacheTopology(body: string, provider?: TeachingProv
 }
 
 export async function invokeWatchedCompletion(
-  endpoint: string,
-  body: string,
-  provider: TeachingProvider,
-  clientRequestId: string,
-  hooks: ProviderHooks = {},
-  transport?: CompletionTransport,
-  externalSignal?: AbortSignal,
-  subject = '模型',
+  endpoint: string, body: string, provider: TeachingProvider, clientRequestId: string,
+  hooks: ProviderHooks = {}, transport?: CompletionTransport, externalSignal?: AbortSignal, subject = '模型',
 ): Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }> {
   if (!transport) {
     return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   }
   checkCompletionRequest(provider, body);
-  const watchdog = createStreamWatchdog({
-    ttftMs: normalizeWatchdogMs(hooks.ttftMs, DEFAULT_TTFT_MS),
-    idleMs: normalizeWatchdogMs(hooks.idleMs, DEFAULT_IDLE_MS),
-    signal: externalSignal,
-  });
+  const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
   return runWithWatchdog(
     transport(endpoint, body, provider.apiKey, clientRequestId, buildTrackedHooks(hooks, watchdog, false), provider, watchdog.signal),
     watchdog,

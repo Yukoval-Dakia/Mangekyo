@@ -3,7 +3,9 @@ import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectGraphConceptMastery, type GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
 import type { CognitionOutput, PythonRetentionMethod } from '@mangekyo/module-learner/views/retention';
-import type { TextbookMasteryScope, TextbookMasterySources } from '@mangekyo/module-learner/views/textbook-mastery';
+import type {
+  TextbookMasteryEvaluator, TextbookMasteryEvidenceBatch, TextbookMasteryScope,
+} from '@mangekyo/module-learner/views/textbook-mastery';
 import { readCapturedPaperGrades } from './captured-paper-grade.ts';
 import { readConceptAttemptEvidence, type ConceptEvidenceRow } from './concept-evidence.ts';
 import { posttestSubmissionType } from './views/retention-posttest.ts';
@@ -65,43 +67,53 @@ async function anchorFor(read: EvidenceRead, attempt: ConceptEvidenceRow) {
   return { submission, question, itemId: attempt.itemId ?? attempt.questionId, href: href(attempt.questionId), recordedAt: attempt.recordedTick, basis: [...basis, question] };
 }
 
-export function graphMasterySources(input: GraphMasteryEvidenceInput): TextbookMasterySources {
+export async function buildGraphMasteryBatch(
+  input: Pick<GraphMasteryEvidenceInput, 'tx' | 'links' | 'read' | 'isUnavailable' | 'evidence' | 'conceptGraph'>,
+  scope: TextbookMasteryScope,
+  conceptIds: readonly string[],
+): Promise<TextbookMasteryEvidenceBatch> {
+  const requested = new Set(conceptIds);
+  const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`));
+  const links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));
+  const { attempts, incompleteConceptIds } = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, links, input.isUnavailable);
+  const grouped = new Map<string, { attempt: ConceptEvidenceRow; concepts: string[] }>();
+  for (const attempt of attempts) {
+    const key = `${attempt.submission.id}:${attempt.submission.rev}:${attempt.itemId ?? attempt.questionId}`;
+    const row = grouped.get(key) ?? { attempt, concepts: [] };
+    if (!row.concepts.includes(attempt.conceptId)) row.concepts.push(attempt.conceptId);
+    grouped.set(key, row);
+  }
+  const anchored: { row: { attempt: ConceptEvidenceRow; concepts: string[] }; anchor: Awaited<ReturnType<typeof anchorFor>> }[] = [];
+  const incomplete = new Set(incompleteConceptIds);
+  for (const row of grouped.values()) {
+    if (row.attempt.exposure === 'unknown' || row.attempt.helpLevel === 'unknown') row.concepts.forEach(id => incomplete.add(id));
+    try { anchored.push({ row, anchor: await anchorFor(input.read, row.attempt) }); }
+    catch (error) {
+      if (!input.isUnavailable(error)) throw error;
+      row.concepts.forEach(id => incomplete.add(id));
+    }
+  }
+  const observations = anchored.map(({ row }) => ({
+    submission: row.attempt.submission, occurredAt: row.attempt.occurredAt, concepts: row.concepts, novelty: 'same' as const,
+    helpLevel: row.attempt.helpLevel, result: row.attempt.outcome, ...(row.attempt.itemId ? { itemId: row.attempt.itemId } : {}),
+    ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
+    ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
+  }));
+  const conceptGraph: CanonicalEvidenceSliceV2['concept_graph'] = input.conceptGraph ?? {
+    nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })), edges: [],
+  };
+  return {
+    slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
+      conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
+    }),
+    anchors: anchored.map(({ anchor }) => anchor),
+    completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
+  };
+}
+
+export function graphMasteryEvaluator(input: Pick<GraphMasteryEvidenceInput, 'python' | 'reopen'>): TextbookMasteryEvaluator {
   return {
     methodVersion: 'cognition@6.1',
-    async readEvidence(scope: TextbookMasteryScope, conceptIds: readonly string[]) {
-      const requested = new Set(conceptIds);
-      const qKeys = new Set(input.links.filter(l => requested.has(l.conceptId)).map(l => `${l.questionId}:${l.questionRev}`));
-      const links = input.links.filter(l => qKeys.has(`${l.questionId}:${l.questionRev}`));
-      const { attempts, incompleteConceptIds } = input.evidence ?? await readConceptAttemptEvidence(input.tx, input.read, links, input.isUnavailable);
-      const grouped = new Map<string, { attempt: ConceptEvidenceRow; concepts: string[] }>();
-      for (const attempt of attempts) {
-        const key = `${attempt.submission.id}:${attempt.submission.rev}:${attempt.itemId ?? attempt.questionId}`;
-        const row = grouped.get(key) ?? { attempt, concepts: [] };
-        if (!row.concepts.includes(attempt.conceptId)) row.concepts.push(attempt.conceptId);
-        grouped.set(key, row);
-      }
-      const anchored: { row: { attempt: ConceptEvidenceRow; concepts: string[] }; anchor: Awaited<ReturnType<typeof anchorFor>> }[] = [];
-      const incomplete = new Set(incompleteConceptIds);
-      for (const row of grouped.values()) {
-        if (row.attempt.exposure === 'unknown' || row.attempt.helpLevel === 'unknown') row.concepts.forEach(id => incomplete.add(id));
-        try { anchored.push({ row, anchor: await anchorFor(input.read, row.attempt) }); }
-        catch (error) {
-          if (!input.isUnavailable(error)) throw error;
-          row.concepts.forEach(id => incomplete.add(id));
-        }
-      }
-      const observations = anchored.map(({ row }) => ({
-        submission: row.attempt.submission, occurredAt: row.attempt.occurredAt, concepts: row.concepts, novelty: 'same' as const,
-        helpLevel: row.attempt.helpLevel, result: row.attempt.outcome, ...(row.attempt.itemId ? { itemId: row.attempt.itemId } : {}),
-        ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
-        ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
-      }));
-      const conceptGraph: CanonicalEvidenceSliceV2['concept_graph'] = input.conceptGraph ?? { nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })), edges: [] };
-      return {
-        slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, { conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] } }),
-        anchors: anchored.map(({ anchor }) => anchor), completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
-      };
-    },
     async derive(_scope: TextbookMasteryScope, method: PythonRetentionMethod, payload: unknown, refs: readonly BusWitness[]) {
       if ((await input.reopen(refs)).length !== refs.length) return null;
       const result = await input.python.derive(method.deriver, payload) as { kind: 'ok'; outcome: { kind: 'value'; value: unknown } | { kind: 'error' } } | { kind: 'failed' };
@@ -116,7 +128,12 @@ export async function projectGraphMastery(input: GraphMasteryEvidenceInput & {
   readonly concepts: readonly FactId[]; readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
 }) {
   const evidence = await readConceptAttemptEvidence(input.tx, input.read, input.links, input.isUnavailable);
-  const view = await projectGraphConceptMastery({ ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })) }, graphMasterySources({ ...input, evidence }));
+  const batch = await buildGraphMasteryBatch({ ...input, evidence }, input.scope, input.concepts);
+  const view = await projectGraphConceptMastery(
+    { ...input.scope, concepts: input.concepts.map(conceptId => ({ conceptId })) },
+    batch,
+    graphMasteryEvaluator(input),
+  );
   return { view, mastery: mapGraphConceptMastery(view, evidence.attempts, input.activeMisconceptionConceptIds) };
 }
 

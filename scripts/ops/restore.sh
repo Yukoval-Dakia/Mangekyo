@@ -3,17 +3,20 @@
 #
 # 流程：
 #   1. 校验 manifest.json 与全部 SHA-256 校验和
-#   2. --dry-run 仅预检，不写入
-#   3. 恢复前二次确认（或 --yes 跳过）
-#   4. 检查目标 schema/blob 目录或 Docker 卷覆盖保护
-#   5. pg_restore / tar 解包或 Docker 卷解包
-#   6. 恢复后核对关键表记录数与 blob 文件完整性
+#   2. D06 删除水位与墓碑防复活校验（对比当前库与独立 .d06-fence.json）
+#   3. --dry-run 仅预检，不写入
+#   4. 恢复前二次确认（或 --yes 跳过）
+#   5. 检查目标 schema/blob/config/vault 目录或 Docker 卷覆盖保护
+#   6. pg_restore / tar 解包或 Docker 卷解包（含 /vol/config 与加密 vault/ 权限收紧）
+#   7. 恢复后核对关键表记录数、D06 墓碑与 blob/config/vault 文件完整性
 #
 # 用法：
 #   scripts/ops/restore.sh --archive /backups/20260101T000000Z \
 #     --schema mangekyo_studio \
 #     (--env-file deploy/.env | --database-url postgresql://user:pass@host:port/db) \
-#     (--blob-dir /data/intake | --blob-volume mangekyo_intakedata) [--yes] [--dry-run] [--force]
+#     (--blob-dir /data/intake | --blob-volume mangekyo_intakedata) \
+#     [--config-dir /data/config] [--vault-dir /data/vault] [--d06-fence PATH] \
+#     [--yes] [--dry-run] [--force] [--allow-d06-rollback]
 #
 # 选项：
 #   --archive PATH       备份归档目录（必填，含 manifest.json）
@@ -21,7 +24,11 @@
 #   --env-file PATH      读取 Compose .env 文件（只读解析，支持 POSTGRES_*/PG*/MANGEKYO_DATABASE_URL；其中 MANGEKYO_DATABASE_URL 最高优先；与 --database-url 互斥）
 #   --database-url URL   PostgreSQL 连接串（与 --env-file 互斥；最高优先）
 #   --blob-dir PATH      目标原件/Blob 目录（可选；与 --blob-volume 互斥；缺省回填 manifest）
-#   --blob-volume NAME   目标原件/Blob Docker 命名卷（可选；与 --blob-dir 互斥；缺省回填 manifest）
+#   --blob-volume NAME   目标原件/Blob Docker 命名卷（可选；与 --blob-dir 互斥；缺省回填 manifest；同步恢复 /vol/config 与加密 vault/）
+#   --config-dir PATH    目标宿主机配置目录（可选，缺省回填 manifest）
+#   --vault-dir PATH     目标宿主机独立加密凭据库目录（可选，缺省回填 manifest）
+#   --d06-fence PATH     独立 D06 防回退水位凭据路径（默认探测 <archive>/../.d06-fence.json）
+#   --allow-d06-rollback 显式允许回滚到更旧的 D06 删除水位/墓碑状态（高危，--force 不会自动跳过）
 #   --pg-restore PATH    pg_restore 可执行文件（默认自动探测）
 #   --pg-container NAME  PostgreSQL Docker 容器名（默认自动探测）
 #   --dry-run            仅校验与预检，不写入
@@ -50,6 +57,12 @@ BLOB_DIR=""
 BLOB_VOLUME=""
 BLOB_DIR_SET=0
 BLOB_VOLUME_SET=0
+CONFIG_DIR=""
+CONFIG_DIR_SET=0
+VAULT_DIR=""
+VAULT_DIR_SET=0
+D06_FENCE_FILE="${MANGEKYO_D06_FENCE:-}"
+ALLOW_D06_ROLLBACK=0
 PG_RESTORE=""
 PG_CONTAINER="${PG_CONTAINER:-}"
 PG_CONTAINER_EXPLICIT=0
@@ -399,6 +412,10 @@ while [[ $# -gt 0 ]]; do
     --env-file) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; ENV_FILE="$2"; ENV_FILE_SET=1; shift 2 ;;
     --blob-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; BLOB_DIR="$2"; BLOB_DIR_SET=1; shift 2 ;;
     --blob-volume) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; BLOB_VOLUME="$2"; BLOB_VOLUME_SET=1; shift 2 ;;
+    --config-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; CONFIG_DIR="$2"; CONFIG_DIR_SET=1; shift 2 ;;
+    --vault-dir) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; VAULT_DIR="$2"; VAULT_DIR_SET=1; shift 2 ;;
+    --d06-fence) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; D06_FENCE_FILE="$2"; shift 2 ;;
+    --allow-d06-rollback) ALLOW_D06_ROLLBACK=1; shift ;;
     --pg-restore) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; PG_RESTORE="$2"; shift 2 ;;
     --pg-container) [[ $# -ge 2 ]] || die "选项 $1 缺少参数值"; [[ -n "$2" ]] || die "选项 $1 不能为空"; PG_CONTAINER="$2"; PG_CONTAINER_EXPLICIT=1; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -430,6 +447,8 @@ read_manifest() {
 MANIFEST_SCHEMA="$(read_manifest schema)"
 MANIFEST_BLOB_DIR="$(read_manifest blobDir)"
 MANIFEST_BLOB_VOLUME="$(read_manifest blobVolume)"
+MANIFEST_CONFIG_DIR="$(read_manifest configDir)"
+MANIFEST_VAULT_DIR="$(read_manifest vaultDir)"
 [[ -z "${SCHEMA}" ]] && SCHEMA="${MANIFEST_SCHEMA}"
 if [[ "${BLOB_DIR_SET}" -eq 0 && "${BLOB_VOLUME_SET}" -eq 0 ]]; then
   if [[ -n "${MANIFEST_BLOB_DIR}" ]]; then
@@ -437,6 +456,16 @@ if [[ "${BLOB_DIR_SET}" -eq 0 && "${BLOB_VOLUME_SET}" -eq 0 ]]; then
   elif [[ -n "${MANIFEST_BLOB_VOLUME}" ]]; then
     BLOB_VOLUME="${MANIFEST_BLOB_VOLUME}"
   fi
+fi
+if [[ "${CONFIG_DIR_SET}" -eq 0 && -z "${BLOB_VOLUME}" && -n "${MANIFEST_CONFIG_DIR}" ]]; then
+  CONFIG_DIR="${MANIFEST_CONFIG_DIR}"
+fi
+if [[ "${VAULT_DIR_SET}" -eq 0 && -z "${BLOB_VOLUME}" && -n "${MANIFEST_VAULT_DIR}" ]]; then
+  VAULT_DIR="${MANIFEST_VAULT_DIR}"
+fi
+if [[ -z "${D06_FENCE_FILE}" ]]; then
+  default_fence="$(dirname "${ARCHIVE}")/.d06-fence.json"
+  [[ -f "${default_fence}" ]] && D06_FENCE_FILE="${default_fence}"
 fi
 if [[ -n "${BLOB_DIR}" && -n "${BLOB_VOLUME}" ]]; then
   die "--blob-dir 与 --blob-volume 互斥"
@@ -536,8 +565,8 @@ fi
 cd - >/dev/null
 log "校验和全部通过。"
 
-# ---------- 2. 目标覆盖保护 ----------
-# 本机无 psql 且未显式指定容器时，尝试探测容器以支持 docker exec psql 覆盖检查；
+# ---------- 2. D06 水位/墓碑防复活校验与目标覆盖保护 ----------
+# 本机无 psql 且未显式指定容器时，尝试探测容器以支持 docker exec psql 校验；
 # USE_DOCKER_PG=1（pg_restore 已走容器）时统一使用同一容器，杜绝一半走本机一半走容器。
 if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
   if [[ -z "${PG_CONTAINER}" ]]; then
@@ -545,6 +574,124 @@ if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
   fi
 elif ! command -v psql >/dev/null 2>&1 && [[ -z "${PG_CONTAINER}" ]]; then
   PG_CONTAINER="$(detect_pg_container || true)"
+fi
+
+run_psql_query() {
+  local sql="$1"
+  if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
+    [[ -n "${PG_CONTAINER}" ]] || return 1
+    PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
+      psql -tAc "${sql}" -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null
+  elif command -v psql >/dev/null 2>&1; then
+    run_local_pg psql -tAc "${sql}" 2>/dev/null
+  elif [[ -n "${PG_CONTAINER}" ]]; then
+    PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
+      psql -tAc "${sql}" -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+# D06 防复活校验：对比归档 manifest.d06 与当前目标库 / 独立防回退凭据（.d06-fence.json）。
+# --force 绝不会跳过本校验；仅显式传入 --allow-d06-rollback 时允许放行并打印高危警告。
+LIVE_D06_PRESENT=0
+LIVE_D06_WATERMARK="0"
+LIVE_D06_TOMBSTONE_COUNT="0"
+LIVE_D06_TOMBSTONES_RAW=""
+live_d06_tables="$(run_psql_query "SELECT count(*) FROM information_schema.tables WHERE table_schema='${RESTORE_SCHEMA}' AND table_name IN ('tombstones','erasure_requests')" || true)"
+live_d06_tables="$(printf '%s' "${live_d06_tables}" | tr -d '[:space:]')"
+if [[ "${live_d06_tables}" == "2" ]]; then
+  LIVE_D06_PRESENT=1
+  LIVE_D06_WATERMARK="$(run_psql_query "SELECT GREATEST(COALESCE((SELECT max(generation) FROM ${RESTORE_SCHEMA}.erasure_requests),0), COALESCE((SELECT max(generation) FROM ${RESTORE_SCHEMA}.tombstones),0))" || true)"
+  LIVE_D06_WATERMARK="$(printf '%s' "${LIVE_D06_WATERMARK}" | tr -d '[:space:]')"
+  [[ "${LIVE_D06_WATERMARK}" =~ ^[0-9]+$ ]] || LIVE_D06_WATERMARK="0"
+  LIVE_D06_TOMBSTONE_COUNT="$(run_psql_query "SELECT count(*) FROM ${RESTORE_SCHEMA}.tombstones" || true)"
+  LIVE_D06_TOMBSTONE_COUNT="$(printf '%s' "${LIVE_D06_TOMBSTONE_COUNT}" | tr -d '[:space:]')"
+  [[ "${LIVE_D06_TOMBSTONE_COUNT}" =~ ^[0-9]+$ ]] || LIVE_D06_TOMBSTONE_COUNT="0"
+  LIVE_D06_TOMBSTONES_RAW="$(run_psql_query "SELECT learner_id || ':' || kind || ':' || id FROM ${RESTORE_SCHEMA}.tombstones ORDER BY learner_id, kind, id" || true)"
+fi
+
+set +e
+d06_check_msg="$(MANIFEST_PATH="${MANIFEST}" \
+  RESTORE_SCHEMA="${RESTORE_SCHEMA}" \
+  D06_FENCE_FILE="${D06_FENCE_FILE:-}" \
+  LIVE_D06_PRESENT="${LIVE_D06_PRESENT}" \
+  LIVE_D06_WATERMARK="${LIVE_D06_WATERMARK}" \
+  LIVE_D06_TOMBSTONE_COUNT="${LIVE_D06_TOMBSTONE_COUNT}" \
+  LIVE_D06_TOMBSTONES_RAW="${LIVE_D06_TOMBSTONES_RAW}" \
+  python3 - <<'PY'
+import json, os, sys
+
+with open(os.environ["MANIFEST_PATH"], "r", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+
+d06 = manifest.get("d06") if isinstance(manifest.get("d06"), dict) else {}
+arch_verified = bool(d06.get("verified"))
+arch_wm_raw = d06.get("deletionWatermark")
+arch_wm = int(str(arch_wm_raw)) if arch_verified and arch_wm_raw is not None and str(arch_wm_raw).isdigit() else None
+arch_cnt = int(d06.get("tombstoneCount")) if arch_verified and isinstance(d06.get("tombstoneCount"), int) else None
+arch_ids = set(d06.get("tombstoneIds", [])) if arch_verified and isinstance(d06.get("tombstoneIds"), list) else set()
+
+live_present = os.environ["LIVE_D06_PRESENT"] == "1"
+live_wm = int(os.environ["LIVE_D06_WATERMARK"]) if live_present else 0
+live_cnt = int(os.environ["LIVE_D06_TOMBSTONE_COUNT"]) if live_present else 0
+live_ids = {line.strip() for line in os.environ["LIVE_D06_TOMBSTONES_RAW"].splitlines() if line.strip()} if live_present else set()
+
+fence_wm = 0
+fence_cnt = 0
+fence_ids = set()
+fence_file = os.environ["D06_FENCE_FILE"]
+if fence_file and os.path.isfile(fence_file):
+    try:
+        with open(fence_file, "r", encoding="utf-8") as fh:
+            fence_data = json.load(fh)
+        schemas = fence_data.get("schemas") if isinstance(fence_data.get("schemas"), dict) else {}
+        entry = schemas.get(os.environ["RESTORE_SCHEMA"]) if isinstance(schemas.get(os.environ["RESTORE_SCHEMA"]), dict) else {}
+        raw_wm = str(entry.get("deletionWatermark", "0"))
+        if raw_wm.isdigit():
+            fence_wm = int(raw_wm)
+        if isinstance(entry.get("tombstoneCount"), int):
+            fence_cnt = entry["tombstoneCount"]
+        if isinstance(entry.get("tombstoneIds"), list):
+            fence_ids = {str(item) for item in entry["tombstoneIds"] if str(item)}
+    except Exception as exc:
+        print(f"独立 D06 防回退凭据 {fence_file} 无法解析：{exc}")
+        sys.exit(2)
+
+highest_wm = max(live_wm, fence_wm)
+highest_cnt = max(live_cnt, fence_cnt)
+required_ids = live_ids | fence_ids
+
+reasons = []
+if not arch_verified:
+    if highest_wm > 0 or highest_cnt > 0 or required_ids:
+        reasons.append(f"归档缺少 D06 删除水位/墓碑证明，但当前存在有效擦除记录（水位 {highest_wm}，墓碑 {highest_cnt}）")
+else:
+    if arch_wm is None or arch_wm < highest_wm:
+        reasons.append(f"归档删除水位 {arch_wm} 落后于当前防回退水位 {highest_wm}")
+    if arch_cnt is None or arch_cnt < highest_cnt:
+        reasons.append(f"归档墓碑数 {arch_cnt} 少于当前已记录墓碑数 {highest_cnt}")
+    missing_ids = sorted(required_ids - arch_ids)
+    if missing_ids:
+        reasons.append(f"归档缺失 {len(missing_ids)} 条已擦除墓碑（含 {missing_ids[0]}），恢复将复活已永久删除记忆")
+
+if reasons:
+    print("；".join(reasons))
+    sys.exit(1)
+
+print(f"OK（归档水位={arch_wm if arch_verified else 'unverified'}，墓碑={arch_cnt if arch_verified else 'unverified'}，当前防回退水位={highest_wm}）")
+PY
+)"
+d06_check_exit=$?
+set -e
+if [[ "${d06_check_exit}" -ne 0 ]]; then
+  if [[ "${ALLOW_D06_ROLLBACK}" -eq 1 ]]; then
+    log "警告：已通过 --allow-d06-rollback 显式跳过 D06 防复活拦截：${d06_check_msg}"
+  else
+    die "D06 防复活校验失败（拒绝恢复旧快照以避免复活已擦除记忆）：${d06_check_msg}。如已人工完成隔离与离线清理，须显式传入 --allow-d06-rollback。"
+  fi
+else
+  log "D06 防复活校验通过：${d06_check_msg}"
 fi
 
 if [[ "${FORCE}" -eq 0 ]]; then
@@ -556,28 +703,9 @@ if [[ "${FORCE}" -eq 0 ]]; then
   fi
 
   # 统计某 schema 下已存在的表数；无可用通道时按 0 处理（与旧行为一致，尽力而为）。
-  # USE_DOCKER_PG=1 时一律走 PG_CONTAINER 容器；否则优先本机 psql、无则回退容器。
   count_schema_tables() {
     local s="$1"
-    if [[ "${USE_DOCKER_PG}" -eq 1 ]]; then
-      if [[ -n "${PG_CONTAINER}" ]]; then
-        PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
-          psql -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='${s}'" \
-          -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null || echo "0"
-      else
-        echo "0"
-      fi
-    elif command -v psql >/dev/null 2>&1; then
-      run_local_pg psql -tAc \
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema='${s}'" \
-        2>/dev/null || echo "0"
-    elif [[ -n "${PG_CONTAINER}" ]]; then
-      PGPASSWORD="${DB_PASS}" docker exec -e PGPASSWORD "${PG_CONTAINER}" \
-        psql -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='${s}'" \
-        -U "${DB_USER}" -d "${DB_NAME}" 2>/dev/null || echo "0"
-    else
-      echo "0"
-    fi
+    run_psql_query "SELECT count(*) FROM information_schema.tables WHERE table_schema='${s}'" || echo "0"
   }
 
   for s in "${schemas_to_check[@]}"; do
@@ -587,16 +715,36 @@ if [[ "${FORCE}" -eq 0 ]]; then
     fi
   done
 
-  # 检查 blob 目录是否非空
-  if [[ -n "${BLOB_DIR}" && -d "${BLOB_DIR}" ]] && [[ "$(find "${BLOB_DIR}" -type f | head -1)" ]]; then
+  # 检查 blob / config / vault 目录是否非空
+  if [[ -n "${BLOB_DIR}" && -d "${BLOB_DIR}" && -f "${ARCHIVE}/blobs.tar.gz" ]] && [[ "$(find "${BLOB_DIR}" -type f | head -1)" ]]; then
     die "目标 blob 目录 ${BLOB_DIR} 非空。如需覆盖请加 --force。"
   fi
+  if [[ -n "${CONFIG_DIR}" && -d "${CONFIG_DIR}" && -f "${ARCHIVE}/config.tar.gz" ]] && [[ "$(find "${CONFIG_DIR}" -type f | head -1)" ]]; then
+    die "目标配置目录 ${CONFIG_DIR} 非空。如需覆盖请加 --force。"
+  fi
+  if [[ -n "${VAULT_DIR}" && -d "${VAULT_DIR}" && -f "${ARCHIVE}/vault.tar.gz" ]] && [[ "$(find "${VAULT_DIR}" -type f | head -1)" ]]; then
+    die "目标加密凭据库目录 ${VAULT_DIR} 非空。如需覆盖请加 --force。"
+  fi
 
-  # 检查 Docker 卷 intake 是否含文件（卷不存在时允许创建）。
+  # 检查 Docker 卷 intake / config / vault 是否含文件（卷不存在时允许创建）。
   if [[ -n "${BLOB_VOLUME}" ]] && docker volume inspect "${BLOB_VOLUME}" >/dev/null 2>&1; then
-    volume_sample="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/intake && find /vol/intake -type f | head -n 1 || true')"
-    if [[ -n "${volume_sample}" ]]; then
-      die "目标 Docker 卷 ${BLOB_VOLUME}/intake 非空。如需覆盖请加 --force。"
+    if [[ -f "${ARCHIVE}/blobs.tar.gz" ]]; then
+      volume_sample="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/intake && find /vol/intake -type f | head -n 1 || true')"
+      if [[ -n "${volume_sample}" ]]; then
+        die "目标 Docker 卷 ${BLOB_VOLUME}/intake 非空。如需覆盖请加 --force。"
+      fi
+    fi
+    if [[ -f "${ARCHIVE}/config.tar.gz" ]]; then
+      config_sample="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/config && find /vol/config -type f | head -n 1 || true')"
+      if [[ -n "${config_sample}" ]]; then
+        die "目标 Docker 卷 ${BLOB_VOLUME}/config 非空。如需覆盖请加 --force。"
+      fi
+    fi
+    if [[ -f "${ARCHIVE}/vault.tar.gz" ]]; then
+      vault_sample="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" sh -c 'test -d /vol/vault && find /vol/vault -type f | head -n 1 || true')"
+      if [[ -n "${vault_sample}" ]]; then
+        die "目标 Docker 卷 ${BLOB_VOLUME}/vault 非空。如需覆盖请加 --force。"
+      fi
     fi
   fi
 fi
@@ -607,6 +755,18 @@ if [[ -n "${BLOB_VOLUME}" ]]; then
 elif [[ -n "${BLOB_DIR}" ]]; then
   BLOB_TARGET="${BLOB_DIR}"
 fi
+CONFIG_TARGET="（无）"
+if [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/config.tar.gz" ]]; then
+  CONFIG_TARGET="volume:${BLOB_VOLUME}/config"
+elif [[ -n "${CONFIG_DIR}" && -f "${ARCHIVE}/config.tar.gz" ]]; then
+  CONFIG_TARGET="${CONFIG_DIR}"
+fi
+VAULT_TARGET="（无）"
+if [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/vault.tar.gz" ]]; then
+  VAULT_TARGET="volume:${BLOB_VOLUME}/vault"
+elif [[ -n "${VAULT_DIR}" && -f "${ARCHIVE}/vault.tar.gz" ]]; then
+  VAULT_TARGET="${VAULT_DIR}"
+fi
 
 # ---------- 3. Dry-run ----------
 if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -616,9 +776,14 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   log "  目标 schema：${SCHEMA}"
   log "  恢复 schema：${RESTORE_SCHEMA}"
   log "  目标 blob：${BLOB_TARGET}"
+  log "  目标 config：${CONFIG_TARGET}"
+  log "  目标 vault：${VAULT_TARGET}"
   log "  数据库 dump：$(du -h "${ARCHIVE}/database.dump" | cut -f1)"
   [[ -f "${ARCHIVE}/blobs.tar.gz" ]] && log "  Blob 包：$(du -h "${ARCHIVE}/blobs.tar.gz" | cut -f1)"
+  [[ -f "${ARCHIVE}/config.tar.gz" ]] && log "  Config 包：$(du -h "${ARCHIVE}/config.tar.gz" | cut -f1)"
+  [[ -f "${ARCHIVE}/vault.tar.gz" ]] && log "  Vault 包：$(du -h "${ARCHIVE}/vault.tar.gz" | cut -f1)"
   log "  manifest kernelSchemaVersion：$(read_manifest kernelSchemaVersion)"
+  log "  D06 校验：${d06_check_msg}"
   exit 0
 fi
 
@@ -627,6 +792,8 @@ if [[ "${ASSUME_YES}" -eq 0 ]]; then
   echo "即将恢复到："
   echo "  schema: ${SCHEMA}"
   echo "  blob:   ${BLOB_TARGET}"
+  echo "  config: ${CONFIG_TARGET}"
+  echo "  vault:  ${VAULT_TARGET}"
   echo "  数据库: ${REDACTED_DB_URL}"
   read -r -p "确认恢复？输入 RESTORE 继续：" confirm
   [[ "${confirm}" == "RESTORE" ]] || die "已取消。"
@@ -730,14 +897,12 @@ else
 fi
 log "数据库恢复完成。"
 
-# ---------- 6. 恢复 Blob ----------
-if [[ -n "${BLOB_DIR}" && -f "${ARCHIVE}/blobs.tar.gz" ]]; then
-  log "恢复原件目录 ${BLOB_DIR} …"
-  mkdir -p "${BLOB_DIR}"
-  if [[ "${FORCE}" -eq 1 ]]; then
-    # --force：先解析真实路径并拒绝危险目标（空、/、$HOME 本身及其上级目录），
-    # 再仅清空目录内全部子项、保留目录本身，杜绝残留脏文件。
-    blob_real="$(python3 - "${BLOB_DIR}" <<'PYEOF'
+# ---------- 6. 恢复 Blob、配置（/vol/config）与加密凭据库（vault/） ----------
+safe_clear_host_dir() {
+  local dir_label="$1"
+  local dir_path="$2"
+  local resolved
+  resolved="$(python3 - "${dir_path}" <<'PYEOF'
 import os, sys
 target = os.path.realpath(sys.argv[1])
 home = os.path.realpath(os.path.expanduser('~'))
@@ -746,17 +911,27 @@ if (not target or target == '/' or target == home or
     sys.exit(1)
 print(target)
 PYEOF
-    )" || die "blob 目录 ${BLOB_DIR} 解析后为危险路径（空、/、\$HOME 或其上级目录），拒绝 --force 清空。"
-    find "${blob_real}" -mindepth 1 -delete
-    log "已清空 ${blob_real} 内既有内容（保留目录本身）。"
-  fi
-  # 归档内为目录内容（.），解压到目标目录。
+  )" || die "${dir_label} ${dir_path} 解析后为危险路径（空、/、\$HOME 或其上级目录），拒绝 --force 清空。"
+  find "${resolved}" -mindepth 1 -delete
+  log "已清空 ${resolved} 内既有内容（保留目录本身）。"
+}
+
+harden_vault_dir_perms() {
+  local vdir="$1"
+  [[ -d "${vdir}" ]] || return 0
+  chmod 700 "${vdir}" 2>/dev/null || true
+  find "${vdir}" -type f \( -name 'master.key' -o -name '*.enc' \) -exec chmod 600 {} + 2>/dev/null || true
+}
+
+if [[ -n "${BLOB_DIR}" && -f "${ARCHIVE}/blobs.tar.gz" ]]; then
+  log "恢复原件目录 ${BLOB_DIR} …"
+  mkdir -p "${BLOB_DIR}"
+  [[ "${FORCE}" -eq 1 ]] && safe_clear_host_dir "blob 目录" "${BLOB_DIR}"
   tar -xzf "${ARCHIVE}/blobs.tar.gz" -C "${BLOB_DIR}"
   log "Blob 恢复完成。"
 elif [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/blobs.tar.gz" ]]; then
   log "恢复 Docker 卷 ${BLOB_VOLUME}/intake …"
   if [[ "${FORCE}" -eq 1 ]]; then
-    # --force：一次性容器内先清空 /vol/intake 再解压，杜绝卷内残留脏文件。
     docker run --rm -i -v "${BLOB_VOLUME}:/vol" "${BLOB_HELPER_IMAGE}" \
       sh -c 'mkdir -p /vol/intake && find /vol/intake -mindepth 1 -delete && tar -xzf - -C /vol/intake' < "${ARCHIVE}/blobs.tar.gz"
   else
@@ -764,6 +939,49 @@ elif [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/blobs.tar.gz" ]]; then
       sh -c 'mkdir -p /vol/intake && tar -xzf - -C /vol/intake' < "${ARCHIVE}/blobs.tar.gz"
   fi
   log "Blob 恢复完成。"
+fi
+
+if [[ -f "${ARCHIVE}/config.tar.gz" ]]; then
+  if [[ -n "${BLOB_VOLUME}" ]]; then
+    log "恢复 Docker 卷配置 ${BLOB_VOLUME}/config（含加密 vault/）…"
+    if [[ "${FORCE}" -eq 1 ]]; then
+      docker run --rm -i -v "${BLOB_VOLUME}:/vol" "${BLOB_HELPER_IMAGE}" \
+        sh -c 'mkdir -p /vol/config && find /vol/config -mindepth 1 -delete && tar -xzpf - -C /vol/config && if [ -d /vol/config/vault ]; then chmod 700 /vol/config/vault && find /vol/config/vault -type f \( -name master.key -o -name "*.enc" \) -exec chmod 600 {} +; fi' < "${ARCHIVE}/config.tar.gz"
+    else
+      docker run --rm -i -v "${BLOB_VOLUME}:/vol" "${BLOB_HELPER_IMAGE}" \
+        sh -c 'mkdir -p /vol/config && tar -xzpf - -C /vol/config && if [ -d /vol/config/vault ]; then chmod 700 /vol/config/vault && find /vol/config/vault -type f \( -name master.key -o -name "*.enc" \) -exec chmod 600 {} +; fi' < "${ARCHIVE}/config.tar.gz"
+    fi
+    log "Config 恢复完成。"
+  elif [[ -n "${CONFIG_DIR}" ]]; then
+    log "恢复配置目录 ${CONFIG_DIR} …"
+    mkdir -p "${CONFIG_DIR}"
+    [[ "${FORCE}" -eq 1 ]] && safe_clear_host_dir "配置目录" "${CONFIG_DIR}"
+    tar -xzpf "${ARCHIVE}/config.tar.gz" -C "${CONFIG_DIR}"
+    harden_vault_dir_perms "${CONFIG_DIR}/vault"
+    log "Config 恢复完成。"
+  fi
+fi
+
+if [[ -f "${ARCHIVE}/vault.tar.gz" ]]; then
+  if [[ -n "${BLOB_VOLUME}" ]]; then
+    log "恢复 Docker 卷加密凭据库 ${BLOB_VOLUME}/vault …"
+    if [[ "${FORCE}" -eq 1 ]]; then
+      docker run --rm -i -v "${BLOB_VOLUME}:/vol" "${BLOB_HELPER_IMAGE}" \
+        sh -c 'mkdir -p /vol/vault && chmod 700 /vol/vault && find /vol/vault -mindepth 1 -delete && tar -xzpf - -C /vol/vault && find /vol/vault -type f \( -name master.key -o -name "*.enc" \) -exec chmod 600 {} +' < "${ARCHIVE}/vault.tar.gz"
+    else
+      docker run --rm -i -v "${BLOB_VOLUME}:/vol" "${BLOB_HELPER_IMAGE}" \
+        sh -c 'mkdir -p /vol/vault && chmod 700 /vol/vault && tar -xzpf - -C /vol/vault && find /vol/vault -type f \( -name master.key -o -name "*.enc" \) -exec chmod 600 {} +' < "${ARCHIVE}/vault.tar.gz"
+    fi
+    log "Vault 恢复完成。"
+  elif [[ -n "${VAULT_DIR}" ]]; then
+    log "恢复加密凭据库目录 ${VAULT_DIR} …"
+    mkdir -p "${VAULT_DIR}"
+    chmod 700 "${VAULT_DIR}" 2>/dev/null || true
+    [[ "${FORCE}" -eq 1 ]] && safe_clear_host_dir "加密凭据库目录" "${VAULT_DIR}"
+    tar -xzpf "${ARCHIVE}/vault.tar.gz" -C "${VAULT_DIR}"
+    harden_vault_dir_perms "${VAULT_DIR}"
+    log "Vault 恢复完成。"
+  fi
 fi
 
 # ---------- 7. 恢复后核对 ----------
@@ -776,6 +994,8 @@ SELECT 'facts' AS tbl, count(*) FROM ${VERIFY_SCHEMA}.facts
 UNION ALL SELECT 'fact_revs', count(*) FROM ${VERIFY_SCHEMA}.fact_revs
 UNION ALL SELECT 'commands', count(*) FROM ${VERIFY_SCHEMA}.commands
 UNION ALL SELECT 'work', count(*) FROM ${VERIFY_SCHEMA}.work
+UNION ALL SELECT 'tombstones', count(*) FROM ${VERIFY_SCHEMA}.tombstones
+UNION ALL SELECT 'erasure_requests', count(*) FROM ${VERIFY_SCHEMA}.erasure_requests
 UNION ALL SELECT 'kernel_schema_migrations', count(*) FROM ${VERIFY_SCHEMA}.kernel_schema_migrations
 ORDER BY 1;
 SQL
@@ -834,6 +1054,22 @@ elif [[ -n "${BLOB_VOLUME}" ]]; then
   blob_count="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" \
     sh -c 'if [ -d /vol/intake ]; then find /vol/intake -type f | wc -l; else echo 0; fi' | tr -d '[:space:]')"
   log "  文件数：${blob_count}"
+fi
+if [[ -n "${CONFIG_DIR}" && -d "${CONFIG_DIR}" && -f "${ARCHIVE}/config.tar.gz" ]]; then
+  config_count="$(find "${CONFIG_DIR}" -type f | wc -l | tr -d ' ')"
+  log "  配置/Vault 文件数（${CONFIG_DIR}）：${config_count}"
+elif [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/config.tar.gz" ]]; then
+  config_count="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" \
+    sh -c 'if [ -d /vol/config ]; then find /vol/config -type f | wc -l; else echo 0; fi' | tr -d '[:space:]')"
+  log "  配置/Vault 文件数（${BLOB_VOLUME}/config）：${config_count}"
+fi
+if [[ -n "${VAULT_DIR}" && -d "${VAULT_DIR}" && -f "${ARCHIVE}/vault.tar.gz" ]]; then
+  vault_count="$(find "${VAULT_DIR}" -type f | wc -l | tr -d ' ')"
+  log "  独立 Vault 文件数（${VAULT_DIR}）：${vault_count}"
+elif [[ -n "${BLOB_VOLUME}" && -f "${ARCHIVE}/vault.tar.gz" ]]; then
+  vault_count="$(docker run --rm -v "${BLOB_VOLUME}:/vol:ro" "${BLOB_HELPER_IMAGE}" \
+    sh -c 'if [ -d /vol/vault ]; then find /vol/vault -type f | wc -l; else echo 0; fi' | tr -d '[:space:]')"
+  log "  独立 Vault 文件数（${BLOB_VOLUME}/vault）：${vault_count}"
 fi
 
 log "恢复完成。请核对："

@@ -5,19 +5,9 @@ type Scene = Extract<ViewNode, { kind: 'scene' }>;
 type Curve = Extract<ViewNode, { kind: 'curve' }>;
 export type Reading = { range: Range; index: number };
 export type MountedStroke = {
-  scene: Scene;
-  line: Extract<Drawing, { kind: 'line' }>;
-  mountId: string;
-  title: string;
+  scene: Scene; line: Extract<Drawing, { kind: 'line' }>; mountId: string; title: string;
 };
-
-const PAINTS = {
-  ink: 'var(--ink)',
-  muted: 'var(--muted)',
-  liquid: 'var(--av-liquid)',
-  paper: 'var(--surface)',
-  none: 'none',
-};
+const PAINTS = { ink: 'var(--ink)', muted: 'var(--muted)', liquid: 'var(--av-liquid)', paper: 'var(--surface)', none: 'none' };
 
 const toPoints = (items: { x: number; y: number }[]) => items.map((p) => `${p.x},${p.y}`).join(' ');
 
@@ -69,13 +59,9 @@ export function SceneFigure({ node, read, advance, locks, equivalents }: {
         const locked = locks.has(o.source);
         return (
           <g
-            className="av-hotspot"
-            role="button"
-            tabIndex={locked ? -1 : 0}
-            aria-label={o.label}
-            aria-disabled={locked}
+            className="av-hotspot" role="button" tabIndex={locked ? -1 : 0} aria-label={o.label} aria-disabled={locked}
             onClick={locked ? undefined : () => advance(o.source, o.id)}
-            onKeyDown={locked ? undefined : (e) => {
+            onKeyDown={locked ? undefined : e => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 advance(o.source, o.id);
@@ -95,21 +81,17 @@ export function SceneFigure({ node, read, advance, locks, equivalents }: {
     <figure className="av-figure">
       <figcaption>{node.label}</figcaption>
       <svg viewBox={`0 0 ${node.width} ${node.height}`} role="img" aria-label={node.description}>
-        {node.objects.map((o) => <g key={o.id} data-object={o.id}>{renderObject(o)}</g>)}
+        {node.objects.map(o => <g key={o.id} data-object={o.id}>{renderObject(o)}</g>)}
       </svg>
       <p>{node.description}</p>
       {node.objects
         .filter((o): o is Extract<Drawing, { kind: 'stepTarget' }> => o.kind === 'stepTarget' && !equivalents.has(o.id))
-        .map((o) => (
+        .map(o => (
           <button
-            key={o.id}
-            type="button"
-            className="tonal-button"
+            key={o.id} type="button" className="tonal-button"
             disabled={locks.has(o.source) || read(o.source).index + 1 >= read(o.source).range.values.length}
             onClick={() => advance(o.source, o.id)}
-          >
-            {o.label}
-          </button>
+          >{o.label}</button>
         ))}
     </figure>
   );

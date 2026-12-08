@@ -41,12 +41,6 @@ export function pickLocalVoice<V extends VoiceCandidate>(voices: readonly V[], t
 
 export function stopActiveSpeech(): void { cloudAudioPlayer.stop(); }
 
-export function speakLocal(text: string, _voice: VoiceCandidate, onEnded: (completed: boolean) => void): (() => void) | undefined {
-  if (typeof Audio === 'undefined') return undefined;
-  void cloudAudioPlayer.play(text, { onEnded });
-  return stopActiveSpeech;
-}
-
 /** Cloud speech shares the old synchronous-start API; availability is learned on the first request. */
 export function useLocalSpeech(text: string, _lang?: string | null): {
   readonly status: LocalSpeechStatus;

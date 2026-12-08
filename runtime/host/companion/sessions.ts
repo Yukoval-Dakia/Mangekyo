@@ -14,18 +14,8 @@ import {
 } from '../../../executors/teaching/workspace-tools.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import {
-  factId,
-  isFactUnavailable,
-  listCurrentSlotFacts,
-  listFactsStatus,
-  parseManifest,
-  readAvailable,
-  type Db,
-  type ExternalSourceCheck,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type ReadTransaction,
+  ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable,
+  type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
@@ -593,7 +583,7 @@ export async function openStudio(
   const handleSubmit = host.boundHandler([activity, ...sources], hooks, undefined, {
     crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
   });
-  await db.query('INSERT INTO learners(id) VALUES($1) ON CONFLICT DO NOTHING', [studioLearner]);
+  await ensureLearnerRow(db, studioLearner);
   await blockUnconfirmedTeachingWork(host.lockedTx, slotType, confirmAccount().message);
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
   const steerReqs = new Map<string, { turnId: string; text: string }>();

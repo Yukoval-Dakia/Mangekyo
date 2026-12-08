@@ -1,24 +1,12 @@
 import { createHash } from 'node:crypto';
 import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import {
-  firstTurnJitMessages,
-  type FirstTurnJitRoute,
-  type FirstTurnJitSlots,
-  type FirstTurnJitTokenizer,
-  type JitEvidence,
+  firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
 } from '../../../executors/teaching/first-turn-jit.ts';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import {
-  factId,
-  listFactIds,
-  listFactsStatus,
-  listRevisionProvenance,
-  readAvailable,
-  readFactOrigin,
-  type Db,
-  type FactSnapshot,
-  type ReadTransaction,
-  type Revision,
+  factId, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readFactOrigin,
+  type Db, type FactSnapshot, type ReadTransaction, type Revision,
 } from '../../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
@@ -35,9 +23,7 @@ import { studioWorkbookEvidence } from '../research/retention-posttest.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 
 export type StudioJitCounter = FirstTurnJitRoute & {
-  readonly id: string;
-  readonly providerId: string;
-  readonly tokenizer: FirstTurnJitTokenizer;
+  readonly id: string; readonly providerId: string; readonly tokenizer: FirstTurnJitTokenizer;
 };
 type RouteSettings = TeachingProvider & { activeProviderId: string; protocol: FirstTurnJitRoute['protocol']; model: string };
 type Turn = ReturnType<typeof studyTurn>;
@@ -55,20 +41,12 @@ const witness = (fact: Parameters<WorkspaceSourceRecipient>[0], mode: WorkspaceW
 export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
   const endpoint = providerEndpoint(settings);
   return counters.length
-    ? counters.find(
-        c =>
-          c.providerId === settings.activeProviderId &&
-          c.model === settings.model &&
-          c.protocol === settings.protocol &&
-          c.endpoint === endpoint,
-      )
+    ? counters.find(c =>
+        c.providerId === settings.activeProviderId && c.model === settings.model
+        && c.protocol === settings.protocol && c.endpoint === endpoint)
     : {
-        id: 'default-char-bound-v1',
-        providerId: settings.activeProviderId,
-        model: settings.model,
-        protocol: settings.protocol,
-        endpoint,
-        tokenizer: defaultTokenizer,
+        id: 'default-char-bound-v1', providerId: settings.activeProviderId, model: settings.model,
+        protocol: settings.protocol, endpoint, tokenizer: defaultTokenizer,
       };
 }
 
@@ -86,29 +64,19 @@ async function oldMistake(tx: ReadTransaction, turn: string, current: WorkspaceW
   const attempt = await open(current.id);
   const question = attempt?.attempt.paper.questions[0];
   if (
-    !attempt ||
-    attempt.fact.ref.rev !== current.rev ||
-    !question ||
-    attempt.attempt.paper.questions.length !== 1 ||
-    attempt.attempt.paper.assessmentRelease ||
-    question.kind === 'rubric'
-  )
-    return;
+    !attempt || attempt.fact.ref.rev !== current.rev || !question || attempt.attempt.paper.questions.length !== 1
+    || attempt.attempt.paper.assessmentRelease || question.kind === 'rubric'
+  ) return;
   const turnOrigin = await readFactOrigin(tx, factId(turn));
   if (!turnOrigin) return;
-  const turnTick = BigInt(turnOrigin.tick);
-  const attemptTick = BigInt(attempt.birth.tick);
+  const [turnTick, attemptTick] = [BigInt(turnOrigin.tick), BigInt(attempt.birth.tick)];
   const ids = (
     await listFactIds(tx, { types: [workbookAttemptType], purpose, jsonField: ['paperId', attempt.paper.id], order: 'created_desc' })
   ).filter(id => id !== current.id);
   let checked = 0;
   for (const id of ids) {
     const older = await open(id);
-    if (
-      !older ||
-      BigInt(older.birth.tick) >= attemptTick ||
-      !older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect')
-    )
+    if (!older || BigInt(older.birth.tick) >= attemptTick || !older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect'))
       continue;
     const revOrigin = await readFactOrigin(tx, older.fact.ref.id, older.fact.ref.rev);
     if (!revOrigin || BigInt(revOrigin.tick) >= turnTick) continue;
@@ -125,13 +93,8 @@ async function oldMistake(tx: ReadTransaction, turn: string, current: WorkspaceW
 }
 
 export async function prepareFirstTurnJit(
-  db: Db,
-  learner: ReadTransaction['learner'],
-  turn: string,
-  submission: Turn,
-  settings: RouteSettings,
-  counter: StudioJitCounter,
-  access: Access,
+  db: Db, learner: ReadTransaction['learner'], turn: string, submission: Turn,
+  settings: RouteSettings, counter: StudioJitCounter, access: Access,
 ) {
   let opened: Awaited<ReturnType<typeof collect>> | undefined;
   async function collect(tx: ReadTransaction) {
@@ -184,12 +147,7 @@ export async function prepareFirstTurnJit(
     let claimRule: JitEvidence | undefined;
     let prefRule: JitEvidence | undefined;
     const playbookCandidates: {
-      evidence: JitEvidence;
-      basis: WorkspaceWitness[];
-      antiPattern: boolean;
-      pinned: boolean;
-      legacy: boolean;
-      trial: boolean;
+      evidence: JitEvidence; basis: WorkspaceWitness[]; antiPattern: boolean; pinned: boolean; legacy: boolean; trial: boolean;
     }[] = [];
     const capture = (fact: FactSnapshot, text: string, len: number): JitEvidence => {
       extraBasis.push(witness(fact));
@@ -204,37 +162,21 @@ export async function prepareFirstTurnJit(
         misconception = capture(fact, d.rule, 36);
       } else if (fact.type === 'learner.playbook') {
         const recall = await readPlaybookRecall(
-          fact,
-          Date.now(),
-          ref => (held.has(ref.id) ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' })),
-          tx,
-          [...concepts],
+          fact, Date.now(), ref => (held.has(ref.id) ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' })), tx, [...concepts],
         );
         if (!recall) continue;
         const { antiPattern, legacy, pinned, title, steps, counters, basis, trial } = recall;
         const text = [
-          pinned ? '你的偏好' : trial ? '试用教法' : '',
-          antiPattern ? '避免' : '',
-          title && title !== fact.ref.id ? title : '',
+          pinned ? '你的偏好' : trial ? '试用教法' : '', antiPattern ? '避免' : '', title && title !== fact.ref.id ? title : '',
           ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
-        ]
-          .filter(Boolean)
-          .join('：');
+        ].filter(Boolean).join('：');
         playbookCandidates.push({
           evidence: { ref: fact.ref.id, rev: fact.ref.rev, text: textSlice(text, 0, 28).content },
-          basis: [witness(fact), ...basis.map(s => witness(s))],
-          antiPattern,
-          pinned,
-          legacy,
-          trial,
+          basis: [witness(fact), ...basis.map(s => witness(s))], antiPattern, pinned, legacy, trial,
         });
       } else if (
-        fact.type === 'companion.claim' &&
-        d.action !== 'forget' &&
-        d.authority === 'directive' &&
-        d.valid_until == null &&
-        typeof d.text === 'string' &&
-        d.text.trim()
+        fact.type === 'companion.claim' && d.action !== 'forget' && d.authority === 'directive' && d.valid_until == null
+        && typeof d.text === 'string' && d.text.trim()
       ) {
         if (!refusal && d.category === 'refusal') refusal = capture(fact, d.text, 24);
         else if (!claimRule && d.category !== 'refusal') claimRule = capture(fact, d.text, 28);
@@ -251,13 +193,7 @@ export async function prepareFirstTurnJit(
         : (prefRule ?? claimRule);
     const slots: FirstTurnJitSlots = {
       ...(current && {
-        anchor: {
-          version: {
-            ref: current.root.id,
-            rev: current.root.rev,
-            text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content,
-          },
-        },
+        anchor: { version: { ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content } },
       }),
       ...(misconception && { misconception }),
       ...(older && { bridge: { oldMistake: older.evidence } }),

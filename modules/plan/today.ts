@@ -20,30 +20,16 @@ type CandidateUncertainty =
   | { readonly kind: 'unknown'; readonly reason: string; readonly needed: string };
 
 export type PlanCandidate = {
-  id: string;
-  title: string;
-  topic: string;
+  id: string; title: string; topic: string;
   kind: 'review' | 'probe' | 'counterexample' | 'exam' | 'recovery' | 'lesson';
-  minutes: number;
-  durationBasis: string;
-  input: 'tap' | 'voice' | 'write';
+  minutes: number; durationBasis: string; input: 'tap' | 'voice' | 'write';
   open: { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number } | null;
-  reason: string;
-  evidence: readonly string[];
-  delayImpact: string;
-  goalId?: string;
-  retention?: number;
-  information?: number;
-  uncertainty?: CandidateUncertainty;
-  excludedFromProbePool?: boolean;
-  highConfidenceWrong?: boolean;
-  refused?: boolean;
-  state?: 'in-progress' | 'completed';
-  date?: string;
-  draftRef?: string;
+  reason: string; evidence: readonly string[]; delayImpact: string;
+  goalId?: string; retention?: number; information?: number; uncertainty?: CandidateUncertainty;
+  excludedFromProbePool?: boolean; highConfidenceWrong?: boolean; refused?: boolean;
+  state?: 'in-progress' | 'completed'; date?: string; draftRef?: string;
   returnProbeResult?: 'correct' | 'incorrect' | 'unknown';
-  pendingCorrection?: PendingCorrectionSummary;
-  freshMaterial?: FreshMaterialSummary;
+  pendingCorrection?: PendingCorrectionSummary; freshMaterial?: FreshMaterialSummary;
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
   linkedQuestionCount?: number;
 };
@@ -51,24 +37,12 @@ export type PlanCandidate = {
 const durationMinutes = { '3min': 3, '5min': 5, '15min': 15, '30min+': 30, '45min+': 45 } as const;
 export type TodayDuration = keyof typeof durationMinutes;
 export type TodayInput = {
-  now: string;
-  timeZone: string;
-  constraints: CanonicalEvidenceSliceV1['constraints'];
-  candidates: readonly PlanCandidate[];
-  goal?: { id: string; text: string | null; status: GoalStatus };
-  rules?: readonly PlanRule[];
-  lastOpenedAt?: string;
-  mode?: 'one-hand' | 'voice' | 'any';
-  duration?: TodayDuration;
-  reducedPressure?: boolean;
-  contentOrder?: readonly string[];
-  includeBuiltinPacks?: boolean;
-  frozenExamForecast?: FrozenExamForecast;
-  examScore?: ExamScoreObservation;
-  lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
-  explicitProbeOptIn?: boolean;
-  c5Signals?: TodayC5Signals;
-  roamMode?: boolean;
+  now: string; timeZone: string; constraints: CanonicalEvidenceSliceV1['constraints']; candidates: readonly PlanCandidate[];
+  goal?: { id: string; text: string | null; status: GoalStatus }; rules?: readonly PlanRule[];
+  lastOpenedAt?: string; mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;
+  contentOrder?: readonly string[]; includeBuiltinPacks?: boolean; frozenExamForecast?: FrozenExamForecast;
+  examScore?: ExamScoreObservation; lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
+  explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
 };
 
 export function applyCandidateInformation(
@@ -144,14 +118,46 @@ function availableWindows(rules: readonly PlanRule[], day: string, minute: numbe
   return merged.map(w => w.end - w.start);
 }
 
+type ExamSummaryBase = {
+  readonly date: string;
+  readonly title: string | null;
+  readonly scope: readonly string[];
+  readonly weights: readonly { readonly topic: string; readonly weight: number }[];
+};
+export type ProjectedExamMilestone = ExamSummaryBase & {
+  readonly daysUntil: number;
+  readonly maximumScore?: number;
+  readonly status: 'upcoming' | 'today' | 'recent_past' | 'past';
+};
+export type TodayExamSchedule = {
+  readonly next: (ExamSummaryBase & { readonly daysToExam: number }) | null;
+  readonly recent: (ExamSummaryBase & { readonly daysSinceExam: number }) | null;
+  readonly entries: readonly ProjectedExamMilestone[];
+};
+
 function examPolicy(rules: readonly PlanRule[], day: string) {
-  const exams = rules.filter((r): r is Extract<PlanRule, { kind: 'exam' }> => r.kind === 'exam');
-  const next = exams.filter(e => e.date >= day).sort((a, b) => a.date.localeCompare(b.date))[0];
-  const previous = exams.filter(e => e.date < day).sort((a, b) => b.date.localeCompare(a.date))[0];
+  const exams = rules
+    .filter((r): r is Extract<PlanRule, { kind: 'exam' }> => r.kind === 'exam')
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const next = exams.find(e => e.date >= day);
+  const previous = [...exams].reverse().find(e => e.date < day);
   const automatic: Campaign =
     next && days(day, next.date) <= 7 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
   const campaign = rules.findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign')?.campaign ?? automatic;
-  return { exam: campaign === 'recovery' ? (next?.date === day ? next : previous) : next, campaign };
+  const baseOf = (e: Extract<PlanRule, { kind: 'exam' }>): ExamSummaryBase => ({
+    date: e.date, title: e.title ?? null, scope: e.scope, weights: e.weights,
+  });
+  const entries: ProjectedExamMilestone[] = exams.map(e => {
+    const delta = Math.round(days(day, e.date));
+    const status: ProjectedExamMilestone['status'] = delta > 0 ? 'upcoming' : delta === 0 ? 'today' : delta >= -7 ? 'recent_past' : 'past';
+    return { ...baseOf(e), daysUntil: delta, ...(e.maximumScore !== undefined ? { maximumScore: e.maximumScore } : {}), status };
+  });
+  const examSchedule: TodayExamSchedule = {
+    next: next ? { ...baseOf(next), daysToExam: Math.round(days(day, next.date)) } : null,
+    recent: previous ? { ...baseOf(previous), daysSinceExam: Math.round(days(previous.date, day)) } : null,
+    entries,
+  };
+  return { exam: campaign === 'recovery' ? (next?.date === day ? next : previous) : next, campaign, examSchedule };
 }
 
 function sprintPriority(c: PlanCandidate, inScope: boolean, scopeKnown: boolean) {
@@ -317,10 +323,12 @@ export function planToday(input: TodayInput) {
     for (const c of packCandidates()) if (!catalog.has(c.id)) catalog.set(c.id, c);
   }
 
+  const explicitPackIds = new Set(input.candidates.filter(c => c.open?.kind === 'pack').map(c => c.id));
   const { rules, warmup: requestedWarmup } = todayWarmupRules(input.rules ?? [], day, input.timeZone, [...catalog.values()]);
-  const { exam, campaign } = examPolicy(rules, day);
+  const { exam, campaign, examSchedule } = examPolicy(rules, day);
   const returning = !taper && Boolean(input.lastOpenedAt) && days(localClock(input.lastOpenedAt!, input.timeZone).day, day) >= 7;
-  const windows = availableWindows(rules, day, minute);
+  const rawWindows = availableWindows(rules, day, minute);
+  const rawWindowTotal = rawWindows.reduce((a, b) => a + b, 0);
   const sessions = rules.filter(
     (r): r is Extract<PlanRule, { kind: 'session' }> =>
       r.kind === 'session' && r.date === day && Date.parse(r.expiresAt) > Date.parse(input.now),
@@ -333,15 +341,21 @@ export function planToday(input: TodayInput) {
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
   const presetCap = duration?.endsWith('+') ? null : presetMinutes;
+  const deepAssumed = duration === '30min+' ? 60 : duration === '45min+' ? 90 : null;
+  const adhocWindow = input.duration !== undefined && rawWindowTotal === 0 && !resting && !stormActive;
+  const windows = adhocWindow ? [presetCap ?? Math.max(deepAssumed ?? presetMinutes ?? 30, 1440 - minute)] : rawWindows;
   const hasTimeRule = sessions.length > 0 || rules.some(r => r.kind === 'window') || resting || stormActive || activeRecipe !== null;
-  const assumedMinutes = input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? (presetMinutes ?? 15) : null;
+  const assumedMinutes =
+    input.constraints.budget_min === null && !hasTimeRule && presetCap === null ? (deepAssumed ?? presetMinutes ?? 15) : null;
   const budgetBasis = stormActive
     ? '已开启校内突发保护：课外加餐预算归零，仅保留恢复项。'
-    : input.constraints.budget_min !== null
-      ? '本人时间预算'
-      : assumedMinutes !== null
-        ? `先排 ${assumedMinutes} 分钟`
-        : '可用时间取本次模式、时段和本人约束。';
+    : adhocWindow
+      ? `常规时段已过，按临时加练 ${presetMinutes} 分钟${duration?.endsWith('+') ? '以上' : ''}排程。`
+      : input.constraints.budget_min !== null
+        ? '本人时间预算'
+        : assumedMinutes !== null
+          ? `先排 ${assumedMinutes} 分钟`
+          : '可用时间取本次模式、时段和本人约束。';
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
     ...sessions.map(s => s.minutes),
@@ -471,8 +485,9 @@ export function planToday(input: TodayInput) {
       (c.goalId && c.goalId !== activeGoal)
     )
       continue;
-    if ((input.mode === 'one-hand' && c.input !== 'tap') || (input.mode === 'voice' && c.input !== 'voice')) continue;
-    if (duration?.endsWith('+') && c.minutes < durationMinutes[duration]) continue;
+    if ((input.mode === 'one-hand' && c.input !== 'tap' && c.input !== 'voice') || (input.mode === 'voice' && c.input !== 'voice')) {
+      continue;
+    }
     if (!taper && (campaign === 'recovery') !== (c.kind === 'recovery')) continue;
     if (probing && (!isReturnProbe(c) || checkedTopics.has(c.topic))) continue;
     if (roamActive && (c.kind === 'exam' || c.kind === 'probe')) continue;
@@ -530,6 +545,10 @@ export function planToday(input: TodayInput) {
     if (deadlines.some(d => [c.id, c.goalId, c.topic].includes(d.ref) && days(day, d.day) >= 0 && days(day, d.day) <= 7))
       add(18, '对应期限在七天内。');
     if (sessions.some(s => s.condition !== 'time') && c.minutes <= 5) add(15, '当前时段选择短活动。');
+    if (duration?.endsWith('+') && presetMinutes !== null) {
+      if (c.minutes >= presetMinutes) add(24, '适合当前长时段专注完成。');
+      else if (c.minutes >= 15) add(10, '适合纳入本次长时段组合。');
+    }
     if (roamActive) {
       if (c.open.kind === 'material' || c.open.kind === 'vocab' || c.kind === 'lesson') add(28, '今天只听不考：优先轻松阅读与听学。');
       else if (c.input === 'voice' || c.input === 'tap') add(14, '今天只听不考：优先低阻力条目。');
@@ -557,7 +576,9 @@ export function planToday(input: TodayInput) {
   }
 
   const feasible = pool.filter(p => p.candidate.minutes <= remaining && freeWindows.some(w => p.candidate.minutes <= w));
-  const prepared = feasible.filter(p => p.candidate.open?.kind !== 'pack' || preferred.has(p.candidate.id));
+  const prepared = feasible.filter(
+    p => p.candidate.open?.kind !== 'pack' || explicitPackIds.has(p.candidate.id) || preferred.has(p.candidate.id),
+  );
   const reentryFirstDay = returnPlanning && !probing;
   const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : reentryFirstDay ? 1 : 3;
   const freeSlots = Math.max(0, slots - (reentryFirstDay ? 0 : pendingProtected.length));
@@ -591,6 +612,7 @@ export function planToday(input: TodayInput) {
   return {
     day,
     campaign,
+    examSchedule,
     ...(taper
       ? {
           examTaper: {

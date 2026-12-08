@@ -5,8 +5,8 @@ import {
 } from '@temporalio/workflow';
 import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
 import {
-  facultyDispatchSignal, facultyOrchestratorWorkflowId, facultyOrchestratorRequest, facultyWakeSignal,
-  isFacultyOrchestratorRequest, isFacultyWakeHint,
+  facultyDispatchSignal, facultyOrchestratorWorkflowId, facultyWakeSignal,
+  isFacultyOrchestratorRequest, isFacultyWakeHint, planFacultyCruiseStep,
   type FacultyCruiseDecision, type FacultyOrchestratorRequest, type FacultyPendingWake, type FacultyWakeHint,
 } from './faculty-orchestrator.ts';
 import { isOpaqueUlid } from './ref.ts';
@@ -77,15 +77,14 @@ export async function facultyOrchestrator(input: FacultyOrchestratorRequest): Pr
   const hasWake = () => pendingWakes.length > 0;
 
   for (;;) {
-    const week = weekAt(Date.now());
-    const wake = pendingWakes.shift();
-    const slowDue = lastSlowWeek < week && wake?.hint?.beat !== 'fast';
-    const request = facultyOrchestratorRequest(orchestratorRef, wake?.ref,
-      slowDue ? { beat: 'slow', source: 'timer' } : wake?.hint);
+    const nowMs = Date.now();
+    const week = weekAt(nowMs);
+    const { request, ranSlow } = planFacultyCruiseStep(
+      orchestratorRef, pendingWakes, lastSlowWeek, week, nowMs, directDurableJobs,
+    );
     let decision: FacultyCruiseDecision;
     try {
-      decision = await advanceFaculty(directDurableJobs
-        ? { ...request, cruiseAtMs: Math.floor(Date.now() / 300_000) * 300_000 } : request);
+      decision = await advanceFaculty(request);
     } catch (error) {
       if (isCancellation(error) || !hasWake()) throw error;
       if (shouldContinueFaculty()) {
@@ -98,7 +97,7 @@ export async function facultyOrchestrator(input: FacultyOrchestratorRequest): Pr
       if (!hasWake()) return;
     }
     const deferred = decision.status === 'waiting' && decision.weeklyAuditDeferred === true;
-    if (slowDue && !deferred && decision.status !== 'disabled') lastSlowWeek = week;
+    if (ranSlow && !deferred && decision.status !== 'disabled') lastSlowWeek = week;
 
     if (shouldContinueFaculty()) {
       return continueFaculty(orchestratorRef, pendingWakes, lastSlowWeek);

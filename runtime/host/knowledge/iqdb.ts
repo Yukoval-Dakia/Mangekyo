@@ -6,138 +6,81 @@ import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../k
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  commandId,
-  createCommandReadContext,
-  createPropagationHooks,
-  factId,
-  FactNotFoundError,
-  guardAccess,
-  isFactNotFound,
-  isFactReadDenied,
-  listCompletedEffects,
-  readSlotStatus,
-  revalidateManifest,
-  stableId,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type EvidenceEventV1,
-  type FactId,
-  type Json,
-  type ReadContext,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess, isFactNotFound, isFactReadDenied,
+  listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
+  readSlotStatus, revalidateManifest, stableId,
+  type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadContext,
+  type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import {
-  bankProposalView,
-  inspectTeachingBankQuestion,
-  parsePaper,
-  parseProposal,
-  questionSourceMaterialIds,
-  recordedReferences,
-  selectBankQuestions,
-  storedIqdbQuestionView,
-  type QuestionRef,
+  bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
+  recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
 } from '../../../modules/activity/iqdb-selection.ts';
 import { setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
 import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/exam-spec.ts';
 import {
-  intakeGraphSteps,
-  listIntakeQuestionEdgeIds,
-  syncIntakeQuestionGraphCommand,
+  intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '../../../modules/content/intake-question-graph.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
-  bindQuestionExecution,
-  independentQuestionExecutions,
-  matchesQuestionExecution,
-  verificationSteps,
+  bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
 } from '../../../modules/content/question-effects.ts';
 import { readQuestionPartMaterial } from '../../../modules/content/question-part-material.ts';
 import {
-  backgroundSummary,
-  buildQuestionStructure,
-  groupQuestionBank,
-  partOrderFromScope,
-  type QuestionStructure,
-  type StructureBankRow,
+  backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope,
+  type QuestionStructure, type StructureBankRow,
 } from '../../../modules/content/question-structure.ts';
 import {
-  gather as gatherQuestionVerification,
-  projectQuestionBlocks,
-  questionVerificationEffectResult,
-  questionVerificationKey,
-  questionVerificationType,
-  settle as settleQuestionVerification,
+  gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult,
+  questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
   type QuestionVerificationEffectReceipt,
 } from '../../../modules/content/question-verification.ts';
 import { verifyVerbatimGrounding } from '../../../modules/content/reading-preflight.ts';
 import { foldArchetypeClusters } from '../../../modules/content/views/archetype-folding.ts';
 import {
-  assetType,
-  freezeQuestionAssessment,
-  parseAsset,
-  publicQuestionBlocks,
-  questionPrompt,
-  questionSolutionFields,
-  resolveQuestionSharedMaterials,
-  type QuestionAsset,
+  assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionPrompt, questionSolutionFields,
+  resolveQuestionSharedMaterials, type QuestionAsset,
 } from '../../../modules/content/views/asset-contract.ts';
 import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../../modules/content/views/entity-resolver.ts';
 import {
-  intakeSharedParentSources,
-  materialType,
-  refreshIntakeQuestionSourcesCommand,
+  intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand,
 } from '../../../modules/content/views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
 import {
-  classifySetQuestionTeachingError,
-  parseQuestionMetaDraft,
-  parseQuestionVerificationKey,
-  parseSetQuestionTeachingInput,
-  questionMetaDraftId,
-  readQuestionState,
+  classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey,
+  parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState,
 } from '../../../modules/content/views/question-state.ts';
 import { findUnexposedVariantInPool } from '../../../modules/content/views/variant-pool.ts';
 import { buildConceptAuthoringContext } from '../../../modules/learner/authoring-context.ts';
 import {
-  assignSelectionEventNovelty,
-  buildUnifiedExposureLocks,
-  finalizeQuestionSelection,
-  recallSelectionCandidates,
-  sanitizeSelectionPlan,
-  type QuestionSelectionPlan,
-  type SelectionQuestionMeta,
+  assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
+  recallSelectionCandidates, sanitizeSelectionPlan,
+  type QuestionSelectionPlan, type SelectionProbeSource, type SelectionQuestionMeta,
 } from '../../../modules/learner/views/question-selection.ts';
-import type { FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
+import { buildCognitionInputsFromSnap, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
 import { foldingInputsFromSnapshots } from '../../../modules/plan/archetype-folding-input.ts';
 import {
-  clientRequest,
-  RequestError,
-  requestError,
-  resolveAuthorizedProvider,
-  rethrowEndpointError,
-  runConfirmedEndpointEffect,
+  clientRequest, RequestError, requestError, resolveAuthorizedProvider, rethrowEndpointError, runConfirmedEndpointEffect,
 } from '../core/endpoint-kit.ts';
-import { parseRequest, purpose, storageRead, studioHost, ulidExact } from '../core/identity.ts';
+import { parseRequest, purpose, storageRead, studioHost, teachingRead, ulidExact } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '../core/studio-reads.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set([
-  'activity.workbookAttempt',
-  'activity.workbookPaper',
-  'activity.retentionPosttestSubmission',
-  'activity.recallSubmission',
+  'activity.workbookAttempt', 'activity.workbookPaper', 'activity.retentionPosttestSubmission', 'activity.recallSubmission',
 ]);
+const EXPOSED_TEACHING_TYPES = [
+  'activity.workbookAttempt', 'activity.retentionPosttestSubmission', 'activity.helpExposure',
+  'activity.recallSubmission', 'activity.workbookPaper', 'activity.workbookPresentation',
+] as const;
 
 export type QuestionRefItem = { readonly id: FactId; readonly rev: Revision };
 export type IssueBank = (
@@ -155,23 +98,37 @@ export type IqdbAuthoringDeps = {
 };
 export type SelectionEvidenceAttempt = {
   readonly submission: { readonly id: string; readonly rev: number };
-  readonly itemId?: string | undefined;
-  readonly questionId: string;
+  readonly itemId?: string | undefined; readonly questionId: string;
   readonly basisRefs: readonly { readonly id: string; readonly type?: string | undefined }[];
-  readonly occurredAt: string;
-  readonly recordedTick: Tick;
-  readonly helpLevel: string;
-  readonly conceptId: string;
+  readonly occurredAt: string; readonly recordedTick: Tick; readonly helpLevel: string; readonly conceptId: string;
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-  readonly scoreNorm?: number | undefined;
-  readonly errorStage?: string | undefined;
-  readonly criteria?: readonly unknown[] | undefined;
-  readonly [key: string]: unknown;
+  readonly scoreNorm?: number | undefined; readonly errorStage?: string | undefined;
+  readonly criteria?: readonly unknown[] | undefined; readonly [key: string]: unknown;
 };
 
 const rec = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-const unavail = (e: unknown) => isFactNotFound(e) || isFactReadDenied(e);
+const hasTeaching = (p: readonly string[]) => p.includes('teaching') || p.includes('all');
+const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
+const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
+const jsonText = (v: unknown): string | undefined =>
+  v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
+const tryParseEdge = (data: unknown) => {
+  try {
+    return parseKnowledgeEdge(data as Json);
+  } catch {
+    return null;
+  }
+};
+const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null => {
+  if (fact?.type !== assetType) return null;
+  try {
+    const asset = parseAsset(fact.value);
+    return asset.kind === 'question' ? asset : null;
+  } catch {
+    return null;
+  }
+};
 
 /** Map vetted controlled-attempt evidence to canonical events; unwitnessed independence becomes an omission. */
 export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
@@ -186,10 +143,9 @@ export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttemp
   const novelties = assignSelectionEventNovelty(
     grouped.map(([first]) => {
       const type = first!.basisRefs.find(r => r.id === first!.questionId)?.type ?? snap?.factsById.get(first!.questionId)?.type ?? '';
-      const questionId =
-        first!.itemId && (type === 'activity.workbookPaper' || type === 'activity.retentionPaper')
-          ? `${first!.questionId}#${first!.itemId}`
-          : first!.questionId;
+      const questionId = first!.itemId && (type === 'activity.workbookPaper' || type === 'activity.retentionPaper')
+        ? `${first!.questionId}#${first!.itemId}`
+        : first!.questionId;
       return { questionId, occurredAt: first!.occurredAt, recordedTick: first!.recordedTick };
     }),
     snap,
@@ -205,8 +161,8 @@ export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttemp
   grouped.forEach((rows, index) => {
     const first = rows[0]!;
     const itemId = first.itemId ?? first.questionId;
+    const subKey = `${first.submission.id}:${first.submission.rev}`;
     if (first.helpLevel === 'unknown') {
-      const subKey = `${first.submission.id}:${first.submission.rev}`;
       const omitItem = first.itemId ?? (witnessedSubs.has(subKey) ? first.questionId : undefined);
       omissions.set(`${subKey}:${omitItem ?? ''}`, {
         ref: { id: first.submission.id, rev: first.submission.rev },
@@ -216,16 +172,11 @@ export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttemp
       return;
     }
     events.push({
-      ref: `${first.submission.id}#${itemId}`,
-      rev: first.submission.rev,
+      ref: `${first.submission.id}#${itemId}`, rev: first.submission.rev,
       fact_ref: { id: first.submission.id, rev: first.submission.rev },
-      item_id: itemId,
-      occurred_at: first.occurredAt,
+      item_id: itemId, occurred_at: first.occurredAt,
       concept_ids: [...new Set(rows.map(r => r.conceptId))].sort(),
-      item_novelty: novelties[index]!,
-      help_level: first.helpLevel,
-      outcome: first.outcome,
-      claim_ids: [],
+      item_novelty: novelties[index]!, help_level: first.helpLevel, outcome: first.outcome, claim_ids: [],
       ...(first.scoreNorm === undefined ? {} : { score_norm: first.scoreNorm }),
       ...((first.outcome === 'incorrect' || first.outcome === 'partial') && first.errorStage !== undefined
         ? { error_stage: first.errorStage }
@@ -248,25 +199,17 @@ export function conceptLinksFromSnap(
     if (data?.kind !== 'targets_concept') continue;
     const fromUse = rec(rec(data.from).sourceUse);
     const [questionId, questionRev, conceptId] = [
-      String(fromUse.id ?? ''),
-      Number(fromUse.rev),
-      String(rec(rec(data.to).sourceUse).id ?? ''),
+      String(fromUse.id ?? ''), Number(fromUse.rev), String(rec(rec(data.to).sourceUse).id ?? ''),
     ];
     const qFact = snap.factsById.get(questionId);
     if (
-      !ulidExact.test(questionId) ||
-      !ulidExact.test(conceptId) ||
-      !qFact ||
-      !snap.factsById.has(conceptId) ||
-      !Number.isSafeInteger(questionRev) ||
-      questionRev < 1 ||
+      !ulidExact.test(questionId) || !ulidExact.test(conceptId) || !qFact || !snap.factsById.has(conceptId) ||
+      !Number.isSafeInteger(questionRev) || questionRev < 1 ||
       (authorizedQuestions && qFact.type === assetFactType && !authorizedQuestions.has(questionId))
     )
       continue;
     links.push({
-      questionId: factId(questionId),
-      questionRev: questionRev as Revision,
-      conceptId: factId(conceptId),
+      questionId: factId(questionId), questionRev: questionRev as Revision, conceptId: factId(conceptId),
       edgeRef: { id: factId(fact.id), rev: fact.rev as Revision, type: 'content.knowledgeEdge' },
     });
   }
@@ -274,41 +217,71 @@ export function conceptLinksFromSnap(
 }
 
 export async function loadExposedQuestionIds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
-  const item = `COALESCE(e.help->'mount'->'item'->>'itemId',e.help->'target'->'item'->>'itemId',e.help->'answer'->'target'->'item'->>'itemId')`;
-  const act = `COALESCE(e.help->'mount'->>'activityId',e.help->'target'->>'activityId',e.help->'answer'->'target'->>'activityId')`;
-  const teachP = (f: string, r: string) =>
-    `${f}.purpose && ARRAY['teaching','all']::text[] AND ${r}.purpose && ARRAY['teaching','all']::text[]`;
-  const live = (f: string, r: string, p: string) =>
-    `${f}.retracted_rev IS NULL AND (${p}) AND ${r}.kind = 'value' AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=${f}.learner_id AND t.kind='fact' AND t.id=${f}.id)`;
-  const teachingFact = (f: string, r: string) => live(f, r, teachP(f, r));
-  const issuedBankPaper = (f: string, r: string) =>
-    live(
-      f,
-      r,
-      `(${teachP(f, r)}) OR (${f}.purpose && ARRAY['workbook-assessment']::text[] AND ${r}.purpose && ARRAY['workbook-assessment']::text[] AND ${r}.data ? 'assessmentRelease')`,
-    );
-  const revJoin = `FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND ${teachingFact('f', 'r')}`;
-  const paperQs = `SELECT q->'sourceQuestionRef'->>'id' AS id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev), jsonb_array_elements(COALESCE(r.data->'questions','[]'::jsonb)) q WHERE f.learner_id=$1 AND f.type='activity.workbookPaper' AND ${issuedBankPaper('f', 'r')}`;
-  const presQs = `SELECT q->'sourceQuestionRef'->>'id' AS id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) JOIN facts paper ON paper.learner_id=f.learner_id AND paper.id=r.data->'paper'->>'id' JOIN fact_revs pr ON pr.learner_id=paper.learner_id AND pr.fact_id=paper.id AND pr.rev=CASE WHEN (r.data->'paper'->>'rev') ~ '^[1-9][0-9]{0,8}$' THEN (r.data->'paper'->>'rev')::integer END, jsonb_array_elements(COALESCE(pr.data->'questions','[]'::jsonb)) q WHERE f.learner_id=$1 AND f.type='activity.workbookPresentation' AND ${teachingFact('f', 'r')} AND ${teachingFact('paper', 'pr')} AND r.data->>'kind'='question' AND COALESCE(r.data->>'phase','') <> 'permit' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(r.data->'items','[]'::jsonb)) it(id) WHERE it.id=q->>'id')`;
-  const { rows } = await tx.query<{ id: string }>(
-    `WITH e AS (SELECT COALESCE(r.data->'paper'->'questions','[]'::jsonb) qs, NULL::jsonb help ${revJoin} AND f.type IN ('activity.workbookAttempt','activity.retentionPosttestSubmission')
-       UNION ALL SELECT '[]'::jsonb, r.data ${revJoin} AND f.type IN ('activity.helpExposure','activity.recallSubmission'))
-     SELECT DISTINCT id FROM (SELECT q->'sourceQuestionRef'->>'id' id FROM e, jsonb_array_elements(qs) q
-       UNION ALL SELECT help->>'itemId' FROM e WHERE help ? 'itemId'
-       UNION ALL SELECT help->'content'->>'id' FROM e WHERE help ? 'content'
-       UNION ALL SELECT ${item} FROM e
-       UNION ALL SELECT q->'sourceQuestionRef'->>'id'
-                   FROM e
-                   JOIN facts p
-                     ON p.learner_id=$1 AND p.type='activity.workbookPaper' AND p.id=${act}
-                   JOIN fact_revs pr
-                     ON (pr.learner_id,pr.fact_id,pr.rev)=(p.learner_id,p.id,p.current_rev),
-                        jsonb_array_elements(COALESCE(pr.data->'questions','[]'::jsonb)) q
-                  WHERE ${teachingFact('p', 'pr')} AND q->>'id'=${item}
-       UNION ALL ${paperQs} UNION ALL ${presQs}) s WHERE id IS NOT NULL`,
-    [tx.learner],
-  );
-  return new Set(rows.map(r => r.id));
+  const [teachingRows, assessmentPapers] = await Promise.all([
+    readFactsWithRevs(tx, { types: EXPOSED_TEACHING_TYPES, purpose: 'teaching' }),
+    readFactsWithRevs(tx, { types: ['activity.workbookPaper'], purpose: 'workbook-assessment' }),
+  ]);
+  const exposed = new Set<string>();
+  const add = (v: unknown) => {
+    const id = jsonText(v);
+    if (id !== undefined) exposed.add(id);
+  };
+  const addQs = (qs: unknown, match?: (q: Record<string, unknown>) => boolean) => {
+    if (!Array.isArray(qs)) return;
+    for (const q of qs) if (!match || match(rec(q))) add(rec(rec(q).sourceQuestionRef).id);
+  };
+  const teachingPapers = new Map<string, unknown>();
+  for (const row of teachingRows) {
+    if (row.type === 'activity.workbookPaper') {
+      teachingPapers.set(row.id, row.data);
+      addQs(rec(row.data).questions);
+    }
+  }
+  for (const row of assessmentPapers) {
+    const data = rec(row.data);
+    if (row.purpose.includes('workbook-assessment') && Object.hasOwn(data, 'assessmentRelease')) addQs(data.questions);
+  }
+  const presentations: { paperId: string; rev: number; items: Set<string> }[] = [];
+  for (const row of teachingRows) {
+    const data = rec(row.data);
+    if (row.type === 'activity.workbookAttempt' || row.type === 'activity.retentionPosttestSubmission') {
+      addQs(rec(data.paper).questions);
+    } else if (row.type === 'activity.helpExposure' || row.type === 'activity.recallSubmission') {
+      if (Object.hasOwn(data, 'itemId')) add(data.itemId);
+      if (Object.hasOwn(data, 'content')) add(rec(data.content).id);
+      const [m, t, a] = [rec(data.mount), rec(data.target), rec(rec(data.answer).target)];
+      const itemId = jsonText(rec(m.item).itemId) ?? jsonText(rec(t.item).itemId) ?? jsonText(rec(a.item).itemId);
+      const actId = jsonText(m.activityId) ?? jsonText(t.activityId) ?? jsonText(a.activityId);
+      if (itemId !== undefined) exposed.add(itemId);
+      if (actId !== undefined && itemId !== undefined) addQs(rec(teachingPapers.get(actId)).questions, q => jsonText(q.id) === itemId);
+    } else if (row.type === 'activity.workbookPresentation') {
+      if (jsonText(data.kind) !== 'question' || (jsonText(data.phase) ?? '') === 'permit') continue;
+      const paper = rec(data.paper);
+      const [paperId, revText] = [jsonText(paper.id), jsonText(paper.rev)];
+      const items = new Set((Array.isArray(data.items) ? data.items : []).map(jsonText).filter((v): v is string => v !== undefined));
+      if (paperId && revText && /^[1-9][0-9]{0,8}$/.test(revText) && items.size) {
+        presentations.push({ paperId, rev: Number(revText), items });
+      }
+    }
+  }
+  if (presentations.length) {
+    const paperIds = [...new Set(presentations.map(p => p.paperId))];
+    const [paperFacts, paperRevs] = await Promise.all([
+      readFactsWithRevs(tx, { ids: paperIds }),
+      readFactRevHistory(tx, { factIds: paperIds, kind: 'value' }),
+    ]);
+    const liveTeaching = new Set<string>(paperFacts.filter(f => hasTeaching(f.purpose)).map(f => f.id));
+    const revData = new Map(paperRevs.filter(r => hasTeaching(r.purpose)).map(r => [`${r.factId}:${r.rev}`, r.data]));
+    for (const p of presentations) {
+      if (liveTeaching.has(p.paperId)) {
+        addQs(rec(revData.get(`${p.paperId}:${p.rev}`)).questions, q => {
+          const qId = jsonText(q.id);
+          return qId !== undefined && p.items.has(qId);
+        });
+      }
+    }
+  }
+  return exposed;
 }
 
 function resolveProposalConceptIds(
@@ -319,10 +292,9 @@ function resolveProposalConceptIds(
   const parentById = new Map<string, string>();
   for (const [id, fact] of snap.factsById) {
     const d = rec(fact.data);
-    if (
-      !(fact.type === 'knowledge.concept' || ((fact.type === assetType || fact.type === 'activity.workspaceEntry') && d.kind === 'concept'))
-    )
-      continue;
+    const isConcept = fact.type === 'knowledge.concept' ||
+      ((fact.type === assetType || fact.type === 'activity.workspaceEntry') && d.kind === 'concept');
+    if (!isConcept) continue;
     const title = [d.title, d.canonicalName, d.canonical_name, d.name]
       .find((v): v is string => typeof v === 'string' && Boolean(v.trim()))
       ?.trim();
@@ -330,9 +302,7 @@ function resolveProposalConceptIds(
     const rawMerged = typeof d.merged_into === 'string' ? d.merged_into : typeof d.mergedInto === 'string' ? d.mergedInto : undefined;
     if (rawMerged) parentById.set(id, rawMerged);
     concepts.push({
-      id: factId(id),
-      kind: 'concept',
-      canonicalName: title,
+      id: factId(id), kind: 'concept', canonicalName: title,
       aliases: Array.isArray(d.aliases) ? d.aliases.filter((a): a is string => typeof a === 'string') : [],
       ...(d.embedding && typeof d.embedding === 'object'
         ? { embedding: d.embedding as NonNullable<ResolvableEntityInput['embedding']> }
@@ -360,13 +330,11 @@ function resolveProposalConceptIds(
   for (const explicitId of input.conceptIds ?? []) addWithMerged(explicitId);
   if (!concepts.length) return [...merged];
   const needFull = input.need.trim();
-  const queries = [
-    ...new Set([
-      ...input.coverage,
-      ...(needFull.length >= 2 ? [needFull] : []),
-      ...needFull.split(/[\s,，、;；/]+/).filter(t => t.length >= 2),
-    ]),
-  ].slice(0, 24);
+  const queries = [...new Set([
+    ...input.coverage,
+    ...(needFull.length >= 2 ? [needFull] : []),
+    ...needFull.split(/[\s,，、;；/]+/).filter(t => t.length >= 2),
+  ])].slice(0, 24);
   for (const query of queries) {
     const res = resolveKnowledgeEntity({ kind: 'concept', name: query }, concepts);
     if (res.targetId) addWithMerged(res.targetId);
@@ -377,13 +345,62 @@ function resolveProposalConceptIds(
   return [...merged];
 }
 
+async function deriveSelectionInfoGain(
+  pythonHost: PythonDeriverHost,
+  prepared: {
+    snap: FlowGraphSnapshot; clockWatermark: Tick;
+    selectionRequest: { conceptIds?: readonly string[]; durationMinutes?: number | null };
+    candidates: ReturnType<typeof recallSelectionCandidates>;
+    exposureLocks: ReturnType<typeof buildUnifiedExposureLocks>;
+  },
+): Promise<SelectionProbeSource> {
+  const asOfAt = new Date().toISOString();
+  const targetConceptIds = [
+    ...(prepared.selectionRequest.conceptIds ?? []),
+    ...prepared.candidates.flatMap(c => c.conceptIds),
+  ];
+  const cogInputs = buildCognitionInputsFromSnap(prepared.snap, { conceptIds: targetConceptIds, asOfAt });
+  const { slice } = buildSelectionEvidenceSlice({
+    clockWatermark: prepared.clockWatermark, asOfAt,
+    budgetMin: prepared.selectionRequest.durationMinutes ?? null,
+    deadlines: cogInputs.deadlines, exposureLocks: prepared.exposureLocks,
+    candidates: prepared.candidates, snap: prepared.snap, maxInputBytes: 200 * 1024,
+  });
+  if (!slice.candidate_pool.length) return { kind: 'unavailable', reason: '无已映射知识点的候选题。' };
+  const wireSlice = {
+    schema_version: 'v2' as const, clock_watermark: slice.clock_watermark, as_of_at: slice.as_of_at,
+    authorization: { purpose: [purpose], recipient_id: PROPOSAL_LABEL, inputs: [] },
+    concept_graph: cogInputs.conceptGraph, events: slice.events,
+    ...(slice.omissions?.length ? { omissions: slice.omissions } : {}),
+    constraints: { ...slice.constraints, ...(cogInputs.examHorizonDays !== null ? { exam_horizon_days: cogInputs.examHorizonDays } : {}) },
+    candidate_pool: slice.candidate_pool,
+  };
+  try {
+    const res = await pythonHost.derive('learner/cognition@6.1', wireSlice, { priorBundle: 'shipped' });
+    if (res.kind === 'ok' && res.outcome.kind === 'value') {
+      const val = rec(res.outcome.value);
+      if (Array.isArray(val.ranked_probes)) {
+        type ProbeList = Extract<SelectionProbeSource, { readonly ranked_probes: unknown }>['ranked_probes'];
+        return {
+          method_version: typeof val.method_version === 'string' ? val.method_version : 'cognition@6.1',
+          ranked_probes: val.ranked_probes as ProbeList,
+        };
+      }
+      return { kind: 'unavailable', reason: '未配置推导器。' };
+    }
+    return {
+      kind: 'unavailable',
+      reason: res.kind === 'failed' ? res.reason : res.outcome.kind === 'unknown' ? res.outcome.reason : '信息增益推导结果无效。',
+    };
+  } catch (err) {
+    return { kind: 'unavailable', reason: err instanceof Error ? err.message : '信息增益推导失败。' };
+  }
+}
+
 export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
-  inspectTeachingBankQuestion(
-    { ...createCommandReadContext(tx, purpose), slot: readCurrentQuestionVerification(tx) },
-    storageRead(tx),
-    id,
-    pinned,
-  ).catch(e => (unavail(e) ? undefined : Promise.reject(e)));
+  readAvailable(() =>
+    inspectTeachingBankQuestion({ ...teachingRead(tx), slot: readCurrentQuestionVerification(tx) }, storageRead(tx), id, pinned),
+  );
 
 export function openIqdb(
   db: Db,
@@ -408,7 +425,7 @@ export function openIqdb(
     const { rows } = await listStoredQuestionIds(tx, assetType, purpose);
     const questions: (NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>['public'] & { teachingAuthorized: boolean })[] = [];
     for (const { id, purpose: purposes } of rows) {
-      const strict = purposes.includes('teaching') || purposes.includes('all') ? await inspectQuestion(tx, id) : undefined;
+      const strict = hasTeaching(purposes) ? await inspectQuestion(tx, id) : undefined;
       const opened = strict
         ? { view: strict, teachingAuthorized: true }
         : await storedIqdbQuestionView(tx, { id, purposes, teachingOnly, teachingPurpose: purpose });
@@ -421,7 +438,7 @@ export function openIqdb(
     const issued = await host.lockedTx(async tx =>
       issueBank(tx, { requestId: stableId('iqdb-author-paper', requestId), questionRefs, deletionWatermark: await deletionWatermark(tx) }),
     );
-    return { paperId: issued.id, paperHref: `/papers/${encodeURIComponent(issued.id)}` };
+    return { paperId: issued.id, paperHref: paperHref(issued.id) };
   };
 
   return {
@@ -454,11 +471,10 @@ export function openIqdb(
             ),
           };
           const metas = new Map<string, SelectionQuestionMeta>();
-          const read = createCommandReadContext(tx, purpose);
+          const read = teachingRead(tx);
           for (const q of questions) {
-            const meta = await read
-              .fact(await questionMetaDraftId({ learner: tx.learner, id: q.id, rev: q.rev }), { mode: 'following' })
-              .catch(e => (unavail(e) ? undefined : Promise.reject(e)));
+            const metaId = await questionMetaDraftId({ learner: tx.learner, id: q.id, rev: q.rev });
+            const meta = await readAvailable(() => read.fact(metaId, { mode: 'following' }));
             const draft = meta && parseQuestionMetaDraft(meta.value);
             if (draft && draft.id === q.id && draft.expectedRev === q.rev) metas.set(q.id, draft.append_metadata ?? {});
           }
@@ -466,6 +482,7 @@ export function openIqdb(
           const selectionRequest = resolvedConceptIds.length ? { ...input, conceptIds: resolvedConceptIds } : input;
           return {
             snap: authorizedSnap,
+            clockWatermark: await readLearnerClock(tx),
             selectionRequest,
             keywordRefs: selectBankQuestions(input, questions),
             candidates: recallSelectionCandidates(selectionRequest, { snap: authorizedSnap, questions, questionMetas: metas }),
@@ -479,15 +496,12 @@ export function openIqdb(
         const hasReceipt =
           (await host.snapshot(tx => listCompletedEffects(tx, { ownerKind: 'session', ownerId: proposalId, label: PROPOSAL_LABEL }))).rows
             .length > 0;
+        const infoGain: SelectionProbeSource = !hasReceipt && authoring?.pythonHost
+          ? await deriveSelectionInfoGain(authoring.pythonHost, prepared)
+          : { kind: 'unavailable', reason: hasReceipt ? '已复用提案回执。' : '未配置推导器。' };
         const livePlan = finalizeQuestionSelection({
-          request: prepared.selectionRequest,
-          candidates: prepared.candidates,
-          exposureLocks: prepared.exposureLocks,
-          snap: prepared.snap,
-          infoGain: {
-            kind: 'unavailable',
-            reason: !hasReceipt && authoring?.pythonHost ? 'information-gain deriver retired' : '未配置推导器。',
-          },
+          request: prepared.selectionRequest, candidates: prepared.candidates,
+          exposureLocks: prepared.exposureLocks, snap: prepared.snap, infoGain,
         });
         const blocked = new Set([
           ...prepared.candidates.filter(c => c.conceptIds.length).map(c => c.id),
@@ -504,12 +518,8 @@ export function openIqdb(
       const saved = await recordLocalRead(
         db,
         {
-          ...host.scope,
-          ownerKind: 'session',
-          ownerId: proposalId,
-          stepKey: 'plan',
-          label: PROPOSAL_LABEL,
-          input: input as unknown as Json,
+          ...host.scope, ownerKind: 'session', ownerId: proposalId, stepKey: 'plan',
+          label: PROPOSAL_LABEL, input: input as unknown as Json,
         },
         async () => JSON.stringify({ ...input, questionRefs: selectedRefs, ...(selectionPlan ? { selectionPlan } : {}) }),
         tx => assertDeletionWatermark(tx, watermark),
@@ -545,14 +555,8 @@ export function openIqdb(
         if (!plan) return view;
         const { estimatedMinutes, selected: chosen, eliminated, coverageReport, deriverStatus, exposureLockCount } = plan;
         return {
-          ...view,
-          selectionPlan: plan,
-          estimatedMinutes,
-          selected: chosen,
-          eliminated,
-          coverageReport,
-          deriverStatus,
-          exposureLockCount,
+          ...view, selectionPlan: plan, estimatedMinutes, selected: chosen,
+          eliminated, coverageReport, deriverStatus, exposureLockCount,
         };
       });
     },
@@ -595,10 +599,8 @@ export function openIqdb(
                 const material = await read.fact(materialId, { mode: 'following' });
                 const intakeId = (await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' }))?.ref.id;
                 return {
-                  id: materialId,
-                  rev: material.ref.rev,
-                  ...(intakeId ? { intakeId } : {}),
-                  teaching: material.purpose.includes('teaching') || material.purpose.includes('all'),
+                  id: materialId, rev: material.ref.rev, ...(intakeId ? { intakeId } : {}),
+                  teaching: hasTeaching(material.purpose),
                 };
               }),
             );
@@ -609,10 +611,7 @@ export function openIqdb(
               lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input });
             for (const s of pending) {
               await run(setWorkspaceTeachingCommand, stableId('iqdb-question-source-teaching', questionId, s.id, requestId), {
-                id: s.id,
-                expectedRev: s.rev,
-                enabled: true,
-                ...(s.intakeId ? { intakeId: s.intakeId } : {}),
+                id: s.id, expectedRev: s.rev, enabled: true, ...(s.intakeId ? { intakeId: s.intakeId } : {}),
               });
             }
             const execute = (type: string, target: FactId, rev: Revision, enable?: boolean) =>
@@ -641,17 +640,12 @@ export function openIqdb(
               const edgeIds = await listIntakeQuestionEdgeIds(tx, [questionId, shared.parent.ref.id]);
               for (const step of edgeIds.length ? intakeGraphSteps : []) {
                 await run(syncIntakeQuestionGraphCommand, stableId('iqdb-intake-graph', questionId, requestId, step), {
-                  id: questionId,
-                  expectedRev: rev,
-                  edgeIds,
-                  step,
+                  id: questionId, expectedRev: rev, edgeIds, step,
                 });
               }
             }
             return {
-              id: questionId,
-              rev,
-              teachingAuthorized: allowed,
+              id: questionId, rev, teachingAuthorized: allowed,
               changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
               sourceMaterialAuthorized: sources.every(s => s.teaching || pending.some(p => p.id === s.id)),
             };
@@ -660,8 +654,7 @@ export function openIqdb(
         );
       } catch (error) {
         const mapped = classifySetQuestionTeachingError(error, {
-          notFound: isFactNotFound(error),
-          deniedReason: isFactReadDenied(error) ? error.reason : undefined,
+          notFound: isFactNotFound(error), deniedReason: isFactReadDenied(error) ? error.reason : undefined,
         });
         if (mapped) throw requestError(mapped.status, mapped.message);
         throw error;
@@ -688,29 +681,22 @@ export function openIqdb(
       if (format !== undefined && format !== 'text' && format !== 'interactive' && format !== 'auto')
         throw requestError(400, '题型格式无效。');
       const issuePaper = raw.issuePaper === true;
-      type QAsset = Extract<ReturnType<typeof parseAsset>, { kind: 'question' }>;
 
       const resolution = (await resolveAuthorizedProvider({ task: 'authoring', loadProvider: authoring?.loadProvider }))!;
       const prepared = await host.snapshot(async tx => {
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: resolution.maySend });
         const context = buildConceptAuthoringContext(
           {
-            mode,
-            ...(conceptId ? { conceptId } : {}),
-            ...(sourceQuestionId ? { sourceQuestionId } : {}),
-            ...(attemptId ? { attemptId } : {}),
+            mode, ...(conceptId ? { conceptId } : {}),
+            ...(sourceQuestionId ? { sourceQuestionId } : {}), ...(attemptId ? { attemptId } : {}),
           },
           snap,
         );
         if (mode === 'mistake_variant' && raw.forceGenerate !== true && context.sourceQuestion?.id) {
           const edges: { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }[] = [];
           for (const s of snapshots.values()) {
-            if (s.type !== knowledgeEdgeType) continue;
-            try {
-              edges.push({ id: s.ref.id, edge: parseKnowledgeEdge(s.value) });
-            } catch {
-              // ignore unparseable edge
-            }
+            const edge = s.type === knowledgeEdgeType ? tryParseEdge(s.value) : null;
+            if (edge) edges.push({ id: s.ref.id, edge });
           }
           const exposed = await loadExposedQuestionIds(tx);
           const hit = await findUnexposedVariantInPool({
@@ -720,23 +706,15 @@ export function openIqdb(
               if (exposed.has(qId) || snapshots.get(qId)?.type !== assetType) return true;
               const insp = await inspectQuestion(tx, qId as FactId);
               if (!insp || insp.public.status !== 'release_ready') return true;
-              try {
-                const a = parseAsset(snapshots.get(qId)!.value);
-                return a.kind !== 'question' || !questionPrompt(a).trim();
-              } catch {
-                return true;
-              }
+              const a = tryParseQuestion(snapshots.get(qId));
+              return !a || !questionPrompt(a).trim();
             },
           });
           const cand = hit ? snapshots.get(hit.questionId) : undefined;
-          const asset = cand?.type === assetType ? parseAsset(cand.value) : undefined;
-          const interactive = asset?.kind === 'question' && asset.blocks.some(b => b.body.kind === 'interaction');
-          if (
-            cand &&
-            asset?.kind === 'question' &&
-            questionPrompt(asset).trim() &&
-            (format === 'text' ? !interactive : format !== 'interactive' || interactive)
-          ) {
+          const asset = tryParseQuestion(cand);
+          const interactive = Boolean(asset?.blocks.some(b => b.body.kind === 'interaction'));
+          const formatOk = format === 'text' ? !interactive : format !== 'interactive' || interactive;
+          if (cand && asset && questionPrompt(asset).trim() && formatOk) {
             return { kind: 'pool' as const, id: cand.ref.id, rev: cand.ref.rev, asset, interactive };
           }
         }
@@ -757,14 +735,10 @@ export function openIqdb(
         const paper = issuePaper ? await issueBankRefs(requestId, [{ id: prepared.id, rev: prepared.rev as Revision }]) : {};
         return {
           source: 'variant_pool' as const,
-          questions: [
-            {
-              id: prepared.id,
-              prompt: questionPrompt(prepared.asset),
-              href: `/materials/records/${encodeURIComponent(prepared.id)}`,
-              format: prepared.interactive ? 'interactive' : 'text',
-            },
-          ],
+          questions: [{
+            id: prepared.id, prompt: questionPrompt(prepared.asset),
+            href: recordHref(prepared.id), format: prepared.interactive ? 'interactive' : 'text',
+          }],
           ...paper,
         };
       }
@@ -772,61 +746,39 @@ export function openIqdb(
       const authored = await runConfirmedEndpointEffect(
         db,
         {
-          scope: 'iqdb-author',
-          requestId,
-          facts: prepared.snapshots,
-          maySend: resolution.maySend,
-          purpose,
-          signal,
+          scope: 'iqdb-author', requestId, facts: prepared.snapshots, maySend: resolution.maySend, purpose, signal,
           input: {
-            mode,
-            ...(conceptId ? { conceptId } : {}),
-            ...(sourceQuestionId ? { sourceQuestionId } : {}),
-            ...(attemptId ? { attemptId } : {}),
-            ...(count ? { count } : {}),
-            ...(format ? { format } : {}),
-            ...(issuePaper ? { issuePaper } : {}),
-            provider: resolution.provider.model,
+            mode, ...(conceptId ? { conceptId } : {}), ...(sourceQuestionId ? { sourceQuestionId } : {}),
+            ...(attemptId ? { attemptId } : {}), ...(count ? { count } : {}), ...(format ? { format } : {}),
+            ...(issuePaper ? { issuePaper } : {}), provider: resolution.provider.model,
           } as Json,
           missing: () => new Error('出题模型未给出确定回执。'),
         },
         providerEffectId =>
           authorFn(prepared.context, {
-            mode,
-            ...(count !== undefined ? { count } : {}),
-            ...(format !== undefined ? { format } : {}),
-            provider: resolution.provider,
-            requestId: providerEffectId,
-            verify: true,
-            ...(signal ? { signal } : {}),
-            ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
+            mode, ...(count !== undefined ? { count } : {}), ...(format !== undefined ? { format } : {}),
+            provider: resolution.provider, requestId: providerEffectId, verify: true,
+            ...(signal ? { signal } : {}), ...(authoring?.pythonVerifier ? { pythonVerifier: authoring.pythonVerifier } : {}),
           }),
       );
 
       const examSpec = raw.examSpec !== undefined ? parseExamSpecProfile(raw.examSpec) : authoring?.examSpec;
-      const groundedText =
-        typeof raw.groundedPassageText === 'string' && raw.groundedPassageText.trim()
-          ? raw.groundedPassageText
-          : authoring?.groundedPassageText;
+      const groundedText = typeof raw.groundedPassageText === 'string' && raw.groundedPassageText.trim()
+        ? raw.groundedPassageText
+        : authoring?.groundedPassageText;
       if (
-        groundedText &&
-        raw.requireVerbatim === true &&
+        groundedText && raw.requireVerbatim === true &&
         authored.questions.some(q => !verifyVerbatimGrounding(q.prompt, groundedText).grounded)
-      ) {
+      )
         throw requestError(422, '生成的阅读题干包含未落在权威原文中的句子，已拒绝入库。', 'ungrounded_passage');
-      }
       const { context, witnesses, snapshots } = prepared;
       const isBasis = (sId: string) => {
         const t = snapshots.get(sId)?.type;
         return Boolean(t && !NON_BASIS_SOURCES.has(t));
       };
       const built = await buildAuthoredQuestionCommands({
-        learner: host.scope.learner,
-        requestId,
-        mode,
-        witnesses,
-        existingQuestionPrompts: context.existingQuestionPrompts,
-        purpose,
+        learner: host.scope.learner, requestId, mode, witnesses,
+        existingQuestionPrompts: context.existingQuestionPrompts, purpose,
         drafts: authored.questions.map(q => ({ ...q, sourceIds: q.sourceIds.filter(isBasis) })),
         conceptIds: [...new Set([...(context.concept ? [context.concept.id] : []), ...(context.sourceQuestion?.conceptIds ?? [])])],
         ...(context.sourceQuestion ? { sourceQuestionId: context.sourceQuestion.id } : {}),
@@ -837,27 +789,23 @@ export function openIqdb(
       const verifiedIds = new Set(
         built.questions.filter(q => authored.questions[q.draftIndex]?.verification?.status === 'verified').map(q => q.id),
       );
-      const savedAssets: { id: FactId; rev: number; asset: QAsset }[] = [];
+      const savedAssets: { id: FactId; rev: number; asset: QuestionAsset }[] = [];
       for (const cmd of built.commands) {
         const receipt = await exec({
-          actor: 'companion',
-          purpose,
-          type: cmd.type,
-          id: commandId(stableId('iqdb-author', requestId, cmd.key)),
-          input: cmd.input,
+          actor: 'companion', purpose, type: cmd.type,
+          id: commandId(stableId('iqdb-author', requestId, cmd.key)), input: cmd.input,
         });
         if (cmd.type === 'content.saveQuestion' && verifiedIds.has(factId(String(cmd.input.id)))) {
           const qId = factId(String(cmd.input.id));
-          savedAssets.push({ id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: parseAsset(cmd.input.asset) as QAsset });
+          savedAssets.push({
+            id: qId, rev: receipt.wrote.find(w => w.id === qId)?.rev ?? 1, asset: parseAsset(cmd.input.asset) as QuestionAsset,
+          });
         }
       }
       let paper: { paperId?: string; paperHref?: string } = {};
       if (issuePaper && savedAssets.length) {
         if (savedAssets.some(i => i.asset.blocks.some(b => b.body.kind === 'interaction') || i.asset.assessment_contract !== undefined)) {
-          paper = await issueBankRefs(
-            requestId,
-            savedAssets.map(i => ({ id: i.id, rev: i.rev as Revision })),
-          );
+          paper = await issueBankRefs(requestId, savedAssets.map(i => ({ id: i.id, rev: i.rev as Revision })));
         } else if (authoring?.savePaper) {
           const questions = await host.snapshot(tx =>
             Promise.all(
@@ -868,21 +816,18 @@ export function openIqdb(
                 if (i.asset.blocks.some(b => b.body.kind === 'sharedMaterial') && !sharedMaterials.length)
                   throw requestError(409, '组合题的共用题干暂不可读取。');
                 return {
-                  kind: 'rubric' as const,
-                  prompt: questionPrompt(i.asset),
-                  rubric,
+                  kind: 'rubric' as const, prompt: questionPrompt(i.asset), rubric,
                   ...(sharedMaterials.length ? { sharedMaterials } : {}),
                 };
               }),
             ),
           );
           const saved = await authoring.savePaper({
-            requestId: stableId('iqdb-author-paper', requestId),
-            materialId: null,
+            requestId: stableId('iqdb-author-paper', requestId), materialId: null,
             title: (context.topic ? `${context.topic}巩固练习` : '针对性巩固练习').slice(0, 120),
             questions,
           });
-          paper = { paperId: saved.id, paperHref: `/papers/${encodeURIComponent(saved.id)}` };
+          paper = { paperId: saved.id, paperHref: paperHref(saved.id) };
         }
       }
       return {
@@ -893,10 +838,8 @@ export function openIqdb(
         questions: built.questions.map(({ draftIndex, ...q }) => {
           const m = authored.questions[draftIndex];
           return {
-            ...q,
-            href: `/materials/records/${encodeURIComponent(q.id)}`,
-            ...(m?.format ? { format: m.format } : {}),
-            ...(m?.verification ? { verification: m.verification } : {}),
+            ...q, href: recordHref(q.id),
+            ...(m?.format ? { format: m.format } : {}), ...(m?.verification ? { verification: m.verification } : {}),
           };
         }),
         ...paper,
@@ -912,10 +855,7 @@ type QuestionVersion = NonNullable<ReturnType<typeof parseQuestionVerificationKe
 export async function openLocalQuestionEffects(setting?: string) {
   if (!setting) return undefined;
   try {
-    const targets = await openLocalQuestionVerifiers(
-      setting,
-      verificationSteps.map(s => s.stepKey),
-    );
+    const targets = await openLocalQuestionVerifiers(setting, verificationSteps.map(s => s.stepKey));
     if (!independentQuestionExecutions([...targets.values()].map(t => t.execution))) throw new Error('多个核验步骤使用了同一可执行模块。');
     return targets;
   } catch {
@@ -939,10 +879,7 @@ export async function enqueueQuestionVerification(tx: DbTransaction, version: Qu
   if (await readSlotStatus(tx, questionVerificationType, slotKey)) return;
   await tx.withLearnerWrite(tick =>
     requestCatalogedWork(
-      tx,
-      tick,
-      { slotType: questionVerificationType, slotKey, deriver: verificationPolicy.deriver },
-      JSON.stringify(version),
+      tx, tick, { slotType: questionVerificationType, slotKey, deriver: verificationPolicy.deriver }, JSON.stringify(version),
     ),
   );
 }
@@ -992,12 +929,7 @@ export async function executeQuestionVerification(
       async invocationId => {
         const { result } = await learnerHost.lockedTx(async tx => {
           await authorize(tx);
-          return {
-            result: target.invoke(request, invocationId).then(
-              value => ({ value }),
-              () => null,
-            ),
-          };
+          return { result: target.invoke(request, invocationId).then(value => ({ value }), () => null) };
         });
         const reply = await result;
         if (!reply) throw new Error('核验接收方未给出确定回执。');
@@ -1016,35 +948,22 @@ export async function executeQuestionVerification(
 }
 
 type BankListEntry = {
-  readonly id: string;
-  readonly rev: Revision;
-  readonly title: string;
-  readonly prompt: string;
-  readonly status: string;
-  readonly teachingAuthorized: boolean;
+  readonly id: string; readonly rev: Revision; readonly title: string;
+  readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean;
 };
 type BankStructureWire = {
-  readonly summary: string;
-  readonly prompt: string;
-  readonly material: QuestionStructure['sharedMaterial'];
+  readonly summary: string; readonly prompt: string; readonly material: QuestionStructure['sharedMaterial'];
   readonly blocks: readonly QuestionStructure['blocks'][number][];
   readonly parts: readonly {
-    readonly id: string;
-    readonly rev: number;
-    readonly label: string;
-    readonly order: number;
-    readonly title: string;
-    readonly prompt: string;
-    readonly blocks: readonly QuestionStructure['blocks'][number][];
-    readonly status?: string;
+    readonly id: string; readonly rev: number; readonly label: string; readonly order: number;
+    readonly title: string; readonly prompt: string;
+    readonly blocks: readonly QuestionStructure['blocks'][number][]; readonly status?: string;
   }[];
 };
 type ProjectedBankEntry = BankListEntry & {
   readonly compound: {
-    readonly key: string;
-    readonly partCount: number;
-    readonly practiceRefs: readonly { readonly id: string; readonly rev: Revision }[];
-    readonly readyCount: number;
+    readonly key: string; readonly partCount: number;
+    readonly practiceRefs: readonly { readonly id: string; readonly rev: Revision }[]; readonly readyCount: number;
   } | null;
   readonly structure: BankStructureWire | null;
   readonly partOf: { readonly id: string; readonly rev: Revision; readonly order: number } | null;
@@ -1052,27 +971,18 @@ type ProjectedBankEntry = BankListEntry & {
 type AuthorizedAssetReader = (id: string, rev: Revision) => Promise<QuestionAsset | null>;
 
 async function loadPartOfLinks(tx: ReadTransaction, ids: readonly string[]) {
-  const { rows } = ids.length
-    ? await tx.query<{ id: FactId; data: unknown }>(
-        `SELECT f.id, r.data FROM facts f JOIN fact_revs r ON (r.learner_id, r.fact_id, r.rev) = (f.learner_id, f.id, f.current_rev)
-     WHERE f.learner_id = $1 AND f.type = 'content.knowledgeEdge' AND f.retracted_rev IS NULL AND r.kind = 'value'
-       AND ('teaching' = ANY(f.purpose) OR 'all' = ANY(f.purpose)) AND ('teaching' = ANY(r.purpose) OR 'all' = ANY(r.purpose))
-       AND r.data->>'kind' = 'part_of' AND r.data->'from'->'sourceUse'->>'id' = ANY($2::text[])
-       AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id = f.learner_id AND t.kind = 'fact' AND t.id = f.id)
-     ORDER BY f.id`,
-        [tx.learner, ids],
-      )
-    : { rows: [] };
+  const idSet = new Set(ids);
+  const rows = ids.length ? await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' }) : [];
   const links = new Map<string, { id: FactId; edge: ReturnType<typeof parseKnowledgeEdge> }>();
   for (const row of rows) {
-    try {
-      const edge = parseKnowledgeEdge(row.data);
-      const { from, to } = edge;
-      if (edge.kind === 'part_of' && from.kind === 'question' && to.kind === 'question' && from.sourceUse.id !== to.sourceUse.id) {
-        links.set(`${from.sourceUse.id}:${from.sourceUse.rev}`, { id: row.id, edge });
-      }
-    } catch {
-      /* skip unparseable edge */
+    const raw = rec(row.data);
+    if (raw.kind !== 'part_of' || !idSet.has(String(rec(rec(raw.from).sourceUse).id ?? ''))) continue;
+    const edge = tryParseEdge(row.data);
+    if (
+      edge?.kind === 'part_of' && edge.from.kind === 'question' &&
+      edge.to.kind === 'question' && edge.from.sourceUse.id !== edge.to.sourceUse.id
+    ) {
+      links.set(`${edge.from.sourceUse.id}:${edge.from.sourceUse.rev}`, { id: row.id, edge });
     }
   }
   return links;
@@ -1092,12 +1002,10 @@ function sharedMaterialParent(asset: QuestionAsset, learner: string): { readonly
 }
 
 function teachingAssetReader(tx: ReadTransaction): AuthorizedAssetReader {
-  const read = createCommandReadContext(tx, 'teaching');
+  const read = teachingRead(tx);
   return async (id, rev) => {
     try {
-      const fact = await read.fact(factId(id), { mode: 'pinned', rev });
-      const asset = fact.type === 'content.asset' ? parseAsset(fact.value) : null;
-      return asset?.kind === 'question' ? asset : null;
+      return tryParseQuestion(await read.fact(factId(id), { mode: 'pinned', rev }));
     } catch {
       return null;
     }
@@ -1105,10 +1013,7 @@ function teachingAssetReader(tx: ReadTransaction): AuthorizedAssetReader {
 }
 
 const toStructureWire = (s: QuestionStructure): BankStructureWire => ({
-  summary: backgroundSummary(s),
-  prompt: s.prompt,
-  material: s.sharedMaterial,
-  blocks: s.blocks,
+  summary: backgroundSummary(s), prompt: s.prompt, material: s.sharedMaterial, blocks: s.blocks,
   parts: s.parts.map(({ status, ...part }) => ({ ...part, ...(status ? { status } : {}) })),
 });
 
@@ -1119,26 +1024,20 @@ export async function projectQuestionBankStructure(
 ): Promise<{ readonly rows: readonly ProjectedBankEntry[]; readonly groupedIds: ReadonlySet<string> }> {
   if (!entries.length) return { rows: [], groupedIds: new Set() };
   const read = options.readAsset ?? teachingAssetReader(tx);
-  const sources = createCommandReadContext(tx, 'teaching');
+  const sources = teachingRead(tx);
   const [assets, structures, allowed] = [
-    new Map<string, QuestionAsset>(),
-    new Map<string, QuestionStructure>(),
-    new Map<string, Revision>(),
+    new Map<string, QuestionAsset>(), new Map<string, QuestionStructure>(), new Map<string, Revision>(),
   ];
   const authorized = entries.filter(e => e.teachingAuthorized);
-  const partLinks = await loadPartOfLinks(
-    tx,
-    authorized.map(e => e.id),
-  );
+  const partLinks = await loadPartOfLinks(tx, authorized.map(e => e.id));
   for (const entry of authorized) {
     const asset = await read(factId(entry.id), entry.rev).catch(() => null);
     if (!asset) continue;
     try {
       const ref = { id: factId(entry.id), rev: entry.rev };
-      const slots =
-        asset.response_schema && asset.assessment_contract && asset.blocks.some(b => b.body.kind === 'interaction')
-          ? freezeQuestionAssessment(asset, ref).items[0]?.slots
-          : undefined;
+      const slots = asset.response_schema && asset.assessment_contract && asset.blocks.some(b => b.body.kind === 'interaction')
+        ? freezeQuestionAssessment(asset, ref).items[0]?.slots
+        : undefined;
       const projected = await projectQuestionBlocks(sources, asset, slots, ref, true);
       if (projected.kind === 'blocked') continue;
       structures.set(entry.id, buildQuestionStructure({ asset, blocks: projected.blocks }));
@@ -1170,14 +1069,9 @@ export async function projectQuestionBankStructure(
       const parent = asset ? sharedMaterialParent(asset, tx.learner) : null;
       const shared = parent && parent.id !== entry.id && allowed.get(parent.id) === parent.rev ? parent : null;
       return {
-        id: entry.id,
-        rev: entry.rev,
-        status: restricted.has(entry.id) ? 'restricted' : entry.status,
-        title: structure?.title || entry.title,
-        prompt: structure?.prompt || entry.prompt,
-        structure,
-        partOf: edge && (!parent || shared?.id === edge.id) ? edge : null,
-        sharedMaterialParent: shared,
+        id: entry.id, rev: entry.rev, status: restricted.has(entry.id) ? 'restricted' : entry.status,
+        title: structure?.title || entry.title, prompt: structure?.prompt || entry.prompt,
+        structure, partOf: edge && (!parent || shared?.id === edge.id) ? edge : null, sharedMaterialParent: shared,
       };
     }),
   );
@@ -1196,9 +1090,7 @@ export async function projectQuestionBankStructure(
       (row): ProjectedBankEntry => ({
         ...originals.get(row.id)!,
         ...(restricted.has(row.id) ? { status: 'restricted' } : {}),
-        title: row.title,
-        prompt: row.prompt,
-        partOf: row.partOf,
+        title: row.title, prompt: row.prompt, partOf: row.partOf,
         compound: compoundByParent.get(row.id) ?? null,
         structure: row.structure ? toStructureWire(row.structure) : null,
       }),

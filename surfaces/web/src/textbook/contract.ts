@@ -1,13 +1,22 @@
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/views/textbook-page.ts';
 import type { TextbookEdit } from '../../../../modules/content/textbook-edits.ts';
 import type { ElasticBlockProjection } from '@mangekyo/contracts/wire';
+import type { TextbookLinkedConcept } from '../api';
 import type { PulseReader, PulseRows } from './pulse-projection.ts';
 
 export type { TextbookBlock as Block, TextbookBlockBody as Body };
 export type Edit = Extract<TextbookEdit, { kind: 'rewrite' | 'insert' | 'move' | 'delete_block' }>;
+export type PageMinefieldCrystal = {
+  readonly id: string;
+  readonly conceptId: string;
+  readonly conceptTitle: string;
+  readonly rule: string;
+  readonly sourceCount: number;
+};
 export type PageMinefieldInput = {
   readonly pitfalls?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
   readonly thoughtPins?: readonly { readonly id: string; readonly note: string }[];
+  readonly mistakeCrystals?: readonly PageMinefieldCrystal[];
 };
 export type Page = TextbookPage & {
   id: string;
@@ -15,8 +24,10 @@ export type Page = TextbookPage & {
   purpose?: readonly string[];
   accessEpoch?: string;
   minefield?: PageMinefieldInput;
-  elastic?: { blocks?: readonly ElasticBlockProjection[] };
+  preExamCalmShield?: boolean;
+  elastic?: { blocks?: readonly ElasticBlockProjection[]; suppressDiffs?: boolean };
   pulse?: { initial: PulseRows; read: PulseReader };
+  linkedConcepts?: readonly TextbookLinkedConcept[];
 };
 export type Address = { id: string; rev?: number; block?: string };
 export const seenKey = (id: string) => `mangekyo-textbook-seen:${id}`;

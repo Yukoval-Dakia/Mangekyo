@@ -24,14 +24,14 @@ export type ThoughtPinNoteSnapshot = {
 export type ThoughtPinReadGate =
   | { readonly kind: 'blind' }
   | { readonly kind: 'explicit-l0' | 'post-submit'; readonly authorization: string };
-export type ThoughtPinReadAccess = KnowledgeReadAccess & ProofDependencyAccess & {
-  readonly authorize: (input: {
-    readonly conceptId: FactId; readonly gate: Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>;
-    readonly purpose: string; readonly recipient: string;
-  }) => Promise<boolean>;
-  readonly readNote: (input: { readonly source: KnowledgeSourceUse; readonly purpose: string; readonly recipient: string }) => Promise<ThoughtPinNoteSnapshot | undefined>;
-  readonly preloadFollowingEdges?: (ids: readonly FactId[]) => Promise<void>;
-};
+export type ThoughtPinReadAccess = KnowledgeReadAccess & ProofDependencyAccess;
+export type ThoughtPinNoteReader = (input: {
+  readonly source: KnowledgeSourceUse; readonly purpose: string; readonly recipient: string;
+}) => Promise<ThoughtPinNoteSnapshot | undefined>;
+export type ThoughtPinAuthorizer = (input: {
+  readonly conceptId: FactId; readonly gate: Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>;
+  readonly purpose: string; readonly recipient: string;
+}) => Promise<boolean>;
 export type ThoughtPinConceptQuery = {
   readonly conceptId: FactId; readonly concept: KnowledgeSourceUse;
   readonly edgeIds: readonly FactId[]; readonly gate: ThoughtPinReadGate;
@@ -81,7 +81,12 @@ function parseAuthorizedNote(
  * recall returns before opening any note or Edge. The host must verify the actual L0 click
  * or post-submit receipt, and independently authorize every note read for purpose, recipient,
  * access epoch, sticky status, and revocation. */
-export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, input: ThoughtPinConceptQuery): Promise<readonly ThoughtPinNote[]> {
+export async function readThoughtPinsByConcept(
+  access: ThoughtPinReadAccess,
+  input: ThoughtPinConceptQuery,
+  readNote: ThoughtPinNoteReader,
+  authorize?: ThoughtPinAuthorizer,
+): Promise<readonly ThoughtPinNote[]> {
   if (!isPlainObject(access) || !isPlainObject(input) || !isPlainObject(input.gate) || input.gate.kind === 'blind' ||
       !validGate(input.gate) || !validFactId(input.conceptId) || tryParse(() => sourceUse(input.concept)) === undefined ||
       input.concept.id !== input.conceptId || !Array.isArray(input.edgeIds) ||
@@ -89,7 +94,9 @@ export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, inp
       typeof access.purpose !== 'string' || !access.purpose.isWellFormed() || !access.purpose.trim() ||
       typeof access.recipient !== 'string' || !access.recipient.isWellFormed() || !access.recipient.trim()) return [];
   const authorizeConcept = (conceptId: FactId) =>
-    access.authorize({ conceptId, gate: input.gate as Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>, purpose: access.purpose, recipient: access.recipient });
+    authorize
+      ? authorize({ conceptId, gate: input.gate as Exclude<ThoughtPinReadGate, { readonly kind: 'blind' }>, purpose: access.purpose, recipient: access.recipient })
+      : Promise.resolve(true);
   if (!await authorizeConcept(input.conceptId)) return [];
   const notes: ThoughtPinNote[] = [];
   const seen = new Set<string>();
@@ -104,7 +111,6 @@ export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, inp
     if (canonical.snapshot.ref.id !== input.conceptId && !await authorizeConcept(canonical.snapshot.ref.id)) return [];
     const uniqueEdgeIds = [...new Set(input.edgeIds)];
     if (!uniqueEdgeIds.length) return [];
-    await access.preloadFollowingEdges?.(uniqueEdgeIds);
     const root: KnowledgeEndpoint = { kind: 'concept', sourceUse: input.concept };
     for (const edgeId of uniqueEdgeIds) {
       const edgeProof = new Map(rootProof);
@@ -127,7 +133,9 @@ export async function readThoughtPinsByConcept(access: ThoughtPinReadAccess, inp
           if (knowledgeEndpointKind(noteFact) !== 'note' || (sticky !== undefined && sticky !== true)) continue;
           const updatedProof = [...edgeProof.values()];
           const noteWitness = witnessFor(updatedProof, { id: noteFact.ref.id, rev: noteFact.ref.rev, mode: 'pinned', type: noteFact.type });
-          const parsed = noteWitness ? parseAuthorizedNote(await access.readNote({ source: use, purpose: access.purpose, recipient: access.recipient }), access, use, noteFact) : undefined;
+          const parsed = noteWitness
+            ? parseAuthorizedNote(await readNote({ source: use, purpose: access.purpose, recipient: access.recipient }), access, use, noteFact)
+            : undefined;
           if (!noteWitness || !parsed) continue;
           seen.add(key);
           notes.push({ ref: noteFact.ref, text: parsed.text, retention: parsed.retention, proof: { note: noteWitness, edge, basis: updatedProof } });

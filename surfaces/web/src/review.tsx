@@ -6,9 +6,12 @@ import { RecurringErrorStrip, type ErrorCluster } from './recurring-error-strip'
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
 import { navigateSpa } from './shared/safe-navigation';
 import { useVisibleDocument } from './workbook-presentation';
+import { foldTexEscapes } from './iqdb';
+import MathText from './math-text';
 import { Message } from './message';
 import { Disclosure } from './ui';
-import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView } from './knowledge-graph/MotifContrastWidgets.tsx';
+import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView,
+} from './knowledge-graph/MotifContrastWidgets.tsx';
 import './review.css';
 
 export type ReviewEntry = {
@@ -66,22 +69,31 @@ export function Mistakes({ onNavigate }: { onNavigate?: ((href: string) => void)
       setBusy(false);
     }
   }
-  const focusId = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('focus') ?? '' : '';
-  return <>
+  const focusId = typeof location !== 'undefined' ? (new URLSearchParams(location.search).get('focus') ?? '') : '';
+  return (
+    <>
     <PageTitle title="错题回看"><a className="tonal-button" href="/papers">我的练习</a></PageTitle>
     <ReadState resource={items} />
-    {entries.length > 0 && <section className="goal-panel">
+    {entries.length > 0 && (
+        <section className="goal-panel">
       <h2>这几题可能错在同一步吗？</h2>
       <p>将下方前 {entries.length} 题的题面、你的回答和参考答案保存为复习单。进入同伴后，可以删减选段再发送。</p>
       <button className="tonal-button" disabled={busy} onClick={() => void discuss()}>保存复习单，找同伴分析</button>
       {error && <p role="alert">{error}</p>}
-    </section>}
-    {items.data?.length === 0 && <section className="goal-panel review-empty"><h2>还没有待复习的错题</h2><p>练习中答错的题会收在这里。再答正确后，原作答保留在卷子的历史里。</p><a className="tonal-button" href="/papers">打开练习</a></section>}
-    {items.data?.map(item => <ReviewCard key={item.paperId + ':' + item.questionId} item={item} focused={Boolean(focusId && (item.questionId === focusId || item.paperId === focusId))} onNavigate={onNavigate} />)}
-  </>;
+    </section>
+      )}
+    {items.data?.length === 0 && (
+        <section className="goal-panel review-empty"><h2>还没有待复习的错题</h2><p>练习中答错的题会收在这里。再答正确后，原作答保留在卷子的历史里。</p><a className="tonal-button" href="/papers">打开练习</a></section>
+      )}
+    {items.data?.map(item => (
+        <ReviewCard key={item.paperId + ':' + item.questionId} item={item} focused={Boolean(focusId && (item.questionId === focusId || item.paperId === focusId))} onNavigate={onNavigate} />))}
+  </>
+  );
 }
 
-function ReviewCard({item, focused, onNavigate}: {item: ReviewEntry; focused?: boolean; onNavigate?: ((href: string) => void) | undefined}) {
+function ReviewCard({item, focused, onNavigate,
+}: {item: ReviewEntry; focused?: boolean; onNavigate?: ((href: string) => void) | undefined;
+}) {
   const {paperId, questionId} = item;
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -90,13 +102,18 @@ function ReviewCard({item, focused, onNavigate}: {item: ReviewEntry; focused?: b
   const reopen = useCallback(async (signal: AbortSignal) => {
     const entries = await api<ReviewEntry[]>('/review', {signal, cache: 'no-store'});
     return entries.find(row => row.paperId === paperId && row.questionId === questionId)?.recurringErrorCluster;
-  }, [paperId, questionId]);
-  return <article ref={cardRef} className={focused ? 'review-item is-focused' : 'review-item'} data-focused={focused || undefined}>
-    <small>{item.title}</small><h2>{item.prompt}</h2><p>上次回答　{item.answer}</p>
+  }, [paperId, questionId],
+  );
+  return (
+    <article ref={cardRef} className={focused ? 'review-item is-focused' : 'review-item'} data-focused={focused || undefined}>
+    <small>{item.title}</small><div role="heading" aria-level={2} style={{ fontSize: '1.15rem', fontWeight: 650, lineHeight: 1.6 }}>
+        <MathText text={foldTexEscapes(item.prompt)} />
+      </div><MathText text={`上次回答　${foldTexEscapes(item.answer)}`} />
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
     <MonsterShellStripOverlay strip={item.shellStrip} {...(onNavigate ? { onNavigate } : {})} />
     <PastWorkContrastCard pairs={item.contrastPairs ?? []} />
-    <Disclosure variant="card" lazy summary="看参考答案"><p>{item.expected}</p>{item.explanation && <Message text={item.explanation} />}</Disclosure>
+    <Disclosure variant="card" lazy summary="看参考答案"><MathText text={foldTexEscapes(item.expected)} />{item.explanation && <Message text={item.explanation} />}</Disclosure>
     <a className="text-button" href={paperPracticePath(item.paperId)}>回原卷重做</a>
-  </article>;
+  </article>
+  );
 }

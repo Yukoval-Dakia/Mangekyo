@@ -1,5 +1,6 @@
 import { canonicalJsonString } from '../commands/canonical.ts';
 import type { CommandHooks, FactChange } from '../commands/contracts.ts';
+import { queryOne, queryRows } from '../db/insert.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import type { SlotDefinition, Trigger } from '../declarations/define.ts';
 import type { DerivationId, FactId, Revision, Tick } from '../declarations/ids.ts';
@@ -31,59 +32,58 @@ const activeCandidate = `d.lifecycle='candidate' AND EXISTS (
     AND w.state='ready' AND w.gather->>'id'=d.id)`;
 const address = 'd.slot_type AS "slotType", d.slot_key AS "slotKey"';
 const slotIdentity = (type: string, key: string) => JSON.stringify([type, key]);
-
 const clearSlotCurrent = (tx: DbTransaction, slot: SlotAddress, id: DerivationId, tick: Tick, error: string) =>
   tx.query(
     `UPDATE slot_state SET current_id=NULL, changed_tick=$5, last_error=$6
      WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3 AND current_id=$4`,
     [tx.learner, slot.slotType, slot.slotKey, id, tick, error],
   );
-
-/** Invalidate a derivation and every live derivation that manifest-recursively depends on it. */
-export async function invalidateDerivationTree(tx: DbTransaction, tick: Tick, initial: readonly DerivationId[], reason: string): Promise<void> {
-  const error = JSON.stringify({ reason });
-  const seen = new Set<string>();
-  const queue = [...initial];
+export async function invalidateDerivationTree(
+  tx: DbTransaction, tick: Tick, initial: readonly DerivationId[], reason: string,
+): Promise<void> {
+  const error = JSON.stringify({ reason }), seen = new Set<string>(), queue = [...initial];
   while (queue.length) {
     const currentId = queue.shift()!;
     if (seen.has(currentId)) continue;
     seen.add(currentId);
-    const { rows: [stale] } = await tx.query<SlotAddress>(
+    const stale = await queryOne<SlotAddress>(
+      tx,
       `UPDATE derivations d SET lifecycle='stale', invalidated_tick=$3, error=$4
        WHERE d.learner_id=$1 AND d.id=$2 AND ${liveDerivation} RETURNING ${address}`,
       [tx.learner, currentId, tick, error],
     );
     if (!stale) continue;
     await clearSlotCurrent(tx, stale, currentId, tick, error);
-    for (const dependent of await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: currentId })) {
-      queue.push(dependent.derivationId);
+    for (const dep of await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: currentId })) {
+      queue.push(dep.derivationId);
     }
   }
 }
-
-/** A sidecar correction changes the current interpretation of an unchanged source fact. */
 export async function invalidateFactViewDependents(
   tx: DbTransaction, tick: Tick, fact: { id: FactId; rev: Revision }, preserveSlots: readonly string[], prior?: DerivationId,
 ) {
-  const { rows } = await tx.query<{ id: DerivationId }>(
+  const rows = await queryRows<{ id: DerivationId }>(
+    tx,
     `SELECT d.id FROM derivations d WHERE d.learner_id=$1 AND (d.manifest->'inputs') @> $2::jsonb
        AND d.slot_type<>ALL($3::text[]) AND d.lifecycle<>'superseded' AND ${liveDerivation}`,
     [tx.learner, JSON.stringify([{ kind: 'fact', ...fact }]), preserveSlots],
   );
   const dependents = prior ? await findManifestDependents(tx, { kind: 'derivation-invalidated', derivationId: prior }) : [];
   await invalidateDerivationTree(tx, tick, [...rows.map(r => r.id), ...dependents.map(r => r.derivationId)], 'fact-view-changed');
-  const { rows: work } = await tx.query<{ id: string; slotType: string; slotKey: string }>(
+  const work = await queryRows<{ id: string; slotType: string; slotKey: string }>(
+    tx,
     `SELECT id, slot_type AS "slotType", slot_key AS "slotKey" FROM work
      WHERE learner_id=$1 AND gather_manifest @> $2::jsonb AND slot_type<>ALL($3::text[]) AND state IN ('ready','waiting')`,
     [tx.learner, JSON.stringify({ inputs: [{ kind: 'fact', ...fact }] }), preserveSlots],
   );
   await cancelPendingWork(tx, tick, work, 'fact-view-changed');
 }
-
 async function markStale(tx: DbTransaction, tick: Tick, dependent: Extract<ManifestDependent, { effect: 'stale' }>) {
   const error = JSON.stringify({ reason: dependent.reason });
-  const { rows: [stale] } = await tx.query<AffectedSlot>(
-    `WITH invalidated AS (SELECT d.id, (${activeCandidate}) AS needed FROM derivations d WHERE d.learner_id=$1 AND d.id=$2 AND ${liveDerivation})
+  const stale = await queryOne<AffectedSlot>(
+    tx,
+    `WITH invalidated AS (SELECT d.id, (${activeCandidate}) AS needed FROM derivations d
+       WHERE d.learner_id=$1 AND d.id=$2 AND ${liveDerivation})
      UPDATE derivations d SET lifecycle='stale', invalidated_tick=$3, error=$4 FROM invalidated
      WHERE d.learner_id=$1 AND d.id=invalidated.id RETURNING ${address}, invalidated.needed`,
     [tx.learner, dependent.derivationId, tick, error],
@@ -92,30 +92,29 @@ async function markStale(tx: DbTransaction, tick: Tick, dependent: Extract<Manif
   const cleared = await clearSlotCurrent(tx, stale, dependent.derivationId, tick, error);
   return { ...stale, clearedCurrent: cleared.rowCount === 1 };
 }
-
-const markBehind = async (tx: DbTransaction, id: DerivationId) => (await tx.query<AffectedSlot>(
+const markBehind = (tx: DbTransaction, id: DerivationId) => queryOne<AffectedSlot>(
+  tx,
   `UPDATE derivations d SET freshness='behind' WHERE d.learner_id=$1 AND d.id=$2 AND ${liveDerivation} AND d.freshness='current'
    RETURNING ${address}, ((${activeCandidate}) OR EXISTS (
-     SELECT 1 FROM slot_state s WHERE s.learner_id=d.learner_id AND s.slot_type=d.slot_type AND s.slot_key=d.slot_key AND s.current_id=d.id
+     SELECT 1 FROM slot_state s WHERE (s.learner_id,s.slot_type,s.slot_key,s.current_id)=(d.learner_id,d.slot_type,d.slot_key,d.id)
    )) AS needed`,
   [tx.learner, id],
-)).rows[0];
-
-const preservesSealedWork = async (tx: ReadTransaction, { slotType, slotKey }: SlotAddress) => (await tx.query(
-  `SELECT 1 FROM derivations d WHERE d.learner_id=$1 AND d.slot_type=$2 AND d.slot_key=$3 AND d.freshness='behind' AND ${liveDerivation} AND ${activeCandidate}`,
+);
+const preservesSealedWork = async (tx: ReadTransaction, { slotType, slotKey }: SlotAddress) => Boolean(await queryOne(
+  tx,
+  `SELECT 1 FROM derivations d WHERE d.learner_id=$1 AND d.slot_type=$2 AND d.slot_key=$3
+     AND d.freshness='behind' AND ${liveDerivation} AND ${activeCandidate}`,
   [tx.learner, slotType, slotKey],
-)).rows.length > 0;
-
-function matchesTrigger(trigger: Trigger, event: TriggerEvent) {
-  if (trigger.kind === 'fact') return event.kind === 'fact' && trigger.factType === event.change.factType;
-  if (trigger.kind === 'slot') return event.kind === 'slot' && trigger.slotType === event.slot.type;
-  return event.kind === 'always';
-}
-
+));
+const matchesTrigger = (trigger: Trigger, event: TriggerEvent) =>
+  trigger.kind === 'fact' ? event.kind === 'fact' && trigger.factType === event.change.factType
+    : trigger.kind === 'slot' ? event.kind === 'slot' && trigger.slotType === event.slot.type : event.kind === 'always';
 async function writeCatalog(tx: DbTransaction, tick: Tick, entry: CatalogEntry, published: SlotChange | undefined) {
   const key = [tx.learner, entry.slotType, entry.slotKey];
-  const { rows: [existing] } = await tx.query<{ current_id: string | null; same_scope: boolean; evidence_eligible: boolean }>(
-    `SELECT current_id, scope_keys=$4::jsonb AS same_scope, evidence_eligible FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
+  const existing = await queryOne<{ current_id: string | null; same_scope: boolean; evidence_eligible: boolean }>(
+    tx,
+    `SELECT current_id, scope_keys=$4::jsonb AS same_scope, evidence_eligible
+     FROM slot_state WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
     [...key, entry.scopeKeys],
   );
   if (!existing) {
@@ -126,42 +125,43 @@ async function writeCatalog(tx: DbTransaction, tick: Tick, entry: CatalogEntry, 
     return true;
   }
   if (existing.same_scope && existing.evidence_eligible === entry.evidenceEligible) return false;
-  if (existing.current_id !== null && !(published?.kind === 'effective' && published.id === existing.current_id && existing.same_scope && entry.evidenceEligible)) {
+  const promoting = published?.kind === 'effective' && published.id === existing.current_id
+    && existing.same_scope && entry.evidenceEligible;
+  if (existing.current_id !== null && !promoting) {
     throw new Error(`Slot catalog changed with a live value: ${entry.slotType}/${entry.slotKey}`);
   }
   await tx.query(
-    `UPDATE slot_state SET scope_keys=$4, evidence_eligible=$5, changed_tick=$6 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3`,
+    'UPDATE slot_state SET scope_keys=$4, evidence_eligible=$5, changed_tick=$6 WHERE learner_id=$1 AND slot_type=$2 AND slot_key=$3',
     [...key, entry.scopeKeys, entry.evidenceEligible, tick],
   );
   return true;
 }
-
-/** Connect the production command and candidate transaction hooks to one propagation closure. */
 export function createPropagationHooks(
   policies: readonly SlotPropagationPolicy[],
   findDependents: FindDirectDependents = findManifestDependents,
 ): CommandHooks & Pick<CandidateHooks, 'onSlotChanged'> & { readonly onAlways: (tx: DbTransaction, tick: Tick) => Promise<void> } {
   const byType = new Map(policies.map(policy => [policy.slot.type, policy]));
   if (byType.size !== policies.length) throw new Error('Duplicate slot propagation policy');
-
   async function apply(tx: DbTransaction, tick: Tick, facts: readonly FactChange[], change?: SlotChange, always = false) {
     if ((change && change.slot.learner !== tx.learner) || facts.some(fact => fact.ref.learner !== tx.learner)) {
       throw new Error('Propagation input learner does not match transaction');
     }
-    const frontier: ManifestChange[] = facts.filter(fact => fact.kind !== 'create')
-      .map(fact => ({ kind: 'fact-changed', factId: fact.ref.id, ...(fact.scopedPurpose === undefined ? {} : { scopedPurpose: fact.scopedPurpose }) }));
+    const frontier: ManifestChange[] = facts.filter(fact => fact.kind !== 'create').map(fact => ({
+      kind: 'fact-changed', factId: fact.ref.id, ...(fact.scopedPurpose === undefined ? {} : { scopedPurpose: fact.scopedPurpose }),
+    }));
     const events: TriggerEvent[] = facts.map(fact => ({ kind: 'fact', change: fact }));
     if (always) events.push({ kind: 'always' });
-    if (change?.kind === 'effective' && change.previousCurrent) frontier.push({ kind: 'slot-replaced', previousDerivationId: change.previousCurrent });
-    else if (change?.kind === 'rejected' || change?.kind === 'invalidated') frontier.push({ kind: 'derivation-invalidated', derivationId: change.id });
-
+    if (change?.kind === 'effective' && change.previousCurrent) {
+      frontier.push({ kind: 'slot-replaced', previousDerivationId: change.previousCurrent });
+    } else if (change?.kind === 'rejected' || change?.kind === 'invalidated') {
+      frontier.push({ kind: 'derivation-invalidated', derivationId: change.id });
+    }
     const behind = new Set<DerivationId>(), invalidated = new Set<DerivationId>();
     const wake = new Map<string, SlotRef>(), demands = new Map<string, WorkRequest>(), catalog = new Map<string, CatalogEntry>();
     const demandEager = (slotType: string, slotKey: string) => {
       const policy = byType.get(slotType);
       if (policy?.slot.policy === 'eager') demands.set(slotIdentity(slotType, slotKey), { slotType, slotKey, deriver: policy.deriver });
     };
-
     for (const source of frontier) {
       for (const dependent of await findDependents(tx, source)) {
         if (dependent.effect === 'behind') {
@@ -181,17 +181,16 @@ export function createPropagationHooks(
         }
       }
     }
-
     if (change) wake.set(slotIdentity(change.slot.type, change.slot.key), change.slot);
     const published = change?.kind === 'effective' && !invalidated.has(change.id) ? change : undefined;
     if (published) events.push({ kind: 'slot', slot: published.slot, currentId: published.id });
     if (change && change.kind !== 'invalidated' && change.freshness === 'behind') demandEager(change.slot.type, change.slot.key);
-
     for (const event of events) {
       for (const policy of byType.values()) {
         if (!policy.slot.triggers.some(trigger => matchesTrigger(trigger, event))) continue;
         for (const target of await policy.targets(tx, event)) {
-          const slotType = policy.slot.type, identity = slotIdentity(slotType, target.key), scopeKeys = canonicalJsonString(target.scopeKeys);
+          const slotType = policy.slot.type, identity = slotIdentity(slotType, target.key);
+          const scopeKeys = canonicalJsonString(target.scopeKeys);
           const previous = catalog.get(identity);
           if (previous && (previous.scopeKeys !== scopeKeys || previous.evidenceEligible !== target.evidenceEligible)) {
             throw new Error(`Conflicting slot catalog projections: ${slotType}/${target.key}`);
@@ -202,7 +201,9 @@ export function createPropagationHooks(
       }
     }
     for (const [identity, entry] of catalog) {
-      if (await writeCatalog(tx, tick, entry, published)) wake.set(identity, { learner: tx.learner, type: entry.slotType, key: entry.slotKey });
+      if (await writeCatalog(tx, tick, entry, published)) {
+        wake.set(identity, { learner: tx.learner, type: entry.slotType, key: entry.slotKey });
+      }
     }
     if (published) {
       for (const dependent of await findDependents(tx, { kind: 'derivation-published', derivationId: published.id })) {
@@ -217,7 +218,6 @@ export function createPropagationHooks(
     for (const work of demands.values()) if (!await preservesSealedWork(tx, work)) await requestWork(tx, tick, work);
     for (const slot of wake.values()) await wakeWaitingWork(tx, tick, slot);
   }
-
   return {
     onFactsChanged: (tx, tick, changes) => apply(tx, tick, changes),
     onSlotChanged: (tx, tick, change) => apply(tx, tick, [], change),

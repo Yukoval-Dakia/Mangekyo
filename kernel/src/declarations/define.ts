@@ -3,43 +3,34 @@ import type {
 } from './types.ts';
 
 export type DeclarationKind = 'fact' | 'slot' | 'command' | 'deriver';
+export type Trigger =
+  | Readonly<{ kind: 'fact'; factType: string }> | Readonly<{ kind: 'slot'; slotType: string }> | Readonly<{ kind: 'always' }>;
 const declarationKind = Symbol.for('@mangekyo/kernel.declaration.v1');
 const typeName = /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)+$/;
 export const slotTypePattern = /^[a-z][a-zA-Z0-9]*(?:_[a-z0-9]+)*(?:\.[a-z][a-zA-Z0-9]*(?:_[a-z0-9]+)*)+$/;
 const moduleName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const deriverName = /^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/;
-
-function assertName(value: string, pattern: RegExp, label: string): void {
+const assertName = (value: string, pattern: RegExp, label: string) => {
   if (!pattern.test(value)) throw new Error(`Invalid ${label}: ${value}`);
-}
-function assertSchema(schema: ValueSchema<unknown>): void {
+};
+const assertSchema = (schema: ValueSchema<unknown>) => {
   if (typeof schema.parse !== 'function') throw new Error('A declaration schema must provide parse');
-}
-
-export function defineFact<Value>(definition: {
-  readonly type: string; readonly schema: ValueSchema<Value>; readonly correctableFields?: (fact: Value) => readonly string[];
-}) {
+};
+export function defineFact<Value>(definition: Readonly<{
+  type: string; schema: ValueSchema<Value>; correctableFields?: (fact: Value) => readonly string[];
+}>) {
   assertName(definition.type, typeName, 'fact type');
   assertSchema(definition.schema);
   return { ...definition, [declarationKind]: 'fact' } as const;
 }
 export type FactDefinition<Value = unknown> = ReturnType<typeof defineFact<Value>>;
-
-export type Trigger =
-  | { readonly kind: 'fact'; readonly factType: string }
-  | { readonly kind: 'slot'; readonly slotType: string }
-  | { readonly kind: 'always' };
-
-export function defineSlot<Key extends JsonObject, Candidate, Presented = Candidate>(definition: {
-  readonly type: string;
-  readonly key: (input: Key) => string;
-  readonly triggers: readonly Trigger[];
-  readonly policy: 'eager' | 'lazy';
-  readonly accept?: (ctx: Pick<CommandContext, 'learner'>, candidate: Outcome<Candidate>, current: DerivationSnapshot<Candidate> | null) =>
-    { readonly ok: true } | { readonly ok: false; readonly reason: string };
-  readonly adopt?: (value: Candidate) => readonly CommandInput[];
-  readonly present?: (value: Candidate, at: string) => Presented;
-}) {
+export function defineSlot<Key extends JsonObject, Candidate, Presented = Candidate>(definition: Readonly<{
+  type: string; key: (input: Key) => string; triggers: readonly Trigger[]; policy: 'eager' | 'lazy';
+  accept?: (ctx: Pick<CommandContext, 'learner'>, candidate: Outcome<Candidate>, current: DerivationSnapshot<Candidate> | null) =>
+    Readonly<{ ok: true }> | Readonly<{ ok: false; reason: string }>;
+  adopt?: (value: Candidate) => readonly CommandInput[];
+  present?: (value: Candidate, at: string) => Presented;
+}>) {
   assertName(definition.type, slotTypePattern, 'slot type');
   if (typeof definition.key !== 'function' || !['eager', 'lazy'].includes(definition.policy)) {
     throw new Error('A slot requires a key function and a valid policy');
@@ -56,15 +47,11 @@ export function defineSlot<Key extends JsonObject, Candidate, Presented = Candid
   return { ...definition, [declarationKind]: 'slot' } as const;
 }
 export type SlotDefinition = ReturnType<typeof defineSlot>;
-
-export function defineCommand<Input, Read = undefined, Writes extends readonly FactWrite[] = readonly FactWrite[]>(definition: {
-  readonly type: string;
-  readonly schema: ValueSchema<Input>;
-  readonly destructive: boolean;
-  readonly requiredPurpose?: string;
-  readonly read?: (ctx: CommandContext) => Promise<Read> | Read;
-  readonly write: (ctx: CommandContext, input: Input, read: Read) => Writes | Promise<Writes>;
-}) {
+export function defineCommand<Input, Read = undefined, Writes extends readonly FactWrite[] = readonly FactWrite[]>(definition: Readonly<{
+  type: string; schema: ValueSchema<Input>; destructive: boolean; requiredPurpose?: string;
+  read?: (ctx: CommandContext) => Promise<Read> | Read;
+  write: (ctx: CommandContext, input: Input, read: Read) => Writes | Promise<Writes>;
+}>) {
   assertName(definition.type, typeName, 'command type');
   assertSchema(definition.schema);
   if (typeof definition.destructive !== 'boolean' || typeof definition.write !== 'function') {
@@ -73,14 +60,11 @@ export function defineCommand<Input, Read = undefined, Writes extends readonly F
   return { ...definition, [declarationKind]: 'command' } as const;
 }
 export type CommandDefinition = ReturnType<typeof defineCommand>;
-
-export function defineDeriver<Key, Input extends Json, Value>(definition: {
-  readonly name: string;
-  readonly version: string;
-  readonly slot: string;
-  readonly gather: (ctx: GatherContext, slotKey: Key) => Promise<GatherInput<Input> | Waiting> | GatherInput<Input> | Waiting;
-  readonly derive: (input: Input) => Promise<Outcome<Value>> | Outcome<Value>;
-}) {
+export function defineDeriver<Key, Input extends Json, Value>(definition: Readonly<{
+  name: string; version: string; slot: string;
+  gather: (ctx: GatherContext, slotKey: Key) => Promise<GatherInput<Input> | Waiting> | GatherInput<Input> | Waiting;
+  derive: (input: Input) => Promise<Outcome<Value>> | Outcome<Value>;
+}>) {
   assertName(definition.name, deriverName, 'deriver name');
   assertName(definition.slot, slotTypePattern, 'deriver slot type');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(definition.version)) throw new Error('A deriver requires a safe version');
@@ -90,23 +74,19 @@ export function defineDeriver<Key, Input extends Json, Value>(definition: {
   return { ...definition, [declarationKind]: 'deriver' } as const;
 }
 export type DeriverDefinition = ReturnType<typeof defineDeriver>;
-
-export function defineModule(definition: { readonly name: string }) {
+export function defineModule(definition: Readonly<{ name: string }>) {
   assertName(definition.name, moduleName, 'module name');
   return { ...definition, [declarationKind]: 'module' } as const;
 }
 export type ModuleDefinition = ReturnType<typeof defineModule>;
-
 export function declarationOf(value: unknown, kind: DeclarationKind | 'module'): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || (value as Record<PropertyKey, unknown>)[declarationKind] !== kind) {
     throw new Error(`Expected a ${kind} declaration`);
   }
   return value as Record<string, unknown>;
 }
-
 export function isJson(value: unknown): value is Json {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return true;
   if (typeof value === 'number') return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every(isJson);
-  return typeof value === 'object' && Object.values(value).every(isJson);
+  return Array.isArray(value) ? value.every(isJson) : typeof value === 'object' && Object.values(value).every(isJson);
 }

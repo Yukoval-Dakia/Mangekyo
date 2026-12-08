@@ -2,15 +2,9 @@ import { isFactUnavailable, type FactId, type Json, type JsonObject, type ReadCo
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { checkAssessmentPublication, type ReadVerifiedAssessmentPublicationEvidence } from './views/assessment-publication.ts';
 import {
-  assessmentRelease,
-  assessmentResult,
-  formalAssessmentValue,
-  isAssessmentErrorStage,
-  type AssessmentCriterion,
-  type AssessmentCriterionOutcome,
-  type AssessmentRelease,
-  type AssessmentRevisionRef,
-  type AssessmentSubmission,
+  assessmentRelease, assessmentResult, formalAssessmentValue, isAssessmentErrorStage,
+  type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentRelease,
+  type AssessmentRevisionRef, type AssessmentSubmission,
 } from './views/assessment-values.ts';
 import { frozenWorkbookSubmission } from './question-assessment.ts';
 import formalAssessmentSlot from './slots/workbook-formal-assessment.ts';
@@ -18,41 +12,20 @@ import { openFactOrNull, optionalRecord, sameJsonValue, sameRevisionRef } from '
 import { readWorkbookQuestionAttachments, type WorkbookAttachmentEvidence } from './views/workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
-  bankTextRubric,
-  gradingText as text,
-  workbookGradingConstraints,
-  workbookTextEvaluator,
-  type GradingConstraints,
+  bankTextRubric, gradingText as text, workbookGradingConstraints, workbookTextEvaluator, type GradingConstraints,
 } from './workbook-grading-rules.ts';
 import {
-  independentlyAuthoredPaper,
-  mayAssessItem,
-  workbookAssessmentConsent,
-  workbookAssessmentPurpose,
-  workbookAttempt,
-  workbookAttemptType,
-  workbookPaper,
-  workbookPaperType,
-  workbookRubricAssessmentVersion,
-  type WorkbookAssessmentRequest,
-  type WorkbookAttempt,
-  type WorkbookDraft,
-  type WorkbookPaper,
-  type WorkbookRubricAssessment,
-  type WorkbookRubricQuestion,
+  independentlyAuthoredPaper, mayAssessItem, workbookAssessmentConsent, workbookAssessmentPurpose,
+  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentVersion,
+  type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookDraft, type WorkbookPaper,
+  type WorkbookRubricAssessment, type WorkbookRubricQuestion,
 } from './views/workbook-values.ts';
 
 export { workbookGradingConstraints, workbookTextEvaluator };
 export { sameRevisionRef as sameAssessmentRef } from './validation.ts';
 export {
-  currentWorkbookScore,
-  formalItemOutcome,
-  publicBankAssessment,
-  scoredFormalOutcome,
-  workbookAttemptUsage,
-  workbookAttemptView,
-  workbookMistakes,
-  workbookSummary,
+  currentWorkbookScore, formalItemOutcome, publicBankAssessment, scoredFormalOutcome,
+  workbookAttemptUsage, workbookAttemptView, workbookMistakes, workbookSummary,
 } from './views/workbook.ts';
 
 export const workbookAssessmentPolicy = {

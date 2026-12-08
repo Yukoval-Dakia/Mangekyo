@@ -147,12 +147,11 @@ function parseIntakeTarget(row: Record<string, unknown>, includeMaterialRev = fa
     expectedMaterialRev: includeMaterialRev ? opt(row.expectedMaterialRev, value => captureRev(value, '缺少有效的材料版本。') as number) : undefined,
   });
 }
-
 export function intakeLearningInput(input: unknown) {
   const row = object(input);
-  return { ...parseIntakeTarget(row), phase: row.phase === 'activate' ? 'activate' as const : 'authorize' as const };
+  const phase = row.phase === 'activate' ? ('activate' as const) : ('authorize' as const);
+  return compact({ ...parseIntakeTarget(row), phase, unsealConfirmed: row.unsealConfirmed === true ? (true as const) : undefined });
 }
-
 export function intakeResearchPermission(input: unknown) {
   const { materialId, intakeId, expectedRev, enabled } = object(input);
   if (typeof enabled !== 'boolean') throw new Error('原件版本或后台用途无效。');

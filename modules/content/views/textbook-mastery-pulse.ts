@@ -1,26 +1,13 @@
 import type { BusWitness, FactId, FactRef, FactSnapshot, Tick } from '@mangekyo/kernel';
 import {
-  assetType,
-  checkTextbookBasis,
-  frozenBankQuestionBasis,
-  locateTextbookBlock,
-  parseAsset,
-  textbookPageFrom,
-  textbookPageType,
-  verifyAssetBlockReference,
+  assetType, checkTextbookBasis, frozenBankQuestionBasis, locateTextbookBlock, parseAsset,
+  textbookPageFrom, textbookPageType, verifyAssetBlockReference,
 } from './asset-contract.ts';
 import { readUnexposedArchetypeVariant, type CorrectionMicroVariantAccess } from '../correction-micro-variant.ts';
 import {
-  canUseDistinguishingVariant,
-  knowledgeEndpointKind,
-  knowledgeUseKey,
-  openKnowledgeWalkEdge,
-  openKnowledgeWalkRoot,
-  readKnowledgeUse,
-  walkKnowledgeEdges,
-  type KnowledgeEdge,
-  type KnowledgeEndpoint,
-  type KnowledgeSourceUse,
+  canUseDistinguishingVariant, knowledgeEndpointKind, knowledgeUseKey, openKnowledgeWalkEdge,
+  openKnowledgeWalkRoot, readKnowledgeUse, walkKnowledgeEdges,
+  type KnowledgeEdge, type KnowledgeEndpoint, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
 import { isKnowledgeUnavailable, proofReader, type KnowledgeReadAccess, type ProofDependencyAccess } from './knowledge-reads.ts';
 import { list, record, sourceUseOf } from './parse.ts';

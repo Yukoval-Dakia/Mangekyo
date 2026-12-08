@@ -19,9 +19,8 @@ import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
 
 export type ContentReadScope = ReadTransaction;
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
-  readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
-  readonly verifyLegacyBasis?: (id: FactId, fact: FactSnapshot) => Promise<boolean>;
-  readonly openExternalSource?: (fact: FactSnapshot) => Promise<FactSnapshot | undefined>;
+  readonly read: KnowledgeReadAccess['read'] & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
+  readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
 };
 export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly textbooks: number; readonly notes: number; readonly externalBlocks: number };
 export type KnowledgeGraphMastery = {
@@ -95,8 +94,8 @@ const isExternalSourceFact = (fact: FactSnapshot): boolean =>
   fact.type === 'capture.source' && isPlainObject(fact.value) &&
   (fact.value.kind === 'external' || typeof fact.value.sourceSelectionId === 'string' || typeof fact.value.connectorId === 'string');
 
-const verifyExternalSource = (access: KnowledgeGraphOverviewAccess, fact: FactSnapshot) =>
-  !isExternalSourceFact(fact) ? Promise.resolve(fact) : access.openExternalSource ? access.openExternalSource(fact) : Promise.resolve(undefined);
+const verifyExternalSource = (access: KnowledgeGraphOverviewAccess, fact: FactSnapshot): Promise<boolean> =>
+  !isExternalSourceFact(fact) ? Promise.resolve(true) : access.verifyFact ? access.verifyFact(fact) : Promise.resolve(false);
 
 async function allExternalSourcesOk(access: KnowledgeGraphOverviewAccess, facts: readonly FactSnapshot[]): Promise<boolean> {
   for (const fact of facts) if (!await verifyExternalSource(access, fact)) return false;
@@ -105,7 +104,7 @@ async function allExternalSourcesOk(access: KnowledgeGraphOverviewAccess, facts:
 
 async function openLegacyWorkspaceEntry(access: KnowledgeGraphOverviewAccess, id: FactId) {
   const fact = await access.read.fact(id, { mode: 'following' });
-  if (fact.type !== workspaceEntryType || (access.verifyLegacyBasis && !await access.verifyLegacyBasis(id, fact))) return undefined;
+  if (fact.type !== workspaceEntryType || (access.verifyFact && !await access.verifyFact(fact))) return undefined;
   return { fact, value: record(fact.value) };
 }
 
@@ -129,7 +128,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   }
   const proposalRows = pendingResult.rows.filter(row => graphProposalCommandSet.has(row.type)).slice(0, 128);
   const preloadIds = [...conceptRows.map(r => r.id), ...edgeRows.map(r => r.id), ...legacyLinkRows];
-  if (preloadIds.length) await access.preloadFollowing?.(preloadIds);
+  if (preloadIds.length) await access.read.preloadFollowing?.(preloadIds);
 
   const nodeMap = new Map<FactId, Omit<KnowledgeGraphNodeDraft, 'counts'>>();
   const aliasToCanonical = new Map<FactId, FactId>();
@@ -192,7 +191,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
         await checkTextbookBasis(access.read, page.basis ?? []);
       } else if (current.type === assetType) await checkTextbookBasis(access.read, parseAsset(current.value).basis ?? []);
       bucket.textbooks.add(resourceKey);
-    } else if (resource.kind === 'note' && !(fact.type === workspaceEntryType && access.verifyLegacyBasis && !await access.verifyLegacyBasis(fact.ref.id, fact))) {
+    } else if (resource.kind === 'note' && !(fact.type === workspaceEntryType && access.verifyFact && !await access.verifyFact(fact))) {
       bucket.notes.add(resourceKey);
     }
   };
@@ -331,16 +330,17 @@ export function composeKnowledgeGraphResponse(
   };
 }
 
-export async function openPendingTextbookProposal(read: KnowledgeReadAccess['read'], input: unknown, isUnavailableError: (error: unknown) => boolean) {
+export async function openPendingTextbookProposal(
+  read: KnowledgeReadAccess['read'], input: unknown, isUnavailableError: (error: unknown) => boolean,
+) {
   try {
     const edit = parseTextbookRevision(input);
-    if (edit.updateSource) return undefined;
     const pageFact = await read.fact(edit.id, { mode: 'following' });
     if (pageFact.type !== textbookPageType || pageFact.ref.rev !== edit.expectedRev) return undefined;
     const page = textbookPageFrom(pageFact);
     if (page.archived) return undefined;
     await checkTextbookBasis(read, page.basis ?? []);
-    return { pageId: pageFact.ref.id, title: page.title, blockCount: edit.edits.length };
+    return { pageId: pageFact.ref.id, title: page.title, blockCount: edit.edits.length, ...compact({ updateSource: edit.updateSource }) };
   } catch (error) {
     if (error instanceof FactNotFoundError || error instanceof AssetBasisError || isUnavailableError(error) ||
         (error instanceof Error && /无效|缺少|冲突|版本/.test(error.message))) return undefined;

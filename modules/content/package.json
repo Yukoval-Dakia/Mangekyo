@@ -18,7 +18,6 @@
     "./views/textbook-elastic": "./views/textbook-elastic.ts",
     "./views/question-structure": "./views/question-structure.ts",
     "./views/archetype-folding": "./views/archetype-folding.ts",
-    "./views/memorize-catalog": "./views/memorize-catalog.ts",
     "./views/intake-question-bank": "./views/intake-question-bank.ts",
     "./views/intake-answer-reference": "./views/intake-answer-reference.ts",
     "./views/asset-contract": "./views/asset-contract.ts",

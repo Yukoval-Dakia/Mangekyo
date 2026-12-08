@@ -1,11 +1,5 @@
 import { assertPublicUrl } from '@mangekyo/executor-connectors';
 
-export const EXAM_SPEC_INTEL_SKILL_PROMPT =
-  '外部教研情报与考纲规范（exam-spec-intel）：' +
-  '按地区与考试类型规划复习或命制阅读大题前，优先检索已核验的 ExamSpecProfile。' +
-  '严禁向外发送任何学习者个人信息、账号 ID、错题或分数，仅发送纯公开考纲查询词。' +
-  '未检索到权威来源时必须诚实返回 status="unknown"，严禁凭记忆编造考纲边界或分值配比。';
-
 export type ExamIntelAuthorityTier = 'official_syllabus' | 'provincial_exam' | 'local_textbook' | 'coaching_handout' | 'community';
 export type ExamIntelSource = Readonly<{
   url: string;

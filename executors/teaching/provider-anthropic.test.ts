@@ -70,7 +70,7 @@ it('journals real model usage on study-agent effects and enforces protocol bound
   expect(await readAnthropicCompletion(Response.json({ type: 'message', model: 'claude-sonnet-5', stop_reason: 'max_tokens', content: [{ type: 'tool_use', id: 'tu_1', name: 'python', input: null }] }), { allowTools: true })).toMatchObject({ truncated: true });
   for (const [resp, msg] of [
     [new Response('{bad', { headers: { 'content-type': 'application/json' } }), 'Invalid completion'],
-    [Response.json({ error: { message: 'boom' } }), 'Invalid completion'],
+    [Response.json({ error: { message: 'boom' } }), 'Provider response error: boom'],
     [Response.json({ model: 'm', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'a'.repeat(64_001) } }] }), 'Completion content too large'],
     [sseResponse(`data: ${JSON.stringify({ model: 'm', choices: [{ delta: { reasoning_content: 'r'.repeat(400_000) } }] })}\n\n`.repeat(44)), 'Completion stream too large'],
   ] as const) await expect(readProviderCompletion(resp, {})).rejects.toThrow(msg);

@@ -73,10 +73,22 @@ function extractMemorizeFlowContext(snap: FlowGraphSnapshot) {
   const conceptTitles = new Map<string, string>();
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
+  let [texts, stems, graphTitles] = ['', '', ''];
   for (const [id, fact] of snap.factsById) {
     const data = rec(fact.data);
     const title = str(data.title) || str(data.name);
     if (title) conceptTitles.set(id, title);
+    if (fact.type === 'activity.textMaterial' && texts.length < 2000) {
+      const body = str(data.text);
+      if (body) texts += `\n${body.slice(0, 2000)}`;
+    } else if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
+      for (const rawQ of arr(data.questions)) {
+        const prompt = str(rec(rawQ).prompt);
+        if (prompt && stems.length < 2000) stems += `\n${prompt.slice(0, 400)}`;
+      }
+    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && title && graphTitles.length < 2000) {
+      graphTitles += `\n${title}`;
+    }
     if (fact.type !== 'activity.workbookAttempt') continue;
     const paperId = str(data.paperId);
     if (paperId) attemptPaperIds.set(id, paperId);
@@ -103,14 +115,15 @@ function extractMemorizeFlowContext(snap: FlowGraphSnapshot) {
   const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)].sort((a, b) =>
     b.occurredAt.localeCompare(a.occurredAt),
   );
-  return { faultWitnesses, conceptTitles, attemptPaperIds };
+  const contextHits = [texts.slice(0, 2000).trim(), stems.slice(0, 2000).trim(), graphTitles.slice(0, 2000).trim()].filter(Boolean);
+  return { faultWitnesses, conceptTitles, attemptPaperIds, contextHits };
 }
 
 let sharedMemorizePythonHost: PythonDeriverHost | undefined;
 
 export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioCommandHooks(), pythonHost?: PythonDeriverHost) {
   const host = hc.studioHost(db);
-  const modules = async () => [await hc.studioModule('learner'), await hc.studioModule('content')];
+  const modules = async () => [await hc.studioModule('learner'), await hc.studioModule('content'), await hc.studioModule('activity')];
   const deriveMemorizeCognition: memRead.MemorizeCognitionDerive = async slice => {
     const result = await (pythonHost ?? (sharedMemorizePythonHost ??= createPythonDeriverHost())).derive('learner/cognition@6.1', slice, {
       priorBundle: 'shipped',
@@ -176,24 +189,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const key = reqId(input.requestId);
       const { kind, day } = input;
       if (
-        (kind !== 'personal' && kind !== 'catalog') ||
+        kind !== 'personal' ||
         typeof day !== 'string' ||
         !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
         !Number.isFinite(Date.parse(day)) ||
         new Date(day).toISOString().slice(0, 10) !== day
       )
         throw fail(400, '回看记录无效。');
-      let completion: { readonly kind: 'catalog' | 'personal'; readonly id: string; readonly day: string; readonly entryId?: string };
-      if (kind === 'catalog') {
-        try {
-          const entry = memRead.catalogRead({ catalogId: input.id, entryId: input.entryId, day });
-          completion = { kind, id: entry.catalogId, entryId: entry.entryId, day };
-        } catch {
-          throw fail(404, '这个词条不在内置词书里。');
-        }
-      } else {
-        completion = { kind, id: memorizeUlid(input.id), day };
-      }
+      const completion = { kind, id: memorizeUlid(input.id), day } as const;
       const plan = await memRead.prepareMemorizeCompletion(tx, readers(tx), teaching(tx), answerOf(tx), completion);
       if (plan === null) throw fail(404, '这条原句当前无法回看。');
       if (plan) await run(tx, plan, key, watermark);
@@ -220,21 +223,20 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     );
   const queue = (params: URLSearchParams) =>
     host.snapshot(tx =>
-      memRead.readMemorizeQueue(
-        tx,
-        readers(tx),
-        teaching(tx),
-        answerOf(tx),
-        dayOf(params),
-        params.get('deck'),
-        limitOf(params.get('size'), 20),
-        { derive: deriveMemorizeCognition, asOf: new Date().toISOString() },
-      ),
+      memRead.readMemorizeQueue(tx, readers(tx), teaching(tx), answerOf(tx), dayOf(params), params.get('deck'), limitOf(params.get('size'), 20), {
+        derive: deriveMemorizeCognition,
+        asOf: new Date().toISOString(),
+      }),
     );
   const session = (params: URLSearchParams) =>
     host.snapshot(async tx => {
       const day = dayOf(params);
       const deckId = params.get('deck');
+      const plan = params.get('plan') ?? undefined;
+      const queryHits = [...params.getAll('contextHit'), ...params.getAll('contextHits')]
+        .flatMap(v => v.split('\n'))
+        .map(v => v.trim())
+        .filter(Boolean);
       const found = await memRead.readMemorizeSessionRows(tx, readers(tx), storage(tx), answerOf(tx), {
         deckId,
         derive: deriveMemorizeCognition,
@@ -243,13 +245,15 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       if (!found) throw fail(404, '这本词书不存在或已删除。');
       const confusableMap = await memRead.readMemorizeConfusableMap(tx, teaching(tx));
       let rows = found.rows;
+      let flowHits: readonly string[] = [];
       if (!deckId || deckId === 'personal') {
         const [revokedIds, { snap }, { crystals }] = await Promise.all([
           readRevokedDripIds(tx),
           hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }),
           readMistakeCrystals(tx, () => true),
         ]);
-        const { faultWitnesses, conceptTitles, attemptPaperIds } = extractMemorizeFlowContext(snap);
+        const { faultWitnesses, conceptTitles, attemptPaperIds, contextHits: snapHits } = extractMemorizeFlowContext(snap);
+        flowHits = snapHits;
         rows = memRead.mergeMistakeMicrocardRows(rows, {
           drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }),
           revokedIds,
@@ -265,8 +269,13 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
           })),
         });
       }
+      const contextHits = [...queryHits, ...(plan === 'today' ? flowHits : [])];
       return {
-        cards: composeMemorizeSession(rows, found.schedules, day, limitOf(params.get('size'), 8), { confusableMap }),
+        cards: composeMemorizeSession(rows, found.schedules, day, limitOf(params.get('size'), 8), {
+          confusableMap,
+          ...(contextHits.length ? { contextHits } : {}),
+          ...(plan ? { plan } : {}),
+        }),
         day,
         source: found.source,
         ...(found.stoppingSignal ? { stoppingSignal: found.stoppingSignal } : {}),
@@ -284,6 +293,31 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const id = vocabEncounterId(encounterData.requestKey);
       if (!(await optionalFact(teaching(tx), id)))
         await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
+      let stabilizedCardCount: number | undefined;
+      if (encounterData.dripId) {
+        const microOutcome =
+          encounterData.signal.outcome === 'correct' && !encounterData.signal.hintUsed
+            ? 'correct'
+            : encounterData.signal.outcome === 'correct'
+              ? 'partial'
+              : 'incorrect';
+        stabilizedCardCount = microOutcome === 'correct' ? 1 : 0;
+        const microId = factId(hc.stableId('fault-microcard-encounter', encounterData.requestKey));
+        if (!(await optionalFact(teaching(tx), microId))) {
+          const payload = {
+            kind: 'fault_microcard',
+            taskId: encounterData.dripId,
+            day: encounterData.day,
+            recordedAt: encounterData.createdAt,
+            outcome: microOutcome,
+            ...(encounterData.conceptId ? { conceptId: encounterData.conceptId } : {}),
+          };
+          const outcomeLabel = microOutcome === 'correct' ? '通过' : microOutcome === 'partial' ? '受助通过' : '未通过';
+          const text = `结果：${outcomeLabel} · 题目：${encounterData.dripId}\n[micro-drill:v1] ${JSON.stringify(payload)}`;
+          const data = { title: `错因微卡复练 · ${encounterData.key.slice(0, 60)}`, text };
+          await run(tx, { type: 'activity.recordEvidence', id: microId, input: { id: microId, data } }, `${requestKey}:micro`, watermark);
+        }
+      }
       const value = (await memRead.readVocabEncounterSchedules(tx, { derive: deriveMemorizeCognition, asOf: encounterData.createdAt })).get(
         encounterData.key,
       );
@@ -291,6 +325,9 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         key: encounterData.key,
         level: value?.level ?? 0,
         dueDay: value?.dueDay ?? encounterData.day,
+        ...(encounterData.conceptId ? { conceptId: encounterData.conceptId } : {}),
+        ...(encounterData.dripId ? { dripId: encounterData.dripId } : {}),
+        ...(stabilizedCardCount !== undefined ? { stabilizedCardCount } : {}),
         ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}),
         ...(typeof value?.rLong === 'number' ? { rLong: value.rLong } : {}),
         ...(typeof value?.rMrr === 'number' ? { rMrr: value.rMrr } : {}),
@@ -298,9 +335,10 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       };
     });
   const previewImport = async (req: IncomingMessage, res: ServerResponse) => {
-    const file = anki.parseMultipartFile(await hc.readBody(req, 50 * 1024 * 1024 + 256 * 1024), String(req.headers['content-type'] ?? ''));
-    let parsed;
+    let parsed: anki.AnkiParseResult;
     try {
+      const raw = await hc.readBody(req, anki.vocabApkgFileLimit + 256 * 1024);
+      const file = anki.parseMultipartFile(raw, String(req.headers['content-type'] ?? ''));
       parsed = anki.parseVocabImport(file.filename, file.bytes);
     } catch (error) {
       asImportError(error);

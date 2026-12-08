@@ -1,15 +1,10 @@
 import {
-  factId,
-  normalizeArtifact,
-  stableId,
-  verifyArtifactSecurityAndBindings,
-  type FactId,
-  type Json,
-  type JsonObject,
-  type Revision,
+  factId, normalizeArtifact, stableId, verifyArtifactSecurityAndBindings,
+  type FactId, type Json, type JsonObject, type Revision,
 } from '@mangekyo/kernel';
 import { compareRationals, numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
+import type { HelpExposureEvent } from './help-exposure-values.ts';
 import { factIdParser, int32Revision, isPositiveRevision, optionalRecord, textValue } from './validation.ts';
 import { object } from './values.ts';
 import { workbookAttempt, workbookGradingVersion } from './views/workbook-values.ts';
@@ -84,7 +79,7 @@ type HandoutBlockDraft =
 export type HandoutPatchOp =
   | { readonly op: 'insert'; readonly afterBlockId?: string; readonly block: HandoutBlockDraft }
   | { readonly op: 'replace'; readonly targetBlockId: string; readonly block: HandoutBlockDraft }
-  | { readonly op: 'delete' | 'skip'; readonly targetBlockId: string };
+  | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
 export type HandoutDocument = {
   readonly version: 2;
   readonly rev: number;
@@ -98,11 +93,14 @@ const validStatuses = new Set<HandoutBlockStatus>(['unpresented', 'presented', '
 const validKinds = new Set(['explanation', 'question', 'artifact']);
 const validQuestionKinds = new Set(['choice', 'short-answer', 'rubric']);
 const validSources = new Set(['iqdb', 'work', 'inline']);
-const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip']);
+const validPatchOps = new Set(['insert', 'replace', 'delete', 'skip', 'present']);
+const isNonEmptyStr = (v: unknown): v is string => typeof v === 'string' && Boolean(v.trim());
+export const classroomPaperId = (classroomId: FactId, blockId: string): FactId =>
+  factId(stableId('classroom-paper', classroomId, blockId));
 const bounded = (value: unknown, limit: number, preserveWhitespace = false): string =>
   textValue(value, () => new Error('讲义块文本无效。'), { limit, preserveWhitespace, storable: false });
 const optBounded = (value: unknown, limit: number, preserveWhitespace = false): string | undefined =>
-  typeof value === 'string' && value.trim() ? bounded(value, limit, preserveWhitespace) : undefined;
+  isNonEmptyStr(value) ? bounded(value, limit, preserveWhitespace) : undefined;
 const parseRev = (value: unknown): Revision => int32Revision(value, () => new Error('讲义版本号无效。'));
 const replaceBlock = (doc: HandoutDocument, idx: number, next: HandoutBlock): HandoutDocument => ({
   ...doc,
@@ -163,20 +161,12 @@ export function normalizeHandoutBlockDraft(raw: unknown, fallbackId: string, sta
     const refRaw = optionalRecord(o.questionRef) ?? {};
     const source =
       typeof refRaw.source === 'string' && validSources.has(refRaw.source) ? (refRaw.source as HandoutQuestionRef['source']) : 'inline';
-    const qId =
-      typeof refRaw.id === 'string' && refRaw.id.trim()
-        ? idField(refRaw.id)
-        : factId(stableId('handout-question', id, snapshot.prompt.slice(0, 64)));
+    const qId = isNonEmptyStr(refRaw.id) ? idField(refRaw.id) : factId(stableId('handout-question', id, snapshot.prompt.slice(0, 64)));
     const qRev = isPositiveRevision(refRaw.rev) ? refRaw.rev : (1 as Revision);
     const gkRaw = optionalRecord(o.gradingKey);
     const [expected, explanation] = [optBounded(gkRaw?.expected, 1000, true), optBounded(gkRaw?.explanation, 4000, true)];
     return {
-      id,
-      kind: 'question',
-      title,
-      questionRef: { id: qId, rev: qRev, source },
-      snapshot,
-      status,
+      id, kind: 'question', title, questionRef: { id: qId, rev: qRev, source }, snapshot, status,
       ...(expected || explanation ? { gradingKey: { ...(expected ? { expected } : {}), ...(explanation ? { explanation } : {}) } } : {}),
     };
   }
@@ -311,14 +301,12 @@ function editableBlock<K extends HandoutBlock['kind']>(
   doc: HandoutDocument,
   blockId: string,
   kind: K,
-  archivedMsg: string,
-  missingMsg: string,
-  wrongKindMsg: string,
+  messages: readonly [archived: string, missing: string, wrongKind: string],
 ): { idx: number; current: Extract<HandoutBlock, { kind: K }> } {
-  if (doc.archivedSnapshot) throw new ClassroomConflict(archivedMsg);
-  const idx = findBlockIndex(doc.blocks, blockId, missingMsg);
+  if (doc.archivedSnapshot) throw new ClassroomConflict(messages[0]);
+  const idx = findBlockIndex(doc.blocks, blockId, messages[1]);
   const current = doc.blocks[idx]!;
-  if (current.kind !== kind) throw new ClassroomConflict(wrongKindMsg);
+  if (current.kind !== kind) throw new ClassroomConflict(messages[2]);
   return { idx, current: current as Extract<HandoutBlock, { kind: K }> };
 }
 
@@ -337,34 +325,40 @@ export function applyHandoutPatch(
     if (!op || typeof op.op !== 'string' || !validPatchOps.has(op.op))
       throw new ClassroomValidationError(`第 ${i + 1} 项讲义修订操作无效。`);
     if (op.op === 'insert') {
-      if (op.afterBlockId !== undefined && (typeof op.afterBlockId !== 'string' || !op.afterBlockId.trim())) {
+      if (op.afterBlockId !== undefined && !isNonEmptyStr(op.afterBlockId)) {
         throw new ClassroomValidationError('insert 操作的 afterBlockId 必须是非空字符串。');
       }
       const insertAt =
         op.afterBlockId === undefined ? blocks.length : findBlockIndex(blocks, op.afterBlockId, `找不到插入锚点块：${op.afterBlockId}`) + 1;
-      if (blocks.slice(insertAt).some(b => b.status === 'presented' || b.status === 'answered'))
+      if (blocks.slice(insertAt).some(b => b.status === 'presented' || b.status === 'answered')) {
         throw new ClassroomConflict('不能在已呈现或已作答的冻结块之前插入新块。');
+      }
       if (blocks.length >= 32) throw new ClassroomConflict('讲义块数量已达上限。');
-      const rawDraft = optionalRecord(op.block);
-      const draftId = typeof rawDraft?.id === 'string' && rawDraft.id.trim() ? rawDraft.id.trim() : undefined;
-      const created: HandoutBlock = {
-        ...normalizeDraftStrict(op.block, draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`, 'insert'),
-        updatedByAiRev: nextRev,
-      };
+      const rawDraftId = optionalRecord(op.block)?.id;
+      const draftId = isNonEmptyStr(rawDraftId) ? rawDraftId.trim() : undefined;
+      const fallbackId = draftId && !blocks.some(b => b.id === draftId) ? draftId : `blk-r${nextRev}-${i + 1}`;
+      const created: HandoutBlock = { ...normalizeDraftStrict(op.block, fallbackId, 'insert'), updatedByAiRev: nextRev };
       blocks.splice(insertAt, 0, created);
       changed.push(created.id);
       continue;
     }
-    if (typeof op.targetBlockId !== 'string' || !op.targetBlockId.trim())
-      throw new ClassroomValidationError(`${op.op} 操作必须提供有效的 targetBlockId。`);
+    if (!isNonEmptyStr(op.targetBlockId)) throw new ClassroomValidationError(`${op.op} 操作必须提供有效的 targetBlockId。`);
     const idx = findBlockIndex(blocks, op.targetBlockId, `找不到目标讲义块：${op.targetBlockId}`);
     const target = blocks[idx]!;
+    if (op.op === 'present') {
+      if (target.status === 'presented' || target.status === 'answered') continue;
+      if (target.status === 'skipped') throw new ClassroomConflict(`讲义块「${target.title}」已跳过，不可再标记呈现。`);
+      blocks[idx] = { ...target, status: 'presented', frozenAtRev: nextRev };
+      changed.push(target.id);
+      continue;
+    }
     if (target.status !== 'unpresented') throw new ClassroomConflict(`讲义块「${target.title}」已呈现或已作答，严格冻结不可修改。`);
     if (op.op === 'delete') {
       if (blocks.length <= 1) throw new ClassroomConflict('讲义至少保留一个块。');
       blocks.splice(idx, 1);
-    } else if (op.op === 'skip') blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
-    else {
+    } else if (op.op === 'skip') {
+      blocks[idx] = { ...target, status: 'skipped', updatedByAiRev: nextRev };
+    } else {
       const replacement = optionalRecord(op.block);
       blocks[idx] = {
         ...normalizeDraftStrict(replacement ? { ...replacement, id: target.id } : op.block, target.id, 'replace'),
@@ -373,8 +367,36 @@ export function applyHandoutPatch(
     }
     changed.push(target.id);
   }
+  if (!changed.length) return { handout: doc, changedBlockIds: [] };
   return { handout: { ...doc, rev: nextRev, blocks }, changedBlockIds: changed };
 }
+
+export function presentHandoutBlock(
+  doc: HandoutDocument,
+  blockId: string,
+  classroomStatus: 'active' | 'finished' | 'archived' = 'active',
+): { readonly handout: HandoutDocument; readonly changed: boolean } {
+  const res = applyHandoutPatch(doc, [{ op: 'present', targetBlockId: blockId }], classroomStatus);
+  return { handout: res.handout, changed: res.changedBlockIds.length > 0 };
+}
+
+export function markHandoutQuestionHelpExposed(
+  doc: HandoutDocument,
+  blockId: string,
+): { readonly handout: HandoutDocument; readonly changed: boolean } {
+  if (doc.archivedSnapshot) return { handout: doc, changed: false };
+  const idx = doc.blocks.findIndex(b => b.id === blockId);
+  const current = idx >= 0 ? doc.blocks[idx] : undefined;
+  if (!current || current.kind !== 'question' || current.status === 'answered' || current.helpExposed === true) {
+    return { handout: doc, changed: false };
+  }
+  return { handout: replaceBlock(doc, idx, { ...current, helpExposed: true }), changed: true };
+}
+
+export const unansweredHandoutQuestions = (doc: HandoutDocument | undefined): readonly HandoutQuestionBlock[] =>
+  (doc?.blocks ?? []).filter(
+    (block): block is HandoutQuestionBlock => block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped',
+  );
 
 export function recordHandoutQuestionAnswer(
   doc: HandoutDocument,
@@ -386,14 +408,9 @@ export function recordHandoutQuestionAnswer(
     readonly helpExposed?: boolean;
   },
 ): { readonly handout: HandoutDocument; readonly block: HandoutQuestionBlock } {
-  const { idx, current } = editableBlock(
-    doc,
-    blockId,
-    'question',
-    '已归档课堂不可提交作答。',
-    '找不到对应讲义题目块。',
-    '目标讲义块不是题目块。',
-  );
+  const { idx, current } = editableBlock(doc, blockId, 'question', [
+    '已归档课堂不可提交作答。', '找不到对应讲义题目块。', '目标讲义块不是题目块。',
+  ]);
   if (current.status === 'answered') throw new ClassroomConflict('该题已作答并冻结。');
   const cleanAnswer = bounded(payload.answer, 4000, true);
   const expected = current.gradingKey?.expected;
@@ -405,12 +422,13 @@ export function recordHandoutQuestionAnswer(
       : Boolean(expected && norm(cleanAnswer) === norm(expected));
   const result: HandoutQuestionAnswerState['result'] =
     current.snapshot.kind === 'rubric' || !expected ? 'self-check' : matched ? 'correct' : 'incorrect';
+  const helpExposed = current.helpExposed === true || payload.helpExposed === true;
   const block: HandoutQuestionBlock = {
     ...current,
     status: 'answered',
     frozenAtRev: doc.rev + 1,
     submissionRef: payload.submissionRef,
-    ...(payload.helpExposed ? { helpExposed: true } : {}),
+    ...(helpExposed ? { helpExposed: true } : {}),
     answerState: {
       answer: cleanAnswer,
       result,
@@ -423,14 +441,9 @@ export function recordHandoutQuestionAnswer(
 }
 
 export function updateHandoutArtifactState(doc: HandoutDocument, blockId: string, patch: JsonObject): HandoutDocument {
-  const { idx, current } = editableBlock(
-    doc,
-    blockId,
-    'artifact',
-    '已归档课堂的交互状态已冻结，不可修改。',
-    '找不到对应交互讲义块。',
-    '目标讲义块不是交互块。',
-  );
+  const { idx, current } = editableBlock(doc, blockId, 'artifact', [
+    '已归档课堂的交互状态已冻结，不可修改。', '找不到对应交互讲义块。', '目标讲义块不是交互块。',
+  ]);
   if (Buffer.byteLength(JSON.stringify(patch)) > 16_384) throw new ClassroomConflict('交互状态载荷过大。');
   return replaceBlock(doc, idx, {
     ...current,
@@ -461,38 +474,72 @@ export function handoutBlockToTextbookBlock(block: HandoutBlock): {
   readonly id: string;
   readonly parentId: null;
   readonly title: string;
-  readonly body: { readonly kind: 'text'; readonly text: string } | { readonly kind: 'interaction'; readonly view: JsonObject };
+  readonly body:
+    | { readonly kind: 'text'; readonly text: string }
+    | { readonly kind: 'interaction'; readonly view: JsonObject; readonly bridgeState?: JsonObject };
 } {
   const id = `cls_${block.id.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 48)}`;
-  if (block.kind === 'artifact')
-    return { id, parentId: null, title: block.title, body: { kind: 'interaction', view: assertSafeArtifactView(block.view) } };
-  if (block.kind === 'explanation')
+  if (block.kind === 'artifact') {
+    const bridgeState = block.bridgeState && Object.keys(block.bridgeState).length > 0 ? block.bridgeState : undefined;
+    const body = { kind: 'interaction' as const, view: assertSafeArtifactView(block.view), ...(bridgeState ? { bridgeState } : {}) };
+    return { id, parentId: null, title: block.title, body };
+  }
+  if (block.kind === 'explanation') {
     return { id, parentId: null, title: block.title, body: { kind: 'text', text: `## ${block.title}\n\n${block.markdown}` } };
+  }
   const parts = [`## ${block.title}`, `**例题**：${block.snapshot.prompt}`];
   if (block.answerState?.expected) parts.push(`**参考答案**：${block.answerState.expected}`);
   if (block.answerState?.explanation) parts.push(`**解析要点**：${block.answerState.explanation}`);
   return { id, parentId: null, title: block.title, body: { kind: 'text', text: parts.join('\n\n') } };
 }
 
-export function buildClassroomAttemptFact({
-  classroomId,
-  topic,
-  block,
-  requestId,
-}: {
+export function buildClassroomHelpExposure(params: {
+  readonly classroomId: FactId;
+  readonly classroomRev: Revision;
+  readonly block: HandoutQuestionBlock;
+}): HelpExposureEvent {
+  const paperId = classroomPaperId(params.classroomId, params.block.id);
+  const alsoAppliesTo = [
+    { itemId: params.block.id },
+    ...(params.block.questionRef.source === 'iqdb' ? [{ itemId: params.block.questionRef.id }] : []),
+  ];
+  return {
+    kind: 'displayed',
+    mount: {
+      activityId: paperId,
+      issuance: { id: params.classroomId, rev: params.classroomRev },
+      item: { itemId: 'q1' },
+    },
+    alsoAppliesTo,
+    content: { id: params.classroomId, rev: params.classroomRev },
+    step: { kind: 'hint', order: 1 },
+    learnerRequested: true,
+  };
+}
+
+export function buildClassroomAttemptFact(params: {
   readonly classroomId: FactId;
   readonly topic: string;
   readonly block: HandoutQuestionBlock;
   readonly requestId: string;
+  readonly helpExposed?: boolean;
 }): Json {
+  const { classroomId, topic, block, requestId } = params;
   const state = block.answerState;
   if (!state) throw new ClassroomConflict('题目尚未作答，无法生成提交记录。');
+  const helpExposed = params.helpExposed === true || block.helpExposed === true;
   const expectedVal = state.expected?.trim() || state.answer.trim() || 'self-check';
   const req = /^[A-Za-z0-9_-]{8,100}$/.test(requestId) ? requestId : `cls_${stableId('cls-req', requestId)}`;
   const sourceRef =
     block.questionRef.source === 'iqdb' ? { sourceQuestionRef: { id: block.questionRef.id, rev: block.questionRef.rev } } : {};
+  const selfCheck = helpExposed || state.result === 'self-check';
+  const recordedResult: HandoutQuestionAnswerState['result'] = selfCheck ? 'self-check' : state.result;
+  const baseExplanation = state.explanation?.trim() || null;
+  const explanation = helpExposed
+    ? [baseExplanation, '[随堂已受助 · 不计独立掌握]'].filter(Boolean).join('\n')
+    : baseExplanation;
   return workbookAttempt({
-    paperId: factId(stableId('classroom-paper', classroomId, block.id)),
+    paperId: classroomPaperId(classroomId, block.id),
     requestId: req,
     submittedAt: state.submittedAt,
     gradingVersion: workbookGradingVersion,
@@ -500,28 +547,24 @@ export function buildClassroomAttemptFact({
       title: `${topic} · ${block.title}`.slice(0, 180),
       materialId: null,
       savedAt: state.submittedAt,
-      questions: [
-        {
-          id: 'q1',
-          kind: 'exact',
-          prompt: block.snapshot.prompt,
-          answers: [expectedVal],
-          selfCheck: state.result === 'self-check',
-          explanation: state.explanation ?? null,
-          ...sourceRef,
-        },
-      ],
+      questions: [{
+        id: 'q1',
+        kind: 'exact',
+        prompt: block.snapshot.prompt,
+        answers: [expectedVal],
+        selfCheck,
+        explanation,
+        ...sourceRef,
+      }],
     },
     answers: { q1: state.answer },
-    feedback: [
-      {
-        questionId: 'q1',
-        result: state.result,
-        answer: state.answer,
-        expected: { kind: 'exact', values: [expectedVal] },
-        explanation: state.explanation ?? null,
-      },
-    ],
+    feedback: [{
+      questionId: 'q1',
+      result: recordedResult,
+      answer: state.answer,
+      expected: { kind: 'exact', values: [expectedVal] },
+      explanation,
+    }],
   }) as unknown as Json;
 }
 
@@ -533,11 +576,24 @@ export const syncHandoutSteps = (doc: HandoutDocument, lastTurnId: FactId) =>
     ...(b.status === 'presented' || b.status === 'answered' ? { turnId: lastTurnId } : {}),
   }));
 
-export function composeClassroomChatPrompt(doc: HandoutDocument | undefined, message: string, blockId?: string): string {
+export function composeClassroomChatPrompt(
+  doc: HandoutDocument | undefined,
+  message: string,
+  blockId?: string,
+  options?: { readonly sealed?: boolean },
+): string {
   const focused = blockId ? doc?.blocks.find(b => b.id === blockId) : undefined;
-  const blockCtx = focused
-    ? `[当前聚焦讲义块 ${focused.id}（${focused.kind}/${focused.status}）《${focused.title}》${focused.kind === 'artifact' && focused.bridgeState ? `，交互状态=${JSON.stringify(focused.bridgeState).slice(0, 280)}` : ''}]\n`
-    : '';
+  const bridge =
+    focused?.kind === 'artifact' && focused.bridgeState
+      ? `，交互状态=${JSON.stringify(focused.bridgeState).slice(0, 280)}`
+      : '';
+  const blockCtx = focused ? `[当前聚焦讲义块 ${focused.id}（${focused.kind}/${focused.status}）《${focused.title}》${bridge}]\n` : '';
   const unpresented = doc?.blocks.filter(b => b.status === 'unpresented').map(b => `${b.id}:${b.title}`) ?? [];
-  return `${blockCtx}${unpresented.length ? `[可原地改写的未呈现块：${unpresented.join('、')}]\n` : ''}${message}`.slice(0, 4000);
+  const unanswered = unansweredHandoutQuestions(doc);
+  const focusedUnanswered = focused?.kind === 'question' && focused.status !== 'answered' && focused.status !== 'skipped';
+  const spoilerGuard =
+    (options?.sealed || focusedUnanswered) && unanswered.length > 0
+      ? `[防剧透护栏：未作答题目块（${unanswered.map(b => `${b.id}:${b.title}`).join('、')}）提交前严禁给出最终答案、数值结果或完整解答，仅可做审题引导]\n`
+      : '';
+  return `${blockCtx}${spoilerGuard}${unpresented.length ? `[可原地改写的未呈现块：${unpresented.join('、')}]\n` : ''}${message}`.slice(0, 4000);
 }

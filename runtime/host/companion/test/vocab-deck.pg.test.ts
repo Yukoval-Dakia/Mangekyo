@@ -28,7 +28,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     const overview = await memorize.overview(new URLSearchParams());
     const deckRow = overview.decks.find((deck: { id: string }) => deck.id === commit.deckId);
     expect(deckRow).toMatchObject({ rev: 1, enabled: true, entryCount: parsed.entries.length, learned: 0, hasAudio: true });
-    // 会话：deck 透传三种值——导入 id / personal / 内置 catalog。
+    // 会话：deck 透传导入 id 或 personal；已移除的内置 catalog 返回 404。
     const day = overview.day;
     const own = await memorize.session(new URLSearchParams({ deck: commit.deckId }));
     expect(own.cards.length).toBeGreaterThanOrEqual(3);
@@ -37,7 +37,7 @@ it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→�
     const first = own.cards.find((card: { head: string }) => card.head === head)!;
     expect((first.distractors ?? []).length).toBeLessThanOrEqual(3);
     expect(first.distractors ?? []).not.toContain(first.head);
-    expect((await memorize.session(new URLSearchParams({ deck: 'english-ngsl-12-core-100' }))).cards.length).toBeGreaterThanOrEqual(3);
+    await expect(memorize.session(new URLSearchParams({ deck: 'english-ngsl-12-core-100' }))).rejects.toMatchObject({ status: 404 });
     expect((await memorize.session(new URLSearchParams({ deck: 'personal' }))).source.label).toBe('个人生词本');
     expect((await memorize.session(new URLSearchParams({ plan: 'today' }))).cards.length).toBeGreaterThanOrEqual(3);
     // encounter：correct → L2；incorrect → L0（由不可变 vocabEncounter 投影）。

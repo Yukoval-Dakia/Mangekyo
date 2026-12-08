@@ -1,6 +1,9 @@
+import { readReasoningChainBatch } from '@mangekyo/kernel';
 import { embedTextLocal } from './embedding-client.ts';
-import { recallStudyCandidates, type IndexCandidate, type RetrievalPorts } from './retrieve.ts';
-import type { CognitiveState, ConclusionTier, RetrievalTransaction, StalenessWatermark, Witness } from './types.ts';
+import { recallStudyCandidates, type RetrievalPorts } from './retrieve.ts';
+import {
+  asReadTx, type CognitiveState, type ConclusionTier, type RetrievalTransaction, type StalenessWatermark, type Witness,
+} from './types.ts';
 
 export type DialecticDepth = 'quick' | 'deep';
 
@@ -119,20 +122,7 @@ export async function getReasoningChain(
     if (!batch.length) break;
     batch.forEach(id => visited.add(id));
 
-    const { rows } = await tx.query<{
-      id: string; rev: number; epoch: string; type: string; purpose: string[]; data: unknown;
-      conclusion_tier: ConclusionTier | null; cognitive_state: CognitiveState | null; source_ids: string[] | null;
-    }>(
-      `SELECT f.id, f.current_rev AS rev, f.access_epoch::text AS epoch, f.type, f.purpose, r.data,
-              i.conclusion_tier, i.cognitive_state, i.source_ids
-       FROM facts f
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       LEFT JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.id=ANY($2::text[]) AND f.retracted_rev IS NULL
-         AND f.purpose && $3::text[] AND r.purpose && $3::text[] AND r.kind='value'
-         AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
-      [tx.learner, batch, allowedPurposes],
-    );
+    const rows = await readReasoningChainBatch(asReadTx(tx), batch, allowedPurposes);
 
     const nextFrontier: string[] = [];
     for (const row of rows) {
@@ -144,12 +134,13 @@ export async function getReasoningChain(
         continue;
       }
       const data = asRecord(row.data);
-      const upstream = [...new Set([...(row.source_ids ?? []), ...extractUpstreamIds(data)])].filter(id => !options.held.has(id));
-      const conclusionTier: ConclusionTier = row.conclusion_tier
-        ?? (data.conclusion_tier === 'explicit' || data.conclusion_tier === 'deductive' || data.conclusion_tier === 'inductive' || data.conclusion_tier === 'contradiction'
+      const upstream = [...new Set([...(row.sourceIds ?? []), ...extractUpstreamIds(data)])].filter(id => !options.held.has(id));
+      const conclusionTier: ConclusionTier = row.conclusionTier
+        ?? (data.conclusion_tier === 'explicit' || data.conclusion_tier === 'deductive'
+          || data.conclusion_tier === 'inductive' || data.conclusion_tier === 'contradiction'
           ? data.conclusion_tier
           : row.type === 'companion.claim' || row.type === 'learner.preference' ? 'explicit' : 'deductive');
-      const cognitiveState: CognitiveState = row.cognitive_state ?? 'active';
+      const cognitiveState: CognitiveState = row.cognitiveState ?? 'active';
       nodes.push({
         id: row.id,
         rev: row.rev,

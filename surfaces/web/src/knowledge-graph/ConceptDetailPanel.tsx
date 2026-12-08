@@ -1,17 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  api,
-  ApiError,
-  authorIqdbQuestions,
-  describeAuthoringError,
-  describeAuthoringOrigin,
-  generatePersonalTextbook,
-  requestId,
-  workspaceRecordFlow,
-  type AuthoringUiError,
-  type QuestionSelectionPlan,
-  type RecordFlowView,
-  type Settings,
+  api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin,
+  generatePersonalTextbook, requestId, workspaceRecordFlow,
+  type AuthoringUiError, type QuestionSelectionPlan, type RecordFlowView, type Settings,
 } from '../api.ts';
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
@@ -24,44 +15,26 @@ import { isRecord, isUlid, parseQuickPaperResponse } from '../shared/safe-values
 import { Banner, Button, Chip, Disclosure, SurfaceCard, type ChipTone } from '../ui';
 import { HoverPreviewCard } from '../ui/DeepWorkKit.tsx';
 import {
-  basisDescription,
-  edgeKindLabel,
-  masteryHint,
-  masteryLabel,
-  masterySummary,
-  microLessonTopic,
-  relatedEdges,
-  type RelatedRef,
+  basisDescription, edgeKindLabel, masteryHint, masteryLabel, masterySummary,
+  microLessonTopic, relatedEdges, type RelatedRef,
 } from './layout.ts';
 import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, type ShellStripView } from './MotifContrastWidgets.tsx';
 import type { KnowledgeGraphNode, KnowledgeGraphResponse, MasteryStatus } from './types.ts';
 
 export const MASTERY_TONE: Readonly<Record<MasteryStatus, ChipTone>> = {
-  steady: 'sage',
-  fading: 'amber',
-  fragile: 'danger',
-  unknown: 'neutral',
+  steady: 'sage', fading: 'amber', fragile: 'danger', unknown: 'neutral',
 };
 const CONFUSABLE_KINDS = new Set(['contrasts_with', 'confusable', 'contradicts']);
 const BASIS_SPECIAL: Readonly<Record<string, string>> = {
-  'content.asset': '知识资产',
-  'content.textbookPage': '教材页',
-  'content.knowledgeEdge': '概念关系',
-  'activity.intakeDocument': '历史纸卷',
-  'learner.belief': '学习认知',
-  'companion.memoryAssertion': '同伴记忆',
-  'companion.claim': '同伴断言',
+  'content.asset': '知识资产', 'content.textbookPage': '教材页', 'content.knowledgeEdge': '概念关系',
+  'activity.intakeDocument': '历史纸卷', 'learner.belief': '学习认知',
+  'companion.memoryAssertion': '同伴记忆', 'companion.claim': '同伴断言',
 };
+const TEXTBOOK_MODES: readonly ['full' | 'cheatsheet', string][] = [['full', '生成活教材'], ['cheatsheet', '速查页']];
 
 function BasisList({
-  basisRefs,
-  flow,
-  onNavigate,
-}: {
-  basisRefs: readonly unknown[];
-  flow: RecordFlowView | null;
-  onNavigate?: ((href: string) => void) | undefined;
-}) {
+  basisRefs, flow, onNavigate,
+}: { basisRefs: readonly unknown[]; flow: RecordFlowView | null; onNavigate?: ((href: string) => void) | undefined }) {
   const seen = new Set<string>();
   const evidence = basisRefs.flatMap((raw, index) => {
     const id = isRecord(raw) && typeof raw.id === 'string' ? raw.id : '';
@@ -69,42 +42,26 @@ function BasisList({
     if (seen.has(key)) return [];
     seen.add(key);
     if (!id) return [{ key, badge: '依据', label: '一条学习依据记录', href: null }];
-    const type =
-      isRecord(raw) && typeof raw.type === 'string' ? raw.type : isRecord(raw) && typeof raw.kind === 'string' ? raw.kind : undefined;
+    const type = isRecord(raw) && typeof raw.type === 'string' ? raw.type
+      : isRecord(raw) && typeof raw.kind === 'string' ? raw.kind : undefined;
     const label = (type && (BASIS_SPECIAL[type] ?? recordKindLabel(type.split('.').at(-1)))) || '学习记录';
     const match = flow?.provenance?.find(p => p.id === id) ?? flow?.derived?.find(p => p.id === id);
-    return [
-      {
-        key,
-        badge: match?.originBadge?.trim() || label,
-        label: match?.title ?? label,
-        href: isUlid(id) ? `/materials/records/${encodeURIComponent(id)}` : null,
-      },
-    ];
+    return [{
+      key, badge: match?.originBadge?.trim() || label, label: match?.title ?? label,
+      href: isUlid(id) ? `/materials/records/${encodeURIComponent(id)}` : null,
+    }];
   });
   if (!evidence.length) return <p className="kg-muted">尚无依据记录。</p>;
   return (
     <ul className="kg-row-list">
       {evidence.map(item => {
-        const inner = (
-          <>
-            <span className="m3-chip">{item.badge}</span>
-            <span className="kg-ellipsis">{item.label}</span>
-          </>
-        );
+        const inner = <><span className="m3-chip">{item.badge}</span><span className="kg-ellipsis">{item.label}</span></>;
         return (
           <li key={item.key}>
-            {item.href && onNavigate ? (
-              <button type="button" className="kg-row-link" onClick={() => onNavigate(item.href!)}>
-                {inner}
-              </button>
-            ) : item.href ? (
-              <a className="kg-row-link" href={item.href}>
-                {inner}
-              </a>
-            ) : (
-              <span className="kg-row-link kg-row-link--static">{inner}</span>
-            )}
+            {item.href && onNavigate
+              ? <button type="button" className="kg-row-link" onClick={() => onNavigate(item.href!)}>{inner}</button>
+              : item.href ? <a className="kg-row-link" href={item.href}>{inner}</a>
+                : <span className="kg-row-link kg-row-link--static">{inner}</span>}
           </li>
         );
       })}
@@ -113,42 +70,27 @@ function BasisList({
 }
 
 function NeighborColumn({
-  title,
-  emptyLabel,
-  items,
-  nodeById,
-  onSelect,
+  title, emptyLabel, items, nodeById, onSelect,
 }: {
-  title: string;
-  emptyLabel: string;
-  items: readonly RelatedRef[];
-  nodeById: ReadonlyMap<string, KnowledgeGraphNode>;
-  onSelect: (id: string) => void;
+  title: string; emptyLabel: string; items: readonly RelatedRef[];
+  nodeById: ReadonlyMap<string, KnowledgeGraphNode>; onSelect: (id: string) => void;
 }) {
   return (
     <div className="kg-hop-col">
       <p className="kg-hop-heading">{title}</p>
-      {!items.length ? (
-        <p className="kg-hop-empty">{emptyLabel}</p>
-      ) : (
+      {!items.length ? <p className="kg-hop-empty">{emptyLabel}</p> : (
         <ul className="kg-hop-list">
           {items.map(ref => {
             const target = nodeById.get(ref.id);
             return (
               <li key={`${ref.id}:${ref.kind}`}>
                 <button
-                  type="button"
-                  className="kg-hop-node"
-                  data-confusable={CONFUSABLE_KINDS.has(ref.kind) || undefined}
-                  disabled={!target}
-                  onClick={() => target && onSelect(target.id)}
+                  type="button" className="kg-hop-node" data-confusable={CONFUSABLE_KINDS.has(ref.kind) || undefined}
+                  disabled={!target} onClick={() => target && onSelect(target.id)}
                 >
-                  <HoverPreviewCard kind="concept" id={ref.id}>
-                    <span className="kg-hop-node-title">{ref.title}</span>
-                  </HoverPreviewCard>
+                  <HoverPreviewCard kind="concept" id={ref.id}><span className="kg-hop-node-title">{ref.title}</span></HoverPreviewCard>
                   <span className="kg-hop-node-meta">
-                    {ref.pending ? '待核对 · ' : ''}
-                    {edgeKindLabel(ref.kind)}
+                    {ref.pending ? '待核对 · ' : ''}{edgeKindLabel(ref.kind)}
                     {target ? ` · ${masteryLabel(target.mastery.status)}` : ''}
                   </span>
                 </button>
@@ -162,52 +104,23 @@ function NeighborColumn({
 }
 
 type AuthoringState = {
-  busy: boolean;
-  error: AuthoringUiError | null;
-  href: string;
-  origin: string | null;
-  fromPool: boolean;
-  interactive: boolean;
-  selectionPlan: QuestionSelectionPlan | null;
+  busy: boolean; error: AuthoringUiError | null; href: string; origin: string | null;
+  fromPool: boolean; interactive: boolean; selectionPlan: QuestionSelectionPlan | null;
 };
 const IDLE_AUTHORING: AuthoringState = {
-  busy: false,
-  error: null,
-  href: '',
-  origin: null,
-  fromPool: false,
-  interactive: false,
-  selectionPlan: null,
+  busy: false, error: null, href: '', origin: null, fromPool: false, interactive: false, selectionPlan: null,
 };
 
 export function ConceptDetailPanel({
-  node,
-  nodes,
-  edges,
-  pending,
-  showNeighborhood,
-  onSelectNode,
-  settings,
-  onNavigate,
-  onCaptureMaterial,
-  onSelectQuestion,
-  onCiteToCompanion,
-  contrastPairs,
-  shellStrip,
+  node, nodes, edges, pending, showNeighborhood, onSelectNode, settings,
+  onNavigate, onCaptureMaterial, onSelectQuestion, onCiteToCompanion, contrastPairs, shellStrip,
 }: {
-  node: KnowledgeGraphNode;
-  nodes: readonly KnowledgeGraphNode[];
-  edges: KnowledgeGraphResponse['edges'];
-  pending: KnowledgeGraphResponse['pendingProposals'];
-  showNeighborhood: boolean;
-  onSelectNode: (id: string) => void;
-  settings?: Settings | null | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-  onCaptureMaterial?: (() => void) | undefined;
-  onSelectQuestion?: ((questionId: string) => void) | undefined;
+  node: KnowledgeGraphNode; nodes: readonly KnowledgeGraphNode[]; edges: KnowledgeGraphResponse['edges'];
+  pending: KnowledgeGraphResponse['pendingProposals']; showNeighborhood: boolean; onSelectNode: (id: string) => void;
+  settings?: Settings | null | undefined; onNavigate?: ((href: string) => void) | undefined;
+  onCaptureMaterial?: (() => void) | undefined; onSelectQuestion?: ((questionId: string) => void) | undefined;
   onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
-  contrastPairs?: readonly ContrastPairView[];
-  shellStrip?: ShellStripView | null;
+  contrastPairs?: readonly ContrastPairView[]; shellStrip?: ShellStripView | null;
 }) {
   const nodeById = useMemo(() => new Map(nodes.map(n => [n.id, n])), [nodes]);
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
@@ -218,8 +131,7 @@ export function ConceptDetailPanel({
     { state: 'idle' | 'drawing' } | { state: 'empty'; message?: string | undefined } | { state: 'error'; message: string }
   >({ state: 'idle' });
   const [textbook, setTextbook] = useState<{ busy: 'full' | 'cheatsheet' | null; error: AuthoringUiError | null }>({
-    busy: null,
-    error: null,
+    busy: null, error: null,
   });
   const [authoring, setAuthoring] = useState<AuthoringState>(IDLE_AUTHORING);
   const [authorFormat, setAuthorFormat] = useQuestionFormat();
@@ -231,12 +143,8 @@ export function ConceptDetailPanel({
     mounted.current = true;
     const ctrl = new AbortController();
     workspaceRecordFlow(node.id, ctrl.signal).then(
-      res => {
-        if (!ctrl.signal.aborted) setFlow(res);
-      },
-      () => {
-        if (!ctrl.signal.aborted) setFlow(null);
-      },
+      res => { if (!ctrl.signal.aborted) setFlow(res); },
+      () => { if (!ctrl.signal.aborted) setFlow(null); },
     );
     return () => {
       mounted.current = false;
@@ -253,20 +161,18 @@ export function ConceptDetailPanel({
       ...relations.downstream.filter(r => !CONFUSABLE_KINDS.has(r.kind)),
     ].filter(item => {
       const k = `${item.id}:${item.kind}`;
-      return seen.has(k) ? false : (seen.add(k), true);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
     });
   }, [relations.downstream, relations.upstream]);
 
   const startMicroLesson = async () => {
     if (lesson.state === 'starting') return;
     const route = settings && chatRoute(settings, 'companion');
-    if (!route) {
-      setLesson({ state: 'no-route' });
-      return;
-    }
+    if (!route) return setLesson({ state: 'no-route' });
     const op = lessonOp.current ?? {
-      path: '/classrooms',
-      body: { requestId: requestId(), topic: microLessonTopic(node), minutes: 10, route },
+      path: '/classrooms', body: { requestId: requestId(), topic: microLessonTopic(node), minutes: 10, route },
     };
     lessonOp.current = op;
     setLesson({ state: 'starting' });
@@ -289,8 +195,7 @@ export function ConceptDetailPanel({
     try {
       const parsed = parseQuickPaperResponse(
         await api<unknown>(`/knowledge/graph/${encodeURIComponent(node.id)}/quick-paper`, {
-          method: 'POST',
-          body: { requestId: requestId() },
+          method: 'POST', body: { requestId: requestId() },
         }),
         '',
       );
@@ -326,28 +231,16 @@ export function ConceptDetailPanel({
     setAuthoring({ ...IDLE_AUTHORING, busy: true });
     try {
       const result = await authorIqdbQuestions({
-        requestId: requestId(),
-        mode: 'concept_gap',
-        conceptId: node.id,
-        count: 2,
-        issuePaper: true,
-        format: authorFormat,
+        requestId: requestId(), mode: 'concept_gap', conceptId: node.id, count: 2, issuePaper: true, format: authorFormat,
       });
       if (!mounted.current) return;
       const paperHref = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
       const nextHref = paperHref || (result.questions[0]?.href ?? '');
-      if (!result.selectionPlan && paperHref) {
-        navigateHref(paperHref, onNavigate);
-        return;
-      }
+      if (!result.selectionPlan && paperHref) return navigateHref(paperHref, onNavigate);
       if (!nextHref) throw new Error('出题回执未包含可打开的题目或试卷。');
       setAuthoring({
-        busy: false,
-        error: null,
-        href: nextHref,
-        origin: describeAuthoringOrigin(result),
-        fromPool: result.source === 'variant_pool',
-        interactive: result.questions.some(q => q.format === 'interactive'),
+        busy: false, error: null, href: nextHref, origin: describeAuthoringOrigin(result),
+        fromPool: result.source === 'variant_pool', interactive: result.questions.some(q => q.format === 'interactive'),
         selectionPlan: result.selectionPlan ?? null,
       });
     } catch (err) {
@@ -355,57 +248,35 @@ export function ConceptDetailPanel({
     }
   };
 
-  const statsLine =
-    [
-      node.counts.questions > 0 && `${node.counts.questions} 道关联题`,
-      node.counts.textbooks > 0 && `${node.counts.textbooks} 个教材块`,
-      node.counts.notes > 0 && `${node.counts.notes} 条笔记`,
-      node.counts.notionBlocks > 0 && `${node.counts.notionBlocks} 处 Notion`,
-    ]
-      .filter(Boolean)
-      .join(' · ') || '暂无关联材料';
+  const statsLine = [
+    node.counts.questions > 0 && `${node.counts.questions} 道关联题`,
+    node.counts.textbooks > 0 && `${node.counts.textbooks} 个教材块`,
+    node.counts.notes > 0 && `${node.counts.notes} 条笔记`,
+    node.counts.notionBlocks > 0 && `${node.counts.notionBlocks} 处 Notion`,
+  ].filter(Boolean).join(' · ') || '暂无关联材料';
 
   const paperReview = node.mastery.recentPaperReview;
   const provGroups = flow
     ? [
         (flow.provenance ?? []).map(e => ({
-          key: e.id,
-          href: e.href || undefined,
-          title: e.title,
-          tag: <span className="m3-chip">{e.originBadge?.trim() || '来源'}</span>,
-          meta: relationLabel(e.relation) || undefined,
+          key: e.id, href: e.href || undefined, title: e.title,
+          tag: <span className="m3-chip">{e.originBadge?.trim() || '来源'}</span>, meta: relationLabel(e.relation) || undefined,
         })),
-        flow.attempts
-          .slice(0, 4)
-          .map(a => ({
-            key: `${a.attemptId}:${a.itemId}`,
-            href: a.href,
-            title: a.paperTitle,
-            tag: (
-              <Chip tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}>
-                {attemptVerdictLabel(a.verdict)}
-              </Chip>
-            ),
-            meta: a.errorStage ? errorStageLabel(a.errorStage) : undefined,
-          })),
-        flow.misconceptions
-          .slice(0, 3)
-          .map(m => ({
-            key: m.id,
-            href: m.evidenceHref || undefined,
-            title: m.summary,
-            tag: <Chip tone="amber">错因</Chip>,
-            meta: undefined,
-          })),
-        flow.discussions
-          .slice(0, 3)
-          .map(d => ({
-            key: `${d.sessionId}:${d.turnId}`,
-            href: d.href,
-            title: d.title,
-            tag: <span className="m3-chip">对话</span>,
-            meta: undefined,
-          })),
+        flow.attempts.slice(0, 4).map(a => ({
+          key: `${a.attemptId}:${a.itemId}`, href: a.href, title: a.paperTitle,
+          tag: (
+            <Chip tone={a.verdict === 'correct' ? 'sage' : a.verdict === 'incorrect' ? 'amber' : 'neutral'}>
+              {attemptVerdictLabel(a.verdict)}
+            </Chip>
+          ),
+          meta: a.errorStage ? errorStageLabel(a.errorStage) : undefined,
+        })),
+        flow.misconceptions.slice(0, 3).map(m => ({
+          key: m.id, href: m.evidenceHref || undefined, title: m.summary, tag: <Chip tone="amber">错因</Chip>, meta: undefined,
+        })),
+        flow.discussions.slice(0, 3).map(d => ({
+          key: `${d.sessionId}:${d.turnId}`, href: d.href, title: d.title, tag: <span className="m3-chip">对话</span>, meta: undefined,
+        })),
       ].filter(g => g.length > 0)
     : [];
 
@@ -417,38 +288,23 @@ export function ConceptDetailPanel({
       <p className="kg-muted tnum">{statsLine}</p>
     </>
   );
+  const neighborShared = { nodeById, onSelect: onSelectNode };
+  const renderAuthoringError = (err: AuthoringUiError | null) =>
+    err && <AuthoringFeedback error={err} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />;
 
   return (
     <div className="kg-detail-body">
       {showNeighborhood ? (
         <SurfaceCard tone="low" pad="comfortable" className="kg-hop-stage" aria-label="1 跳概念邻域">
-          <NeighborColumn
-            title="上游先修（1-hop）"
-            emptyLabel="当前概念为基础起点，暂无上游先修"
-            items={upstreamPrereqs}
-            nodeById={nodeById}
-            onSelect={onSelectNode}
-          />
-          <SurfaceCard tone="lowest" pad="comfortable" className="kg-hop-center">
-            {summaryBlock}
-          </SurfaceCard>
-          <NeighborColumn
-            title="易混邻居与后继"
-            emptyLabel="暂无易混或下游概念"
-            items={confusableAndNext}
-            nodeById={nodeById}
-            onSelect={onSelectNode}
-          />
+          <NeighborColumn title="上游先修（1-hop）" emptyLabel="当前概念为基础起点，暂无上游先修" items={upstreamPrereqs} {...neighborShared} />
+          <SurfaceCard tone="lowest" pad="comfortable" className="kg-hop-center">{summaryBlock}</SurfaceCard>
+          <NeighborColumn title="易混邻居与后继" emptyLabel="暂无易混或下游概念" items={confusableAndNext} {...neighborShared} />
         </SurfaceCard>
       ) : (
         <div className="kg-stack">
           {summaryBlock}
-          {upstreamPrereqs.length > 0 && (
-            <NeighborColumn title="上游先修" emptyLabel="" items={upstreamPrereqs} nodeById={nodeById} onSelect={onSelectNode} />
-          )}
-          {confusableAndNext.length > 0 && (
-            <NeighborColumn title="易混邻居与后继" emptyLabel="" items={confusableAndNext} nodeById={nodeById} onSelect={onSelectNode} />
-          )}
+          {upstreamPrereqs.length > 0 && <NeighborColumn title="上游先修" emptyLabel="" items={upstreamPrereqs} {...neighborShared} />}
+          {confusableAndNext.length > 0 && <NeighborColumn title="易混邻居与后继" emptyLabel="" items={confusableAndNext} {...neighborShared} />}
         </div>
       )}
 
@@ -459,62 +315,32 @@ export function ConceptDetailPanel({
         <Button variant="tonal" loading={paper.state === 'drawing'} onClick={() => void drawQuickPaper()}>
           {paper.state === 'drawing' ? '正在抽题…' : '抽题自测'}
         </Button>
-        <Button
-          variant="outlined"
-          size="sm"
-          loading={textbook.busy === 'full'}
-          disabled={textbook.busy !== null}
-          onClick={() => void generateTextbook('full')}
-        >
-          生成活教材
-        </Button>
-        <Button
-          variant="outlined"
-          size="sm"
-          loading={textbook.busy === 'cheatsheet'}
-          disabled={textbook.busy !== null}
-          onClick={() => void generateTextbook('cheatsheet')}
-        >
-          速查页
-        </Button>
+        {TEXTBOOK_MODES.map(([mode, label]) => (
+          <Button
+            key={mode} variant="outlined" size="sm" loading={textbook.busy === mode}
+            disabled={textbook.busy !== null} onClick={() => void generateTextbook(mode)}
+          >{label}</Button>
+        ))}
         {onSelectQuestion && node.counts.questions > 0 && (
-          <Button variant="text" size="sm" onClick={() => onSelectQuestion(node.id)}>
-            查看关联题
-          </Button>
+          <Button variant="text" size="sm" onClick={() => onSelectQuestion(node.id)}>查看关联题</Button>
         )}
-        {onCiteToCompanion && (
-          <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>
-            引用到同伴
-          </Button>
-        )}
+        {onCiteToCompanion && <Button variant="text" size="sm" onClick={() => onCiteToCompanion(node)}>引用到同伴</Button>}
         {onNavigate && (
-          <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>
-            完整脉络
-          </Button>
+          <Button variant="text" size="sm" onClick={() => onNavigate(`/materials/records/${encodeURIComponent(node.id)}`)}>完整脉络</Button>
         )}
       </div>
 
       {lesson.state === 'no-route' && (
         <Banner
           tone="amber"
-          action={
-            onNavigate ? (
-              <Button variant="text" size="sm" onClick={() => onNavigate('/me?section=models')}>
-                去设置
-              </Button>
-            ) : undefined
-          }
-        >
-          尚未配置教学模型，先去设置后即可开课。
-        </Banner>
+          action={onNavigate ? <Button variant="text" size="sm" onClick={() => onNavigate('/me?section=models')}>去设置</Button> : undefined}
+        >尚未配置教学模型，先去设置后即可开课。</Banner>
       )}
       {lesson.state === 'starting' && <Banner tone="info">正在为你开课；首次生成课堂通常需要一到两分钟，请勿重复点击。</Banner>}
       {lesson.state === 'error' && <Banner tone="danger">开课未完成：{lesson.message}，可直接重试。</Banner>}
       {paper.state === 'error' && <Banner tone="danger">{paper.message}，可直接重试。</Banner>}
       {textbook.busy && <Banner tone="info">正在生成个人活教材，请稍候。</Banner>}
-      {textbook.error && (
-        <AuthoringFeedback error={textbook.error} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />
-      )}
+      {renderAuthoringError(textbook.error)}
 
       {paper.state === 'empty' && (
         <SurfaceCard tone="low" pad="compact" className="kg-stack">
@@ -525,15 +351,9 @@ export function ConceptDetailPanel({
             <Button variant="filled" size="sm" loading={authoring.busy} onClick={() => void authorGapPaper()}>
               {authoring.busy ? '正在补题组卷…' : '按该概念 AI 补题并组卷'}
             </Button>
-            {onCaptureMaterial && (
-              <Button variant="text" size="sm" onClick={onCaptureMaterial}>
-                + 交入练习
-              </Button>
-            )}
+            {onCaptureMaterial && <Button variant="text" size="sm" onClick={onCaptureMaterial}>+ 交入练习</Button>}
           </div>
-          {authoring.error && (
-            <AuthoringFeedback error={authoring.error} className="m3-banner" linkClassName="kg-detail-link" onNavigate={onNavigate} />
-          )}
+          {renderAuthoringError(authoring.error)}
           {authoring.href && (
             <Banner
               tone="sage"

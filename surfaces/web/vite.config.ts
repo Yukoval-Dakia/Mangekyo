@@ -10,7 +10,8 @@ export default defineConfig({
           groups: [
             { name: 'react', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react|react-dom|scheduler)(?:@[^/]+)?[\\/]/, priority: 100 },
             { name: 'katex', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?katex(?:@[^/]+)?[\\/]/, priority: 95 },
-            { name: 'markdown', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)(?:@[^/]+)?[\\/]/, priority: 90 },
+            { name: 'markdown', test: /[\\/]node_modules[\\/](?:\.pnpm[\\/])?(?:react-markdown|remark-[^/]+|rehype-[^/]+|unified|micromark[^/]*|mdast-[^/]+|hast-[^/]+|vfile[^/]*|property-information|decode-named-character-reference|estree-util-is-identifier-name)(?:@[^/]+)?[\\/]/, priority: 90,
+            },
             { name: 'vendor', test: /[\\/]node_modules[\\/]/, priority: 1 },
           ],
         },
@@ -69,7 +70,12 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 })()));
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || event.request.method !== 'GET' || url.pathname.startsWith('/api/')) return;
+  if (
+    url.origin !== self.location.origin ||
+    event.request.method !== 'GET' ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/sandbox/')
+  ) return;
   if (event.request.mode === 'navigate') {
     event.respondWith(fetch(event.request).catch(async () => (await caches.open(name)).match('/index.html')));
   } else if (assets.includes(url.pathname)) {
@@ -82,7 +88,33 @@ self.addEventListener('fetch', event => {
     }));
   }
 });
-`});
+`,
+        });
     },
-  }],
+  },
+    {
+      name: 'verify-css-layer-order',
+      enforce: 'post',
+      generateBundle(_options, bundle) {
+        const htmlAsset = bundle['index.html'];
+        if (!htmlAsset || htmlAsset.type !== 'asset') {
+          this.error('Missing index.html asset in bundle; cannot verify CSS @layer cascade order.');
+          return;
+        }
+        const html = typeof htmlAsset.source === 'string' ? htmlAsset.source : Buffer.from(htmlAsset.source).toString('utf8');
+        const layerOrder = ['reset', 'tokens', 'primitives', 'shell', 'surfaces', 'overrides'].join('\\s*,\\s*');
+        const layerRe = new RegExp(`<style\\b[^>]*>[^<]*@layer\\s+${layerOrder}\\s*;[^<]*<\\/style>`, 'i');
+        const layerIndex = html.search(layerRe);
+        const firstStylesheet = html.search(/<link\b[^>]*rel=["']stylesheet["']/i);
+        const headEnd = html.indexOf('</head>');
+        if (layerIndex < 0) {
+          this.error('CSS @layer invariant failed: index.html is missing the 6-layer cascade order <style> block.');
+        } else if (headEnd >= 0 && layerIndex > headEnd) {
+          this.error('CSS @layer invariant failed: layer order declaration must be inside <head>.');
+        } else if (firstStylesheet >= 0 && layerIndex > firstStylesheet) {
+          this.error('CSS @layer invariant failed: layer order declaration must precede the first stylesheet link.');
+        }
+      },
+    },
+  ],
 });

@@ -1,4 +1,7 @@
-import { factId, isJson, type FactId, type FactRevisionBasis, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
+import {
+  factId, isFactUnavailable, isJson,
+  type FactId, type FactRevisionBasis, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
+} from '@mangekyo/kernel';
 import { intakeWorkbookDiagram, type IntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { parseTextbookBasis, type TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { absRational, compareRationals, numericAnswerRational, subtractRationals } from '@mangekyo/module-content/views/parse';
@@ -541,4 +544,28 @@ export function workbookRubricAssessment(input: unknown): WorkbookRubricAssessme
     ...opt('publicSearchQuery', '公开检索词', 400), ...(row.consent === workbookAssessmentConsent ? { consent: workbookAssessmentConsent } : {}),
     ...workbookAssessmentResult(row),
   };
+}
+
+const explicitIndependentPaper = (value: FactSnapshot['value'], nested = false) => {
+  const paper = nested ? optionalRecord(value)?.paper : value;
+  return optionalRecord(paper)?.materialId === null;
+};
+
+export async function isIndependentWorkbookAttempt(storage: Pick<ReadContext, 'fact'>, fact: FactSnapshot): Promise<boolean> {
+  if (fact.type !== workbookAttemptType) return false;
+  const parsed = tryOr(() => workbookAttempt(fact.value));
+  if (!parsed || !independentlyAuthoredPaper(parsed.paper) || !explicitIndependentPaper(fact.value, true)) return false;
+  const live = await storage.fact(factId(parsed.paperId), { mode: 'following' }).catch(
+    error => (isFactUnavailable(error) ? null : Promise.reject(error)),
+  );
+  return live?.type === workbookPaperType && explicitIndependentPaper(live.value) &&
+    sameJsonValue(workbookPaper(live.value), parsed.paper);
+}
+
+export async function isWorkbookMaterialAvailable(storage: Pick<ReadContext, 'fact'>, paper: WorkbookPaper): Promise<boolean> {
+  if (paper.materialId === null) return true;
+  const fact = await storage.fact(factId(paper.materialId), { mode: 'following' }).catch(
+    error => (isFactUnavailable(error) ? null : Promise.reject(error)),
+  );
+  return Boolean(fact);
 }

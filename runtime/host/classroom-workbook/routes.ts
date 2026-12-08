@@ -1,61 +1,31 @@
 import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
 import {
-  canonicalJsonString,
-  commandId,
-  createCommandReadContext,
-  factId,
-  isFactUnavailable,
-  LifecycleError,
-  listActiveFactsByTypes,
-  mapKernelError,
-  parseManifest,
-  readEffectiveDerivation,
-  readFactCommandBirth,
-  snapshotFactReaders,
-  type CanonicalEvidenceSliceV1,
-  type CommandHooks,
-  type Db,
-  type DurableJobManager,
-  type ExternalSourceCheck,
-  type FactId,
-  type ModelCompetitionOutputV1,
-  type ReadTransaction,
+  canonicalJsonString, commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,
+  listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
+  type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
+  type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';
 import type { CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
-import { gatherExamPacingSlice, verifyExamPacingSlice, type ExamPacingSliceDeps } from '../../../modules/activity/exam-pacing-slice.ts';
+import { gatherExamPacingSlice, verifyExamPacingSlice } from '../../../modules/activity/exam-pacing-slice.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import {
-  buildNodePracticeInput,
-  collectRedPenQuestionIds,
-  mapQuickPaperDraft,
-  type NodePracticeQuestion,
+  buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
 } from '../../../modules/activity/node-practice-candidates.ts';
 import {
-  practiceInput,
-  practiceSubmission,
-  ridingPaper,
-  ridingPracticeCommand,
-  ridingPracticePurpose,
-  ridingPracticeType,
-  type PracticeAttempt,
-  type PracticeInput,
-  type PracticeView,
+  practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,
+  type PracticeAttempt, type PracticeInput, type PracticeView,
 } from '../../../modules/activity/practice-values.ts';
 import {
-  parseWorkbookAttachmentMultipart,
-  workbookAttachmentErrorStatus,
-  workbookAttachmentFileLimit,
+  parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
 } from '../../../modules/activity/views/workbook-attachments.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import {
-  recordWorkbookPresentationCommand,
-  workbookPresentation,
-  workbookPresentationType,
+  recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
 } from '../../../modules/activity/workbook-presentation.ts';
 import { ridingReview } from '../../../modules/activity/workbook-views.ts';
 import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
@@ -63,62 +33,30 @@ import { blindDropAlignmentTemplatePdf } from '../../../modules/capture/blind-dr
 import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '../../../modules/capture/intake-operations.ts';
 import { intakeFactType, intakeFileLimit, materialType } from '../../../modules/capture/views/intake-document.ts';
 import {
-  projectFaultPatterns,
-  type FaultBacktraceMistakeSource,
-  type FaultMistakeCrystalSource,
+  projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
 } from '../../../modules/companion/fault-pattern.ts';
 import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import {
-  applyAssetQuestionSolutions,
-  parseAsset,
-  questionPrompt,
-  questionSolutionFields,
-  resolveQuestionSharedMaterials,
+  applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials,
 } from '../../../modules/content/views/asset-contract.ts';
 import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../../modules/learner/diagnosis-slice.ts';
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
 import {
-  buildUnifiedExposureLocks,
-  finalizeQuestionSelection,
-  recallSelectionCandidates,
-  type QuestionSelectionPlan,
+  buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan,
 } from '../../../modules/learner/views/question-selection.ts';
 import {
-  projectExamPacingReview,
-  type ExamPacingResultLike,
-  type ExamPacingReview,
+  projectExamPacingReview, type ExamPacingResultLike, type ExamPacingReview,
 } from '../../../modules/plan/exam-pacing-and-reentry.ts';
 import {
-  finalizeNodePracticeSelection,
-  nodePracticeRequest,
-  quickPaperReceipt,
-  readNodeQuickPaperReplay,
-  selectQuestionsForConceptNode,
+  finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
 } from '../../../modules/plan/views/node-practice.ts';
 import {
-  captureBlindDrop,
-  clientRequest,
-  createExternalSourceReader,
-  createStudioCommandHooks,
-  endpointFactId,
-  intakeIdFor,
-  loadAuthorizedRecordFlowSnapshot,
-  openStudioEndpointHost,
-  readBody,
-  readJsonBody,
-  RequestError,
-  runAbortable,
-  sendJson,
-  stableId,
-  storageRead,
-  studioHost,
-  studyMethodRoutePack,
-  submittedWatermark,
-  type openIntake,
-  type RoutePack,
-  type StudioRouteKit,
+  captureBlindDrop, clientRequest, createExternalSourceReader, createStudioCommandHooks, endpointFactId, intakeIdFor,
+  loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
+  sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
+  type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { loadExposedQuestionIds } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
@@ -129,16 +67,9 @@ import { factId as cid, type openClassrooms } from './classroom.ts';
 import type { openLibrary } from './library.ts';
 import { registerPdfRoundtripRoutes } from './pdf-roundtrip.ts';
 import { actOnArtifact, readCalcArtifactById } from './presentation-store.ts';
-import { isPracticeWorkbook, type openPracticeAdmission } from './sealed-practice.ts';
+import type { openPracticeAdmission } from './sealed-practice.ts';
 import {
-  grantsPurpose,
-  loadWorkbookAttempt,
-  manifestValidFor,
-  openFact,
-  openUnconfirmedHost,
-  parseUlid,
-  scanTypedFacts,
-  sendPrivateBinary,
+  grantsPurpose, loadWorkbookAttempt, manifestValidFor, openFact, openUnconfirmedHost, parseUlid, scanTypedFacts, sendPrivateBinary,
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
 import { workbookAppealRoutePack } from './workbook-appeal.ts';
@@ -189,18 +120,19 @@ export async function runExamPacingHostReview<T extends { readonly slice: Canoni
 
 function examPacingRoutePack(db: Db, deps: { readonly pythonHost?: { derive: ExamPacingDeriver } } = {}): RoutePack {
   const host = openUnconfirmedHost(db);
-  const pacingDeps = (tx: ReadTransaction, check: ExternalSourceCheck): ExamPacingSliceDeps => ({
-    read: createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true }),
-    isPracticeWorkbook,
-    readFormal: (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
-  });
+  const pacingRead = (tx: ReadTransaction, check: ExternalSourceCheck) =>
+    createExternalSourceReader(tx, { purpose: storagePurpose, check, remoteOnly: true });
   return kit =>
     kit.get('/api/papers/exam-pacing', (_params, url) => {
       const rawPaper = url.searchParams.get('paperId');
       const paperId = rawPaper ? endpointFactId(rawPaper, '试卷标识') : undefined;
       return runExamPacingHostReview({
-        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(tx, pacingDeps(tx, check), paperId)),
-        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(tx, pacingDeps(tx, check), gathered)),
+        gather: () => host.readGuarded((tx, check) => gatherExamPacingSlice(
+          tx, pacingRead(tx, check),
+          (inner, release, ref, epochs) => readWorkbookAssessment(inner, release, ref, { ...epochs, purpose: storagePurpose }),
+          paperId,
+        )),
+        verify: gathered => host.readGuarded((tx, check) => verifyExamPacingSlice(pacingRead(tx, check), gathered)),
         ...(deps.pythonHost === undefined ? {} : { derive: deps.pythonHost.derive }),
       });
     });

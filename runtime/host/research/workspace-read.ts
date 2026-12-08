@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import {
   createBusScope,
   isFactUnavailable,
   parseManifest,
+  readSlotDerivations,
   type FactSnapshot,
   type ManifestInput,
   type ReadTransaction,
@@ -71,36 +71,33 @@ export {
   type WorkspaceCandidateChannel,
 } from '../../../modules/activity/workspace-search.ts';
 
-const shortHash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
 export const workspaceResult = (source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) =>
   projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);
 
-export const searchWorkspaceRecords = (
+export async function searchWorkspaceRecords(
   tx: ReadTransaction,
   criteria: SearchQuery,
   access: SourceAccess,
   semantic?: WorkspaceCandidateChannel,
-) =>
-  runWorkspaceSearch(
+) {
+  const searched = await runWorkspaceSearch(
     tx,
     criteria,
-    {
-      purpose: sourcePurpose(access),
-      recipient: access.recipient,
-      syntheticIds: [...syntheticStudyRecords],
-      async resolve(id) {
-        const opened: Parameters<SourceTrack>[] = [];
-        const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) });
-        if (!source) return undefined;
-        const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
-        return { source, ...(fact ? { fact } : {}), opened };
-      },
-      track: witness => access.track?.(...witness),
-      excerpt: sourceSearchExcerpt,
-      shortHash,
+    { purpose: sourcePurpose(access), recipient: access.recipient, syntheticIds: [...syntheticStudyRecords] },
+    async id => {
+      const opened: Parameters<SourceTrack>[] = [];
+      const source = await resolveSource(tx, id, { ...access, track: (...w) => opened.push(w) });
+      if (!source) return undefined;
+      const fact = opened.find(([witness]) => witness.ref.id === id)?.[0];
+      return { source, ...(fact ? { fact } : {}), opened };
     },
     semantic,
   );
+  if (!searched) return undefined;
+  const { witnesses, ...page } = searched;
+  witnesses.forEach(w => access.track?.(...w));
+  return page;
+}
 
 type Arguments = Record<string, unknown>;
 export type AssessmentSlot = Extract<ManifestInput, { kind: 'slot' }>;
@@ -116,15 +113,18 @@ const workspaceSourceUnavailable = toolErr('not_found', 'id', '未找到当前�
 });
 
 async function readAssessmentSlotManifest(tx: ReadTransaction, slot: AssessmentSlot) {
-  const {
-    rows: [current],
-  } = await tx.query<{ manifest: unknown; attempt_id: string; paper_id: string }>(
-    `SELECT d.manifest,COALESCE(d.scope_keys->>'attemptId',s.scope_keys->'submissionRef'->>'id') AS attempt_id,COALESCE(d.scope_keys->>'paperId',s.scope_keys->'releaseRef'->>'id') AS paper_id
-     FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3 AND s.current_id=$4 AND d.lifecycle='effective' AND NOT d.is_shadow AND d.invalidated_tick IS NULL AND d.selection_ended_tick IS NULL AND d.effective_tick >= d.gather_tick`,
-    [tx.learner, slot.slotType, slot.slotKey, slot.derivationId],
-  );
-  return current;
+  const [current] = await readSlotDerivations(tx, {
+    slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
+    lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
+  });
+  if (!current || current.selectionEndedTick !== null || current.effectiveTick === null) return undefined;
+  if (BigInt(current.effectiveTick) < BigInt(current.gatherTick)) return undefined;
+  const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+  const attemptId = obj(current.scopeKeys)?.attemptId ?? obj(obj(current.slotScopeKeys)?.submissionRef)?.id;
+  const paperId = obj(current.scopeKeys)?.paperId ?? obj(obj(current.slotScopeKeys)?.releaseRef)?.id;
+  return attemptId == null || paperId == null
+    ? undefined
+    : { manifest: current.manifest, attempt_id: String(attemptId), paper_id: String(paperId) };
 }
 
 export async function workspaceAssessmentBasis(

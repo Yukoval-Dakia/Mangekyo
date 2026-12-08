@@ -41,15 +41,25 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
     return learningToolError('invalid_args', 'refs', `refs 须为 1–${openLearningLimit} 个可打开的引用。`, openLearningSearchNext);
   }
   if (refs.length > openLearningLimit) {
-    return learningToolError('budget_or_limit', 'refs', '一次最多打开 8 个引用。', { tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。' });
+    return learningToolError('budget_or_limit', 'refs', '一次最多打开 8 个引用。', {
+      tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。',
+    });
   }
   const lens = args.lens === undefined ? 'raw' : args.lens;
-  if (lens !== 'raw' && lens !== 'diagnose') return learningToolError('invalid_args', 'lens', 'lens 须为 raw 或 diagnose。', { tool: 'open_learning', args: { refs }, why: '打开原记录。' });
-  if (lens === 'diagnose' && args.part !== undefined) return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', { tool: 'open_learning', args: { refs, lens }, why: '一次打开题面与作答依据。' });
+  if (lens !== 'raw' && lens !== 'diagnose') {
+    return learningToolError('invalid_args', 'lens', 'lens 须为 raw 或 diagnose。', { tool: 'open_learning', args: { refs }, why: '打开原记录。' });
+  }
+  if (lens === 'diagnose' && args.part !== undefined) {
+    return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', {
+      tool: 'open_learning', args: { refs, lens }, why: '一次打开题面与作答依据。',
+    });
+  }
   if (args.part === 'image_crop') {
     if (refs.length !== 1) return learningToolError('invalid_args', 'refs', '原图裁剪每次只接受一个交入材料引用。');
     const crop = imageCrop(args.crop);
-    if (args.crop !== undefined && !crop) return learningToolError('invalid_args', 'crop', `crop 须包含非负整数 left、top 和 1–${imageCropEdgeLimit} 的整数 width、height。`);
+    if (args.crop !== undefined && !crop) {
+      return learningToolError('invalid_args', 'crop', `crop 须包含非负整数 left、top 和 1–${imageCropEdgeLimit} 的整数 width、height。`);
+    }
     return { refs: [refs[0].trim()], part: { kind: 'image_crop', ...(crop ? { crop } : {}) }, lens: 'raw' } satisfies OpenImageArgs;
   }
   if (args.crop !== undefined) return learningToolError('invalid_args', 'crop', 'crop 仅可用于 part: image_crop。');
@@ -61,15 +71,23 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
     const block = typeof args.part === 'string' && /^block:([A-Za-z0-9_.-]{1,128})$/.exec(args.part);
     if (question) part = { kind: 'question', index: Number(question[1]) };
     else if (block && block[1]) part = { kind: 'block', blockId: block[1] };
-    else return learningToolError('invalid_args', 'part', 'part 须为 question:<题号>、block:<块标识>、assessment 或 image_crop。', { tool: 'open_learning', args: { refs }, why: '先打开可用范围，再选择题号。' });
+    else {
+      return learningToolError('invalid_args', 'part', 'part 须为 question:<题号>、block:<块标识>、assessment 或 image_crop。', {
+        tool: 'open_learning', args: { refs }, why: '先打开可用范围，再选择题号。',
+      });
+    }
   }
   return { refs: refs.map(ref => ref.trim()), part, lens } satisfies OpenLearningArgs;
 }
 
-const textbookBlockBody = { type: 'object', required: ['kind'], properties: {
-  kind: { type: 'string', enum: ['text', 'list', 'table', 'formula', 'image', 'reference', 'related'] }, text, latex: text, order: text,
-  rows: { type: 'array', items: strings }, source: { type: 'object' }, alt: text, role: text, target: { anyOf: [text, { type: 'object' }] }, allOf: { type: 'array', items: { type: 'object' } },
-}, additionalProperties: false };
+const textbookBlockBody = {
+  type: 'object', required: ['kind'], additionalProperties: false,
+  properties: {
+    kind: { type: 'string', enum: ['text', 'list', 'table', 'formula', 'image', 'reference', 'related'] },
+    text, latex: text, order: text, rows: { type: 'array', items: strings }, source: { type: 'object' }, alt: text, role: text,
+    target: { anyOf: [text, { type: 'object' }] }, allOf: { type: 'array', items: { type: 'object' } },
+  },
+};
 // This order and wire schema are part of the provider request digest for v1 turns.
 export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('read_learner_radar', '读取当前获准的冻结保持预测和对账、目标、未完成任务、先修查询入口及可用卷面。缺证时保留未知。', {
@@ -79,10 +97,14 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('open_learning', '打开 1–8 个已获准的学习对象。refs 可传 id、sourceRef JSON 字符串或这些引用的数组。已交卷作答用 lens: diagnose 读取题面、原答、评估和帮助曝光。part 支持 question:<题号>、block:<教材块标识>、assessment，或从单个交入材料读 PNG/JPEG 原图的 image_crop。省略 crop 时先查原图尺寸。', {
     refs: { anyOf: [text, { type: 'array', minItems: 1, maxItems: openLearningLimit, items: text }] }, part: text,
     lens: { type: 'string', enum: ['raw', 'diagnose'] },
-    crop: { type: 'object', additionalProperties: false, required: ['left', 'top', 'width', 'height'],
+    crop: {
+      type: 'object', additionalProperties: false, required: ['left', 'top', 'width', 'height'],
       description: '仅用于 image_crop。以原件编码像素左上角为 (0,0)，按右下开区间选区，坐标不应用 EXIF 旋转。',
-      properties: { left: { type: 'integer', minimum: 0 }, top: { type: 'integer', minimum: 0 },
-        width: { ...integer, maximum: imageCropEdgeLimit }, height: { ...integer, maximum: imageCropEdgeLimit } } },
+      properties: {
+        left: { type: 'integer', minimum: 0 }, top: { type: 'integer', minimum: 0 },
+        width: { ...integer, maximum: imageCropEdgeLimit }, height: { ...integer, maximum: imageCropEdgeLimit },
+      },
+    },
   }, ['refs']),
   toolDef('search_workspace', '找学习记录、题或笔记。用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
     query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', ...workspaceKinds], type: 'string' },
@@ -98,19 +120,35 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
   toolDef('save_page', '新建教材传 title 与 content 或 blocks。修改先用 open_learning 打开教材页或指定块，再传 ref（页 id、sourceRef JSON 或 current_page）、expected_rev 与 patch。target 是块 id；insert_after 另传新 block_id；replace_anchor 传恰好出现一次的原文 anchor 与替换 content。links 使用本轮实际打开的来源 id。insert_artifacts 可传本轮 @calc_* 句柄将验算图表或摘要插入教材。本人编辑过的页返回可选差异，尚未应用。', {
     title: text, content: text, tags: strings, links: { ...strings, maxItems: openLearningLimit }, ref: text, expected_rev: integer,
     insert_artifacts: { ...strings, maxItems: 16 },
-    blocks: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'object', required: ['id', 'parentId', 'body'], additionalProperties: false,
-      properties: { id: text, parentId: { type: ['string', 'null'] }, body: textbookBlockBody } } },
-    patch: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'object', required: ['op', 'target'], additionalProperties: false, properties: {
-      op: { type: 'string', enum: ['replace_block', 'insert_after', 'replace_anchor', 'delete_block'] }, target: text, block_id: text,
-      anchor: text, content: { anyOf: [text, textbookBlockBody] },
-    } } },
+    blocks: {
+      type: 'array', minItems: 1, maxItems: 64,
+      items: {
+        type: 'object', required: ['id', 'parentId', 'body'], additionalProperties: false,
+        properties: { id: text, parentId: { type: ['string', 'null'] }, body: textbookBlockBody },
+      },
+    },
+    patch: {
+      type: 'array', minItems: 1, maxItems: 24,
+      items: {
+        type: 'object', required: ['op', 'target'], additionalProperties: false,
+        properties: {
+          op: { type: 'string', enum: ['replace_block', 'insert_after', 'replace_anchor', 'delete_block'] },
+          target: text, block_id: text, anchor: text, content: { anyOf: [text, textbookBlockBody] },
+        },
+      },
+    },
   }),
   toolDef('save_relation', '保存知识图谱有向边，from 指向 to。先用 open_learning 打开两个端点（概念或题目）及补充来源的整份记录，传本轮打开的 id 或 sourceRef JSON。普通推断返回待本人采纳的 proposed。只有本轮打开且与此边一致的既存核验证明才可传入 verification 并直接保存。', {
     kind: { ...text, description: '图谱边类型。例：prereq_of（先修到后继）、contrasts_with（易混对照）、targets_concept（题到考查概念）、variant_of（变式）。' },
     from: text, to: text, scope: { ...text, maxLength: 1000 }, sources: { ...strings, maxItems: openLearningLimit - 2 },
     verification: text,
-    variant: { type: 'object', required: ['familyId', 'preserved', 'changed', 'spoilsNext'], additionalProperties: false,
-      properties: { familyId: text, preserved: strings, changed: strings, spoilsNext: { type: 'string', enum: ['unknown', 'none', 'former', 'latter'] } } },
+    variant: {
+      type: 'object', required: ['familyId', 'preserved', 'changed', 'spoilsNext'], additionalProperties: false,
+      properties: {
+        familyId: text, preserved: strings, changed: strings,
+        spoilsNext: { type: 'string', enum: ['unknown', 'none', 'former', 'latter'] },
+      },
+    },
   }, ['kind', 'from', 'to', 'scope']),
   // Retired six-in-one entry kept only for versioned agentVersion 1 replay. New turns use
   // narrowWorkspaceDefinitions (save_page / save_question / save_edge), never this name.
@@ -142,7 +180,8 @@ export type WorkspaceWriteView = Omit<WorkspaceWriteReceipt, 'observation' | 'me
 
 export function workspaceWriteNeedsCurrentFact(write: WorkspaceWriteReceipt) {
   return Boolean(write.observation || write.memory || write.page?.status === 'saved' ||
-    write.question?.status === 'saved' || write.relation?.status === 'saved');
+    write.question?.status === 'saved' || write.relation?.status === 'saved',
+  );
 }
 
 export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdrawn: boolean, pageUndone: boolean): WorkspaceWriteView {
@@ -157,47 +196,69 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
   return write;
 }
 
-const V2_NODE_GUIDE = '节点数组：micro_canvas(kind/id/label/html|svg/style?/script?/height?/fallback，用 M3E 变量 --surface/--on-surface/--primary/--outline-variant，禁外链/fetch/storage/eval)；compare(dimensions/items/cells)；graph(layout:"dag"|"tree"|"force"/nodes/edges，禁手写 x/y)；plot(axes/series/sliders?/presets?)；timeline(orientation?/events)；annotatedText(format/paragraphs/segments)；checklist(items)；text(text)。';
+const V2_NODE_GUIDE =
+  '节点数组（NativeKit 与 micro_canvas 均由教研表达按需自由组合，支持顶层 sectionLayout:"stack"|"tabs"|"split"、presets 与 {{stateKey}} 插值）：' +
+  'plot / compare / graph(禁手写x/y) / annotatedText / timeline / checklist / pivot_actions / text / ' +
+  'micro_canvas(html|svg|markup + 可选 style/script，内置 .mk-* 排版组件样式、data-tex KaTeX MathML、' +
+  'MangekyoCanvas.{el,svg,tabs,stepper,toggleGroup,math} 与 MangekyoBridge；严禁外链/fetch/storage/eval)。';
 
 export function presentationTool(schema: object, bindings: string) {
   const line = { type: 'array', minItems: 1, maxItems: 128, items: text }, obj = { type: 'object' }, objs = { type: 'array', items: obj };
   const v2Schema = {
     type: 'object',
-    description: 'GenUI 2.0 作品定义（优先 version: 2，兼容 version: 1）。单画布 ≤2 耦合滑块、可配 detents[] 与 skippable:true 的 predictGate；禁含 assessment_contract。',
+    description: 'GenUI 3.5 InteractiveArtifactV2（version: 2，兼容 version: 1）。支持 sectionLayout("stack"|"tabs"|"split")、presets、skippable:true 的 predictGate 与 micro_canvas；禁含 assessment_contract。',
     oneOf: [{
       type: 'object', required: ['version', 'id', 'title', 'sections'],
       properties: {
         version: { const: 2 }, id: text, revision: text, title: text, fallback: text, simpleSummary: text,
+        sectionLayout: { type: 'string', enum: ['stack', 'tabs', 'split'] },
         visualMode: { type: 'string', enum: ['auto', 'rich', 'simple'] }, detents: { type: 'array', items: { type: 'number' } },
         presets: objs, predictGate: { ...obj, description: '可选猜想条，须带 skippable: true。' }, calcBindings: objs, capture: obj,
         sections: {
           type: 'array', minItems: 1,
           items: { type: 'object', required: ['id', 'title', 'nodes'], properties: {
-            id: text, title: text, layout: { type: 'string', enum: ['stack', 'columns'] },
+            id: text, title: text, summary: text, badge: text, layout: { type: 'string', enum: ['stack', 'columns'] },
             nodes: { type: 'array', minItems: 1, items: obj, description: V2_NODE_GUIDE },
-          } },
+          },
+        },
         },
       },
-    }, schema],
+    }, schema,
+    ],
   };
   return toolDef('mount_artifact',
     '本轮常驻工具（直接调用，勿经 find_tools）。用 GenUI 2.0 view 挂载交互图解/对照/演变轴/精读批注/micro_canvas；所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings, {
       view: v2Schema, predictionPrompt: { ...text, maxLength: 160 },
-      sentenceBreaks: { anyOf: [
-        { type: 'array', minItems: 2, maxItems: 2, items: line },
-        { type: 'object', required: ['alternatives'], additionalProperties: false, properties: { alternatives: { type: 'array', minItems: 1, items: line }, maxBreaks: integer } },
-      ] },
-      calcBindings: { type: 'array', minItems: 1, maxItems: 32, items: obj, description: '精密计算先用 Python 验算，再在 view 中引用本轮 @calc_ 句柄自动绑定。' },
-    }, ['view']);
+      sentenceBreaks: {
+        anyOf: [
+          { type: 'array', minItems: 2, maxItems: 2, items: line },
+          {
+            type: 'object', required: ['alternatives'], additionalProperties: false,
+            properties: { alternatives: { type: 'array', minItems: 1, items: line }, maxBreaks: integer },
+          },
+        ],
+      },
+      calcBindings: {
+        type: 'array', minItems: 1, maxItems: 32, items: obj,
+        description: '精密计算先用 Python 验算，再在 view 中引用本轮 @calc_ 句柄自动绑定。',
+      },
+    }, ['view'],
+  );
 }
 
-export const workspaceWriteResult = (state: string, command: string, written: { id: string; rev: number } | undefined, observation: boolean) =>
+export const workspaceWriteResult = (
+  state: string, command: string, written: { id: string; rev: number } | undefined, observation: boolean,
+) =>
   !written ? { state, command }
     : observation ? { ok: true, status: 'saved', kind: 'inferred', ref: { id: written.id, rev: written.rev }, undo_token: command }
       : { state, id: written.id, rev: written.rev };
 
-export const workspaceStoredReceipt = ({ id, rev }: { id: string; rev: number }, entry: Record<string, unknown>, command: string, observation: boolean): WorkspaceWriteReceipt =>
-  ({ id, rev, title: String(entry.title), ...(observation ? { observation: { status: 'saved', text: String(entry.body), undo_token: command } } : {}) });
+export const workspaceStoredReceipt = (
+  { id, rev }: { id: string; rev: number }, entry: Record<string, unknown>, command: string, observation: boolean,
+): WorkspaceWriteReceipt => ({
+  id, rev, title: String(entry.title),
+  ...(observation ? { observation: { status: 'saved', text: String(entry.body), undo_token: command } } : {}),
+});
 
 export function radarArguments(args: Record<string, unknown>, isFactId: (value: unknown) => boolean) {
   const { scope, horizon_hours: hours } = args;
@@ -210,7 +271,10 @@ export function radarArguments(args: Record<string, unknown>, isFactId: (value: 
     if (subject_id !== undefined || (Array.isArray(kc_ids) && kc_ids.length)) return { scoped: true };
   }
   const now = Date.now();
-  return { scoped: false, horizon: hours === undefined ? undefined : { from: new Date(now).toISOString(), through: new Date(now + hours * 3_600_000).toISOString() } };
+  const horizon = hours === undefined
+    ? undefined
+    : { from: new Date(now).toISOString(), through: new Date(now + hours * 3_600_000).toISOString() };
+  return { scoped: false, horizon };
 }
 
 export function observationToolInput(args: Record<string, unknown>, isReference: (value: string) => boolean) {

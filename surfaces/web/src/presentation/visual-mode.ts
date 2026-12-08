@@ -22,6 +22,25 @@ export function writeStoredVisualMode(mode: ArtifactVisualMode): void {
   }
 }
 
+export function syncVisualModeFromServer(mode: unknown): ArtifactVisualMode {
+  if (mode === undefined || mode === null || mode === '') return readStoredVisualMode();
+  const next = normalizeVisualMode(mode);
+  const prev = readStoredVisualMode();
+  writeStoredVisualMode(next);
+  if (next !== prev && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SETTINGS_SAVED_EVENT, { detail: { visualMode: next } }));
+  }
+  return next;
+}
+
+export function resolveEffectiveVisualMode(
+  override: ArtifactVisualMode | undefined,
+  docMode: ArtifactVisualMode | undefined,
+  globalMode: ArtifactVisualMode,
+): ArtifactVisualMode {
+  return override ?? (globalMode === 'simple' ? 'simple' : (docMode ?? globalMode));
+}
+
 export function useVisualMode(override?: ArtifactVisualMode): ArtifactVisualMode {
   const [mode, setMode] = useState<ArtifactVisualMode>(() => override ?? readStoredVisualMode());
 

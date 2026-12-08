@@ -1,16 +1,29 @@
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
 import { Button, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, type ConnectedOption } from '../ui';
 import { useListNavigationMemory } from '../ui/DeepWorkKit';
 import { QuestionBankTab } from './QuestionBankTab';
-import type { MaterialsSurfaceProps, MaterialsTabId, MaterialsTabMeta } from './types';
+import type { MaterialsSurfaceProps, MaterialsTabId } from './types';
 import './materials-v2.css';
 
 const PacketTriageView = lazy(() => import('./PacketTriageView'));
 
-type CanonicalTabId = 'papers' | 'textbooks' | 'memorize' | 'graph';
+export type CanonicalTabId = 'bundle' | 'papers' | 'textbooks' | 'memorize' | 'graph';
+export type MaterialsAnyTabId = MaterialsTabId | 'bundle';
+export interface MaterialsSurfaceTabMeta {
+  readonly id: CanonicalTabId;
+  readonly label: string;
+  readonly description: string;
+}
+export type MaterialsSurfaceExtendedProps = Omit<MaterialsSurfaceProps, 'activeTab' | 'defaultTab' | 'onTabChange'> & {
+  readonly activeTab?: MaterialsAnyTabId;
+  readonly defaultTab?: MaterialsAnyTabId;
+  readonly onTabChange?: (tab: CanonicalTabId) => void;
+  readonly renderBundle?: () => ReactNode;
+};
 
-export const MATERIALS_TABS: readonly MaterialsTabMeta[] = [
+export const MATERIALS_TABS: readonly MaterialsSurfaceTabMeta[] = [
+  { id: 'bundle', label: '概念打包', description: '按概念聚合活教材、母题错题与原件笔记，一屏直达' },
   { id: 'papers', label: '题与卷', description: '试卷练习、错题本与按母题折叠的题库' },
   { id: 'textbooks', label: '教材与笔记', description: '个人活教材、已交入原件与学习笔记' },
   { id: 'memorize', label: '词与背诵', description: '个人标词复习、内置词书与词书导入' },
@@ -18,25 +31,22 @@ export const MATERIALS_TABS: readonly MaterialsTabMeta[] = [
 ];
 
 const TAB_ALIASES: Readonly<Record<string, CanonicalTabId>> = {
+  bundle: 'bundle', concepts: 'bundle',
   papers: 'papers', bank: 'papers', iqdb: 'papers',
   textbooks: 'textbooks', originals: 'textbooks',
   memorize: 'memorize', graph: 'graph',
 };
 
 const toCanonicalTab = (tab: string | null | undefined): CanonicalTabId =>
-  (tab && TAB_ALIASES[tab]) || 'papers';
+  (tab && TAB_ALIASES[tab]) || 'bundle';
 
-export function isMaterialsTabId(value: string | null | undefined): value is MaterialsTabId {
-  return value === 'papers' || value === 'originals' || value === 'textbooks' || value === 'graph' || value === 'memorize';
-}
-
-export function readMaterialsTabFromSearch(search: string): MaterialsTabId | null {
+export function readMaterialsTabFromSearch(search: string): CanonicalTabId | null {
   const params = new URLSearchParams(search);
   const raw = params.get('tab') ?? params.get('view');
-  return raw ? TAB_ALIASES[raw] ?? null : null;
+  return raw ? (TAB_ALIASES[raw] ?? null) : null;
 }
 
-export function writeMaterialsTabToUrl(tab: MaterialsTabId, mode: 'replace' | 'push' = 'replace'): void {
+export function writeMaterialsTabToUrl(tab: MaterialsAnyTabId, mode: 'replace' | 'push' = 'replace'): void {
   if (typeof window === 'undefined' || !window.history) return;
   const canonical = toCanonicalTab(tab);
   const current = new URL(window.location.href);
@@ -57,21 +67,22 @@ function TabIcon({ tab }: { readonly tab: CanonicalTabId }) {
       </svg>
     );
   }
+  if (tab === 'bundle') return <Icon name="inbox" />;
   return <Icon name={tab === 'textbooks' ? 'book' : tab === 'papers' ? 'practice' : 'today'} />;
 }
 
 const TAB_OPTIONS: readonly ConnectedOption<CanonicalTabId>[] = MATERIALS_TABS.map(tab => ({
-  value: tab.id as CanonicalTabId,
+  value: tab.id,
   label: tab.label,
-  icon: <TabIcon tab={tab.id as CanonicalTabId} />,
+  icon: <TabIcon tab={tab.id} />,
 }));
 
 export function MaterialsSurface({
-  activeTab: controlledTab, defaultTab = 'papers', onTabChange, syncUrl = true, historyMode = 'replace',
+  activeTab: controlledTab, defaultTab = 'bundle', onTabChange, syncUrl = true, historyMode = 'replace',
   title = '材料', subtitle, headerAction, theme,
-  renderGraph, renderTextbooks, renderPapers, renderOriginals, renderMemorize,
+  renderBundle, renderGraph, renderTextbooks, renderPapers, renderOriginals, renderMemorize,
   bankProps, onCaptureMaterial, onNavigate,
-}: MaterialsSurfaceProps) {
+}: MaterialsSurfaceExtendedProps) {
   const isControlled = controlledTab !== undefined;
   const resolveInitial = useCallback((): CanonicalTabId => {
     if (controlledTab) return toCanonicalTab(controlledTab);
@@ -83,9 +94,12 @@ export function MaterialsSurface({
   const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
   const activeTriageId = useListNavigationMemory('materials', { triage: '' }).filters.triage || undefined;
   const [visited, setVisited] = useState<ReadonlySet<CanonicalTabId>>(() => new Set([currentTab]));
+  const tabsShellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setVisited(prev => (prev.has(currentTab) ? prev : new Set([...prev, currentTab])));
+    const activeEl = tabsShellRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
   }, [currentTab]);
 
   useEffect(() => {
@@ -109,13 +123,25 @@ export function MaterialsSurface({
     if (!isControlled) setInternalTab(nextTab);
     if (syncUrl) writeMaterialsTabToUrl(nextTab, historyMode);
     onTabChange?.(nextTab);
-  }, [historyMode, isControlled, onTabChange, syncUrl]);
+  }, [historyMode, isControlled, onTabChange, syncUrl],
+  );
 
   const renderPanelContent = (tab: CanonicalTabId): ReactNode => {
-    if (tab === 'graph') {
-      return renderGraph?.() ?? <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />;
+    if (tab === 'bundle') {
+      return renderBundle?.() ?? (
+        <EmptyState icon={<TabIcon tab="bundle" />} title="概念打包视图待挂载" description="按概念一屏汇总活教材、母题与错题。" />
+      );
     }
-    if (tab === 'textbooks') return <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>;
+    if (tab === 'graph') {
+      return (
+        renderGraph?.() ?? (
+          <EmptyState icon={<TabIcon tab="graph" />} title="知识图谱视图待挂载" description="按掌握状态查看概念与先修、易混关系。" />
+        )
+      );
+    }
+    if (tab === 'textbooks') return (
+        <div className="mv2-stack">{renderTextbooks?.()}{renderOriginals?.()}</div>
+      );
     if (tab === 'memorize') return <div className="mv2-stack">{renderMemorize?.()}</div>;
     return (
       <div className="mv2-papers-stack">
@@ -143,12 +169,14 @@ export function MaterialsSurface({
         </div>
         <div className="mv2-hero-action">
           {headerAction ?? (onCaptureMaterial
-            ? <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
-            : <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>)}
+            ? (
+              <Button variant="tonal" icon={<Icon name="plus" />} onClick={onCaptureMaterial}>交入材料</Button>
+            ) : (
+              <Button variant="tonal" icon={<Icon name="plus" />} href="/intake" onNavigate={onNavigate}>导入文件</Button>))}
         </div>
       </header>
 
-      <div className="mv2-tabs-shell">
+      <div className="mv2-tabs-shell" ref={tabsShellRef}>
         <ConnectedGroup options={TAB_OPTIONS} value={currentTab} onChange={selectTab} role="tablist" ariaLabel="材料分区" className="mv2-tabs-group" />
       </div>
 

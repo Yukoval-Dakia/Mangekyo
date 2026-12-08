@@ -1,0 +1,770 @@
+import { stripArtifactAnchors } from '@mangekyo/contracts/presentation';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  api, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath,
+  type Session, type Settings, type StudyAttachment, type Turn,
+} from '../api';
+import { builtinPackPath, findBuiltinPack } from '../builtin-packs';
+import { ReadAloudPurposeContext } from '../classroom-voice';
+import '../companion.css';
+import { teachCompanionMarker, useConversation } from '../conversation';
+import { recordFromSession, recordLabel, teachingPage, type CurrentObject } from '../current-record';
+import { Icon, Mark } from '../icons';
+import { Message, ReadReply } from '../message';
+import { chatRoute, type Route } from '../model-route';
+import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
+import {
+  formatCanvasStateSummary, TurnArtifactInteractionContext, type ApplySnapshot, type TurnArtifactCallbacks,
+} from '../presentation/TurnArtifact';
+import { RecoveryGuide } from '../recovery';
+import { isRecord, isUlid } from '../shared/safe-values';
+import { SpeechDictationButton } from '../shared/SpeechControls';
+import {
+  Banner, Button, CalmEmptyCard, Chip, Disclosure, extractSingleCurrentObject, formatStudyObjectCompanionContext,
+  IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, showUndoToast, StudyObjectChips,
+  studyObjectKey, StudyObjectPickerTrigger, SurfaceCard, useAutoScrollFeed, useLiveResource, type StudyObjectItem,
+} from '../ui';
+import { DialogHost, EmbeddedDialogContext } from '../ui/DialogHost';
+import { materialPath, type ChatLink, type Material, type Resource } from '../workspace';
+import type { CompanionCitationPayload, ReferenceRequest } from './AppShell';
+import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './CompanionThreadParts';
+import type { BacktraceLensPayload, DeskLensSlot, SpoilerShieldState } from './desk-lens-events';
+import { ReferenceWorkslot } from './ReferenceWorkslot';
+
+const EXCERPT_LIMIT = 3000;
+const SPLIT_SEPS = ['\n\n', '\n', '。', '！', '？', '. ', '! ', '? ', '；', '; ', ' '];
+const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
+const PAPER_ROUTE = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})/;
+const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
+const AUTO_SPOILER_ROUTE = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}|classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26}))(?:[/?#]|$)/;
+const LENS_TABS: readonly { id: DeskLensSlot; label: string }[] = [
+  { id: 'companion', label: '同伴' }, { id: 'reference', label: '参考材料' }, { id: 'backtrace', label: '双轨溯源' },
+];
+const CANVAS_SUMMARY_PREFIX = '当前交互画布状态：';
+export const DEFAULT_SPOILER_LABEL = '防剧透隔离生效 · 仅启发不给答案';
+export type DrawerFocus = { label: string; currentObject?: CurrentObject };
+type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
+type BridgeMap = Record<string, Readonly<Record<string, unknown>>>;
+type SmBtnProps = {
+  v?: 'text' | 'tonal' | 'filled' | 'danger'; type?: 'button' | 'submit'; disabled?: boolean; title?: string;
+  trailingIcon?: ReactNode; 'aria-pressed'?: boolean; onClick?: () => void; children: ReactNode;
+};
+
+const SmBtn = ({ v = 'text', ...p }: SmBtnProps) => <Button variant={v} size="sm" {...p} />;
+const isCompanionCase = (id: string) => id === 'companion' || id === 'riding';
+function appendCanvasSummary(text: string, states: BridgeMap, maxLen?: number): string | undefined {
+  const summary = formatCanvasStateSummary(states);
+  if (!summary || text.includes(CANVAS_SUMMARY_PREFIX)) return undefined;
+  const combined = `${text}\n${summary}`;
+  return maxLen !== undefined && combined.length > maxLen ? undefined : combined;
+}
+function splitChunk(text: string): string[] {
+  const out: string[] = [];
+  for (let cursor = 0; cursor < text.length; ) {
+    if (text.length - cursor <= EXCERPT_LIMIT) {
+      const rest = text.slice(cursor).trim();
+      if (rest) out.push(rest);
+      break;
+    }
+    const win = text.slice(cursor, cursor + EXCERPT_LIMIT);
+    let cut = 0;
+    for (const sep of SPLIT_SEPS) {
+      const idx = win.lastIndexOf(sep);
+      if (idx >= EXCERPT_LIMIT * 0.55) cut = Math.max(cut, idx + sep.length);
+    }
+    if (cut === 0) cut = (text.codePointAt(cursor + EXCERPT_LIMIT - 1) ?? 0) > 0xffff ? EXCERPT_LIMIT - 1 : EXCERPT_LIMIT;
+    const piece = text.slice(cursor, cursor + cut).trim();
+    if (piece) out.push(piece);
+    cursor += cut;
+  }
+  return out;
+}
+export function materialSections(raw: string): { text: string; label: string }[] {
+  const text = raw.trim();
+  if (!text) return [];
+  if (text.length <= EXCERPT_LIMIT) return [{ text, label: '整份材料' }];
+  const pieces = text.split(/\n\s*\n|(?=\n\s*#{1,6}\s+)/).map(p => p.trim()).filter(Boolean)
+    .flatMap(p => (p.length <= EXCERPT_LIMIT ? [p] : splitChunk(p)));
+  const merged: string[] = [];
+  for (const piece of pieces) {
+    const last = merged.at(-1);
+    if (last && last.length + 2 + piece.length <= 1800) merged[merged.length - 1] = `${last}\n\n${piece}`;
+    else merged.push(piece);
+  }
+  return merged.map((body, i) => {
+    const first = body.split('\n').find(l => l.trim())?.trim() ?? '';
+    const clean = first.replace(/^#{1,6}\s+/, '').replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim();
+    const prefix = i === 0 ? '开头' : `第 ${i + 1} 段`;
+    return { text: body, label: clean ? `${prefix} · ${clean.slice(0, 28)}${clean.length > 28 ? '…' : ''}` : prefix };
+  });
+}
+export function providerDisplayName(settings: Settings | undefined, route: Route | undefined): string | null {
+  const profile = settings?.providers.find(p => p.id === route?.providerId);
+  if (profile?.label.trim()) return profile.label.trim();
+  if (!route) return null;
+  try {
+    const host = new URL(route.baseUrl).hostname.toLowerCase();
+    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host) ? '本机模型' : host.replace(/^www\./, '').split('.')[0] || null;
+  } catch { return null; }
+}
+export const isTurnOnlySession = (input: { source?: unknown; attachment?: unknown; session?: unknown; turn?: unknown }): boolean =>
+  [input.source, input.attachment, input.session, input.turn].some(v => {
+    const o = v as { turnOnly?: boolean; privacyProfile?: string; selection?: { once?: boolean } } | undefined;
+    return Boolean(o?.turnOnly || o?.privacyProfile === 'turn_only' || o?.selection?.once);
+  });
+export const canSteerCompanionTurn = (input: {
+  mode: string; pending: boolean; sessionId?: string | null | undefined; sessionStatus?: string | undefined;
+  currentTurnId?: string | null | undefined; unavailable: boolean; cancelling: boolean; hasRetry: boolean;
+}): boolean => input.mode === 'companion' && input.pending && input.sessionStatus === 'pending' &&
+  Boolean(input.sessionId && input.currentTurnId) && !input.unavailable && !input.cancelling && !input.hasRetry;
+export const resolveSpoilerShield = (route: string, explicit?: SpoilerShieldState): SpoilerShieldState =>
+  explicit ?? (AUTO_SPOILER_ROUTE.test(route) ? { active: true, label: DEFAULT_SPOILER_LABEL } : { active: false });
+export const SpoilerShieldBanner = ({ shield }: { shield?: SpoilerShieldState | undefined }) => (!shield?.active ? null : (
+  <div className="desk-lens-spoiler-bar" role="status" data-spoiler-shield="true">
+    <Icon name="lock" /><span>{shield.label || DEFAULT_SPOILER_LABEL}</span>{shield.reason && <small>{shield.reason}</small>}
+  </div>
+));
+
+const sameRoute = (a: Route | undefined, b: Route | undefined) => a === b || Boolean(
+  a && b && a.providerId === b.providerId && a.model === b.model && a.baseUrl === b.baseUrl && a.accountRevision === b.accountRevision,
+);
+const isValidCurrentObject = (v: unknown): v is CurrentObject =>
+  isRecord(v) && Object.keys(v).length === 3 && (v.kind === 'attempt' || v.kind === 'page') &&
+  isUlid(v.id) && typeof v.rev === 'number' && Number.isSafeInteger(v.rev) && v.rev > 0;
+function focusFromRecord(r: FocusableRecord): DrawerFocus {
+  const kind = r.category === 'attempt' || r.kind === 'attempt' ? 'attempt' : teachingPage(r) ? 'page' : null;
+  return kind && Number.isSafeInteger(r.rev) && r.rev > 0
+    ? { label: r.title, currentObject: { kind, id: r.id, rev: r.rev } } : { label: r.title };
+}
+async function copySource(text: string, message: string) {
+  let ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+  if (!ok && typeof document !== 'undefined') {
+    const el = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+    el.style.cssText = 'position:fixed;opacity:0';
+    document.body.append(el);
+    el.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    el.remove();
+  }
+  showUndoToast(ok
+    ? { phase: 'success', message, durationMs: 3000 }
+    : { phase: 'error', message: '无法写入剪贴板，请手动选中复制。', durationMs: 3500 });
+}
+const EmptySlot = ({ title, description }: { title: string; description: string }) => (
+  <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>
+);
+
+const CoreTurnItem = memo(function CoreTurnItem(p: {
+  variant: 'page' | 'drawer'; turn: Turn; sessionId?: string | undefined; materialId?: string | undefined;
+  turnOnly?: boolean | undefined; mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot;
+  reload: () => void; discuss?: ((q: string, a: string) => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
+}) {
+  const footer = p.variant === 'page' && !isCarePauseTurn(p.turn) && p.turn.message?.trim() ? (
+    <div className="companion-footnote-line">
+      <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(p.turn.message!), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
+    </div>
+  ) : undefined;
+  return (
+    <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
+      <ReadReply.Provider value={p.variant === 'page'}>
+        <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} materialId={p.materialId} mounts={p.mounts}
+          applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate} footer={footer} />
+        {p.variant === 'page' && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
+          <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
+        )}
+      </ReadReply.Provider>
+    </ReadAloudPurposeContext.Provider>
+  );
+});
+
+export interface CompanionCorePaneProps {
+  mode: 'page' | 'lens'; active?: boolean | undefined; caseId?: string | undefined; initial?: Session | undefined;
+  settings: Settings | undefined; source?: Material | undefined; prepare?: boolean | undefined; entry?: CurrentObject | undefined;
+  quote?: string | undefined; attachment?: StudyAttachment | undefined; onClearQuote?: (() => void) | undefined;
+  activeFocus?: DrawerFocus | undefined; onOpenSettings?: (() => void) | undefined; onNavigate?: ((href: string) => void) | undefined;
+  onSessionCreated?: ((sessionId: string) => void) | undefined; onReloadChats?: (() => void) | undefined;
+}
+
+export function CompanionCorePane({
+  mode, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
+  quote = '', attachment, onClearQuote, activeFocus, onOpenSettings, onNavigate, onSessionCreated, onReloadChats,
+}: CompanionCorePaneProps) {
+  const isPage = mode === 'page';
+  const variant = isPage ? 'page' : 'drawer';
+  const chat = useConversation(caseId, active, initial, false);
+  const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
+  const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
+  const task = preparing ? 'preparation' : 'companion';
+  const [routeState, setRouteState] = useState<{ route?: Route | undefined; reviewing: boolean; loading: boolean; error: string }>({
+    reviewing: false, loading: false, error: '',
+  });
+  const patchRoute = (p: Partial<typeof routeState>) => setRouteState(prev => ({ ...prev, ...p }));
+  useEffect(() => {
+    if (allSettings) setRouteState(prev => (prev.route ? prev : { ...prev, route: chatRoute(allSettings, task) }));
+  }, [allSettings, task]);
+
+  async function reviewNewRoute() {
+    patchRoute({ loading: true, error: '' });
+    try {
+      const next = chatRoute(await api<Settings>('/settings'), task);
+      if (!next || ((source || chat.accountConflict) && !next.accountRevision)) throw new Error();
+      setRouteState({ route: next, reviewing: true, loading: false, error: '' });
+    } catch { patchRoute({ loading: false, error: '暂时读不到当前模型配置，请打开学习设置确认后再试。' }); }
+  }
+
+  const shared = session?.attachment ?? initial?.attachment;
+  const isTurnOnly = isTurnOnlySession({ source, attachment: attachment ?? shared, session: session ?? initial });
+  const permitted = useMemo(() => (
+    isTurnOnly ? [] : (allSettings?.mcpServers ?? [])
+      .filter(s => s.enabled && s.allowedTools.length).map(({ id, url, allowedTools }) => ({ id, url, allowedTools }))
+  ), [allSettings?.mcpServers, isTurnOnly]);
+  const [steer, setSteer] = useState<{ draft: string; sending: boolean; error: string; list: { id: string; text: string }[] }>({
+    draft: '', sending: false, error: '', list: [],
+  });
+  const patchSteer = (p: Partial<typeof steer>) => setSteer(prev => ({ ...prev, ...p }));
+  const [openingRecord, setOpeningRecord] = useState(entry);
+  const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
+  const [keepForTurn, setKeepForTurn] = useState<string>();
+  const lastRecord = recordFromSession(session?.currentObject);
+  const choiceKey = lastRecord && `${session?.currentTurnId ?? ''}:${lastRecord.kind}:${lastRecord.id}:${lastRecord.rev}`;
+  const displayedRecord = sessionId ? lastRecord : openingRecord;
+  const selectedRecord = !sessionId || (choiceKey && choiceKey === keepForTurn) ? displayedRecord : undefined;
+  const openingKey = isPage
+    ? `free-chat:${source ? `${source.id}:${prepare}` : openingRecord ? `${openingRecord.kind}:${openingRecord.id}` : caseId}`
+    : `draft:drawer:${initial?.id ?? 'new'}`;
+  const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
+  const [opening, setOpening] = useState(() => {
+    const saved = remembered(draftKey);
+    if (saved !== null) return saved;
+    if (!isPage) return '';
+    if (prepare) return '请结合这段材料准备一份短讲义和可以自测的练习题。';
+    return typeof location !== 'undefined' && new URLSearchParams(location.search).has('review')
+      ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。' : '';
+  });
+  const sections = useMemo(() => materialSections(source?.text ?? ''), [source?.text]);
+  const [excerptIndex, setExcerptIndex] = useState(0);
+  const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
+  const excerpt = sections[activeExcerptIndex];
+  const excerptValid = !source || Boolean(excerpt?.text);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const lastId = useRef<string | undefined>(initial?.id);
+  const pending = busy || session?.status === 'pending';
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(
+    isPage
+      ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
+      : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] },
+  );
+
+  useEffect(() => {
+    if (!sessionId || sessionId === lastId.current) return;
+    lastId.current = sessionId;
+    remember(openingKey, null);
+    onSessionCreated?.(sessionId);
+    onReloadChats?.();
+  }, [sessionId, openingKey, onSessionCreated, onReloadChats]);
+  useEffect(() => {
+    if (!isPage || !sessionId || session?.status !== 'ready' || (session.turns.length ?? 0) !== 1) return;
+    const timer = window.setTimeout(() => onReloadChats?.(), 2600);
+    return () => window.clearTimeout(timer);
+  }, [isPage, sessionId, session?.status, session?.turns.length, onReloadChats]);
+  useEffect(() => setExcerptIndex(0), [source?.id]);
+
+  const unavailable = session?.status === 'failed' || session?.status === 'unknown' || chat.invalidated;
+  const rawDraft = sessionId ? chat.draft : opening;
+  const teaching = caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
+  const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
+  const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
+  const allowBg = (caseId === 'companion' && !isTurnOnly && !teaching) || undefined;
+  const edit = useCallback((text: string) => {
+    if (sessionId) chat.editDraft(text);
+    else {
+      setOpening(text);
+      remember(draftKey, text || null);
+    }
+  }, [sessionId, chat.editDraft, draftKey]);
+  const editText = useCallback(
+    (text: string) => edit((teaching ? teachCompanionMarker : '') + text.slice(0, maxLength)),
+    [edit, teaching, maxLength],
+  );
+  const bodyWithItems = pickedItems.length > 0 ? formatStudyObjectCompanionContext(pickedItems, value) : value;
+  const composedPayload = (teaching ? teachCompanionMarker : '') + [quote, bodyWithItems].filter(Boolean).join('\n\n');
+  const messageTooLong = composedPayload.length > 4000;
+  const canSendContent = attachment ? Boolean(value.trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote);
+  const { route, reviewing: reviewingRoute, loading: loadingRoute, error: routeError } = routeState;
+  const routeUnavailable = !route || (Boolean(source || shared) && !route.accountRevision);
+  const routeChanged = useMemo(() => Boolean(allSettings && !sameRoute(route, chatRoute(allSettings, task))), [allSettings, route, task]);
+  const sendBlocked = routeUnavailable || loadingRoute || (chat.accountConflict && !reviewingRoute);
+  const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
+  const bridgeStatesRef = useRef<BridgeMap>({});
+  const turnArtifactCallbacks = useMemo<TurnArtifactCallbacks>(() => ({
+    onPivotAction(prompt) {
+      const text = prompt.trim();
+      if (!text || pending || unavailable || Boolean(chat.retryOperation)) return;
+      editText(appendCanvasSummary(text, bridgeStatesRef.current) ?? text);
+      textarea.current?.focus();
+    },
+    onBridgeStateChange(mountId, patch) {
+      bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch };
+    },
+  }), [pending, unavailable, chat.retryOperation, editText]);
+
+  useEffect(() => {
+    if (session?.status !== 'pending') setSteer(prev => (prev.list.length || prev.error ? { ...prev, list: [], error: '' } : prev));
+  }, [session?.status, session?.currentTurnId]);
+
+  const canSteer = canSteerCompanionTurn({
+    mode: caseId, pending, sessionId, sessionStatus: session?.status, currentTurnId: session?.currentTurnId,
+    unavailable, cancelling: chat.cancelling, hasRetry: Boolean(chat.retryOperation),
+  });
+
+  async function submitSteer() {
+    const text = steer.draft.trim();
+    if (!canSteer || steer.sending || !text || text.length > 4000 || !sessionId || !session?.currentTurnId) return;
+    patchSteer({ sending: true, error: '' });
+    const reqId = requestId();
+    try {
+      await api<Session>(`${sessionPath(sessionId)}/answers`, {
+        method: 'POST',
+        body: {
+          parentId: session.currentTurnId, answer: text, requestId: reqId,
+          route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg,
+        },
+      });
+      setSteer(prev => ({ ...prev, draft: '', sending: false, list: [...prev.list, { id: reqId, text }] }));
+      pinToBottom();
+    } catch (error) {
+      patchSteer({ sending: false, error: formatLearnerError(error, '中途插话暂时未送达，内容已保留，可重试。') });
+    }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (canSteer) return void submitSteer();
+    if (pending || sendBlocked || unavailable || !canSendContent || messageTooLong ||
+      chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
+    pinToBottom();
+    const fallbackObj = extractSingleCurrentObject(pickedItems);
+    const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? fallbackObj);
+    let ok = false;
+    if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route);
+    else if (sessionId) {
+      const hasExtra = pickedItems.length > 0 || Boolean(quote);
+      const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000)
+        ?? (hasExtra ? composedPayload : undefined);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override);
+    } else if (excerptValid) {
+      const att: StudyAttachment | undefined = source
+        ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
+      ok = await chat.start(composedPayload, att, permitted, route, effectiveRecord, allowBg);
+    }
+    if (ok) {
+      bridgeStatesRef.current = {};
+      if (!sessionId) {
+        setOpening('');
+        remember(draftKey, null);
+      }
+      if (pickedItems.length > 0) setPickedItems([]);
+      if (quote || attachment) onClearQuote?.();
+    }
+    patchRoute({ reviewing: false });
+  }
+
+  const turns = session?.turns ?? [];
+  const pendingMounts =
+    session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
+  const toolbarLocked = pending || unavailable || Boolean(chat.retryOperation);
+  const inputLocked = (pending && !canSteer) || unavailable || Boolean(chat.retryOperation) || (!isPage && !route);
+  const activeValue = canSteer ? steer.draft : value;
+  const activeEdit = (text: string) => (canSteer ? patchSteer({ draft: text.slice(0, 4000) }) : editText(text));
+  const ridingPack = isPage && caseId === 'riding' ? findBuiltinPack('riding', 'lesson') : undefined;
+  const stopBtn = (
+    <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'} disabled={chat.cancelling}
+      onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>
+  );
+  const sendControl = canSteer ? (
+    <div className="companion-steer-actions">
+      <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />}
+        disabled={steer.sending || !steer.draft.trim() || steer.draft.length > 4000}>{steer.sending ? '发送中…' : '插话'}</SmBtn>
+      {stopBtn}
+    </div>
+  ) : pending && sessionId ? stopBtn : (
+    <Button type="submit" variant="filled" size={isPage ? undefined : 'sm'} title="发送（⌘ / Ctrl + Enter）"
+      trailingIcon={<Icon name="send" />}
+      disabled={sendBlocked || (!sessionId && !excerptValid) || !canSendContent || messageTooLong ||
+        inputLocked || chat.refreshingConflict || chat.outdatedDraft}>{reviewingRoute ? '确认发送' : '发送'}</Button>
+  );
+
+  const threadContent = <>
+    {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
+    {isPage && source && !sessionId && (
+      <SurfaceCard tone="low" pad="compact" className="source-focus">
+        <div className="material-focus-heading">
+          <div><h2>{prepare ? '从材料备课' : '带着材料提问'}</h2><a href={materialPath(source.id)}>{source.title}</a></div>
+          {excerpt && <Chip tone="sage">{sections.length > 1 ? `第 ${activeExcerptIndex + 1} 段` : '整份材料'}</Chip>}
+        </div>
+        {sections.length > 1 ? (
+          <label className="field material-focus-picker">
+            <span>想重点讨论哪一段？</span>
+            <select value={activeExcerptIndex} disabled={busy || Boolean(chat.retryOperation)}
+              onChange={e => setExcerptIndex(Number(e.currentTarget.value))}>
+              {sections.map((s, i) => <option key={s.label + i} value={i}>{s.label}</option>)}
+            </select>
+            <small>默认带上开头一段，可以换成更贴近你问题的部分。</small>
+          </label>
+        ) : <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>}
+        {excerpt && <Disclosure className="material-focus-preview" variant="inline" summary="看看将一起发送的摘录">
+          <p>{excerpt.text}</p></Disclosure>}
+        <p className="field-help">摘录会发送给{providerDisplayName(allSettings, route) ?? '所选模型'}并保存在这次对话中。</p>
+      </SurfaceCard>
+    )}
+    {ridingPack && <a className="context-tag" href={builtinPackPath(ridingPack)}><Icon name="book" /> 正在讨论《同一趟骑行，两块码表》</a>}
+    {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型"
+      description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
+      action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
+      offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
+    {!source && !turns.length && !pending && !unavailable && !interruptedReply && (isPage ? (
+      <div className="chat-welcome">
+        <Mark /><h2>{caseId === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2>
+        <p>{caseId === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p>
+      </div>
+    ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
+    {Boolean(turns.length || pending || interruptedReply) && (
+      <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
+        <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'}>
+          {turns.map((turn, i) => (
+            <CoreTurnItem key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id} materialId={shared?.id}
+              turnOnly={isTurnOnly} mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
+              applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
+              discuss={isPage && !pending && !unavailable ? (q, a) => {
+                chat.editDraft(`题目：${q}\n我的回答：${a}\n请根据我的回答指出下一步。`);
+                textarea.current?.focus();
+              } : undefined} />
+          ))}
+          {pending && <PendingThreadTurn variant={variant} chat={chat}
+            progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')}
+            pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate} />}
+          {!pending && interruptedReply && (
+            <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}>
+              <article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
+                <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={<>
+                  <SmBtn type="button" onClick={() => void copySource(interruptedReply, '已复制已生成内容')}>复制已生成</SmBtn>
+                  <SmBtn type="button" onClick={chat.retry}>重试</SmBtn>
+                </>}>连接中断，已保留已生成内容</Banner>
+                <Message text={interruptedReply} onNavigate={onNavigate} />
+              </article>
+            </li>
+          )}
+        </ol>
+      </TurnArtifactInteractionContext.Provider>
+    )}
+    {!pending && session?.pendingAnswer && <div className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></div>}
+    <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
+    <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
+      {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'} detail={session?.error}
+        onResend={chat.retry} resendLabel="重新发送" onOpenPrivacy={onNavigate ? () => onNavigate('/me?section=privacy') : undefined} />}
+      {chat.problem && (
+        <Banner tone="danger" action={chat.retryOperation || chat.problem.source === 'read'
+          ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined}>{chat.problem.message}</Banner>
+      )}
+      {(chat.outdatedDraft || chat.conflict) && (
+        <Banner tone="amber" action={<SmBtn onClick={() => chat.editDraft(chat.draft)}>用于当前问题</SmBtn>}>问题已经更新。</Banner>
+      )}
+    </div>
+  </>;
+  const dangerBanners = [routeError, steer.error, !canSteer && messageTooLong ? '问题超出长度上限，请缩短后发送。' : ''].filter(Boolean);
+  const composerForm = (
+    <form className={isPage ? 'chat-composer' : 'companion-drawer-composer'} onSubmit={e => void submit(e)}>
+      {(quote || attachment) && (
+        <div className="companion-quote-chip">
+          <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{attachment && route && (
+            <small> · 接收方 {URL.canParse(route.baseUrl) ? new URL(route.baseUrl).host : route.providerId} / {route.model}</small>
+          )}</span>
+          {onClearQuote && <IconButton label="移除引用" size="sm" onClick={onClearQuote}><Icon name="close" /></IconButton>}
+        </div>
+      )}
+      {isPage && displayedRecord && (
+        <div className="companion-record-bar">
+          <span>{sessionId ? '关联记录：' : '本次关联：'}{recordLabel(displayedRecord)}</span>
+          {sessionId ? <label>
+            <input type="checkbox" disabled={toolbarLocked} checked={Boolean(selectedRecord)}
+              onChange={e => setKeepForTurn(e.target.checked ? choiceKey : undefined)} />下轮继续带上
+          </label> : <SmBtn onClick={() => {
+            remember(openingKey, null);
+            remember(`free-chat:${caseId}`, opening);
+            setOpeningRecord(undefined);
+            history.replaceState(null, '', '/companion');
+          }}>解除关联</SmBtn>}
+        </div>
+      )}
+      {chat.accountConflict && <Banner tone="amber">模型配置刚刚改过，草稿已保留，确认后用新模型继续。{isPage && sessionId && (
+        <> <a href={shared ? `/companion?material=${encodeURIComponent(shared.id)}${preparing ? '&mode=prepare' : ''}` : '/companion'}
+          target="_blank" rel="noreferrer">在新对话中确认</a></>
+      )}</Banner>}
+      {isPage && routeUnavailable && (
+        <Banner tone="info" action={!route ? <Button variant="text" size="sm"
+          {...(onOpenSettings ? { onClick: onOpenSettings } : { href: '/me?section=models' })}>打开学习设置</Button> : undefined}>
+          {!route ? '还没有连接模型，先在学习设置里选一个即可开始对话。' : '模型配置刚刚改过，确认后用新模型继续。'}</Banner>
+      )}
+      {isPage && !sessionId && !pending && !chat.retryOperation && !reviewingRoute && route &&
+        (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged) && (
+          <SmBtn disabled={loadingRoute} onClick={() => void reviewNewRoute()}>确认后用新模型继续</SmBtn>
+        )}
+      {dangerBanners.map((msg, i) => <Banner key={i} tone="danger">{msg}</Banner>)}
+      {isTurnOnly && <div className="companion-privacy-bar" role="status">
+        <Chip tone="amber">🔒 仅本轮隐私模式</Chip><span>本轮不会带入外部工具或写入后台整理。</span></div>}
+      <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
+        {!isTurnOnly && !attachment && <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems}
+          disabled={toolbarLocked || !route} title="选要带给同伴的学习项"
+          label={pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项'} />}
+        {caseId === 'companion' && !prepare && !isTurnOnly && !attachment && (
+          <SmBtn type="button" v={teaching ? 'filled' : 'tonal'} disabled={toolbarLocked || !route} aria-pressed={teaching} onClick={() => {
+            edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length));
+            textarea.current?.focus();
+          }}>{teaching ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
+        )}
+      </div>
+      {pickedItems.length > 0 && <StudyObjectChips items={pickedItems} disabled={toolbarLocked}
+        onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />}
+      <textarea
+        ref={textarea} aria-label={canSteer ? '中途插话给同伴' : '给同伴的话'} rows={isPage ? 3 : 2}
+        maxLength={canSteer ? 4000 : maxLength} value={activeValue} disabled={inputLocked}
+        placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…'
+          : !route ? '配置模型后即可直接在这里提问'
+          : pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…'
+          : teaching ? '用自己的话解释原理或方法…' : isPage ? '写给学习同伴…' : '写下卡住的那一步…'}
+        onChange={e => activeEdit(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit();
+        }}
+      />
+      <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)} disabled={inputLocked} send={sendControl} />
+    </form>
+  );
+
+  if (isPage) return <section className="personal-chat" aria-label="学习同伴">{threadContent}{composerForm}</section>;
+  return <>
+    <div ref={scrollRef} className="companion-sheet-scroll">{threadContent}</div>
+    <footer className="m3-sheet-footer">{composerForm}</footer>
+  </>;
+}
+
+export interface CompanionLensSlotProps {
+  open: boolean; route: string; pageLabel: string; settings: Settings | undefined; chats: Resource<ChatLink[]>;
+  onOpenCompanion: (href: string) => void; onOpenSettings: () => void;
+  pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
+}
+
+export function CompanionLensSlot({
+  open, route, pageLabel, settings, chats, onOpenCompanion, onOpenSettings, pendingCitation,
+}: CompanionLensSlotProps) {
+  const [cite, setCite] = useState<{ quote: string; attachment?: StudyAttachment | undefined; seq: number }>({ quote: '', seq: 0 });
+  const [contextTitle, setContextTitle] = useState(pageLabel);
+  const [activeSession, setActiveSession] = useState<Session | undefined>(undefined);
+  const [historyUi, setHistoryUi] = useState({ show: false, loading: false, error: '' });
+  const lastCitationSeq = useRef(0);
+  const [citationFocus, setCitationFocus] = useState<DrawerFocus | null>(null);
+  const [dismissedFocusKey, setDismissedFocusKey] = useState('');
+  const patchHistory = (p: Partial<typeof historyUi>) => setHistoryUi(prev => ({ ...prev, ...p }));
+  const patchCite = (p: Partial<typeof cite>) => setCite(prev => ({ ...prev, ...p }));
+
+  useEffect(() => {
+    if (!open) return;
+    const heading = document.querySelector<HTMLHeadingElement>('#main-content h1, #main-content h2');
+    setContextTitle(heading?.textContent?.trim() || pageLabel);
+  }, [open, route, pageLabel]);
+  useEffect(() => {
+    if (!pendingCitation || pendingCitation.seq === lastCitationSeq.current) return;
+    lastCitationSeq.current = pendingCitation.seq;
+    setDismissedFocusKey('');
+    patchHistory({ show: false });
+    if (pendingCitation.attachment) {
+      setActiveSession(undefined);
+      setCitationFocus({ label: pendingCitation.title });
+      return setCite({ quote: '', attachment: pendingCitation.attachment, seq: pendingCitation.seq });
+    }
+    const topic = pendingCitation.topic?.trim();
+    const excerpt = pendingCitation.text.trim() || pendingCitation.title.trim();
+    const obj = isValidCurrentObject(pendingCitation.currentObject) ? pendingCitation.currentObject : null;
+    const label = pendingCitation.focusLabel?.trim() || pendingCitation.title.trim();
+    setCitationFocus(obj || label ? { label: label || '这条学习记录', ...(obj ? { currentObject: obj } : {}) } : null);
+    patchCite({
+      attachment: undefined,
+      quote: `【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ''}\n${excerpt.slice(0, 800)}`,
+    });
+  }, [pendingCitation]);
+
+  const routeRecordId = RECORD_ROUTE.exec(route)?.[1];
+  const recordRes = useLiveResource<FocusableRecord>({
+    path: routeRecordId ? `/workspace/access/records/${encodeURIComponent(routeRecordId)}` : null, enabled: open && Boolean(routeRecordId),
+  });
+  const routeFocus = useMemo<DrawerFocus | null>(() => {
+    if (routeRecordId) {
+      return recordRes.data?.id === routeRecordId && Number.isSafeInteger(recordRes.data.rev) ? focusFromRecord(recordRes.data) : null;
+    }
+    const label = PAPER_ROUTE.test(route) ? '答题书桌' : SAVED_ROUTE.test(route) ? '这份已保存材料' : null;
+    return label ? { label } : null;
+  }, [routeRecordId, recordRes.data, route]);
+
+  const activeFocus = citationFocus ?? routeFocus;
+  const activeFocusKey = activeFocus?.currentObject
+    ? `obj:${activeFocus.currentObject.kind}:${activeFocus.currentObject.id}:${activeFocus.currentObject.rev}`
+    : activeFocus ? `label:${routeRecordId ?? route}:${activeFocus.label}` : '';
+  const shownFocus = activeFocus && activeFocusKey !== dismissedFocusKey ? activeFocus : null;
+  useEffect(() => setDismissedFocusKey(''), [route]);
+
+  async function openHistory(chatId: string) {
+    patchHistory({ loading: true, error: '' });
+    try {
+      const loaded = await api<Session>(sessionPath(chatId));
+      if (!isCompanionCase(loaded.caseId)) return onOpenCompanion(`/classroom?session=${encodeURIComponent(chatId)}`);
+      patchCite({ attachment: undefined });
+      setActiveSession(loaded);
+      setHistoryUi({ show: false, loading: false, error: '' });
+    } catch { patchHistory({ loading: false, error: '暂时无法读取这段历史对话。' }); }
+  }
+
+  const recentChats = useMemo(() => (chats.data ?? []).filter(i => isCompanionCase(i.caseId)).slice(0, 6), [chats.data]);
+  const focusLabelText = shownFocus ? shownFocus.label : contextTitle;
+  const fullHref = activeSession ? `/companion?session=${encodeURIComponent(activeSession.id)}` : '/companion';
+
+  return (
+    <div className="desk-lens-companion-wrap">
+      <div className="desk-lens-toolbar">
+        <div className="companion-focus-bar">
+          <span className={`drawer-focus-dot${shownFocus?.currentObject ? ' drawer-focus-dot--bound' : ''}`} aria-hidden="true" />
+          <span className="companion-focus-bar-label" title={focusLabelText}>
+            {shownFocus ? `聚焦：${focusLabelText}` : `当前：${focusLabelText}`}
+          </span>
+          {shownFocus && (
+            <IconButton label="取消聚焦" size="sm" onClick={() => setDismissedFocusKey(activeFocusKey)}><Icon name="close" /></IconButton>
+          )}
+        </div>
+        <div className="desk-lens-toolbar-actions">
+          {!SAVED_ROUTE.test(route) && !RECORD_ROUTE.test(route) && !cite.attachment && (
+            <SmBtn v="tonal" onClick={() => {
+              const selection = window.getSelection();
+              if (selection?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
+              const body = (selection?.toString().trim() || contextTitle || pageLabel).slice(0, 800);
+              patchCite({ quote: `【引用当前页面：${pageLabel}】\n${body}` });
+              patchHistory({ show: false });
+            }}>引用</SmBtn>
+          )}
+          {recentChats.length > 0 && (
+            <SmBtn onClick={() => patchHistory({ show: !historyUi.show })}>{historyUi.show ? '返回对话' : '历史'}</SmBtn>
+          )}
+          {activeSession && !historyUi.show && <SmBtn onClick={() => setActiveSession(undefined)}>新对话</SmBtn>}
+          <SmBtn onClick={() => onOpenCompanion(fullHref)}>完整页</SmBtn>
+        </div>
+      </div>
+      {historyUi.show ? (
+        <div className="companion-sheet-scroll">
+          {historyUi.loading && <p className="drawer-hint" role="status">正在读取历史对话…</p>}
+          {historyUi.error && <Banner tone="danger">{historyUi.error}</Banner>}
+          {chats.error && <Banner tone="amber">暂时无法读取最近对话。</Banner>}
+          {recentChats.length > 0 ? (
+            <SegmentedList ariaLabel="最近对话">
+              {recentChats.map(item => (
+                <SegmentedItem key={item.id}>
+                  <button type="button" className="companion-history-btn" onClick={() => void openHistory(item.id)}>
+                    <span>{item.title}</span><Icon name="chevron" />
+                  </button>
+                </SegmentedItem>
+              ))}
+            </SegmentedList>
+          ) : !chats.error ? <CalmEmptyCard compact title="还没有历史对话" description="开始提问后，最近的对话会保存在这里。" /> : null}
+        </div>
+      ) : (
+        <CompanionCorePane
+          key={activeSession?.id ?? `new:${cite.seq}`} mode="lens" active={open} initial={activeSession} settings={settings}
+          quote={cite.quote} attachment={cite.attachment} onClearQuote={() => patchCite({ quote: '', attachment: undefined })}
+          onOpenSettings={onOpenSettings} onReloadChats={chats.reload} onNavigate={onOpenCompanion} activeFocus={shownFocus ?? undefined}
+        />
+      )}
+    </div>
+  );
+}
+
+function BacktraceSlotView({ payload, onNavigate, onAskCompanion, onOpenReference }: {
+  payload?: BacktraceLensPayload | undefined; onNavigate: (href: string) => void;
+  onAskCompanion: (payload: BacktraceLensPayload) => void; onOpenReference?: ((payload: BacktraceLensPayload) => void) | undefined;
+}) {
+  if (!payload) {
+    return <EmptySlot title="双轨溯源槽" description="点击任意错题或概念溯源入口，这里会同步呈现作答错因与教材概念脉络，不打断当前书桌进度。" />;
+  }
+  return (
+    <div className="companion-sheet-scroll"><article className="desk-lens-backtrace">
+      <header className="desk-lens-backtrace-head">
+        <div className="desk-lens-backtrace-chips">
+          <Chip tone="sage">双轨溯源</Chip>{payload.conceptTitle && <Chip tone="neutral">{payload.conceptTitle}</Chip>}
+        </div>
+        <h3>{payload.title}</h3>
+      </header>
+      {(payload.mistakeSummary || payload.anchorText || payload.prompt) && (
+        <section className="desk-lens-backtrace-track" aria-label="错题与作答轨">
+          <strong>作答与错因轨</strong>
+          {payload.prompt && <p className="desk-lens-backtrace-prompt">{payload.prompt}</p>}
+          {payload.mistakeSummary && <p>{payload.mistakeSummary}</p>}
+          {payload.anchorText && <blockquote className="reference-passage">{payload.anchorText}</blockquote>}
+        </section>
+      )}
+      {payload.summary && (
+        <section className="desk-lens-backtrace-track" aria-label="教材与概念轨"><strong>教材与概念轨</strong><p>{payload.summary}</p></section>
+      )}
+      <div className="reference-actions">
+        <SmBtn v="filled" onClick={() => onAskCompanion(payload)}>带着溯源问同伴</SmBtn>
+        {payload.conceptId && <SmBtn v="tonal"
+          onClick={() => onNavigate(`/materials?concept=${encodeURIComponent(payload.conceptId!)}`)}>跳至教材概念 ↗</SmBtn>}
+        {payload.conceptId && onOpenReference && <SmBtn onClick={() => onOpenReference(payload)}>在参考槽预览</SmBtn>}
+        {payload.paperId && <SmBtn onClick={() => onNavigate(`/papers/${encodeURIComponent(payload.paperId!)}`)}>打开原卷</SmBtn>}
+      </div>
+    </article></div>
+  );
+}
+
+export type UnifiedDeskLensProps = Omit<CompanionLensSlotProps, 'onOpenCompanion'> & {
+  slot: DeskLensSlot; onSlotChange: (slot: DeskLensSlot) => void; onClose: () => void; onNavigate: (href: string) => void;
+  referenceRequest?: ReferenceRequest | undefined; onNavigateOriginal: (href: string, returnToReading: () => void) => void;
+  onReturnNavigate: (href: string) => void; backtrace?: BacktraceLensPayload | undefined;
+  onAskFromBacktrace: (payload: BacktraceLensPayload) => void;
+  onInspectBacktraceReference?: ((payload: BacktraceLensPayload) => void) | undefined;
+  spoilerShield?: SpoilerShieldState | undefined;
+};
+
+export function UnifiedDeskLens({
+  open, slot, onSlotChange, onClose, route, pageLabel, settings, chats, onNavigate, onOpenSettings,
+  pendingCitation, referenceRequest, onNavigateOriginal, onReturnNavigate, backtrace,
+  onAskFromBacktrace, onInspectBacktraceReference, spoilerShield,
+}: UnifiedDeskLensProps) {
+  const effectiveShield = resolveSpoilerShield(route, spoilerShield);
+  const panels: Record<DeskLensSlot, ReactNode> = {
+    companion: <CompanionLensSlot open={open} route={route} pageLabel={pageLabel} settings={settings} chats={chats}
+      onOpenCompanion={onNavigate} onOpenSettings={onOpenSettings} pendingCitation={pendingCitation} />,
+    reference: referenceRequest ? (
+      <EmbeddedDialogContext.Provider value={true}>
+        <ReferenceWorkslot open={open} request={referenceRequest} onClose={onClose} onNavigate={onNavigate}
+          onNavigateOriginal={onNavigateOriginal} onReturnNavigate={onReturnNavigate} />
+      </EmbeddedDialogContext.Provider>
+    ) : <EmptySlot title="参考材料槽" description="点击正文引文、教材注脚或先修对读，材料会固定显示在这里，不打断当前学习。" />,
+    backtrace: <BacktraceSlotView payload={backtrace} onNavigate={onNavigate} onAskCompanion={onAskFromBacktrace}
+      onOpenReference={onInspectBacktraceReference} />,
+  };
+  return (
+    <DialogHost open={open} variant="side" dockable onClose={onClose} showScrim={false} dataSpoilerShield={effectiveShield.active}
+      className="desk-lens-sheet companion-sheet" title="桌面透镜" ariaLabel="桌面透镜" stickySubbar={
+        <div className="desk-lens-subbar">
+          <div className="desk-lens-tabs" role="tablist" aria-label="桌面透镜工作槽">
+            {LENS_TABS.map(tab => (
+              <button key={tab.id} type="button" role="tab" className="desk-lens-tab" aria-selected={slot === tab.id}
+                data-active={slot === tab.id ? 'true' : undefined} onClick={() => onSlotChange(tab.id)}>{tab.label}</button>
+            ))}
+          </div>
+          <SpoilerShieldBanner shield={effectiveShield} />
+        </div>
+      }>
+      {LENS_TABS.map(tab => (
+        <div key={tab.id} className="desk-lens-slot" role="tabpanel" aria-label={tab.label} hidden={slot !== tab.id}>{panels[tab.id]}</div>
+      ))}
+    </DialogHost>
+  );
+}

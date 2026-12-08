@@ -3,38 +3,28 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declarationOf, type ModuleDefinition } from './declarations/define.ts';
 
-export type LoadedModule = {
-  readonly definition: ModuleDefinition;
-  readonly facts: ReadonlyMap<string, Record<string, unknown>>;
-  readonly slots: ReadonlyMap<string, Record<string, unknown>>;
-  readonly commands: ReadonlyMap<string, Record<string, unknown>>;
-  readonly derivers: ReadonlyMap<string, Record<string, unknown>>;
-};
+export type LoadedModule = Readonly<{
+  definition: ModuleDefinition; facts: ReadonlyMap<string, Record<string, unknown>>;
+  slots: ReadonlyMap<string, Record<string, unknown>>; commands: ReadonlyMap<string, Record<string, unknown>>;
+  derivers: ReadonlyMap<string, Record<string, unknown>>;
+}>;
 export type ImportModuleFile = (filename: string) => Promise<unknown>;
-
 const importFile = (filename: string): Promise<unknown> => import(pathToFileURL(filename).href);
 
 function defaultExport(exports: unknown, filename: string): unknown {
   if (typeof exports !== 'object' || exports === null || !('default' in exports)) {
     throw new Error(`${filename} must have one default declaration export`);
   }
-  if (Object.keys(exports).some(key => key !== 'default')) {
-    throw new Error(`${filename} must not export named declarations`);
-  }
+  if (Object.keys(exports).some(key => key !== 'default')) throw new Error(`${filename} must not export named declarations`);
   return exports.default;
 }
-
 async function declarations(directory: string, kind: 'fact' | 'slot' | 'command' | 'deriver', importModule: ImportModuleFile) {
   let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch (error) {
+  try { entries = await readdir(directory, { withFileTypes: true }); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const files = entries
-    .filter(e => e.isFile() && e.name.endsWith('.ts') && !e.name.endsWith('.test.ts'))
-    .map(e => e.name).sort();
+  const files = entries.filter(e => e.isFile() && e.name.endsWith('.ts') && !e.name.endsWith('.test.ts')).map(e => e.name).sort();
   const loaded: Record<string, unknown>[] = [];
   for (const file of files) {
     const filename = path.join(directory, file);
@@ -42,7 +32,6 @@ async function declarations(directory: string, kind: 'fact' | 'slot' | 'command'
   }
   return loaded;
 }
-
 function index(items: Record<string, unknown>[], label: string) {
   const result = new Map<string, Record<string, unknown>>();
   for (const declaration of items) {
@@ -53,26 +42,20 @@ function index(items: Record<string, unknown>[], label: string) {
   }
   return result;
 }
-
 export async function loadModuleDirectory(directory: string, importModule: ImportModuleFile = importFile): Promise<LoadedModule> {
   const moduleFile = path.join(directory, 'module.ts');
   const definition = declarationOf(defaultExport(await importModule(moduleFile), moduleFile), 'module') as unknown as ModuleDefinition;
-  const [facts, slots, commands, derivers] = await Promise.all([
-    declarations(path.join(directory, 'facts'), 'fact', importModule),
-    declarations(path.join(directory, 'slots'), 'slot', importModule),
-    declarations(path.join(directory, 'commands'), 'command', importModule),
-    declarations(path.join(directory, 'derivers'), 'deriver', importModule),
-  ]);
+  const [facts, slots, commands, derivers] = await Promise.all(
+    (['facts', 'slots', 'commands', 'derivers'] as const).map(dir =>
+      declarations(path.join(directory, dir), dir.slice(0, -1) as 'fact' | 'slot' | 'command' | 'deriver', importModule)),
+  ) as [Record<string, unknown>[], Record<string, unknown>[], Record<string, unknown>[], Record<string, unknown>[]];
   for (const deriver of derivers) {
     if (typeof deriver.slot !== 'string' || !slots.some(candidate => candidate.type === deriver.slot)) {
       throw new Error(`Deriver ${String(deriver.name)} references an undeclared slot`);
     }
   }
   return {
-    definition,
-    facts: index(facts, 'fact type'),
-    slots: index(slots, 'slot type'),
-    commands: index(commands, 'command type'),
-    derivers: index(derivers, 'deriver name'),
+    definition, facts: index(facts, 'fact type'), slots: index(slots, 'slot type'),
+    commands: index(commands, 'command type'), derivers: index(derivers, 'deriver name'),
   };
 }

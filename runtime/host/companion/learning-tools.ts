@@ -1,52 +1,44 @@
 import { queryLearnerModel } from '../../../executors/memory-engine/dialectic.ts';
 import {
-  executeExternalSourceRead,
-  externalSourceReadDefinition,
-  externalSourceReadToolName,
-  externalSourceReadWriteKeys,
+  executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys,
 } from '../../../executors/teaching/external-source-read-tool.ts';
 import {
-  adaptWorkspaceResult,
-  learningHostDefinitions,
-  learningToolFallback,
-  toolFailure,
-  workspaceToolAliases,
-  type LearningTools,
-  type PersistedCalcArtifact,
+  adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure, workspaceToolAliases,
+  type LearningTools, type PersistedCalcArtifact,
 } from '../../../executors/teaching/learning-tools.ts';
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '../../../executors/teaching/question-read-receipts.ts';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
 import { parseManifest } from '../../../kernel/src/derivations/manifest.ts';
 import { revalidateManifest } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  isFactUnavailable,
-  readLearnerClock,
-  type Db,
-  type FactSnapshot,
-  type Json,
-  type ReadTransaction,
+  commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
+import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { memoryRetrieveQuery } from '../../../modules/companion/belief.ts';
 import { ClaimInputError } from '../../../modules/companion/claim.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '../../../modules/companion/recall-packet.ts';
-import { retrieveStudioContext } from './studio-retrieval.ts';
+import saveRule from '../../../modules/plan/commands/save-rule.ts';
+import { planRule } from '../../../modules/plan/rules.ts';
+import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '../../../modules/plan/school-copilot.ts';
+import { extractTodaySignalsFromC5 } from '../../../modules/plan/today-c5-signals.ts';
 import {
-  enrichMountArgsWithCalcBindings,
-  persistTurnCalcArtifacts,
-  resolveSavePageWithCalcArtifacts,
+  enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';
+import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
-import { purpose, studioHost, studioLearner, toWitness } from '../core/identity.ts';
+import { purpose, stableId, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
+import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
+import { listMemoryHolds } from '../research/research-reads.ts';
 import { readLearningSdk } from './learning-sdk.ts';
+import { retrieveStudioContext } from './studio-retrieval.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
@@ -66,16 +58,10 @@ function canonicalWriteRef(value: unknown): string | undefined {
 }
 
 export function openLearningTools(options: {
-  db: Db;
-  turn: string;
-  manageBeliefs: boolean;
-  methodTemplates?: boolean;
-  workspace: ReturnType<typeof openWorkspaceTools>;
-  maySend: WorkspaceSourceRecipient;
-  authorize(tx: ReadTransaction): Promise<void>;
-  authorizeRemote(): Promise<boolean>;
-  track(witness: WorkspaceWitness): void;
-  trackRetention(basis: RetentionBasis): void;
+  db: Db; turn: string; manageBeliefs: boolean; methodTemplates?: boolean;
+  workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
+  authorize(tx: ReadTransaction): Promise<void>; authorizeRemote(): Promise<boolean>;
+  track(witness: WorkspaceWitness): void; trackRetention(basis: RetentionBasis): void;
   readContext(intent: MemoryIntent, step: number, expand?: RegionPage, query?: string): Promise<ContextBundle | undefined>;
   onDelivered: NonNullable<LearningTools['onDelivered']>;
   saveBelief(args: Record<string, unknown>, step: number): Promise<string>;
@@ -95,17 +81,77 @@ export function openLearningTools(options: {
     confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
       await authorize(tx);
       const manifest = parseManifest({
-        version: 1,
-        learner: tx.learner,
-        purpose,
-        gatherTick: await readLearnerClock(tx),
-        inputs: facts.map(workspaceInput),
+        version: 1, learner: tx.learner, purpose, gatherTick: await readLearnerClock(tx), inputs: facts.map(workspaceInput),
       });
       if ((await revalidateManifest(tx, manifest)).kind !== 'valid' || !(await questionReceiptsCurrent(tx, turn, 'dispatch'))) return false;
       const read = createExternalSourceReader(tx, { purpose, recipient: maySend, check });
       for (const witness of facts) await read.reopen({ ...workspaceInput(witness), type: witness.type });
       return verifyRetentionBases(tx, retention, maySend);
     });
+
+  async function commitPlanRule(
+    prefix: string, step: number,
+    build: (tx: ReadTransaction) => Promise<{ data: unknown; payload: Record<string, unknown> }>,
+  ) {
+    const host = studioHost(db);
+    const cmdId = commandId(stableId(prefix, turn, String(step)));
+    const id = factId(stableId('plan-rule', cmdId));
+    return host.lockedCommand([await studioModule('plan')], createStudioCommandHooks(), async (tx, handle) => {
+      await authorize(tx);
+      const { data, payload } = await build(tx);
+      const input = saveRule.schema.parse({ id, expectedRev: null, data });
+      const written = (await host.runCommand(handle, { id: cmdId, type: saveRule.type, purpose: 'storage', input })).wrote[0]!;
+      return { ok: true as const, data: { status: 'saved', ruleId: written.id, rev: written.rev, undo_token: cmdId, ...payload } };
+    });
+  }
+
+  async function executeSchoolCopilot(
+    action: 'reconcile_schoolwork' | 'report_overload', work: Record<string, unknown>, step: number,
+  ) {
+    const now = new Date().toISOString();
+    const defaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo';
+    const timeZone = typeof work.timeZone === 'string' && work.timeZone.trim() ? work.timeZone.trim() : defaultZone;
+    const retry = { tool: 'manage_activity', args: { action } };
+    let fallbackDay: string;
+    try {
+      fallbackDay = todaySettings(new URLSearchParams({ timeZone }), now).dayOf(now);
+    } catch {
+      return toolFailure('invalid_args', '时区格式无效，请传合法的 IANA 时区。', retry, 'timeZone');
+    }
+    if (action === 'reconcile_schoolwork') {
+      let parsed: ReturnType<typeof parseHomeworkTriageInput>;
+      try {
+        parsed = parseHomeworkTriageInput(work, fallbackDay);
+        planRule(buildHomeworkTriage(parsed).writeOffRule);
+      } catch (error) {
+        return toolFailure('invalid_args', error instanceof Error ? error.message : '校内作业参数无效。', retry, 'topic');
+      }
+      return commitPlanRule('companion-schoolwork', step, async tx => {
+        const assembled = await createLearnerContextAssembler(tx).assemble({
+          surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'],
+          recipientCheck: async fact => maySend(fact), now, timeZone,
+        });
+        const { topic, writeOffRule, writeOffSummary, unstuckTrigger } = buildHomeworkTriage({
+          ...parsed, mistakeCrystals: extractTodaySignalsFromC5(assembled).mistakeCrystals,
+        });
+        const { date, minutes } = writeOffRule;
+        return { data: writeOffRule, payload: { topic, date, minutes, writeOffSummary, unstuckTrigger } };
+      });
+    }
+    const sentence = typeof work.sentence === 'string' ? work.sentence : typeof work.note === 'string' ? work.note : '';
+    const day = typeof work.date === 'string' && work.date.trim() ? work.date.trim() : fallbackDay;
+    let storm: ReturnType<typeof parseStormDeclaration>;
+    try {
+      storm = parseStormDeclaration(sentence, day);
+      planRule(storm.rule);
+    } catch (error) {
+      return toolFailure('invalid_args', error instanceof Error ? error.message : '过载或缺课说明无效。', retry, 'sentence');
+    }
+    const { rule, severity, date, until, note, relievedExtraMinutes, summary } = storm;
+    return commitPlanRule('companion-storm', step, async () => ({
+      data: rule, payload: { severity, date, until, note, relievedExtraMinutes, summary },
+    }));
+  }
 
   return {
     freezeDiscoveredTools: true,
@@ -116,11 +162,7 @@ export function openLearningTools(options: {
       return saved;
     },
     definitions: learningHostDefinitions(
-      options.manageBeliefs,
-      allowedIntents,
-      artifact,
-      externalReadHost && externalSourceReadDefinition,
-      options.methodTemplates,
+      options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates,
     ),
     async execute(name, args, { step, receiveImage, priorRead }) {
       const adapt = (result: string) => adaptWorkspaceResult(result, name);
@@ -146,10 +188,7 @@ export function openLearningTools(options: {
       if (name === 'save_belief') {
         if (options.manageBeliefs && (args.action === 'update' || args.action === 'forget') && args.supersedes === undefined) {
           return toolFailure(
-            'invalid_args',
-            '请先查找要更正或忘记的原条目。',
-            { tool: 'read_context', args: { intent: 'management' } },
-            'supersedes',
+            'invalid_args', '请先查找要更正或忘记的原条目。', { tool: 'read_context', args: { intent: 'management' } }, 'supersedes',
           );
         }
         return adapt(await options.saveBelief(args, step));
@@ -158,13 +197,16 @@ export function openLearningTools(options: {
         return workspace.saveQuestion?.(args, step) ?? toolFailure('not_found', '当前回合没有题库写入绑定。', learningToolFallback(name));
       if (name === 'manage_activity' || name === 'mount_artifact') {
         const { action, ...work } = args;
+        if (name === 'manage_activity' && (action === 'reconcile_schoolwork' || action === 'report_overload')) {
+          return executeSchoolCopilot(action, work, step);
+        }
         if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact'))
-          return toolFailure('invalid_args', '目前可在当前回合挂载作品。', learningToolFallback(name));
+          return toolFailure(
+            'invalid_args', 'manage_activity 支持 mount_artifact、reconcile_schoolwork 或 report_overload。', learningToolFallback(name),
+          );
         return adapt(
           await workspace.execute(
-            'mount_artifact',
-            enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts),
-            step,
+            'mount_artifact', enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts), step,
           ),
         );
       }
@@ -178,16 +220,12 @@ export function openLearningTools(options: {
           await authorize(tx);
           let out: Awaited<ReturnType<typeof queryLearnerModel>> | undefined;
           await retrieveStudioContext(
-            tx,
-            { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 },
-            maySend,
+            tx, { scene: 'companion_turn', query: question, anchors: [], maxBytes: 4096 }, maySend,
             async (inner, req, driverPorts) => {
               out = await queryLearnerModel(inner, { question: req.query, depth, anchors: req.anchors }, driverPorts);
               return { items: [], graph: { nodeCount: 0, edgeCount: 0, capped: false } };
             },
-            undefined,
-            new Date(),
-            await listMemoryHolds(tx),
+            undefined, new Date(), await listMemoryHolds(tx),
           );
           return out!;
         });
@@ -207,16 +245,12 @@ export function openLearningTools(options: {
         if (args.intent === 'radar') {
           if (args.expand !== undefined)
             return toolFailure(
-              'invalid_args',
-              'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
-              { tool: 'read_context', args: { intent: 'radar' } },
-              'expand',
+              'invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
+              { tool: 'read_context', args: { intent: 'radar' } }, 'expand',
             );
           return adapt(
             await workspace.execute(
-              'read_learner_radar',
-              args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours },
-              step,
+              'read_learner_radar', args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours }, step,
             ),
           );
         }
@@ -266,6 +300,10 @@ export function openLearningTools(options: {
         const intent = typeof args.intent_key === 'string' ? args.intent_key.trim() : '';
         return target ? [`belief:${target}`] : intent ? [`belief:intent:${intent}`] : [];
       }
+      if (name === 'manage_activity') {
+        if (args.action === 'reconcile_schoolwork') return ['plan:rule:schoolwork'];
+        if (args.action === 'report_overload') return ['plan:rule:storm'];
+      }
       const templateId = name === 'save_method_template' && typeof args.templateId === 'string' ? args.templateId.trim() : '';
       return templateId ? [`method:${templateId}`] : [];
     },
@@ -275,12 +313,8 @@ export function openLearningTools(options: {
       const raw = await recordLocalRead(
         db,
         {
-          learner: studioLearner,
-          ownerKind: 'session',
-          ownerId: turn,
-          stepKey: String(step),
-          label: learningPythonReadLabel,
-          input: JSON.parse(canonicalJsonString(request)) as Json,
+          learner: studioLearner, ownerKind: 'session', ownerId: turn, stepKey: String(step),
+          label: learningPythonReadLabel, input: JSON.parse(canonicalJsonString(request)) as Json,
         },
         async tx => {
           const tick = await readLearnerClock(tx);
@@ -288,9 +322,7 @@ export function openLearningTools(options: {
           const retention = new Map<string, RetentionBasis>();
           const negatives = new Set<string>();
           const access = {
-            turn,
-            maySend,
-            known: workspace.knows,
+            turn, maySend, known: workspace.knows,
             trackNegative: (id: string) => negatives.add(id),
             trackRetention: (basis: RetentionBasis) => retention.set(basis.slot.derivationId, basis),
             track: (fact: FactSnapshot, mode?: 'pinned' | 'following') => {
@@ -306,11 +338,8 @@ export function openLearningTools(options: {
             values.push(result.value);
           }
           return JSON.stringify({
-            values,
-            questionExposure: questionExposureReceiptVersion,
-            questionNegatives: [...negatives],
-            witnesses: [...witnesses.values()],
-            ...(retention.size ? { retentionBasis: [...retention.values()] } : {}),
+            values, questionExposure: questionExposureReceiptVersion, questionNegatives: [...negatives],
+            witnesses: [...witnesses.values()], ...(retention.size ? { retentionBasis: [...retention.values()] } : {}),
           });
         },
         authorize,

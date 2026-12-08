@@ -21,12 +21,6 @@ const CHANNEL_DIRECTIVES: Record<LateralIntuitionChannel, string> = {
   life_analogy: '用学习者日常熟悉的体感画面打一个干净贴切的类比，只对齐底层结构，绝不生搬硬套或套回原题数值。',
 };
 
-export const MASTER_TEACHER_CRAFT_SKILL_PROMPT =
-  '名师两大零剧透手艺（严格按需展开，绝不强推）：' +
-  '1）横向换频道直觉翻译：卡壳时提供「极限特例 / 几何画面 / 本人熟悉的生活类比」横轨，适合时调用统一 mount_artifact 画直观图景，' +
-  '严禁剧透本题算式、中间推导或最终答案；从自然对话里静默记住学习者熟悉的类比锚点（零问卷）。' +
-  '2）高手前 30 秒审题雷达：复盘时按需展示「题眼 → 候选起手路 → 最诱人死胡同与撤退信号」，讲清第一步是怎么看出来的。';
-
 export function composeLateralIntuitionPrompt(input: LateralIntuitionPromptInput): string {
   const anchors = (input.intuitionAnchors ?? []).slice(0, 3);
   return [

@@ -1,9 +1,10 @@
-import { readLearnerClock, type FactSnapshot } from '@mangekyo/kernel';
+import { readLearnerClock, readPostgresExtensionSchema, searchFactsLexical, type FactSnapshot } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import { isSourceFactId } from './source-values.ts';
 import { asReadTx, isStorable } from './validation.ts';
 import { legacyWorkspaceKinds, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './views/workspace.ts';
 import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
+import { sourceSearchExcerpt } from './workspace-source-projection.ts';
 import { workspaceEntryKinds, workspaceEntryType, workspaceShareableTypes, workspaceTagLimit, type LearningOverviewWitness } from './workspace-values.ts';
 
 export { workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './views/workspace.ts';
@@ -67,11 +68,8 @@ export const unappliedWorkspaceFilters = (filters: SearchFilters) => [
 ];
 
 export async function trigramFunction(tx: ActivityEvidenceReadScope): Promise<string | undefined> {
-  const { rows: [extension] } = await tx.query<{ schema: string }>(
-    `SELECT n.nspname AS schema FROM pg_catalog.pg_extension e
-     JOIN pg_catalog.pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pg_trgm'`, [],
-  );
-  return extension ? `"${extension.schema.replaceAll('"', '""')}".word_similarity` : undefined;
+  const schema = await readPostgresExtensionSchema(asReadTx(tx), 'pg_trgm');
+  return schema ? `"${schema.replaceAll('"', '""')}".word_similarity` : undefined;
 }
 
 const searchDocument = `concat_ws(' ', r.data->>'title', r.data->>'body', r.data->>'text',
@@ -92,31 +90,17 @@ export function lexicalWorkspaceSql(parameter: number, trigram?: string) {
 export async function lexicalCandidates(
   tx: ActivityEvidenceReadScope, criteria: SearchQuery, purpose: string, excluded: readonly string[], outgoing: readonly string[],
 ) {
-  const trigram = criteria.query ? await trigramFunction(tx) : undefined;
-  const { fts, score } = lexicalWorkspaceSql(7, trigram);
   const native = workspaceEntryKinds.filter(kind => criteria.kinds.includes(kind));
   const types = criteria.kinds.length
-    ? [...criteria.kinds.flatMap(kind => legacyWorkspaceKinds[kind] ?? []), ...(native.length ? [workspaceEntryType] : [])] : workspaceShareableTypes;
-  const { rows } = await tx.query<LexicalCandidate>(
-    `WITH matches AS (
-       SELECT f.learner_id AS learner, f.id, f.type, r.rev, f.access_epoch::text AS "accessEpoch", f.created_tick,
-         CASE WHEN $7='' THEN false ELSE ${fts} END AS fts, CASE WHEN $7='' THEN 0 ELSE ${score} END AS score
-       FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND NOT(f.id=ANY($3::text[]))
-         AND f.retracted_rev IS NULL AND r.kind='value'
-         AND f.purpose && ARRAY[$4,'all']::text[] AND r.purpose && ARRAY[$4,'all']::text[]
-         AND (cardinality($5::text[])=0 OR f.type<>$6 OR r.data->>'kind'=ANY($5))
-         AND (cardinality($8::text[])=0 OR r.data->'tags' ?& $8)
-         AND ($9::text IS NULL OR r.data->'links' ? $9 OR f.id=ANY($10::text[]))
-         AND ($11::timestamptz IS NULL OR CASE
-           WHEN f.type=$12 AND pg_input_is_valid(r.data->>'submittedAt', 'timestamptz') THEN (r.data->>'submittedAt')::timestamptz >= $11
-           WHEN f.type=$13 AND pg_input_is_valid(r.data->>'savedAt', 'timestamptz') THEN (r.data->>'savedAt')::timestamptz >= $11 ELSE false END)
-     )
-     SELECT learner,id,type,rev,"accessEpoch",fts,score>=0.45 AS trgm FROM matches WHERE $7='' OR fts OR score>=0.45
-     ORDER BY fts DESC, score DESC, created_tick DESC, id DESC LIMIT $14`,
-    [tx.learner, types, excluded, purpose, native, workspaceEntryType, criteria.query, criteria.tags, criteria.related ?? null, outgoing, criteria.since, workbookAttemptType, workbookPaperType, candidateLimit + 1],
-  );
-  return { rows, trigramUnavailable: Boolean(criteria.query && !trigram) };
+    ? [...criteria.kinds.flatMap(kind => legacyWorkspaceKinds[kind] ?? []), ...(native.length ? [workspaceEntryType] : [])]
+    : workspaceShareableTypes;
+  return searchFactsLexical(asReadTx(tx), {
+    types, query: criteria.query, purpose, excludedIds: excluded, limit: candidateLimit + 1,
+    ...(native.length ? { entryKindFilter: { type: workspaceEntryType, kinds: native } } : {}),
+    ...(criteria.tags.length ? { tags: criteria.tags } : {}),
+    ...(criteria.related ? { related: { id: criteria.related, outgoingIds: outgoing } } : {}),
+    ...(criteria.since ? { since: { iso: criteria.since, attemptType: workbookAttemptType, paperType: workbookPaperType } } : {}),
+  });
 }
 
 export const candidateKey = (c: WorkspaceCandidate): string => JSON.stringify([c.learner, c.id, c.type, c.rev, c.accessEpoch]);
@@ -156,37 +140,41 @@ export function projectWorkspaceSearchResult<Ref>(
   };
 }
 
+async function shortSha256Hex(value: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+  return Array.from(bytes.slice(0, 12), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function runWorkspaceSearch<Source extends SearchableWorkspaceSource<Source['sourceRef']>, Witness>(
-  tx: ActivityEvidenceReadScope, criteria: SearchQuery,
-  ports: {
-    readonly purpose: string; readonly recipient: string; readonly syntheticIds: readonly string[];
-    readonly resolve: (id: string) => Promise<{ readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[] } | undefined>;
-    readonly track: (witness: Witness) => void;
-    readonly excerpt: (fact: FactSnapshot, content: string | number | null) => string;
-    readonly shortHash: (value: string) => string; readonly pageSize?: number;
-  },
+  tx: ActivityEvidenceReadScope,
+  criteria: SearchQuery,
+  options: { readonly purpose: string; readonly recipient: string; readonly syntheticIds: readonly string[]; readonly pageSize?: number },
+  resolve: (id: string) => Promise<{ readonly source: Source; readonly fact?: FactSnapshot; readonly opened: readonly Witness[] } | undefined>,
   semantic?: WorkspaceCandidateChannel,
 ) {
-  const pageSize = ports.pageSize ?? 8;
+  const pageSize = options.pageSize ?? 8;
   const { cursor, ...query } = criteria;
-  const related = criteria.related ? (await ports.resolve(criteria.related))?.source : undefined;
+  const related = criteria.related ? (await resolve(criteria.related))?.source : undefined;
   if (criteria.related && !related) return;
   const watermarkTick = await readLearnerClock(asReadTx(tx)).catch(() => undefined);
-  const { rows, trigramUnavailable } = await lexicalCandidates(tx, criteria, ports.purpose, ports.syntheticIds, related?.links ?? []);
-  const fingerprint = ports.shortHash(JSON.stringify([tx.learner, ports.purpose, ports.recipient, watermarkTick, query, trigramUnavailable, semantic?.candidates.slice(0, candidateLimit)]));
+  const { rows, trigramUnavailable } = await lexicalCandidates(tx, criteria, options.purpose, options.syntheticIds, related?.links ?? []);
+  const fingerprint = await shortSha256Hex(
+    JSON.stringify([tx.learner, options.purpose, options.recipient, watermarkTick, query, trigramUnavailable, semantic?.candidates.slice(0, candidateLimit)]),
+  );
   const results = [];
+  const witnesses: Witness[] = [];
   const returned = new Set<string>();
   let afterCursor = cursor === undefined;
   let nextCursor: string | undefined;
   let lastCursor: string | undefined;
   for (const { candidate, matched } of fuseWorkspaceCandidates(rows, semantic)) {
     if (returned.has(candidate.id) || candidate.learner !== tx.learner || !isSourceFactId(candidate.id) || !workspaceShareableTypes.includes(candidate.type)) continue;
-    const opened = await ports.resolve(candidate.id);
+    const opened = await resolve(candidate.id);
     if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type || opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
         (criteria.related && !related?.links?.includes(candidate.id) && !opened.source.links?.includes(criteria.related))) continue;
-    const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria, ports.excerpt);
+    const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria, sourceSearchExcerpt);
     if (!result) continue;
-    const position = `${fingerprint}:${ports.shortHash(candidateKey(candidate))}`;
+    const position = `${fingerprint}:${await shortSha256Hex(candidateKey(candidate))}`;
     if (!afterCursor) {
       afterCursor = position === cursor;
       if (afterCursor) returned.add(candidate.id);
@@ -196,14 +184,14 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
       nextCursor = lastCursor;
       break;
     }
-    opened.opened.forEach(ports.track);
+    witnesses.push(...opened.opened);
     results.push({ ...result, matched: [...matched] });
     returned.add(candidate.id);
     lastCursor = position;
   }
   if (!afterCursor) throw new WorkspaceSearchError('查询或记录已变化，请去掉 cursor 重查。', 'cursor', 'basis_stale');
   return {
-    results, ...(nextCursor ? { cursor: nextCursor } : {}), candidateWindow: candidateLimit, unappliedFilters: unappliedWorkspaceFilters(criteria),
+    results, witnesses, ...(nextCursor ? { cursor: nextCursor } : {}), candidateWindow: candidateLimit, unappliedFilters: unappliedWorkspaceFilters(criteria),
     ...(trigramUnavailable ? { retrievalWarnings: ['pg_trgm_unavailable'] } : {}),
   };
 }

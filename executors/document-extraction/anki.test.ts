@@ -5,7 +5,17 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { zstdCompressSync } from 'node:zlib';
 import { expect, it } from 'vitest';
-import { parseVocabImport, VocabImportError, stageVocabStaging, readVocabStaging, sweepVocabStaging } from './anki.ts';
+import {
+  parseVocabImport,
+  readVocabStaging,
+  stageVocabStaging,
+  sweepVocabStaging,
+  vocabApkgFileLimit,
+  VocabImportError,
+  vocabImportMedia,
+  vocabMediaCountLimit,
+} from './anki.ts';
+import { importVocabDeckInput } from '../../modules/content/views/vocab-deck.ts';
 
 const sep = '\x1f';
 function buildSqlite(setup: (db: DatabaseSync) => void): Buffer {
@@ -136,4 +146,75 @@ it('stages real Anki media names by digest and caps imported media', async () =>
   expect((await readVocabStaging(root, token, 'owner')).media.map(item => item.key).sort()).toEqual(['apple.mp3', "don't.mp3", '成语.mp3'].sort());
   expect(readFileSync(join(root, `vocabstage-${token}`, `media-${result.media[0]!.sha256}`)).equals(mp3)).toBe(true);
   rmSync(root, { recursive: true, force: true });
+});
+
+it('maps IELTS/ECDICT fields (Word/UK/Audio/JianMin/WordRoot/LiJu/List), strips HTML/[sound] & passes vocabDeck validation', () => {
+  const db = buildSqlite(database => {
+    const models = {
+      '1571905372521': {
+        flds: ['Word', 'UK', 'Audio', 'JianMin', 'WordRoot', 'LiJu', 'List'].map((name, ord) => ({ name, ord })),
+      },
+    };
+    database.prepare('INSERT INTO col VALUES (?,?)').run(
+      JSON.stringify(models),
+      JSON.stringify({ '1': { name: '新东方 雅思 乱序版' } }),
+    );
+    const jm = '<div class="bdy" id="ecdict"><div class="hwd">activate</div><span class="ipa">[\'æktiveit]</span>' +
+      '<div class="dcb"><span class="pos">vt.</span> <span class="dcn">使活动, 使激活</span></div></div>';
+    const lj = '<span class="lijv">\xa0»The burglar alarm is activated by movement.</span><br>&nbsp;&nbsp;' +
+      '<font color="#039">\xa0这防盗警报器一动就会响。</font>';
+    const manyTags = Array.from({ length: 20 }, (_, i) => `t${i}`).join(' ');
+    insertNote(database, 1, 1571905372521, manyTags, `activate${sep}[ˈæk.tɪ.veɪt]${sep}[sound:_activate.wav]${sep}${jm}${sep}${sep}${lj}${sep}List06`);
+    // Missing UK phonetic -> recover IPA from JianMin; missing JianMin -> recover Chinese line from LiJu.
+    const jmOnlyIpa = '<div class="bdy"><div class="hwd">reunion</div><span class="ipa">[ri:\'ju:njən]</span></div>';
+    insertNote(database, 2, 1571905372521, 'List06', `reunion${sep}${sep}[sound:_reunion.wav]${sep}${jmOnlyIpa}${sep}${sep}<span class="lijv">\xa0»a family reunion</span><br>家人团聚${sep}List06`);
+    insertNote(database, 3, 1571905372521, 'List06', `enable${sep}[ɪˈneɪ.b<sup>ə</sup>l]${sep}[sound:_enable.wav]${sep}${sep}${sep}<span class="lijv">\xa0»The software enables access.</span><br>使能够访问${sep}List06`);
+  });
+  const media = JSON.stringify({ '0': '_activate.wav', '1': '_reunion.wav', '2': '_enable.wav', '3': 'OIP.noext123' });
+  const result = parseVocabImport('remake.apkg', apkg({
+    'collection.anki2': db, media: strToU8(media), '0': mp3, '1': mp3, '2': mp3, '3': mp3,
+  }));
+  expect(result.mapping).toEqual({ head: 'Word', gloss: 'JianMin', example: 'LiJu', phonetic: 'UK' });
+  expect(result.entries).toHaveLength(3);
+  expect(result.entries[0]).toMatchObject({
+    head: 'activate', phonetic: '[ˈæk.tɪ.veɪt]', gloss: 'vt. 使活动, 使激活',
+    example: 'The burglar alarm is activated by movement.\n这防盗警报器一动就会响。',
+    mediaKeys: ['_activate.wav'],
+  });
+  expect(result.entries[0]!.tags).toHaveLength(16);
+  expect(result.entries[1]).toMatchObject({ head: 'reunion', phonetic: "[ri:'ju:njən]", gloss: '家人团聚' });
+  expect(result.entries[2]).toMatchObject({ head: 'enable', phonetic: '[ɪˈneɪ.bəl]', gloss: '使能够访问' });
+  const { manifest } = vocabImportMedia(result.media);
+  expect(() => importVocabDeckInput({
+    deckId: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: result.deckName, lang: result.lang,
+    enabled: true, entries: result.entries, media: manifest,
+  })).not.toThrow();
+});
+
+it('lazily extracts only capped 512 numeric-sorted media entries from large multi-entry zips and allows 64MiB ceiling', () => {
+  expect(vocabApkgFileLimit).toBe(64 * 1024 * 1024);
+  const totalNotes = 560;
+  const db = buildSqlite(database => {
+    const models = { '1': { flds: [{ name: 'Word', ord: 0 }, { name: 'Definition', ord: 1 }, { name: 'Audio', ord: 2 }] } };
+    database.prepare('INSERT INTO col VALUES (?,?)').run(JSON.stringify(models), JSON.stringify({ '1': { name: 'Large Media Deck' } }));
+    for (let i = 0; i < totalNotes; i += 1) {
+      insertNote(database, i + 1, 1, '', `word${i}${sep}gloss ${i}${sep}[sound:w${i}.wav]`);
+    }
+  });
+  const mediaMap: Record<string, string> = {};
+  const files: Zippable = { 'collection.anki2': db };
+  for (let i = 0; i < totalNotes; i += 1) {
+    mediaMap[String(i)] = `w${i}.wav`;
+    files[String(i)] = mp3;
+  }
+  files.media = strToU8(JSON.stringify(mediaMap));
+  const result = parseVocabImport('large.apkg', apkg(files));
+  expect(result.entries).toHaveLength(totalNotes);
+  expect(result.media).toHaveLength(vocabMediaCountLimit);
+  // Numeric sorting preserves first 512 entries (0..511), not lexicographic '100' before '2'.
+  expect(result.entries[0]!.mediaKeys).toEqual(['w0.wav']);
+  expect(result.entries[2]!.mediaKeys).toEqual(['w2.wav']);
+  expect(result.entries[511]!.mediaKeys).toEqual(['w511.wav']);
+  expect(result.entries[512]!.mediaKeys).toEqual([]);
+  expect(result.warnings.join()).toContain('512');
 });

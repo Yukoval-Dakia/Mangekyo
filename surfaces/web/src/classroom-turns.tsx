@@ -1,12 +1,12 @@
+import { stripArtifactAnchors } from '@mangekyo/contracts/presentation';
 import { useEffect, useMemo, useState } from 'react';
 import { api, isCarePauseTurn, sessionPath, type Session } from './api';
 import type { Classroom, ClassroomStep } from './classroom-contract';
 import { ClassroomGenerationProgress } from './classroom-progress';
 import { ReadAloud } from './classroom-voice';
-import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
-import { TurnArtifacts } from './presentation/TurnArtifact';
 import { CarePauseNotice } from './shell/CarePauseNotice';
+import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { Banner, Button, Chip } from './ui';
 
 const STATUS_LABELS: Record<ClassroomStep['status'], string> = {
@@ -61,13 +61,12 @@ export function ClassroomLesson({ room, visible, onOpenAiActivity, onAdvance, ac
                   <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{STATUS_LABELS[step.status]}</Chip>
                 </header>
                 {isCare && <CarePauseNotice />}
-                {turn?.message && (
+                {(turn?.message || mounts.length > 0) && (
                   <div className="classroom-legacy-body">
-                    <Message text={turn.message} />
-                    {!isCare && <ReadAloud text={turn.message} />}
+                    <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />
+                    {!isCare && turn?.message && <ReadAloud text={stripArtifactAnchors(turn.message)} />}
                   </div>
                 )}
-                {mounts.length > 0 && <TurnArtifacts mounts={mounts} live={false} />}
                 {step.status === 'active' && onAdvance && room.status === 'active' && (
                   <div className="classroom-legacy-foot">
                     <Button variant="filled" size="sm" disabled={actionDisabled} onClick={onAdvance}>继续下一步</Button>

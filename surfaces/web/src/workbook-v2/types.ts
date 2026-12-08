@@ -5,8 +5,11 @@ import type {
   CodeSandboxProjectionWire,
   CodeSandboxRunReportWire,
 } from '@mangekyo/kernel';
+import type { ReadingContextEntry } from '../paper-reading-capsule.tsx';
 
-export type { CodeCaseOutcomeWire, CodeCaseStatusWire, CodeLanguageWire, CodeSandboxProjectionWire, CodeSandboxRunReportWire };
+export type {
+  CodeCaseOutcomeWire, CodeCaseStatusWire, CodeLanguageWire, CodeSandboxProjectionWire, CodeSandboxRunReportWire, ReadingContextEntry,
+};
 
 export type RevisionRef = { readonly id: string; readonly rev: number };
 export type ScorePair = { earned: number; maximum: number };
@@ -50,7 +53,22 @@ export type TakeawayReview = {
   errorStage?: string | null;
 };
 
-export type CodeSandboxResultWire = CodeSandboxProjectionWire | CodeSandboxRunReportWire | null;
+export type CodeTraceFrameWire = {
+  readonly caseId: string;
+  readonly line: number;
+  readonly event: 'line' | 'return' | string;
+  readonly variables: Readonly<Record<string, unknown>>;
+};
+export type CodeSandboxResultWire =
+  | (CodeSandboxProjectionWire & { readonly traceFrames?: readonly CodeTraceFrameWire[] })
+  | (CodeSandboxRunReportWire & { readonly traceFrames?: readonly CodeTraceFrameWire[] })
+  | null;
+export type CodePublicSampleResult = {
+  readonly available: boolean;
+  readonly publicCaseCount: number;
+  readonly sandboxResult?: CodeSandboxResultWire;
+  readonly message?: string;
+};
 export type CodeSandboxConfig = {
   readonly language?: CodeLanguageWire;
   readonly starterCode?: string;
@@ -69,6 +87,8 @@ type QuestionBase = {
   prompt: string;
   sharedMaterials?: readonly unknown[];
   readonly blocks?: readonly unknown[];
+  readonly readingContext?: ReadingContextEntry[];
+  readonly sourceQuestionRef?: RevisionRef;
 };
 export type FocusedQuestion = QuestionBase & (
   | { kind: 'numeric'; unit: string | null }

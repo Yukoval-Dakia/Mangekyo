@@ -1,0 +1,187 @@
+import { expect, it, vi } from 'vitest';
+import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
+import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
+import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { ownWordsClaimType } from '../../../../modules/activity/takeaway-values.ts';
+import { forecastType } from '../../../../modules/learner/views/retention.ts';
+import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { createHttpRouteKit, type CompiledHttpRoute } from '../../core/http-kit.ts';
+import type { StudioRouteKit } from '../../core/context.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { createStudioCritiqueRoutePack, type StudioCritiqueRouteDeps } from '../studio-critique-routes.ts';
+
+function mountHandlers(deps: StudioCritiqueRouteDeps) {
+  const routes: CompiledHttpRoute[] = [];
+  const kit = createHttpRouteKit(routes, { readJson: async () => ({}), parseWatermark: () => '0' });
+  const getSpy = vi.spyOn(kit, 'get');
+  const postSpy = vi.spyOn(kit, 'post');
+  createStudioCritiqueRoutePack(deps)(kit as StudioRouteKit);
+  const gets = new Map(getSpy.mock.calls.map(([p, h]) => [p, h as (params: string[], url: URL) => Promise<unknown>]));
+  const posts = new Map(postSpy.mock.calls.map(([p, h]) => [p, h as (input: Record<string, unknown>) => Promise<unknown>]));
+  return {
+    get: (path: string, query = '') => gets.get(path)!([], new URL(`http://studio${path}${query}`)),
+    post: (path: string, body: Record<string, unknown>) => posts.get(path)!(body),
+  };
+}
+
+it('removes hardcoded autonomy mocks and derives readiness strictly from real cognition@6.1 evidence', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const api = mountHandlers({ db, loadProvider: async () => null });
+
+    // Even when query string passes fake streak=4&accuracy=0.85, empty DB fails closed to full_support with zero SAMPLE_FLAWS.
+    const empty = (await api.get('/api/learner/autonomy-readiness', '?streak=4&accuracy=0.85&tactics=假手艺&hour=14')) as {
+      decision: { readiness: string };
+      selfCheckLens: unknown[];
+      cognition: { source: string; forecastCount: number; independentSolveStreak: number };
+    };
+    expect(empty.decision.readiness).toBe('full_support');
+    expect(empty.selfCheckLens).toEqual([]);
+    expect(empty.cognition).toMatchObject({ source: 'insufficient_evidence', forecastCount: 0, independentSolveStreak: 0 });
+
+    const paperId = factId(stableId('sc-paper'));
+    const tkId = factId(stableId('sc-takeaway'));
+    const subIds = [1, 2, 3, 4].map(n => factId(stableId(`sc-sub-${n}`)));
+    await studioHost(db).lockedTx(tx =>
+      tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, tkId, ownWordsClaimType, {
+          version: 1, authority: 'directive', category: 'claim', origin: 'learner', action: 'remember',
+          scope: { kind: 'object', anchor: { paperId, itemId: 'q1' }, basis: [{ id: subIds[0], rev: 1, accessEpoch: '0' }] },
+          evidence_refs: [], supersedes: null, sticky: true, text: '先画受力隔离体', valid_until: null,
+        }, ['storage', 'teaching']);
+        const observations = subIds.map((id, idx) => ({
+          submission: { id, rev: 1 as Revision },
+          submittedAt: `2026-12-0${idx + 1}T08:00:00.000Z`,
+          admittedAt: tick,
+          result: 'correct' as const,
+          exposure: { kind: 'independent' as const },
+        }));
+        await seedDerivationSlot(tx, tick, {
+          id: factId(stableId('sc-fc-1')),
+          slotType: forecastType,
+          slotKey: `${paperId}:q1`,
+          deriver: 'learner/cognition@6.1',
+          value: {
+            kind: 'value',
+            value: {
+              method: { id: 'cognition', version: '6.1' },
+              input: {
+                target: {
+                  activity: 'frozen-workbook-item',
+                  paper: { id: paperId, rev: 1 },
+                  itemId: 'q1',
+                  condition: 'same-item',
+                  gradingVersion: 'v1',
+                },
+                window: { requestedAt: '2026-12-05T08:00:00.000Z', through: '2026-12-06T08:00:00.000Z' },
+                observedThrough: tick,
+                observations,
+              },
+              estimate: {
+                kind: 'probabilistic', probability: 0.9, interval: [0.8, 0.96], uncertainty: 0.08, effectiveEvidence: 4,
+                controlState: {
+                  mu: 1.2, var: 0.1, sigma2: 0.1, mu_dot: 0, s_long: 5, s_short: 2, r_long: 0.9, r_short: 0.95, r_mrr: 0.9,
+                  i_enc: 1, i_ret: 1, n_indep: 4, max_interval_days: 7, cramming_risk: false, exam_urgency: 0.1,
+                  dominant_error_stage: 'expression',
+                },
+                bucket: { kcId: 'c1', representation: 'text', context: 'practice', method: 'cognition@6.1' },
+                basis: null,
+              },
+            },
+          },
+          manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick, inputs: [] },
+        });
+      }),
+    );
+
+    const backed = (await api.get('/api/learner/autonomy-readiness', '?hour=14')) as {
+      decision: { readiness: string };
+      craftFirst: { enabled: boolean; tactic: string | null };
+      selfCheckLens: { kind: string }[];
+      cognition: { source: string; forecastCount: number; independentSolveStreak: number };
+    };
+    expect(backed.decision.readiness).toBe('craft_first');
+    expect(backed.craftFirst).toMatchObject({ enabled: true, tactic: '先画受力隔离体' });
+    expect(backed.selfCheckLens).toHaveLength(1);
+    expect(backed.selfCheckLens[0]?.kind).toBe('unit');
+    expect(backed.cognition).toMatchObject({ source: 'cognition@6.1', forecastCount: 1, independentSolveStreak: 4 });
+  }, { postgres: false });
+}, 25_000);
+
+it('wires real lock_spine and studio-critique-skill with clean unconfigured fallback and real LLM path', async () => {
+  const cfg = openStudioTestConfig('mangekyo-man54-sc-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+  try {
+    await withLearnerDatabase(studioLearner, async db => {
+      const degradedApi = mountHandlers({ db, loadProvider: async () => null });
+      const created = (await degradedApi.post('/api/studio-critique/projects', {
+        op: 'create', title: '缓存淘汰分析', kind: 'code', goal: '写清 LRU 并发边界与失效策略',
+      })) as { project: { id: string; stage: string } };
+      const pid = created.project.id;
+      expect(created.project.stage).toBe('brief');
+
+      // Cannot draft before locking pinned v0-spine
+      await expect(
+        degradedApi.post('/api/studio-critique/projects', { op: 'draft', id: pid, body: '直接写代码' }),
+      ).rejects.toMatchObject({ status: 400 });
+
+      // Pressure test cleanly degrades when model is not configured
+      const pt = (await degradedApi.post('/api/studio-critique/projects', { op: 'pressure_test', id: pid })) as {
+        skillSource: string; degraded: boolean; project: { brief: { pressureTestQuestions: string[] } };
+      };
+      expect(pt).toMatchObject({ skillSource: 'fallback', degraded: true });
+      expect(pt.project.brief.pressureTestQuestions).toHaveLength(1);
+
+      // Lock v0-spine accepts newline-separated structure nodes
+      const locked = (await degradedApi.post('/api/studio-critique/projects', {
+        op: 'lock_spine', id: pid, thesisOrGoal: '读写分离保证 O(1) 淘汰', structureNodes: '哈希索引\n双向链表\n并发锁边界',
+      })) as { project: { stage: string }; spine: { pinned: boolean; sticky: boolean; structureNodes: string[] } };
+      expect(locked.project.stage).toBe('spine');
+      expect(locked.spine).toMatchObject({ pinned: true, sticky: true, structureNodes: ['哈希索引', '双向链表', '并发锁边界'] });
+
+      await degradedApi.post('/api/studio-critique/projects', {
+        op: 'draft', id: pid, body: 'class LruCache {\n  get(k) { return this.map.get(k); }\n  set(k, v) { this.map.set(k, v); }\n}',
+      });
+
+      // Fallback macro critique works without model
+      const fallbackCrit = (await degradedApi.post('/api/studio-critique/projects', { op: 'critique', id: pid, layer: 'macro' })) as {
+        skillSource: string; degraded: boolean; project: { drafts: { annotations: { layer: string }[] }[] };
+      };
+      expect(fallbackCrit).toMatchObject({ skillSource: 'fallback', degraded: true });
+      expect(fallbackCrit.project.drafts.at(-1)?.annotations[0]?.layer).toBe('macro');
+
+      // Configured provider invokes real runStudioCritiqueSkill for meso critique + reader lens
+      const llmApi = mountHandlers({
+        db,
+        loadProvider: async () => ({
+          baseUrl: 'https://studio.local/v1', apiKey: 'test-key', model: 'critique-fixture', protocol: 'openai',
+          activeProviderId: 'test', providers: [], allowSearch: false, exaApiKey: '',
+        }) as unknown as ProviderSettings,
+        transport: async (_endpoint, rawBody) => {
+          const parsed = JSON.parse(rawBody) as { messages?: { role: string; content: string }[] };
+          const user = parsed.messages?.find(m => m.role === 'user')?.content ?? '';
+          return {
+            model: 'critique-fixture',
+            content: user.includes('reader_lens')
+              ? JSON.stringify({ readerLensNote: '半年后维护者视角：未看到容量上限溢出处理。' })
+              : JSON.stringify({
+                  layer: 'meso',
+                  annotations: [{ id: 'm1', quote: 'set(k, v)', observation: '缺少容量上限判断。', promptQuestion: '容量满时谁先淘汰？' }],
+                }),
+          };
+        },
+      });
+      const llmCrit = (await llmApi.post('/api/studio-critique/projects', { op: 'critique', id: pid, layer: 'meso' })) as {
+        skillSource: string; degraded: boolean; project: { drafts: { annotations: { id: string; layer: string }[] }[] };
+      };
+      expect(llmCrit).toMatchObject({ skillSource: 'llm', degraded: false });
+      expect(llmCrit.project.drafts.at(-1)?.annotations[0]).toMatchObject({ id: 'm1', layer: 'meso' });
+
+      const lensRes = (await llmApi.post('/api/studio-critique/projects', { op: 'lens', id: pid, lens: 'future_maintainer' })) as {
+        skillSource: string; degraded: boolean; readerLensNote: string;
+      };
+      expect(lensRes).toMatchObject({ skillSource: 'llm', degraded: false, readerLensNote: expect.stringContaining('半年后维护者') });
+    }, { postgres: false });
+  } finally {
+    cfg.close();
+  }
+}, 25_000);

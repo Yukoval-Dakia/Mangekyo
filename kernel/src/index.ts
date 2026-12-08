@@ -18,7 +18,7 @@ export {
   snapshotFactReaders, type AuthorizedFactReaderOptions,
 } from './commands/reads.ts';
 export { LifecycleError } from './lifecycle.ts';
-export type { DbTransaction, ReadTransaction } from './db/types.ts';
+export type { DbQuery, DbTransaction, ReadTransaction } from './db/types.ts';
 export { expireGardeningJournal, readRetrievalTierCounts, reclassifyRetrievalTiers, type RetrievalTierSummary } from './retrieval-tiers.ts';
 export { lockLearner, withinLearnerTransaction, withLearnerLock } from './db/learner.ts';
 export { parseManifest, type Manifest, type ManifestInput } from './derivations/manifest.ts';
@@ -36,12 +36,6 @@ export {
   mapKernelError, matchKernelError, readAvailable,
   type KernelError, type KernelErrorHandlers, type KernelErrorKind, type OptionalKernelErrorHandlers,
 } from './commands/errors.ts';
-export {
-  listActiveFactsByTypes, listCompletedEffects, listCurrentSlotFacts, listEffectLabels, listEffectReceipts,
-  listFactIds, listFactsStatus, listLiveFactRows, listPendingProposals, listRevisionProvenance, listWorkByFamily, markSlotFailed, readCurrentFactValues,
-  readDerivationSlot, readEffectReceipt, readEffectiveDerivation, readFactCommandBirth, readFactOrigin,
-  readLatestCompletedEffect, readLearnerClock, readRevisionManifestTick, readSlotStatus,
-  type ActiveFactsQuery, type CompletedEffectsQuery, type CurrentSlotFactRow, type CurrentSlotQuery,
-  type EffectiveDerivationQuery, type EffectiveDerivationRow, type FactCommandBirthQuery, type FactCommandBirthRow,
-  type FactIdsQuery, type FactRevisionProvenance, type FactStatusRow, type LiveFactRow, type LiveFactRowsQuery, type SlotFailure,
-} from './commands/fact-queries.ts';
+export * from './commands/fact-queries.ts';
+export * from './retrieval-store.ts';
+export * from './work/work-queries.ts';

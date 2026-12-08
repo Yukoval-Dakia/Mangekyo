@@ -22,7 +22,8 @@ export function ClassroomPdfPrint({ id, preview }: { readonly id: string; readon
         if (controller.signal.aborted || current !== request) return;
         setEligible(classroom.id === id && session.id === classroom.sessionId &&
           !classroom.carePause && !session.turns.some(isCarePauseTurn) &&
-          classroom.steps.some(step => step.status === 'active' || step.status === 'presented'));
+          classroom.steps.some(step => step.status === 'active' || step.status === 'presented'),
+        );
         if (classroom.status === 'active') timer = setTimeout(refresh, 12_000);
       } catch {
         if (!controller.signal.aborted && current === request) setEligible(false);
@@ -38,8 +39,5 @@ export function ClassroomPdfPrint({ id, preview }: { readonly id: string; readon
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [id, preview]);
-  return <>
-    {preview && eligible && <div className="classroom-screen classroom-print-actions"><PdfExportButton classroomId={id} /></div>}
-    <ClassroomPrint id={id} preview={preview} />
-  </>;
+  return <ClassroomPrint id={id} preview={preview} extraActions={preview && eligible ? <PdfExportButton classroomId={id} /> : undefined} />;
 }

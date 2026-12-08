@@ -1,14 +1,6 @@
 import type {
-  BeliefTime,
-  BusWitness,
-  CanonicalEvidenceSliceV1,
-  Directive,
-  FactReadOptions,
-  FactSnapshot,
-  Hypothesis,
-  LearnerId,
-  RefusalBoundary,
-  Tick,
+  BeliefTime, BusWitness, CanonicalEvidenceSliceV1, Directive, FactReadOptions,
+  FactSnapshot, Hypothesis, LearnerId, RefusalBoundary, Tick,
 } from '@mangekyo/kernel';
 import { allows, instant, isAttemptEvidenceType, record, text, witness, witnessIdentity, type Witness } from './views/memory-evidence.ts';
 

@@ -1,27 +1,15 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type JsonObject, type ToolError, type ToolErrorCode } from '@mangekyo/kernel';
 import {
-  createToolResultArchive,
-  safeSlice,
-  ToolRegistry,
-  type ToolAccess,
-  type ToolExecutionOutput,
-  type ToolImage,
-  type ToolResultArchive,
-  type ToolSpec,
+  createToolResultArchive, safeSlice, ToolRegistry,
+  type ToolAccess, type ToolExecutionOutput, type ToolImage, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { pythonCodeError, runCalculation, type CalculationArtifact, type CalculationInput } from './agent-tools.ts';
 import { pythonReads, runCalculationDefinition, type PythonRead, type PythonReadValue } from './python-sdk.ts';
 import { createGuidedToolError, formatToolErrorMessage } from './tool-error.ts';
 import {
-  posIntSchema,
-  stringListSchema,
-  textSchema,
-  toolDef,
-  workspaceDefinitions,
-  type ReceiveStudyImage,
-  type StudyImage,
-  type WorkspaceWriteReceipt,
+  posIntSchema, stringListSchema, textSchema, toolDef, workspaceDefinitions,
+  type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
@@ -193,10 +181,7 @@ export function formatLearningResult(result: LearningResult): string {
 }
 
 export const workspaceToolAliases = {
-  search_learning: 'search_workspace',
-  open_learning: 'open_learning',
-  save_page: 'save_page',
-  save_edge: 'save_relation',
+  search_learning: 'search_workspace', open_learning: 'open_learning', save_page: 'save_page', save_edge: 'save_relation',
 } as const;
 const workspaceDefinitionByName = new Map(workspaceDefinitions.map(def => [def.function.name, def]));
 const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
@@ -205,28 +190,13 @@ const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
 };
 export const learningToolFallback = (name: string) => ({ tool: 'find_tools', args: { query: name } });
 type WorkspaceFailure = {
-  code?: unknown;
-  field?: unknown;
-  message?: unknown;
-  selfHeal?: unknown;
-  next?: { tool: string; args: JsonObject };
+  code?: unknown; field?: unknown; message?: unknown; selfHeal?: unknown; next?: { tool: string; args: JsonObject };
 };
 const PASSTHROUGH_CODES = new Set<ToolErrorCode>([
-  'not_found',
-  'access_revoked',
-  'basis_stale',
-  'version_conflict',
-  'evidence_not_opened',
-  'limit_exceeded',
+  'not_found', 'access_revoked', 'basis_stale', 'version_conflict', 'evidence_not_opened', 'limit_exceeded',
 ]);
 const RETRYABLE_TOOLS = new Set([
-  'open_learning',
-  'search_learning',
-  'search_workspace',
-  'save_page',
-  'save_edge',
-  'save_belief',
-  'mount_artifact',
+  'open_learning', 'search_learning', 'search_workspace', 'save_page', 'save_edge', 'save_belief', 'mount_artifact',
 ]);
 
 function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?: 'workspace-v2'): LearningError {
@@ -419,9 +389,24 @@ export function learningHostDefinitions(
     ...(methodTemplates ? { save_method_template: saveMethodTemplateDefinition } : {}),
     manage_activity: toolDef(
       'manage_activity',
-      '用正常挂载命令为当前回合发放作品。动作 mount_artifact。',
-      { action: { const: 'mount_artifact' }, ...((artifact?.function.parameters.properties ?? {}) as object) },
-      ['action', 'view'],
+      '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 核销今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
+        '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 登记作业过载或发烧/请假缺课突发保护' +
+        '（传 sentence），清零课外加餐预算；action="mount_artifact" 挂载交互作品（传 view）。',
+      {
+        action: {
+          type: 'string',
+          enum: ['mount_artifact', 'reconcile_schoolwork', 'report_overload'],
+          description: '动作：reconcile_schoolwork 核销校内作业；report_overload 过载/缺课保护；mount_artifact 挂载作品。',
+        },
+        topic: { ...textSchema, maxLength: 160, description: '校内作业主题（reconcile_schoolwork 必填）。' },
+        minutes: { type: 'integer', minimum: 5, maximum: 240, description: '校内作业预计分钟数，默认 30。' },
+        stuckPrompt: { ...textSchema, maxLength: 240, description: '可选：卡在哪一步，返回防剧透 1 句启动思路。' },
+        sentence: { ...textSchema, maxLength: 240, description: '作业过载或发烧缺课说明（report_overload 必填）。' },
+        date: { ...textSchema, maxLength: 10, description: '可选：生效日期 YYYY-MM-DD。' },
+        timeZone: { ...textSchema, maxLength: 64, description: '可选：IANA 时区。' },
+        ...((artifact?.function.parameters.properties ?? {}) as object),
+      },
+      ['action'],
     ),
     ...(artifact ? { mount_artifact: { ...artifact, function: { ...artifact.function, name: 'mount_artifact' as const } } } : {}),
     ...(externalSourceRead
@@ -445,7 +430,10 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   open_learning: ['打开', '原文', 'open'],
   read_context: ['上下文', '学情', 'context', 'radar', 'management'],
   query_learner_model: ['辩证', '推理链', '深挖', '认知模型', '错因溯源', 'query_learner_model', 'dialectic'],
-  manage_activity: ['挂载', '作品', 'artifact', 'mount'],
+  manage_activity: [
+    '挂载', '作品', 'artifact', 'mount', '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压',
+    'reconcile_schoolwork', 'report_overload',
+  ],
   mount_artifact: [
     '挂载',
     '作品',
@@ -477,7 +465,7 @@ const toolLabels: Record<string, string> = {
   retrieve_memory: '检索长期记忆',
   open_memory_region: '展开更多记忆片段',
   mount_artifact: '生成交互图解组件',
-  manage_activity: '发放交互学习组件',
+  manage_activity: '调整学习与校园共驾安排',
   save_page: '整理学习讲义',
   save_belief: '记录学习观察',
   save_question: '生成练习题草稿',
@@ -517,6 +505,8 @@ export function toolCallSummary(name: string, args: ToolArgs | undefined): strin
   if (!args) return undefined;
   const clip = (v: unknown) => (typeof v === 'string' && v.trim() ? v.replace(/\s+/g, ' ').trim().slice(0, 60) : undefined);
   if (name === 'run_calculation' || name === 'python') return '数值与符号验算';
+  if (name === 'manage_activity' && args.action === 'reconcile_schoolwork') return clip(args.topic) ?? '核销校内作业';
+  if (name === 'manage_activity' && args.action === 'report_overload') return clip(args.sentence) ?? '开启过载/缺课保护';
   if ((name === 'mount_artifact' || name === 'manage_activity') && isRecord(args.view)) return clip(args.view.title);
   const field = SUMMARY_ARG_FIELD[name];
   return field ? clip(args[field]) : undefined;
@@ -544,6 +534,7 @@ const TARGET_FIELDS: Record<string, readonly string[]> = {
   query_learner_model: ['question'],
   external_source_read: ['source_id'],
   open_tool_result: ['handle'],
+  manage_activity: ['topic', 'sentence', 'action'],
 };
 const learningTarget = (tool: string, args: Record<string, unknown>): string => {
   if (tool === 'open_learning') {
@@ -627,9 +618,7 @@ export function buildLearningToolSpecs(
   const residentWrites = defs.mount_artifact ? hostedWrites.filter(n => n !== 'manage_activity') : hostedWrites;
   const discoverables = [...onDemandTools, ...(defs.mount_artifact ? ['manage_activity' as const] : [])].flatMap(n => defs[n] ?? []);
   const failOut = (err: LearningError, summary?: string) => ({
-    content: formatLearningResult(err),
-    isError: true as const,
-    ...(summary ? { summary } : {}),
+    content: formatLearningResult(err), isError: true as const, ...(summary ? { summary } : {}),
   });
   const badArgs = (tool: string, message: string, field?: string) =>
     failOut(toolFailure('invalid_args', message, learningToolFallback(tool), field));
@@ -643,10 +632,7 @@ export function buildLearningToolSpecs(
       ...(pub.isError !== undefined ? { isError: pub.isError } : {}),
     });
   const handlesFor = async (
-    archive: ToolResultArchive,
-    refs: unknown,
-    name: string,
-    step: number,
+    archive: ToolResultArchive, refs: unknown, name: string, step: number,
   ): Promise<{ ok: true; handles: Record<string, ResultHandle> } | LearningError> => {
     if (!Array.isArray(refs) || refs.length > 8 || refs.some(r => typeof r !== 'string'))
       return toolFailure('invalid_args', '请传最多 8 个本轮工具结果句柄。', learningToolFallback(name));
@@ -672,35 +658,23 @@ export function buildLearningToolSpecs(
         ? a => (a.refresh === true ? 'serial' : 'read')
         : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return {
-      name,
-      description: def.function.description,
-      parameters: def.function.parameters,
-      access,
-      discoverable,
-      journaled: false,
-      label: toolDisplayLabel(name),
-      summarizeArgs: a => toolCallSummary(name, a),
-      recoveryTarget: a => learningTarget(name, a),
+      name, description: def.function.description, parameters: def.function.parameters, access, discoverable,
+      journaled: false, validateArgs: false, label: toolDisplayLabel(name),
+      summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
       async execute(args, ctx) {
-        const refs =
-          name === 'save_page'
-            ? [
-                ...(Array.isArray(args.insert_artifacts) ? args.insert_artifacts : []),
-                ...(Array.isArray(args.patch)
-                  ? args.patch.flatMap(p => (isRecord(p) && Object.hasOwn(p, 'artifact') ? [p.artifact] : []))
-                  : []),
-              ]
-            : [];
+        const refs = name === 'save_page'
+          ? [
+              ...(Array.isArray(args.insert_artifacts) ? args.insert_artifacts : []),
+              ...(Array.isArray(args.patch)
+                ? args.patch.flatMap(p => (isRecord(p) && Object.hasOwn(p, 'artifact') ? [p.artifact] : []))
+                : []),
+            ]
+          : [];
         const accessRes = await handlesFor(ctx.archive, refs, name, ctx.step);
         if (!accessRes.ok) return failOut(accessRes);
         let image: StudyImage | undefined;
         const val = await host.execute(name, args, {
-          step: ctx.step,
-          handles: accessRes.handles,
-          priorRead: ctx.priorRead,
-          receiveImage: img => {
-            image = img;
-          },
+          step: ctx.step, handles: accessRes.handles, priorRead: ctx.priorRead, receiveImage: img => { image = img; },
         });
         const output = formatLearningResult(val);
         if (!val.ok) {
@@ -715,28 +689,17 @@ export function buildLearningToolSpecs(
     };
   };
   const calcSpec: ToolSpec = {
-    name: runCalculationDefinition.function.name,
-    description: runCalculationDefinition.function.description,
-    parameters: runCalculationDefinition.function.parameters,
-    access: 'serial',
-    journaled: false,
-    label: '运行 Python 验算',
-    summarizeArgs: () => '数值与符号验算',
-    recoveryTarget: () => '',
+    name: runCalculationDefinition.function.name, description: runCalculationDefinition.function.description,
+    parameters: runCalculationDefinition.function.parameters, access: 'serial', journaled: false, validateArgs: false,
+    label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
       if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k)))
         return badArgs('run_calculation', '计算仅接受 code、inputs 和 reads。');
-      const code = args.code,
-        invalid = pythonCodeError(code);
-      if (invalid || typeof code !== 'string')
-        return failOut(
-          toolFailure(
-            invalid?.code === 'budget_or_limit' ? 'limit_exceeded' : 'invalid_args',
-            invalid?.message ?? '请输入 Python 代码。',
-            learningToolFallback('run_calculation'),
-            'code',
-          ),
-        );
+      const code = args.code, invalid = pythonCodeError(code);
+      if (invalid || typeof code !== 'string') {
+        const errCode = invalid?.code === 'budget_or_limit' ? 'limit_exceeded' : 'invalid_args';
+        return failOut(toolFailure(errCode, invalid?.message ?? '请输入 Python 代码。', learningToolFallback('run_calculation'), 'code'));
+      }
       const reads = pythonReads(args.reads);
       if (!reads) return badArgs('run_calculation', '请按工具参数定义声明最多 8 个只读查询。');
       const inp = await handlesFor(ctx.archive, args.inputs ?? [], 'run_calculation', ctx.step);
@@ -746,8 +709,7 @@ export function buildLearningToolSpecs(
       const sdk = reads.map((r, i) => ({ ...r, value: sel.values[i] }));
       const values = Object.fromEntries(
         Object.entries(inp.handles).map(([k, e]): [string, CalculationInput] => [
-          k,
-          e.mediaType ? { value: e.value, mediaType: e.mediaType } : e.value,
+          k, e.mediaType ? { value: e.value, mediaType: e.mediaType } : e.value,
         ]),
       );
       const digest = createHash('sha256').update(JSON.stringify({ code, values, sdk })).digest('hex');
@@ -756,29 +718,19 @@ export function buildLearningToolSpecs(
         ? await ctx.effectLedger.runEffect({ index: ctx.step, model, provider: 'tool:run_calculation', requestDigest: digest }, run)
         : await run();
       const res: Awaited<ReturnType<typeof runCalculation>> = JSON.parse(raw);
-      if (!res.ok)
-        return failOut(
-          toolFailure(
-            res.code === 'budget_or_limit' ? 'limit_exceeded' : res.code === 'tool_unavailable' ? 'not_found' : 'invalid_args',
-            res.message,
-            { tool: 'run_calculation', args: {} },
-            res.field,
-          ),
-          '完成 Python 计算',
-        );
-      const persisted =
-        res.artifacts?.length && host.persistCalcArtifacts ? await host.persistCalcArtifacts(res.artifacts, ctx.step).catch(() => []) : [];
-      const pub = publishLearningWithArchive(
-        ctx.archive,
-        'run_calculation',
-        ctx.step,
-        formatLearningResult({
-          ok: true,
-          data: { text: res.text, ...(persisted.length ? { calcArtifacts: persisted } : {}) },
-          ...(sel.warnings && { warnings: sel.warnings }),
-        }),
-        res.artifacts,
-      );
+      if (!res.ok) {
+        const errCode = res.code === 'budget_or_limit' ? 'limit_exceeded' : res.code === 'tool_unavailable' ? 'not_found' : 'invalid_args';
+        return failOut(toolFailure(errCode, res.message, { tool: 'run_calculation', args: {} }, res.field), '完成 Python 计算');
+      }
+      const persisted = res.artifacts?.length && host.persistCalcArtifacts
+        ? await host.persistCalcArtifacts(res.artifacts, ctx.step).catch(() => [])
+        : [];
+      const payload = formatLearningResult({
+        ok: true,
+        data: { text: res.text, ...(persisted.length ? { calcArtifacts: persisted } : {}) },
+        ...(sel.warnings && { warnings: sel.warnings }),
+      });
+      const pub = publishLearningWithArchive(ctx.archive, 'run_calculation', ctx.step, payload, res.artifacts);
       emitMeta(ctx.callId, pub);
       return { ...pub, summary: '完成 Python 计算' };
     },
@@ -788,6 +740,7 @@ export function buildLearningToolSpecs(
     description: '按本轮句柄读取工具原始结果的一段。',
     access: 'read',
     journaled: false,
+    validateArgs: false,
     label: '展开工具结果',
     parameters: {
       type: 'object',

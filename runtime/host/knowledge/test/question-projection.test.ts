@@ -48,7 +48,7 @@ it('projects one compound card for a parent stem with two parts and leaves loose
     const query = vi.spyOn(tx, 'query');
     const result = await projectQuestionBankStructure(tx, entries);
 
-    expect(query.mock.calls[0]?.[1]?.[1]).toEqual([P, A, B, X]);
+    expect(query.mock.calls[0]?.[1]?.[1]).toEqual([knowledgeEdgeType]);
     expect(result.rows.map(row => row.id)).toEqual([P, X]);
     expect(result.groupedIds.has(A)).toBe(true);
     expect(result.groupedIds.has(X)).toBe(false);
@@ -114,7 +114,7 @@ it('does not enrich or fold unauthorized rows and never reads their assets', asy
   expect(result.rows.map(r => r.id)).toEqual([P, A]);
   expect(result.rows[0]).toMatchObject({ title: '原题名', prompt: '原公开题面', structure: null, compound: null, teachingAuthorized: false });
   expect(result.rows[1]!.compound).toBeNull();
-  expect(reads).toEqual(['edges:["' + A + '"]', 'asset:' + A]);
+  expect(reads).toEqual(['edges:["' + knowledgeEdgeType + '"]', 'asset:' + A]);
 });
 
 it('ignores stale-rev, dangling and self-referencing edges instead of hiding rows', async () => {

@@ -89,8 +89,7 @@ export async function runTeachingTurn(input: TeachingInput, deps: TeachingDepend
   };
   const maxRounds = MAX_READS + 3;
   const spec: AgentSpec<TeachingInput, TeachingResult> = {
-    id: 'intro-diagnostic', maxRounds, maxTokens: 2048, maxNudges: maxRounds, verifyModelFamily: true,
-    resolveMaxTokens: () => (expandedBudget ? 8192 : repair ? 4096 : 2048),
+    id: 'intro-diagnostic', maxRounds, maxNudges: maxRounds, verifyModelFamily: true,
     buildInitialMessages: buildMessages, transformContext: buildMessages,
     async needsMoreWork(state) {
       if (state.lastTruncated) {

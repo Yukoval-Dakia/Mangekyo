@@ -130,6 +130,24 @@ it('upgrades retained originals once and protects private annotations and one-tu
     const learned = await enable(await intake.metadata(text.id));
     expect(learned.body).toMatchObject({ purposePreset: 'learning', fullText: quote, teaching: true });
     expect((await db.query('SELECT id FROM work WHERE slot_key=$1', [intakeIdFor(factId(text.id))])).rows).toHaveLength(0);
+
+    const sealedRes = await fetch(http.origin + '/api/intake', {
+      method: 'POST',
+      body: uploadForm(
+        { requestId: 'sealed-exam-box', deletionWatermark: '0', title: '【考后封存】月考数学' },
+        [{ filename: 'exam.txt', mediaType: 'text/plain', content: '考后复盘原题' }],
+      ),
+    });
+    expect(sealedRes.status).toBe(201);
+    const sealed = (await sealedRes.json()) as IntakeMetadata;
+    expect(sealed.title).toBe('【考后封存】月考数学');
+    expect((await api('POST', `/api/materials/${sealed.id}/enable-learning`, { expectedRev: sealed.revision })).status).toBe(409);
+    const unsealed = await api('POST', `/api/materials/${sealed.id}/enable-learning`, {
+      expectedRev: sealed.revision,
+      unsealConfirmed: true,
+    });
+    expect(unsealed.status).toBe(200);
+    expect(unsealed.body).toMatchObject({ id: sealed.id, purposePreset: 'learning', teaching: true });
     const signed = await citation(learned.body.revision);
     expect(signed.status).toBe(201);
     const pending = await start('revoked-before-send', { ...attachment, selection: { materialRev: signed.body.materialRev,

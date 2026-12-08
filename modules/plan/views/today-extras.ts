@@ -1,72 +1,55 @@
 import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from '../asymmetric-recipe.ts';
 import {
-  filterMicroActivities,
-  isHeavyForDecompress,
-  isOneHandAllowed,
-  resolveCampaignState,
-  type CampaignStateView,
-  type MicroTimeBucket,
+  filterMicroActivities, isHeavyForDecompress, isOneHandAllowed, resolveCampaignState,
+  type CampaignStateView, type MicroTimeBucket,
 } from '../campaign-and-micro.ts';
 import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from '../exam-pacing-and-reentry.ts';
 import type { GoalStatus } from '../goal-values.ts';
 import { packCandidates } from '../offline-pack.ts';
 import { todayWarmupRules, type PlanRule } from '../rules.ts';
 import {
-  activeStormRule,
-  buildDignifiedSignOff,
-  buildPreClassHook,
-  isRoamModeActive,
-  type DignifiedSignOffCard,
-  type PreClassHook,
-  type RoamModeState,
-  type StormRule,
+  activeStormRule, buildDignifiedSignOff, buildPreClassHook, isRoamModeActive,
+  type DignifiedSignOffCard, type PreClassHook, type RoamModeState, type StormRule,
 } from '../school-copilot.ts';
 import type { SchoolPulseResult } from '../school-pulse.ts';
 import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from '../today-c5-signals.ts';
 import type { TodayInput } from '../today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
+import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
 import { dayDistance, localDay } from '../validation.ts';
 import { parseMicroDrillStudyRecord } from './micro-drill.ts';
 
-export { tomorrowWarmupDay } from '../tomorrow-warmup.ts';
+export { tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
+export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
 
 type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null };
 export type TodayHostInput = {
-  readonly now: string;
-  readonly timeZone?: string;
-  readonly day?: string;
-  readonly paused?: boolean;
-  readonly mode?: string | null;
-  readonly duration?: string | null;
-  readonly lastOpenedAt?: string;
-  readonly latestActivityAt?: string;
+  readonly now: string; readonly timeZone?: string; readonly day?: string; readonly paused?: boolean;
+  readonly mode?: string | null; readonly duration?: string | null;
+  readonly lastOpenedAt?: string; readonly latestActivityAt?: string;
 };
 export type TodayHostView = {
-  readonly campaignState: CampaignStateView;
-  readonly reentryPlan: LongBreakReentryPlan;
-  readonly asymmetricRecipe: SubjectTrackRecipe;
-  readonly today: string | undefined;
-  readonly timeZone: string;
-  readonly inactiveDays: number;
-  readonly lockedActivityIds: readonly string[];
+  readonly campaignState: CampaignStateView; readonly reentryPlan: LongBreakReentryPlan;
+  readonly asymmetricRecipe: SubjectTrackRecipe; readonly today: string | undefined; readonly timeZone: string;
+  readonly inactiveDays: number; readonly lockedActivityIds: readonly string[];
   readonly filter: { bucket?: MicroTimeBucket; inputMode: 'one_hand' | 'any' } | undefined;
 };
 export type TodayContinuity = { readonly completedTitle: string; readonly nextTitle: string };
 export type TodayAsymmetricAllocationSummary = {
-  readonly recipeId: string;
-  readonly totalMinutesUsed: number;
-  readonly totalBudgetMinutes: number;
+  readonly recipeId: string; readonly totalMinutesUsed: number; readonly totalBudgetMinutes: number;
   readonly minutesByTrack: Readonly<Record<CurriculumTrack, number>>;
-  readonly supplyGapTracks: readonly CurriculumTrack[];
-  readonly itemCount: number;
+  readonly supplyGapTracks: readonly CurriculumTrack[]; readonly itemCount: number;
+};
+export type PostExamLossAttributionItem = ExamLossAttribution & { readonly scopeLabel: string };
+export type PostExamLossAttributionView = {
+  readonly plannedConcessions: readonly PostExamLossAttributionItem[];
+  readonly unexpectedGaps: readonly PostExamLossAttributionItem[]; readonly summary: string;
 };
 export type TodayCopilotExtras = {
-  readonly roamMode: RoamModeState;
-  readonly schoolStorm: StormRule | null;
-  readonly signOffCard: DignifiedSignOffCard;
+  readonly roamMode: RoamModeState; readonly schoolStorm: StormRule | null; readonly signOffCard: DignifiedSignOffCard;
   readonly preClassHook: PreClassHook | null;
   readonly homeworkTriage: { readonly activeSchoolwork: readonly { readonly topic: string; readonly minutes: number }[] };
-  readonly c5Summary: TodayC5Summary;
+  readonly c5Summary: TodayC5Summary; readonly examLossAttribution?: PostExamLossAttributionView;
 };
 
 export function isoDayAt(instant: string, timeZone: string): string | undefined {
@@ -192,7 +175,11 @@ export function resolveTodayHostView(
   const timeZone = settings.timeZone ?? 'Asia/Shanghai';
   const campaignState = resolveCampaignState({ now: settings.now, timeZone, rules, deadlines: [], goals });
   const bucket: MicroTimeBucket | undefined =
-    settings.duration === '3min' || settings.duration === '15min' || settings.duration === '45min+' ? settings.duration : undefined;
+    settings.duration === '3min' || (!settings.duration && settings.mode === 'one-hand')
+      ? '3min'
+      : settings.duration === '15min' || settings.duration === '45min+'
+        ? settings.duration
+        : undefined;
   const filter =
     settings.mode === 'one-hand' || bucket !== undefined || campaignState.phase === 'decompress'
       ? { ...(bucket !== undefined ? { bucket } : {}), inputMode: settings.mode === 'one-hand' ? ('one_hand' as const) : ('any' as const) }
@@ -305,6 +292,34 @@ export function applyMicroFilter<
   ];
 }
 
+export function projectPostExamLossAttribution(
+  scopes: readonly { readonly scopeId: string; readonly label?: string }[],
+  policy: TriagePolicy,
+): PostExamLossAttributionView {
+  const plannedConcessions: PostExamLossAttributionItem[] = [];
+  const unexpectedGaps: PostExamLossAttributionItem[] = [];
+  const seen = new Set<string>();
+  for (const scope of scopes) {
+    const scopeId = scope.scopeId.trim();
+    if (!scopeId || seen.has(scopeId)) continue;
+    seen.add(scopeId);
+    const result = attributeExamLoss(scopeId, policy);
+    const matched = policy.entries.find(e => e.scopeId === scopeId);
+    const item: PostExamLossAttributionItem = { ...result, scopeLabel: scope.label?.trim() || matched?.label?.trim() || scopeId };
+    if (result.attribution === 'planned_concession') plannedConcessions.push(item);
+    else unexpectedGaps.push(item);
+  }
+  const summary =
+    plannedConcessions.length && unexpectedGaps.length
+      ? `${plannedConcessions.length} 项属于计划内放行（零愧疚），${unexpectedGaps.length} 项属于核心盘失分，先温和补回核心盘即可。`
+      : plannedConcessions.length
+        ? `这 ${plannedConcessions.length} 项均为考前约定的计划内放行，不计入追账。`
+        : unexpectedGaps.length
+          ? `${unexpectedGaps.length} 项落在核心盘内，休整后挑最稳的一步补回即可。`
+          : '当前暂无需要归因的考后失分项。';
+  return { plannedConcessions, unexpectedGaps, summary };
+}
+
 export function projectTodayCopilotExtras(input: {
   readonly now: string;
   readonly timeZone: string;
@@ -315,10 +330,16 @@ export function projectTodayCopilotExtras(input: {
   readonly protectedItems: readonly { readonly title: string; readonly state?: string; readonly date?: string; readonly minutes: number }[];
   readonly items: readonly { readonly candidate: { readonly topic: string } }[];
   readonly schoolPulse?: SchoolPulseResult | null;
+  readonly triagePolicy?: TriagePolicy | null;
+  readonly examLossScopes?: readonly { readonly scopeId: string; readonly label?: string }[];
 }): TodayCopilotExtras {
   const roamMode = isRoamModeActive(input.rules, input.day, input.queryMode, input.c5Signals);
   const schoolStorm = activeStormRule(input.rules, input.day);
   const completedToday = input.protectedItems.filter(i => i.state === 'completed' && i.date === input.day);
+  const examLossAttribution =
+    input.triagePolicy && input.examLossScopes?.length
+      ? projectPostExamLossAttribution(input.examLossScopes, input.triagePolicy)
+      : undefined;
   return {
     roamMode,
     schoolStorm,
@@ -345,5 +366,6 @@ export function projectTodayCopilotExtras(input: {
         .map(r => ({ topic: r.topic, minutes: r.minutes })),
     },
     c5Summary: summarizeTodayC5Signals(input.c5Signals),
+    ...(examLossAttribution ? { examLossAttribution } : {}),
   };
 }

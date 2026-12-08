@@ -1,4 +1,4 @@
-import type { ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { listWorkRows, type ReadTransaction } from '../../../kernel/src/host-api.ts';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
 import {
   evaluateShadowCalibrationPk,
@@ -54,14 +54,8 @@ function dedupeReportCases(rows: readonly ReplayCaseRow[]): readonly ReplayCaseR
 }
 
 export async function listSatisfiedShadowComparisonKeys(tx: ReadTransaction, slotType: string, limit = 128): Promise<readonly string[]> {
-  const { rows } = await tx.query<{ slot_key: string }>(
-    `SELECT s.slot_key FROM slot_state s
-       JOIN work w ON (w.learner_id,w.slot_type,w.slot_key)=(s.learner_id,s.slot_type,s.slot_key)
-      WHERE s.learner_id=$1 AND s.slot_type=$2 AND w.state='satisfied'
-      ORDER BY s.changed_tick DESC LIMIT $3`,
-    [tx.learner, slotType, limit],
-  );
-  return rows.map(row => row.slot_key);
+  const rows = await listWorkRows(tx, { slotTypes: [slotType], states: ['satisfied'], order: 'slot_changed_desc', limit });
+  return rows.filter(row => row.slotChangedTick !== null).map(row => row.slotKey);
 }
 
 export async function readShadowCalibrationPkFromKeys(

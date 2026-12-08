@@ -2,24 +2,10 @@ import { join } from 'node:path';
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { learningPythonReadLabel } from '../../../executors/teaching/question-read-receipts.ts';
 import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
-import type { DbQuery } from '../../../kernel/src/db/types.ts';
 import {
-  commandId,
-  createCommandReadContext,
-  deleteSessionEffects,
-  factId,
-  isFactUnavailable,
-  learnerId,
-  LifecycleError,
-  listFactsStatus,
-  type CommandHooks,
-  type Db,
-  type DbTransaction,
-  type FactId,
-  type FactSnapshot,
-  type LearnerHost,
-  type ReadTransaction,
-  type Tick,
+  commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,
+  LifecycleError, listErasureRequestsRows, listFactsStatus, readFactRevHistory, readFactsWithRevs, readTurnStreamEvents,
+  type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type LearnerHost, type ReadTransaction, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -85,84 +71,97 @@ export function openIntakeObjects(
   });
 }
 
-const hasStreamTable = async (tx: DbQuery) =>
-  Boolean((await tx.query<{ present: boolean }>("SELECT to_regclass('studio_turn_stream') IS NOT NULL AS present")).rows[0]?.present);
+const recObj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const hasBasisHit = (list: unknown, targets: ReadonlySet<string>) =>
+  Array.isArray(list) && list.some(w => targets.has(str(recObj(w)?.id) ?? ''));
 
 export const teachingErasure: SessionErasure = {
   slotType,
   readLabels: [
-    'local:open_learning',
-    'local:read_workspace',
-    'local:search_workspace',
-    'local:read_learner_radar',
-    'local:python_attempts',
-    learningPythonReadLabel,
-    'local:learning-memory',
-    'local:first-turn-jit',
+    'local:open_learning', 'local:read_workspace', 'local:search_workspace', 'local:read_learner_radar',
+    'local:python_attempts', learningPythonReadLabel, 'local:learning-memory', 'local:first-turn-jit',
   ],
   async open(tx, learner, roots) {
-    const { rows } = await tx.query<{ id: string }>(
-      `
-      SELECT DISTINCT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-      JOIN fact_revs origin ON (origin.learner_id,origin.fact_id,origin.rev)=(r.learner_id,r.data->>'sessionId',1)
-      WHERE f.learner_id=$1 AND f.type='activity.studyTurn' AND origin.data#>>'{attachment,id}'=ANY($2::text[])`,
-      [learner, roots],
+    const rootSet = new Set(roots);
+    const [allTurns, streamRows] = await Promise.all([
+      rootSet.size
+        ? readFactsWithRevs(tx, { learnerId: learner, types: ['activity.studyTurn'], includeRetracted: true, includeTombstoned: true })
+        : Promise.resolve([]),
+      readTurnStreamEvents(tx, { learnerId: learner, ifTableMissing: 'empty' }),
+    ]);
+    const sessionIds = [...new Set(allTurns.map(t => str(recObj(t.data)?.sessionId)).filter((s): s is string => Boolean(s)))];
+    const originRevs = sessionIds.length ? await readFactRevHistory(tx, { learnerId: learner, factIds: sessionIds, rev: 1 }) : [];
+    const matched = new Set(
+      originRevs.filter(o => rootSet.has(str(recObj(recObj(o.data)?.attachment)?.id) ?? '')).map(o => o.factId as string),
     );
-    const drafts = (await hasStreamTable(tx))
-      ? (
-          await tx.query<{ turn: string; manifest: unknown }>(
-            'SELECT turn_id AS turn,manifest FROM studio_turn_stream WHERE learner_id=$1',
-            [learner],
-          )
-        ).rows
-      : [];
-    return { turns: rows.map(row => row.id), drafts };
+    const turns = allTurns.filter(t => matched.has(str(recObj(t.data)?.sessionId) ?? '')).map(t => t.id as string);
+    return { turns, drafts: streamRows.map(r => ({ turn: r.turnId, manifest: r.manifest })) };
   },
   async clearDrafts(tx, learner, turns) {
-    if (await hasStreamTable(tx)) {
+    if (await hasTurnStreamTable(tx)) {
       for (const turn of turns) await completeTurnStreamState({ ...tx, learner: learnerId(learner) }, turn);
     }
   },
   async dependents(tx, learner, _roots, erased, owners) {
     await deleteSessionEffects(tx, { learner, label: 'bus-passage-annotation', sourceIds: erased });
-    const ownerAndErased = [...new Set([...erased, ...owners])];
-    const { rows } = await tx.query<{ id: string }>(
-      `WITH RECURSIVE
-      affected_turns(id) AS (
-        SELECT unnest($2::text[])
-        UNION
-        SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-        WHERE f.learner_id=$1 AND f.type='activity.studyTurn'
-          AND (r.data#>>'{attachment,id}'=ANY($3::text[]) OR r.data->>'sessionId'=ANY($2::text[]))
-      ),
-      mounts(id) AS (
-        SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        WHERE r.learner_id=$1 AND r.rev=1 AND f.type='content.mountedArtifact'
-          AND (r.data->>'turnId' IN (SELECT id FROM affected_turns) OR EXISTS (
-            SELECT FROM jsonb_array_elements(COALESCE(r.data#>'{manifest,inputs}','[]'::jsonb)) i
-            WHERE i->>'kind'='fact' AND i->>'id'=ANY($3::text[])
-          ))
-        UNION
-        SELECT r.fact_id FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
-        JOIN mounts m ON r.data->>'mountId'=m.id
-        WHERE r.learner_id=$1 AND f.type='activity.shadowObservation' AND r.rev=1
-      )
-      SELECT id FROM mounts
-      UNION SELECT id FROM affected_turns WHERE id <> ALL($2::text[])
-      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,1)
-        WHERE f.learner_id=$1 AND f.type='activity.passageAnnotation'
-          AND (r.data->>'sourceId'=ANY($3::text[]) OR EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])))
-      UNION SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-        WHERE f.learner_id=$1 AND f.type IN ($4, 'content.calcArtifact') AND (
-          r.data->>'turnId' IN (SELECT id FROM affected_turns) OR r.data->>'sourceId'=ANY($3::text[])
-          OR (jsonb_typeof(r.data->'sourceIds')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.data->'sourceIds') s(id) WHERE s.id=ANY($3::text[])))
-          OR (jsonb_typeof(r.data->'basis')='array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.data->'basis') w WHERE w->>'id'=ANY($3::text[])))
-          OR EXISTS (SELECT 1 FROM mounts m JOIN fact_revs mr ON (mr.learner_id,mr.fact_id,mr.rev)=($1,m.id,1)
-            CROSS JOIN LATERAL jsonb_array_elements(COALESCE(mr.data->'calcBindings','[]'::jsonb)) cb WHERE cb->>'artifactId'=f.id)
-        )`,
-      [learner, ownerAndErased, erased, calcArtifactFactType],
-    );
-    return rows.map(row => row.id);
+    const ownerAndErasedSet = new Set([...erased, ...owners]);
+    const erasedSet = new Set(erased);
+    const currentTypes = [...new Set(['activity.studyTurn', calcArtifactFactType, 'content.calcArtifact'])];
+    const [currentRows, rev1Rows] = await Promise.all([
+      readFactsWithRevs(tx, { learnerId: learner, types: currentTypes, includeRetracted: true, includeTombstoned: true }),
+      readFactRevHistory(tx, {
+        learnerId: learner, types: ['content.mountedArtifact', 'activity.shadowObservation', 'activity.passageAnnotation'], rev: 1,
+      }),
+    ]);
+    const affectedTurns = new Set<string>(ownerAndErasedSet);
+    for (const row of currentRows) {
+      if (row.type !== 'activity.studyTurn') continue;
+      const d = recObj(row.data);
+      if (erasedSet.has(str(recObj(d?.attachment)?.id) ?? '') || ownerAndErasedSet.has(str(d?.sessionId) ?? '')) affectedTurns.add(row.id);
+    }
+    const mounts = new Set<string>();
+    const mountCalcArtifacts = new Set<string>();
+    const addMount = (id: string, d: Record<string, unknown> | null) => {
+      if (mounts.has(id)) return false;
+      mounts.add(id);
+      if (Array.isArray(d?.calcBindings)) {
+        for (const cb of d.calcBindings) if (typeof recObj(cb)?.artifactId === 'string') mountCalcArtifacts.add(recObj(cb)!.artifactId as string);
+      }
+      return true;
+    };
+    for (const r of rev1Rows) {
+      if (r.factType !== 'content.mountedArtifact') continue;
+      const d = recObj(r.data);
+      const inputs = recObj(d?.manifest)?.inputs;
+      const hitInput = Array.isArray(inputs) && inputs.some(i => recObj(i)?.kind === 'fact' && erasedSet.has(str(recObj(i)?.id) ?? ''));
+      if (affectedTurns.has(str(d?.turnId) ?? '') || hitInput) addMount(r.factId, d);
+    }
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const r of rev1Rows) {
+        if (r.factType !== 'activity.shadowObservation') continue;
+        const d = recObj(r.data);
+        if (mounts.has(str(d?.mountId) ?? '') && addMount(r.factId, d)) grew = true;
+      }
+    }
+    const result = new Set<string>(mounts);
+    for (const id of affectedTurns) if (!ownerAndErasedSet.has(id)) result.add(id);
+    for (const r of rev1Rows) {
+      if (r.factType !== 'activity.passageAnnotation') continue;
+      const d = recObj(r.data);
+      if (erasedSet.has(str(d?.sourceId) ?? '') || hasBasisHit(d?.basis, erasedSet)) result.add(r.factId);
+    }
+    for (const row of currentRows) {
+      if (row.type !== calcArtifactFactType && row.type !== 'content.calcArtifact') continue;
+      const d = recObj(row.data);
+      const hitSrcIds = Array.isArray(d?.sourceIds) && d.sourceIds.some(s => typeof s === 'string' && erasedSet.has(s));
+      if (
+        affectedTurns.has(str(d?.turnId) ?? '') || erasedSet.has(str(d?.sourceId) ?? '') ||
+        hitSrcIds || hasBasisHit(d?.basis, erasedSet) || mountCalcArtifacts.has(row.id)
+      ) result.add(row.id);
+    }
+    return [...result];
   },
 };
 
@@ -286,18 +285,7 @@ export async function completeIntakeWorkCommand(
 }
 
 export async function listErasureRequests(db: Db) {
-  const { rows } = await db.snapshot({ learner: studioLearner }, tx =>
-    tx.query<{
-      requestId: string;
-      rootId: string;
-      expectedRev: number;
-      generation: string;
-      objectRemoved: boolean;
-    }>(
-      `SELECT request_id AS "requestId", root_id AS "rootId", expected_rev AS "expectedRev", generation::text AS generation, object_removed AS "objectRemoved" FROM erasure_requests WHERE learner_id=$1 ORDER BY generation DESC LIMIT 100`,
-      [studioLearner],
-    ),
-  );
+  const rows = await db.snapshot({ learner: studioLearner }, tx => listErasureRequestsRows(tx, { limit: 100 }));
   return {
     items: rows.map(r => ({
       ...r,

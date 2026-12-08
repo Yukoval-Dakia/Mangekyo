@@ -10,15 +10,12 @@ import { stableId } from './declarations/random.ts';
 import type { CommandReceipt, FactReadOptions, FactSnapshot, Json } from './declarations/types.ts';
 import type { LoadedModule } from './loader.ts';
 
-export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & {
-  readonly requestId?: string; readonly id?: CommandId; readonly actor?: CommandRequest['actor'];
-};
+export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & Readonly<{
+  requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];
+}>;
 type CommandExtraOptions = Pick<CommandRuntimeOptions, 'bindCommandRead' | 'crossModuleWrites'>;
-
-/** Per-learner entrypoint; helpers stay domain-free (no purpose or module names baked in). */
 export function createLearnerHost(db: Db, learner: LearnerId, options: { actor?: CommandRequest['actor'] } = {}) {
-  const scope = { learner } as const;
-  const actor = options.actor ?? 'learner';
+  const scope = { learner } as const, actor = options.actor ?? 'learner';
   const snapshot = <T>(read: (tx: ReadTransaction) => Promise<T>, opts?: SnapshotOptions) => db.snapshot(scope, read, opts);
   const tx = <T>(run: (tx: DbTransaction) => Promise<T>) => db.tx(scope, run);
   const lockedTx = <T>(run: (tx: DbTransaction) => Promise<T>) => withLearnerLock(db, scope, run);
@@ -65,5 +62,4 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: { actor?:
     startLockedEffect, runCommand, read, readOrNull, trackingReader, lockLearner, clock: readLearnerClock,
   };
 }
-
 export type LearnerHost = ReturnType<typeof createLearnerHost>;

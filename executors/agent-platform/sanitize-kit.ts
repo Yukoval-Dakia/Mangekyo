@@ -5,12 +5,9 @@ export { isRecord };
 
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
   if (!a.length || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
+  let dot = 0, normA = 0, normB = 0;
   for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]!;
-    const y = b[i]!;
+    const x = a[i]!, y = b[i]!;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
     dot += x * y;
     normA += x * x;
@@ -19,17 +16,10 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
   return normA > 0 && normB > 0 ? dot / Math.sqrt(normA * normB) : 0;
 }
 
-export type AgentErrorCode =
-  | 'model_unavailable'
-  | 'timeout'
-  | 'model_failed'
-  | 'invalid_input'
-  | 'budget_exceeded'
-  | 'aborted';
+export type AgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed' | 'invalid_input' | 'budget_exceeded' | 'aborted';
 
 export class AgentError extends Error {
   readonly code: AgentErrorCode;
-
   constructor(code: AgentErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = 'AgentError';
@@ -38,21 +28,18 @@ export class AgentError extends Error {
 }
 
 export class EmptyStructuredResponseError extends AgentError {
-  constructor(skillId: string) {
-    super('model_failed', `模型（${skillId}）返回了空响应。`);
-  }
+  constructor(skillId: string) { super('model_failed', `模型（${skillId}）返回了空响应。`); }
 }
 
 export function mapTransportErrorToAgentError(error: unknown, fallbackMessage = '模型执行失败。'): AgentError {
   if (error instanceof AgentError) return error;
   if (error instanceof LlmTransportError) {
-    if (error.code === 'provider_timeout') return new AgentError('timeout', error.message, { cause: error });
-    if (error.code === 'provider_configuration' || error.code === 'provider_unavailable') {
-      return new AgentError('model_unavailable', error.message, { cause: error });
-    }
-    if (error.code === 'invalid_input') return new AgentError('invalid_input', error.message, { cause: error });
-    if (error.code === 'evidence_limit') return new AgentError('budget_exceeded', error.message, { cause: error });
-    return new AgentError('model_failed', error.message, { cause: error });
+    const code: AgentErrorCode = error.code === 'provider_timeout' ? 'timeout'
+      : error.code === 'provider_configuration' || error.code === 'provider_unavailable' ? 'model_unavailable'
+      : error.code === 'invalid_input' ? 'invalid_input'
+      : error.code === 'evidence_limit' ? 'budget_exceeded'
+      : 'model_failed';
+    return new AgentError(code, error.message, { cause: error });
   }
   return new AgentError('model_failed', error instanceof Error ? error.message : fallbackMessage, { cause: error });
 }
@@ -104,60 +91,56 @@ export function stringList(values: unknown, limit = 64, maxItemLength = 500): st
 }
 
 export type AgentUsage = {
-  readonly model: string;
-  readonly reportedModel?: string;
-  readonly inputTokens?: number;
-  readonly outputTokens?: number;
-  readonly cacheReadTokens?: number;
-  readonly cacheCreationTokens?: number;
-  readonly normalizedTotalInputTokens?: number;
-  readonly cacheHitRate?: number;
+  readonly model: string; readonly reportedModel?: string;
+  readonly inputTokens?: number; readonly outputTokens?: number;
+  readonly cacheReadTokens?: number; readonly cacheCreationTokens?: number;
+  readonly normalizedTotalInputTokens?: number; readonly cacheHitRate?: number;
   readonly durationMs: number;
 };
 
-const addOpt = (current: number | undefined, next: number | undefined): number | undefined =>
-  next === undefined ? current : (current ?? 0) + next;
+type UsageCounterKey = 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheCreationTokens' | 'normalizedTotalInputTokens';
+const COUNTER_KEYS: readonly UsageCounterKey[] = [
+  'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'normalizedTotalInputTokens',
+];
 
 export class UsageAggregator {
-  private inputTokens: number | undefined;
-  private outputTokens: number | undefined;
-  private cacheReadTokens: number | undefined;
-  private cacheCreationTokens: number | undefined;
-  private normalizedTotalInputTokens: number | undefined;
+  private readonly model: string;
+  private readonly startedAtMs: number;
+  private readonly totals: Partial<Record<UsageCounterKey, number>> = {};
   private reportedModel: string | undefined;
 
-  constructor(private readonly model: string, private readonly startedAtMs: number = Date.now()) {}
+  constructor(model: string, startedAtMs: number = Date.now()) {
+    this.model = model;
+    this.startedAtMs = startedAtMs;
+  }
 
   add(completion: Pick<Completion, 'model' | 'usage'>): void {
-    if (typeof completion.model === 'string' && completion.model) this.reportedModel = completion.model;
-    this.inputTokens = addOpt(this.inputTokens, completion.usage?.prompt_tokens);
-    this.outputTokens = addOpt(this.outputTokens, completion.usage?.completion_tokens);
-    this.cacheReadTokens = addOpt(this.cacheReadTokens, completion.usage?.cache_read_input_tokens);
-    this.cacheCreationTokens = addOpt(this.cacheCreationTokens, completion.usage?.cache_creation_input_tokens);
-    this.normalizedTotalInputTokens = addOpt(this.normalizedTotalInputTokens, completion.usage?.cache_total_input_tokens);
+    const u = completion.usage;
+    this.addRaw({
+      ...(typeof completion.model === 'string' && completion.model ? { reportedModel: completion.model } : {}),
+      ...(u?.prompt_tokens !== undefined ? { inputTokens: u.prompt_tokens } : {}),
+      ...(u?.completion_tokens !== undefined ? { outputTokens: u.completion_tokens } : {}),
+      ...(u?.cache_read_input_tokens !== undefined ? { cacheReadTokens: u.cache_read_input_tokens } : {}),
+      ...(u?.cache_creation_input_tokens !== undefined ? { cacheCreationTokens: u.cache_creation_input_tokens } : {}),
+      ...(u?.cache_total_input_tokens !== undefined ? { normalizedTotalInputTokens: u.cache_total_input_tokens } : {}),
+    });
   }
 
   addRaw(usage: Partial<AgentUsage>): void {
     if (usage.reportedModel) this.reportedModel = usage.reportedModel;
-    this.inputTokens = addOpt(this.inputTokens, usage.inputTokens);
-    this.outputTokens = addOpt(this.outputTokens, usage.outputTokens);
-    this.cacheReadTokens = addOpt(this.cacheReadTokens, usage.cacheReadTokens);
-    this.cacheCreationTokens = addOpt(this.cacheCreationTokens, usage.cacheCreationTokens);
-    this.normalizedTotalInputTokens = addOpt(this.normalizedTotalInputTokens, usage.normalizedTotalInputTokens);
+    for (const key of COUNTER_KEYS) {
+      const next = usage[key];
+      if (next !== undefined) this.totals[key] = (this.totals[key] ?? 0) + next;
+    }
   }
 
   finish(nowMs: number = Date.now()): AgentUsage {
-    const totalInput = this.normalizedTotalInputTokens;
-    const cacheRead = this.cacheReadTokens;
+    const { normalizedTotalInputTokens: totalIn, cacheReadTokens: cacheRead } = this.totals;
     return {
       model: this.model,
       ...(this.reportedModel ? { reportedModel: this.reportedModel } : {}),
-      ...(this.inputTokens !== undefined ? { inputTokens: this.inputTokens } : {}),
-      ...(this.outputTokens !== undefined ? { outputTokens: this.outputTokens } : {}),
-      ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
-      ...(this.cacheCreationTokens !== undefined ? { cacheCreationTokens: this.cacheCreationTokens } : {}),
-      ...(totalInput !== undefined ? { normalizedTotalInputTokens: totalInput } : {}),
-      ...(totalInput !== undefined && totalInput > 0 && cacheRead !== undefined ? { cacheHitRate: cacheRead / totalInput } : {}),
+      ...this.totals,
+      ...(totalIn && totalIn > 0 && cacheRead !== undefined ? { cacheHitRate: cacheRead / totalIn } : {}),
       durationMs: Math.max(0, nowMs - this.startedAtMs),
     };
   }

@@ -1,196 +1,113 @@
 /* ==========================================================================
  * Mangekyō M3E Design System v2 — Canonical Tokens
- * Google Material 3 Expressive (2025–2026) · Warm Botanical Paper / Soft Charcoal
+ * Google Material 3 Expressive (2025–2026) · Warm Botanical Paper / Deep Charcoal
  * ========================================================================== */
-
 :root {
   color-scheme: light;
 
   /* 1. Typography Stacks & Optical Defaults */
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
-  --font-display: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-    "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-display:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB",
+    "Noto Sans CJK SC", sans-serif;
   --font-serif: ui-serif, "New York", "Songti SC", "Noto Serif CJK SC", Georgia, serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-family: var(--font-sans); font-optical-sizing: auto; font-synthesis: none;
+  text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased;
+  color: var(--on-surface); background: var(--surface);
 
-  font-family: var(--font-sans);
-  font-optical-sizing: auto;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  color: var(--on-surface);
-  background: var(--surface);
+  /* 2. M3E 5-Level Surface Ramp (Light: Warm Botanical Paper) */
+  --surface: #F3F6F0; --surface-container-lowest: #FFFFFF; --surface-container-low: #EAEFE5;
+  --surface-container: #E1E8DC; --surface-container-high: #D7E0D1; --surface-container-highest: #CCD7C6;
 
-  /* 2. M3 5-Level Surface Ramp (Light: Warm Botanical Paper, Tone 100→90) */
-  --surface: #F8F9F5;
-  --surface-container-lowest: #FFFFFF;
-  --surface-container-low: #F2F4EE;
-  --surface-container: #ECEFE8;
-  --surface-container-high: #E6E9E2;
-  --surface-container-highest: #E0E4DC;
-
-  /* 3. Ink, Outline & Inverse (WCAG AAA Verified) */
-  --on-surface: #181C19;
-  --on-surface-variant: #454E48;
-  --outline: #757E77;
-  --outline-variant: #D3D9D2;
-  --inverse-surface: #2C312D;
-  --inverse-on-surface: #EFF2EC;
+  /* 3. Ink, Outline & Inverse (WCAG AA+/AAA Verified) */
+  --on-surface: #181C19; --on-surface-variant: #454E48; --outline: #757E77; --outline-variant: #CBD4C9;
+  --inverse-surface: #262C28; --inverse-on-surface: #EFF2EC;
 
   /* 4. Semantic Color Roles (Primary · Secondary · Tertiary · Error · Info) */
-  --primary: #1B6342;
-  --primary-hover: #155135;
-  --on-primary: #FFFFFF;
-  --primary-container: #C9EED6;
-  --on-primary-container: #093721;
-
-  --secondary: #4B6354;
-  --secondary-container: #D6E8DB;
-  --secondary-container-hover: #C5DFCC;
-  --on-secondary-container: #12291C;
-
-  --tertiary: #875313;
-  --tertiary-container: #FDE3BF;
-  --on-tertiary-container: #3B2200;
-
-  --error: #B3261E;
-  --on-error: #FFFFFF;
-  --error-container: #F9DEDC;
-  --on-error-container: #410E0B;
-
-  --info-container: #DCE7F5;
-  --on-info-container: #1B3A5B;
-  --pulse: #1F7A4D;
+  --primary: #145C3B; --primary-hover: #0E492E; --on-primary: #FFFFFF;
+  --primary-container: #BCECD0; --on-primary-container: #06331D;
+  --secondary: #486252; --secondary-container: #CEE6D7; --secondary-container-hover: #BDDCC9;
+  --on-secondary-container: #0D2719;
+  --tertiary: #875313; --tertiary-container: #FDE3BF; --on-tertiary-container: #3B2200;
+  --error: #B3261E; --on-error: #FFFFFF; --error-container: #F9DEDC; --on-error-container: #410E0B;
+  --info-container: #DCE7F5; --on-info-container: #1B3A5B; --pulse: #1F7A4D;
 
   /* Editorial Cover Extensions */
-  --cover-bg: #174B32;
-  --cover-ink: #F5FAF6;
-  --cover-subtle: #CBE3D2;
-  --cover-cta-bg: #D3ECD9;
-  --cover-cta-ink: #0D3822;
+  --cover-bg: #144A30; --cover-ink: #F5FAF6; --cover-subtle: #CBE3D2;
+  --cover-cta-bg: #CEECD9; --cover-cta-ink: #08331D;
 
-  /* 5. State Layers & Elevation */
-  --state-hover: 8%;
-  --scrim: rgb(24 28 25 / 42%);
-  --elevation-1: 0 1px 3px rgb(24 28 25 / 8%), 0 1px 2px rgb(24 28 25 / 5%);
-  --elevation-2: 0 4px 14px rgb(24 28 25 / 10%), 0 1px 3px rgb(24 28 25 / 6%);
-  --elevation-3: 0 14px 36px rgb(24 28 25 / 14%), 0 2px 8px rgb(24 28 25 / 6%);
+  /* 5. State Layers, Hairlines & Ambient Botanical Elevation */
+  --state-hover: 8%; --scrim: rgb(16 28 21 / 40%);
+  --surface-card-ring: color-mix(in srgb, var(--outline-variant) 55%, transparent);
+  --surface-card-sheen: rgb(255 255 255 / 72%);
+  --elevation-1: 0 1px 2px rgb(16 34 23 / 6%), 0 2px 8px rgb(16 34 23 / 5%);
+  --elevation-2: 0 4px 16px rgb(16 34 23 / 9%), 0 1px 3px rgb(16 34 23 / 6%);
+  --elevation-3: 0 16px 40px rgb(16 34 23 / 14%), 0 3px 10px rgb(16 34 23 / 7%);
 
-  /* 6. M3E Shape Scale */
-  --shape-xs: 4px;
-  --shape-sm: 8px;
-  --shape-md: 12px;
-  --shape-lg: 16px;
-  --shape-lg-inc: 20px;
-  --shape-xl: 28px;
-  --shape-full: 9999px;
+  /* 6. M3E Shape Scale & Global Spacing Ruler */
+  --shape-xs: 4px; --shape-sm: 8px; --shape-md: 12px; --shape-lg: 16px;
+  --shape-lg-inc: 20px; --shape-xl: 28px; --shape-full: 9999px;
+  --space-xs: 6px; --space-sm: 10px; --space-md: 16px; --space-lg: 22px; --space-xl: 30px;
+  --page-pad-x: clamp(20px, 3.6vw, 48px); --page-pad-y: clamp(24px, 3vw, 38px);
+  --card-pad: clamp(18px, 2.2vw, 24px); --card-pad-lg: clamp(22px, 2.8vw, 30px);
 
   /* 7. M3E Emphasized & Baseline Type Scale */
-  --type-display: clamp(26px, 2.8vw, 32px);
-  --type-display-leading: 1.2;
-  --type-display-tracking: -0.024em;
-  --type-headline: clamp(20px, 2vw, 24px);
-  --type-headline-leading: 1.28;
-  --type-headline-tracking: -0.018em;
-  --type-title-lg: 18px;
-  --type-title-lg-leading: 1.35;
-  --type-title-lg-tracking: -0.012em;
-  --type-title-md: 15.5px;
-  --type-title-md-tracking: -0.008em;
-  --type-body-lg: 16px;
-  --type-body-lg-leading: 1.72;
-  --type-body: 14.5px;
-  --type-body-leading: 1.62;
-  --type-body-sm: 13.5px;
-  --type-body-sm-leading: 1.55;
-  --type-label: 13.5px;
-  --type-meta: 12px;
-  --type-meta-leading: 1.45;
+  --type-display: clamp(28px, 3vw, 36px); --type-display-leading: 1.18; --type-display-tracking: -0.03em;
+  --type-headline: clamp(21px, 2.2vw, 26px); --type-headline-leading: 1.26; --type-headline-tracking: -0.022em;
+  --type-title-lg: 18px; --type-title-lg-leading: 1.35; --type-title-lg-tracking: -0.012em;
+  --type-title-md: 15.5px; --type-title-md-tracking: -0.008em;
+  --type-body-lg: 16px; --type-body-lg-leading: 1.72; --type-body: 14.5px; --type-body-leading: 1.62;
+  --type-body-sm: 13.5px; --type-body-sm-leading: 1.55; --type-label: 13.5px;
+  --type-meta: 12px; --type-meta-leading: 1.45;
 
   /* 8. M3E Motion Physics (Expressive vs Standard · Spatial vs Effects) */
-  --motion-expressive-spatial-fast: cubic-bezier(0.42, 1.67, 0.21, 0.90);
-  --dur-expressive-spatial-fast: 350ms;
-  --motion-expressive-spatial-default: cubic-bezier(0.38, 1.21, 0.22, 1.00);
-  --dur-expressive-spatial-default: 500ms;
+  --motion-expressive-spatial-fast: cubic-bezier(0.42, 1.67, 0.21, 0.90); --dur-expressive-spatial-fast: 350ms;
+  --motion-expressive-spatial-default: cubic-bezier(0.38, 1.21, 0.22, 1.00); --dur-expressive-spatial-default: 500ms;
+  --motion-standard-spatial-fast: cubic-bezier(0.27, 1.06, 0.18, 1.00); --dur-standard-spatial-fast: 240ms;
+  --motion-standard-spatial-default: cubic-bezier(0.20, 1.02, 0.18, 1.00); --dur-standard-spatial-default: 350ms;
+  --motion-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1.00); --dur-effects-fast: 150ms;
+  --motion-effects-default: cubic-bezier(0.34, 0.80, 0.34, 1.00); --dur-effects-default: 200ms;
 
-  --motion-standard-spatial-fast: cubic-bezier(0.27, 1.06, 0.18, 1.00);
-  --dur-standard-spatial-fast: 240ms;
-  --motion-standard-spatial-default: cubic-bezier(0.20, 1.02, 0.18, 1.00);
-  --dur-standard-spatial-default: 350ms;
-
-  --motion-effects-fast: cubic-bezier(0.31, 0.94, 0.34, 1.00);
-  --dur-effects-fast: 150ms;
-  --motion-effects-default: cubic-bezier(0.34, 0.80, 0.34, 1.00);
-  --dur-effects-default: 200ms;
-
-  /* 9. Adaptive Shell Geometry (Window Size Classes: 600 / 840 / 1200px) */
-  --rail-width: 80px;
-  --rail-expanded-width: 220px;
-  --top-bar-height: 56px;
-  --mobile-bar-height: 64px;
-  --shell-bottom-nav-h: 0px;
-  --drawer-width: 420px;
-  --measure-reading: 42em;
+  /* 9. Adaptive Shell Geometry (Window Size Classes: 600 / 880 / 1200px) */
+  --rail-width: 80px; --rail-expanded-width: 224px; --top-bar-height: 60px;
+  --mobile-bar-height: 64px; --shell-bottom-nav-h: 0px; --drawer-width: 420px; --measure-reading: 42em;
 
   /* 10. Minimal Aliases Still Consumed by Inline TSX Styles */
-  --ink: var(--on-surface);
-  --muted: var(--on-surface-variant);
-  --line: var(--outline-variant);
-  --primary-ink: var(--on-primary);
-  --av-liquid: var(--primary);
+  --ink: var(--on-surface); --muted: var(--on-surface-variant); --line: var(--outline-variant);
+  --primary-ink: var(--on-primary); --av-liquid: var(--primary);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* M3 Dark 5-Level Surface Ramp (Monotonic Tone 4 → 6 → 10 → 12 → 17 → 22) */
-  --surface: #111412;
-  --surface-container-lowest: #0C0F0D;
-  --surface-container-low: #191D1A;
-  --surface-container: #1D211E;
-  --surface-container-high: #272C28;
-  --surface-container-highest: #323733;
+  /* M3E Dark 5-Level Surface Ramp (Deep Botanical Charcoal) */
+  --surface: #0E1210; --surface-container-lowest: #141916; --surface-container-low: #181E1A;
+  --surface-container: #1F2621; --surface-container-high: #28312B; --surface-container-highest: #323D36;
+  --on-surface: #E3E7E1; --on-surface-variant: #A7B1AA; --outline: #8A948D; --outline-variant: #343E37;
+  --inverse-surface: #E3E7E1; --inverse-on-surface: #141916;
+  --primary: #86D8A6; --primary-hover: #9CE3B8; --on-primary: #05331C;
+  --primary-container: #154A30; --on-primary-container: #C4F0D5;
+  --secondary: #B2CCBA; --secondary-container: #243C2F; --secondary-container-hover: #2E4A3B;
+  --on-secondary-container: #D3E9DC;
+  --tertiary: #F0BE73; --tertiary-container: #52360E; --on-tertiary-container: #FDE3BF;
+  --error: #F2B8B5; --on-error: #601410; --error-container: #6B1D1A; --on-error-container: #F9DEDC;
+  --info-container: #21354B; --on-info-container: #C8DEF7; --pulse: #6BD696;
+  --cover-bg: #153022; --cover-ink: #ECF4EE; --cover-subtle: #B9D4C2;
+  --cover-cta-bg: #86D8A6; --cover-cta-ink: #05331C;
+  --scrim: rgb(0 0 0 / 62%);
+  --surface-card-ring: color-mix(in srgb, var(--outline-variant) 62%, transparent);
+  --surface-card-sheen: rgb(255 255 255 / 5%);
+  --elevation-1: 0 1px 3px rgb(0 0 0 / 32%), 0 2px 10px rgb(0 0 0 / 22%);
+  --elevation-2: 0 6px 20px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 26%);
+  --elevation-3: 0 18px 46px rgb(0 0 0 / 56%), 0 4px 14px rgb(0 0 0 / 32%);
+}
 
-  --on-surface: #E1E4DF;
-  --on-surface-variant: #A5AEA7;
-  --outline: #8C958E;
-  --outline-variant: #38403A;
-  --inverse-surface: #E1E4DF;
-  --inverse-on-surface: #181C19;
-
-  --primary: #8AD4A7;
-  --primary-hover: #9FE0B8;
-  --on-primary: #06381F;
-  --primary-container: #1A4D34;
-  --on-primary-container: #C9EED6;
-
-  --secondary: #B2CCBA;
-  --secondary-container: #2B4033;
-  --secondary-container-hover: #344D3D;
-  --on-secondary-container: #D6E8DB;
-
-  --tertiary: #F0BE73;
-  --tertiary-container: #52360E;
-  --on-tertiary-container: #FDE3BF;
-
-  --error: #F2B8B5;
-  --on-error: #601410;
-  --error-container: #6B1D1A;
-  --on-error-container: #F9DEDC;
-
-  --info-container: #21354B;
-  --on-info-container: #C8DEF7;
-  --pulse: #6BD696;
-
-  --cover-bg: #173024;
-  --cover-ink: #ECF4EE;
-  --cover-subtle: #B9D4C2;
-  --cover-cta-bg: #8AD4A7;
-  --cover-cta-ink: #06381F;
-
-  --scrim: rgb(0 0 0 / 64%);
-  --elevation-1: 0 2px 10px rgb(0 0 0 / 30%);
-  --elevation-2: 0 6px 20px rgb(0 0 0 / 38%);
-  --elevation-3: 0 18px 46px rgb(0 0 0 / 50%);
+@media (min-width: 880px) {
+  :root { --drawer-width: clamp(320px, 38vw, 520px); }
+}
+@media (min-width: 1200px) {
+  :root { --drawer-width: clamp(380px, 40vw, 540px); }
 }

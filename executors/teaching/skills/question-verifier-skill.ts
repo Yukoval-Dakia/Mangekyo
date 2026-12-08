@@ -19,7 +19,7 @@ export type QuestionVerificationOptions = Omit<BackgroundSkillOptions, 'maxToken
   readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
 };
 
-const SOLVER_MAX_TOKENS = 700, SOLVER_TIMEOUT_MS = 25_000;
+const SOLVER_TIMEOUT_MS = 45_000;
 const forms = '若最终答案有多个离散解，用 {a,b} 表示完整解集；若是数值区间，保留开闭端点并用 ∪ 连接；若要求定性误差原因，用 A→B→C 从原因到结果写出因果步骤。';
 
 function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationDraft, string> {
@@ -27,7 +27,7 @@ function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationD
     ? '你是独立解题验证器。仅根据题干独立正向求解，不要编造或参考外部答案。仅输出严格 JSON 对象：{"answer": string}。'
     : '你是独立复核解题器。请换用另一独立解法或逆向校验重新求解此题。仅输出严格 JSON 对象：{"answer": string}。';
   return {
-    id: `question-solve-${slot}`, mode: 'background_deep', maxTokens: SOLVER_MAX_TOKENS, autoRepairRounds: 0,
+    id: `question-solve-${slot}`, mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 0,
     buildPrompt: draft => [
       { role: 'system', content: draft.partAnswers ? `${base.replace('{"answer": string}', '{"answer": string[]}')}组合题必须在 answer 中输出各小题最终答案的字符串数组，顺序与题面一致。${forms}` : base + forms },
       { role: 'user', content: `请独立求解下列题目并仅输出 JSON 最终答案：\n${JSON.stringify({ title: draft.title, prompt: draft.prompt })}` },

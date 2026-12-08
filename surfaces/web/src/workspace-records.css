@@ -1,26 +1,15 @@
 @layer surfaces {
   .record-flow {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
-    align-items: start;
-    width: 100%;
-    max-width: 780px;
-    margin-inline: auto;
-    min-width: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; width: 100%; max-width: 780px;
+    margin-inline: auto; min-width: 0;
   }
   .record-flow-main, .record-flow-side { display: grid; gap: 14px; min-width: 0; }
   .record-mastery-label { justify-self: start; }
   .record-body { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--outline-variant); min-width: 0; }
   .record-body :where(p, ul, ol, pre) { overflow-wrap: anywhere; min-width: 0; }
   .record-body :where(img, table) { max-width: 100%; overflow-x: auto; }
-
   .record-section {
-    display: grid;
-    gap: 10px;
-    padding: 12px 14px;
-    border-radius: var(--shape-lg);
-    background: var(--surface-container-low);
+    display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--shape-lg); background: var(--surface-container-low);
     min-width: 0;
   }
   .record-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -29,15 +18,9 @@
   .record-prov-section { gap: 12px; }
   .record-prov-band { display: grid; gap: 7px; min-width: 0; }
   .record-prov-label {
-    margin: 0;
-    font-size: var(--type-meta);
-    font-weight: 660;
-    color: var(--on-surface-variant);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    margin: 0; font-size: var(--type-meta); font-weight: 660; color: var(--on-surface-variant); display: inline-flex;
+    align-items: center; gap: 6px;
   }
-
   .record-row { display: grid; gap: 5px; padding: 9px 11px; color: inherit; text-decoration: none; }
   .record-row:hover .record-row-title { color: var(--primary); }
   .record-row-title { display: block; font-size: var(--type-body-sm); color: var(--on-surface); overflow-wrap: anywhere; }
@@ -45,40 +28,36 @@
   .record-row-link { color: var(--primary); font-size: var(--type-meta); font-weight: 600; }
   .record-chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .record-meta { color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.5; overflow-wrap: anywhere; margin: 0; }
-  .record-neighbor {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    color: inherit;
-    text-decoration: none;
-  }
+  .record-neighbor { display: flex; align-items: center; gap: 8px; padding: 8px 10px; color: inherit; text-decoration: none; }
   .record-neighbor-body { min-width: 0; flex: 1; }
-
-  .record-timeline { list-style: none; display: grid; margin: 0; padding: 0 0 0 10px; border-inline-start: 2px solid var(--outline-variant); }
+  .record-timeline {
+    list-style: none; display: grid; margin: 0; padding: 0 0 0 10px; border-inline-start: 2px solid var(--outline-variant);
+  }
   .record-timeline li { position: relative; padding: 6px 0 6px 12px; }
   .record-timeline li::before {
-    content: '';
-    position: absolute;
-    inset-inline-start: -6px;
-    top: 14px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--surface-container-highest);
-    border: 2px solid var(--outline);
+    content: ""; position: absolute; inset-inline-start: -6px; top: 14px; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--surface-container-highest); border: 2px solid var(--outline);
   }
   .record-timeline li[data-verdict="correct"]::before { background: var(--primary); border-color: var(--primary); }
   .record-timeline li[data-verdict="incorrect"]::before { background: var(--tertiary); border-color: var(--tertiary); }
   .record-timeline-link { display: grid; gap: 4px; color: inherit; text-decoration: none; }
-
   .record-flow-actions { display: grid; gap: 8px; min-width: 0; }
   .record-action-bar { display: flex; gap: 8px; flex-wrap: wrap; }
   .record-related-list { list-style: none; display: grid; gap: 4px; margin: 0; padding: 0; }
   .record-related-list a { color: var(--primary); font-weight: 600; }
+  .workspace-search-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin: 12px 0 20px; }
+  .workspace-search-form .field { margin-top: 0; min-width: 0; }
+  .workspace-search-query { flex: 1 1 260px; }
+  .workspace-search-kind { flex: 0 1 180px; min-width: 140px; }
+  .workspace-search-submit { flex: none; min-height: 44px; padding-inline: 20px; }
 
   @media (max-width: 600px) {
     .record-flow { max-width: none; }
     .record-body { border-radius: var(--shape-md); }
+    .workspace-search-query, .workspace-search-kind { flex: 1 1 100%; }
+    .workspace-search-submit { width: 100%; }
   }
+}
+@layer overrides {
+  .workspace-search-form .field { margin-top: 0; }
 }

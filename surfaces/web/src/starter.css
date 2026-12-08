@@ -1,9 +1,9 @@
 @layer surfaces {
   .starter { width: min(100%, 1100px); margin-inline: auto; padding: clamp(22px, 4vw, 40px) 0 32px; line-height: 1.6; }
   .starter-heading { margin-bottom: 22px; }
-  .starter-heading h1 { font-size: clamp(23px, 3.5vw, 32px); line-height: 1.2; letter-spacing: -.04em; }
+  .starter-heading h1 { font-size: clamp(23px, 3.5vw, 32px); line-height: 1.2; letter-spacing: -0.04em; }
   .starter-heading p { margin-top: 9px; max-width: 40em; }
-  .starter h2 { font-size: 19px; line-height: 1.4; letter-spacing: -.02em; }
+  .starter h2 { font-size: 19px; line-height: 1.4; letter-spacing: -0.02em; }
   .starter-heading p, .starter-lab-heading p, .starter-readings p, .starter-equation,
   .starter-graph-note, .starter-time-axis, .starter-practice-links span, .starter-submit span,
   .starter-progress, .starter-review-answer, .starter-feedback-explanation, .starter-status { color: var(--muted); }
@@ -14,17 +14,13 @@
   .starter-paper { grid-column: span 8; }
   .starter-practice-links { grid-column: span 4; padding: 0 clamp(8px, 2vw, 18px); }
   .starter-lab, .starter-readings, .starter-paper {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 20px;
-    min-width: 0;
-    padding: clamp(14px, 2.6vw, 26px);
+    background: var(--surface); border: 1px solid var(--line); border-radius: 20px; min-width: 0; padding: clamp(14px, 2.6vw, 26px);
   }
 
   .starter-lab-heading p, .starter-readings > p { font-size: 14px; margin-top: 6px; }
   .starter-graph { margin: 18px 0 12px; }
   .starter-graph figcaption, .starter-time-axis { font-size: 12px; }
-  .starter-time-axis { text-align: right; margin-top: 25px; }
+  .starter-time-axis { text-align: right; margin-top: 28px; }
   .starter-plot { display: grid; grid-template-columns: 25px minmax(0, 1fr); align-items: stretch; margin-top: 13px; }
   .starter-plot-labels { display: flex; flex-direction: column; justify-content: space-between; font-size: 12px; line-height: 1; color: var(--muted); }
   .starter-plot-labels span:first-child { transform: translateY(-45%); }
@@ -32,7 +28,7 @@
   .starter-trace { display: flex; height: clamp(70px, 12vw, 116px); position: relative; border-bottom: 1px solid var(--line); border-left: 1px solid var(--line); }
   .starter-motion { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); border-top: 3px solid var(--primary); border-right: 2px solid var(--primary); }
   .starter-stop { border-bottom: 3px solid var(--muted); }
-  .starter-first-tick, .starter-divider-tick, .starter-last-tick { position: absolute; top: calc(100% + 4px); color: var(--muted); font-size: 12px; }
+  .starter-first-tick, .starter-divider-tick, .starter-last-tick { position: absolute; top: calc(100% + 4px); color: var(--muted); font-size: 12px; line-height: 1.25; white-space: nowrap; }
   .starter-first-tick { left: 0; }
   .starter-divider-tick { transform: translateX(-50%); }
   .starter-last-tick { right: 0; }
@@ -42,10 +38,7 @@
   .starter-range input { display: block; width: 100%; height: 44px; margin: 0; accent-color: var(--primary); cursor: pointer; }
   .starter-mobile-readings { display: none; }
   .starter-range-actions, .starter-links, .starter-submit, .starter-history, .starter-review-header, .starter-status, .starter-review-answer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 12px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
   }
   .starter-links { margin-top: 18px; }
   .starter-links a, .starter-practice-links a { text-decoration: none; }
@@ -61,51 +54,32 @@
   .starter-practice-links a:hover strong { text-decoration: underline; }
   .starter-practice-links a + a { border-top: 1px solid var(--line); }
   .starter-practice-links span { font-size: 13px; }
-  .starter-exercises { padding-left: 26px; margin: 0; }
-  .starter-exercise::marker { color: var(--muted); }
-  .starter-exercise { padding: 12px 0 15px 5px; }
+  .starter-paper ol, .starter-exercises { list-style: none; padding: 0; margin: 0; }
+  .starter-exercise { padding: 12px 0 15px; }
   .starter-exercise + .starter-exercise { border-top: 1px solid var(--line); }
   .starter-exercise-head { display: flex; align-items: flex-start; gap: 11px; }
   .starter-prompt { flex: 1; min-width: 0; display: block; margin: 0; font-weight: 560; font-size: 16.5px; line-height: 1.7; }
   .starter-prompt p, .starter-feedback-explanation p { margin: 0; }
   .starter-prompt p + p, .starter-feedback-explanation p + p { margin-top: 6px; }
   .starter-qnum {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 34px;
-    height: 34px;
-    padding: 0 8px;
-    border-radius: var(--shape-md);
-    background: var(--secondary-container);
-    color: var(--on-secondary-container);
-    font-size: 12.5px;
-    font-weight: 760;
-    font-variant-numeric: tabular-nums;
+    flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 8px;
+    border-radius: var(--shape-md); background: var(--secondary-container); color: var(--on-secondary-container);
+    font-size: 12.5px; font-weight: 760; font-variant-numeric: tabular-nums;
   }
   .starter-answer {
-    display: flex;
-    align-items: stretch;
-    margin: 11px 0 0 45px;
-    max-width: 280px;
-    border: 1.5px solid var(--outline);
-    border-radius: var(--shape-md);
-    background: var(--surface);
-    overflow: hidden;
+    display: flex; align-items: stretch; margin: 11px 0 0 45px; max-width: 280px;
+    border: 1.5px solid var(--outline); border-radius: var(--shape-md); background: var(--surface); overflow: hidden;
   }
   .starter-answer:focus-within { border-color: var(--primary); outline: 2px solid var(--primary); outline-offset: 1px; }
   .starter-answer input {
     flex: 1 1 auto; min-width: 0; border: 0; color: var(--ink); background: transparent;
-    min-height: 46px; padding: 0 12px; font-size: 16px; font-variant-numeric: tabular-nums;
-    appearance: textfield; -moz-appearance: textfield;
+    min-height: 46px; padding: 0 12px; font-size: 16px; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield;
   }
   .starter-answer input::-webkit-outer-spin-button, .starter-answer input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
   .starter-answer input:focus-visible { outline: none; }
   .starter-answer-unit {
-    flex: none; display: inline-flex; align-items: center; padding: 0 13px;
-    background: var(--surface-container); color: var(--muted); font-size: 13px; font-weight: 640;
-    border-left: 1px solid var(--line);
+    flex: none; display: inline-flex; align-items: center; padding: 0 13px; background: var(--surface-container);
+    color: var(--muted); font-size: 13px; font-weight: 640; border-left: 1px solid var(--line);
   }
   .starter-submit { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
   .starter-progress { font-size: 13px; }
@@ -113,8 +87,7 @@
 
   .starter-scorebar {
     display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin: 10px 0 16px;
-    padding: 12px 15px; border: 1px solid var(--line); border-radius: var(--shape-lg);
-    background: var(--surface-container-low);
+    padding: 12px 15px; border: 1px solid var(--line); border-radius: var(--shape-lg); background: var(--surface-container-low);
   }
   .starter-scorebar-count { font-size: 14px; color: var(--ink); font-weight: 650; }
   .starter-scorebar-count strong { font-size: 20px; font-weight: 760; color: var(--primary); }

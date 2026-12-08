@@ -1,8 +1,14 @@
-import { factId, learnerId, type FactId, type Revision } from '@mangekyo/kernel';
+import {
+  factId, learnerId, parseManifest, readEffectiveDerivation, revalidateManifest, type FactId, type Revision,
+} from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
-import { isModelCompetitionOutput } from './model-competition.ts';
+import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
+import { isModelCompetitionOutput, modelCompetitionType } from './model-competition.ts';
 import modelCompetitionDeriver from './derivers/model-competition.ts';
-import { computeModelCompetition, MODEL_COMPETITION_LN3, projectModelCompetitionView, type ModelCompetitionAttemptSample } from './views/model-competition-engine.ts';
+import {
+  computeModelCompetition, deriveModelCompetitionSlot, MODEL_COMPETITION_LN3,
+  projectModelCompetitionView, type ModelCompetitionAttemptSample,
+} from './views/model-competition-engine.ts';
 
 const id = (n: number): FactId => factId(String(n).padStart(26, '0'));
 const sample = (n: number, verdict: 'correct' | 'incorrect', extra: Partial<ModelCompetitionAttemptSample> = {}): ModelCompetitionAttemptSample => ({
@@ -56,5 +62,64 @@ describe('MAN-9 quiet learner/model-competition@1', () => {
       const derived = await modelCompetitionDeriver.derive(gathered.data);
       expect(derived.kind === 'value' && derived.value.state === 'observed' && isModelCompetitionOutput(derived.value)).toBe(true);
     }
+  });
+
+  it('deriveModelCompetitionSlot persists effective slot with valid manifest and deriver file has only default export', async () => {
+    const deriverMod = await import('./derivers/model-competition.ts');
+    expect(Object.keys(deriverMod)).toEqual(['default']);
+    const l = learnerId(id(98));
+    const [a1, a2, a3] = [id(21), id(22), id(23)];
+    await withLearnerDatabase(l, async db => {
+      await db.tx({ learner: l }, async tx => {
+        await tx.withLearnerWrite(async tick => {
+          const seedAttempt = async (fid: FactId, payload: Record<string, unknown>) => {
+            await tx.insert('facts', {
+              learner_id: l, id: fid, type: 'activity.workbookAttempt', current_rev: 1,
+              created_tick: tick, changed_tick: tick, access_epoch: 0, purpose: ['storage'],
+            });
+            await tx.insert('fact_revs', {
+              learner_id: l, fact_id: fid, rev: 1, kind: 'value', data: JSON.stringify(payload),
+              purpose: ['storage'], sticky: false, author: 'learner', command_id: fid, tick,
+            });
+          };
+          await seedAttempt(a1, {
+            submittedAt: '2026-12-01T00:00:00Z', helpLevel: 'independent', paper: { questions: [{ id: 'q1' }, { id: 'q2' }] },
+            feedback: [
+              { questionId: 'q1', result: 'incorrect', errorStage: 'modeling' },
+              { questionId: 'q2', result: 'correct', errorStage: 'execution' },
+            ],
+          });
+          await seedAttempt(a2, {
+            submittedAt: '2026-12-02T00:00:00Z', helpLevel: 'independent', paper: { questions: [{ id: 'q1' }] },
+            feedback: [{ questionId: 'q1', result: 'incorrect', errorStage: 'modeling' }],
+          });
+          await seedAttempt(a3, {
+            submittedAt: '2026-12-03T00:00:00Z', paper: { questions: [{ id: 'q1' }] },
+            feedback: [{ questionId: 'q1', result: 'correct' }],
+          });
+          const committed = await deriveModelCompetitionSlot(tx, tick, {
+            conceptId: 'concept-newton',
+            attemptRefs: [
+              { id: a1, itemIds: ['q1'] },
+              { id: a2, itemIds: ['q1'] },
+              { id: a3, itemIds: ['q1'], zoneByItem: { q1: 'bifurcation' }, loadTier: 'high' },
+            ],
+          });
+          expect(committed).not.toBeNull();
+          expect(committed!.value.state).toBe('observed');
+          expect(committed!.value.high_load_passes).toBe(0);
+        });
+      });
+      await db.snapshot({ learner: l }, async tx => {
+        const stored = await readEffectiveDerivation(tx, {
+          slotType: modelCompetitionType, slotKey: 'concept-newton', requireCurrent: true,
+        });
+        expect(stored).toBeDefined();
+        expect(isModelCompetitionOutput(stored!.value)).toBe(true);
+        expect(await revalidateManifest(tx, parseManifest(stored!.manifest), 'storage')).toEqual({
+          kind: 'valid', freshness: 'current',
+        });
+      });
+    }, { postgres: false });
   });
 });

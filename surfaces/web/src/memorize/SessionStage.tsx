@@ -20,7 +20,7 @@ import {
 import type { useMemorizeSession } from './useMemorizeSession';
 import './memorize.css';
 
-const ORIGIN_LABEL: Record<SessionCard['origin'], string> = { personal: '个人复习', imported: '导入卡片', catalog: '内置起步' };
+const ORIGIN_LABEL: Record<SessionCard['origin'], string> = { personal: '个人复习', imported: '导入卡片' };
 const MODE_LABEL: Record<string, string> = { recognize: '认一认', cloze: '填一填', shadow: '读一读', transfer: '回到原题' };
 const CLOZE_HEADLINE: Record<MemorizeCardKind, string> = {
   formula: '补全关键公式或表达式',

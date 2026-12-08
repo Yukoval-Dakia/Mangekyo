@@ -98,8 +98,11 @@ studioPgTest('persists three separate review actions through real Studio HTTP an
 
     const appeal = (itemId: string) => ({ requestId: 'appeal-' + itemId, itemId, reason: '请核原作答和得分规则' });
     await call('/appeals', { ...appeal('q1'), reason: '   ' }, 400);
-    expect(await call('/appeals', appeal('q1'))).toMatchObject({ status: 'pending', priorAssessmentSnapshot: { verdict: 'incorrect' } });
-    expect(await call('/review-actions')).not.toHaveProperty('appeals.q1.resolution');
+    expect(await call('/appeals', appeal('q1'))).toMatchObject({
+      status: 'resolved',
+      priorAssessmentSnapshot: { verdict: 'incorrect' },
+      resolution: { outcome: 'upheld', verdict: 'incorrect', model: 'frozen-workbook-rules' },
+    });
     await saveLearnerSettings(db, { baseUrl: `${provider.origin}/v1`, apiKey: 'fixture-key', model: 'appeal-fixture', protocol: 'openai' });
     expect(await call('/appeals/q1/reevaluate', { requestId: 'recheck-q1' })).toMatchObject({ status: 'resolved', resolution: { outcome: 'upheld', verdict: 'incorrect' } });
     for (const [item, outcome, earned] of [['q2', 'partially_upheld', 2], ['q3', 'overturned', 4]] as const) {

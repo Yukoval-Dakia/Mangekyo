@@ -3,7 +3,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
-import { createLearnerHost, DurableJobFailure, LifecycleError, type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/contracts/micro-canvas-kit';
+import {
+  createLearnerHost, DurableJobFailure, LifecycleError,
+  type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction,
+} from '../../../kernel/src/host-api.ts';
 import { EffectIdentityMismatch, runEffect } from '../../../kernel/src/work/effects.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string) => Error;
@@ -11,12 +15,33 @@ export type HttpRouteAction = (req: IncomingMessage, res: ServerResponse, params
 export type CompiledHttpRoute = { readonly method: string; readonly match: (path: string) => string[] | undefined; readonly action: HttpRouteAction };
 export type EndpointFailureRecord = { status: number; message: string; code?: string };
 
+export const MEMORIZE_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
+const memorizeBinaryMediaTypes = new Set([
+  'multipart/form-data',
+  'application/octet-stream',
+  'application/zip',
+  'application/x-zip-compressed',
+]);
+
+export function resolveHttpBodyLimit(req: IncomingMessage, limit: number): number {
+  const pathname = (req.url ?? '').split('?', 1)[0] ?? '';
+  if (!pathname.startsWith('/api/memorize/')) return limit;
+  const mediaType = (req.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return memorizeBinaryMediaTypes.has(mediaType) ? Math.max(limit, MEMORIZE_UPLOAD_MAX_BYTES) : limit;
+}
+
 export async function readHttpBody(req: IncomingMessage, limit: number, onTooLarge: () => Error): Promise<Buffer> {
+  const effectiveLimit = resolveHttpBodyLimit(req, limit);
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > effectiveLimit) {
+    req.resume();
+    throw onTooLarge();
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > limit) {
+    if (size > effectiveLimit) {
       req.resume();
       throw onTooLarge();
     }
@@ -25,8 +50,11 @@ export async function readHttpBody(req: IncomingMessage, limit: number, onTooLar
   return Buffer.concat(chunks);
 }
 
-export async function readHttpJsonObject(req: IncomingMessage, makeError: HttpStatusErrorFactory, maxBytes = 1024 * 1024): Promise<Record<string, unknown>> {
-  if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw makeError(415, '需要 JSON 请求。');
+export async function readHttpJsonObject(
+  req: IncomingMessage, makeError: HttpStatusErrorFactory, maxBytes = 1024 * 1024,
+): Promise<Record<string, unknown>> {
+  const contentType = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType !== 'application/json') throw makeError(415, '需要 JSON 请求。');
   const raw = await readHttpBody(req, maxBytes, () => makeError(413, '请求内容过长。'));
   try {
     const value = JSON.parse(raw.toString('utf8'));
@@ -69,16 +97,21 @@ export function createHttpRouteKit(
   const raw = (method: string, path: string, action: HttpRouteAction) => { routes.push({ method, match: compileHttpPattern(path).match, action }); };
   const json = (method: string, path: string, run: (params: readonly string[], url: URL) => Promise<unknown> | unknown) =>
     raw(method, path, async (_req, res, params, url) => sendHttpJson(res, 200, await run(params, url)));
+  type StatusSpec = number | ((result: unknown) => number);
   type BodyHandler = (input: Record<string, unknown>, params: readonly string[], req: IncomingMessage, res: ServerResponse) => Promise<unknown>;
-  const withBody = (method: 'POST' | 'PUT', path: string, run: BodyHandler, status: number | ((result: unknown) => number) = 200) =>
+  const withBody = (method: 'POST' | 'PUT', path: string, run: BodyHandler, status: StatusSpec = 200) =>
     raw(method, path, async (req, res, params) => {
       const result = await run(await options.readJson(req), params, req, res);
       sendHttpJson(res, typeof status === 'function' ? status(result) : status, result);
     });
   const get = (path: string, run: (params: readonly string[], url: URL) => Promise<unknown> | unknown) => json('GET', path, run);
-  const post = (path: string, run: BodyHandler, status: number | ((result: unknown) => number) = 200) => withBody('POST', path, run, status);
+  const post = (path: string, run: BodyHandler, status: StatusSpec = 200) => withBody('POST', path, run, status);
   const put = (path: string, run: (input: Record<string, unknown>, params: readonly string[]) => Promise<unknown>) => withBody('PUT', path, run);
-  const offline = (path: string, run: (input: Record<string, unknown>, watermark: string, params: readonly string[]) => Promise<unknown>, status: number | ((result: unknown) => number) = 200) =>
+  const offline = (
+    path: string,
+    run: (input: Record<string, unknown>, watermark: string, params: readonly string[]) => Promise<unknown>,
+    status: StatusSpec = 200,
+  ) =>
     post(path, async (input, params, _req, res) => {
       const watermark = options.parseWatermark(input);
       res.setHeader('X-Deletion-Watermark', watermark);
@@ -89,7 +122,7 @@ export function createHttpRouteKit(
     pendingStatus: (result: unknown) => ((result as { state?: string }).state === 'pending' ? 202 : 200),
     getOne: (path: string, read: (id: string) => Promise<unknown>) => get(path, ([id]) => read(id!)),
     putOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>) => put(path, (input, [id]) => writeOne(id!, input)),
-    postOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>, status: number | ((result: unknown) => number) = 200) =>
+    postOne: (path: string, writeOne: (id: string, input: Record<string, unknown>) => Promise<unknown>, status: StatusSpec = 200) =>
       post(path, (input, [id]) => writeOne(id!, input), status),
   };
 }
@@ -145,6 +178,66 @@ const compressibleExts = new Set(['.js', '.css', '.html', '.json', '.svg', '.web
 const defaultCsp =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
   "media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
+const microCanvasShellCsp =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; " +
+  "font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+const microCanvasShellBuf = Buffer.from([
+  '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width,initial-scale=1"></head>',
+  '<body><div id="mc-root"></div><script>',
+  '(function(){var mounted=false,NONCE="",state={},styleEl=null,baseCss="",lastScript="",mathTargets={};',
+  'function post(p){try{window.parent.postMessage(NONCE?Object.assign({nonce:NONCE},p):p,"*");}catch(_){}}',
+  'function applyTheme(t,tok){document.documentElement.dataset.theme=t==="dark"?"dark":"light";',
+  'if(tok&&typeof tok==="object")Object.keys(tok).forEach(function(k){',
+  'if(k.indexOf("--")===0)document.documentElement.style.setProperty(k,String(tok[k]));});}',
+  'function applyLocked(lk){var r=document.getElementById("mc-root");if(!r)return;',
+  'r.inert=!!lk;if(r.style){r.style.pointerEvents=lk?"none":"";r.style.opacity=lk?"0.86":"";}}',
+  'function measure(){var r=document.getElementById("mc-root")||document.body;if(!r||!NONCE)return;',
+  'var bh=document.body?document.body.offsetHeight:0;',
+  'post({type:"mangekyo:height",height:Math.min(6000,Math.max(r.scrollHeight,r.offsetHeight,bh,120)+12)});}',
+  'function syncHeight(){measure();if(typeof requestAnimationFrame==="function")requestAnimationFrame(measure);}',
+  'function setBody(h,mp){var r=document.getElementById("mc-root")||document.body,c=mp&&window.MangekyoCanvas;if(c&&c.morph)c.morph(r,h);else if(r)r.innerHTML=h;}',
+  'function runScript(s){if(typeof s==="string"&&s.trim()&&s!==lastScript){lastScript=s;',
+  'var sc=document.createElement("script");sc.textContent=s;document.body.appendChild(sc);}}',
+  'window.addEventListener("error",function(ev){',
+  'if(NONCE)post({type:"mangekyo:error",message:ev&&ev.message?ev.message:"script error"});});',
+  'window.addEventListener("unhandledrejection",function(ev){if(!NONCE)return;',
+  'post({type:"mangekyo:error",message:ev&&ev.reason?(ev.reason.message||String(ev.reason)):"unhandled rejection"});});',
+  'window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;',
+  'var m=ev&&ev.data;if(!m||typeof m!=="object")return;',
+  'if(m.type==="mangekyo:mount"){if(mounted||typeof m.nonce!=="string"||!m.nonce)return;',
+  'mounted=true;NONCE=m.nonce;baseCss=String(m.baseCss||"");',
+  'state=Object.assign({},m.initialState&&typeof m.initialState==="object"?m.initialState:{});',
+  'applyTheme(m.theme,m.tokens);',
+  'window.MangekyoCalc=Object.freeze(m.calcSnapshots&&typeof m.calcSnapshots==="object"?m.calcSnapshots:{});',
+  MICRO_CANVAS_KIT_SCRIPT,
+  'window.MangekyoBridge=Object.freeze({getState:function(){return Object.assign({},state);},',
+  'setState:function(p){if(!p||typeof p!=="object")return;state=Object.assign({},state,p);',
+  'post({type:"mangekyo:setState",patch:p});},',
+  'submit:function(p){if(p&&typeof p==="object")post({type:"mangekyo:submit",capturePayload:p});},',
+  'reportHeight:function(px){if(typeof px==="number"&&isFinite(px))post({type:"mangekyo:height",height:px});},',
+  'reportError:function(msg){post({type:"mangekyo:error",message:String(msg||"runtime error")});}});',
+  'var st=document.createElement("style");st.id="mc-st";st.textContent=baseCss+String(m.userStyle||"");',
+  'styleEl=st;document.head.appendChild(st);setBody(String(m.bodyMarkup||""));',
+  'if(m.locked!==undefined)applyLocked(!!m.locked);runScript(m.userScript);hydrateAuto();',
+  'post({type:"mangekyo:ready"});syncHeight();',
+  'if(typeof ResizeObserver==="function"){var r=document.getElementById("mc-root"),obs=new ResizeObserver(measure);',
+  'if(r)obs.observe(r);obs.observe(document.documentElement);}return;}',
+  'if(!mounted||m.nonce!==NONCE)return;',
+  'if(m.type==="mangekyo:theme")applyTheme(m.theme,m.tokens);',
+  'else if(m.type==="mangekyo:locked")applyLocked(!!m.locked);',
+  'else if(m.type==="mangekyo:mathResult"&&typeof m.id==="string"&&mathTargets[m.id]){',
+  'mathTargets[m.id].innerHTML=String(m.html||"");delete mathTargets[m.id];syncHeight();}',
+  'else if(m.type==="mangekyo:patch"){if(typeof m.baseCss==="string")baseCss=m.baseCss;',
+  'var stEl=styleEl||document.getElementById("mc-st");',
+  'if(stEl&&(typeof m.userStyle==="string"||typeof m.baseCss==="string"))stEl.textContent=baseCss+String(m.userStyle||"");',
+  'if(typeof m.bodyMarkup==="string")setBody(m.bodyMarkup,true);runScript(m.userScript);',
+  'if(window.MangekyoCanvas&&window.MangekyoCanvas.hydrateAuto)window.MangekyoCanvas.hydrateAuto();syncHeight();}',
+  'else if(m.type==="mangekyo:state"&&m.state&&typeof m.state==="object"){',
+  'state=Object.assign({},state,m.state);',
+  'window.dispatchEvent(new CustomEvent("mangekyo:state",{detail:Object.assign({},state)}));}});',
+  'post({type:"mangekyo:shell-ready"});})();</script></body></html>',
+].join('\n'), 'utf8');
 
 type StaticCacheEntry = { readonly stamp: string; readonly etag: string; readonly raw: Buffer; br?: Buffer; gzip?: Buffer };
 const selectEncoding = (header: string | undefined): 'br' | 'gzip' | undefined =>
@@ -159,9 +252,29 @@ const staticCacheControl = (rel: string) =>
     : rel === '/index.html' || rel === '/offline-shell.js' ? 'no-cache' : 'public, max-age=3600';
 const tokenMatches = (actual: string | undefined, expected: string): boolean => {
   if (!actual) return false;
-  const a = Buffer.from(actual, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  return a.length === b.length && timingSafeEqual(a, b);
+  const a = createHash('sha256').update(actual, 'utf8').digest();
+  const b = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(a, b);
+};
+const readAuthCookie = (cookieHeader: string | undefined): string | undefined => {
+  const raw = /(?:^|;\s*)mangekyo_token=([^;\s]+)/.exec(cookieHeader ?? '')?.[1];
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+};
+const extractRequestToken = (req: IncomingMessage): string | undefined =>
+  /^\s*Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? '')?.[1] ?? readAuthCookie(req.headers.cookie);
+const isHttpsRequest = (req: IncomingMessage, origin: string | undefined): boolean => {
+  const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',', 1)[0]?.trim().toLowerCase();
+  const encrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+  return encrypted || forwarded === 'https' || Boolean(origin?.startsWith('https://'));
+};
+const authSessionCookie = (value: string, secure: boolean, clear = false): string => {
+  const lifetime = clear ? 'Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT' : 'Max-Age=2592000';
+  return `mangekyo_token=${value}; HttpOnly; SameSite=Lax; Path=/; ${lifetime}${secure ? '; Secure' : ''}`;
 };
 
 export function createLocalSpaHttpServer(options: {
@@ -207,7 +320,13 @@ export function createLocalSpaHttpServer(options: {
     if (custom) return custom;
     if (error instanceof LifecycleError) return { status: error.status, body: { error: error.message, code: error.code } };
     if (error instanceof DurableJobFailure) {
-      return { status: error.status, body: { error: error.message, code: error.code, ...(error.next ? { next: error.next } : {}), ...(error.stage ? { stage: error.stage } : {}) } };
+      return {
+        status: error.status,
+        body: {
+          error: error.message, code: error.code,
+          ...(error.next ? { next: error.next } : {}), ...(error.stage ? { stage: error.stage } : {}),
+        },
+      };
     }
     const expected = options.isExpectedRequestError(error);
     if (!expected) console.error('studio request failed', error instanceof Error ? error.name : 'error');
@@ -237,9 +356,45 @@ export function createLocalSpaHttpServer(options: {
       if (secSite && secSite !== 'same-origin' && secSite !== 'none' && !(isPageGet && (secMode === 'navigate' || (!secMode && !secDest)))) {
         throw denyLocalOnly('fetch-site', { method, path, secSite, secMode, secDest });
       }
+      if (path === '/api/auth/session') {
+        const secure = isHttpsRequest(req, origin);
+        if (method === 'GET') {
+          const authenticated = !accessToken || tokenMatches(extractRequestToken(req), accessToken);
+          sendHttpJson(res, 200, { authenticated, required: Boolean(accessToken) });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readHttpJsonObject(req, options.makeError, 4096);
+          if (!accessToken) {
+            sendHttpJson(res, 200, { authenticated: true, required: false });
+            return;
+          }
+          const candidate = typeof body.token === 'string' ? body.token.trim() : '';
+          if (!tokenMatches(candidate, accessToken)) {
+            throw options.makeError(401, '配对令牌不正确，请核对后重试。', 'auth_invalid_token');
+          }
+          res.setHeader('Set-Cookie', authSessionCookie(encodeURIComponent(accessToken), secure));
+          sendHttpJson(res, 200, { authenticated: true, required: true });
+          return;
+        }
+        if (method === 'DELETE') {
+          res.setHeader('Set-Cookie', authSessionCookie('', secure, true));
+          sendHttpJson(res, 200, { authenticated: false, required: Boolean(accessToken) });
+          return;
+        }
+        throw options.makeError(405, '这个入口只接受指定操作。');
+      }
       if (accessToken && isApi && !isOAuth) {
-        const token = /^\s*Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization ?? '')?.[1] ?? /(?:^|;\s*)mangekyo_token=([^;\s]+)/.exec(req.headers.cookie ?? '')?.[1];
-        if (!tokenMatches(token, accessToken)) throw options.makeError(401, '需要有效访问令牌。');
+        if (!tokenMatches(extractRequestToken(req), accessToken)) {
+          throw options.makeError(401, '需要有效访问令牌。', 'auth_required');
+        }
+      }
+      if (path === '/sandbox/micro-canvas' && (method === 'GET' || method === 'HEAD')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+          'Content-Security-Policy': microCanvasShellCsp, 'Content-Length': microCanvasShellBuf.length,
+        }).end(method === 'HEAD' ? undefined : microCanvasShellBuf);
+        return;
       }
       if (options.beforeRoutes && (await options.beforeRoutes(req, res, path, method))) return;
       for (const route of options.routes) {
@@ -274,6 +429,10 @@ export function createLocalSpaHttpServer(options: {
       headers['Content-Length'] = payload.length;
       res.writeHead(200, headers).end(isHead ? undefined : payload);
     } catch (error) {
+      if (!req.complete) {
+        res.setHeader('Connection', 'close');
+        req.resume();
+      }
       const { status, body } = formatError(error);
       sendHttpJson(res, status, body);
     }

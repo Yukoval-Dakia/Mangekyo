@@ -1,7 +1,10 @@
 import { expect, it } from 'vitest';
+import { storeSettledValue } from '../../../../kernel/src/derivations/settled-value.ts';
+import { derivationId } from '../../../../kernel/src/host-api.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import * as skills from '../../../../executors/teaching/teaching-skills.ts';
 import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '../../../../modules/content/views/study-method-template.ts';
+import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
 import { loadTeachingCraft } from '../teach.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 
@@ -44,4 +47,54 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
   }));
   expect(await read([])).toEqual({ reentryTriggered: true, coldStartEmpty: false, hasCurrentObject: false, historyTurnCount: 0 });
   expect((await read([], 1)).reentryTriggered).toBeUndefined();
+
+  const conceptId = idOf('tc', 'concept-newton');
+  const crystalId = idOf('tc', 'crystal-newton');
+  const examId = idOf('tc', 'exam-spec');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seed(tx, tick, conceptId, 'content.asset', { kind: 'concept', title: '牛顿第一定律' });
+    await seed(tx, tick, crystalId, 'companion.mistakeCrystal', { conceptId, patternKey: 'force-speed', rule: '误把速度当受力' });
+    await seed(tx, tick, examId, 'content.examSpec', { region: '上海', subject: '物理' });
+    await storeSettledValue(
+      tx,
+      tick,
+      {
+        slotType: modelCompetitionType,
+        key: conceptId,
+        id: derivationId(idOf('tc', 'mc-deriv')),
+        deriver: 'learner/model-competition@1',
+        scope: {},
+        value: {
+          state: 'observed',
+          competing_models: [
+            { model_id: 'aristotle', label: '力维持运动旧直觉', sprt_state: 'dominant', log_likelihood_ratio: 2.5, evidence_count: 3 },
+          ],
+          camouflage_zone: true,
+          low_load_passes: 1,
+          high_load_passes: 0,
+          relapse_state: 'suppressed_low_load',
+          evidence_refs: [],
+          reason: 'relapsed_under_load',
+        },
+        manifest: {
+          version: 1,
+          learner: studioLearner,
+          purpose: 'teaching',
+          gatherTick: tick,
+          inputs: [{ kind: 'fact', id: conceptId as never, rev: 1 as never, mode: 'following', accessEpoch: '0' as never }],
+        },
+        kind: 'publish',
+        previous: null,
+      },
+      { async onSlotChanged() {} },
+    );
+  }));
+  const enriched = await read([crystalId, examId], 1);
+  expect(enriched).toMatchObject({
+    hasCompetingModel: true,
+    hasMisconception: true,
+    hasOldMistake: true,
+    wantsExamSpecIntel: true,
+    conceptualSurgery: { conceptTitle: '牛顿第一定律' },
+  });
 }));

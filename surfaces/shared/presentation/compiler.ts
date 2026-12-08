@@ -67,7 +67,7 @@ function cleanDetents(raw: unknown, min?: number, max?: number): number[] | unde
   if (!Array.isArray(raw)) return undefined;
   const nums = raw
     .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
-    .filter((v) => (min === undefined || v >= min) && (max === undefined || v <= max));
+    .filter(v => (min === undefined || v >= min) && (max === undefined || v <= max));
   const unique = [...new Set(nums)].sort((a, b) => a - b);
   return unique.length ? unique : undefined;
 }
@@ -120,9 +120,7 @@ function normalizePlotNode(raw: Record<string, unknown>, warnings: string[]): Re
   };
   const rawSeries = Array.isArray(out.series) ? out.series : [];
   const defaultTones: SemanticTone[] = ['primary', 'accent', 'warn', 'positive', 'negative', 'muted'];
-  out.series = rawSeries
-    .filter(isRecord)
-    .map((s, idx) => ({
+  out.series = rawSeries.filter(isRecord).map((s, idx) => ({
       ...s,
       id: nonEmpty(s.id) ? s.id : `${nodeId}_s${idx + 1}`,
       label: nonEmpty(s.label) ? s.label : `曲线 ${idx + 1}`,
@@ -133,7 +131,7 @@ function normalizePlotNode(raw: Record<string, unknown>, warnings: string[]): Re
   if (Array.isArray(out.sliders)) {
     const validSliders = out.sliders
       .filter(isRecord)
-      .filter((s) => typeof s.min === 'number' && typeof s.max === 'number' && s.max > s.min)
+      .filter(s => typeof s.min === 'number' && typeof s.max === 'number' && s.max > s.min)
       .map((s, idx) => {
         const min = Number(s.min);
         const max = Number(s.max);
@@ -230,7 +228,7 @@ function normalizeV2Node(raw: InteractiveNodeV2, warnings: string[]): Interactiv
     }
     out.csp = MICRO_CANVAS_CSP;
     if (typeof out.height === 'number') {
-      out.height = Math.min(720, Math.max(120, Math.round(out.height)));
+      out.height = Math.min(1600, Math.max(120, Math.round(out.height)));
     }
   }
   return out as unknown as InteractiveNodeV2;
@@ -325,7 +323,7 @@ const KIND_ALIASES: Readonly<Record<string, string>> = {
 
 function stripNullish(value: unknown, depth = 0): unknown {
   if (depth > 24 || value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map((item) => stripNullish(item, depth + 1));
+  if (Array.isArray(value)) return value.map(item => stripNullish(item, depth + 1));
   if (!isRecord(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
@@ -384,7 +382,7 @@ function sanitizeV2Node(rawNode: unknown, si: number, ni: number, warnings: stri
       });
     }
     const dimIds = Array.isArray(n.dimensions)
-      ? n.dimensions.filter(isRecord).map((d) => String(d.id))
+      ? n.dimensions.filter(isRecord).map(d => String(d.id))
       : [];
     if (Array.isArray(n.items)) {
       n.items = n.items.map((item, idx) => {
@@ -419,7 +417,7 @@ function sanitizeV2Node(rawNode: unknown, si: number, ni: number, warnings: stri
       });
     }
     if (Array.isArray(n.edges)) {
-      n.edges = n.edges.map((ed) => {
+      n.edges = n.edges.map(ed => {
         if (!isRecord(ed)) return ed;
         return {
           ...ed,
@@ -546,10 +544,10 @@ function checkMicroCanvasDefenseInDepth(view: InteractiveArtifactV2): string | u
     for (const node of sec.nodes) {
       if (node.kind !== 'micro_canvas') continue;
       const parts = [node.markup ?? '', node.html ?? '', node.svg ?? '', node.style ?? '', node.script ?? ''];
-      if (parts.some((part) => FORBIDDEN_CANVAS_TAG_RE.test(part))) {
+      if (parts.some(part => FORBIDDEN_CANVAS_TAG_RE.test(part))) {
         return `micro_canvas ${node.id} violates CSP or sandbox security rules: forbidden HTML tag`;
       }
-      if (![node.markup, node.html, node.svg, node.script].some((p) => typeof p === 'string' && p.trim().length > 0)) {
+      if (![node.markup, node.html, node.svg, node.script].some(p => typeof p === 'string' && p.trim().length > 0)) {
         return `micro_canvas ${node.id} requires non-empty html, svg, or markup`;
       }
     }
@@ -579,9 +577,9 @@ export function compileArtifact(raw: unknown): CompileArtifactResult {
 
   const warnings = [...preWarnings, ...normalized.warnings];
   const v2 = normalized.view;
-  const sections: InteractiveSectionV2[] = v2.sections.map((sec) => ({
+  const sections: InteractiveSectionV2[] = v2.sections.map(sec => ({
     ...sec,
-    nodes: sec.nodes.map((node) => normalizeV2Node(node, warnings)),
+    nodes: sec.nodes.map(node => normalizeV2Node(node, warnings)),
   }));
   const detents = cleanDetents(v2.detents);
   const predictGate = v2.predictGate !== undefined
@@ -617,12 +615,12 @@ export function isArtifactV2(view: InteractiveArtifact): view is InteractiveArti
 
 export function artifactRequiresSubmission(view: InteractiveArtifact): boolean {
   if (view.version === 2 && view.capture && view.capture.slots.length > 0) return true;
-  return view.sections.some((sec) =>
-    sec.nodes.some((n) => n.kind === 'action' && n.intent === 'submit'),
-  );
+  return view.sections.some(sec => sec.nodes.some(n => n.kind === 'action' && n.intent === 'submit'));
 }
 
-export function artifactNodes(view: InteractiveArtifact): readonly (import('../../../kernel/src/presentation-contract.ts').ViewNode | InteractiveNodeV2)[] {
+export function artifactNodes(
+  view: InteractiveArtifact,
+): readonly (import('../../../kernel/src/presentation-contract.ts').ViewNode | InteractiveNodeV2)[] {
   const out: (import('../../../kernel/src/presentation-contract.ts').ViewNode | InteractiveNodeV2)[] = [];
   for (const section of view.sections) {
     for (const node of section.nodes) out.push(node);
@@ -643,6 +641,7 @@ export type BridgeInboundMessage =
   | { readonly type: 'mangekyo:setState'; readonly nonce: string; readonly patch: Readonly<Record<string, unknown>> }
   | { readonly type: 'mangekyo:submit'; readonly nonce: string; readonly capturePayload: Readonly<Record<string, unknown>> }
   | { readonly type: 'mangekyo:height'; readonly nonce: string; readonly height: number }
+  | { readonly type: 'mangekyo:math'; readonly nonce: string; readonly id: string; readonly tex: string; readonly display?: boolean }
   | { readonly type: 'mangekyo:error'; readonly nonce: string; readonly message: string };
 
 const MAX_BRIDGE_PAYLOAD_BYTES = 16_384;
@@ -695,15 +694,13 @@ export function validateBridgeMessage(raw: unknown, expectedNonce: string): Brid
       return { type: 'mangekyo:submit', nonce: expectedNonce, capturePayload: raw.capturePayload as Record<string, unknown> };
     case 'mangekyo:height':
       if (typeof raw.height !== 'number' || !Number.isFinite(raw.height)) return undefined;
-      return {
-        type: 'mangekyo:height',
-        nonce: expectedNonce,
-        height: Math.min(720, Math.max(120, Math.round(raw.height))),
-      };
+      return { type: 'mangekyo:height', nonce: expectedNonce, height: Math.min(6000, Math.max(120, Math.round(raw.height))) };
+    case 'mangekyo:math':
+      if (typeof raw.id !== 'string' || !raw.id || raw.id.length > 64 || typeof raw.tex !== 'string' || !raw.tex.trim()) return undefined;
+      return { type: 'mangekyo:math', nonce: expectedNonce, id: raw.id, tex: raw.tex.slice(0, 2048), display: Boolean(raw.display) };
     case 'mangekyo:error':
       return {
-        type: 'mangekyo:error',
-        nonce: expectedNonce,
+        type: 'mangekyo:error', nonce: expectedNonce,
         message: typeof raw.message === 'string' ? raw.message.slice(0, 320) : 'Micro-Canvas runtime error',
       };
     default:

@@ -3,7 +3,17 @@ import { ledgerFromRunEffect } from './companion-tools.ts';
 import { teachingEffectStep } from './effect-step.ts';
 import { runCompanionTurn } from './index.ts';
 import { validateStepDispatchRules } from './turn-context.ts';
-import { adaptWorkspaceResult, learningHostDefinitions, onDemandTools, toolFailure, type LearningTools, type ToolArgs } from './learning-tools.ts';
+import {
+  adaptWorkspaceResult,
+  createLearningTurnAdapter,
+  learningHostDefinitions,
+  onDemandTools,
+  toolCallSummary,
+  toolFailure,
+  type LearningTools,
+  type ToolArgs,
+} from './learning-tools.ts';
+import { companionSchoolCopilotGuidance } from './skills/companion-skill.ts';
 import { deps, mockChat, model, toolCall, type ChatRequest } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
@@ -210,4 +220,37 @@ it('does not tag internal turn:steer steps with jitContext or fail dispatch rule
   expect(seen).toEqual([{ provider: 'turn:steer', label: 'turn:steer' }]);
   const mountErr = adaptWorkspaceResult(JSON.stringify({ ok: false, code: 'invalid_args', field: 'view', message: 'bad', selfHeal: { code: 'ARTIFACT_SCHEMA_ERROR', suggestion: 'use v2' } }), 'mount_artifact');
   expect(mountErr).toMatchObject({ ok: false, next: { tool: 'mount_artifact', args: {} }, selfHeal: { code: 'ARTIFACT_SCHEMA_ERROR' } });
+});
+
+it('injects school-copilot natural-intent guidance and supports manage_activity schoolwork/overload discovery', async () => {
+  const seenSystems: string[] = [];
+  const calls: Array<{ name: string; args: ToolArgs }> = [];
+  const host = binding(async (name, args) => {
+    calls.push({ name, args });
+    return { ok: true, data: { status: 'saved', ruleId: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1 } };
+  });
+  provider((body, round) => {
+    if (round === 0) {
+      seenSystems.push(...body.messages.filter(m => m.role === 'system').map(m => m.content));
+      return [['manage_activity', { action: 'reconcile_schoolwork', topic: '导数单调性大卷', minutes: 30 }]];
+    }
+    return undefined;
+  });
+  await turn(host);
+  expect(seenSystems).toContain(companionSchoolCopilotGuidance);
+  expect(calls).toEqual([{ name: 'manage_activity', args: { action: 'reconcile_schoolwork', topic: '导数单调性大卷', minutes: 30 } }]);
+  expect(toolCallSummary('manage_activity', { action: 'reconcile_schoolwork', topic: '导数单调性大卷' })).toBe('导数单调性大卷');
+  expect(toolCallSummary('manage_activity', { action: 'report_overload', sentence: '发烧缺课两天' })).toBe('发烧缺课两天');
+
+  const artifact = {
+    type: 'function',
+    function: { name: 'mount_artifact', description: 'mount', parameters: { type: 'object', properties: {} } },
+  };
+  const discoverableTurn = createLearningTurnAdapter(
+    { ...host, definitions: learningHostDefinitions(false, ['tutoring'], artifact) },
+    model,
+  );
+  expect((await discoverableTurn.registry.findTools('manage_activity')).matchedNames).toEqual(['manage_activity']);
+  expect((await discoverableTurn.registry.findTools('校内作业核销')).matchedNames).toContain('manage_activity');
+  expect((await discoverableTurn.registry.findTools('过载缺课保护')).matchedNames).toContain('manage_activity');
 });

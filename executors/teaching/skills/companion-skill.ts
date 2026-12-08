@@ -1,70 +1,110 @@
+import { extractStreamingArtifactPreview, type InteractiveArtifactV2 } from '@mangekyo/contracts/presentation';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  extractJsonObject,
-  globalTurnSteeringRegistry,
-  runAgent,
-  ToolRegistry,
-  type AgentSpec,
-  type AgentTurnMessage,
+  extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
+  type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import {
-  buildCompanionSpecs,
-  buildCompanionTurnMessages,
-  collectToolCitations,
-  ledgerFromRunEffect,
-  mergeTeachingCraft,
-  type CompanionMemoryHandle,
-  type CompanionMemoryPacket,
-  type CompanionMessage,
-  type CompanionTurnHandle,
-  type CompanionTurnOptions,
-  type PreparedPythonAttempts,
-  type StudyAgentOptions,
+  buildCompanionSpecs, buildCompanionTurnMessages, collectToolCitations, ledgerFromRunEffect, mergeTeachingCraft,
+  type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
+  type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
-import { type FirstTurnJitContext } from '../first-turn-jit.ts';
+import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '../inline-citations.ts';
 import type { LearningTools } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
-import { companionInlineCitationGuidance, teachCompanionMarker, type TeachingCraftSignals } from '../teaching-skills.ts';
 import {
-  assembleCompanionFeedback,
-  composeCompanionMaterial,
-  createOpenMemoryRegionHandler,
-  isMetadataOnlyLearningMemory,
-  shouldForwardCompanionProgress,
-  validateFirstTurnJitConfig,
-  walkCompanionHistory,
-  type GuardableTurn,
-  type HistoryReply,
+  companionInlineCitationGuidance, formatFeynmanRoundDirective, inferFeynmanPhase, type TeachingCraftSignals,
+} from '../teaching-skills.ts';
+import {
+  assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
+  shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
+  type GuardableTurn, type HistoryReply,
 } from '../turn-context.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
 import type {
-  ObservedClassroomItem,
-  TurnFactWitness,
-  TurnMemoryPacket,
-  TurnSlotBasis,
-  TurnSlotInput,
-  TurnWitnessLedger,
-  TurnWorkspaceWitness,
+  ObservedClassroomItem, TurnFactWitness, TurnMemoryPacket, TurnSlotBasis, TurnSlotInput, TurnWitnessLedger, TurnWorkspaceWitness,
 } from '../turn-witness.ts';
 import { projectWorkspaceContext } from '../workspace-context.ts';
 import { classroomModelPrompt, parseClassroomTurnReply } from './classroom-skill.ts';
+
 export type {
-  CompanionMemoryHandle,
-  CompanionMemoryPacket,
-  CompanionMessage,
-  CompanionTurnHandle,
-  CompanionTurnOptions,
-  PreparedPythonAttempts,
-  StudyAgentOptions,
+  CompanionMemoryHandle, CompanionMemoryPacket, CompanionMessage, CompanionTurnHandle,
+  CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
-const nonCitationTools = new Set(['exa_search', 'python', 'read_file', 'write_file', 'find_tools', 'run_calculation']);
+const nonCitationTools = new Set([
+  'exa_search', 'python', 'read_file', 'write_file', 'find_tools', 'run_calculation', 'read_skill', 'read_skill_resource',
+]);
+const PREVIEW_THROTTLE_MS = 120;
+const PREVIEW_MAX_BYTES = 65_536;
+export const companionSchoolCopilotGuidance =
+  '校园共驾自然意图：当学习者提到今晚做了或要做校内作业（含主题、分钟数或卡住步骤），' +
+  '或提到作业太多、卷子压力大、发烧/请假缺课等突发情况时，绝不要让对方去填表单；' +
+  '直接调用 manage_activity（若未在常驻列表，先用 find_tools 查 "manage_activity" 再经 call_discovered_tool 调用）：' +
+  '校内作业用 action="reconcile_schoolwork"（传 topic，可选 minutes、stuckPrompt），' +
+  '过载/缺课用 action="report_overload"（传 sentence）。' +
+  '生效后用简短温暖的一句话告知已调整「今天」安排且随时可撤回，有卡点时只给防剧透 1 句启动思路。';
+
+function compactStreamingPreview(view: InteractiveArtifactV2): InteractiveArtifactV2 {
+  if (Buffer.byteLength(JSON.stringify(view), 'utf8') <= PREVIEW_MAX_BYTES) return view;
+  const slim: InteractiveArtifactV2 = {
+    ...view,
+    sections: view.sections.map(sec => ({
+      ...sec,
+      nodes: sec.nodes.map(n =>
+        n.kind === 'micro_canvas' ? { kind: 'text' as const, id: n.id, text: n.fallback || '正在流式生成交互画布…' } : n,
+      ),
+    })),
+  };
+  if (Buffer.byteLength(JSON.stringify(slim), 'utf8') <= PREVIEW_MAX_BYTES) return slim;
+  return {
+    version: 2, id: view.id, revision: view.revision, title: view.title, fallback: view.fallback, streamingState: 'streaming',
+    ...(view.simpleSummary ? { simpleSummary: view.simpleSummary } : {}),
+    sections: [{
+      id: 'streaming-init', title: '正在构建图解', layout: 'stack',
+      nodes: [{ kind: 'text', id: 'streaming-hint', text: view.simpleSummary || view.fallback }],
+    }],
+  };
+}
+const CALC_HANDLE_RE = /@calc_[a-zA-Z0-9_-]+/;
+const PURE_ONLY_ERR = JSON.stringify({ ok: false, code: 'tool_unavailable', message: '未开放工作区访问，本轮仅支持纯概念交互图解。' });
+const CALC_DENIED_ERR = JSON.stringify({
+  ok: false, code: 'tool_unavailable', field: 'calcBindings', message: '未开放工作区访问时不能引用工作区验算句柄。',
+});
+
+function hasWorkspaceCalcRef(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return CALC_HANDLE_RE.test(value);
+  if (depth > 24 || !value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(item => hasWorkspaceCalcRef(item, depth + 1));
+  return Object.entries(value).some(
+    ([k, v]) => ((k === 'calcBindings' || k === 'calcHandles') && Array.isArray(v) && v.length > 0) || hasWorkspaceCalcRef(v, depth + 1),
+  );
+}
+
+function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite>(
+  raw: CompanionTurnHandle<TWitness, TWrite>,
+): NonNullable<StudyAgentOptions['tools']>['workspace'] {
+  if (!raw.presentationTool) return undefined;
+  type RecvImg = Parameters<CompanionTurnHandle<TWitness, TWrite>['execute']>[3];
+  const run = async (name: string, args: Record<string, unknown>, step: number, receiveImage?: RecvImg) => {
+    if (name !== 'mount_artifact' || args.sentenceBreaks !== undefined) return PURE_ONLY_ERR;
+    if (args.calcBindings !== undefined || hasWorkspaceCalcRef(args.view)) return CALC_DENIED_ERR;
+    return raw.execute(name, args, step, receiveImage);
+  };
+  return {
+    presentationOnly: true as const,
+    presentationTool: raw.presentationTool,
+    writes: () => [],
+    execute: (name, args, step, img) => run(name, args, step, img),
+    executeRead: (name, args, step, _prior, img) => run(name, args, step, img),
+  };
+}
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
@@ -90,6 +130,14 @@ export async function runCompanionAgent(
     if (streamReply && hasCitationTools && !initial.some(m => m.role === 'system' && m.content.includes('[[cite:'))) {
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionInlineCitationGuidance });
+    }
+    if (
+      streamReply &&
+      options.learningTools?.definitions.manage_activity &&
+      !messages.some(m => m.role === 'system' && m.content.includes('reconcile_schoolwork'))
+    ) {
+      const insertAt = messages.findIndex(m => m.role !== 'system');
+      messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionSchoolCopilotGuidance });
     }
     const { specs, residentHints } = await buildCompanionSpecs({
       ...options,
@@ -159,6 +207,7 @@ export async function runCompanionAgent(
     const emit = (a: TeachingActivity) => {
       if (streamReply && options.onActivity) return options.onActivity(a);
     };
+    const previewState = new Map<string, { lastAt: number; lastSig: string }>();
     return (
       await runAgent(spec, messages, {
         provider: options.provider,
@@ -180,6 +229,19 @@ export async function runCompanionAgent(
           ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
           onThinking: delta => emit({ kind: 'thinking', delta }),
           onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
+          onToolCallDelta: info => {
+            if (!streamReply || !options.onActivity || info.name !== 'mount_artifact') return;
+            const now = Date.now();
+            const prev = previewState.get(info.id);
+            if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
+            const preview = extractStreamingArtifactPreview(info.arguments);
+            if (!preview) return;
+            const bounded = compactStreamingPreview(preview);
+            const sig = JSON.stringify(bounded);
+            if (prev?.lastSig === sig) return;
+            previewState.set(info.id, { lastAt: now, lastSig: sig });
+            return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
+          },
           onToolEnd: info => emit({ kind: 'tool', step: info }),
         },
       })
@@ -211,8 +273,14 @@ export async function runCompanionTurn(
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
   const unified = Boolean(dependencies.learningTools);
-  const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, dependencies, prepare, preference);
-  const result = await runCompanionAgent(turnMsgs, prepare ? dependencies : { ...dependencies, discoverTools: true }, !prepare);
+  const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
+  const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
+  const turnMsgs = buildCompanionTurnMessages(question, publicHistory, material, turnDeps, prepare, preference);
+  if (feynman?.active) {
+    const at = turnMsgs.findIndex(m => m.role !== 'system');
+    turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
+  }
+  const result = await runCompanionAgent(turnMsgs, prepare ? turnDeps : { ...turnDeps, discoverTools: true }, !prepare);
   if (!prepare) return result;
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {
@@ -325,69 +393,31 @@ export async function executeCompanionTurn<
   },
 ) {
   const {
-    slotKey,
-    slotType,
-    submission,
-    learningV1,
-    memoryTurn,
-    attachment,
-    settings,
-    grants,
-    mcpServers,
-    memoryId,
-    ridingLesson,
-    averageSpeed,
-    onProgress,
-    onTextDelta,
-    onActivity,
-    runEffect,
-    ledger,
+    slotKey, slotType, submission, learningV1, memoryTurn, attachment, settings, grants, mcpServers,
+    memoryId, ridingLesson, averageSpeed, onProgress, onTextDelta, onActivity, runEffect, ledger,
   } = params;
+  const emptyFeedback = (result: Parameters<typeof assembleCompanionFeedback>[0]['result'], extra?: { attachment?: typeof attachment }) =>
+    assembleCompanionFeedback({
+      result, ...extra, generated: undefined, publishedFormalArtifact: false, historyNotice: '',
+      writes: [], memoryManagement: false, workspaceReads: [], memoryId, settings,
+    });
   let answer = submission.answer;
-  const teachCompanion = submission.caseId === 'companion' && !submission.classroom && Boolean(answer?.startsWith(teachCompanionMarker));
   if (!answer) throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(answer);
-  if (crisis)
-    return assembleCompanionFeedback({
-      result: { message: crisis.message, carePause: crisis.carePause },
-      generated: undefined,
-      publishedFormalArtifact: false,
-      historyNotice: '',
-      writes: [],
-      memoryManagement: false,
-      workspaceReads: [],
-      memoryId,
-      settings,
-    });
+  if (crisis) return emptyFeedback({ message: crisis.message, carePause: crisis.carePause });
   if (submission.turnOnly) {
     if (!attachment) throw new ChangedEvidence();
     const assembledContext = await ports.assembleContext?.();
     await onProgress({ phase: 'thinking' });
     const result = await runCompanionTurn(
-      answer,
-      [],
-      composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment }),
+      answer, [], composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment }),
       {
-        turnId: slotKey,
-        provider: settings,
-        runEffect,
-        onProgress,
+        turnId: slotKey, provider: settings, runEffect, onProgress,
         ...(assembledContext ? { assembledContext } : {}),
         ...(onTextDelta ? { onTextDelta } : {}),
       },
     );
-    return assembleCompanionFeedback({
-      result,
-      attachment,
-      generated: undefined,
-      publishedFormalArtifact: false,
-      historyNotice: '',
-      writes: [],
-      memoryManagement: false,
-      workspaceReads: [],
-      memoryId,
-      settings,
-    });
+    return emptyFeedback(result, { attachment });
   }
   const classroom = submission.classroom;
   let evidenceMessage: string | undefined;
@@ -413,29 +443,21 @@ export async function executeCompanionTurn<
   const history = await ports.withHistoryRead(reader =>
     walkCompanionHistory(
       {
-        submission,
-        settings,
-        grants,
-        preference: pref?.text,
-        memoryId,
+        submission, settings, grants, preference: pref?.text, memoryId, slotType,
         learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined,
-        slotType,
       },
       {
         ...reader,
-        isAssessmentSlot: ports.isAssessmentSlot,
-        isRetentionSlot: ports.isRetentionSlot,
-        proofKey: ports.proofKey,
-        trackFact: ledger.trackFact,
-        trackAssessment: ledger.trackAssessment,
-        trackRetention: ledger.trackRetention,
-        trackExternal: ledger.trackExternal,
-        trackFeedback: ledger.trackFeedback,
+        isAssessmentSlot: ports.isAssessmentSlot, isRetentionSlot: ports.isRetentionSlot, proofKey: ports.proofKey,
+        trackFact: ledger.trackFact, trackAssessment: ledger.trackAssessment, trackRetention: ledger.trackRetention,
+        trackExternal: ledger.trackExternal, trackFeedback: ledger.trackFeedback,
       },
     ),
   );
   history.retain.forEach(keep => keep());
   history.priorBasis.forEach((w, k) => inherited.set(k, w));
+  const feynman = submission.caseId === 'companion' ? inferFeynmanPhase(history.messages, submission.answer ?? answer) : undefined;
+  const teachCompanion = feynman?.active === true;
   if (inherited.size) ledger.markWorkspaceDispatch();
   await onProgress({ phase: 'thinking' });
   const material = composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment });
@@ -456,6 +478,7 @@ export async function executeCompanionTurn<
       memoryTurn && learningMemory && hasTurnInput && (await ports.readToolContract('belief-tools', 'save_belief', 'belief')) === 'belief',
     );
   const manageBeliefs = learningV1 && (await ports.readToolContract('management-context', 'read_context', 'management')) === 'management';
+  const isPrepareTurn = attachment?.mode === 'prepare' && !submission.parentId;
   const workspace = (classroom ? classroom.mode !== 'adjust' : submission.workspaceRevision)
     ? ports.openWorkspace({
         prior: [...inherited.values()],
@@ -464,6 +487,10 @@ export async function executeCompanionTurn<
         ...(learningMemory ? { learningMemoryBasis: learningMemory.receipt.basis } : {}),
       })
     : undefined;
+  const conceptualPresentation =
+    !workspace && !classroom && !isPrepareTurn && submission.agentVersion
+      ? purePresentationWorkspace(ports.openWorkspace({ prior: [], beliefTools: false }))
+      : undefined;
   const turnMemory =
     memoryTurn && (learningMemory || jit || Boolean(assembledContext)) && hasTurnInput
       ? ports.openTurnMemory({ answer, beliefTools, workspace })
@@ -531,13 +558,15 @@ export async function executeCompanionTurn<
                 exaApiKey: settings.exaApiKey,
                 checkPublicQuery: true,
                 mcpServers,
-                ...(workspace ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace } : {}),
+                ...(workspace
+                  ? { workspace: teachCompanion ? { ...workspace, presentationOnly: true as const } : workspace }
+                  : conceptualPresentation ? { workspace: conceptualPresentation } : {}),
                 allowSearch: submission.allowSearch === true && settings.allowSearch,
               },
             }
           : {}),
     },
-    attachment?.mode === 'prepare' && !submission.parentId,
+    isPrepareTurn,
     pref?.text,
   );
   const generated = parseClassroomTurnReply(classroom?.mode, result.message, ports.parseClassroomReply);
@@ -547,10 +576,7 @@ export async function executeCompanionTurn<
       throw err;
     })) ?? [];
   return assembleCompanionFeedback({
-    result,
-    generated,
-    publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()),
-    attachment,
+    result, generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
     historyNotice: history.historyNotice,
     learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined,
     expandedMemoryDigest: expandedMemory?.receipt.digest,
@@ -558,10 +584,7 @@ export async function executeCompanionTurn<
     memoryManagement: Boolean(turnMemory?.used()),
     workspaceBasis: ledger.mergedWorkspaceBasis(workspace?.basis()),
     workspaceReads: workspace?.reads() ?? [],
-    jitAnchor: jit?.context.slots.anchor?.version,
-    jitBridge: jit?.context.slots.bridge?.oldMistake,
-    preference: pref?.text,
-    memoryId,
-    settings,
+    jitAnchor: jit?.context.slots.anchor?.version, jitBridge: jit?.context.slots.bridge?.oldMistake,
+    preference: pref?.text, memoryId, settings,
   });
 }

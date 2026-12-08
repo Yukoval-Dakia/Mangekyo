@@ -106,7 +106,7 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
       <div className="vocab-library-head">
         <div>
           <h2>记忆微卡与词书</h2>
-          <p className="vocab-block-note">来自错题与教材的记忆微卡、导入词书和内置起步包在这里统一管理，实战做对后也会自动减少重复复习。</p>
+          <p className="vocab-block-note">来自错题与教材的记忆微卡和导入词书在这里统一管理，实战做对后也会自动减少重复复习。</p>
         </div>
         <button type="button" className="primary-button" onClick={() => setImporting(true)}>+ 导入词书</button>
       </div>
@@ -178,21 +178,6 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
               </div>
             )}
             {notice && <p role="alert" className="recite-error">{notice}</p>}
-          </section>
-
-          <section className="vocab-block" aria-label="内置起步记忆包">
-            <h3>内置起步记忆包</h3>
-            {overview.catalogs.map(catalog => {
-              const href = sessionHref(catalog.id);
-              return (
-                <article className="m3-card memorize-box" key={catalog.id}>
-                  <span className="m3-chip">{catalog.language === 'en' ? '内置英语' : '内置古诗文'}</span>
-                  <h4>{catalog.title}</h4>
-                  <p className="vocab-deck-meta">已读 {catalog.progress.totalRead} / {catalog.progress.total}{catalog.language === 'en' ? ' · 含例句高频词' : ' · 公版名句与易错字'}</p>
-                  <a className="tonal-button vocab-start" href={href} onClick={onLink(onNavigate, href)}>{catalog.progress.totalRead ? '继续复习' : '开始复习'}</a>
-                </article>
-              );
-            })}
           </section>
         </>
       )}

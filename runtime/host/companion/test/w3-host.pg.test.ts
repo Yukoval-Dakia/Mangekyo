@@ -69,7 +69,10 @@ studioPgTest('W3 host: today campaign/reentry, metacognition, folding, backtrace
   const { origin: base, close } = await startStudioHttp(db, { organizer, transparency, iqdb, routePacks: [pack] });
   const api = studioJsonApi<Record<string, unknown>>(base, { strict: true }), get = (path: string) => api('GET', path), post = (path: string, input: unknown) => api('POST', path, input);
   try {
-    const composer = await readFile(new URL('../../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8'), followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(composer)?.[1];
+    const companionSrc = await readFile(new URL('../../../../surfaces/web/src/companion.tsx', import.meta.url), 'utf8');
+    const deskLensSrc = await readFile(new URL('../../../../surfaces/web/src/shell/DeskLens.tsx', import.meta.url), 'utf8');
+    expect(companionSrc).toContain('CompanionCorePane');
+    const followup = /href="([^"]+)">去「今天」选独立练习<\/a>/u.exec(`${companionSrc}\n${deskLensSrc}`)?.[1];
     expect(followup).toBe('/today?duration=3min');
     const page = await fetch(base + followup), shell = await readFile(new URL('../../../../surfaces/web/dist/index.html', import.meta.url), 'utf8').catch(e => { if (e.code !== 'ENOENT') throw e; return undefined; });
     if (shell === undefined) { expect(page.status).toBe(404); expect(await page.json()).toMatchObject({ error: '找不到页面，请先构建界面。' }); }

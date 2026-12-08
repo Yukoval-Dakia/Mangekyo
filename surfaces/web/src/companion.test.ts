@@ -1,12 +1,20 @@
-import { expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it, vi } from 'vitest';
 
-import { materialSections, providerDisplayName } from './companion.tsx';
+import { canSteerCompanionTurn, Companion, isTurnOnlySession, materialSections, providerDisplayName } from './companion.tsx';
+import { playReadAloudChunk, ReadAloud, ReadAloudPurposeContext } from './classroom-voice.tsx';
 import { normalizeKnowledgeGraphResponse } from './knowledge-graph/normalize';
+import { FacultyDeskCard } from './me-v2/FacultyDeskCard.tsx';
+import { cloudAudioPlayer } from './shared/cloud-tts';
+import { PendingThreadTurn } from './shell/CompanionThreadParts.tsx';
 import type { Route } from './model-route';
 import type { Settings } from './api';
 
 const settings = {
-  providers: [{ id: 'cloud', label: '课堂云助手', baseUrl: 'https://api.openai.example/v1', model: 'm', protocol: 'openai', reasoningEffort: 'low', hasKey: true }],
+  providers: [
+    { id: 'cloud', label: '课堂云助手', baseUrl: 'https://api.openai.example/v1', model: 'm', protocol: 'openai', reasoningEffort: 'low', hasKey: true },
+  ],
 } as unknown as Settings;
 
 const route = {
@@ -31,4 +39,97 @@ it('keeps internal graph and question proposals out of learner review', () => {
   const pendingProposals = ['createKnowledgeEdge', 'proposeQuestionMeta', 'mergeKnowledgeEntity']
     .map(command => ({ proposalId: command, commandType: `content.${command}` }));
   expect(normalizeKnowledgeGraphResponse({ pendingProposals }).pendingProposals.map(item => item.id)).toEqual(['mergeKnowledgeEntity']);
+});
+
+it('detects turn_only privacy sessions and passes purpose=turn_only to cloudAudioPlayer.play', () => {
+  expect(isTurnOnlySession({ session: { privacyProfile: 'turn_only' } })).toBe(true);
+  expect(isTurnOnlySession({ source: { turnOnly: true } })).toBe(true);
+  expect(isTurnOnlySession({ attachment: { selection: { once: true } } })).toBe(true);
+  expect(isTurnOnlySession({ turn: { turnOnly: true } })).toBe(true);
+  expect(isTurnOnlySession({ session: { privacyProfile: 'standard' } })).toBe(false);
+
+  const prevAudio = globalThis.Audio;
+  Object.defineProperty(globalThis, 'Audio', { value: function MockAudio() {}, configurable: true, writable: true });
+  const playSpy = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: false });
+  try {
+    expect(playReadAloudChunk('隐私回复正文', 'turn_only', () => {})).toBe(true);
+    expect(playSpy).toHaveBeenLastCalledWith('隐私回复正文', expect.objectContaining({ purpose: 'turn_only' }));
+
+    expect(playReadAloudChunk('普通回复正文', undefined, () => {})).toBe(true);
+    const lastOpts = playSpy.mock.calls.at(-1)?.[1] as Record<string, unknown> | undefined;
+    expect(lastOpts?.purpose).toBeUndefined();
+
+    const html = renderToStaticMarkup(
+      createElement(
+        ReadAloudPurposeContext.Provider,
+        { value: 'turn_only' },
+        createElement(ReadAloud, { text: '隐私朗读段落' }),
+      ),
+    );
+    expect(html).toContain('朗读回复');
+  } finally {
+    playSpy.mockRestore();
+    Object.defineProperty(globalThis, 'Audio', { value: prevAudio, configurable: true, writable: true });
+  }
+});
+
+it('unlocks in-turn steer for pending companion turns and renders delivered steer notes', () => {
+  const base = {
+    mode: 'companion',
+    pending: true,
+    sessionId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    sessionStatus: 'pending',
+    currentTurnId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+    unavailable: false,
+    cancelling: false,
+    hasRetry: false,
+  };
+  expect(canSteerCompanionTurn(base)).toBe(true);
+  expect(canSteerCompanionTurn({ ...base, mode: 'riding' })).toBe(false);
+  expect(canSteerCompanionTurn({ ...base, sessionStatus: 'ready' })).toBe(false);
+  expect(canSteerCompanionTurn({ ...base, cancelling: true })).toBe(false);
+  expect(canSteerCompanionTurn({ ...base, currentTurnId: null })).toBe(false);
+
+  const html = renderToStaticMarkup(
+    createElement(PendingThreadTurn, {
+      variant: 'page',
+      chat: {
+        session: { status: 'pending', currentTurnId: base.currentTurnId, pendingAnswer: '原问题' },
+        liveToolSteps: [],
+        liveArtifactPreviews: [],
+        applySnapshot() {},
+      } as unknown as Parameters<typeof PendingThreadTurn>[0]['chat'],
+      progress: '同伴正在回复…',
+      pendingMounts: [],
+      steers: [{ id: 's1', text: '补充条件：忽略空气阻力' }],
+    }),
+  );
+  expect(html).toContain('中途插话已送达');
+  expect(html).toContain('补充条件：忽略空气阻力');
+});
+
+it('renders AI-Native FacultyDeskCard without heavy creation forms', () => {
+  const html = renderToStaticMarkup(createElement(FacultyDeskCard));
+  expect(html).toContain('教研团工作台');
+  expect(html).toContain('立即巡航');
+  expect(html).toContain('长期嘱托');
+  expect(html).toContain('直接对同伴说即可新增嘱托');
+  expect(html).toContain('教学法实证本');
+  expect(html).toContain('盲审草稿架');
+  expect(html).not.toContain('<form');
+});
+
+it('renders Companion new-chat button as a live reset trigger and reacts to live search params', () => {
+  const chats = { data: [{ id: 's-old', title: '旧对话', caseId: 'companion' }], error: false, reload() {} };
+  const freshHtml = renderToStaticMarkup(
+    createElement(Companion, { search: '', navSeq: 1, settings, chats, onNavigate() {} }),
+  );
+  expect(freshHtml).toContain('<button');
+  expect(freshHtml).toContain('新对话');
+  expect(freshHtml).toContain('旧对话');
+
+  const linkedHtml = renderToStaticMarkup(
+    createElement(Companion, { search: '?session=s-old', navSeq: 2, settings, chats, onNavigate() {} }),
+  );
+  expect(linkedHtml).toContain('开始新对话');
 });

@@ -4,7 +4,7 @@ import type { CanonicalEvidenceSliceV1, EvidenceEventV1, EvidenceEventV2, FactId
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { isCanonicalEvidenceSlice, isCanonicalEvidenceSliceV2 } from '../../executors/python-deriver/schema.ts';
 import { readConceptAttemptEvidence } from '../activity/concept-evidence.ts';
-import { graphMasterySources } from '../activity/graph-mastery-evidence.ts';
+import { buildGraphMasteryBatch, graphMasteryEvaluator } from '../activity/graph-mastery-evidence.ts';
 import { conceptLinksFromSnap, selectionEvidenceRows } from '../../runtime/host/knowledge/iqdb.ts';
 import { buildCanonicalEvidenceSliceV2, adaptV1SliceToV2, adaptV2SliceToV1, formalItemCriteriaV2 } from './views/evidence-slice-v2.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from './knowledge-mastery.ts';
@@ -51,14 +51,17 @@ const anchorFor = (event: { ref: string; rev: number }, itemId: string, qType = 
   question: { id: 'q' as FactId, rev: 1 as Revision, learner: scope.learner, type: qType, mode: 'following', accessEpoch: '9' as Tick }, itemId, href: `/${itemId}`, recordedAt: '9' as Tick, basis: [] });
 const mastery = async (events: readonly EvidenceEventV1[], anchors: readonly TextbookMasteryEvidenceAnchor[], concepts: readonly string[]) => {
   const captured: unknown[] = [];
-  const sources: Parameters<typeof readConceptMastery>[3] = { prepareEvidence: () => undefined, readEvidence: async () => ({ completeConceptIds: concepts, anchors, slice: { ...base, events, constraints: base.constraints } }),
+  const evidence = { completeConceptIds: concepts, anchors, slice: { ...base, events, constraints: base.constraints } };
+  const evaluator: Parameters<typeof readConceptMastery>[4] = {
     derive: async (_s: unknown, method: { id: string; version: string }, slice: { events: readonly EvidenceEventV1[] }) => {
       captured.push(JSON.stringify(slice.events));
       const first = slice.events[0];
       return { method_version: `${method.id}@${method.version}`, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0]!, item_novelty: first.item_novelty,
         representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .1, high: .9 }, evidence_refs: slice.events.map(e => ({ ref: e.ref, rev: e.rev })), r_now: .8 }] : [] };
-    }, reopen: async (_s, witnesses) => witnesses };
-  return { view: await readConceptMastery(scope, new Set(concepts), [], sources), captured };
+    },
+    reopen: async (_s, witnesses) => witnesses,
+  };
+  return { view: await readConceptMastery(scope, new Set(concepts), [], evidence, evaluator), captured };
 };
 
 it('textbook-mastery: criterion 归因零污染且多 item 乱序逐字节一致', async () => {
@@ -160,7 +163,15 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
   const attVal = { paperId, requestId: 'req-12345678', submittedAt: '2026-11-20T01:00:00.000Z', gradingVersion: 'workbook-v1', paper: relPaper, answers: { i1: '0' }, feedback: [{ questionId: 'i1', result: 'incorrect', answer: '0', expected: { kind: 'exact', values: ['1'] }, explanation: null }] };
   const runFormalRead = async (outcomes: unknown[], linkIds: readonly FactId[] = [k1, k3, k4], opts?: { denyId?: FactId; noSourceRef?: boolean; customLinks?: ReturnType<typeof conceptLinksFromSnap>; subsetSplit?: boolean }) => {
     const lr = learnerId(u(9)), manifest = { version: 1, learner: lr, purpose: 'teaching', gatherTick: '3', inputs: [{ kind: 'fact', id: subId, rev: 1, accessEpoch: '9', mode: 'pinned' }] };
-    const formalRows = opts?.subsetSplit ? [] : [{ value: { kind: 'error', reason: 'x' }, manifest }, { value: { kind: 'value', value: { result: { releaseRef: { id: paperId, rev: 1 }, submissionRef: { id: subId, rev: 1 }, outcomes }, criteria: [] } }, manifest }];
+    const baseFormal = {
+      id: 'fd-1', slotKey: subId, lifecycle: 'effective', isShadow: false,
+      gatherTick: '3', effectiveTick: '3', selectionEndedTick: null, invalidatedTick: null,
+      scopeKeys: { submissionRef: { id: subId } }, manifest,
+    };
+    const formalRows = opts?.subsetSplit ? [] : [
+      { ...baseFormal, value: { kind: 'error', reason: 'x' } },
+      { ...baseFormal, value: { kind: 'value', value: { result: { releaseRef: { id: paperId, rev: 1 }, submissionRef: { id: subId, rev: 1 }, outcomes }, criteria: [] } } },
+    ];
     const { assessmentRelease: _release, ...ungradedPaper } = relPaper;
     const paperObj = opts?.noSourceRef ? { ...relPaper, questions: [{ id: 'i1', kind: 'rubric', prompt: 'q', rubric: 'r', rubricVersion: 'rubric-v1', explanation: null }] } : opts?.subsetSplit ? ungradedPaper : relPaper;
     const attObj = opts?.noSourceRef ? { ...attVal, paper: paperObj, feedback: [{ questionId: 'i1', result: 'pending', answer: '0', expected: { kind: 'rubric', rubric: 'r', rubricVersion: 'rubric-v1' }, explanation: null }] } : opts?.subsetSplit ? { ...attVal, paper: paperObj, answers: { i1: '1' }, feedback: [{ questionId: 'i1', result: 'correct', answer: '1', expected: { kind: 'exact', values: ['1'] }, explanation: null }] } : attVal;
@@ -171,7 +182,7 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
       const permitId = u(8);
       const presData = { kind: 'question', phase: 'displayed', paper: { id: paperId, rev: 1 }, items: ['i1'], permit: permitId };
       return { rows:
-        sql.includes('FROM derivations d') ? (sawSql = sql.includes("scope_keys->'submissionRef'->>'id'") && sql.includes("d.value->>'kind'='value'"), formalRows)
+        sql.includes('JOIN derivations d') ? (sawSql = sql.includes('s.current_id') && sql.includes('NOT d.is_shadow'), formalRows)
         : sql.includes('AS revision_purpose') ? (params[1] === permitId ? [{ type: 'activity.workbookPermit', current_rev: 1, access_epoch: '9', purpose: ['storage'], retracted_rev: null, rev: 1, kind: 'value', revision_purpose: ['storage'], data: {}, equivalent_rev: 1 }] : [])
         : sql.includes('JOIN commands c') ? (
           params[1] === subId
@@ -204,7 +215,13 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
     const links = opts?.customLinks ?? linkIds.map(conceptId => ({ questionId: qId, questionRev: 1 as Revision, conceptId, edgeRef: { id: eId, rev: 1 as Revision, type: 'content.knowledgeEdge' } }));
     const evRes = await readConceptAttemptEvidence(tx, read, links, err => (err as Error)?.name === 'FactReadDeniedError');
     const spyHost = opts?.subsetSplit ? { derive: async (d: Parameters<typeof host.derive>[0], p: unknown) => { splitWeight = (p as { events?: { criteria?: { kc_links: { weight: number }[] }[] }[] }).events?.[0]?.criteria?.[0]?.kc_links?.[0]?.weight; return host.derive(d, p); } } : host;
-    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(opts?.subsetSplit ? [k1] : [k1, k2, k3, k4]), [], graphMasterySources({ tx, links, read, python: spyHost, reopen: async r => r, isUnavailable: err => (err as Error)?.name === 'FactReadDeniedError', ...(opts?.subsetSplit ? {} : { evidence: evRes }) }));
+    const targetIds = opts?.subsetSplit ? [k1] : [k1, k2, k3, k4];
+    const batch = await buildGraphMasteryBatch(
+      { tx, links, read, isUnavailable: err => (err as Error)?.name === 'FactReadDeniedError', ...(opts?.subsetSplit ? {} : { evidence: evRes }) },
+      { ...scope, learner: lr },
+      targetIds,
+    );
+    const gv = await readConceptMastery({ ...scope, learner: lr }, new Set(targetIds), [], batch, graphMasteryEvaluator({ python: spyHost, reopen: async r => r }));
     const sel = selectionEvidenceRows(evRes.attempts);
     const leaked = Boolean(opts?.denyId && (evRes.attempts.some(a => a.conceptId === opts.denyId || a.criteria?.some(c => c.kc_links.some(l => l.kc_id === opts.denyId))) || JSON.stringify(sel.events).includes(opts.denyId)));
     return { sawSql, attempts: evRes.attempts.length, leaked, splitWeight, states: [k1, k2, k3, k4].map(k => gv.concept(k).state), rows: evRes.attempts };

@@ -1,137 +1,63 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import {
-  canonicalJsonString,
-  commandId,
-  createAuthorizedFactReader,
-  createBusScope,
-  createCommandReadContext,
-  deleteSessionEffects,
-  FactNotFoundError,
-  isFactUnavailable,
-  isKernelErrorKind,
-  listFactIds,
-  readCurrentFactValues,
-  snapshotFactReaders,
-  type Db,
-  type DbTransaction,
-  type FactId,
-  type FactSnapshot,
-  type Json,
-  type JsonObject,
-  type ReadTransaction,
-  type Revision,
+  canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
+  isFactUnavailable, isKernelErrorKind, listEffectRows, listFactIds, readAvailable, readCurrentFactValues,
+  readRecordedCommand, snapshotFactReaders,
+  type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '../../../kernel/src/host-api.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import annotationFact from '../../../modules/activity/facts/passage-annotation.ts';
 import { sourceReference } from '../../../modules/activity/source-values.ts';
-import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import {
-  AssetBasisError,
-  assetType,
-  checkTextbookBasis,
-  parseAsset,
-  textbookPageFrom,
-  textbookPageType,
-} from '../../../modules/content/views/asset-contract.ts';
-import {
-  KnowledgeEdgeBasisError,
-  knowledgeEdgeType,
-  openKnowledgeWalkEdge,
-  type KnowledgeEdge,
-  type KnowledgeEndpoint,
-} from '../../../modules/content/views/knowledge-edge.ts';
-import type { QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/reading-preflight.ts';
 import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/source-reconciler.ts';
 import { materialType } from '../../../modules/content/text-material.ts';
+import {
+  AssetBasisError, assetType, checkTextbookBasis, parseAsset, textbookPageFrom, textbookPageType,
+} from '../../../modules/content/views/asset-contract.ts';
+import {
+  KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint,
+} from '../../../modules/content/views/knowledge-edge.ts';
+import type { QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
-import { RequestError } from '../core/endpoint-kit.ts';
+import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { stableId, storageRead, studioHost, studioLearner, studioModule, teachingRead, ulidExact } from '../core/identity.ts';
 import { isMaterialIntakePair, materialIntakeLink } from '../core/reading.ts';
 
 type PassageGranularity = 'passage' | 'block' | 'page' | 'document';
 type PassageRefPayload = {
-  readonly v: 1;
-  readonly id: FactId;
-  readonly rev: Revision;
-  readonly g: PassageGranularity;
-  readonly b?: string;
-  readonly s?: number;
-  readonly e?: number;
-  readonly p?: number;
-  readonly occ?: number;
-  readonly ch?: string;
+  readonly v: 1; readonly id: FactId; readonly rev: Revision; readonly g: PassageGranularity;
+  readonly b?: string; readonly s?: number; readonly e?: number; readonly p?: number; readonly occ?: number; readonly ch?: string;
 };
 type PassageTextBlock = { readonly id: string; readonly text: string; readonly page?: number | undefined };
 type PassageProjection = {
-  readonly granularity: PassageGranularity;
-  readonly degraded: boolean;
-  readonly degradationReason?: string;
-  readonly blockId?: string;
-  readonly page?: number;
-  readonly start?: number;
-  readonly end?: number;
-  readonly occurrenceIndex?: number;
-  readonly quote: string;
-  readonly prefix: string;
-  readonly suffix: string;
+  readonly granularity: PassageGranularity; readonly degraded: boolean; readonly degradationReason?: string;
+  readonly blockId?: string; readonly page?: number; readonly start?: number; readonly end?: number;
+  readonly occurrenceIndex?: number; readonly quote: string; readonly prefix: string; readonly suffix: string;
 };
 type PassageAnchor = Omit<PassageProjection, 'quote' | 'prefix' | 'suffix'> & { readonly quoteHash?: string };
 type BusSurfaceKind = 'concept' | 'textbook' | 'classroom' | 'paper' | 'question' | 'material' | 'mistake' | 'note' | 'action';
 type BusQueryItem = {
-  readonly id: string;
-  readonly kind: BusSurfaceKind;
-  readonly title: string;
-  readonly subtitle: string;
-  readonly href: string;
-  readonly rev?: number | undefined;
-  readonly recordKind?: 'page' | 'attempt' | undefined;
-  readonly score: number;
+  readonly id: string; readonly kind: BusSurfaceKind; readonly title: string; readonly subtitle: string;
+  readonly href: string; readonly rev?: number | undefined; readonly recordKind?: 'page' | 'attempt' | undefined; readonly score: number;
 };
-type BusPassage = {
-  readonly ref: string;
-  readonly granularity: PassageGranularity;
-  readonly degraded: boolean;
-  readonly degradationReason?: string;
-  readonly blockId?: string;
-  readonly page?: number;
-  readonly start?: number;
-  readonly end?: number;
-  readonly occurrenceIndex?: number;
-  readonly quote: string;
-  readonly prefix: string;
-  readonly suffix: string;
-  readonly staleRevision: boolean;
-  readonly latestRev: number;
-};
+type BusPassage = PassageProjection & { readonly ref: string; readonly staleRevision: boolean; readonly latestRev: number };
+type BusWitness = { readonly id: string; readonly type: string; readonly rev: number };
 type BusPreviewResponse =
   | { readonly hidden: true; readonly reason: 'revoked' | 'not_found' }
   | {
-      readonly hidden: false;
-      readonly id: string;
-      readonly kind: BusSurfaceKind;
-      readonly rev: number;
-      readonly pinnedRev?: number;
-      readonly title: string;
-      readonly summary: string;
-      readonly href: string;
-      readonly spoilerProtected: boolean;
-      readonly witnesses: readonly { readonly id: string; readonly type: string; readonly rev: number }[];
-      readonly payload: Record<string, unknown>;
-      readonly passage?: BusPassage;
+      readonly hidden: false; readonly id: string; readonly kind: BusSurfaceKind; readonly rev: number;
+      readonly pinnedRev?: number; readonly title: string; readonly summary: string; readonly href: string;
+      readonly spoilerProtected: boolean; readonly witnesses: readonly BusWitness[];
+      readonly payload: Record<string, unknown>; readonly passage?: BusPassage;
     };
 type ReadingAidPassage = {
-  readonly ref: string;
-  readonly title: string;
-  readonly href: string;
-  readonly rev: number;
-  readonly latestRev: number;
-  readonly quote: string;
+  readonly ref: string; readonly title: string; readonly href: string;
+  readonly rev: number; readonly latestRev: number; readonly quote: string;
 };
 type ReadingAids = {
   readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
@@ -139,47 +65,19 @@ type ReadingAids = {
 };
 
 const SPOILER_KEYS = new Set([
-  'expected',
-  'gradingkey',
-  'rubric',
-  'solution',
-  'solutions',
-  'assessmentcontract',
-  'masterfirst30s',
-  'answer',
-  'answers',
-  'referenceanswer',
-  'explanation',
-  'hints',
-  'hint',
-  'hintladder',
-  'workedexample',
-  'verification',
-  'tolerance',
-  'criteria',
-  'keypoints',
-  'correct',
-  'iscorrect',
-  'canonicalanswer',
-  'modelanswer',
-  'gradingnotes',
+  'expected', 'gradingkey', 'rubric', 'solution', 'solutions', 'assessmentcontract', 'masterfirst30s', 'answer', 'answers',
+  'referenceanswer', 'explanation', 'hints', 'hint', 'hintladder', 'workedexample', 'verification', 'tolerance', 'criteria',
+  'keypoints', 'correct', 'iscorrect', 'canonicalanswer', 'modelanswer', 'gradingnotes',
 ]);
 const SPOILER_BLOCK_IDS = new Set([
-  'answer',
-  'solution',
-  'solutions',
-  'hints',
-  'hint',
-  'rubric',
-  'explanation',
-  'grading',
-  'worked_example',
+  'answer', 'solution', 'solutions', 'hints', 'hint', 'rubric', 'explanation', 'grading', 'worked_example',
 ]);
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
 const ANNOTATION_LABEL = 'bus-passage-annotation';
 const annotationCommand = 'activity.savePassageAnnotation';
 const OWN_REF = 'own:';
 const INTAKE_REF = 'intake:';
+const HIDDEN_NOT_FOUND = { hidden: true, reason: 'not_found' } as const;
 const BUS_KIND_FACT_TYPES: Record<Exclude<BusSurfaceKind, 'action'>, readonly string[]> = {
   material: ['activity.textMaterial'],
   textbook: ['content.textbookPage'],
@@ -225,6 +123,7 @@ const str = (v: unknown, max = 140) => (typeof v === 'string' ? v.replace(/\s+/g
 const SCAN_DEGRADATION = '扫描原件暂无可核对段落坐标，已按页定位。';
 const DOC_DEGRADATION = '原件暂无可核对文字坐标，已按整篇定位。';
 const GRANULARITIES = new Set<PassageGranularity>(['passage', 'block', 'page', 'document']);
+const REF_INT_BOUNDS = [['s', 0, 2_000_000], ['e', 1, 2_000_000], ['p', 0, 10_000], ['occ', 0, 10_000]] as const;
 const secretFallback = createHash('sha256').update('mangekyo-passage-citation-v1').update(String(studioLearner)).digest();
 const secretKey = () => process.env.MANGEKYO_CITATION_SECRET?.trim() || secretFallback;
 const digest8 = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 8);
@@ -232,6 +131,9 @@ const safeInt = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max;
 const cleanKey = (v: unknown, max = 128) => (typeof v === 'string' && v.trim() && v.length <= max && !v.includes('\u0000') ? v : undefined);
 const toList = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
+const joinBlocks = (blocks: readonly PassageTextBlock[]) => blocks.map(i => i.text).join('\n\n');
+const degradationReason = (g: PassageGranularity) =>
+  g === 'page' ? SCAN_DEGRADATION : g === 'document' ? DOC_DEGRADATION : undefined;
 const quoteDigest = (p: Pick<PassageProjection, 'prefix' | 'quote' | 'suffix'>) => digest8(`${p.prefix}|${p.quote}|${p.suffix}`);
 const signature = (payload: PassageRefPayload): string =>
   createHmac('sha256', secretKey()).update(canonicalJsonString(payload)).digest('base64url').slice(0, 16);
@@ -259,12 +161,7 @@ export function decodePassageRef(handle: string): PassageRefPayload | undefined 
     if (!b) return undefined;
     payload.b = b;
   }
-  for (const [k, min, max] of [
-    ['s', 0, 2_000_000],
-    ['e', 1, 2_000_000],
-    ['p', 0, 10_000],
-    ['occ', 0, 10_000],
-  ] as const) {
+  for (const [k, min, max] of REF_INT_BOUNDS) {
     if (row[k] !== undefined) {
       if (!safeInt(row[k], min, max)) return undefined;
       payload[k] = row[k];
@@ -282,14 +179,13 @@ function mapRawBlocks(entries: readonly unknown[], knownOnly: boolean): PassageT
   return entries.flatMap((entry, index) => {
     const row = objVal(entry);
     const body = objVal(row.body);
-    const text =
-      knownOnly && body.status !== 'known'
-        ? ''
-        : typeof body.text === 'string'
-          ? body.text
-          : typeof body.latex === 'string'
-            ? body.latex
-            : '';
+    const text = knownOnly && body.status !== 'known'
+      ? ''
+      : typeof body.text === 'string'
+        ? body.text
+        : typeof body.latex === 'string'
+          ? body.latex
+          : '';
     if (!text.trim()) return [];
     const pageRaw = body.page ?? objVal(body.crop_ref).page;
     return [{ id: cleanKey(row.id) ?? `block-${index + 1}`, text, ...(safeInt(pageRaw, 1, 10_000) ? { page: pageRaw } : {}) }];
@@ -308,8 +204,9 @@ export function extractPassageBlocks(fact: FactSnapshot): readonly PassageTextBl
 
 function allOccurrences(text: string, quote: string) {
   const positions: number[] = [];
-  for (let at = text.indexOf(quote); at >= 0 && positions.length < 10_000; at = text.indexOf(quote, at + Math.max(1, quote.length)))
+  for (let at = text.indexOf(quote); at >= 0 && positions.length < 10_000; at = text.indexOf(quote, at + Math.max(1, quote.length))) {
     positions.push(at);
+  }
   return positions;
 }
 
@@ -320,30 +217,29 @@ const selectBlocks = (blocks: readonly PassageTextBlock[], blockId?: string, pag
       ? blocks.filter(b => b.page === page)
       : blocks;
 
-const located = (
+const locatedSpan = (
   block: PassageTextBlock,
   start: number,
   end: number,
-  occurrenceIndex: number,
-  quote: string,
   granularity: PassageGranularity,
-): PassageProjection => ({
-  granularity,
-  degraded: granularity !== 'passage',
-  ...(granularity === 'page'
-    ? { degradationReason: SCAN_DEGRADATION }
-    : granularity === 'document'
-      ? { degradationReason: DOC_DEGRADATION }
-      : {}),
-  blockId: block.id,
-  ...(block.page === undefined ? {} : { page: block.page }),
-  start,
-  end,
-  occurrenceIndex,
-  quote,
-  prefix: block.text.slice(Math.max(0, start - 48), start),
-  suffix: block.text.slice(end, end + 48),
-});
+  occ?: number,
+): PassageProjection => {
+  const quote = block.text.slice(start, end);
+  const reason = degradationReason(granularity);
+  return {
+    granularity,
+    degraded: granularity !== 'passage',
+    ...(reason ? { degradationReason: reason } : {}),
+    blockId: block.id,
+    ...(block.page === undefined ? {} : { page: block.page }),
+    start,
+    end,
+    occurrenceIndex: Math.max(0, occ ?? allOccurrences(block.text, quote).indexOf(start)),
+    quote,
+    prefix: block.text.slice(Math.max(0, start - 48), start),
+    suffix: block.text.slice(end, end + 48),
+  };
+};
 
 const degradedProjection = (
   granularity: 'page' | 'document',
@@ -352,7 +248,7 @@ const degradedProjection = (
 ): PassageProjection => ({
   granularity,
   degraded: true,
-  degradationReason: granularity === 'page' ? SCAN_DEGRADATION : DOC_DEGRADATION,
+  degradationReason: degradationReason(granularity)!,
   ...(extra?.blockId ? { blockId: extra.blockId } : {}),
   ...(extra?.page !== undefined ? { page: extra.page } : {}),
   quote: text.slice(0, 600),
@@ -363,13 +259,9 @@ const degradedProjection = (
 export function locateQuoteInBlocks(
   blocks: readonly PassageTextBlock[],
   input: {
-    readonly blockId?: string | undefined;
-    readonly start?: number | undefined;
-    readonly end?: number | undefined;
-    readonly page?: number | undefined;
-    readonly occurrenceIndex?: number | undefined;
-    readonly quote?: string | undefined;
-    readonly granularity?: PassageGranularity | undefined;
+    readonly blockId?: string | undefined; readonly start?: number | undefined; readonly end?: number | undefined;
+    readonly page?: number | undefined; readonly occurrenceIndex?: number | undefined;
+    readonly quote?: string | undefined; readonly granularity?: PassageGranularity | undefined;
   },
 ): PassageProjection | undefined {
   const granularity = input.granularity ?? 'passage';
@@ -379,36 +271,26 @@ export function locateQuoteInBlocks(
     if (exactOffsets && input.start! < block.text.length && input.end! <= block.text.length) {
       const quote = block.text.slice(input.start!, input.end!);
       if (input.quote !== undefined && input.quote !== quote) continue;
-      return located(
-        block,
-        input.start!,
-        input.end!,
-        Math.max(0, input.occurrenceIndex ?? allOccurrences(block.text, quote).indexOf(input.start!)),
-        quote,
-        granularity,
-      );
+      return locatedSpan(block, input.start!, input.end!, granularity, input.occurrenceIndex);
     }
     if (typeof input.quote === 'string' && input.quote.length > 0 && input.quote.length <= 4000) {
       const occurrences = allOccurrences(block.text, input.quote);
       const occ = input.occurrenceIndex ?? (occurrences.length === 1 ? 0 : -1);
-      if (occ >= 0 && occurrences[occ] !== undefined)
-        return located(block, occurrences[occ]!, occurrences[occ]! + input.quote.length, occ, input.quote, granularity);
+      if (occ >= 0 && occurrences[occ] !== undefined) {
+        return locatedSpan(block, occurrences[occ]!, occurrences[occ]! + input.quote.length, granularity, occ);
+      }
     }
   }
   if (!exactOffsets && typeof input.quote !== 'string' && input.blockId && selected[0] && granularity === 'block') {
-    return located(selected[0], 0, selected[0].text.length, 0, selected[0].text, 'block');
+    return locatedSpan(selected[0], 0, selected[0].text.length, 'block', 0);
   }
   if (granularity === 'passage' && (typeof input.quote === 'string' || exactOffsets)) return undefined;
   const page = input.page ?? selected.find(item => item.page !== undefined)?.page;
   if (page !== undefined) {
-    const pageText =
-      selected
-        .filter(i => i.page === page || i.page === undefined)
-        .map(i => i.text)
-        .join('\n\n') || selected.map(i => i.text).join('\n\n');
+    const pageText = joinBlocks(selected.filter(i => i.page === page || i.page === undefined)) || joinBlocks(selected);
     return degradedProjection('page', pageText, { ...(input.blockId ? { blockId: input.blockId } : {}), page });
   }
-  const docText = blocks.map(item => item.text).join('\n\n');
+  const docText = joinBlocks(blocks);
   return docText.trim() ? degradedProjection('document', docText) : undefined;
 }
 
@@ -443,24 +325,13 @@ export function projectionFromPayload(blocks: readonly PassageTextBlock[], paylo
   if (payload.g === 'passage' && payload.s !== undefined && payload.e !== undefined) {
     const block = selected[0];
     if (!block || payload.s >= block.text.length || payload.e > block.text.length || payload.e <= payload.s) return undefined;
-    const quote = block.text.slice(payload.s, payload.e);
-    projection = located(
-      block,
-      payload.s,
-      payload.e,
-      Math.max(0, payload.occ ?? allOccurrences(block.text, quote).indexOf(payload.s)),
-      quote,
-      'passage',
-    );
+    projection = locatedSpan(block, payload.s, payload.e, 'passage', payload.occ);
   } else if (payload.g === 'block' && payload.b && selected[0]) {
-    projection = located(selected[0], 0, selected[0].text.length, 0, selected[0].text, 'block');
+    projection = locatedSpan(selected[0], 0, selected[0].text.length, 'block', 0);
   } else if (payload.g === 'page' && payload.p !== undefined) {
-    projection = degradedProjection('page', selected.map(i => i.text).join('\n\n'), {
-      ...(payload.b ? { blockId: payload.b } : {}),
-      page: payload.p,
-    });
+    projection = degradedProjection('page', joinBlocks(selected), { ...(payload.b ? { blockId: payload.b } : {}), page: payload.p });
   } else if (payload.g === 'document') {
-    const docText = blocks.map(i => i.text).join('\n\n');
+    const docText = joinBlocks(blocks);
     if (docText.trim()) projection = degradedProjection('document', docText);
   }
   return projection && (!payload.ch || quoteDigest(projection) === payload.ch) ? projection : undefined;
@@ -468,12 +339,8 @@ export function projectionFromPayload(blocks: readonly PassageTextBlock[], paylo
 
 function exactReadingPassage(blocks: readonly PassageTextBlock[], payload: PassageRefPayload) {
   if (
-    payload.g !== 'passage' ||
-    !payload.b ||
-    !payload.ch ||
-    payload.s === undefined ||
-    payload.e === undefined ||
-    payload.occ === undefined
+    payload.g !== 'passage' || !payload.b || !payload.ch ||
+    payload.s === undefined || payload.e === undefined || payload.occ === undefined
   )
     return;
   const matches = blocks.filter(b => b.id === payload.b);
@@ -486,17 +353,15 @@ function exactReadingPassage(blocks: readonly PassageTextBlock[], payload: Passa
 const isScanLikeWithoutCoordinates = (fact: FactSnapshot) =>
   ['photo', 'pdf', 'document', 'paper-return'].includes(String(objVal(fact.value).kind ?? '')) &&
   toList(objVal(objVal(fact.value).unit).blocks).length === 0;
-const readPinnedPassageFact = (tx: ReadTransaction, id: FactId, rev: Revision) =>
-  createAuthorizedFactReader(tx, 'teaching', () => true).fact(id, { mode: 'pinned', rev });
-const readFollowingFactRev = (tx: ReadTransaction, id: FactId) =>
-  createAuthorizedFactReader(tx, 'teaching', () => true)
-    .fact(id, { mode: 'following' })
-    .then(
-      fact => fact.ref.rev,
-      error => (isFactUnavailable(error) ? undefined : Promise.reject(error)),
-    );
+const readAtRev = (
+  read: { fact(id: FactId, opts: { mode: 'pinned'; rev: Revision }): Promise<FactSnapshot> },
+  current: FactSnapshot,
+  rev?: Revision,
+) => (rev === undefined || rev === current.ref.rev ? current : read.fact(current.ref.id, { mode: 'pinned', rev }));
 const citationInputObject = (input: Record<string, unknown>): JsonObject =>
   JSON.parse(canonicalJsonString(input, { omitUndefined: true })) as JsonObject;
+const recordSourceHref = (fact: FactSnapshot, ref: Parameters<typeof sourceReference>[1]) =>
+  `/materials/records/${encodeURIComponent(fact.ref.id)}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, ref)) })}`;
 
 export function stripSpoilerFields<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -522,13 +387,11 @@ function projectFact(fact: FactSnapshot) {
   const promptBlockId = typeof raw.promptBlockId === 'string' ? raw.promptBlockId : 'prompt';
   const prompt = spoilerProtected
     ? str(raw.prompt, 400) ||
-      (Array.isArray(raw.blocks)
-        ? (raw.blocks
-            .map(objVal)
-            .filter(b => b.id === promptBlockId || b.id === 'prompt')
-            .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400))
-            .find(Boolean) ?? '')
-        : '')
+      (toList(raw.blocks)
+        .map(objVal)
+        .filter(b => b.id === promptBlockId || b.id === 'prompt')
+        .map(b => str(objVal(b.body).text ?? objVal(b.body).latex, 400))
+        .find(Boolean) ?? '')
     : '';
   const safe = spoilerProtected
     ? Object.fromEntries([
@@ -543,16 +406,8 @@ function projectFact(fact: FactSnapshot) {
   const href = (KIND_HREF[kind] ?? (e => `/materials?tab=graph&focus=${e}`))(encodeURIComponent(id));
   const recordKind: 'page' | undefined = kind === 'textbook' || (isEntry && raw.kind !== 'question') ? 'page' : undefined;
   return {
-    id,
-    kind,
-    rev: fact.ref.rev,
-    ...(recordKind ? { recordKind } : {}),
-    title,
-    subtitle: summary,
-    summary,
-    href,
-    spoilerProtected,
-    payload: safe,
+    id, kind, rev: fact.ref.rev, ...(recordKind ? { recordKind } : {}),
+    title, subtitle: summary, summary, href, spoilerProtected, payload: safe,
   };
 }
 
@@ -563,25 +418,15 @@ const busActor = {
   defaultPreset: 'preview' as const,
   presets: new Map([['preview' as const, projectFact]]),
 };
-const mapWitnesses = (res: {
-  witnesses: readonly { id: string; type: string; rev: number }[];
-  expandedWitnesses?: readonly { id: string; type: string; rev: number }[];
-}) => [...res.witnesses, ...(res.expandedWitnesses ?? [])].map(({ id, type, rev }) => ({ id, type, rev }));
-const passageResult = (ref: string, payload: PassageRefPayload, projection: PassageProjection, latestRev: number): BusPassage => {
-  const { quoteHash: _ch, ...anchor } = anchorFromPayload(payload, projection);
-  return {
-    ref,
-    ...anchor,
-    quote: projection.quote,
-    prefix: projection.prefix,
-    suffix: projection.suffix,
-    staleRevision: latestRev > payload.rev,
-    latestRev,
-  };
+const mapWitnesses = (res: { witnesses: readonly BusWitness[]; expandedWitnesses?: readonly BusWitness[] }) =>
+  [...res.witnesses, ...(res.expandedWitnesses ?? [])].map(({ id, type, rev }) => ({ id, type, rev }));
+const passageResult = (ref: string, payload: PassageRefPayload, proj: PassageProjection, latestRev: number): BusPassage => {
+  const { quoteHash: _ch, ...anchor } = anchorFromPayload(payload, proj);
+  return { ref, ...anchor, quote: proj.quote, prefix: proj.prefix, suffix: proj.suffix, staleRevision: latestRev > payload.rev, latestRev };
 };
 const previewFrom = (
   item: ReturnType<typeof projectFact>,
-  witnesses: readonly { readonly id: string; readonly type: string; readonly rev: number }[],
+  witnesses: readonly BusWitness[],
   extra?: { rev?: number; pinnedRev?: number; passage?: BusPassage },
 ): BusPreviewResponse => ({
   hidden: false,
@@ -611,19 +456,12 @@ export function rankBusItems(items: readonly BusQueryItem[], rawQuery: string, l
   return items
     .map(item => {
       const t = item.title.toLowerCase();
-      const boost = !needle
-        ? 0
-        : t === needle
-          ? 10
-          : t.startsWith(needle)
-            ? 6
-            : t.includes(needle)
-              ? 3
-              : item.subtitle.toLowerCase().includes(needle)
-                ? 1
-                : item.kind === 'action'
-                  ? 2
-                  : -1;
+      const boost = !needle ? 0
+        : t === needle ? 10
+        : t.startsWith(needle) ? 6
+        : t.includes(needle) ? 3
+        : item.subtitle.toLowerCase().includes(needle) ? 1
+        : item.kind === 'action' ? 2 : -1;
       return { item: { ...item, score: item.score + boost }, boost };
     })
     .filter(e => !needle || e.boost >= 0 || e.item.score > 1)
@@ -641,16 +479,15 @@ export async function queryBusSurface(
   const q = rawQuery.trim().slice(0, 120);
   const needle = q.toLowerCase();
   const allowed = options?.kinds?.length ? new Set(options.kinds) : null;
-  const actions: BusQueryItem[] =
-    options?.includeActions !== false && (!allowed || allowed.has('action'))
-      ? QUICK_ACTIONS.filter(a => !needle || `${a.title} ${a.subtitle} ${a.keywords}`.toLowerCase().includes(needle)).map(
-          ({ keywords: _k, ...item }) => item,
-        )
-      : [];
+  const actions: BusQueryItem[] = options?.includeActions !== false && (!allowed || allowed.has('action'))
+    ? QUICK_ACTIONS.filter(a => !needle || `${a.title} ${a.subtitle} ${a.keywords}`.toLowerCase().includes(needle)).map(
+        ({ keywords: _k, ...item }) => item,
+      )
+    : [];
   const types = allowed ? [...new Set([...allowed].flatMap(k => (k === 'action' ? [] : BUS_KIND_FACT_TYPES[k])))] : BUS_FACT_TYPES;
   const safeLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 16));
   const res = types.length
-    ? await db.snapshot({ learner: studioLearner }, tx =>
+    ? await studioHost(db).snapshot(tx =>
         createBusScope(tx, busActor).query({
           types,
           ...(q ? { textQuery: q } : {}),
@@ -661,52 +498,42 @@ export async function queryBusSurface(
   const facts: BusQueryItem[] = res.items
     .filter(p => !allowed || allowed.has(p.kind))
     .map((p, i) => ({
-      id: p.id,
-      kind: p.kind,
-      title: p.title,
-      subtitle: p.subtitle,
-      href: p.href,
-      rev: p.rev,
-      ...(p.recordKind ? { recordKind: p.recordKind } : {}),
-      score: Math.max(0.1, 2 - i * 0.05),
+      id: p.id, kind: p.kind, title: p.title, subtitle: p.subtitle, href: p.href, rev: p.rev,
+      ...(p.recordKind ? { recordKind: p.recordKind } : {}), score: Math.max(0.1, 2 - i * 0.05),
     }));
   return { query: q, items: rankBusItems([...facts, ...actions], q, safeLimit) };
 }
 
 export async function resolveBusPreview(db: Db, rawId: string): Promise<BusPreviewResponse> {
   const id = rawId.trim();
-  if (!ulidExact.test(id)) return { hidden: true, reason: 'not_found' };
+  if (!ulidExact.test(id)) return HIDDEN_NOT_FOUND;
   return withHidden('revoked', async () => {
-    const res = await db.snapshot({ learner: studioLearner }, tx =>
+    const res = await studioHost(db).snapshot(tx =>
       createBusScope(tx, busActor).resolve([{ id: id as FactId, mode: 'following' }], 'preview', { expandEdges: { hops: 1 } }),
     );
-    return res.items[0] ? previewFrom(res.items[0], mapWitnesses(res)) : { hidden: true, reason: 'not_found' };
+    return res.items[0] ? previewFrom(res.items[0], mapWitnesses(res)) : HIDDEN_NOT_FOUND;
   });
 }
 
 async function readMaterialPassage(tx: ReadTransaction, id: FactId, use: 'storage' | 'teaching', rev?: Revision, legacy = false) {
   const read = createCommandReadContext(tx, use);
-  const readRev = (src: FactSnapshot) => (rev === undefined || rev === src.ref.rev ? src : read.fact(src.ref.id, { mode: 'pinned', rev }));
   const material = await read.fact(id, { mode: 'following' });
   if (material.type !== materialType) throw new FactNotFoundError(id);
   const link = await materialIntakeLink(tx, id);
-  if (!link) return { material, fact: await readRev(material), latestRev: material.ref.rev, pages: 0, sources: [material] };
+  if (!link) return { material, fact: await readAtRev(read, material, rev), latestRev: material.ref.rev, pages: 0, sources: [material] };
   if (!link.matches) throw new FactNotFoundError(id);
   const current = await read.fact(link.id, { mode: 'following' });
   if (use === 'teaching' && intakeDocument(current.value).purposePreset === 'save_only') throw new FactNotFoundError(id);
-  if (legacy) return { material, fact: await readRev(material), latestRev: material.ref.rev, pages: 0, sources: [material, current] };
-  const docSnap = await readRev(current);
+  if (legacy) {
+    return { material, fact: await readAtRev(read, material, rev), latestRev: material.ref.rev, pages: 0, sources: [material, current] };
+  }
+  const docSnap = await readAtRev(read, current, rev);
   if (!isMaterialIntakePair(id, docSnap)) throw new FactNotFoundError(id);
   const doc = intakeDocument(docSnap.value);
-  const pages =
-    doc.originals?.length ??
-    doc.extraction.pages ??
-    (doc.original.mediaType.startsWith('image/') || doc.original.mediaType === 'application/pdf' ? 1 : 0);
+  const pages = doc.originals?.length ?? doc.extraction.pages
+    ?? (doc.original.mediaType.startsWith('image/') || doc.original.mediaType === 'application/pdf' ? 1 : 0);
   return {
-    material,
-    latestRev: current.ref.rev,
-    pages,
-    sources: [material, current],
+    material, latestRev: current.ref.rev, pages, sources: [material, current],
     fact: { ...docSnap, value: { text: doc.extraction.text } },
   };
 }
@@ -720,34 +547,35 @@ async function readMaterialAnchor(tx: ReadTransaction, payload: PassageRefPayloa
 async function resolveMaterialAnchor(db: Db, ref: string, use: 'storage' | 'teaching'): Promise<BusPreviewResponse> {
   const prefix = use === 'storage' ? OWN_REF : INTAKE_REF;
   const payload = ref.startsWith(prefix) ? decodePassageRef(ref.slice(prefix.length)) : undefined;
-  if (!payload) return { hidden: true, reason: 'not_found' };
+  if (!payload) return HIDDEN_NOT_FOUND;
   return withHidden('not_found', async () => {
-    const resolved = await db.snapshot({ learner: studioLearner }, tx => readMaterialAnchor(tx, payload, use));
+    const resolved = await studioHost(db).snapshot(tx => readMaterialAnchor(tx, payload, use));
     return resolved
       ? previewFrom(projectFact(resolved.material), [], {
           rev: resolved.latestRev,
           pinnedRev: payload.rev,
           passage: passageResult(ref, payload, resolved.projection, resolved.latestRev),
         })
-      : { hidden: true, reason: 'not_found' };
+      : HIDDEN_NOT_FOUND;
   });
 }
 
 export async function resolveBusPassage(db: Db, handle: string): Promise<BusPreviewResponse> {
   if (handle.startsWith(INTAKE_REF)) return resolveMaterialAnchor(db, handle, 'teaching');
   const payload = decodePassageRef(handle);
-  if (!payload) return { hidden: true, reason: 'not_found' };
+  if (!payload) return HIDDEN_NOT_FOUND;
   return withHidden('revoked', () =>
-    db.snapshot({ learner: studioLearner }, async tx => {
+    studioHost(db).snapshot(async tx => {
       const res = await createBusScope(tx, busActor).resolve([{ id: payload.id, mode: 'pinned', rev: payload.rev }], 'preview', {
         expandEdges: { hops: 1 },
       });
-      if (!res.items[0]) return { hidden: true, reason: 'not_found' } as const;
-      const fact = await readPinnedPassageFact(tx, payload.id, payload.rev);
+      if (!res.items[0]) return HIDDEN_NOT_FOUND;
+      const read = teachingRead(tx);
+      const fact = await read.fact(payload.id, { mode: 'pinned', rev: payload.rev });
       if (fact.type === materialType) await readMaterialPassage(tx, payload.id, 'teaching', payload.rev, true);
       const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
-      if (!projection) return { hidden: true, reason: 'not_found' } as const;
-      const latestRev = (await readFollowingFactRev(tx, payload.id)) ?? payload.rev;
+      if (!projection) return HIDDEN_NOT_FOUND;
+      const latestRev = (await readAvailable(() => read.fact(payload.id, { mode: 'following' })))?.ref.rev ?? payload.rev;
       return previewFrom({ ...res.items[0], rev: payload.rev }, mapWitnesses(res), {
         rev: latestRev,
         pinnedRev: payload.rev,
@@ -777,18 +605,13 @@ export async function readReadingAids(
 ): Promise<ReadingAids> {
   const pinnedOther = selection?.mode === 'comparison' ? decodePassageRef(selection.refs[1] ?? '') : undefined;
   if (
-    !ulidExact.test(sourceId) ||
-    !Number.isInteger(rev) ||
-    rev < 1 ||
-    rev > 2147483647 ||
-    !blockId ||
-    blockId.length > 128 ||
+    !ulidExact.test(sourceId) || !safeInt(rev, 1, 2147483647) || !blockId || blockId.length > 128 ||
     (selection && selection.refs.length !== (selection.mode === 'comparison' ? 2 : 1)) ||
     (selection?.mode === 'comparison' && !pinnedOther)
   )
     return noReadingAids;
   try {
-    return await db.snapshot({ learner: studioLearner }, async tx => {
+    return await studioHost(db).snapshot(async tx => {
       const authorized = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', () => true) });
       const read = {
         ...authorized,
@@ -839,36 +662,31 @@ export async function readReadingAids(
       };
       const passage = async (id: FactId, targetRev: Revision, bId: string, pinnedRef?: string) => {
         const current = await read.fact(id, { mode: 'following' });
-        const fact = current.ref.rev === targetRev ? current : await read.fact(id, { mode: 'pinned', rev: targetRev });
+        const fact = await readAtRev(read, current, targetRev);
         if (fact.type === textbookPageType) await checkTextbookBasis(read, textbookPageFrom(fact).basis ?? []);
         else if (fact.type === assetType) {
           const asset = parseAsset(fact.value);
           if (asset.kind !== 'textbook' && asset.kind !== 'capture') return;
           await checkTextbookBasis(read, asset.basis ?? []);
         } else if (fact.type === materialType) {
-          if (
-            (await readMaterialPassage(tx, id, 'teaching', targetRev, true)).sources.some(
-              s => objVal(s.value).purposePreset === 'turn_only',
-            )
-          )
-            return;
+          const mp = await readMaterialPassage(tx, id, 'teaching', targetRev, true);
+          if (mp.sources.some(s => objVal(s.value).purposePreset === 'turn_only')) return;
         } else if (fact.type !== captureSourceType) return;
         if (SPOILER_BLOCK_IDS.has(bId.toLowerCase()) || isScanLikeWithoutCoordinates(fact)) return;
         const blocks = extractPassageBlocks(fact);
         const block = blocks.find(r => r.id === bId);
-        const located =
-          block && block.text.length <= 4000 ? locateQuoteInBlocks(blocks, { blockId: bId, start: 0, end: block.text.length }) : undefined;
+        const located = block && block.text.length <= 4000
+          ? locateQuoteInBlocks(blocks, { blockId: bId, start: 0, end: block.text.length })
+          : undefined;
         const ref = located ? encodePassageRef(passagePayloadFromProjection(id, targetRev, located)) : undefined;
         const payload = ref && (!pinnedRef || ref === pinnedRef) ? decodePassageRef(ref) : undefined;
         const verified = payload && exactReadingPassage(blocks, payload);
         if (!ref || !verified) return;
-        const enc = encodeURIComponent(fact.ref.id);
-        const href =
-          fact.type === textbookPageType
-            ? '/textbooks/page#' + new URLSearchParams({ textbook: fact.ref.id, rev: String(fact.ref.rev), block: bId })
-            : fact.type === materialType
-              ? `/materials/saved/${enc}?ref=${encodeURIComponent(ref)}`
-              : `/materials/records/${enc}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(fact, { kind: 'block', blockId: bId })) })}`;
+        const href = fact.type === textbookPageType
+          ? '/textbooks/page#' + new URLSearchParams({ textbook: fact.ref.id, rev: String(fact.ref.rev), block: bId })
+          : fact.type === materialType
+            ? `/materials/saved/${encodeURIComponent(fact.ref.id)}?ref=${encodeURIComponent(ref)}`
+            : recordSourceHref(fact, { kind: 'block', blockId: bId });
         return { ref, rev: targetRev, latestRev: current.ref.rev, title: projectFact(fact).title, quote: verified.quote, href };
       };
 
@@ -878,10 +696,9 @@ export async function readReadingAids(
         'either',
         [id],
         ({ from, to }) =>
-          [
-            [from, to],
-            [to, from],
-          ].some(([a, b]) => a && b && isAlignedBlock(a, b) && a.sourceUse.id === id && a.sourceUse.rev === rev && a.blockId === blockId),
+          [[from, to], [to, from]].some(
+            ([a, b]) => a && b && isAlignedBlock(a, b) && a.sourceUse.id === id && a.sourceUse.rev === rev && a.blockId === blockId,
+          ),
         blockId,
       );
       const current = anchors.length
@@ -911,26 +728,21 @@ export async function readReadingAids(
               (target.sourceUse.id !== pinnedOther.id || target.sourceUse.rev !== pinnedOther.rev || target.blockId !== pinnedOther.b))
           )
             return [];
-          return [
-            {
-              conceptId: concept.sourceUse.id,
-              target,
-              key: epKey(target),
-              heading: edge.scope,
-              alignedHeading,
-              material: { kind: target.kind === 'chapter' ? 'textbook' : 'learner_note' } as const,
-            },
-          ];
+          return [{
+            conceptId: concept.sourceUse.id,
+            target,
+            key: epKey(target),
+            heading: edge.scope,
+            alignedHeading,
+            material: { kind: target.kind === 'chapter' ? 'textbook' : 'learner_note' } as const,
+          }];
         }),
       );
-      const other =
-        candidate &&
+      const other = candidate &&
         (await passage(candidate.target.sourceUse.id, candidate.target.sourceUse.rev, candidate.target.blockId!, selection?.refs[1]).catch(
           quietAid,
         ));
-      const diff =
-        candidate &&
-        other &&
+      const diff = candidate && other &&
         compareReadingPassages(
           { conceptId: candidate.conceptId, quote: current.quote },
           { conceptId: candidate.conceptId, quote: other.quote },
@@ -944,12 +756,8 @@ export async function readReadingAids(
         'to',
         [...concepts.keys()],
         ({ from, to, verification }) =>
-          Boolean(verification) &&
-          from.kind === 'concept' &&
-          to.kind === 'concept' &&
-          !from.blockId &&
-          !to.blockId &&
-          concepts.has(to.sourceUse.id),
+          Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' &&
+          !from.blockId && !to.blockId && concepts.has(to.sourceUse.id),
       )) {
         relations.set(edge.from.sourceUse.id, Math.max(relations.get(edge.from.sourceUse.id) ?? 0, edge.weight ?? edge.confidence ?? 0));
       }
@@ -963,9 +771,7 @@ export async function readReadingAids(
               ({ from, to }) => from.kind === 'question' && to.kind === 'concept' && ids.includes(to.sourceUse.id),
             )
           ).map(({ fact, edge: { from, to } }) => ({
-            conceptId: to.sourceUse.id,
-            questionId: from.sourceUse.id,
-            questionRev: from.sourceUse.rev,
+            conceptId: to.sourceUse.id, questionId: from.sourceUse.id, questionRev: from.sourceUse.rev,
             edgeRef: { ...fact.ref, type: fact.type },
           }))
         : [];
@@ -993,8 +799,9 @@ export async function readReadingAids(
         const verified = answer?.itemId
           ? await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid)
           : undefined;
-        const concept =
-          verified?.type === answer?.submission.type ? await read.fact(prereqId, { mode: 'following' }).catch(quietAid) : undefined;
+        const concept = verified?.type === answer?.submission.type
+          ? await read.fact(prereqId, { mode: 'following' }).catch(quietAid)
+          : undefined;
         if (!verified || !concept || !answer?.itemId) continue;
         const exact = [];
         for (const target of new Map(
@@ -1011,10 +818,8 @@ export async function readReadingAids(
           state: 'observed' as const,
           status: mastery.get(prereqId)?.status === 'fragile' ? ('weak' as const) : ('shaky' as const),
           evidence: {
-            id: answer.submission.id,
-            rev: answer.submission.rev,
-            itemId: answer.itemId,
-            href: `/materials/records/${encodeURIComponent(verified.ref.id)}?${new URLSearchParams({ ref: JSON.stringify(sourceReference(verified, { kind: 'whole' })) })}`,
+            id: answer.submission.id, rev: answer.submission.rev, itemId: answer.itemId,
+            href: recordSourceHref(verified, { kind: 'whole' }),
           },
           explanations: exact,
         });
@@ -1022,8 +827,9 @@ export async function readReadingAids(
       const prerequisites = selectReadingPrerequisites(patches);
       return {
         comparison,
-        prerequisites:
-          selection?.mode === 'prerequisite' ? prerequisites.filter(i => i.explanation.ref === selection.refs[0]) : prerequisites,
+        prerequisites: selection?.mode === 'prerequisite'
+          ? prerequisites.filter(i => i.explanation.ref === selection.refs[0])
+          : prerequisites,
       };
     });
   } catch (error) {
@@ -1038,14 +844,14 @@ function bad(msg: string, code?: string): never {
 const optStr = (v: unknown, max: number) =>
   v === undefined ? undefined : typeof v === 'string' && v.length <= max ? v : bad('引用参数无效。');
 const optInt = (v: unknown, min: number, max: number) =>
-  v === undefined ? undefined : typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v <= max ? v : bad('引用坐标无效。');
+  v === undefined ? undefined : safeInt(v, min, max) ? v : bad('引用坐标无效。');
 
 export async function issueBusCitation(db: Db, input: Record<string, unknown>, own = false) {
   const rawId = typeof input.id === 'string' ? input.id.trim() : '';
   if (!ulidExact.test(rawId)) bad('引用对象标识无效。');
   const revInput = optInt(input.rev, 1, 2147483647);
   const g = input.granularity ?? 'passage';
-  if (g !== 'passage' && g !== 'block' && g !== 'page' && g !== 'document') bad('引用粒度无效。');
+  if (typeof g !== 'string' || !GRANULARITIES.has(g as PassageGranularity)) bad('引用粒度无效。');
   const request = {
     blockId: optStr(input.blockId, 128),
     start: optInt(input.start, 0, 2_000_000),
@@ -1057,7 +863,7 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
   };
   let issued;
   try {
-    issued = await db.snapshot({ learner: studioLearner }, async tx => {
+    issued = await studioHost(db).snapshot(async tx => {
       const materialAnchor = own || input.intake === true;
       const source = materialAnchor
         ? await readMaterialPassage(tx, rawId as FactId, own ? 'storage' : 'teaching', revInput as Revision | undefined)
@@ -1065,9 +871,10 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
       if (source && request.page !== undefined && request.page > source.pages) return null;
       const fact = source
         ? source.fact
-        : revInput === undefined
-          ? await createCommandReadContext(tx, 'teaching').fact(rawId as FactId, { mode: 'following' })
-          : await readPinnedPassageFact(tx, rawId as FactId, revInput as Revision);
+        : await teachingRead(tx).fact(
+            rawId as FactId,
+            revInput === undefined ? { mode: 'following' } : { mode: 'pinned', rev: revInput as Revision },
+          );
       if (!source && fact.type === materialType) await readMaterialPassage(tx, fact.ref.id, 'teaching', fact.ref.rev, true);
       const blocks = extractPassageBlocks(fact);
       if (
@@ -1075,23 +882,17 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
         request.start !== undefined &&
         !blocks.some(
           b =>
-            request.end !== undefined &&
-            request.end > request.start! &&
-            request.end <= b.text.length &&
-            b.text.slice(request.start, request.end) === request.quote,
+            request.end !== undefined && request.end > request.start! &&
+            request.end <= b.text.length && b.text.slice(request.start, request.end) === request.quote,
         )
       )
         return null;
       let projection = locateQuoteInBlocks(blocks, request);
       if (isScanLikeWithoutCoordinates(fact) && (!projection || (projection.granularity === 'passage' && request.quote !== undefined))) {
-        projection =
-          locateQuoteInBlocks(blocks, {
-            ...request,
-            granularity: request.page !== undefined ? 'page' : 'document',
-            quote: undefined,
-            start: undefined,
-            end: undefined,
-          }) ?? projection;
+        projection = locateQuoteInBlocks(blocks, {
+          ...request, granularity: request.page !== undefined ? 'page' : 'document',
+          quote: undefined, start: undefined, end: undefined,
+        }) ?? projection;
       }
       if (!projection) return null;
       const payload = passagePayloadFromProjection(rawId as FactId, fact.ref.rev, projection);
@@ -1110,10 +911,11 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
       };
     });
   } catch (error) {
-    if (isFactUnavailable(error))
+    if (isFactUnavailable(error)) {
       throw own
         ? new RequestError(404, '找不到可打开的原件。')
         : new RequestError(403, '这份材料当前设为「仅保存」或未开放学习使用，暂不可签发引文。', 'storage_only');
+    }
     throw error;
   }
   if (issued === undefined) throw new RequestError(404, '找不到可引用的学习材料。', 'not_found');
@@ -1123,62 +925,50 @@ export async function issueBusCitation(db: Db, input: Record<string, unknown>, o
 
 type SavedAnnotation = ReturnType<typeof annotationFact.schema.parse>;
 type AnnotationRequest = {
-  readonly annotationId: string | null;
-  readonly ref: string;
-  readonly kind: SavedAnnotation['kind'];
-  readonly note: string | null;
-  readonly deleted: boolean;
+  readonly annotationId: string | null; readonly ref: string;
+  readonly kind: SavedAnnotation['kind']; readonly note: string | null; readonly deleted: boolean;
 };
 const annotationResponse = ({ basis: _basis, ...record }: SavedAnnotation) => ({ ...record, id: record.annotationId });
 const annotationAnchor = (ref: string) => decodePassageRef(ref.replace(/^(?:own:|intake:)/, ''));
-const annotationDigest = (input: AnnotationRequest) => createHash('sha256').update(canonicalJsonString(input)).digest('hex');
+const annotationDigest = (input: AnnotationRequest) => endpointDigest(input as unknown as Json);
 
 async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
-  const read = createCommandReadContext(tx, 'storage');
+  const read = storageRead(tx);
   const source = await read.fact(sourceId, { mode: 'following' });
   const send = studioHost(db).boundHandler([await studioModule('activity')], createStudioCommandHooks(), tx);
-  const orUndef = <T>(p: Promise<T>) => p.catch(e => (isFactUnavailable(e) ? undefined : Promise.reject(e)));
   const readAnchor = (ref: string, payload: PassageRefPayload) =>
-    orUndef(
-      (async () => {
-        if (source.ref.id !== payload.id) return;
-        if (source.type === materialType)
-          return readMaterialAnchor(tx, payload, 'storage', !ref.startsWith(OWN_REF) && !ref.startsWith(INTAKE_REF));
-        if (ref.startsWith(OWN_REF) || ref.startsWith(INTAKE_REF)) return;
-        const fact = source.ref.rev === payload.rev ? source : await read.fact(payload.id, { mode: 'pinned', rev: payload.rev });
-        const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
-        return projection ? { projection, sources: [source] } : undefined;
-      })(),
-    );
+    readAvailable(async () => {
+      if (source.ref.id !== payload.id) return;
+      if (source.type === materialType)
+        return readMaterialAnchor(tx, payload, 'storage', !ref.startsWith(OWN_REF) && !ref.startsWith(INTAKE_REF));
+      if (ref.startsWith(OWN_REF) || ref.startsWith(INTAKE_REF)) return;
+      const fact = await readAtRev(read, source, payload.rev);
+      const projection = projectionFromPayload(extractPassageBlocks(fact), payload);
+      return projection ? { projection, sources: [source] } : undefined;
+    });
   const identity = (reqId: string) => commandId(stableId(annotationCommand, sourceId, reqId));
   const lookup = async (id: string) => {
-    const fact = await orUndef(read.fact(id as FactId, { mode: 'following' }));
+    const fact = await readAvailable(() => read.fact(id as FactId, { mode: 'following' }));
     return fact?.type === annotationFact.type ? { rev: fact.ref.rev, data: annotationFact.schema.parse(fact.value) } : undefined;
   };
   const basisFor = (sources: readonly FactSnapshot[]) => sources.map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch }));
   const commit = async (data: SavedAnnotation, expectedRev: Revision | null, input: AnnotationRequest) => {
     await send({
-      id: identity(data.requestId),
-      type: annotationCommand,
-      purpose: 'storage',
+      id: identity(data.requestId), type: annotationCommand, purpose: 'storage',
       input: { data, expectedRev, digest: annotationDigest(input) },
     });
     return data;
   };
 
-  const { rows } = await tx.query<{ owner_id: string; step_key: string; record: unknown }>(
-    `SELECT owner_id, step_key, COALESCE(result, input) AS record FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id IN ($2,$4) AND label=$3 AND COALESCE(result->>'sourceId',input->>'sourceId')=$4 ORDER BY started_tick, step_key`,
-    [tx.learner, ANNOTATION_OWNER, ANNOTATION_LABEL, sourceId],
-  );
+  const rows = (await listEffectRows(tx, {
+    ownerKind: 'session', ownerIds: [ANNOTATION_OWNER, sourceId], label: ANNOTATION_LABEL, order: 'started_asc',
+  })).filter(row => (objVal(row.result).sourceId ?? objVal(row.input).sourceId) === sourceId);
   const retracted = new Set<string>();
   for (const row of rows) {
-    const legacy = row.record as Partial<Omit<SavedAnnotation, 'basis'>> | null;
+    const legacy = (row.result ?? row.input) as Partial<Omit<SavedAnnotation, 'basis'>> | null;
     if (
-      !legacy ||
-      typeof legacy.ref !== 'string' ||
-      typeof legacy.annotationId !== 'string' ||
-      !ulidExact.test(legacy.annotationId) ||
-      typeof legacy.requestId !== 'string'
+      !legacy || typeof legacy.ref !== 'string' || typeof legacy.annotationId !== 'string' ||
+      !ulidExact.test(legacy.annotationId) || typeof legacy.requestId !== 'string'
     )
       continue;
     const payload = annotationAnchor(legacy.ref);
@@ -1188,9 +978,7 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
     let record: SavedAnnotation;
     try {
       record = annotationFact.schema.parse({
-        ...legacy,
-        sourceId,
-        rev: payload.rev,
+        ...legacy, sourceId, rev: payload.rev,
         anchor: anchorFromPayload(payload, anchor.projection),
         basis: basisFor(anchor.sources),
       });
@@ -1199,21 +987,15 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
     }
     if (!retracted.has(record.annotationId) && !(await readRecordedCommand(tx, identity(record.requestId)))) {
       await commit(record, prior?.rev ?? null, {
-        annotationId: prior ? record.annotationId : null,
-        ref: record.ref,
-        kind: record.kind,
-        note: record.note ?? null,
-        deleted: record.deleted === true,
+        annotationId: prior ? record.annotationId : null, ref: record.ref, kind: record.kind,
+        note: record.note ?? null, deleted: record.deleted === true,
       });
     }
     if (record.deleted) retracted.add(record.annotationId);
-    await deleteSessionEffects(tx, { ownerId: row.owner_id, stepKey: row.step_key, label: ANNOTATION_LABEL });
+    await deleteSessionEffects(tx, { ownerId: row.ownerId, stepKey: row.stepKey, label: ANNOTATION_LABEL });
   }
   return {
-    readAnchor,
-    lookup,
-    commit,
-    basisFor,
+    readAnchor, lookup, commit, basisFor,
     async replay(requestId: string, input: AnnotationRequest) {
       const recorded = await readRecordedCommand(tx, identity(requestId));
       if (!recorded) return;
@@ -1226,14 +1008,12 @@ async function openAnnotations(db: Db, tx: DbTransaction, sourceId: FactId) {
 }
 
 const runAnnotationTx = <T>(db: Db, fn: (tx: DbTransaction) => Promise<T>) =>
-  studioHost(db)
-    .lockedTx(fn)
-    .catch(error => {
-      if (isFactUnavailable(error)) return { hidden: true as const, reason: 'revoked' as const, items: [] };
-      if (isKernelErrorKind(error, 'already_exists') || isKernelErrorKind(error, 'revision_conflict'))
-        throw new RequestError(409, '标注已有更新，请重新读取。', 'annotation_conflict');
-      throw error;
-    });
+  studioHost(db).lockedTx(fn).catch(error => {
+    if (isFactUnavailable(error)) return { hidden: true as const, reason: 'revoked' as const, items: [] };
+    if (isKernelErrorKind(error, 'already_exists') || isKernelErrorKind(error, 'revision_conflict'))
+      throw new RequestError(409, '标注已有更新，请重新读取。', 'annotation_conflict');
+    throw error;
+  });
 
 export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) {
   const [sourceId, requestId, ref] = [
@@ -1245,14 +1025,9 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
   const deleted = input.delete === true;
   const kind = input.kind ?? 'highlight';
   const annotationId = input.annotationId;
-  const note =
-    input.note === undefined
-      ? ''
-      : String(input.note ?? '')
-          .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-          .trim()
-          .slice(0, 500)
-          .toWellFormed();
+  const note = input.note === undefined
+    ? ''
+    : String(input.note ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, 500).toWellFormed();
   if (!ulidExact.test(sourceId)) bad('标注来源标识无效。');
   if (!requestId) bad('请求标识无效。');
   if (!payload || payload.id !== sourceId) bad('标注引用句柄无效。');
@@ -1273,17 +1048,10 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
     const saved = await ann.commit(
       {
         annotationId: (annotationId ?? stableId('bus-annotation', sourceId, ref, requestId)) as FactId,
-        requestId,
-        sourceId: payload!.id,
-        ref,
-        rev: payload!.rev,
+        requestId, sourceId: payload!.id, ref, rev: payload!.rev,
         anchor: citationInputObject({ ...anchorFromPayload(payload!, anchor.projection) }),
-        kind,
-        ...(note ? { note } : {}),
-        ...(deleted ? { deleted: true } : {}),
-        createdAt: prior ? prior.data.createdAt : now,
-        updatedAt: now,
-        basis: ann.basisFor(anchor.sources),
+        kind, ...(note ? { note } : {}), ...(deleted ? { deleted: true } : {}),
+        createdAt: prior ? prior.data.createdAt : now, updatedAt: now, basis: ann.basisFor(anchor.sources),
       },
       prior ? prior.rev : null,
       request,
@@ -1294,7 +1062,7 @@ export async function saveBusAnnotation(db: Db, input: Record<string, unknown>) 
 
 export async function listBusAnnotations(db: Db, rawSourceId: string) {
   const sourceId = rawSourceId.trim();
-  if (!ulidExact.test(sourceId)) return { hidden: true as const, reason: 'not_found' as const, items: [] };
+  if (!ulidExact.test(sourceId)) return { ...HIDDEN_NOT_FOUND, items: [] };
   return runAnnotationTx(db, async tx => {
     const ann = await openAnnotations(db, tx, sourceId as FactId);
     const ids = (
@@ -1307,18 +1075,13 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
       const record = byId.has(id) ? annotationFact.schema.parse(byId.get(id)) : undefined;
       const payload = record && !record.deleted ? annotationAnchor(record.ref) : undefined;
       if (!record || !payload) continue;
-      const anchor = opened.get(record.ref) ?? ann.readAnchor(record.ref, payload);
-      opened.set(record.ref, anchor);
+      let anchor = opened.get(record.ref);
+      if (!anchor) opened.set(record.ref, (anchor = ann.readAnchor(record.ref, payload)));
       const resolved = await anchor;
-      if (resolved)
-        items.push({
-          ...annotationResponse(record),
-          quote: resolved.projection.quote,
-          start: resolved.projection.start,
-          end: resolved.projection.end,
-          occurrenceIndex: resolved.projection.occurrenceIndex,
-          page: resolved.projection.page,
-        });
+      if (resolved) {
+        const { quote, start, end, occurrenceIndex, page } = resolved.projection;
+        items.push({ ...annotationResponse(record), quote, start, end, occurrenceIndex, page });
+      }
     }
     return { hidden: false as const, sourceId, items };
   });
@@ -1329,13 +1092,10 @@ export const createBusSurfaceRoutePack =
   kit => {
     kit.get('/api/bus/query', (_p, { searchParams: sp }) => {
       const parsed = Number(sp.get('limit'));
-      const kinds = (sp.get('kinds') ?? '')
-        .split(',')
-        .map(s => s.trim())
+      const kinds = (sp.get('kinds') ?? '').split(',').map(s => s.trim())
         .filter((s): s is BusSurfaceKind => VALID_BUS_KINDS.has(s as BusSurfaceKind));
       return queryBusSurface(db, sp.get('q') ?? '', Number.isInteger(parsed) && parsed >= 1 && parsed <= 80 ? parsed : 16, {
-        ...(kinds.length ? { kinds } : {}),
-        includeActions: sp.get('actions') !== '0',
+        ...(kinds.length ? { kinds } : {}), includeActions: sp.get('actions') !== '0',
       });
     });
     kit.get('/api/bus/resolve', (_p, { searchParams: sp }) =>

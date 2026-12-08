@@ -1,16 +1,131 @@
-import { commandId, factId, mapKernelError, readAvailable, type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import {
+  commandId, factId, listFactIds, listFactsStatus, mapKernelError, readAvailable, readCurrentFactValues,
+  type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
+} from '../../../kernel/src/host-api.ts';
 import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody, releasePracticeFeedbackCommand, sealedPracticePurpose } from '../../../modules/activity/sealed-practice.ts';
+import { classroomFact, classroomType } from '../../../modules/activity/classroom.ts';
+import { classroomPaperId, unansweredHandoutQuestions } from '../../../modules/activity/classroom-handout.ts';
+import {
+  arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody,
+  releasePracticeFeedbackCommand, sealedPracticePurpose,
+} from '../../../modules/activity/sealed-practice.ts';
 import { saveWorkbookPaperCommand, workbookRequestId } from '../../../modules/activity/views/workbook-values.ts';
 import { arithmeticQuestionId, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
 import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../../modules/content/generated-practice.ts';
 import { saveQuestionCommand } from '../../../modules/content/views/question-writes.ts';
-import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost } from '../core/index.ts';
+import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost, ulidExact } from '../core/index.ts';
 import { grantsPurpose, isPositiveInt } from './shared.ts';
 
 const unavailable = () => new RequestError(404, '找不到当前可用的封闭练习。');
+const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+const questionRefIds = (list: unknown): string[] =>
+  Array.isArray(list)
+    ? list
+        .map(q => asStr((q as { sourceQuestionRef?: { id?: unknown } } | null)?.sourceQuestionRef?.id))
+        .filter((id): id is string => Boolean(id))
+    : [];
+const BASE_SEAL_TYPES = [
+  'activity.practiceCustody', 'activity.workbookPaper', 'activity.workbookAttempt',
+  'activity.retentionPosttest', 'activity.retentionPaper', 'activity.retentionPosttestSubmission',
+] as const;
+
+async function readActiveFactData(tx: ReadTransaction, ids: readonly FactId[], filterUlids = true) {
+  const valid = filterUlids ? ids.filter(id => ulidExact.test(id)) : ids;
+  if (!valid.length) return [] as { id: FactId; type: string; data: Record<string, unknown> }[];
+  const [statuses, values] = await Promise.all([listFactsStatus(tx, valid), readCurrentFactValues(tx, valid)]);
+  const valMap = new Map(values.map(v => [v.id, asObj(v.value)]));
+  return statuses.filter(s => s.retractedRev === null).map(s => ({ id: s.id, type: s.type, data: valMap.get(s.id) ?? {} }));
+}
+
+function classroomHasUnansweredTarget(
+  classrooms: readonly { id: FactId; data: Record<string, unknown> }[], targets: ReadonlySet<string>,
+): boolean {
+  for (const row of classrooms) {
+    let room: ReturnType<typeof classroomFact>;
+    try { room = classroomFact(row.data); } catch { continue; }
+    if (room.status !== 'active' || !room.handout) continue;
+    const unanswered = unansweredHandoutQuestions(room.handout);
+    if (!unanswered.length) continue;
+    if (targets.has(row.id) || targets.has(room.sessionId)) return true;
+    for (const b of unanswered) {
+      if (targets.has(b.id) || targets.has(b.questionRef.id) || targets.has(classroomPaperId(row.id, b.id))) return true;
+    }
+  }
+  return false;
+}
+
+export async function hasUnansweredClassroomQuestion(tx: ReadTransaction, ids: readonly string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  const classrooms = await readActiveFactData(tx, await listFactIds(tx, { types: [classroomType] }));
+  return classroomHasUnansweredTarget(classrooms, new Set<string>(ids));
+}
+
+export async function sealedAssessment(
+  tx: ReadTransaction, ids: readonly string[], options: { includeClassroom?: boolean; filterUlids?: boolean } = {},
+): Promise<boolean> {
+  if (!ids.length) return false;
+  const includeClassroom = options.includeClassroom ?? true;
+  const filterUlids = options.filterUlids ?? true;
+  const targets = new Set<string>(ids);
+  for (const { id, type, data } of await readActiveFactData(tx, ids as FactId[], filterUlids)) {
+    const paper = asObj(data.paper);
+    const links = includeClassroom
+      ? [data.paperId, data.questionId, data.materialId, data.sessionId, paper.id]
+      : [data.paperId, data.questionId, data.materialId, paper.id];
+    for (const c of links) if (typeof c === 'string') targets.add(c);
+    if (includeClassroom && type === classroomType) {
+      try {
+        const room = classroomFact(data);
+        targets.add(room.sessionId);
+        for (const b of unansweredHandoutQuestions(room.handout)) {
+          targets.add(b.id);
+          targets.add(b.questionRef.id);
+          targets.add(classroomPaperId(id, b.id));
+        }
+      } catch {
+        // ignore malformed classroom fact
+      }
+    }
+    const list = type === 'activity.workbookPaper' || type === 'activity.retentionPaper'
+      ? data.questions
+      : type === 'activity.workbookAttempt' || type === 'activity.retentionPosttestSubmission' ? paper.questions : undefined;
+    for (const refId of questionRefIds(list)) targets.add(refId);
+  }
+  const sealTypes = includeClassroom ? [...BASE_SEAL_TYPES, classroomType] : BASE_SEAL_TYPES;
+  const facts = await readActiveFactData(tx, await listFactIds(tx, { types: sealTypes }), filterUlids);
+  if (!facts.length) return false;
+  const ofType = (type: string) => facts.filter(f => f.type === type);
+  const attemptedWorkbooks = new Set(ofType('activity.workbookAttempt').map(a => asStr(a.data.paperId)).filter(Boolean));
+  const submitted = new Set(ofType('activity.retentionPosttestSubmission').map(s => asStr(s.data.paperId)).filter(Boolean));
+  const paperMap = new Map<string, Record<string, unknown>>(
+    [...ofType('activity.workbookPaper'), ...ofType('activity.retentionPaper')].map(p => [p.id, p.data]),
+  );
+  const posttests = ofType('activity.retentionPosttest');
+  const hasQuestionTarget = (questions: unknown) => questionRefIds(questions).some(q => targets.has(q));
+  return (
+    ofType('activity.practiceCustody').some(
+      c => c.data.kind === 'sealed' &&
+        (targets.has(asStr(asObj(c.data.paper).id) ?? '') || targets.has(asStr(asObj(c.data.question).id) ?? '')),
+    ) ||
+    ofType('activity.workbookPaper').some(
+      p => !attemptedWorkbooks.has(p.id) &&
+        (targets.has(p.id) || targets.has(asStr(p.data.materialId) ?? '') || hasQuestionTarget(p.data.questions)),
+    ) ||
+    posttests.some(pt => {
+      const pid = asStr(asObj(pt.data.paper).id);
+      return !submitted.has(pt.id) && !(pid && submitted.has(pid)) &&
+        (targets.has(pt.id) || Boolean(pid && targets.has(pid)) || Boolean(pid && hasQuestionTarget(paperMap.get(pid)?.questions)));
+    }) ||
+    ofType('activity.retentionPaper').some(
+      rp => !submitted.has(rp.id) && !posttests.some(pt => asStr(asObj(pt.data.paper).id) === rp.id && submitted.has(pt.id)) &&
+        (targets.has(rp.id) || hasQuestionTarget(rp.data.questions)),
+    ) ||
+    (includeClassroom && classroomHasUnansweredTarget(ofType(classroomType), targets))
+  );
+}
 
 async function readPracticeTeaching(tx: ReadTransaction, paper: FactId) {
   const found = await readAvailable(async () => {
@@ -34,7 +149,9 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
   return {
     admit: (input: Record<string, unknown>, deletionWatermark: string) => {
       const { requestId: raw, allowTeaching, deletionWatermark: _, ...definition } = input;
-      const { requestId, requested } = parseRequest(() => ({ requestId: workbookRequestId(raw), requested: parsePracticeAdmission(definition) }), '练习参数无效。');
+      const { requestId, requested } = parseRequest(
+        () => ({ requestId: workbookRequestId(raw), requested: parsePracticeAdmission(definition) }), '练习参数无效。',
+      );
       if (allowTeaching !== undefined && typeof allowTeaching !== 'boolean') throw new RequestError(400, '题面伴学用途无效。');
       return host.lockedTx(async tx => {
         const command = commandId(stableId(sealedPracticePurpose, 'source-command', requestId));
@@ -55,10 +172,13 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
         await boundHandle({
           purpose: allowTeaching ? purpose : 'storage', type: saveQuestionCommand, id: command, deletionWatermark,
           input: { id: questionId, arithmeticPractice: practice, ...(allowTeaching ? {} : { purpose: 'storage' }) },
-        }).catch(error => { throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同练习。') }); });
+        }).catch(error => {
+          throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同练习。') });
+        });
         if (!prior) {
           await boundHandle({
-            purpose: 'storage', type: saveWorkbookPaperCommand, id: commandId(stableId(sealedPracticePurpose, 'reserve-paper', id)), deletionWatermark,
+            purpose: 'storage', type: saveWorkbookPaperCommand,
+            id: commandId(stableId(sealedPracticePurpose, 'reserve-paper', id)), deletionWatermark,
             input: { id, questionId, savedAt: new Date().toISOString(), condition: sealedPracticePurpose },
           });
         }
@@ -93,7 +213,8 @@ export function submitWithPracticeCustody(db: Db, activity: LoadedModule, hooks:
     if (custody?.value.kind === 'sealed') {
       if (!(await sealedPracticePaper(tx, paperId))) throw unavailable();
       await boundHandle({
-        purpose: 'storage', type: releasePracticeFeedbackCommand, id: commandId(stableId(sealedPracticePurpose, 'release-feedback', paperId)),
+        purpose: 'storage', type: releasePracticeFeedbackCommand,
+        id: commandId(stableId(sealedPracticePurpose, 'release-feedback', paperId)),
         ...(request.deletionWatermark !== undefined && { deletionWatermark: request.deletionWatermark }),
         input: { custody: { id: custody.fact.ref.id, rev: custody.fact.ref.rev }, paper: { id: paperId, rev: 1 } },
       });

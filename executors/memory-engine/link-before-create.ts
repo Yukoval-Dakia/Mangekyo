@@ -1,5 +1,6 @@
+import { queryLinkEmbeddingCandidates } from '@mangekyo/kernel';
 import { cosineSimilarity } from './ranking.ts';
-import { detectPgVector, enableHnswIterativeScan, vectorLiteral, type ConclusionTier, type RetrievalTransaction } from './types.ts';
+import { asReadTx, type ConclusionTier, type RetrievalTransaction } from './types.ts';
 
 export const LINK_MERGE_COSINE = 0.88;
 export const LINK_DISPUTE_COSINE = 0.82;
@@ -143,67 +144,21 @@ export async function readLinkCandidates(
   factTypes: readonly string[],
   embedding: { readonly model: string; readonly vector: readonly number[] },
 ): Promise<readonly LinkCandidateRow[]> {
-  const { schema: ext, hasIterativeScan } = await detectPgVector(tx);
-  const teachingGuard = `i.fact_type=ANY($2::text[]) AND i.cognitive_state<>'resolved' AND i.invalid_at IS NULL
-    AND f.retracted_rev IS NULL
-    AND f.purpose && ARRAY['teaching','all']::text[]
-    AND r.purpose && ARRAY['teaching','all']::text[]
-    AND r.kind='value'
-    AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`;
-
-  let candidates: LinkCandidateRow[] = [];
-  if (ext && embedding.vector.length === 512) {
-    if (hasIterativeScan) await enableHnswIterativeScan(tx, true);
-    const vecLit = vectorLiteral(embedding.vector);
-    const { rows } = await tx.query<{
-      id: string; rev: number; type: string; text: string; similarity: number;
-      conclusion_tier: ConclusionTier | null; source_ids: string[] | null;
-    }>(
-      `SELECT i.fact_id AS id, i.rev, i.fact_type AS type,
-              COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text) AS text,
-              GREATEST(0::real, (1 - (e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512)))::real) AS similarity,
-              i.conclusion_tier, i.source_ids
-       FROM retrieval_embeddings e
-       JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
-       JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE e.learner_id=$1 AND e.model=$3 AND e.vec_half IS NOT NULL AND ${teachingGuard}
-       ORDER BY e.vec_half OPERATOR(${ext}.<=>) $4::${ext}.halfvec(512) ASC
-       LIMIT 5`,
-      [tx.learner, [...factTypes], embedding.model, vecLit],
-    );
-    candidates = rows.map(r => ({
-      id: r.id, rev: r.rev, type: r.type, text: r.text, similarity: Number(r.similarity),
-      ...(r.conclusion_tier ? { conclusionTier: r.conclusion_tier } : {}),
-      ...(r.source_ids ? { sourceIds: r.source_ids } : {}),
-    }));
-  } else {
-    const { rows } = await tx.query<{
-      id: string; rev: number; type: string; text: string; vec: number[];
-      conclusion_tier: ConclusionTier | null; source_ids: string[] | null;
-    }>(
-      `SELECT i.fact_id AS id, i.rev, i.fact_type AS type,
-              COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text) AS text,
-              e.vec, i.conclusion_tier, i.source_ids
-       FROM retrieval_embeddings e
-       JOIN retrieval_index i ON (i.learner_id,i.fact_id,i.rev)=(e.learner_id,e.fact_id,e.rev)
-       JOIN facts f ON (f.learner_id,f.id,f.current_rev)=(i.learner_id,i.fact_id,i.rev)
-       JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-       WHERE e.learner_id=$1 AND e.model=$3 AND ${teachingGuard}
-       ORDER BY i.occurred_at DESC
-       LIMIT 64`,
-      [tx.learner, [...factTypes], embedding.model],
-    );
-    candidates = rows
-      .map(r => ({
-        id: r.id, rev: r.rev, type: r.type, text: r.text,
-        similarity: Math.max(0, cosineSimilarity(embedding.vector, r.vec)),
-        ...(r.conclusion_tier ? { conclusionTier: r.conclusion_tier } : {}),
-        ...(r.source_ids ? { sourceIds: r.source_ids } : {}),
-      }))
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, 5);
-  }
-
-  return candidates;
+  const { rows, hnswUsed } = await queryLinkEmbeddingCandidates(asReadTx(tx), {
+    factTypes,
+    model: embedding.model,
+    vector: embedding.vector,
+    limit: 5,
+    fallbackLimit: 64,
+  });
+  const candidates: LinkCandidateRow[] = rows.map(r => ({
+    id: r.id,
+    rev: r.rev,
+    type: r.type,
+    text: r.text,
+    similarity: hnswUsed ? Number(r.similarity) : Math.max(0, cosineSimilarity(embedding.vector, r.vec ?? [])),
+    ...(r.conclusionTier ? { conclusionTier: r.conclusionTier } : {}),
+    ...(r.sourceIds ? { sourceIds: r.sourceIds } : {}),
+  }));
+  return hnswUsed ? candidates : candidates.sort((a, b) => b.similarity - a.similarity).slice(0, 5);
 }

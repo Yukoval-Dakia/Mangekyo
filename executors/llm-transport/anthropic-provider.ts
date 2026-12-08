@@ -36,14 +36,11 @@ const cfgError = (message: string) => new LlmTransportError('provider_configurat
 function toolArguments(value: unknown): Record<string, unknown> {
   if (typeof value !== 'string') throw new Error('Invalid tool arguments');
   if (!value.trim()) return {};
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
-  } catch {
-    throw new Error('Invalid tool arguments');
-  }
-  if (!isRecord(parsed)) throw new Error('Invalid tool arguments');
-  return parsed;
+    const parsed: unknown = JSON.parse(value);
+    if (isRecord(parsed)) return parsed;
+  } catch { /* throw below */ }
+  throw new Error('Invalid tool arguments');
 }
 
 function userImageBlock(part: Record<string, unknown>): AnthropicBlock {
@@ -52,18 +49,13 @@ function userImageBlock(part: Record<string, unknown>): AnthropicBlock {
   const dataMatch = dataImageRe.exec(rawUrl);
   if (dataMatch) {
     const rawMedia = dataMatch[1]!.toLowerCase();
-    const mediaType = rawMedia === 'image/jpg' ? 'image/jpeg' : rawMedia;
     const data = dataMatch[2]!.replace(/\s+/g, '');
     if (!data) throw cfgError('教学模型图片数据为空。');
-    return { type: 'image', source: { type: 'base64', media_type: mediaType, data } };
+    return { type: 'image', source: { type: 'base64', media_type: rawMedia === 'image/jpg' ? 'image/jpeg' : rawMedia, data } };
   }
   if (rawUrl.toLowerCase().startsWith('data:')) throw cfgError('教学模型图片数据格式不支持或无效。');
   let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw cfgError('教学模型图片链接无效。');
-  }
+  try { parsed = new URL(rawUrl); } catch { throw cfgError('教学模型图片链接无效。'); }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     throw cfgError('Anthropic 协议仅支持 base64 data URL 或 HTTPS 图片链接。');
   }
@@ -181,7 +173,7 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
       const content = image?.mediaType === 'image/png' && typeof image.data === 'string'
         ? [{ type: 'text', text }, { type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } }]
         : text;
-      push('user', [{ type: 'tool_result', tool_use_id: id, content }]);
+      push('user', [{ type: 'tool_result', tool_use_id: id, content, ...(message.is_error === true ? { is_error: true } : {}) }]);
       continue;
     }
     throw cfgError('教学模型消息角色无效。');
@@ -218,6 +210,13 @@ export function anthropicRequestBody(value: unknown): Record<string, unknown> {
         ...(cacheTtl !== undefined && idx === lastToolIdx ? { cache_control: cacheControl() } : {}),
       };
     });
+    const tc = body.tool_choice;
+    if (tc === 'auto') request.tool_choice = { type: 'auto' };
+    else if (tc === 'required') request.tool_choice = { type: 'any' };
+    else if (tc === 'none') request.tool_choice = { type: 'none' };
+    else if (isRecord(tc) && tc.type === 'function' && isRecord(tc.function) && typeof tc.function.name === 'string') {
+      request.tool_choice = { type: 'tool', name: tc.function.name };
+    }
   }
   const effort = body.reasoning_effort;
   if (effort !== undefined && effort !== 'default') {
@@ -271,7 +270,9 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
   if (model !== undefined && model !== null) hooks.model?.(model);
   if (!Array.isArray(message.content) || message.content.length > maximumBlocks) throw new Error('Invalid completion');
   const rawUsage = asRecord(message.usage);
-  const usage = anthropicUsage(rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens);
+  const usage = anthropicUsage(
+    rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens,
+  );
   const stop = message.stop_reason;
   if (stop === 'max_tokens') {
     let partial = '';
@@ -297,7 +298,9 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
       throw new Error('Unexpected completion channel');
     }
   }
-  return finalizeAnthropicCompletion({ id: message.id, model, stopReason: stop, content, calls, providerContent: message.content, usage, allowTools: hooks.allowTools });
+  return finalizeAnthropicCompletion({
+    id: message.id, model, stopReason: stop, content, calls, providerContent: message.content, usage, allowTools: hooks.allowTools,
+  });
 }
 
 function tokenCount(value: unknown): number | undefined {
@@ -429,9 +432,12 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
           rawContent[index] = { ...rawContent[index]!, text: block.text };
           await appendText(delta.text);
         } else if (delta.type === 'input_json_delta') {
-          if (block.type !== 'tool_use' || block.complete || typeof delta.partial_json !== 'string') throw new Error('Invalid completion event');
+          if (block.type !== 'tool_use' || block.complete || typeof delta.partial_json !== 'string') {
+            throw new Error('Invalid completion event');
+          }
           block.json += delta.partial_json;
           if (block.json.length > maximumArguments) throw new Error('Tool call too large');
+          if (delta.partial_json.length > 0) await hooks.toolCallDelta?.({ id: block.id, name: block.name, arguments: block.json });
         } else if (delta.type === 'thinking_delta') {
           if (block.type !== 'thinking' || typeof delta.thinking !== 'string') throw new Error('Invalid completion event');
           block.thinking += delta.thinking;
@@ -502,12 +508,8 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
 }
 
 export async function requestAnthropicCompletion(
-  endpoint: string,
-  body: string,
-  apiKey: string | undefined,
-  clientRequestId: string,
-  hooks: ProviderHooks,
-  externalSignal?: AbortSignal,
+  endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
+  hooks: ProviderHooks, externalSignal?: AbortSignal,
 ): Promise<AnthropicResult> {
   let parsed: unknown;
   try {
@@ -524,5 +526,7 @@ export async function requestAnthropicCompletion(
   });
   if (apiKey) headers.set('x-api-key', apiKey);
   if (asRecord(parsed)?.cache_ttl === '1h') headers.set('anthropic-beta', 'extended-cache-ttl-2025-04-11');
-  return postWatchedCompletion(endpoint, headers, JSON.stringify(requestBody), hooks, externalSignal, readAnthropicCompletion, 'invalid anthropic response');
+  return postWatchedCompletion(
+    endpoint, headers, JSON.stringify(requestBody), hooks, externalSignal, readAnthropicCompletion, 'invalid anthropic response',
+  );
 }

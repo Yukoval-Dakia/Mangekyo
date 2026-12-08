@@ -5,7 +5,6 @@ import { derivationId, factId, learnerId, type Tick } from '../declarations/ids.
 
 const tick = z.string().regex(/^(0|[1-9][0-9]*)$/).transform(value => value as Tick);
 const slotType = z.string().regex(slotTypePattern);
-
 export const outcomeSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('value'), value: z.json() }).strict(),
   z.object({ kind: z.literal('unknown'), reason: z.string() }).strict(),
@@ -14,7 +13,6 @@ export const planSchema = z.object({
   kind: z.literal('input'), data: z.json(),
   effects: z.array(z.object({ stepKey: z.string().min(1), label: z.string().min(1), input: z.json() }).strict()),
 }).strict();
-
 const member = z.object({ slotKey: z.string(), derivationId: z.string().transform(derivationId) }).strict();
 const fact = z.object({
   kind: z.literal('fact'), id: z.string().transform(factId),
@@ -40,13 +38,9 @@ const schema = z.object({
     }
   }
 });
-
 export type Manifest = z.infer<typeof schema>;
 export type ManifestInput = Manifest['inputs'][number];
-export type ManifestVerdict =
-  | { readonly kind: 'valid'; readonly freshness: 'current' | 'behind' }
-  | { readonly kind: 'invalid'; readonly reason: string };
-
+export type ManifestVerdict = Readonly<{ kind: 'valid'; freshness: 'current' | 'behind' }> | Readonly<{ kind: 'invalid'; reason: string }>;
 export function parseManifest(value: unknown): Manifest {
   canonicalJsonString(value);
   return schema.parse(value);

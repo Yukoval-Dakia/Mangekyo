@@ -3,7 +3,7 @@ import { sessionEvents, subscribeDurableJobEvents, submissionId } from '../api';
 import { latestKey, synchronizeDeletion, watermarkHeader } from '../deletion-watermark';
 import { freezeSubmission, readFrozenSubmission } from '../workbook-submission';
 import { CLIENT_DB_NAME, readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue } from './client-store';
-import { enqueue, pendingCount, synchronizeQueue } from './offline-outbox';
+import { clearFailedOutboxItems, enqueue, listFailedOutboxItems, pendingCount, synchronizeQueue } from './offline-outbox';
 
 type StoreData = { keyPath?: string; autoInc: boolean; seq: number; uniqueIdx?: string; rows: Map<string, { key: unknown; value: unknown }> };
 
@@ -141,7 +141,7 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
   it('prunes stale outbox, frozen submissions, and kv on synchronizeDeletion with zero resurrection', async () => {
     localStorage.setItem(latestKey, '1');
     const encId = submissionId(), paperReq = submissionId();
-    await enqueue({ kind: 'memorize-encounter', id: encId, payload: { key: 'beta', lang: 'en', day: '2026-12-05', signal: { outcome: 'incorrect', hintUsed: true, latencyMs: 900, taskMode: 'cloze', sourceOrigin: 'catalog' } } });
+    await enqueue({ kind: 'memorize-encounter', id: encId, payload: { key: 'beta', lang: 'en', day: '2026-12-05', signal: { outcome: 'incorrect', hintUsed: true, latencyMs: 900, taskMode: 'cloze', sourceOrigin: 'imported' } } });
     await freezeSubmission('P2', paperReq, () => true, () => ({ requestId: paperReq, answers: { q1: 'B' }, deletionWatermark: '1' }));
     await writeGuardedValue(TODAY_PLAN_CACHE_KEY, { day: '2026-12-05' }, '1');
     vi.stubGlobal('fetch', vi.fn(async () => lifecycleResp('2', [{ id: 't1', generation: '2' }])));
@@ -180,5 +180,116 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
     expect(await subscribeDurableJobEvents<{ ok: boolean }>('job_1', ev => seen.push(ev.seq))).toEqual({ ok: true });
     expect(seen).toEqual([1, 2]);
     expect(reqs).toEqual([{ url: '/api/jobs/job_1/events?after=0', lastId: null }, { url: '/api/jobs/job_1/events?after=1', lastId: '1' }]);
+  });
+
+  it('prunes only tombstoned entities on watermark bump and preserves unrelated queued commands', async () => {
+    localStorage.setItem(latestKey, '1');
+    const erasedPaperReq = submissionId();
+    const alivePaperReq = submissionId();
+    const aliveDeckReq = submissionId();
+    const aliveGoalReq = submissionId();
+    const unscopedReq = submissionId();
+    await enqueue({ kind: 'paper', id: erasedPaperReq, paperId: 'PAPER_ERASED', answers: { q1: 'A' } });
+    await enqueue({ kind: 'paper', id: alivePaperReq, paperId: 'PAPER_ALIVE', answers: { q1: 'B' } });
+    await enqueue({
+      kind: 'memorize-encounter',
+      id: aliveDeckReq,
+      payload: {
+        key: 'vivid',
+        lang: 'en',
+        deckId: 'DECK_ALIVE',
+        day: '2026-12-07',
+        signal: { outcome: 'correct', hintUsed: false, latencyMs: 450, taskMode: 'recognize', sourceOrigin: 'imported' },
+      },
+    });
+    await enqueue({ kind: 'today-rule', id: aliveGoalReq, path: '/today/goal', payload: { id: 'GOAL_ALIVE', status: 'active' } });
+    await enqueue({ kind: 'today-rule', id: unscopedReq, path: '/today/rules', payload: { kind: 'rest' } });
+
+    const replayed: Array<[string, unknown]> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/lifecycle') return lifecycleResp('2', [{ id: 'PAPER_ERASED', generation: '2' }]);
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        replayed.push([url, body.deletionWatermark]);
+        if (url === '/api/papers/PAPER_ALIVE/attempts') {
+          return okJson({ id: 'PAPER_ALIVE', attempts: [{ requestId: alivePaperReq }] }, '2');
+        }
+        if (url === '/api/memorize/encounter') return okJson({ key: 'vivid', level: 1, dueDay: '2026-12-08' }, '2');
+        return okJson({ id: 'GOAL_ALIVE', rev: 2 }, '2');
+      }),
+    );
+
+    expect(await synchronizeQueue()).toEqual({ sent: 3, removed: 2 });
+    expect(await pendingCount()).toBe(0);
+    expect(replayed).toEqual([
+      ['/api/papers/PAPER_ALIVE/attempts', '2'],
+      ['/api/memorize/encounter', '2'],
+      ['/api/today/goal', '2'],
+    ]);
+  });
+
+  it('moves non-retryable 4xx items to failed list without head-of-line blocking while keeping 401/503 retryable', async () => {
+    const bad1 = submissionId();
+    const good1 = submissionId();
+    const bad2 = submissionId();
+    const good2 = submissionId();
+    await enqueue({ kind: 'today-rule', id: bad1, path: '/today/rules', payload: { id: 'R_BAD', kind: 'invalid' } });
+    await enqueue({ kind: 'today-rule', id: good1, path: '/today/rules', payload: { id: 'R_GOOD_1', kind: 'rest' } });
+    await enqueue({ kind: 'paper', id: bad2, paperId: 'PAPER_MISSING', answers: { q1: 'A' } });
+    await enqueue({ kind: 'today-rule', id: good2, path: '/today/goal', payload: { id: 'G_GOOD_2', status: 'active' } });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/lifecycle') return lifecycleResp('0');
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (body.requestId === bad1) {
+          return new Response(JSON.stringify({ error: '规则参数无效', code: 'invalid_rule' }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (body.requestId === bad2) {
+          return new Response(JSON.stringify({ error: '试卷不存在' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return okJson({ id: String(body.id ?? 'ok'), rev: 1 }, '0');
+      }),
+    );
+
+    const res = await synchronizeQueue();
+    expect(res.sent).toBe(2);
+    expect(res.removed).toBe(0);
+    expect(res.failed).toBe(2);
+    expect(res.blocked).toBeUndefined();
+    expect(await pendingCount()).toBe(0);
+
+    const failed = await listFailedOutboxItems();
+    expect(failed.map(item => [item.id, item.status, item.reason])).toEqual([
+      [bad1, 422, '规则参数无效'],
+      [bad2, 404, '试卷不存在'],
+    ]);
+    await clearFailedOutboxItems();
+    expect(await listFailedOutboxItems()).toEqual([]);
+
+    // 503 stays queued and blocked for later retry.
+    const transient = submissionId();
+    await enqueue({ kind: 'today-rule', id: transient, path: '/today/rules', payload: { id: 'R_503' } });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        url === '/api/lifecycle'
+          ? lifecycleResp('0')
+          : new Response(JSON.stringify({ error: '服务繁忙' }), { status: 503, headers: { 'Content-Type': 'application/json' } }),
+      ),
+    );
+    const retryRes = await synchronizeQueue();
+    expect(retryRes.sent).toBe(0);
+    expect(retryRes.failed).toBeUndefined();
+    expect(retryRes.blocked).toBeDefined();
+    expect(await pendingCount()).toBe(1);
   });
 });

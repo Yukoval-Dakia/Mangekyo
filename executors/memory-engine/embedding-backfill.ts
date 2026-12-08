@@ -6,6 +6,9 @@
  * revocation) and populates `(learner_id, fact_id, rev, model, dim, vec)` for the active
  * local embedding model. Old model rows coexist safely under the `(..., model)` primary key.
  */
+import {
+  readEmbeddingCoverageRows, readPendingEmbeddingRows, upsertRetrievalEmbeddings, type DbQuery,
+} from '@mangekyo/kernel';
 import { embedTextsLocal, resolveLocalEmbeddingConfig } from './embedding-client.ts';
 
 export type EmbeddingQueryDb = {
@@ -14,6 +17,7 @@ export type EmbeddingQueryDb = {
     params?: readonly unknown[],
   ): Promise<{ readonly rows: readonly Row[]; readonly rowCount: number }>;
 };
+const asDbQuery = (db: EmbeddingQueryDb): DbQuery => db as unknown as DbQuery;
 
 export type EmbeddingSyncResult = {
   readonly configured: boolean;
@@ -35,36 +39,16 @@ export type EmbeddingCoverage = {
   readonly modelsInStore: readonly { readonly model: string; readonly dim: number; readonly count: number }[];
 };
 
-type MissingRow = {
-  readonly fact_id: string;
-  readonly rev: number;
-  readonly text_to_embed: string;
-};
-
 export async function readEmbeddingCoverage(
   db: EmbeddingQueryDb,
   learner: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<EmbeddingCoverage> {
   const cfg = resolveLocalEmbeddingConfig(env);
-  const [countsRes, modelsRes] = await Promise.all([
-    db.query<{ total: number; active: number }>(
-      `SELECT count(*)::int AS total, count(e.fact_id)::int AS active
-       FROM retrieval_index i
-       LEFT JOIN retrieval_embeddings e
-         ON (e.learner_id,e.fact_id,e.rev)=(i.learner_id,i.fact_id,i.rev)
-        AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)
-       WHERE i.learner_id=$1
-         AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0`,
-      [learner, cfg?.model ?? null, cfg?.dimensions ?? null],
-    ),
-    db.query<{ model: string; dim: number; count: number }>(
-      `SELECT model, dim, count(*)::int AS count FROM retrieval_embeddings WHERE learner_id=$1 GROUP BY model, dim ORDER BY count DESC, model`,
-      [learner],
-    ),
-  ]);
-  const totalIndexed = countsRes.rows[0]?.total ?? 0;
-  const activeEmbedded = cfg ? (countsRes.rows[0]?.active ?? 0) : 0;
+  const { totalIndexed, activeEmbedded, modelsInStore } = await readEmbeddingCoverageRows(asDbQuery(db), learner, {
+    model: cfg?.model ?? null,
+    dim: cfg?.dimensions ?? null,
+  });
   return {
     configured: Boolean(cfg),
     endpoint: cfg?.endpoint ?? null,
@@ -73,7 +57,7 @@ export async function readEmbeddingCoverage(
     totalIndexed,
     activeEmbedded,
     missingForActive: cfg ? Math.max(0, totalIndexed - activeEmbedded) : 0,
-    modelsInStore: modelsRes.rows,
+    modelsInStore,
   };
 }
 
@@ -98,23 +82,15 @@ export async function syncRetrievalEmbeddings(
 
   while (indexed < maxItems) {
     const limit = Math.min(batchSize, maxItems - indexed);
-    const { rows } = await db.query<MissingRow>(
-      `SELECT i.fact_id, i.rev, COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text) AS text_to_embed
-       FROM retrieval_index i
-       WHERE i.learner_id=$1 AND length(btrim(COALESCE(NULLIF(btrim(i.embed_text), ''), i.alias_text)))>0
-         AND NOT EXISTS (
-           SELECT 1 FROM retrieval_embeddings e
-           WHERE e.learner_id=i.learner_id AND e.fact_id=i.fact_id AND e.rev=i.rev
-             AND e.model=$2 AND ($3::int IS NULL OR e.dim=$3)
-         )
-       ORDER BY i.occurred_at DESC, i.recorded_tick DESC, i.fact_id
-       LIMIT $4`,
-      [learner, actualModel, cfg.dimensions ?? null, limit],
-    );
+    const rows = await readPendingEmbeddingRows(asDbQuery(db), learner, {
+      model: actualModel,
+      dim: cfg.dimensions ?? null,
+      limit,
+    });
     if (!rows.length) break;
 
     const batch = await embedTextsLocal(
-      rows.map(r => r.text_to_embed),
+      rows.map(r => r.textToEmbed),
       {
         ...(options?.env ? { env: options.env } : {}),
         ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -127,23 +103,13 @@ export async function syncRetrievalEmbeddings(
     }
     actualModel = batch.model;
 
-    let batchInserted = 0;
-    for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i]!;
+    const toUpsert = rows.flatMap((row, i) => {
       const vec = batch.vectors[i];
-      if (!vec?.length) continue;
+      if (!vec?.length) return [];
       actualDim = vec.length;
-      const inserted = await db.query(
-        `INSERT INTO retrieval_embeddings (learner_id, fact_id, rev, model, dim, vec)
-         SELECT i.learner_id, i.fact_id, i.rev, $4::text, $5::int, $6::real[]
-         FROM retrieval_index i
-         WHERE i.learner_id=$1 AND i.fact_id=$2 AND i.rev=$3
-         ON CONFLICT (learner_id, fact_id, rev, model)
-         DO UPDATE SET dim=EXCLUDED.dim, vec=EXCLUDED.vec`,
-        [learner, row.fact_id, row.rev, actualModel, vec.length, [...vec]],
-      );
-      if (inserted.rowCount > 0) batchInserted += 1;
-    }
+      return [{ factId: row.factId, rev: row.rev, model: actualModel, vec }];
+    });
+    const batchInserted = await upsertRetrievalEmbeddings(asDbQuery(db), learner, toUpsert);
     indexed += batchInserted;
     if (rows.length < limit || batchInserted === 0) break;
   }

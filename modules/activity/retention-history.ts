@@ -1,10 +1,16 @@
 import {
-  factId, readLearnerClock, type CanonicalEvidenceSliceV1, type DerivationId, type FactId, type Json, type Outcome, type ReadContext, type Revision, type Tick,
+  factId, listFactsStatus, listSlotStates, readLearnerClock, readSlotDerivations,
+  type CanonicalEvidenceSliceV1, type DerivationId, type FactId, type Json, type Outcome, type ReadContext, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { readPosttestIssuanceBirth, validatesWorkbookHistory, workbookWitnessesBy, type ActivityEvidenceReadScope, type WorkbookHistoryTarget } from './evidence-read.ts';
+import {
+  readPosttestIssuanceBirth, validatesWorkbookHistory, workbookWitnessesBy,
+  type ActivityEvidenceReadScope, type WorkbookHistoryTarget,
+} from './evidence-read.ts';
 import type { HelpRef } from './help-exposure-values.ts';
-import { insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType, type posttestIssuance, type RetentionWindow } from './views/retention-posttest.ts';
-import { asReadTx } from './validation.ts';
+import {
+  insideFrozenPosttestWindow, posttestOpensAt, retentionPaperType, type posttestIssuance, type RetentionWindow,
+} from './views/retention-posttest.ts';
+import { asReadTx, optionalRecord, recordAt } from './validation.ts';
 import type { ActivityEvidenceObservation, activityHelpProcess } from './views/evidence.ts';
 import { sameWorkbookJson } from './views/workbook-values.ts';
 
@@ -33,15 +39,16 @@ export type SlotRow<T, S> = {
 class FrozenWorkbookWitnessUnavailable extends Error {}
 
 export async function recordedWorkbookForecast(tx: ActivityEvidenceReadScope, slotType: string, id: DerivationId) {
-  const { rows: [row] } = await tx.query<{
-    value: Outcome<RecordedForecast>; manifest: unknown; slot_key: string; effective_tick: Tick;
-    evidence_through: Tick | null; lifecycle: string; invalidated_tick: Tick | null; scope_keys: Record<string, unknown> | null;
-  }>(
-    `SELECT value, manifest, slot_key, effective_tick::text, scope_keys->>'evidenceThrough' AS evidence_through, lifecycle, invalidated_tick::text, scope_keys
-     FROM derivations WHERE learner_id=$1 AND id=$2 AND slot_type=$3 AND NOT is_shadow AND effective_tick IS NOT NULL`,
-    [tx.learner, id, slotType],
-  );
-  return row?.value.kind === 'value' ? { ...row, forecast: row.value.value } : undefined;
+  const [d] = await readSlotDerivations(asReadTx(tx), { slotTypes: [slotType], id, isShadow: false, limit: 1 });
+  const value = d?.effectiveTick !== null ? (d?.value as Outcome<RecordedForecast> | undefined) : undefined;
+  if (!d || d.effectiveTick === null || value?.kind !== 'value') return undefined;
+  const scopeKeys = (d.scopeKeys ?? null) as Record<string, unknown> | null;
+  const ev = optionalRecord(scopeKeys)?.evidenceThrough;
+  return {
+    value, manifest: d.manifest, slot_key: d.slotKey, effective_tick: d.effectiveTick,
+    evidence_through: ev == null ? null : (String(ev) as Tick),
+    lifecycle: d.lifecycle, invalidated_tick: d.invalidatedTick, scope_keys: scopeKeys, forecast: value.value,
+  };
 }
 
 export function validWorkbookMethod({ method, input }: RecordedForecast, lookup: (ref: string) => object | undefined) {
@@ -117,26 +124,47 @@ export async function verifyFrozenWorkbookClaims(
   }
 }
 
-export async function findWorkbookRetentionSlot<T, S>(tx: ActivityEvidenceReadScope, type: string, key: string) {
-  return (await tx.query<SlotRow<T, S>>(
-    `SELECT s.scope_keys, s.pending, s.last_id, s.last_error, d.id AS current_id, d.value, d.manifest, d.effective_tick::text
-     FROM slot_state s LEFT JOIN derivations d ON d.learner_id=s.learner_id AND d.id=s.current_id AND d.slot_type=s.slot_type
-       AND d.slot_key=s.slot_key AND d.lifecycle='effective' AND d.invalidated_tick IS NULL AND NOT d.is_shadow
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND s.slot_key=$3`,
-    [tx.learner, type, key],
-  )).rows[0];
+export async function findWorkbookRetentionSlot<T, S>(
+  tx: ActivityEvidenceReadScope, type: string, key: string,
+): Promise<SlotRow<T, S> | undefined> {
+  const readTx = asReadTx(tx);
+  const [slot] = await listSlotStates(readTx, { slotTypes: [type], slotKey: key, limit: 1 });
+  if (!slot) return undefined;
+  const [d] = slot.currentId
+    ? await readSlotDerivations(readTx, {
+        slotTypes: [type], slotKey: key, id: slot.currentId, lifecycles: ['effective'], onlyLive: true, limit: 1,
+      })
+    : [];
+  return {
+    scope_keys: slot.scopeKeys as S, pending: slot.pending, last_id: slot.lastId,
+    last_error: slot.lastError as { reason: string } | null, current_id: d?.id ?? null,
+    effective_tick: d?.effectiveTick ?? null, value: (d?.value ?? null) as Outcome<T> | null, manifest: d?.manifest ?? null,
+  };
 }
 
 export const workbookEvidenceWatermark = (tx: ActivityEvidenceReadScope) =>
   readLearnerClock(asReadTx(tx)).catch(() => { throw new Error('学习者证据水位缺失。'); });
 
-export const listWorkbookPosttestSlots = <Scope>(tx: ActivityEvidenceReadScope, slotType: string, forecastKey: string | null, parentReconciliation: string | null) =>
-  tx.query<{ slot_key: string; scope_keys: Scope; current_id: string | null }>(
-    `SELECT s.slot_key, s.scope_keys, s.current_id FROM slot_state s JOIN facts f
-       ON f.learner_id=s.learner_id AND f.id=s.scope_keys->'target'->'paper'->>'id'
-     WHERE s.learner_id=$1 AND s.slot_type=$2 AND f.type=$3 AND f.retracted_rev IS NULL
-       AND (s.current_id IS NOT NULL OR (s.pending <> 'none' AND s.scope_keys ? 'sourceReconciliationKey'))
-       AND (($4::text IS NULL AND $5::text IS NULL) OR s.slot_key=$4 OR s.scope_keys->>'sourceReconciliationKey'=$5)
-     ORDER BY s.changed_tick DESC, s.slot_key LIMIT 24`,
-    [tx.learner, slotType, retentionPaperType, forecastKey, parentReconciliation],
-  );
+export async function listWorkbookPosttestSlots<Scope>(
+  tx: ActivityEvidenceReadScope, slotType: string, forecastKey: string | null, parentReconciliation: string | null,
+) {
+  const readTx = asReadTx(tx);
+  const slots = await listSlotStates(readTx, {
+    slotTypes: [slotType], order: 'changed_desc',
+    ...(forecastKey !== null && parentReconciliation === null ? { slotKey: forecastKey } : {}),
+  });
+  const candidates = slots.flatMap(s => {
+    const scope = optionalRecord(s.scopeKeys);
+    const parentKey = scope?.sourceReconciliationKey == null ? null : String(scope.sourceReconciliationKey);
+    const rawPaper = recordAt(scope, 'target', 'paper')?.id;
+    const ok = (s.currentId !== null || (s.pending !== 'none' && scope !== undefined && Object.hasOwn(scope, 'sourceReconciliationKey')))
+      && ((forecastKey === null && parentReconciliation === null) || s.slotKey === forecastKey
+        || (parentReconciliation !== null && parentKey === parentReconciliation));
+    return ok && rawPaper != null ? [{ slot: s, paperId: String(rawPaper) }] : [];
+  });
+  const statuses = await listFactsStatus(readTx, [...new Set(candidates.map(c => c.paperId))], retentionPaperType);
+  const livePapers = new Set(statuses.filter(f => f.retractedRev === null).map(f => f.id as string));
+  const rows = candidates.filter(c => livePapers.has(c.paperId)).slice(0, 24)
+    .map(({ slot: s }) => ({ slot_key: s.slotKey, scope_keys: s.scopeKeys as Scope, current_id: s.currentId }));
+  return { rows };
+}

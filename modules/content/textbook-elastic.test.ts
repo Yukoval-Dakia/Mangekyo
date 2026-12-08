@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { factId, learnerId, type Revision, type Tick } from '@mangekyo/kernel';
 import type { TextbookPage } from './views/textbook-page.ts';
+import { openPendingTextbookProposal } from './views/knowledge-graph-overview.ts';
 import {
   buildMarginAnnotation,
   projectElasticTextbook,
@@ -86,5 +88,38 @@ describe('MAN-10 Classroom Distillation Patch (L1/L2 Sovereignty)', () => {
     expect(shielded.suppressedByShield).toBe(true);
     expect(shielded.l2Parked).toHaveLength(0);
     expect(shielded.page.blocks).toEqual(samplePage.blocks);
+  });
+
+  it('preserves and passes through updateSource in openPendingTextbookProposal instead of swallowing it', async () => {
+    const learner = learnerId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    const pid = factId('01ARZ3NDEKTSV4RRFFQ69G5F11');
+    const read = {
+      async fact() {
+        return {
+          ref: { learner, id: pid, rev: 2 as Revision },
+          type: 'content.textbookPage',
+          accessEpoch: '1' as Tick,
+          purpose: ['storage', 'teaching'],
+          value: samplePage,
+        };
+      },
+    };
+    const opened = await openPendingTextbookProposal(
+      read as never,
+      {
+        id: pid,
+        expectedRev: 2,
+        clientEditSeq: 3,
+        updateSource: 'material',
+        edits: [{ kind: 'rewrite', blockId: 'b3', body: { kind: 'text', text: '补充碰撞动能损失公式' } }],
+      },
+      () => false,
+    );
+    expect(opened).toEqual({
+      pageId: pid,
+      title: '动量守恒与弹性碰撞',
+      blockCount: 1,
+      updateSource: 'material',
+    });
   });
 });

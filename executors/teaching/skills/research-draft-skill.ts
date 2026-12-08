@@ -22,9 +22,13 @@ const prose = (value: unknown, limit = 950) => {
   return value;
 };
 const providerStub: TeachingProvider = { baseUrl: 'https://worksheet.local/v1', model: 'worksheet', protocol: 'openai' };
+const solveStage = (reqId: string, fallback: string) => {
+  const match = /-solve-(\d+)(?:-|$)/.exec(reqId);
+  return match ? `solve-${Math.max(0, Number(match[1]) - 1)}` : fallback;
+};
 const wrapCall = (call: Call, stagePrefix: string): CompletionTransport => async (_ep, body, _k, reqId) => {
   const parsed = JSON.parse(body) as { messages: { role: string; content: string }[] };
-  const stage = stagePrefix.includes('solve') ? (reqId.endsWith('-solve-1-initial') ? 'solve-0' : 'solve-1') : stagePrefix;
+  const stage = stagePrefix.includes('solve') ? solveStage(reqId, stagePrefix) : stagePrefix;
   return { model: 'worksheet', content: await call(stage, parsed.messages[0]?.content ?? '', parsed.messages[1]?.content ?? '') };
 };
 

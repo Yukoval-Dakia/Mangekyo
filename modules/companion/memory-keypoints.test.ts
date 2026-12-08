@@ -15,12 +15,18 @@ it('keeps whole phrases and enforces independent lane budgets', () => {
   expect(brief.keypoints.every(point => point.text.endsWith('。') && [...point.text].length <= (point.lane === 'hard' ? 80 : 60))).toBe(true);
 });
 
-it('walks two witnessed hops and drops a denied edge and a cycle', async () => {
+it('walks two witnessed hops and drops a denied edge and a cycle', () => {
   const links: Record<string, string[]> = { question: ['concept', 'denied'], concept: ['question', 'prerequisite'], prerequisite: ['third'] };
-  const graph = await walkMemoryGraph(['question'], {
-    neighbors: id => (links[id] ?? []).map(targetId => ({ targetId, sourceId: targetId, relation: 'prereq_of', direction: 'in' })),
-    open: async id => ({ ref: { id, rev: 2 }, label: id }),
-    verify: async (_id, edge) => edge.targetId === 'denied' ? undefined : [{ id: edge.targetId, rev: 2 }],
+  const ids = ['question', 'concept', 'denied', 'prerequisite', 'third'];
+  const graph = walkMemoryGraph(['question'], {
+    nodes: new Map(ids.map(id => [id, { ref: { id, rev: 2 }, label: id }])),
+    edges: new Map(Object.entries(links).map(([from, targets]) => [
+      from,
+      targets.map(targetId => ({
+        targetId, sourceId: targetId, relation: 'prereq_of', direction: 'in' as const,
+        ...(targetId === 'denied' ? {} : { basis: [{ id: targetId, rev: 2 }] }),
+      })),
+    ])),
   });
   expect([...graph.nodes.keys()]).toEqual(['question', 'concept', 'prerequisite']);
   expect(graph.graph).toEqual({ nodeCount: 3, edgeCount: 2, capped: false });

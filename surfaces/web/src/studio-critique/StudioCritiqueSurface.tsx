@@ -105,7 +105,9 @@ export function StudioCritiqueSurface() {
           <h1 className="sc-title">长文打磨与随手灵感</h1>
           <p className="sc-sub">逐稿批注修改作文或代码，随手记录不计入复习计划的问题。</p>
         </div>
-        <ConnectedGroup role="tablist" size="sm" ariaLabel="工作区模式" value={tab} onChange={setTab} options={TAB_OPTIONS} />
+        <ConnectedGroup role="tablist" size="sm" ariaLabel="工作区模式"
+          className="sc-tabs"
+          value={tab} onChange={setTab} options={TAB_OPTIONS} />
       </header>
       {status && <Banner tone="info">{status}</Banner>}
 
@@ -113,13 +115,15 @@ export function StudioCritiqueSurface() {
         <div className="sc-grid">
           <SurfaceCard tone="low" className="sc-panel">
             <div className="sc-row">
-              <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => setActiveId(e.target.value)}>
+              {data.projects.length > 0 && (
+                <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => setActiveId(e.target.value)}>
                 {data.projects.map(p => (
                   <option key={p.id} value={p.id}>
                     {p.title}（{STAGE_LABELS[p.stage] ?? p.stage}）
                   </option>
                 ))}
               </select>
+              )}
               <Button
                 variant="filled"
                 size="sm"
@@ -218,7 +222,8 @@ export function StudioCritiqueSurface() {
               onChange={e => setForms(f => ({ ...f, excerpt: e.target.value }))}
               placeholder="随手记下想法，不会自动变成复习待办…"
             />
-            <Button
+            <div className="sc-row">
+              <Button
               variant="filled"
               size="sm"
               onClick={async () => {
@@ -233,6 +238,7 @@ export function StudioCritiqueSurface() {
             >
               记下来
             </Button>
+            </div>
             <ul className="sc-list">
               {data.notes.map(n => (
                 <li key={n.id}>

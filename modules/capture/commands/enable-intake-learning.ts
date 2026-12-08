@@ -1,10 +1,9 @@
 import { defineCommand, stableId } from '@mangekyo/kernel';
 import {
-  enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeFactType, intakeLearningInput, IntakeLearningConflict,
-  intakePurposes, intakeResearchPurpose, materialType, pendingVisionExtraction,
+  enableIntakeLearningCommand, intakeDocument, intakeDocumentPages, intakeFactType, intakeLearningInput,
+  IntakeLearningConflict, intakePurposes, intakeResearchPurpose, materialType, pendingVisionExtraction,
 } from '../views/intake-document.ts';
 import { visionOcrSupports } from '../vision-paper-ocr.ts';
-
 export default defineCommand({
   type: enableIntakeLearningCommand,
   destructive: true,
@@ -17,9 +16,11 @@ export default defineCommand({
       throw new IntakeLearningConflict('原件版本已变更，请刷新后重试。');
     }
     const doc = intakeDocument(fact.value);
-    if (doc.materialId !== material.ref.id || doc.title.startsWith('【考后封存】') ||
-        (doc.purposePreset !== undefined && doc.purposePreset !== 'save_only')) {
+    if (doc.materialId !== material.ref.id || (doc.purposePreset !== undefined && doc.purposePreset !== 'save_only')) {
       throw new IntakeLearningConflict('当前原件无法从仅保存切换到学习用途。');
+    }
+    if (doc.title.startsWith('【考后封存】') && input.unsealConfirmed !== true) {
+      throw new IntakeLearningConflict('这份考后封存材料尚未确认解封，请先确认准备好了再解封复盘。');
     }
     if (input.phase === 'activate') {
       if ([material, fact].some(source => !source.purpose.includes('teaching'))) {
@@ -29,13 +30,13 @@ export default defineCommand({
       const queue = !doc.extraction.text.trim() && !doc.extraction.drafts && !doc.extraction.paperProcess?.length &&
         (media === 'application/pdf' || visionOcrSupports(media));
       const pages = intakeDocumentPages(doc).length;
-      return [{
-        kind: 'correct', id: fact.ref.id, expectedRev: fact.ref.rev,
-        data: {
-          ...doc, purposePreset: 'learning',
-          ...(queue ? { requestedExtraction: 'vision_llm', extraction: pendingVisionExtraction('queued', pages > 1 ? { pageCount: pages } : undefined) } : {}),
-        },
-      }];
+      const queued = queue
+        ? {
+          requestedExtraction: 'vision_llm' as const,
+          extraction: pendingVisionExtraction('queued', pages > 1 ? { pageCount: pages } : undefined),
+        }
+        : {};
+      return [{ kind: 'correct', id: fact.ref.id, expectedRev: fact.ref.rev, data: { ...doc, purposePreset: 'learning', ...queued } }];
     }
     const purposes = intakePurposes('learning');
     return [material, fact].map(source => ({

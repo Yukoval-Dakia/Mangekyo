@@ -24,8 +24,9 @@ export type CompletionUsage = {
  * function calls alone.
  */
 export type ProviderTurn = { protocol: 'anthropic'; content: unknown[] };
-export type Completion = { id?: unknown; model?: unknown; providerTurn?: ProviderTurn; usage?: CompletionUsage } &
-  ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
+export type Completion = {
+  id?: unknown; model?: unknown; providerTurn?: ProviderTurn; usage?: CompletionUsage; reasoningContent?: string;
+} & ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
   /** Starts each HTTP attempt, including transport retries, through the caller's send authorization. */
   dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>;
@@ -34,6 +35,7 @@ export type ProviderHooks = {
   content?: (text: string) => Promise<void>;
   thinking?: (delta: string) => void | Promise<void>;
   toolCallsStart?: (call?: { id: string; name: string }) => void | Promise<void>;
+  toolCallDelta?: (info: { id: string; name: string; arguments: string }) => void | Promise<void>;
   /** Fired on every incoming response chunk / stream activity to reset the idle watchdog. */
   onActivity?: () => void;
   /** Optional single-round TTFT override (ms). Defaults to DEFAULT_TTFT_MS. */
@@ -99,7 +101,7 @@ function collectCalls(calls: FunctionCall[], chunks: unknown, streamed: boolean)
     if (!Number.isInteger(index) || index < 0 || index >= maximumToolCalls || (chunk.type && chunk.type !== 'function')) {
       throw new Error('Invalid tool call');
     }
-    const call = calls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } };
+    const call = (calls[index] ??= { id: '', type: 'function', function: { name: '', arguments: '' } });
     for (const part of [chunk.id, chunk.function?.name, chunk.function?.arguments]) {
       if (part !== undefined && typeof part !== 'string') throw new Error('Invalid tool argument');
     }
@@ -170,40 +172,63 @@ export function completionUsage(value: unknown): CompletionUsage | undefined {
   return Object.keys(usage).length ? usage : undefined;
 }
 
+const reasoningLengthErrorRe = /cut at its length|spent on reasoning|output.*spent.*reason|reasoning.*max_tokens|empty reply.*length/i;
+
+function classifyProviderError(error: unknown, prefix: string, fallback: string): 'truncated' | Error {
+  const detail = typeof error === 'string'
+    ? error.trim().slice(0, 400)
+    : isRecord(error)
+      ? [...new Set([(isRecord(error.error) ? error.error : error)].flatMap(n =>
+          [n.message, n.detail, n.code, n.type].filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()),
+        ))].join(' · ').slice(0, 400)
+      : '';
+  if (detail && reasoningLengthErrorRe.test(detail)) return 'truncated';
+  return new Error(detail ? `${prefix}: ${detail}` : fallback);
+}
+
 export async function readProviderCompletion(response: Response, hooks: ProviderHooks): Promise<Completion> {
   if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/event-stream') {
     const raw = await readBoundedText(response, maximumStream);
     hooks.onActivity?.();
     let value: unknown;
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      throw new Error('Invalid completion');
-    }
-    const completion = value && typeof value === 'object' && !Array.isArray(value)
-      ? value as {
-        id?: unknown;
-        model?: unknown;
-        error?: unknown;
-        usage?: unknown;
-        choices?: { finish_reason?: string; message?: { role?: string; content?: unknown; tool_calls?: unknown; function_call?: unknown } }[];
-      }
-      : null;
+    try { value = JSON.parse(raw); } catch { throw new Error('Invalid completion'); }
+    const completion = isRecord(value) ? (value as {
+      id?: unknown; model?: unknown; error?: unknown; usage?: unknown;
+      choices?: {
+        finish_reason?: string;
+        message?: { role?: string; content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: unknown; function_call?: unknown };
+      }[];
+    }) : null;
     const usage = completionUsage(completion?.usage);
     const choice = Array.isArray(completion?.choices) ? completion.choices[0] : undefined;
-    if (!completion || completion.error || !choice) throw new Error('Invalid completion');
+    if (completion?.error) {
+      const outcome = classifyProviderError(completion.error, 'Provider response error', 'Invalid completion');
+      if (outcome === 'truncated') return { id: completion.id, model: completion.model, truncated: true, ...(usage ? { usage } : {}) };
+      throw outcome;
+    }
+    if (!completion || !choice) throw new Error('Invalid completion');
     const model = completion.model;
     if (model !== undefined && model !== null) hooks.model?.(model);
-    if (choice.finish_reason === 'length') {
-      const text = choice.message?.content;
-      const partial = typeof text === 'string' && text && text.length <= maximumContent ? text : undefined;
-      return { id: completion.id, model, truncated: true, ...(partial ? { content: partial } : {}), ...(usage ? { usage } : {}) };
-    }
     const message = choice.message;
+    const rawReasoning = typeof message?.reasoning_content === 'string'
+      ? message.reasoning_content
+      : typeof message?.reasoning === 'string' ? message.reasoning : '';
+    const reasoningContent = rawReasoning ? rawReasoning.slice(0, maximumContent) : undefined;
+    if (choice.finish_reason === 'length') {
+      const text = message?.content;
+      const partial = typeof text === 'string' && text && text.length <= maximumContent ? text : undefined;
+      return {
+        id: completion.id, model, truncated: true,
+        ...(partial ? { content: partial } : {}), ...(reasoningContent ? { reasoningContent } : {}), ...(usage ? { usage } : {}),
+      };
+    }
     if (hooks.allowTools && choice.finish_reason === 'tool_calls' && message?.role === 'assistant') {
       const calls: FunctionCall[] = [];
       collectCalls(calls, message.tool_calls, false);
-      return { id: completion.id, model, toolCalls: completedCalls(calls), ...(usage ? { usage } : {}) };
+      return {
+        id: completion.id, model, toolCalls: completedCalls(calls),
+        ...(reasoningContent ? { reasoningContent } : {}), ...(usage ? { usage } : {}),
+      };
     }
     if (choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('Unusable completion');
     if (message?.tool_calls || message?.function_call || (message?.role && message.role !== 'assistant')) {
@@ -211,10 +236,14 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     }
     const text = message?.content;
     if (typeof text === 'string' && text.length > maximumContent) throw new Error('Completion content too large');
-    return { id: completion.id, model, ...(usage ? { usage } : {}), ...(typeof text === 'string' ? { content: text } : {}) };
+    return {
+      id: completion.id, model, ...(usage ? { usage } : {}), ...(reasoningContent ? { reasoningContent } : {}),
+      ...(typeof text === 'string' ? { content: text } : {}),
+    };
   }
 
   let output = '';
+  let reasoningOutput = '';
   let model: unknown;
   let id: unknown;
   let stopped = false;
@@ -228,7 +257,12 @@ export async function readProviderCompletion(response: Response, hooks: Provider
   await readSseData(response, async (payload): Promise<boolean | void> => {
     if (payload === '[DONE]') return true;
     const chunk: ProviderChunk | null = JSON.parse(payload);
-    if (!chunk || typeof chunk !== 'object' || chunk.error) throw new Error('Invalid completion event');
+    if (!chunk || typeof chunk !== 'object') throw new Error('Invalid completion event');
+    if (chunk.error) {
+      const outcome = classifyProviderError(chunk.error, 'Provider stream error', 'Invalid completion event');
+      if (outcome === 'truncated') { truncated = true; return true; }
+      throw outcome;
+    }
     if (chunk.model !== undefined && chunk.model !== null) {
       hooks.model?.(chunk.model);
       model = chunk.model;
@@ -258,7 +292,10 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     const reasoning = typeof delta?.reasoning_content === 'string'
       ? delta.reasoning_content
       : typeof delta?.reasoning === 'string' ? delta.reasoning : '';
-    if (reasoning) await hooks.thinking?.(reasoning);
+    if (reasoning) {
+      if (reasoningOutput.length < maximumContent) reasoningOutput += reasoning.slice(0, maximumContent - reasoningOutput.length);
+      await hooks.thinking?.(reasoning);
+    }
     if (delta?.tool_calls) {
       if (stopped) throw new Error('Tool call after completion');
       collectCalls(calls, delta.tool_calls, true);
@@ -276,6 +313,20 @@ export async function readProviderCompletion(response: Response, hooks: Provider
         notifiedToolCalls = true;
         await hooks.toolCallsStart?.();
       }
+      if (hooks.toolCallDelta && Array.isArray(delta.tool_calls)) {
+        const updated = new Set<number>();
+        for (const item of delta.tool_calls as Array<{ index?: number; function?: { arguments?: string } }>) {
+          if (typeof item?.index === 'number' && typeof item.function?.arguments === 'string' && item.function.arguments.length > 0) {
+            updated.add(item.index);
+          }
+        }
+        for (const idx of updated) {
+          const call = calls[idx];
+          if (call?.id && call.function.name) {
+            await hooks.toolCallDelta({ id: call.id, name: call.function.name, arguments: call.function.arguments });
+          }
+        }
+      }
     }
     if (typeof delta?.content === 'string' && delta.content.length) {
       if (stopped) throw new Error('Content after completion');
@@ -287,11 +338,12 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     if (!calls.length && typeof delta?.content === 'string') await hooks.content?.(output);
   }, maximumFrame, hooks.onActivity);
 
-  if (truncated) return { id, model, truncated: true, ...(output ? { content: output } : {}), ...(usage ? { usage } : {}) };
+  const withReasoning = reasoningOutput ? { reasoningContent: reasoningOutput } : {};
+  if (truncated) return { id, model, truncated: true, ...(output ? { content: output } : {}), ...withReasoning, ...(usage ? { usage } : {}) };
   if (!stopped) throw new Error('Incomplete completion stream');
-  if (endedWithTools) return { id, model, toolCalls: completedCalls(calls), ...(usage ? { usage } : {}) };
+  if (endedWithTools) return { id, model, toolCalls: completedCalls(calls), ...withReasoning, ...(usage ? { usage } : {}) };
   if (calls.length) throw new Error('Incomplete tool call');
-  return { id, model, ...(usage ? { usage } : {}), content: output };
+  return { id, model, ...withReasoning, ...(usage ? { usage } : {}), content: output };
 }
 
 const privateTags = new Set(['think', 'analysis', 'reasoning', 'tool_call', 'tool_calls', 'function_call']);

@@ -1,16 +1,7 @@
 import {
-  createAuthorizedFactReader,
-  factId,
-  FactReadDeniedError,
-  listLiveFactRows,
-  listRevisionProvenance,
-  manifestFactInputs,
-  parseManifest,
-  revalidateManifest,
-  type FactSnapshot,
-  type ReadTransaction,
-  type Revision,
-  type Tick,
+  createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
+  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest,
+  type FactSnapshot, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import {
@@ -87,14 +78,9 @@ export async function loadAuthorizedRecordFlowSnapshot(
 ): Promise<{ snap: FlowGraphSnapshot; snapshots: ReadonlyMap<string, FactSnapshot> }> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
-  const [liveFacts, derivRes] = await Promise.all([
+  const [liveFacts, rawDerivs] = await Promise.all([
     listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
-    tx.query<RawFlowDerivation>(
-      `SELECT d.id, s.slot_type AS "slotType", s.slot_key AS "slotKey", d.value, d.manifest, d.effective_tick::text AS "effectiveTick" FROM slot_state s
-       JOIN derivations d ON (d.learner_id, d.slot_type, d.slot_key, d.id)=(s.learner_id, s.slot_type, s.slot_key, s.current_id)
-       WHERE s.learner_id=$1 AND s.slot_type = ANY($2::text[]) AND d.lifecycle='effective' AND NOT d.is_shadow AND d.invalidated_tick IS NULL`,
-      [tx.learner, [...FLOW_DERIVATION_SLOT_TYPES]],
-    ),
+    readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
   const authors = new Map(
     (
@@ -159,13 +145,17 @@ export async function loadAuthorizedRecordFlowSnapshot(
     allowed.push(row);
   }
   const derivations: RawFlowDerivation[] = [];
-  for (const derivation of derivRes.rows) {
+  for (const derivation of rawDerivs) {
     try {
       const manifest = parseManifest(derivation.manifest);
       if ((await revalidateManifest(tx, manifest, use)).kind !== 'valid') continue;
       if (use !== manifest.purpose && (await revalidateManifest(tx, manifest)).kind !== 'valid') continue;
       if (!(await manifestFactInputs(tx, manifest.inputs)).every(input => snapshots.has(input.id))) continue;
-      derivations.push(derivation);
+      derivations.push({
+        id: derivation.id, slotType: derivation.slotType, slotKey: derivation.slotKey,
+        value: derivation.value, manifest: derivation.manifest,
+        ...(derivation.effectiveTick !== null ? { effectiveTick: derivation.effectiveTick } : {}),
+      });
     } catch {
       continue;
     }

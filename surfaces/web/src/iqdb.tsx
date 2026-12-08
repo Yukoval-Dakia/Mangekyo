@@ -62,17 +62,6 @@ export type QuestionStructureWire = {
   readonly blocks: readonly StructuredBlockWire[];
   readonly parts: readonly StructuredPartWire[];
 };
-export type ProjectedBankQuestionWire = {
-  readonly id: string;
-  readonly rev: number;
-  readonly title: string;
-  readonly prompt: string;
-  readonly status: string;
-  readonly teachingAuthorized?: boolean;
-  readonly compound: { readonly key: string; readonly partCount: number } | null;
-  readonly structure: QuestionStructureWire | null;
-  readonly partOf: { readonly id: string; readonly rev: number; readonly order: number } | null;
-};
 export type PassageHighlight = { readonly anchor: string; readonly span: readonly [number, number] | null };
 
 function TableBlock({ rows }: { readonly rows: readonly (readonly string[])[] }) {

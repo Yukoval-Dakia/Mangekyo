@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { ApiError, formatLearnerError } from '../api';
 import { synchronizeDeletion, verifyGenerationReceipt, watermarkHeader } from '../deletion-watermark';
 import { Button } from '../ui';
+import { INK_LAYER_OPTIONS, resolveInkLayerStack, type InkLayerMode, type PaperInkSlot } from './paper-overlay';
 
 async function checkPdfResponse(response: Response) {
   if (response.ok) return;
@@ -49,17 +50,24 @@ type PdfReceipt = {
   readonly reviewUrl: string;
   readonly pages: readonly {
     readonly page: number;
-    readonly slots: readonly { readonly slotId: string; readonly itemId: string; readonly number: string; readonly inkMaskRef: string; readonly redInkRef: string; readonly compositeOverlayRef?: string }[];
+    readonly correctionPass?: boolean;
+    readonly slots: readonly PaperInkSlot[];
   }[];
 };
 
+const previewModes = INK_LAYER_OPTIONS.filter(opt => opt.mode !== 'hotspots');
+
 export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (issuanceId: string) => void }) {
   const picker = useRef<HTMLInputElement>(null);
+  const tracePicker = useRef<HTMLInputElement>(null);
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [file, setFile] = useState<File>();
+  const [traceFile, setTraceFile] = useState<{ readonly name: string; readonly json: string }>();
+  const [correctionPass, setCorrectionPass] = useState(false);
   const [receipt, setReceipt] = useState<PdfReceipt>();
+  const [previewLayer, setPreviewLayer] = useState<InkLayerMode>('overlay');
   const [bound, setBound] = useState<string>();
 
   function choose(value: File | undefined) {
@@ -75,6 +83,25 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
     }
   }
 
+  async function chooseTrace(value: File | undefined) {
+    if (!value || pending.current) return;
+    setError('');
+    if (!value.size || value.size > 3 * 1024 * 1024) {
+      setTraceFile(undefined);
+      setError('笔迹轨迹 JSON 须不超过 3 MiB。');
+      return;
+    }
+    try {
+      const text = await value.text();
+      const parsed = JSON.parse(text) as { version?: unknown; pages?: unknown };
+      if (parsed?.version !== 1 || !Array.isArray(parsed.pages)) throw new Error('invalid');
+      setTraceFile({ name: value.name, json: text });
+    } catch {
+      setTraceFile(undefined);
+      setError('笔迹轨迹 JSON 格式无效（需包含 version: 1 与 pages 数组）。');
+    }
+  }
+
   async function submit() {
     if (!file || pending.current) return;
     pending.current = true;
@@ -85,6 +112,8 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       setBound(watermark);
       const body = new FormData();
       body.append('file', file);
+      if (traceFile) body.append('strokeTrace', traceFile.json);
+      if (correctionPass) body.append('pass', 'correction');
       const response = await fetch('/api/papers/return-pdf', {
         method: 'POST', body, headers: { [watermarkHeader]: watermark }, signal: AbortSignal.timeout(60_000),
       });
@@ -92,8 +121,10 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       verifyGenerationReceipt(response, watermark);
       const result: PdfReceipt = await response.json();
       setReceipt(result);
+      setPreviewLayer(result.pages.some(p => p.correctionPass) ? 'red' : 'overlay');
       setBound(undefined);
       setFile(undefined);
+      setTraceFile(undefined);
       onReturned(result.issuanceId);
     } catch (failure) {
       setError(formatLearnerError(failure, '未收到回收回执，请重试。'));
@@ -103,36 +134,71 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
     }
   }
 
+  const firstSlot = receipt?.pages[0]?.slots[0];
+  const previewLayers = firstSlot ? resolveInkLayerStack(firstSlot, previewLayer, 1) : [];
+
   return (
     <section className="issued-panel" aria-labelledby="pdf-return-heading"
       onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); choose(e.dataTransfer.files[0]); }}>
       <div className="issued-panel-heading">
         <h2 id="pdf-return-heading">交回手写 PDF</h2>
-        <p>把标注 PDF 或完整卷面照片拖到这里。系统会自动识别试卷和页码，并用于纸面复盘。</p>
+        <p>把标注 PDF 或完整卷面照片拖到这里；支持跨日红笔订正分层与可选笔迹轨迹 JSON。</p>
       </div>
       <div className="study-actions">
         <input hidden ref={picker} type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/heic,image/heif,image/webp"
           aria-label="回传卷面" onChange={e => { choose(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
+        <input hidden ref={tracePicker} type="file" accept="application/json,.json"
+          aria-label="笔迹轨迹 JSON" onChange={e => { void chooseTrace(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
         <Button variant="tonal" size="sm" disabled={busy} onClick={() => picker.current?.click()}>选择卷面</Button>
+        <Button variant="text" size="sm" disabled={busy} onClick={() => tracePicker.current?.click()}>
+          {traceFile ? '更换笔迹轨迹' : '附加笔迹轨迹 (可选)'}
+        </Button>
         {file && <Button size="sm" loading={busy} onClick={() => void submit()}>交回试卷</Button>}
       </div>
-      {file && <p>{file.name}</p>}
+      {file && (
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--type-body-sm, 0.875rem)' }}>
+          <input type="checkbox" checked={correctionPass} disabled={busy} onChange={e => setCorrectionPass(e.currentTarget.checked)} />
+          本次为跨日红笔订正回传（保留首做黑笔层）
+        </label>
+      )}
+      {file && <p>{file.name}{traceFile ? ` · 轨迹：${traceFile.name}` : ''}</p>}
+      {traceFile && (
+        <button type="button" className="text-button" disabled={busy} onClick={() => setTraceFile(undefined)}>移除笔迹轨迹</button>
+      )}
       {error && <p role="alert">{error}</p>}
       {receipt && (
-        <>
-          <p role="status">已回收 {receipt.pages.length} 页。<a href={receipt.reviewUrl}>打开纸面复盘</a></p>
-          <details>
-            <summary>查看按题裁图</summary>
-            <ul>
-              {receipt.pages.flatMap(page => page.slots.map(slot => (
-                <li key={`${page.page}:${slot.itemId}:${slot.slotId}`}>
-                  第 {page.page} 页 · {slot.number} 题 · <a href={slot.inkMaskRef}>作答</a> · <a href={slot.redInkRef}>红笔</a>
-                  {slot.compositeOverlayRef && <> · <a href={slot.compositeOverlayRef}>图上作答</a></>}
-                </li>
-              )))}
-            </ul>
-          </details>
-        </>
+        <div style={{ display: 'grid', gap: 10 }}>
+          <p role="status">
+            已回收 {receipt.pages.length} 页{receipt.pages.some(p => p.correctionPass) ? '（红笔订正层已分离保存）' : ''}。{' '}
+            <a href={`${receipt.reviewUrl}#paper-review`} onClick={() => {
+              document.getElementById('paper-review')?.scrollIntoView({ behavior: 'smooth' });
+            }}>进入四层墨水复盘</a>
+          </p>
+          {firstSlot && previewLayers.length > 0 && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div role="group" aria-label="回执墨水层预览" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {previewModes.map(opt => (
+                  <button key={opt.mode} type="button" className="tonal-button" aria-pressed={previewLayer === opt.mode}
+                    onClick={() => setPreviewLayer(opt.mode)}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div style={{
+                position: 'relative', borderRadius: 'var(--shape-md, 12px)', overflow: 'hidden',
+                border: '1px solid var(--outline-variant)', background: 'var(--surface-container-lowest, #fff)',
+              }}>
+                {previewLayers.map((layer, idx) => (
+                  <img key={layer.key} src={layer.src} alt={layer.alt} loading="lazy" style={{
+                    display: 'block', width: '100%', height: 'auto',
+                    ...(idx > 0 ? { position: 'absolute', inset: 0, height: '100%', objectFit: 'contain' } : {}),
+                    opacity: layer.opacity, ...(layer.blendMode ? { mixBlendMode: layer.blendMode } : {}),
+                  }} />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </section>
   );

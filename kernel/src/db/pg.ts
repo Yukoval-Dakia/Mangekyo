@@ -14,10 +14,8 @@ function createClientRunner(client: pg.PoolClient) {
   };
   return { query };
 }
-
 const clientSearchPath = new WeakMap<pg.PoolClient, string>();
-
-export function createPgDb(pool: pg.Pool, options: { readonly schema?: string } = {}): Db {
+export function createPgDb(pool: pg.Pool, options: Readonly<{ schema?: string }> = {}): Db {
   if (options.schema !== undefined && !/^[a-z][a-z0-9_]{0,62}$/.test(options.schema)) throw new Error('Invalid PostgreSQL schema');
   const connect = async () => {
     const client = await pool.connect();
@@ -33,8 +31,7 @@ export function createPgDb(pool: pg.Pool, options: { readonly schema?: string } 
     }
   };
   async function runInTransaction<Result>(beginSql: string, body: (query: DbQuery['query']) => Promise<Result>): Promise<Result> {
-    const client = await connect();
-    const { query } = createClientRunner(client);
+    const client = await connect(), { query } = createClientRunner(client);
     let broken = false;
     try {
       await query(beginSql);
@@ -44,9 +41,7 @@ export function createPgDb(pool: pg.Pool, options: { readonly schema?: string } 
     } catch (error) {
       try { await query('ROLLBACK'); } catch { broken = true; }
       throw error;
-    } finally {
-      client.release(broken);
-    }
+    } finally { client.release(broken); }
   }
   return {
     async query<Row>(sql: string, params: readonly SqlValue[] = []) {
@@ -58,13 +53,12 @@ export function createPgDb(pool: pg.Pool, options: { readonly schema?: string } 
       } catch (error) {
         if (!(error instanceof pg.DatabaseError)) broken = true;
         throw error;
-      } finally {
-        client.release(broken);
-      }
+      } finally { client.release(broken); }
     },
-    schemaTransaction: <Result>(run: (tx: DbQuery) => Promise<Result>) =>
-      runInTransaction('BEGIN ISOLATION LEVEL READ COMMITTED', query => run({ query })),
-    async snapshot<Result>(scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {}) {
+    schemaTransaction: run => runInTransaction('BEGIN ISOLATION LEVEL READ COMMITTED', query => run({ query })),
+    async snapshot<Result>(
+      scope: LearnerScope, read: (tx: ReadTransaction) => Promise<Result>, { lockLearner: locked = false }: SnapshotOptions = {},
+    ) {
       const beginSql = 'BEGIN ISOLATION LEVEL REPEATABLE READ' + (locked ? '' : ' READ ONLY');
       for (let attempt = 1; ; attempt++) {
         try {

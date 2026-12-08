@@ -13,18 +13,8 @@ export const ulidFactPattern = ulidPattern;
 const wholeAnchor = { kind: 'whole' } as const;
 const advancedQueryKeys = ['conceptId', 'since', 'exposureFilter', 'tags', 'kinds'] as const;
 export const workspaceQueryAllowedFields = [
-  'query',
-  'kind',
-  'kinds',
-  'tags',
-  'since',
-  'exposureFilter',
-  'related',
-  'cursor',
-  'conceptId',
-  'hops',
-  'direction',
-  'edgeKinds',
+  'query', 'kind', 'kinds', 'tags', 'since', 'exposureFilter',
+  'related', 'cursor', 'conceptId', 'hops', 'direction', 'edgeKinds',
 ] as const;
 
 const teachingFailureTable = {
@@ -143,59 +133,34 @@ export function resolveOpenedRelationInputs<TWitness extends { readonly id: stri
   modelBasis: readonly { readonly id: string; readonly rev: number; readonly epoch: string }[],
   hasVerification: boolean,
 ) {
+  const failRetry = (code: 'invalid_args', field: string, message: string) =>
+    ({ ok: false as const, code, field, message, retryKind: 'retry' as const });
+  const failReopen = <C extends 'invalid_args' | 'version_conflict' | 'evidence_not_opened'>(
+    code: C, field: string, message: string, reopenRefs: string,
+  ) => ({ ok: false as const, code, field, message, retryKind: 'reopen' as const, reopenRefs });
   const picked: RelationPickedItem<TWitness>[] = [];
   for (const { field, ref } of parsedInputs) {
-    if (!ref || (typeof ref !== 'string' && ref.anchor.kind !== 'whole'))
-      return {
-        ok: false as const,
-        code: 'invalid_args' as const,
-        field,
-        message: '请传整份记录的 id 或固定 sourceRef。',
-        retryKind: 'retry' as const,
-      };
+    if (!ref || (typeof ref !== 'string' && ref.anchor.kind !== 'whole')) {
+      return failRetry('invalid_args', field, '请传整份记录的 id 或固定 sourceRef。');
+    }
     const id = typeof ref === 'string' ? ref : ref.fact.id;
     const versions = [...opened.values()].filter(item => item.ref.fact.id === id);
     const source = typeof ref === 'string' ? versions.at(-1) : opened.get(`${ref.fact.id}:${ref.fact.rev}`);
-    if (
-      !source ||
-      (typeof ref !== 'string' &&
-        (source.ref.fact.type !== ref.fact.type || JSON.stringify(source.ref.textFact) !== JSON.stringify(ref.textFact)))
-    ) {
+    const refMismatch =
+      typeof ref !== 'string' &&
+      (source?.ref.fact.type !== ref.fact.type || JSON.stringify(source?.ref.textFact) !== JSON.stringify(ref.textFact));
+    if (!source || refMismatch) {
       return versions.length
-        ? {
-            ok: false as const,
-            code: 'version_conflict' as const,
-            field,
-            message: '引用版本与本轮打开的版本不符。',
-            retryKind: 'reopen' as const,
-            reopenRefs: id,
-          }
-        : {
-            ok: false as const,
-            code: 'evidence_not_opened' as const,
-            field,
-            message: '请先打开本轮要引用的记录。',
-            retryKind: 'reopen' as const,
-            reopenRefs: typeof ref === 'string' ? ref : JSON.stringify(ref),
-          };
+        ? failReopen('version_conflict', field, '引用版本与本轮打开的版本不符。', id)
+        : failReopen('evidence_not_opened', field, '请先打开本轮要引用的记录。', typeof ref === 'string' ? ref : JSON.stringify(ref));
     }
-    if (source.ref.textFact)
-      return {
-        ok: false as const,
-        code: 'invalid_args' as const,
-        field,
-        message: '配对材料请把固定原件用作来源。',
-        retryKind: 'reopen' as const,
-        reopenRefs: JSON.stringify({ v: 1, fact: source.ref.textFact, anchor: wholeAnchor }),
-      };
-    if ((field === 'verification') !== (source.ref.fact.type === knowledgeEdgeEvidenceType))
-      return {
-        ok: false as const,
-        code: 'invalid_args' as const,
-        field,
-        message: '核验证明只接受已打开的专用证明事实。',
-        retryKind: 'retry' as const,
-      };
+    if (source.ref.textFact) {
+      const reopen = JSON.stringify({ v: 1, fact: source.ref.textFact, anchor: wholeAnchor });
+      return failReopen('invalid_args', field, '配对材料请把固定原件用作来源。', reopen);
+    }
+    if ((field === 'verification') !== (source.ref.fact.type === knowledgeEdgeEvidenceType)) {
+      return failRetry('invalid_args', field, '核验证明只接受已打开的专用证明事实。');
+    }
     picked.push(source);
   }
   const refs = [...new Set(picked.map(({ ref }) => ref.fact.id))].slice(0, limit);

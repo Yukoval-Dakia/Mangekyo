@@ -257,13 +257,9 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
   const proposalRows = await listPendingProposals(tx, 128);
   const worksheetRows = await listLiveFactRows(tx, { types: ['companion.researchWorksheet'], order: 'changed_desc', limit: 12 });
   const externalRows = await listLiveFactRows(tx, { types: ['capture.externalSelection'], order: 'changed_desc', limit: 16 });
-  const digestResult = await readAuthorizedForegroundDigests(tx, slotType, '0', {
-    read: readTeaching,
-    maySend: () => true,
-    authorize: async () => {},
-    isManifestValid: async raw => Boolean(await validateTurnManifest(raw)),
-    isUnavailable: isFactUnavailable,
-  });
+  const digestResult = await readAuthorizedForegroundDigests(
+    tx, slotType, '0', readTeaching, async raw => Boolean(await validateTurnManifest(raw)),
+  );
   const retentionData = await readAuthorizedRetention(tx, { callerPurpose: teachingPurpose, maySend: () => true }, async fact =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, teachingPurpose, check, true))),
   );
@@ -582,7 +578,7 @@ export async function readAiActivity(tx: ReadTransaction, asOf: string, check: E
     if (graphCommandSet.has(row.type)) continue;
     if (row.type === 'content.reviseTextbookPage') {
       const opened = await openPendingTextbookProposal(readStorage, row.input, isFactUnavailable);
-      if (!opened) continue;
+      if (!opened || opened.updateSource) continue;
       const path = `/api/textbooks/${opened.pageId}/proposals/${row.id}`;
       pushProp(
         row.id,

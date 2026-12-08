@@ -2,45 +2,24 @@ import { createHash } from 'node:crypto';
 import { withOptionalQueryEmbedding } from '../../../executors/memory-engine/embedding-client.ts';
 import { recallStudyCandidates } from '../../../executors/memory-engine/retrieve.ts';
 import {
-  factId,
-  isFactReadDenied,
-  listRevisionProvenance,
-  readAvailable,
-  readFactOrigin,
-  readSlotStatus,
-  type Db,
-  type FactId,
-  type FactSnapshot,
-  type ReadTransaction,
+  factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus,
+  type Db, type FactId, type FactSnapshot, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
-import { listMemoryHolds, listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import type { StudioMemoryScope } from '../../../modules/activity/views/current-object.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';
+import type { StudioMemoryScope } from '../../../modules/activity/views/current-object.ts';
 import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '../../../modules/companion/belief.ts';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '../../../modules/companion/memory-assertion.ts';
 import { compressKeypointText, type OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
-import { hardKeypointCandidates, type HardMemoryInput } from './memory-network.ts';
-import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from './memory-overview.ts';
 import {
-  buildHypothesisRecallValue,
-  buildUnderstandingRecallSpec,
-  matchesMemoryAssertionScope,
-  resolveClaimRecallRegion,
+  buildHypothesisRecallValue, buildUnderstandingRecallSpec, matchesMemoryAssertionScope, resolveClaimRecallRegion,
 } from '../../../modules/companion/memory-slice.ts';
 import {
-  recallPacket,
-  recallRegions,
-  type MemoryIntent,
-  type MemoryRegion,
-  type RecallItem,
-  type RecallRegions,
-  type RegionPage,
-  type SentWitness,
+  recallPacket, recallRegions, type MemoryIntent, type MemoryRegion, type RecallItem, type RecallRegions,
+  type RegionPage, type SentWitness,
 } from '../../../modules/companion/recall-packet.ts';
-import { retrieveStudioContext } from './studio-retrieval.ts';
 import type { GatewayWitness } from '../../../modules/companion/study-context.ts';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '../../../modules/companion/understanding.ts';
 import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
@@ -50,8 +29,12 @@ import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { listMemoryHolds, listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { openUnderstandingCitations } from '../research/research-understanding.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
+import { hardKeypointCandidates, type HardMemoryInput } from './memory-network.ts';
+import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from './memory-overview.ts';
+import { retrieveStudioContext } from './studio-retrieval.ts';
 
 export type { GatewayWitness, MemoryIntent, RegionPage };
 export { recallPacket, recallRegions };
@@ -59,23 +42,13 @@ export type MemoryScope = StudioMemoryScope;
 export { memoryScopeForObject } from '../../../modules/activity/views/current-object.ts';
 
 type CollectOptions = {
-  ownTurn?: string;
-  management?: boolean;
-  query?: string;
-  beliefTools?: boolean;
-  retrieval?: 'companion_turn' | 'classroom_prep';
-  retrievalQuery?: string;
-  retrievalAnchors?: readonly string[];
+  ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
+  retrieval?: 'companion_turn' | 'classroom_prep'; retrievalQuery?: string; retrievalAnchors?: readonly string[];
 };
 
 async function collectRecall(
-  tx: ReadTransaction,
-  scope: StudioMemoryScope,
-  at: string,
-  requested: readonly MemoryRegion[],
-  maySend: WorkspaceSourceRecipient,
-  options: CollectOptions,
-  automatic: boolean,
+  tx: ReadTransaction, scope: StudioMemoryScope, at: string, requested: readonly MemoryRegion[],
+  maySend: WorkspaceSourceRecipient, options: CollectOptions, automatic: boolean,
 ) {
   const results: RecallRegions<GatewayWitness> = new Map();
   let briefOmissions: { cause: string; count: number }[] = [];
@@ -103,9 +76,7 @@ async function collectRecall(
   const hardInputs: HardMemoryInput[] = [];
   const rememberWitness = (item: SentWitness<GatewayWitness>) => keypointWitnesses.set(`${item.id}:${item.rev}`, item);
   const recordHard = (
-    fact: FactSnapshot,
-    source: HardMemoryInput['source'],
-    text: string,
+    fact: FactSnapshot, source: HardMemoryInput['source'], text: string,
     extra?: { support?: readonly GatewayWitness[]; expiresAt?: string | null; declared?: true },
   ) => {
     rememberWitness(witness(fact));
@@ -139,8 +110,7 @@ async function collectRecall(
 
   if (wants('learner_model') && !automatic) {
     const focusIds = [
-      scope.attempt?.id,
-      ...scope.links.map(l => l.id),
+      scope.attempt?.id, ...scope.links.map(l => l.id),
       isSourceFactId(scope.preference.context) ? scope.preference.context : undefined,
     ].filter((id): id is string => Boolean(id));
     const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend });
@@ -161,37 +131,21 @@ async function collectRecall(
       return w ? [{ point, witnesses: [w, ...(supportingWitnesses.get(ref.id) ?? [])], ...(expiresAt ? { expiresAt } : {}) }] : [];
     });
     for (const entry of hard) if (entry.witnesses.some(ref => held.has(ref.id))) drop('held');
-    const anchors = [
-      ...new Set([
-        ...(scope.attempt ? [scope.attempt.id] : []),
-        ...scope.links.map(l => String(l.id)),
-        ...(scope.preference.context ? [scope.preference.context] : []),
-        ...(options.retrievalAnchors ?? []),
-      ]),
-    ];
-    const {
-      keypoints,
-      graph: retrievedGraph,
-      witnesses,
-      bytes,
-      expiresAt,
-      skipped,
-    } = await retrieveStudioContext(
+    const anchors = [...new Set([
+      ...(scope.attempt ? [scope.attempt.id] : []), ...scope.links.map(l => String(l.id)),
+      ...(scope.preference.context ? [scope.preference.context] : []), ...(options.retrievalAnchors ?? []),
+    ])];
+    const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt, skipped } = await retrieveStudioContext(
       tx,
       { scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '', anchors, maxBytes: 2130 },
-      maySend,
-      withOptionalQueryEmbedding(recallStudyCandidates),
-      hard,
-      new Date(at),
-      held,
+      maySend, withOptionalQueryEmbedding(recallStudyCandidates), hard, new Date(at), held,
     );
     if (skipped) drop('budget', skipped);
     briefOmissions = [...dropped].map(([cause, count]) => ({ cause, count }));
     const hardCount = keypoints.filter(p => p.lane === 'hard').length;
     add('keypoints', {
       value: { keypoints, graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes } },
-      sent: [...witnesses],
-      ...(expiresAt ? { expiresAt } : {}),
+      sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
     });
     return { results, omissions: briefOmissions };
   }
@@ -339,13 +293,7 @@ async function collectRecall(
       fragment: { itemId: source.itemId, slotId: 'answer', ...(typeof content === 'string' ? { end: content.length } : {}) },
     };
     return {
-      fact,
-      ref,
-      content: content as string | number,
-      submittedAt,
-      gradingVersion,
-      witness: sourceWitness,
-      basis,
+      fact, ref, content: content as string | number, submittedAt, gradingVersion, witness: sourceWitness, basis,
       result: feedback?.find(e => e.questionId === source.itemId)?.result,
     };
   }
@@ -358,15 +306,10 @@ async function collectRecall(
     if (origin?.author === 'learner') {
       add('current_answer', {
         value: {
-          sourceRef: current.ref,
-          content: current.content,
-          occurredAt: current.submittedAt,
-          recordedAt: null,
-          recordedTick: origin.tick,
-          help: 'unknown',
+          sourceRef: current.ref, content: current.content, occurredAt: current.submittedAt,
+          recordedAt: null, recordedTick: origin.tick, help: 'unknown',
         },
-        sent: [current.witness],
-        basis: current.basis,
+        sent: [current.witness], basis: current.basis,
       });
     }
   }
@@ -377,8 +320,7 @@ async function collectRecall(
     const basis: GatewayWitness[] = [];
     const source = await resolveSource(tx, link.id, { ...access, track: f => basis.push(witness(f)) });
     if (
-      !source ||
-      (link.kind === 'concept' && source.kind !== 'concept') ||
+      !source || (link.kind === 'concept' && source.kind !== 'concept') ||
       (link.kind === 'family' && (!Array.isArray(source.tags) || !source.tags.includes('question-family')))
     )
       continue;
@@ -392,8 +334,7 @@ async function collectRecall(
             ...(source.title === undefined ? {} : { title: source.title }),
             content: textSlice(source.content, 0, 600).content,
           },
-          sent: [root],
-          basis,
+          sent: [root], basis,
         });
       }
     }
@@ -401,12 +342,8 @@ async function collectRecall(
   if (!wantsMemory && !wantsPreferences) return finalize();
 
   const { rows } = await listScopedMemoryIds(
-    tx,
-    wantsPreferences ? learnerPreferenceType : null,
-    wantsMemory ? memoryAssertionType : null,
-    JSON.stringify(scope.preference),
-    JSON.stringify([...matched.values()].map(({ link }) => link)),
-    wantsKeypoints,
+    tx, wantsPreferences ? learnerPreferenceType : null, wantsMemory ? memoryAssertionType : null,
+    JSON.stringify(scope.preference), JSON.stringify([...matched.values()].map(({ link }) => link)), wantsKeypoints,
   );
   for (const { id, type } of rows) {
     const fact = await readAvailable(() =>
@@ -446,16 +383,11 @@ async function collectRecall(
         tx,
         originals.map(item => ({ id: item.fact.ref.id, rev: item.fact.ref.rev }) as { id: FactId; rev: FactSnapshot['ref']['rev'] }),
       )
-    ).map(r => ({
-      fact_id: r.id,
-      author: r.author,
-      tick: r.tick,
-    }));
+    ).map(r => ({ fact_id: r.id, author: r.author, tick: r.tick }));
     const value = workbookRecallValue(fact, memory, originals, provenance);
     if (value) {
       add('memory', {
-        value,
-        sent: [witness(fact), ...originals.map(i => i.witness)],
+        value, sent: [witness(fact), ...originals.map(i => i.witness)],
         basis: [...link.basis, ...originals.flatMap(i => i.basis)],
         ...(memory.scope.validUntil ? { expiresAt: memory.scope.validUntil } : {}),
       });
@@ -465,20 +397,10 @@ async function collectRecall(
 }
 
 export async function readMemoryGateway(options: {
-  db: Db;
-  owner: { kind: 'session' | 'derivation'; id: string; step: string };
-  scope: MemoryScope;
-  intent: MemoryIntent;
-  maxBytes: number;
-  expand?: RegionPage;
-  maySend: WorkspaceSourceRecipient;
-  authorize: (tx: ReadTransaction) => Promise<void>;
-  ownTurn?: string;
-  query?: string;
-  beliefTools?: boolean;
-  scene?: 'companion_turn' | 'classroom_prep';
-  retrievalQuery?: string;
-  retrievalAnchors?: readonly string[];
+  db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: MemoryScope; intent: MemoryIntent;
+  maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
+  ownTurn?: string; query?: string; beliefTools?: boolean; scene?: 'companion_turn' | 'classroom_prep';
+  retrievalQuery?: string; retrievalAnchors?: readonly string[];
 }) {
   const { db, owner, scope, intent, maxBytes, expand, maySend, authorize, ownTurn, query } = options;
   const regions = recallRegions(intent, maxBytes, expand);
@@ -486,18 +408,12 @@ export async function readMemoryGateway(options: {
   const automatic = !expand && intent === 'tutoring';
   const collect = async (tx: ReadTransaction) => {
     const collected = await collectRecall(
-      tx,
-      scope,
-      new Date().toISOString(),
-      regions,
-      maySend,
+      tx, scope, new Date().toISOString(), regions, maySend,
       {
-        management: intent === 'management',
-        ...queryOpts,
+        management: intent === 'management', ...queryOpts,
         ...(automatic
           ? {
-              retrieval: options.scene ?? 'companion_turn',
-              retrievalQuery: options.retrievalQuery ?? '',
+              retrieval: options.scene ?? 'companion_turn', retrievalQuery: options.retrievalQuery ?? '',
               retrievalAnchors: options.retrievalAnchors ?? [],
             }
           : {}),
@@ -505,31 +421,17 @@ export async function readMemoryGateway(options: {
       automatic,
     );
     return recallPacket(
-      intent,
-      regions,
-      collected.results,
-      automatic ? Math.min(3200, maxBytes) : maxBytes,
-      text => createHash('sha256').update(text).digest('hex'),
-      expand,
-      collected.omissions,
-      automatic,
+      intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
+      text => createHash('sha256').update(text).digest('hex'), expand, collected.omissions, automatic,
     );
   };
   let recall: Awaited<ReturnType<typeof collect>> | undefined;
   const receipt = await recordLocalRead(
     db,
     {
-      learner: studioLearner,
-      ownerKind: owner.kind,
-      ownerId: owner.id,
-      stepKey: owner.step,
-      label: 'local:learning-memory',
+      learner: studioLearner, ownerKind: owner.kind, ownerId: owner.id, stepKey: owner.step, label: 'local:learning-memory',
       input: {
-        purpose,
-        intent,
-        maxBytes,
-        scope,
-        ...queryOpts,
+        purpose, intent, maxBytes, scope, ...queryOpts,
         ...(options.scene ? { scene: options.scene, anchors: options.retrievalAnchors ?? [] } : {}),
         ...(expand ? { expand } : {}),
       },

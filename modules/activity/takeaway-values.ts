@@ -1,6 +1,8 @@
 import { commandId, factId, type CommandId, type FactId, type Tick } from '@mangekyo/kernel';
 import { helpRef, type HelpRef } from './help-exposure-values.ts';
-import { isPositiveRevision, isTick, ITEM_ID_PATTERN, optionalRecord, patternParser, REQUEST_ID_PATTERN, textValue, tryOr } from './validation.ts';
+import {
+  isPositiveRevision, isTick, ITEM_ID_PATTERN, optionalRecord, patternParser, REQUEST_ID_PATTERN, textValue, tryOr, utcTimestamp,
+} from './validation.ts';
 import { object } from './values.ts';
 
 export const saveOwnWordsTakeawayCommand = 'activity.saveOwnWordsTakeaway';
@@ -9,7 +11,8 @@ export const ownWordsClaimType = 'activity.ownWordsTakeaway';
 const takeawayTextLimit = 60;
 
 type OwnWordsTakeawayBinding = {
-  readonly paperId: FactId; readonly attempt: HelpRef; readonly itemId: string; readonly requestId: string; readonly text: string;
+  readonly paperId: FactId; readonly attempt: HelpRef; readonly itemId: string;
+  readonly requestId: string; readonly text: string; readonly savedAt?: string;
 };
 export type OwnWordsConceptWitness = { readonly id: FactId; readonly rev: number; readonly accessEpoch: Tick };
 
@@ -28,7 +31,11 @@ function conceptWitness(value: unknown): OwnWordsConceptWitness {
 
 function ownWordsTakeawayBinding(input: unknown): OwnWordsTakeawayBinding {
   const row = object(input);
-  return { paperId: reqFactId(row.paperId), attempt: helpRef(row.attempt), itemId: itemId(row.itemId), requestId: requestId(row.requestId), text: text(row.text) };
+  const savedAt = row.savedAt === undefined ? undefined : utcTimestamp(row.savedAt, () => new Error('口诀保存时间无效。'), true);
+  return {
+    paperId: reqFactId(row.paperId), attempt: helpRef(row.attempt), itemId: itemId(row.itemId),
+    requestId: requestId(row.requestId), text: text(row.text), ...(savedAt ? { savedAt } : {}),
+  };
 }
 
 export function saveOwnWordsTakeawayInput(input: unknown) {
@@ -57,6 +64,7 @@ export function ownWordsClaim(
       basis: concept ? [{ id: concept.id, rev: concept.rev, accessEpoch: concept.accessEpoch }, attemptBasis] : [attemptBasis],
     },
     evidence_refs: [], supersedes: null, sticky: true as const, text: binding.text, valid_until: null,
+    ...(binding.savedAt ? { savedAt: binding.savedAt } : {}),
   };
 }
 
@@ -70,7 +78,8 @@ export function isOwnWordsClaim(
     const anchor = optionalRecord(scope.anchor);
     const objectId = scope.object === undefined || typeof scope.object === 'string' ? scope.object as string | undefined : undefined;
     if (scope.object !== undefined && objectId === undefined) return false;
-    return row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
+    const validSavedAt = row.savedAt === undefined || Boolean(utcTimestamp(row.savedAt, () => new Error('invalid'), true));
+    return validSavedAt && row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
       row.origin === 'learner' && row.action === 'remember' && row.sticky === true &&
       row.valid_until === null && typeof row.text === 'string' && row.text.trim() !== '' &&
       row.text.length <= takeawayTextLimit && Array.isArray(row.evidence_refs) &&

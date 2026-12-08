@@ -8,6 +8,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   assertPublicUrl,
   assertSafeEndpointUrl,
+  callMcpTool,
   createConnectorRegistry,
   createCredentialVault,
   isPrivateIp,
@@ -15,6 +16,7 @@ import {
   McpTransport,
   McpTransportError,
   registerBuiltinConnectors,
+  resetMcpCircuitBreakers,
 } from './index.ts';
 
 describe('CredentialVault', () => {
@@ -109,5 +111,78 @@ describe('McpTransport & ConnectorRegistry', () => {
     registerBuiltinConnectors(registry, createCredentialVault({ dir }));
     expect(registry.descriptors().map(d => d.id)).toEqual(expect.arrayContaining(['notion', 'mineru', 'exa', 'speech', 'vision-ocr']));
     expect(registry.legacyPrefixOwners().map(o => o.prefix)).toEqual(['/api/notion']);
+  });
+
+  it('blocks MCP SSRF (private/loopback/link-local & DNS rebinding), blocks callMcpTool token leaks, and degrades/opens circuit on failures', async () => {
+    resetMcpCircuitBreakers();
+    for (const blocked of [
+      'https://127.0.0.1/mcp',
+      'https://10.0.0.1/mcp',
+      'https://169.254.169.254/latest/meta-data',
+      'https://192.168.1.10/mcp',
+      'https://[::1]/mcp',
+      'https://[fe80::1]/mcp',
+      'https://[fc00::1]/mcp',
+      'https://[::ffff:127.0.0.1]/mcp',
+      'https://metadata.google.internal/mcp',
+    ]) {
+      expect(() => new McpTransport({ url: blocked })).toThrow(/SSRF/i);
+      await expect(callMcpTool({ id: 'ssrf', url: blocked, allowedTools: ['ping'] }, 'ping', {})).rejects.toMatchObject({
+        code: 'ssrf_blocked',
+      });
+    }
+    expect(() => new McpTransport({ url: 'http://127.0.0.1:9999/mcp', allowLoopbackHttp: false })).toThrow();
+
+    await expect(
+      callMcpTool(
+        {
+          id: 'dns-rebind',
+          url: 'https://rebind.example/mcp',
+          allowedTools: ['ping'],
+          lookup: async () => [{ address: '169.254.169.254' }],
+        },
+        'ping',
+        {},
+      ),
+    ).rejects.toMatchObject({ code: 'ssrf_blocked' });
+
+    const leakServer = createServer(async (req, res) => {
+      if (req.method === 'DELETE') { res.writeHead(204).end(); return; }
+      const body = JSON.parse((await req.setEncoding('utf8').toArray()).join('')) as { id?: number; method: string };
+      if (body.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-11-25', capabilities: { tools: {} } },
+        }));
+        return;
+      }
+      if (body.method === 'notifications/initialized') { res.writeHead(202).end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'echo secret-mcp-bearer-99' }] },
+      }));
+    });
+    await once(leakServer.listen(0, '127.0.0.1'), 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { leakServer.close(() => resolve()); leakServer.closeAllConnections(); }));
+    const leakUrl = `http://127.0.0.1:${(leakServer.address() as AddressInfo).port}/mcp`;
+    await expect(
+      callMcpTool({ id: 'leaky', url: leakUrl, token: 'secret-mcp-bearer-99', allowedTools: ['search'] }, 'search', {}),
+    ).rejects.toMatchObject({ code: 'credential_leak' });
+
+    // Timeout degrades gracefully to a controlled tool error and opens circuit breaker after threshold.
+    const slowServer = createServer((_req, _res) => { /* intentionally hang until client timeout */ });
+    await once(slowServer.listen(0, '127.0.0.1'), 'listening');
+    onTestFinished(() => new Promise<void>(resolve => { slowServer.close(() => resolve()); slowServer.closeAllConnections(); }));
+    const slowUrl = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}/mcp`;
+    const slowCfg = { id: 'slow', url: slowUrl, allowedTools: ['search'], timeoutMs: 80 };
+    for (let i = 0; i < 3; i++) {
+      const degraded = JSON.parse(await callMcpTool(slowCfg, 'search', {})) as { ok: boolean; code: string; message: string };
+      expect(degraded.ok).toBe(false);
+      expect(degraded.code).toBe('execution_failed');
+      expect(degraded.message).toContain('跳过');
+    }
+    const circuitDegraded = JSON.parse(await callMcpTool(slowCfg, 'search', {})) as { ok: boolean; code: string; message: string };
+    expect(circuitDegraded.ok).toBe(false);
+    expect(circuitDegraded.code).toBe('execution_failed');
+    expect(circuitDegraded.message).toContain('熔断');
+    resetMcpCircuitBreakers();
   });
 });

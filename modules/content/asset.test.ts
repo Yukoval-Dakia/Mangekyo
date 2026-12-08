@@ -139,14 +139,21 @@ describe('Wave A-2 content contracts, KLI profile, prerequisite DAG and traversa
   it('skips non-fitting neighbors without masking siblings and truncates only at graphLimit', async () => {
     const mkNode = (nid: FactId) => ({ sourceRef: { fact: { id: nid, rev: 1 } } }), [r, bad, good, leaf] = [id('50'), id('51'), id('52'), id('53')];
     const mkHit = (eid: string, f: FactId, t: FactId) => ({ value: { id: eid, from: mkNode(f).sourceRef, to: mkNode(t).sourceRef }, from: mkNode(f), to: mkNode(t), opened: [[snap(t, {})]] as const });
-    const edgeMap = new Map([['e-bad', mkHit('e-bad', r, bad)], ['e-good', mkHit('e-good', r, good)], ['e-loop', mkHit('e-loop', good, bad)], ['e-leaf', mkHit('e-leaf', good, leaf)]]), tracked: string[] = [];
-    const res = await traverseKnowledgeGraph({ hops: 2, direction: 'outbound' }, mkNode(r), snap(r, {}), {
-      candidates: async eps => eps.some(e => e.id === r) ? ['e-bad', 'e-good'] : ['e-loop', 'e-leaf'], open: async eid => edgeMap.get(eid),
-      select: (src, _f, hop) => hop > 0 ? src.sourceRef.fact.id : undefined, track: ([item]) => tracked.push(item.ref.id), fits: (_edge, nid) => nid !== bad });
+    const edgeMap = new Map([['e-bad', mkHit('e-bad', r, bad)], ['e-good', mkHit('e-good', r, good)], ['e-loop', mkHit('e-loop', good, bad)], ['e-leaf', mkHit('e-leaf', good, leaf)]]);
+    const res = await traverseKnowledgeGraph({ hops: 2, direction: 'outbound' }, mkNode(r), snap(r, {}),
+      async function* (eps, seen) {
+        for (const eid of eps.some(e => e.id === r) ? ['e-bad', 'e-good'] : ['e-loop', 'e-leaf']) {
+          if (!seen.has(eid)) { const hit = edgeMap.get(eid); if (hit) yield hit; }
+        }
+      },
+      (src, _f, hop) => hop > 0 ? (src.sourceRef.fact.id === bad ? { kind: 'prune' } : { kind: 'accept', value: src.sourceRef.fact.id }) : undefined,
+    );
+    const tracked = res.witnesses.map(([item]) => item.ref.id);
     const many = Array.from({ length: 65 }, (_, i) => id(String(i + 10).padStart(2, '0')));
-    const capped = await traverseKnowledgeGraph({ hops: 1, direction: 'outbound' }, mkNode(r), snap(r, {}), {
-      candidates: async () => many.map((_, i) => `m-${i}`), open: async eid => mkHit(eid, r, many[Number(eid.slice(2))]!),
-      select: (src, _f, hop) => hop > 0 ? src.sourceRef.fact.id : undefined, track: () => {} });
+    const capped = await traverseKnowledgeGraph({ hops: 1, direction: 'outbound' }, mkNode(r), snap(r, {}),
+      async function* () { for (let i = 0; i < many.length; i++) yield mkHit(`m-${i}`, r, many[i]!); },
+      (src, _f, hop) => hop > 0 ? { kind: 'accept', value: src.sourceRef.fact.id } : undefined,
+    );
     expect([res.truncated, res.results, res.edges.map(e => e.id), tracked.includes(bad), capped.truncated, capped.edges.length]).toEqual([false, [good, leaf], ['e-good', 'e-leaf'], false, true, 64]);
   });
 });

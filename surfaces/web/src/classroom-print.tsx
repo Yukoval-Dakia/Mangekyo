@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { api, isCarePauseTurn, type Session } from './api';
 import { roomApi, roomPath, type Classroom } from './classroom-contract';
+import MathText from './math-text';
 import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
-import { TurnArtifacts } from './presentation/TurnArtifact';
+import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { Banner, Button, LoadingIndicator } from './ui';
 
 type Sheet = { room: Classroom; history: MountedSession };
@@ -37,14 +38,16 @@ const isCarePauseSheet = (value?: Sheet) =>
 
 function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?: boolean }) {
   if (isCarePauseSheet(value)) {
-    return <article className="print-paper classroom-paper" role="status"><h1>安全支持</h1><p>当前课堂包含安全支持对话，已暂停生成学习打印版。</p></article>;
+    return (
+      <article className="print-paper classroom-paper" role="status"><h1>安全支持</h1><p>当前课堂包含安全支持对话，已暂停生成学习打印版。</p></article>
+    );
   }
   const { room, history } = value;
   const hasHandout = Boolean(room.handout?.blocks.length);
   const blocks = hasHandout
-    ? (presentedOnly ? room.handout!.blocks.filter(b => b.status === 'presented' || b.status === 'answered') : room.handout!.blocks)
+    ? presentedOnly ? room.handout!.blocks.filter(b => b.status === 'presented' || b.status === 'answered') : room.handout!.blocks
     : [];
-  const steps = hasHandout ? [] : (presentedOnly ? room.steps.filter(s => s.status !== 'pending') : room.steps);
+  const steps = hasHandout ? [] : presentedOnly ? room.steps.filter(s => s.status !== 'pending') : room.steps;
 
   return (
     <article className="print-paper classroom-paper">
@@ -62,12 +65,28 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
             {block.kind === 'question' && (
               <>
                 <Message text={block.snapshot.prompt} />
-                {block.answerState && <p>我的作答：{block.answerState.answer}</p>}
-                {block.answerState?.expected && <p>参考答案：{block.answerState.expected}</p>}
+                {Boolean(block.snapshot.choices?.length) && (
+                      <ul className="classroom-print-choices" aria-label="题目选项">
+                        {block.snapshot.choices!.map((choice, idx) => (
+                          <li key={`${block.id}-choice-${idx}`}>
+                            <MathText text={choice} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {block.answerState && <p>我的作答：{block.answerState.answer}</p>}
+                {block.answerState?.expected && (
+                      <div className="classroom-print-expected">
+                        <strong>参考答案：</strong>
+                        <MathText text={block.answerState.expected} />
+                      </div>
+                    )}
                 {block.answerState?.explanation && <Message text={block.answerState.explanation} />}
               </>
             )}
-            {block.kind === 'artifact' && <p>{typeof block.view.fallback === 'string' ? block.view.fallback : '交互图解（打印回退）'}</p>}
+            {block.kind === 'artifact' && (
+                  <p>{typeof block.view.fallback === 'string' ? block.view.fallback : '交互图解（打印回退）'}</p>
+                )}
           </li>
         )) : steps.map(step => {
           const active = step.status !== 'pending' && Boolean(step.turnId);
@@ -77,8 +96,7 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
             <li key={step.id}>
               <h2>{step.title}</h2>
               {step.status !== 'presented' && <p className="classroom-paper-status">{STEP_STATUS[step.status]}</p>}
-              {turn?.message && <Message text={turn.message} />}
-              <TurnArtifacts mounts={mounts} live={false} />
+              {(turn?.message || mounts.length > 0) && <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />}
             </li>
           );
         })}
@@ -87,7 +105,7 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
   );
 }
 
-export function ClassroomPrint({ id, preview }: { id: string; preview: boolean }) {
+export function ClassroomPrint({ id, preview, extraActions }: { id: string; preview: boolean; extraActions?: ReactNode | undefined }) {
   const [screen, setScreen] = useState<Sheet>();
   const [paper, setPaper] = useState<Sheet>();
   const [error, setError] = useState(false);
@@ -171,7 +189,7 @@ export function ClassroomPrint({ id, preview }: { id: string; preview: boolean }
       {preview && (
         <section className="classroom-screen">
           <div className="classroom-print-bar">
-            <Button variant="tonal" href={roomPath(id)}>返回原课堂</Button>
+            <Button variant="tonal" size="sm" href={roomPath(id)}>返回原课堂</Button>
             <div className="classroom-print-actions">
               {!screenCarePause && hasPending && (
                 <label className="classroom-print-filter">
@@ -179,12 +197,19 @@ export function ClassroomPrint({ id, preview }: { id: string; preview: boolean }
                   <span>仅打印已学步骤</span>
                 </label>
               )}
-              {!screenCarePause && <Button variant="filled" disabled={!screen} onClick={() => window.print()}>打印或存为 PDF</Button>}
+              {extraActions}
+              {!screenCarePause && (
+                <Button variant="filled" size="sm" disabled={!screen} onClick={() => window.print()}>打印或存为 PDF</Button>
+              )}
             </div>
           </div>
-          {screen ? <Paper value={screen} presentedOnly={presentedOnly} /> : error ? (
+          {screen ? (
+            <Paper value={screen} presentedOnly={presentedOnly} />
+          ) : error ? (
             <Banner tone="danger">当前无法读取可打印的课堂。</Banner>
-          ) : <LoadingIndicator label="正在准备打印讲义…" />}
+          ) : (
+            <LoadingIndicator label="正在准备打印讲义…" />
+          )}
         </section>
       )}
       <div className="classroom-print-output">

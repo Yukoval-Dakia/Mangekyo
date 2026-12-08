@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { cosineSimilarity, lexicalNgramDice, rankRetrieval, type RankingCandidate } from './ranking.ts';
+import { computeRowStochasticPpr, deriveCognitivePprWeights } from './retrieval-graph.ts';
 
 const now = Date.UTC(2026, 11, 2);
 const candidate = (id: string, concept: string): RankingCandidate => ({
@@ -37,4 +38,35 @@ it('differentiates half-lives, applies ACT-R lastUsedAt boost, and relaxes singl
   expect(ranked.find(e => e.candidate.id === 'a-used')!.score).toBeGreaterThan(ranked.find(e => e.candidate.id === 'a-old')!.score);
   const focus = rankRetrieval({ R1: Array.from({ length: 5 }, (_, i) => candidate(`f-${i}`, 'chain')), R2: [], R3: [], R4: [] }, true, now, 6, { singleConceptFocus: true });
   expect(focus).toHaveLength(4);
+});
+
+it('MAN-50: 15-step cognitive PPR consumes cognitiveWeights in transitions while preserving row-stochasticity', () => {
+  const weights = deriveCognitivePprWeights([
+    {
+      kind: 'value',
+      value: {
+        method_version: 'cognition@6.1',
+        beliefs_v2: [
+          { kc_id: 'solid', state: 'observed', probability: 0.94, r_now: 0.92, control_state: { cramming_risk: false, exam_urgency: 0 } },
+          {
+            kc_id: 'fragile', state: 'observed', probability: 0.35, r_now: 0.28,
+            control_state: { cramming_risk: true, exam_urgency: 0.7 },
+          },
+        ],
+      },
+    },
+  ]);
+  expect(weights.get('fragile')!).toBeGreaterThan(weights.get('solid')! * 3);
+  const edges = [
+    { from: 'anchor', to: 'solid', kind: 'encompasses' },
+    { from: 'anchor', to: 'fragile', kind: 'encompasses' },
+  ];
+  const uniform = computeRowStochasticPpr(['anchor', 'solid', 'fragile'], edges, ['anchor']);
+  expect(uniform.scores.get('solid')).toBeCloseTo(uniform.scores.get('fragile')!, 8);
+
+  const weighted = computeRowStochasticPpr(['anchor', 'solid', 'fragile'], edges, ['anchor'], { cognitiveWeights: weights });
+  expect(weighted.steps).toBe(15);
+  expect(weighted.maxRowSumError).toBeLessThan(1e-12);
+  expect(weighted.massSum).toBeCloseTo(1, 9);
+  expect(weighted.scores.get('fragile')!).toBeGreaterThan(weighted.scores.get('solid')! * 2.5);
 });

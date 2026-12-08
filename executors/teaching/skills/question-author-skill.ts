@@ -1,10 +1,6 @@
 import { cleanBody, cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import {
-  AuthoringError,
-  mapTeachingErrorToAuthoringError,
-  runBackgroundSkill,
-  type AuthoringUsage,
-  type BackgroundSkillOptions,
+  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill, type AuthoringUsage, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/kernel';
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
@@ -20,79 +16,43 @@ export type QuestionDifficulty = 'foundation' | 'standard' | 'challenge';
 export type AuthoredQuestionVariantRelation = 'single_condition' | 'representation_transfer' | 'numbers_only' | 'confusable';
 export type AuthoredQuestionSpoilsNext = 'none' | 'former' | 'latter' | 'unknown';
 export type AuthoredQuestionVariant = {
-  readonly relation: AuthoredQuestionVariantRelation;
-  readonly preserved: readonly string[];
-  readonly changed: readonly string[];
-  readonly spoilsNext: AuthoredQuestionSpoilsNext;
+  readonly relation: AuthoredQuestionVariantRelation; readonly preserved: readonly string[];
+  readonly changed: readonly string[]; readonly spoilsNext: AuthoredQuestionSpoilsNext;
 };
 export type AuthoredQuestionDiscriminator = {
-  readonly term: string;
-  readonly scope: string;
-  readonly change: string;
-  readonly before: string;
-  readonly after: readonly [string, string];
+  readonly term: string; readonly scope: string; readonly change: string;
+  readonly before: string; readonly after: readonly [string, string];
 };
 export type AuthoredQuestionPart = {
-  readonly label: string;
-  readonly prompt: string;
-  readonly answer: string;
-  readonly rubric?: string | readonly string[];
-  readonly explanation?: string;
-  readonly hints?: AuthoredQuestionDraft['hints'];
-  readonly conceptIds?: readonly string[];
-  readonly pythonCheck?: string;
-  readonly variant?: AuthoredQuestionVariant;
+  readonly label: string; readonly prompt: string; readonly answer: string;
+  readonly rubric?: string | readonly string[]; readonly explanation?: string;
+  readonly hints?: AuthoredQuestionDraft['hints']; readonly conceptIds?: readonly string[];
+  readonly pythonCheck?: string; readonly variant?: AuthoredQuestionVariant;
 };
 export type AuthoredQuestionDraft = {
-  readonly mode: QuestionAuthorMode;
-  readonly title: string;
-  readonly prompt: string;
-  readonly answer: string;
-  readonly explanation: string;
-  readonly rubric: readonly string[];
-  readonly hints: readonly [string, string, string];
-  readonly difficulty: QuestionDifficulty;
-  readonly conceptIds: readonly string[];
-  readonly sourceIds: readonly string[];
-  readonly sourceQuestionId?: string;
-  readonly errorStage?: string;
-  readonly mistakeReason?: string;
-  readonly variantRationale?: string;
-  readonly variant?: AuthoredQuestionVariant;
-  readonly discriminator?: AuthoredQuestionDiscriminator;
-  readonly pythonCheck?: string;
-  readonly format?: 'text' | 'interactive';
-  readonly interaction?: InteractiveArtifactV1;
-  readonly response_schema?: readonly Record<string, unknown>[];
-  readonly assessment_contract?: readonly Record<string, unknown>[];
-  readonly parts?: readonly AuthoredQuestionPart[];
-  readonly verification: AuthoredQuestionVerification;
+  readonly mode: QuestionAuthorMode; readonly title: string; readonly prompt: string; readonly answer: string;
+  readonly explanation: string; readonly rubric: readonly string[]; readonly hints: readonly [string, string, string];
+  readonly difficulty: QuestionDifficulty; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[];
+  readonly sourceQuestionId?: string; readonly errorStage?: string; readonly mistakeReason?: string;
+  readonly variantRationale?: string; readonly variant?: AuthoredQuestionVariant; readonly discriminator?: AuthoredQuestionDiscriminator;
+  readonly pythonCheck?: string; readonly format?: 'text' | 'interactive'; readonly interaction?: InteractiveArtifactV1;
+  readonly response_schema?: readonly Record<string, unknown>[]; readonly assessment_contract?: readonly Record<string, unknown>[];
+  readonly parts?: readonly AuthoredQuestionPart[]; readonly verification: AuthoredQuestionVerification;
 };
 export type QuestionAuthorOptions = BackgroundSkillOptions & {
-  readonly mode: QuestionAuthorMode;
-  readonly count?: number;
-  readonly format?: QuestionAuthorFormat;
-  readonly verify?: boolean;
-  readonly pythonVerifier?: PythonCheckVerifier;
+  readonly mode: QuestionAuthorMode; readonly count?: number; readonly format?: QuestionAuthorFormat;
+  readonly verify?: boolean; readonly pythonVerifier?: PythonCheckVerifier;
   readonly validateInteraction?: (artifact: unknown) => { readonly ok: true } | { readonly ok: false; readonly error: string };
 };
 export type QuestionAuthorResult = { readonly questions: readonly AuthoredQuestionDraft[]; readonly usage: AuthoringUsage };
 
 type SanitizedQuestionCandidate = Omit<AuthoredQuestionDraft, 'verification'>;
 type AuthorTaskInput = {
-  readonly context: ConceptAuthoringContext;
-  readonly mode: QuestionAuthorMode;
-  readonly count: number;
-  readonly format: QuestionAuthorFormat;
-  readonly validateInteraction?: QuestionAuthorOptions['validateInteraction'];
+  readonly context: ConceptAuthoringContext; readonly mode: QuestionAuthorMode; readonly count: number;
+  readonly format: QuestionAuthorFormat; readonly validateInteraction?: QuestionAuthorOptions['validateInteraction'];
 };
 
-const variantRelations = new Set<AuthoredQuestionVariantRelation>([
-  'single_condition',
-  'representation_transfer',
-  'numbers_only',
-  'confusable',
-]);
+const variantRelations = new Set<AuthoredQuestionVariantRelation>(['single_condition', 'representation_transfer', 'numbers_only', 'confusable']);
 const spoilsNextValues = new Set<AuthoredQuestionSpoilsNext>(['none', 'former', 'latter', 'unknown']);
 const normalizedPrompt = (v: string) => cleanBody(v, 8_000);
 const interactiveInstructions = [

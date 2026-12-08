@@ -9,6 +9,13 @@ const VAULT_VERSION = 0x01, IV_BYTES = 12, TAG_BYTES = 16, KEY_BYTES = 32, HEADE
 const ticketPattern = /^write\.lock\.([1-9]\d*)\.[a-f0-9-]+$/;
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 const isExists = (error: unknown): boolean => (error as NodeJS.ErrnoException | null)?.code === 'EEXIST';
+function unlinkQuiet(filePath: string): void {
+  try { unlinkSync(filePath); } catch (error) { if (!isMissing(error)) throw error; }
+}
+function writePrivateFile(filePath: string, data: Buffer | string): void {
+  writeFileSync(filePath, data, { mode: 0o600, flag: 'wx', flush: true });
+  try { chmodSync(filePath, 0o600); } catch { /* non-POSIX */ }
+}
 
 function processGone(pid: number): boolean {
   try { process.kill(pid, 0); return false; }
@@ -56,9 +63,8 @@ export async function withVaultLock<T>(
     }
     return await run();
   } finally {
-    for (const file of [draft, lockPath]) {
-      try { unlinkSync(file); } catch (error) { if (!isMissing(error)) throw error; }
-    }
+    unlinkQuiet(draft);
+    unlinkQuiet(lockPath);
   }
 }
 
@@ -116,8 +122,7 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const fresh = randomBytes(KEY_BYTES);
       try {
-        writeFileSync(keyFile, fresh, { mode: 0o600, flag: 'wx', flush: true });
-        try { chmodSync(keyFile, 0o600); } catch { /* non-POSIX */ }
+        writePrivateFile(keyFile, fresh);
         return fresh;
       } catch (writeErr) {
         if (isExists(writeErr)) return readKeyFile();
@@ -135,7 +140,8 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
     const decipher = createDecipheriv('aes-256-gcm', key, sealed.subarray(1, 1 + IV_BYTES));
     decipher.setAAD(aadFor(namespace, aadScope));
     decipher.setAuthTag(sealed.subarray(1 + IV_BYTES, HEADER_BYTES));
-    const parsed: unknown = JSON.parse(Buffer.concat([decipher.update(sealed.subarray(HEADER_BYTES)), decipher.final()]).toString('utf8'));
+    const plain = Buffer.concat([decipher.update(sealed.subarray(HEADER_BYTES)), decipher.final()]).toString('utf8');
+    const parsed: unknown = JSON.parse(plain);
     if (!isRecord(parsed)) throw new Error('Invalid vault payload');
     return parsed as T;
   }
@@ -149,28 +155,19 @@ export function createCredentialVault(options: { readonly dir?: string; readonly
     const packet = Buffer.concat([Buffer.from([VAULT_VERSION]), iv, cipher.getAuthTag(), encrypted]);
     const target = fileFor(namespace), temporary = `${target}.${randomBytes(12).toString('base64url')}`;
     try {
-      writeFileSync(temporary, packet, { mode: 0o600, flag: 'wx', flush: true });
-      try { chmodSync(temporary, 0o600); } catch { /* non-POSIX */ }
+      writePrivateFile(temporary, packet);
       renameSync(temporary, target);
-    } finally {
-      try { unlinkSync(temporary); } catch (error) { if (!isMissing(error)) throw error; }
-    }
+    } finally { unlinkQuiet(temporary); }
   }
 
-  function deleteSync(namespace: string): void {
-    try { unlinkSync(fileFor(namespace)); } catch (error) { if (!isMissing(error)) throw error; }
-  }
+  const deleteSync = (namespace: string): void => unlinkQuiet(fileFor(namespace));
 
   function resolveSecretSync(namespace: string, field: string, envFallbacks: readonly string[] = [], aadScope?: string): string | undefined {
     try {
       const val = getSync<Record<string, unknown>>(namespace, aadScope)?.[field];
       if (typeof val === 'string' && val.trim()) return val.trim();
     } catch { /* fall through to env fallback */ }
-    for (const envName of envFallbacks) {
-      const value = process.env[envName]?.trim();
-      if (value) return value;
-    }
-    return undefined;
+    return envFallbacks.map(name => process.env[name]?.trim()).find(Boolean);
   }
 
   return {

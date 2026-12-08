@@ -108,7 +108,7 @@ export function projectQuietMasteryMirror(input: {
     card: {
       id: `mirror:${best.past.conceptId}:${best.past.workRefId}:${best.present.workRefId}`,
       conceptId: best.past.conceptId,
-      conceptTitle: sanitizeText(best.past.conceptTitle),
+      conceptTitle: sanitizeText(best.past.conceptTitle) || best.past.conceptId,
       generatedAt: input.nowIso,
       weeksAgo,
       past: {

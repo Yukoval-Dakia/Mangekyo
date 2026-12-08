@@ -47,8 +47,10 @@ export const testNotionEndpoint = (): string | undefined => {
 };
 
 const resource = () => testNotionEndpoint() ?? officialNotionEndpoint;
-const mcpDir = (vault?: CredentialVault) => testNotionEndpoint() ? process.env.MANGEKYO_NOTION_TEST_DIR! : (vault?.dir ?? createCredentialVault().dir);
-const mcpVault = (vault?: CredentialVault) => testNotionEndpoint() ? createCredentialVault({ dir: process.env.MANGEKYO_NOTION_TEST_DIR! }) : (vault ?? createCredentialVault());
+const mcpVault = (vault?: CredentialVault) =>
+  testNotionEndpoint() ? createCredentialVault({ dir: process.env.MANGEKYO_NOTION_TEST_DIR! }) : (vault ?? createCredentialVault());
+const mcpDir = (vault?: CredentialVault) =>
+  testNotionEndpoint() ? process.env.MANGEKYO_NOTION_TEST_DIR! : mcpVault(vault).dir;
 const restLegacyPath = () => process.env.MANGEKYO_NOTION_OAUTH_FILE || join(homedir(), '.config', 'mangekyo', 'notion-oauth.json');
 const restVault = (vault?: CredentialVault) =>
   process.env.MANGEKYO_NOTION_OAUTH_FILE
@@ -67,20 +69,11 @@ function readLegacyMcpGrant(): McpStore | null {
   } catch { return null; }
 }
 
-function readMcpStore(vault?: CredentialVault): McpStore {
-  const v = mcpVault(vault);
-  const stored = v.getSync<McpStore>(MCP_NAMESPACE, resource());
-  if (stored) return stored;
-  return readLegacyMcpGrant() ?? {};
-}
-
-function writeMcpStore(store: McpStore, vault?: CredentialVault): void {
-  mcpVault(vault).setSync(MCP_NAMESPACE, store, resource());
-}
-
-function exclusiveMcp<T>(run: () => Promise<T>, vault?: CredentialVault): Promise<T> {
-  return withVaultLock(mcpDir(vault), () => new NotionOAuthError('Notion 授权正在更新，请重试。', 503, 'notion_oauth_locked'), run);
-}
+const readMcpStore = (vault?: CredentialVault): McpStore =>
+  mcpVault(vault).getSync<McpStore>(MCP_NAMESPACE, resource()) ?? readLegacyMcpGrant() ?? {};
+const writeMcpStore = (store: McpStore, vault?: CredentialVault): void => mcpVault(vault).setSync(MCP_NAMESPACE, store, resource());
+const exclusiveMcp = <T>(run: () => Promise<T>, vault?: CredentialVault): Promise<T> =>
+  withVaultLock(mcpDir(vault), () => new NotionOAuthError('Notion 授权正在更新，请重试。', 503, 'notion_oauth_locked'), run);
 
 function sameOrigin(value: unknown, origin: string) {
   const url = new URL(text(value));
@@ -88,15 +81,16 @@ function sameOrigin(value: unknown, origin: string) {
   return url.href;
 }
 
-async function exchange(url: string, body?: URLSearchParams | Fields) {
-  const headers = new Headers({ accept: 'application/json', 'user-agent': 'Mangekyo-Notion-MCP/1.0' });
+async function exchange(url: string, body?: URLSearchParams | Fields, extraHeaders?: Record<string, string>) {
+  const headers = new Headers({ accept: 'application/json', 'user-agent': 'Mangekyo-Notion-MCP/1.0', ...extraHeaders });
   if (body) headers.set('content-type', body instanceof URLSearchParams ? 'application/x-www-form-urlencoded' : 'application/json');
   const response = await fetch(url, {
     redirect: 'error', signal: AbortSignal.timeout(8_000), headers,
     ...(body ? { method: 'POST', body: body instanceof URLSearchParams ? body : JSON.stringify(body) } : {}),
   });
   const raw = await readBoundedText(response, 64 * 1024, () => new Error('Notion OAuth 响应超过上限。'));
-  return { ok: response.ok, data: fields(raw && response.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : null) };
+  const json = raw && response.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : null;
+  return { ok: response.ok, status: response.status, data: fields(json) };
 }
 
 async function discover(): Promise<Server> {
@@ -147,23 +141,18 @@ function callbackUrl(host: string | undefined, path = '/api/notion/oauth/callbac
 }
 
 function parseTokens(data: Fields, id: string, prior?: Grant): Grant {
-  const access = text(data.access_token);
-  const refresh = text(data.refresh_token) || prior?.refresh;
-  const lifetime = data.expires_in;
+  const access = text(data.access_token), refresh = text(data.refresh_token) || prior?.refresh, lifetime = data.expires_in;
   if (!/^[\x21-\x7e]+$/.test(access) || text(data.token_type).toLowerCase() !== 'bearer' ||
       (data.refresh_token !== undefined && !text(data.refresh_token)) ||
       (lifetime !== undefined && (typeof lifetime !== 'number' || !Number.isSafeInteger(lifetime) || lifetime <= 0 || lifetime > 31_536_000))) {
     throw new Error('Notion 返回了无效的令牌响应。');
   }
   const workspaceName = prior?.workspaceName ?? text(data.workspace_name, 256);
-  const workspaceId = prior?.workspaceId ?? text(data.workspace_id, 128);
-  const issued = Date.now();
+  const workspaceId = prior?.workspaceId ?? text(data.workspace_id, 128), issued = Date.now();
   return {
-    id, access, issued,
-    ...(refresh ? { refresh } : {}),
+    id, access, issued, ...(refresh ? { refresh } : {}),
     ...(lifetime === undefined ? {} : { expires: issued + lifetime * 1000 }),
-    ...(workspaceName ? { workspaceName } : {}),
-    ...(workspaceId ? { workspaceId } : {}),
+    ...(workspaceName ? { workspaceName } : {}), ...(workspaceId ? { workspaceId } : {}),
   };
 }
 
@@ -320,19 +309,14 @@ function readRestStore(vault?: CredentialVault): StoredRest {
   catch { return {}; }
 }
 
-function writeRestStore(data: StoredRest, vault?: CredentialVault): void {
-  restVault(vault).setSync(REST_NAMESPACE, data);
-}
-
-function restClient(stored: StoredRest) {
-  return {
-    id: text(process.env.MANGEKYO_NOTION_OAUTH_CLIENT_ID, 256) || stored.clientId || '',
-    secret: text(process.env.MANGEKYO_NOTION_OAUTH_CLIENT_SECRET, 1024) || stored.clientSecret || '',
-    redirect: text(process.env.MANGEKYO_NOTION_REDIRECT_URI, 512) || stored.redirectUri || '',
-  };
-}
-
+const writeRestStore = (data: StoredRest, vault?: CredentialVault): void => restVault(vault).setSync(REST_NAMESPACE, data);
+const restClient = (stored: StoredRest) => ({
+  id: text(process.env.MANGEKYO_NOTION_OAUTH_CLIENT_ID, 256) || stored.clientId || '',
+  secret: text(process.env.MANGEKYO_NOTION_OAUTH_CLIENT_SECRET, 1024) || stored.clientSecret || '',
+  redirect: text(process.env.MANGEKYO_NOTION_REDIRECT_URI, 512) || stored.redirectUri || '',
+});
 const envRestToken = () => text(process.env.MANGEKYO_NOTION_TOKEN, 4096);
+const restOrigin = () => text(process.env.MANGEKYO_NOTION_OAUTH_ORIGIN, 256) || 'https://api.notion.com';
 export const legacyNotionAccessToken = (vault?: CredentialVault) => readRestStore(vault).accessToken || envRestToken() || undefined;
 
 function restRedirect(host = '127.0.0.1:4317', callbackPath = '/api/notion/oauth/callback') {
@@ -359,10 +343,11 @@ export function legacyNotionSaveConfig(input: Record<string, unknown>, host?: st
   let uri = prior.redirectUri;
   if (input.redirectUri !== undefined) {
     const raw = text(input.redirectUri, 512);
-    if (raw) {
+    if (!raw) uri = undefined;
+    else {
       try { uri = assertSafeEndpointUrl(raw, { allowLoopbackHttp: true, allowSearch: true }).href; }
       catch { throw new Error('回调地址须为 HTTPS（本机地址允许 HTTP）且不能含凭据。'); }
-    } else uri = undefined;
+    }
   }
   writeRestStore({ ...prior, clientId: id, clientSecret: secret, ...(uri ? { redirectUri: uri } : {}) }, vault);
   return legacyNotionStatus(host, vault);
@@ -375,13 +360,8 @@ export function legacyNotionStart(host?: string, vault?: CredentialVault, callba
   for (const [state, pending] of pendingRest) if (pending.expires <= now || pendingRest.size >= 32) pendingRest.delete(state);
   const state = randomBytes(24).toString('base64url');
   pendingRest.set(state, { redirectUri: uri, expires: now + 600_000 });
-  const origin = text(process.env.MANGEKYO_NOTION_OAUTH_ORIGIN, 256) || 'https://api.notion.com';
-  const url = new URL('/v1/oauth/authorize', origin);
-  url.searchParams.set('client_id', config.id);
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('owner', 'user');
-  url.searchParams.set('redirect_uri', uri);
-  url.searchParams.set('state', state);
+  const url = new URL('/v1/oauth/authorize', restOrigin());
+  url.search = new URLSearchParams({ client_id: config.id, response_type: 'code', owner: 'user', redirect_uri: uri, state }).toString();
   return { authorizeUrl: url.href, redirectUri: uri };
 }
 
@@ -391,19 +371,21 @@ export async function legacyNotionCallback(params: URLSearchParams, vault?: Cred
   const code = text(params.get('code'), 1024), state = text(params.get('state'), 256);
   const pending = pendingRest.get(state);
   pendingRest.delete(state);
-  if (!code || !pending || pending.expires <= Date.now()) return { ok: false as const, reason: 'Notion 授权会话已过期或无效，请重新点击登录。' };
+  if (!code || !pending || pending.expires <= Date.now()) {
+    return { ok: false as const, reason: 'Notion 授权会话已过期或无效，请重新点击登录。' };
+  }
   const { id, secret } = restClient(readRestStore(vault));
   if (!id || !secret) return { ok: false as const, reason: '缺少 Notion OAuth 应用凭据。' };
   try {
-    const response = await fetch(new URL('/v1/oauth/token', text(process.env.MANGEKYO_NOTION_OAUTH_ORIGIN, 256) || 'https://api.notion.com'), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8_000),
-      headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`, 'Content-Type': 'application/json', 'Notion-Version': '2026-03-11' },
-      body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: pending.redirectUri }),
-    });
-    const payload = fields(JSON.parse(await readBoundedText(response, 64 * 1024)));
+    const { ok, status, data: payload } = await exchange(
+      new URL('/v1/oauth/token', restOrigin()).href,
+      { grant_type: 'authorization_code', code, redirect_uri: pending.redirectUri },
+      { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`, 'Notion-Version': '2026-03-11' },
+    );
     const token = text(payload.access_token, 4096);
-    if (!response.ok || !token) {
-      return { ok: false as const, reason: `Notion 换取访问令牌失败：${text(payload.error_description, 200) || text(payload.error, 120) || response.status}` };
+    if (!ok || !token) {
+      const detail = text(payload.error_description, 200) || text(payload.error, 120) || status;
+      return { ok: false as const, reason: `Notion 换取访问令牌失败：${detail}` };
     }
     writeRestStore({
       ...readRestStore(vault), accessToken: token, workspaceId: text(payload.workspace_id, 128),

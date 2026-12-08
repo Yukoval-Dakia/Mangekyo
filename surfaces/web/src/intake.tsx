@@ -1,273 +1,190 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api, requestId, type Settings } from './api';
+import { ApiError, api, notifyAuthRequired, requestId, type Settings } from './api';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
 import { scrollToQuote } from './passage-anchor';
+import { navigateHref } from './shared/safe-navigation';
 import { formatFileSize } from './today-v2/shared';
 import { Banner, Disclosure } from './ui';
 import { copySourceLink, SelectionAskBar } from './ui/DeepWorkKit';
 import { PaperOverlayReview } from './workbook-v2/paper-overlay-review';
 import './intake.css';
 
-export type IntakeQuestionCard = {
-  readonly draftId: string;
-  readonly index: number;
-  readonly number: string;
-  readonly kind: 'single_choice' | 'multiple_choice' | 'fill_blank' | 'short_answer' | 'calculation' | 'proof' | 'code' | 'other';
-  readonly stem: string;
-  readonly options: readonly { readonly label: string; readonly text: string }[];
-  readonly diagramCropRef?: { readonly page: number };
-  readonly diagramDescription?: string;
-  readonly studentAnswer: {
-    readonly status: 'present' | 'unclear' | 'absent';
-    readonly text: string | null;
-    readonly note?: string;
-    readonly learnerCorrected?: true;
-  };
-  readonly redPenMark: {
-    readonly verdict: 'correct' | 'wrong' | 'partial' | 'none' | 'unclear';
-    readonly marks: readonly string[];
-    readonly correction: string | null;
-    readonly score: string | null;
-  };
-  readonly sharedMaterial?: { readonly id?: string; readonly title?: string; readonly text: string };
-  readonly parts?: readonly {
-    readonly partId: string;
-    readonly label: string;
-    readonly prompt: string;
-    readonly studentAnswer?: IntakeQuestionCard['studentAnswer'];
-    readonly redInk?: IntakeQuestionCard['redPenMark'];
-  }[];
-  readonly isRedPenError: boolean;
-  readonly historicalGrade?: { readonly verdict: 'correct' | 'incorrect'; readonly basis: 'confirmed-reference' | 'verified-question' };
-  readonly referenceRev?: number;
-  readonly unclearNotice: string | null;
-  readonly conceptTags?: readonly string[];
-  readonly pageNumber?: number;
-  readonly defaultSelected: boolean;
-};
-
-type FileMeta = { readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string };
+type StudentAns = Readonly<{ status: 'present' | 'unclear' | 'absent'; text: string | null; note?: string; learnerCorrected?: true }>;
+type RedPen = Readonly<{
+  verdict: 'correct' | 'wrong' | 'partial' | 'none' | 'unclear'; marks: readonly string[]; correction: string | null; score: string | null;
+}>;
+export type IntakeQuestionCard = Readonly<{
+  draftId: string; index: number; number: string; stem: string; isRedPenError: boolean;
+  kind: 'single_choice' | 'multiple_choice' | 'fill_blank' | 'short_answer' | 'calculation' | 'proof' | 'code' | 'other';
+  options: readonly Readonly<{ label: string; text: string }>[]; diagramCropRef?: { readonly page: number }; diagramDescription?: string;
+  studentAnswer: StudentAns; redPenMark: RedPen; sharedMaterial?: Readonly<{ id?: string; title?: string; text: string }>;
+  parts?: readonly Readonly<{ partId: string; label: string; prompt: string; studentAnswer?: StudentAns; redInk?: RedPen }>[];
+  historicalGrade?: Readonly<{ verdict: 'correct' | 'incorrect'; basis: 'confirmed-reference' | 'verified-question' }>;
+  referenceRev?: number; unclearNotice: string | null; conceptTags?: readonly string[]; pageNumber?: number; defaultSelected: boolean;
+}>;
+type FileMeta = Readonly<{ name: string; mediaType: string; size: number; sha256: string }>;
 type PageStatus = 'pending' | 'ready' | 'fallback' | 'failed';
 type PassageNotice = { quote: string; degraded: boolean; degradationReason?: string; staleRevision?: boolean; latestRev?: number };
 type AnnotationItem = {
-  annotationId: string;
-  ref: string;
-  kind: 'highlight' | 'note';
-  note?: string;
-  quote: string;
-  start?: number;
-  end?: number;
-  occurrenceIndex?: number;
+  annotationId: string; ref: string; kind: 'highlight' | 'note'; note?: string;
+  quote: string; start?: number; end?: number; occurrenceIndex?: number;
 };
-
+type SchoolPhotoScene = 'blackboard' | 'homework_sheet' | 'syllabus_toc' | 'exam_paper';
+type SchoolPulseMeta = Readonly<{
+  schoolScene?: SchoolPhotoScene; chapterId?: string; chapterTitle?: string;
+  chapterSequence?: readonly { readonly id: string; readonly title: string }[];
+  paperPageRoute?: readonly { readonly pageNumber: number; readonly items: readonly string[]; readonly note?: string }[];
+}>;
+type SchoolPulseDrafts = SchoolPulseMeta & { questions: readonly unknown[] };
 export type IntakeMetadata = {
-  learnerNote?: string;
-  purposePreset?: 'save_only' | 'learning' | 'turn_only';
-  revision: number;
-  teaching?: boolean;
-  id: string;
-  title: string;
-  text: string;
-  characterCount: number;
-  truncated: boolean;
-  fullText: string | null;
-  extraction: {
-    status: 'pending' | 'ok' | 'partial' | 'failed' | 'corrected';
+  learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
+  id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;
+  extraction: SchoolPulseMeta & {
+    status: 'pending' | 'ok' | 'partial' | 'failed' | 'corrected'; error: string | null; warnings: string[];
     method: 'mineru' | 'pdfkit' | 'vision' | 'vision_llm' | 'vision_fallback' | 'pdfkit+vision' | 'utf8' | 'learner';
-    error: string | null;
-    warnings: string[];
-    pages: number | null;
-    truncated: boolean;
-    characterCount: number;
-    paperProcess?: readonly unknown[];
-    stage?: 'queued' | 'extracting' | 'ready' | 'fallback' | 'failed';
-    drafts?: { questions: readonly unknown[] };
+    pages: number | null; truncated: boolean; characterCount: number; paperProcess?: readonly unknown[];
+    stage?: 'queued' | 'extracting' | 'ready' | 'fallback' | 'failed'; drafts?: SchoolPulseDrafts;
   };
-  questionCards?: readonly IntakeQuestionCard[];
-  original: { name: string; mediaType: string; size: number; sha256: string };
-  originals?: readonly (FileMeta & { readonly page: number })[];
-  pageCount?: number | null;
-  pageExtractions?: readonly {
-    readonly page: number;
-    readonly status: PageStatus;
-    readonly method: 'vision_llm' | 'vision_fallback';
-    readonly text: string;
-    readonly error: string | null;
-    readonly warnings: readonly string[];
-    readonly questionCount: number;
-  }[];
-  retryableVisionPages?: readonly number[];
-  corrected: boolean;
-  backgroundResearch?: 'allowed' | 'private' | 'all';
+  drafts?: SchoolPulseDrafts; questionCards?: readonly IntakeQuestionCard[]; original: FileMeta;
+  originals?: readonly (FileMeta & { readonly page: number })[]; pageCount?: number | null;
+  pageExtractions?: readonly Readonly<{
+    page: number; status: PageStatus; method: 'vision_llm' | 'vision_fallback';
+    text: string; error: string | null; warnings: readonly string[]; questionCount: number;
+  }>[];
+  retryableVisionPages?: readonly number[]; corrected: boolean; backgroundResearch?: 'allowed' | 'private' | 'all';
   requestedExtraction?: 'mineru' | 'vision_llm';
-  intakeStatus: 'queued' | 'extracting' | 'ready' | 'fallback' | 'failed';
-  canRetryVision: boolean;
+  intakeStatus: 'queued' | 'extracting' | 'ready' | 'fallback' | 'failed'; canRetryVision: boolean;
 };
 
 const INTAKE_LIMIT = 25 * 1024 * 1024;
 const MAX_POLL_ATTEMPTS = 60;
 const STATUS_LABELS = { pending: '等待识别', ok: '已抽取文字', partial: '部分抽取', corrected: '已手动更正', failed: '抽取失败' };
+const SCENE_LABELS: Record<SchoolPhotoScene, string> = {
+  blackboard: '课堂板书', homework_sheet: '校内作业单', syllabus_toc: '教材目录 / 进度', exam_paper: '纸质试卷',
+};
 const PAGE_CHIP_TONE: Record<PageStatus, string> = { pending: 'neutral', ready: 'sage', fallback: 'amber', failed: 'danger' };
+const APPEND_STATUS_ERRORS: Readonly<Record<number, string>> = {
+  401: '当前操作需要确认访问权限。', 404: '这台后端还没有上线续拍加页，请更新后再试。', 409: '原件版本已更新，正在为你刷新最新状态。',
+};
 
 const typeLabel = (t: string) =>
   t === 'application/pdf' ? 'PDF' : t.startsWith('image/') ? '照片' : t === 'text/markdown' ? 'Markdown' : '文本';
 const extractionStatusLabel = (m: IntakeMetadata) =>
-  m.purposePreset === 'save_only' && m.extraction.method === 'learner' && m.extraction.status === 'failed'
-    ? '原件已保存'
-    : m.extraction.status !== 'pending'
-      ? STATUS_LABELS[m.extraction.status]
-      : m.requestedExtraction === 'mineru'
-        ? '等待 MinerU 识别'
-        : '等待视觉模型识别';
+  m.purposePreset === 'save_only' && m.extraction.method === 'learner' && m.extraction.status === 'failed' ? '原件已保存'
+    : m.extraction.status !== 'pending' ? STATUS_LABELS[m.extraction.status]
+      : m.requestedExtraction === 'mineru' ? '等待 MinerU 识别' : '等待视觉模型识别';
 const pageStatusLabel = (s: PageStatus, n?: number) =>
-  s === 'pending'
-    ? '识别中'
-    : s === 'ready'
-      ? `已识别${typeof n === 'number' && n > 0 ? ` · ${n} 题` : ''}`
-      : s === 'fallback'
-        ? '基础回退'
-        : '识别失败';
-
-type OriginalProps = {
-  id: string;
-  receipt?: IntakeMetadata;
-  previewText?: string;
-  changed?: () => void;
-  erase?: () => void;
-  settings?: Settings | undefined;
-  onNavigate?: ((href: string) => void) | undefined;
-  questionCardsFirst?: boolean | undefined;
-  onPlainTextChange?: ((isPlain: boolean) => void) | undefined;
-  onQuestionCardCountChange?: ((materialId: string, count: number) => void) | undefined;
+  s === 'pending' ? '识别中' : s === 'ready' ? `已识别${typeof n === 'number' && n > 0 ? ` · ${n} 题` : ''}`
+    : s === 'fallback' ? '基础回退' : '识别失败';
+const pickPulseMeta = (m: IntakeMetadata): SchoolPulseMeta => {
+  const out: Record<string, unknown> = { ...m.drafts, ...m.extraction.drafts };
+  for (const k of ['schoolScene', 'chapterTitle', 'chapterSequence', 'paperPageRoute'] as const) {
+    if (m.extraction[k] !== undefined) out[k] = m.extraction[k];
+  }
+  return out as SchoolPulseMeta;
 };
+const matApi = (mid: string, suffix: string, init?: Parameters<typeof api>[1]) =>
+  api<IntakeMetadata>(`/materials/${encodeURIComponent(mid)}${suffix}`, init);
+const Err = ({ msg }: { msg?: string | undefined }) => (msg ? <p className="error-text" role="alert">{msg}</p> : null);
 
-export function MaterialOriginal(props: OriginalProps) {
-  return <OriginalDetails key={props.id} {...props} />;
+function abortable<T>(run: (signal: AbortSignal) => Promise<T>, onOk: (v: T) => void, onErr?: () => void) {
+  const ac = new AbortController();
+  void run(ac.signal).then(v => { if (!ac.signal.aborted) onOk(v); }, () => { if (!ac.signal.aborted) onErr?.(); });
+  return () => ac.abort();
 }
 
+type OriginalProps = {
+  id: string; receipt?: IntakeMetadata; previewText?: string; changed?: () => void; erase?: () => void;
+  settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined;
+  questionCardsFirst?: boolean | undefined; onPlainTextChange?: ((isPlain: boolean) => void) | undefined;
+  onQuestionCardCountChange?: ((materialId: string, count: number) => void) | undefined;
+};
+export const MaterialOriginal = (props: OriginalProps) => <OriginalDetails key={props.id} {...props} />;
+
 function OriginalDetails({
-  id,
-  receipt,
-  previewText,
-  changed,
-  erase,
-  settings,
-  onNavigate,
-  questionCardsFirst,
-  onPlainTextChange,
-  onQuestionCardCountChange,
+  id, receipt, previewText, changed, erase, settings, onNavigate,
+  questionCardsFirst, onPlainTextChange, onQuestionCardCountChange,
 }: OriginalProps) {
   const [metadata, setMetadata] = useState<IntakeMetadata | null>(receipt ?? null);
-  const latest = useRef(receipt);
-  const readGen = useRef(0);
   const [refresh, setRefresh] = useState(0);
   const [pollPaused, setPollPaused] = useState(false);
   const [plain, setPlain] = useState(false);
   const [error, setError] = useState('');
-  const [correctionOpen, setCorrectionOpen] = useState(false);
-  const [correctionText, setCorrectionText] = useState('');
+  const [correctionDraft, setCorrectionDraft] = useState<string | null>(null);
   const [visionRecipient, setVisionRecipient] = useState<string>();
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<Partial<Record<string, string>>>({});
   const [activePage, setActivePage] = useState(1);
   const [plainSelection, setPlainSelection] = useState(false);
-  const [passageNotice, setPassageNotice] = useState<PassageNotice | null>(null);
-  const [passageHidden, setPassageHidden] = useState(false);
+  const [passageState, setPassageState] = useState<PassageNotice | 'hidden' | null>(null);
   const [annotations, setAnnotations] = useState<readonly AnnotationItem[]>([]);
   const [annotationSeq, setAnnotationSeq] = useState(0);
   const [pageImageFailed, setPageImageFailed] = useState<ReadonlySet<number>>(new Set());
   const [pageAnchorStatus, setPageAnchorStatus] = useState('');
+
+  const latest = useRef(receipt);
+  const readGen = useRef(0);
   const fulltextRef = useRef<HTMLDivElement | null>(null);
   const appendInput = useRef<HTMLInputElement>(null);
   const correctionIntent = useRef<{ text: string; revision: number; requestId: string } | null>(null);
   const reportedCards = useRef<string | null>(null);
-
   const currentIsPending = useEffectEvent(() => metadata?.extraction.status === 'pending');
-  const syncPreview = useEffectEvent((text: string) => {
-    if (previewText !== text) changed?.();
-  });
-  useEffect(() => {
-    onPlainTextChange?.(plain);
-  }, [plain, onPlainTextChange]);
-
-  const canEnableLearning = Boolean(
-    metadata && (metadata.purposePreset ?? 'save_only') === 'save_only' && !metadata.teaching && !metadata.title.startsWith('【考后封存】'),
-  );
+  const syncPreview = useEffectEvent((text: string) => { if (previewText !== text) changed?.(); });
+  useEffect(() => { onPlainTextChange?.(plain); }, [plain, onPlainTextChange]);
+  const isSealedExam = Boolean(metadata?.title.startsWith('【考后封存】'));
+  const isSaveOnlyLocked = Boolean(metadata && (metadata.purposePreset ?? 'save_only') === 'save_only' && !metadata.teaching);
+  const canUnseal = isSaveOnlyLocked && isSealedExam;
+  const canEnableLearning = isSaveOnlyLocked && !isSealedExam;
   const isScan = metadata?.original.mediaType === 'application/pdf' || metadata?.original.mediaType.startsWith('image/');
-
   useEffect(() => {
-    if (!canEnableLearning || !isScan || metadata?.fullText?.trim()) return;
-    const ac = new AbortController();
-    void api<{ visionRecipient?: string }>('/intake/options', { signal: ac.signal }).then(
+    if ((!canEnableLearning && !canUnseal) || !isScan || metadata?.fullText?.trim()) return;
+    return abortable(
+      signal => api<{ visionRecipient?: string }>('/intake/options', { signal }),
       o => setVisionRecipient(o.visionRecipient ?? ''),
-      () => {
-        if (!ac.signal.aborted) setVisionRecipient(undefined);
-      },
+      () => setVisionRecipient(undefined),
     );
-    return () => ac.abort();
-  }, [canEnableLearning, isScan, metadata?.fullText]);
-
+  }, [canEnableLearning, canUnseal, isScan, metadata?.fullText]);
   const refParams = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
   const ownRef = refParams.get('ownRef');
   const refParam = ownRef ?? refParams.get('ref');
-
+  const reload = () => setRefresh(n => n + 1);
+  const isBusy = busyAction !== null;
   useEffect(() => {
     if (!refParam || !metadata) return;
-    let cancelled = false;
-    setPassageHidden(false);
-    setPassageNotice(null);
-    api<{
-      hidden: boolean;
-      id?: string;
-      passage?: PassageNotice & { start?: number; end?: number; occurrenceIndex?: number; page?: number };
-    }>(`/bus/${ownRef ? 'own-anchors' : 'resolve'}?ref=${encodeURIComponent(refParam)}`)
-      .then(res => {
-        if (cancelled) return;
-        if (res.hidden || res.id !== metadata.id) {
-          setPassageHidden(true);
-          return;
-        }
+    setPassageState(null);
+    return abortable(
+      signal => api<{
+        hidden: boolean; id?: string;
+        passage?: PassageNotice & { start?: number; end?: number; occurrenceIndex?: number; page?: number };
+      }>(`/bus/${ownRef ? 'own-anchors' : 'resolve'}?ref=${encodeURIComponent(refParam)}`, { signal }),
+      res => {
+        if (res.hidden || res.id !== metadata.id) return setPassageState('hidden');
         const p = res.passage;
         if (!p) return;
-        setPassageNotice({
-          quote: p.quote,
-          degraded: p.degraded,
-          ...(p.degradationReason ? { degradationReason: p.degradationReason } : {}),
-          ...(p.staleRevision ? { staleRevision: true } : {}),
-          ...(p.latestRev ? { latestRev: p.latestRev } : {}),
+        setPassageState({
+          quote: p.quote, degraded: p.degraded, ...(p.degradationReason ? { degradationReason: p.degradationReason } : {}),
+          ...(p.staleRevision ? { staleRevision: true } : {}), ...(p.latestRev ? { latestRev: p.latestRev } : {}),
         });
         if (p.page) setActivePage(p.page);
-        requestAnimationFrame(() => {
-          if (fulltextRef.current) scrollToQuote(fulltextRef.current, p);
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setPassageNotice(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ownRef, refParam, metadata?.id, metadata?.revision]);
-
-  useEffect(() => {
-    if (!metadata?.id) return;
-    let cancelled = false;
-    api<{ hidden: boolean; items?: AnnotationItem[] }>(`/bus/annotations?sourceId=${encodeURIComponent(metadata.id)}`).then(
-      res => {
-        if (!cancelled) setAnnotations(res.hidden ? [] : (res.items ?? []));
+        requestAnimationFrame(() => { if (fulltextRef.current) scrollToQuote(fulltextRef.current, p); });
       },
-      () => {
-        if (!cancelled) setAnnotations([]);
-      },
+      () => setPassageState(null),
     );
-    return () => {
-      cancelled = true;
-    };
-  }, [metadata?.id, metadata?.revision, annotationSeq]);
-
+  }, [ownRef, refParam, metadata?.id, metadata?.revision]);
+  useEffect(() => (
+    metadata?.id
+      ? abortable(
+          signal => api<{ hidden: boolean; items?: AnnotationItem[] }>(
+            `/bus/annotations?sourceId=${encodeURIComponent(metadata.id)}`, { signal },
+          ),
+          res => setAnnotations(res.hidden ? [] : (res.items ?? [])),
+          () => setAnnotations([]),
+        )
+      : undefined
+  ), [metadata?.id, metadata?.revision, annotationSeq]);
   const initialQuestionCards = metadata?.questionCards ?? [];
   useEffect(() => {
     if (!metadata) return;
@@ -287,10 +204,7 @@ function OriginalDetails({
     setPollPaused(false);
     setError('');
     const schedule = () => {
-      if (attempts >= MAX_POLL_ATTEMPTS) {
-        setPollPaused(true);
-        return;
-      }
+      if (attempts >= MAX_POLL_ATTEMPTS) { setPollPaused(true); return; }
       attempts += 1;
       timer = setTimeout(() => void read(true), 5000);
     };
@@ -303,131 +217,87 @@ function OriginalDetails({
           if (latest.current.extraction.status === 'pending') schedule();
           return;
         }
-        latest.current = value;
-        setMetadata(value);
+        adoptMetadata(value, false);
         setPlain(false);
-        setError('');
         if (value.extraction.status === 'pending') schedule();
         else syncPreview(value.text);
       } catch (e) {
         if (stale()) return;
-        if (wasPending) {
-          setError('暂时无法更新识别状态。');
-          schedule();
-        } else if (e instanceof ApiError && e.status === 404) setPlain(true);
+        if (wasPending) { setError('暂时无法更新识别状态。'); schedule(); }
+        else if (e instanceof ApiError && e.status === 404) setPlain(true);
         else setError('原件信息暂时无法读取。');
       }
     }
     if (refresh > 0 || !receipt) void read(currentIsPending());
     else if (receipt.extraction.status === 'pending') schedule();
-    return () => {
-      clearTimeout(timer);
-      ac.abort();
-    };
+    return () => { clearTimeout(timer); ac.abort(); };
   }, [id, receipt, refresh]);
 
   const setErr = (key: string, msg: string) => setActionErr(prev => ({ ...prev, [key]: msg }));
-  function adoptMetadata(value: IntakeMetadata) {
+  function adoptMetadata(value: IntakeMetadata, bumpGen = true) {
     if (latest.current && latest.current.revision > value.revision) return;
-    readGen.current += 1;
+    if (bumpGen) readGen.current += 1;
     latest.current = value;
     setMetadata(value);
     setError('');
-    setPollPaused(false);
+    if (bumpGen) setPollPaused(false);
   }
-
   async function mutate(
-    key: string,
-    fn: (m: IntakeMetadata) => Promise<IntakeMetadata>,
+    key: string, suffix: string, method: 'POST' | 'PUT', bodyOf: (m: IntakeMetadata) => object,
     opts: {
-      fallback: string;
-      conflict?: string;
-      reload?: boolean;
-      notifyChanged?: boolean;
-      onSuccess?: (v: IntakeMetadata) => void;
-      useApiMessage?: boolean;
+      fallback: string; conflict?: string; reload?: boolean;
+      notifyChanged?: boolean; onSuccess?: (v: IntakeMetadata) => void; useApiMessage?: boolean;
     },
   ) {
-    if (!metadata || busyAction !== null) return;
+    if (!metadata || isBusy) return;
     setBusyAction(key);
     setErr(key, '');
     try {
-      const value = await fn(metadata);
+      const value = await matApi(metadata.id, suffix, { method, body: bodyOf(metadata) });
       adoptMetadata(value);
       if (opts.notifyChanged) changed?.();
-      if (opts.reload) setRefresh(n => n + 1);
+      if (opts.reload) reload();
       opts.onSuccess?.(value);
     } catch (f) {
       const is409 = f instanceof ApiError && f.status === 409;
-      if (is409) setRefresh(n => n + 1);
+      if (is409) reload();
       setErr(key, is409 && opts.conflict ? opts.conflict : opts.useApiMessage && f instanceof ApiError ? f.message : opts.fallback);
-    } finally {
-      setBusyAction(null);
-    }
+    } finally { setBusyAction(null); }
   }
-
-  const changeResearch = (enabled: boolean) =>
-    mutate(
-      'research',
-      m =>
-        api<IntakeMetadata>(`/materials/${encodeURIComponent(id)}/research-permission`, {
-          method: 'PUT',
-          body: { expectedRev: m.revision, enabled },
-        }),
-      { conflict: '原件版本已更新。请核对最新状态后重试。', fallback: '后台用途未更新，请重试。' },
-    );
-  const enableLearning = () =>
-    canEnableLearning &&
-    mutate(
-      'learning',
-      m =>
-        api<IntakeMetadata>(`/materials/${encodeURIComponent(m.id)}/enable-learning`, {
-          method: 'POST',
-          body: { expectedRev: m.revision },
-        }),
-      { reload: true, notifyChanged: true, useApiMessage: true, fallback: '学习用途未能更新，请重试。' },
-    );
-  const retryVision = (page?: number) =>
-    mutate(
-      page ? `page:${page}` : 'vision',
-      m =>
-        api<IntakeMetadata>(`/materials/${encodeURIComponent(m.id)}/retry-vision`, {
-          method: 'POST',
-          body: { requestId: requestId(), expectedRev: m.revision, ...(page ? { pages: [page] } : {}) },
-        }),
-      {
-        reload: true,
-        conflict: '这份材料已更新或当前状态不能重识别，正在为你刷新最新状态。',
-        fallback: page ? `第 ${page} 页重识别暂时没有排队，请稍后重试。` : '视觉重识别暂时没有排队，请稍后重试。',
-      },
-    );
+  const changeResearch = (enabled: boolean) => mutate(
+    'research', '/research-permission', 'PUT', m => ({ expectedRev: m.revision, enabled }),
+    { conflict: '原件版本已更新。请核对最新状态后重试。', fallback: '后台用途未更新，请重试。' },
+  );
+  const enableLearning = (unseal = false) => (unseal ? canUnseal : canEnableLearning) && mutate(
+    'learning', '/enable-learning', 'POST', m => ({ expectedRev: m.revision, ...(unseal ? { unsealConfirmed: true } : {}) }),
+    { reload: true, notifyChanged: true, useApiMessage: true, fallback: '学习用途未能更新，请重试。' },
+  );
+  const retryVision = (page?: number) => mutate(
+    page ? `page:${page}` : 'vision', '/retry-vision', 'POST',
+    m => ({ requestId: requestId(), expectedRev: m.revision, ...(page ? { pages: [page] } : {}) }),
+    {
+      reload: true, conflict: '这份材料已更新或当前状态不能重识别，正在为你刷新最新状态。',
+      fallback: page ? `第 ${page} 页重识别暂时没有排队，请稍后重试。` : '视觉重识别暂时没有排队，请稍后重试。',
+    },
+  );
 
   async function copyPageAnchor(page: number) {
     if (!metadata) return;
     try {
       const { href } = await api<{ href: string }>('/bus/own-anchors', {
-        method: 'POST',
-        body: { id: metadata.id, rev: metadata.revision, granularity: 'page', page },
+        method: 'POST', body: { id: metadata.id, rev: metadata.revision, granularity: 'page', page },
       });
       await copySourceLink(href);
       setPageAnchorStatus('已复制该页出处。');
-    } catch {
-      setPageAnchorStatus('出处暂时无法复制。');
-    }
+    } catch { setPageAnchorStatus('出处暂时无法复制。'); }
   }
 
   async function appendPages(files: readonly File[]) {
-    if (!metadata || busyAction !== null || !files.length) return;
+    if (!metadata || isBusy || !files.length) return;
     const images = files.filter(f => f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?)$/i.test(f.name));
-    if (!images.length) {
-      setErr('append', '续拍加页仅支持照片。');
-      return;
-    }
+    if (!images.length) return setErr('append', '续拍加页仅支持照片。');
     const room = 6 - (metadata.pageCount ?? metadata.originals?.length ?? 1);
-    if (room <= 0) {
-      setErr('append', '这份试卷已满 6 页，无法再加页。');
-      return;
-    }
+    if (room <= 0) return setErr('append', '这份试卷已满 6 页，无法再加页。');
     const accepted = images.slice(0, room);
     if (images.length > room) setErr('append', `最多还能加 ${room} 页，已先收前 ${room} 张。`);
     const oversize = accepted.find(f => f.size > INTAKE_LIMIT);
@@ -442,30 +312,18 @@ function OriginalDetails({
       form.set('expectedRev', String(metadata.revision));
       for (const f of usable) form.append('files', f);
       const res = await fetch(`/api/materials/${encodeURIComponent(metadata.id)}/pages`, { method: 'POST', body: form });
-      if (res.status === 404) {
-        setErr('append', '这台后端还没有上线续拍加页，请更新后再试。');
-        return;
-      }
-      if (res.status === 409) {
-        setErr('append', '原件版本已更新，正在为你刷新最新状态。');
-        setRefresh(n => n + 1);
-        return;
-      }
+      if (res.status === 401) notifyAuthRequired();
+      if (res.status === 409) reload();
+      if (APPEND_STATUS_ERRORS[res.status]) return setErr('append', APPEND_STATUS_ERRORS[res.status]!);
       if (!res.ok) {
         const f = await res.json().catch(() => null);
-        setErr('append', typeof f?.error === 'string' ? f.error : '续拍加页未能完成，请再试一次。');
-        return;
+        return setErr('append', typeof f?.error === 'string' ? f.error : '续拍加页未能完成，请再试一次。');
       }
       const value = (await res.json()) as IntakeMetadata;
-      if (!value?.id) {
-        setErr('append', '续拍回执不完整，请刷新查看。');
-        return;
-      }
+      if (!value?.id) return setErr('append', '续拍回执不完整，请刷新查看。');
       adoptMetadata(value);
-      setRefresh(n => n + 1);
-    } catch {
-      setErr('append', '续拍加页未能完成，请再试一次。');
-    } finally {
+      reload();
+    } catch { setErr('append', '续拍加页未能完成，请再试一次。'); } finally {
       setBusyAction(null);
       if (appendInput.current) appendInput.current.value = '';
     }
@@ -473,312 +331,245 @@ function OriginalDetails({
 
   function saveCorrection(event: FormEvent) {
     event.preventDefault();
-    if (!metadata) return;
-    const text = correctionText;
+    if (!metadata || correctionDraft === null) return;
+    const text = correctionDraft;
     const prev = correctionIntent.current;
     const req = prev?.text === text && prev.revision === metadata.revision ? prev.requestId : requestId();
     correctionIntent.current = { text, revision: metadata.revision, requestId: req };
-    void mutate(
-      'correction',
-      m =>
-        api<IntakeMetadata>(`/materials/${encodeURIComponent(m.id)}/correction`, {
-          method: 'POST',
-          body: { requestId: req, text, expectedRev: m.revision },
-        }),
-      {
-        notifyChanged: true,
-        conflict: '原文已有新版本。请与上方最新文字核对后再保存，你的编辑还在。',
-        fallback: '更正没有保存，文字还在，请再试一次。',
-        onSuccess: () => {
-          correctionIntent.current = null;
-          setCorrectionText(text);
-          setCorrectionOpen(false);
-        },
-      },
-    );
+    void mutate('correction', '/correction', 'POST', m => ({ requestId: req, text, expectedRev: m.revision }), {
+      notifyChanged: true, conflict: '原文已有新版本。请与上方最新文字核对后再保存，你的编辑还在。',
+      fallback: '更正没有保存，文字还在，请再试一次。',
+      onSuccess: () => { correctionIntent.current = null; setCorrectionDraft(null); },
+    });
   }
 
   if (plain) return null;
-  if (!metadata && !error)
-    return (
-      <p className="muted" role="status">
-        正在读取原件…
-      </p>
-    );
-  if (!metadata)
-    return (
-      <p className="error-text" role="alert">
-        {error}{' '}
-        <button className="text-button" onClick={() => setRefresh(n => n + 1)}>
-          重试
-        </button>
-      </p>
-    );
+  if (!metadata && !error) return <p className="muted" role="status">正在读取原件…</p>;
+  if (!metadata) return <p className="error-text" role="alert">{error}{' '}<button className="text-button" onClick={reload}>重试</button></p>;
 
+  const encodedId = encodeURIComponent(metadata.id);
   const isPhoto = metadata.original.mediaType.startsWith('image/');
   const pageCount = metadata.pageCount ?? metadata.originals?.length ?? (isPhoto ? 1 : null);
   const pageExtractions = metadata.pageExtractions ?? [];
   const retryablePages = new Set(metadata.retryableVisionPages ?? []);
   const currentPage = Math.min(Math.max(1, activePage), pageCount ?? 1);
-  const fallbackStatus: PageStatus =
-    metadata.intakeStatus === 'failed' || metadata.extraction.status === 'failed'
-      ? 'failed'
-      : metadata.intakeStatus === 'fallback' || metadata.extraction.method === 'vision_fallback'
-        ? 'fallback'
-        : metadata.intakeStatus === 'queued' || metadata.intakeStatus === 'extracting' || metadata.extraction.status === 'pending'
-          ? 'pending'
-          : 'ready';
+  const passageNotice = passageState && passageState !== 'hidden' ? passageState : null;
+  const fallbackStatus: PageStatus = metadata.intakeStatus === 'failed' || metadata.extraction.status === 'failed' ? 'failed'
+    : metadata.intakeStatus === 'fallback' || metadata.extraction.method === 'vision_fallback' ? 'fallback'
+      : metadata.intakeStatus === 'queued' || metadata.intakeStatus === 'extracting' || metadata.extraction.status === 'pending'
+        ? 'pending' : 'ready';
+  const sectionClass = [
+    'm3-card intake-original', questionCardsFirst && 'intake-original-cards-first',
+    isPhoto && pageCount && pageCount >= 1 && 'has-photo-pages',
+  ].filter(Boolean).join(' ');
 
   const questionCards = (
     <IntakeQuestionCards
-      materialId={metadata.id}
-      materialTitle={metadata.title}
-      materialRev={metadata.revision}
-      extractionStatus={metadata.extraction.status}
-      initialCards={initialQuestionCards}
-      settings={settings}
-      onNavigate={onNavigate}
-      pageCount={pageCount}
-      onSelectPage={setActivePage}
+      materialId={metadata.id} materialTitle={metadata.title} materialRev={metadata.revision}
+      extractionStatus={metadata.extraction.status} initialCards={initialQuestionCards}
+      settings={settings} onNavigate={onNavigate} pageCount={pageCount} onSelectPage={setActivePage}
       onCorrectAnswer={async edit => {
         try {
-          adoptMetadata(
-            await api<IntakeMetadata>(`/materials/${encodeURIComponent(metadata.id)}/correction`, { method: 'POST', body: edit }),
-          );
+          adoptMetadata(await api<IntakeMetadata>(`/materials/${encodedId}/correction`, { method: 'POST', body: edit }));
           changed?.();
         } catch (f) {
-          if (f instanceof ApiError && f.status === 409) setRefresh(n => n + 1);
+          if (f instanceof ApiError && f.status === 409) reload();
           throw f;
         }
       }}
     />
   );
 
+  const pulseMeta = pickPulseMeta(metadata);
+  const hasSchoolPulse = Boolean(
+    pulseMeta.schoolScene || pulseMeta.chapterTitle || pulseMeta.chapterSequence?.length || pulseMeta.paperPageRoute?.length,
+  );
+  const openPaperRouteTriage = async () => {
+    const go = (tid: string) => navigateHref(`/materials?tab=papers&triage=${encodeURIComponent(tid)}`, onNavigate);
+    const toItem = (
+      itemId: string, num: string, stem: string, pageNumber?: number, kcIds?: readonly string[], fault?: boolean,
+    ) => ({
+      id: itemId, numberLabel: `第${num}题`, stem, ...(pageNumber ? { pageNumber } : {}),
+      ...(kcIds?.length ? { kcIds } : {}), ...(fault ? { faultPatternMatched: true } : {}),
+    });
+    const routeItems = (pulseMeta.paperPageRoute ?? []).flatMap(r => r.items.map(num => {
+      const card = initialQuestionCards.find(c => c.number === num);
+      const kcIds = card?.conceptTags?.length ? card.conceptTags : pulseMeta.chapterId ? [pulseMeta.chapterId] : undefined;
+      return toItem(
+        `${metadata.id}:p${r.pageNumber}:q${num}`, num, card?.stem || `${metadata.title} P${r.pageNumber} 第${num}题`,
+        r.pageNumber, kcIds, card?.isRedPenError,
+      );
+    }));
+    const items = routeItems.length
+      ? routeItems : initialQuestionCards.map(c => toItem(c.draftId, c.number, c.stem, c.pageNumber, c.conceptTags, c.isRedPenError));
+    if (!items.length) return go(metadata.id);
+    setBusyAction('triage');
+    try {
+      const res = await api<{ id: string }>('/materials/packet-triage', {
+        method: 'POST', body: { packetId: metadata.id, title: metadata.title, items },
+      });
+      go(res.id);
+    } catch { go(metadata.id); } finally { setBusyAction(null); }
+  };
+
+  const learningHint = metadata.fullText?.trim() || !isScan
+    ? '开放现有文字供教学及获准的后台教研使用。'
+    : visionRecipient ? `将按学习用途把原件交给 ${visionRecipient} 识别。`
+      : visionRecipient === '' ? '当前没有可用的视觉模型，仍可回看原件或手工补充。' : '由当前视觉识别路由处理。';
+
+  const actionPanel = (
+    key: string, busyLabel: string, label: string, onClick: () => void, lead?: string, trail?: string,
+  ) => (
+    <div className="intake-retry-vision">
+      {lead && <p className="field-help">{lead}</p>}
+      <button className="tonal-button" type="button" disabled={isBusy} onClick={onClick}>
+        {busyAction === key ? busyLabel : label}
+      </button>
+      {trail && <p className="field-help">{trail}</p>}
+      <Err msg={actionErr[key]} />
+    </div>
+  );
+  const { extraction: ex, original: orig } = metadata;
+  const fileSizeText = formatFileSize(orig.size) ?? `${orig.size} B`;
+
   return (
-    <section
-      className={`m3-card intake-original${questionCardsFirst ? ' intake-original-cards-first' : ''}${isPhoto && pageCount && pageCount >= 1 ? ' has-photo-pages' : ''}`}
-      aria-label="原件与完整抽取"
-    >
+    <section className={sectionClass} aria-label="原件与完整抽取">
       {questionCardsFirst ? questionCards : null}
       <header className="intake-original-head">
         <div>
           <h2>原件与完整抽取</h2>
-          <p>
-            {metadata.original.name} · {typeLabel(metadata.original.mediaType)} ·{' '}
-            {formatFileSize(metadata.original.size) ?? `${metadata.original.size} B`}
-          </p>
+          <p>{orig.name} · {typeLabel(orig.mediaType)} · {fileSizeText}</p>
         </div>
-        <a className="tonal-button" href={`/api/materials/${encodeURIComponent(metadata.id)}/original`} download={metadata.original.name}>
-          <Icon name="document" /> 下载原件
-        </a>
+        <a className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
       </header>
       {metadata.learnerNote?.trim() && (
-        <blockquote className="intake-learner-note">
-          <span>交入原话</span>
-          <p>{metadata.learnerNote}</p>
-        </blockquote>
+        <blockquote className="intake-learner-note"><span>交入原话</span><p>{metadata.learnerNote}</p></blockquote>
       )}
-      {metadata.extraction.status !== 'pending' && Boolean(metadata.extraction.paperProcess?.length) && (
-        <PaperOverlayReview
-          key={`${metadata.id}.${metadata.revision}`}
-          path={`/materials/${encodeURIComponent(metadata.id)}/paper-process`}
-        />
+      {ex.status !== 'pending' && Boolean(ex.paperProcess?.length) && (
+        <PaperOverlayReview key={`${metadata.id}.${metadata.revision}`} path={`/materials/${encodedId}/paper-process`} />
       )}
       {isPhoto && pageCount !== null && pageCount >= 1 && (
         <div className="intake-pages" aria-label="分页原图">
           <div className="intake-pages-strip" role="group" aria-label="切换页面">
             {Array.from({ length: pageCount }, (_, i) => i + 1).map(page => {
-              const ex = pageExtractions.find(item => item.page === page);
-              const status = ex?.status ?? (pageCount === 1 ? fallbackStatus : 'pending');
-              const count = ex?.questionCount ?? (pageCount === 1 ? initialQuestionCards.length : undefined);
+              const pex = pageExtractions.find(item => item.page === page);
+              const status = pex?.status ?? (pageCount === 1 ? fallbackStatus : 'pending');
+              const count = pex?.questionCount ?? (pageCount === 1 ? initialQuestionCards.length : undefined);
               const label = pageCount > 1 ? `第 ${page} 页` : '原图';
+              const statusText = pageStatusLabel(status, count);
               return (
-                <button
-                  key={page}
-                  type="button"
-                  className={`intake-page-tab${page === currentPage ? ' is-active' : ''}`}
-                  aria-pressed={page === currentPage}
-                  aria-label={`${label}（${pageStatusLabel(status, count)}）`}
-                  onClick={() => setActivePage(page)}
-                >
+                <button key={page} type="button" className={`intake-page-tab${page === currentPage ? ' is-active' : ''}`}
+                  aria-pressed={page === currentPage} aria-label={`${label}（${statusText}）`} onClick={() => setActivePage(page)}>
                   <span className="intake-page-tab-no">{label}</span>
-                  <span className="m3-chip" data-tone={PAGE_CHIP_TONE[status]}>
-                    {pageStatusLabel(status, count)}
-                  </span>
+                  <span className="m3-chip" data-tone={PAGE_CHIP_TONE[status]}>{statusText}</span>
                 </button>
               );
             })}
           </div>
           <div className="intake-page-preview">
             {!pageImageFailed.has(currentPage) ? (
-              <img
-                key={currentPage}
-                src={
-                  pageCount > 1
-                    ? `/api/materials/${encodeURIComponent(metadata.id)}/pages/${currentPage}/original`
-                    : `/api/materials/${encodeURIComponent(metadata.id)}/original`
-                }
-                alt={`试卷第 ${currentPage} 页原图`}
-                onError={() => setPageImageFailed(cur => new Set(cur).add(currentPage))}
-              />
-            ) : (
-              <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>
-            )}
+              <img key={currentPage} alt={`试卷第 ${currentPage} 页原图`}
+                src={pageCount > 1 ? `/api/materials/${encodedId}/pages/${currentPage}/original` : `/api/materials/${encodedId}/original`}
+                onError={() => setPageImageFailed(cur => new Set(cur).add(currentPage))} />
+            ) : <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>}
           </div>
           <div className="intake-page-meta">
             {retryablePages.has(currentPage) && (
-              <button type="button" className="tonal-button" disabled={busyAction !== null} onClick={() => void retryVision(currentPage)}>
+              <button type="button" className="tonal-button" disabled={isBusy} onClick={() => void retryVision(currentPage)}>
                 {busyAction === `page:${currentPage}` ? `正在重试第 ${currentPage} 页…` : `重试第 ${currentPage} 页`}
               </button>
             )}
-            {pageCount < 6 && (
-              <>
-                <input
-                  ref={appendInput}
-                  type="file"
-                  accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff"
-                  multiple
-                  hidden
-                  onChange={e => {
-                    const files = Array.from(e.target.files ?? []);
-                    e.target.value = '';
-                    void appendPages(files);
-                  }}
-                />
-                <button type="button" className="text-button" disabled={busyAction !== null} onClick={() => appendInput.current?.click()}>
-                  {busyAction === 'append' ? '正在加页…' : `继续拍卷面或草稿（还可加 ${6 - pageCount} 页）`}
-                </button>
-              </>
-            )}
+            {pageCount < 6 && <>
+              <input ref={appendInput} type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
+                onChange={e => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = '';
+                  void appendPages(files);
+                }} />
+              <button type="button" className="text-button" disabled={isBusy} onClick={() => appendInput.current?.click()}>
+                {busyAction === 'append' ? '正在加页…' : `继续拍卷面或草稿（还可加 ${6 - pageCount} 页）`}
+              </button>
+            </>}
           </div>
-          {actionErr.append && (
-            <p className="error-text" role="alert">
-              {actionErr.append}
-            </p>
-          )}
-          {actionErr[`page:${currentPage}`] && (
-            <p className="error-text" role="alert">
-              {actionErr[`page:${currentPage}`]}
-            </p>
-          )}
+          <Err msg={actionErr.append} /><Err msg={actionErr[`page:${currentPage}`]} />
         </div>
       )}
       <p className="intake-extraction-status" role="status">
-        <span className="m3-chip" data-tone="sage">
-          {extractionStatusLabel(metadata)}
-        </span>
-        {metadata.extraction.status === 'pending' && (
-          <span>
-            {pollPaused ? '自动更新已暂停。' : '识别结果会在这里更新。'}也可稍后从<a href="/materials">材料列表</a>回来查看。
-          </span>
+        <span className="m3-chip" data-tone="sage">{extractionStatusLabel(metadata)}</span>
+        {ex.status === 'pending' && (
+          <span>{pollPaused ? '自动更新已暂停。' : '识别结果会在这里更新。'}也可稍后从<a href="/materials">材料列表</a>回来查看。</span>
         )}
       </p>
-      {canEnableLearning && (
-        <div className="intake-retry-vision">
-          <button className="tonal-button" type="button" disabled={busyAction !== null} onClick={() => void enableLearning()}>
-            {busyAction === 'learning' ? '正在更新…' : '用于学习并识别'}
-          </button>
-          <p className="field-help">
-            {metadata.fullText?.trim() || !isScan
-              ? '开放现有文字供教学及获准的后台教研使用。'
-              : visionRecipient
-                ? `将按学习用途把原件交给 ${visionRecipient} 识别。`
-                : visionRecipient === ''
-                  ? '当前没有可用的视觉模型，仍可回看原件或手工补充。'
-                  : '由当前视觉识别路由处理。'}
-          </p>
-          {actionErr.learning && (
-            <p className="error-text" role="alert">
-              {actionErr.learning}
-            </p>
+      {hasSchoolPulse && (
+        <div className="m3-card intake-details" role="region" aria-label="校内进度感应与纸质页码划题路线">
+          <div className="intake-original-head">
+            <div>
+              <strong>校内进度感应与纸质页码划题路线</strong>
+              <p className="field-help">
+                {pulseMeta.schoolScene && <span className="m3-chip" data-tone="sage">{SCENE_LABELS[pulseMeta.schoolScene]}</span>}{' '}
+                {pulseMeta.chapterTitle && <span className="m3-chip">{pulseMeta.chapterTitle}</span>}
+              </p>
+            </div>
+            {(pulseMeta.paperPageRoute?.length || initialQuestionCards.length > 0) && (
+              <button type="button" className="tonal-button" disabled={isBusy} onClick={() => void openPaperRouteTriage()}>
+                {busyAction === 'triage' ? '正在生成划题单…' : '打开纸质划题路线'}
+              </button>
+            )}
+          </div>
+          {!!pulseMeta.paperPageRoute?.length && (
+            <p className="field-help">纸质页码划题：{pulseMeta.paperPageRoute.map(
+              r => `P${r.pageNumber} 第 ${r.items.join('、')} 题${r.note ? `（${r.note}）` : ''}`,
+            ).join('；')}</p>
+          )}
+          {!!pulseMeta.chapterSequence?.length && (
+            <p className="field-help">已同步目录进度（共 {pulseMeta.chapterSequence.length} 章）：{pulseMeta.chapterSequence
+              .slice(0, 4).map(c => c.title).join(' → ')}{pulseMeta.chapterSequence.length > 4 ? ' …' : ''}</p>
           )}
         </div>
       )}
-      {isScan && !metadata.fullText?.trim() && (
-        <>
-          <button type="button" className="text-button" onClick={() => void copyPageAnchor(currentPage)}>
-            复制第 {currentPage} 页出处
-          </button>
-          {pageAnchorStatus && <p role="status">{pageAnchorStatus}</p>}
-          {passageNotice?.degraded && <p role="status">已定位到原件第 {currentPage} 页。</p>}
-        </>
+      {canUnseal && actionPanel(
+        'learning', '正在解封…', '我准备好了，解封复盘', () => void enableLearning(true),
+        '这份试卷正安静地收在考后封存盒里，不会被主动推送。等你调整好节奏、想回头复盘时，点击下方即可温和解封。',
       )}
-      {metadata.canRetryVision && (
-        <div className="intake-retry-vision">
-          <button className="tonal-button" type="button" disabled={busyAction !== null} onClick={() => void retryVision()}>
-            {busyAction === 'vision' ? '正在重新排队…' : '重新用视觉模型识别'}
-          </button>
-          {actionErr.vision && (
-            <p className="error-text" role="alert">
-              {actionErr.vision}
-            </p>
-          )}
-        </div>
-      )}
-      {error && (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
-      {(pollPaused || error) && (
-        <button className="text-button" onClick={() => setRefresh(n => n + 1)}>
-          刷新状态
-        </button>
-      )}
+      {canEnableLearning && actionPanel('learning', '正在更新…', '用于学习并识别', () => void enableLearning(), undefined, learningHint)}
+      {isScan && !metadata.fullText?.trim() && <>
+        <button type="button" className="text-button" onClick={() => void copyPageAnchor(currentPage)}>复制第 {currentPage} 页出处</button>
+        {pageAnchorStatus && <p role="status">{pageAnchorStatus}</p>}
+        {passageNotice?.degraded && <p role="status">已定位到原件第 {currentPage} 页。</p>}
+      </>}
+      {metadata.canRetryVision && actionPanel('vision', '正在重新排队…', '重新用视觉模型识别', () => void retryVision())}
+      <Err msg={error} />
+      {(pollPaused || error) && <button className="text-button" onClick={reload}>刷新状态</button>}
       {questionCardsFirst ? null : questionCards}
-      {metadata.extraction.status === 'failed' && !canEnableLearning && (
-        <p className="error-text" role="alert">
-          没有自动抽取到文字：{metadata.extraction.error ?? '原因未记录。'} 原件仍然保存，可以在下面手动补充。
-        </p>
+      {ex.status === 'failed' && !canEnableLearning && !canUnseal && (
+        <p className="error-text" role="alert">没有自动抽取到文字：{ex.error ?? '原因未记录。'} 原件仍然保存，可以在下面手动补充。</p>
       )}
-      {metadata.extraction.warnings.map(w => (
-        <Banner key={w} tone="amber" className="intake-details">
-          {w}
-        </Banner>
-      ))}
-      {metadata.extraction.status !== 'pending' && metadata.fullText !== null && (
-        <Disclosure
-          className="intake-details"
-          defaultOpen={metadata.characterCount <= 4000}
-          summary={`完整文字 · ${metadata.characterCount} 字`}
-        >
-          {passageHidden && <Banner tone="amber">这条出处已被撤回或不再可用，原文内容不再可见。</Banner>}
-          {passageNotice && !passageHidden && (
+      {ex.warnings.map(w => <Banner key={w} tone="amber" className="intake-details">{w}</Banner>)}
+      {ex.status !== 'pending' && metadata.fullText !== null && (
+        <Disclosure className="intake-details" defaultOpen={metadata.characterCount <= 4000}
+          summary={`完整文字 · ${metadata.characterCount} 字`}>
+          {passageState === 'hidden' && <Banner tone="amber">这条出处已被撤回或不再可用，原文内容不再可见。</Banner>}
+          {passageNotice && (
             <Banner tone="sage">
               {passageNotice.degraded
                 ? `出处定位已降级${passageNotice.degradationReason ? `：${passageNotice.degradationReason}` : '，已跳到最接近的位置。'}`
                 : '已定位到引文出处。'}
               {passageNotice.staleRevision
-                ? ` 引文锚定在旧版本${passageNotice.latestRev ? `，最新为 v${passageNotice.latestRev}` : ''}。`
-                : ''}
+                ? ` 引文锚定在旧版本${passageNotice.latestRev ? `，最新为 v${passageNotice.latestRev}` : ''}。` : ''}
             </Banner>
           )}
           <button type="button" className="text-button" aria-pressed={plainSelection} onClick={() => setPlainSelection(v => !v)}>
             {plainSelection ? '显示排版' : '按原文选段'}
           </button>
-          <div
-            ref={fulltextRef}
-            className="intake-fulltext formatted-reply"
-            data-ask-scope
-            data-source-id={metadata.id}
-            data-page-rev={metadata.revision}
-          >
+          <div ref={fulltextRef} className="intake-fulltext formatted-reply"
+            data-ask-scope data-source-id={metadata.id} data-page-rev={metadata.revision}>
             {plainSelection ? <div style={{ whiteSpace: 'pre-wrap' }}>{metadata.fullText}</div> : <MathText text={metadata.fullText} />}
           </div>
           <SelectionAskBar
-            pageTitle={metadata.title}
-            defaultRev={metadata.revision}
-            materialText={metadata.fullText}
-            materialPurpose={
-              canEnableLearning
-                ? 'save_only'
-                : metadata.purposePreset === 'turn_only'
-                  ? 'turn_only'
-                  : metadata.teaching
-                    ? 'learning'
-                    : 'private'
-            }
-            onEnableLearning={canEnableLearning && busyAction === null ? () => void enableLearning() : undefined}
+            pageTitle={metadata.title} defaultRev={metadata.revision} materialText={metadata.fullText}
+            materialPurpose={canEnableLearning ? 'save_only'
+              : metadata.purposePreset === 'turn_only' ? 'turn_only' : metadata.teaching ? 'learning' : 'private'}
+            onEnableLearning={canEnableLearning && !isBusy ? () => void enableLearning() : undefined}
             onAnnotate={() => setAnnotationSeq(n => n + 1)}
           />
         </Disclosure>
@@ -788,31 +579,17 @@ function OriginalDetails({
           <ul className="intake-annotation-list">
             {annotations.map(item => (
               <li key={item.annotationId}>
-                <button
-                  type="button"
-                  className="intake-annotation-jump"
-                  onClick={() => {
-                    if (fulltextRef.current) scrollToQuote(fulltextRef.current, item);
-                  }}
-                >
+                <button type="button" className="intake-annotation-jump"
+                  onClick={() => { if (fulltextRef.current) scrollToQuote(fulltextRef.current, item); }}>
                   <span className="intake-annotation-kind">{item.kind === 'note' ? '批注' : '划重点'}</span>
                   <span className="intake-annotation-quote">{item.quote.length > 60 ? `${item.quote.slice(0, 60)}…` : item.quote}</span>
                 </button>
                 {item.note && <p className="intake-annotation-note">{item.note}</p>}
-                <button
-                  type="button"
-                  className="text-button intake-annotation-delete"
-                  onClick={() =>
-                    void api('/bus/annotations', {
-                      method: 'POST',
-                      body: { ref: item.ref, sourceId: metadata.id, requestId: requestId(), annotationId: item.annotationId, delete: true },
-                    })
-                      .then(() => setAnnotationSeq(n => n + 1))
-                      .catch(() => undefined)
-                  }
-                >
-                  删除
-                </button>
+                <button type="button" className="text-button intake-annotation-delete"
+                  onClick={() => void api('/bus/annotations', {
+                    method: 'POST',
+                    body: { ref: item.ref, sourceId: metadata.id, requestId: requestId(), annotationId: item.annotationId, delete: true },
+                  }).then(() => setAnnotationSeq(n => n + 1)).catch(() => undefined)}>删除</button>
               </li>
             ))}
           </ul>
@@ -822,71 +599,39 @@ function OriginalDetails({
       {metadata.backgroundResearch && (
         <div className="intake-research">
           <label>
-            <input
-              type="checkbox"
-              checked={metadata.backgroundResearch !== 'private'}
-              disabled={busyAction !== null || metadata.backgroundResearch === 'all'}
-              onChange={e => void changeResearch(e.target.checked)}
-            />{' '}
-            允许后台使用更正文字
+            <input type="checkbox" checked={metadata.backgroundResearch !== 'private'}
+              disabled={isBusy || metadata.backgroundResearch === 'all'}
+              onChange={e => void changeResearch(e.target.checked)} />{' '}允许后台使用更正文字
           </label>
           <p className="field-help">
             {metadata.backgroundResearch === 'all' ? '这份原件已设置为全部用途。' : '后台可用你保存的更正文字整理学习观察。'}
           </p>
-          {busyAction === 'research' && (
-            <p className="field-help" role="status">
-              正在更新用途…
-            </p>
-          )}
-          {actionErr.research && (
-            <p className="error-text" role="alert">
-              {actionErr.research}
-            </p>
-          )}
+          {busyAction === 'research' && <p className="field-help" role="status">正在更新用途…</p>}
+          <Err msg={actionErr.research} />
         </div>
       )}
-      <button
-        className="text-button intake-correction-toggle"
-        type="button"
-        onClick={() => {
-          if (!correctionOpen) setCorrectionText(metadata.fullText ?? '');
-          setCorrectionOpen(o => !o);
-          setErr('correction', '');
-        }}
-      >
-        {metadata.extraction.status === 'corrected' ? '再更正文字' : '手动补充或更正文字'}
-      </button>
-      {correctionOpen && (
+      <button className="text-button intake-correction-toggle" type="button" onClick={() => {
+        setCorrectionDraft(prev => (prev === null ? (metadata.fullText ?? '') : null));
+        setErr('correction', '');
+      }}>{ex.status === 'corrected' ? '再更正文字' : '手动补充或更正文字'}</button>
+      {correctionDraft !== null && (
         <form className="intake-correction" onSubmit={saveCorrection}>
           <label className="field">
-            <textarea
-              value={correctionText}
-              disabled={busyAction === 'correction'}
-              rows={8}
-              onChange={e => setCorrectionText(e.target.value)}
-              placeholder={metadata.extraction.status === 'failed' ? '在这里写下或粘贴可用文字。' : '改成你认为准确的文字。'}
-            />
+            <textarea value={correctionDraft} disabled={busyAction === 'correction'} rows={8}
+              onChange={e => setCorrectionDraft(e.target.value)}
+              placeholder={ex.status === 'failed' ? '在这里写下或粘贴可用文字。' : '改成你认为准确的文字。'} />
           </label>
-          {actionErr.correction && (
-            <p className="error-text" role="alert">
-              {actionErr.correction}
-            </p>
-          )}
+          <Err msg={actionErr.correction} />
           <div className="dialog-actions">
-            <button type="button" className="text-button" disabled={busyAction === 'correction'} onClick={() => setCorrectionOpen(false)}>
-              取消
-            </button>
-            <button className="primary-button" disabled={busyAction !== null || !correctionText.trim()}>
+            <button type="button" className="text-button" disabled={busyAction === 'correction'}
+              onClick={() => setCorrectionDraft(null)}>取消</button>
+            <button className="primary-button" disabled={isBusy || !correctionDraft.trim()}>
               {busyAction === 'correction' ? '保存中…' : '保存更正'}
             </button>
           </div>
         </form>
       )}
-      {erase && (
-        <div className="intake-danger-zone">
-          <EraseOriginal id={id} revision={metadata.revision} onConfirmed={erase} />
-        </div>
-      )}
+      {erase && <div className="intake-danger-zone"><EraseOriginal id={id} revision={metadata.revision} onConfirmed={erase} /></div>}
     </section>
   );
 }

@@ -70,5 +70,3 @@ export function estimateCalibratedExamScoreInterval({ exam, mastery, calibration
     disclaimer: '区间基于当前证据与题目级校准，实际考试覆盖率尚未验证。',
   };
 }
-
-export type ExamScoreForecast = ReturnType<typeof estimateCalibratedExamScoreInterval>;
