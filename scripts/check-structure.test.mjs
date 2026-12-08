@@ -412,4 +412,45 @@ describe('check-structure Gate v2', () => {
     expect(cleanPrompt.ok).toBe(true);
     expect(cleanPrompt.stats.semanticRatchets.overlongCodeLines).toBe(0);
   });
+
+  it('enforces runtimeHostLayerViolations and moduleRootSubpathExports ratchets', async () => {
+    const validLayers = await check({
+      'runtime/host/core/id.ts': 'export const id = 1;\n',
+      'runtime/host/knowledge/kb.ts': "import { id } from '../core/id.ts';\nexport const kb = id;\n",
+      'runtime/host/research/rs.ts': "import { kb } from '../knowledge/kb.ts';\nexport const rs = kb;\n",
+      'runtime/host/classroom-workbook/cw.ts': "import { kb } from '../knowledge/kb.ts';\nexport const cw = kb;\n",
+      'runtime/host/companion/cp.ts': "import { rs } from '../research/rs.ts';\nimport { cw } from '../classroom-workbook/cw.ts';\nexport const cp = rs + cw;\n",
+    });
+    expect(validLayers.ok).toBe(true);
+    expect(validLayers.stats.semanticRatchets.runtimeHostLayerViolations).toBe(0);
+
+    const badLayers = await check({
+      'runtime/host/core/a.ts': "import { k } from '../knowledge/k.ts';\nexport { k };\n",
+      'runtime/host/knowledge/k.ts': "import { r } from '../research/r.ts';\nexport const k = r;\n",
+      'runtime/host/research/r.ts': "import { c } from '../classroom-workbook/c.ts';\nexport const r = c;\n",
+      'runtime/host/classroom-workbook/c.ts': 'export const c = 1;\n',
+    });
+    expect(badLayers.ok).toBe(false);
+    expect(badLayers.stats.semanticRatchets.runtimeHostLayerViolations).toBe(3);
+    expect(badLayers.violations.some(v => v.includes('ratchet [runtimeHostLayerViolations]'))).toBe(true);
+
+    const rootExports = await check({
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: {
+          '.': './index.ts',
+          './facts/a': './facts/a.ts',
+          './views/v': './views/v.ts',
+          './internal-helper': './internal-helper.ts',
+        },
+      }),
+      'modules/demo/index.ts': 'export const ok = 1;\n',
+      'modules/demo/facts/a.ts': 'export const a = 1;\n',
+      'modules/demo/views/v.ts': 'export const v = 1;\n',
+      'modules/demo/internal-helper.ts': 'export const h = 1;\n',
+    });
+    expect(rootExports.ok).toBe(false);
+    expect(rootExports.stats.semanticRatchets.moduleRootSubpathExports).toBe(1);
+    expect(rootExports.violations.some(v => v.includes('ratchet [moduleRootSubpathExports]'))).toBe(true);
+  });
 });

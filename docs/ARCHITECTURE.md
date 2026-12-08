@@ -9,7 +9,7 @@
 ### 1.1 真实包拓扑（Strict Acyclic DAG）
 
 ```
-surfaces/{shared,web}           ← M3E 响应式 Web（5 顶级地方：今天/课堂/同伴/材料/我 + 随处交入）与 GenUI 2.0；只走 /api/*，零 DB/Node 泄漏
+surfaces/{shared,web}           ← M3E 响应式 Web（5 顶级地方：今天/课堂/同伴/材料/我 + 随处交入）与 GenUI 3.6；只走 /api/*，零 DB/Node 泄漏
         │ HTTP / SSE
         ▼
 runtime/host (@mangekyo/runtime-host) ← 统一薄宿主装配包（入口 server.ts；按 5 子目录清晰分层）
@@ -195,9 +195,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 
-由 `pnpm check:contracts` 强制校验（20 份核心跨包协议，变更须经正式契约评审与重签）：
+由 `pnpm check:contracts` 强制校验（24 份核心跨包协议，含 4 份 `packages/contracts/*` 真实契约源文件，自动拒绝未冻结底层目标的纯重导空壳；变更须经正式契约评审与重签）：
 - **C1 认知边界**：`cognition@6.1` 输入/输出契约与三态信念（`observed | prior_belief | unknown`）
-- **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 2.0 与 `MangekyoBridge` 载荷
+- **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 3.6 与 `MangekyoBridge` 载荷
 - **C3 耐久执行与车道调度**：`kernel/src/durable-jobs.ts`、`kernel/src/db/notifications.ts`、`executors/temporal/src/{lanes,worker-loop}.ts`
 - **C4 记忆检索与画像边界**：4 路检索、水位隔离与 `memoryHold` 守卫
 - **C5 唯一上下文装配器**：`LearnerContextAssembler`（`B0–B5` 表面预算掩码）与 `prompt-composer.ts`
@@ -217,7 +217,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行，长期目标总计 ≤ 35,000 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比并告警 `surfaces/web` 交互测试不足，不再用机械上限抑制有效行为测试。
-- **7 项语义防作弊棘轮（目标全部清零至 `0`）**：
+- **9 项语义防作弊棘轮（目标全部清零至 `0`）**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -225,6 +225,8 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   5. `modulePortsBags`：模块内引入 `*Ports` / `*Deps` 多回调 DI 袋。
   6. `studioServiceLocatorCalls`：`runtime/*` 内的全局服务定位器调用。
   7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）超过 220 字符的水平压缩代码行（AST 排除注释与单段长提示词字面量）。
+  8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同层互导。
+  9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
 - **其他结构守卫**：`approvedPackages` 白名单（禁止私建未审批包）、全层反压行检测（含 `surfaces/web`，禁止 ≥3 条可执行语句挤在同一行）、AST 级 `no-orphan-wiring`（审计命令/推导器/工具/路由可达性）。
 
 ### 6.2 必跑命令与停止信号

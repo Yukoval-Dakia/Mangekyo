@@ -40,6 +40,25 @@ const SEMANTIC_RATCHET_KEYS = [
   'modulePortsBags',
   'studioServiceLocatorCalls',
   'overlongCodeLines',
+  'runtimeHostLayerViolations',
+  'moduleRootSubpathExports',
+];
+
+const RUNTIME_HOST_LAYER_RANK = {
+  core: 0,
+  knowledge: 1,
+  research: 2,
+  'classroom-workbook': 2,
+  companion: 3,
+};
+
+const MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES = [
+  './facts/',
+  './commands/',
+  './slots/',
+  './derivers/',
+  './views/',
+  './blocks/',
 ];
 
 const LEGACY_SHARED_IMPORTS = new Set([
@@ -371,6 +390,51 @@ async function scanFakeModuleExports(moduleDirs) {
   return hits;
 }
 
+async function scanModuleRootSubpathExports(moduleDirs) {
+  const hits = [];
+  for (const { dir, name } of moduleDirs) {
+    const pkgPath = path.join(dir, 'package.json');
+    let manifest;
+    try {
+      manifest = JSON.parse(await fs.readFile(pkgPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    const exportsField = manifest?.exports;
+    if (!exportsField || typeof exportsField !== 'object') continue;
+    for (const exportKey of Object.keys(exportsField)) {
+      if (exportKey === '.') continue;
+      if (MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES.some(prefix => exportKey.startsWith(prefix))) continue;
+      hits.push(`modules/${name}/package.json: non-five-construct export "${exportKey}"`);
+    }
+  }
+  return hits;
+}
+
+function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers) {
+  const srcParts = relToRoot.split('/');
+  if (srcParts[0] !== 'runtime' || srcParts[1] !== 'host' || srcParts.length < 4) return [];
+  const srcLayer = srcParts[2];
+  if (!(srcLayer in RUNTIME_HOST_LAYER_RANK)) return [];
+  const srcRank = RUNTIME_HOST_LAYER_RANK[srcLayer];
+
+  const hits = [];
+  for (const spec of specifiers) {
+    if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
+    const resolved = path.resolve(path.dirname(filePath), spec);
+    const dstRel = normalizeRel(path.relative(rootDir, resolved));
+    const dstParts = dstRel.split('/');
+    if (dstParts[0] !== 'runtime' || dstParts[1] !== 'host' || dstParts.length < 4) continue;
+    const dstLayer = dstParts[2];
+    if (!(dstLayer in RUNTIME_HOST_LAYER_RANK) || dstLayer === srcLayer) continue;
+    const dstRank = RUNTIME_HOST_LAYER_RANK[dstLayer];
+    if (srcRank <= dstRank) {
+      hits.push(`${relToRoot}: illegal runtime/host layer import "${srcLayer}" -> "${dstLayer}" ("${spec}")`);
+    }
+  }
+  return hits;
+}
+
 function isBusQueryCall(callNode) {
   const callee = callNode.expression;
   const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)
@@ -681,6 +745,8 @@ export async function checkStructure(root) {
       modulePortsBags: 0,
       studioServiceLocatorCalls: 0,
       overlongCodeLines: 0,
+      runtimeHostLayerViolations: 0,
+      moduleRootSubpathExports: 0,
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -782,6 +848,8 @@ export async function checkStructure(root) {
     modulePortsBags: [],
     studioServiceLocatorCalls: [],
     overlongCodeLines: [],
+    runtimeHostLayerViolations: [],
+    moduleRootSubpathExports: await scanModuleRootSubpathExports(moduleDirs),
   };
 
   for (const group of groups) {
@@ -837,6 +905,9 @@ export async function checkStructure(root) {
       }
       if (group.kind === 'runtime') {
         semanticHits.studioServiceLocatorCalls.push(...findServiceLocatorCalls(relToRoot, sourceFile));
+        semanticHits.runtimeHostLayerViolations.push(
+          ...findRuntimeHostLayerViolations(relToRoot, file, rootDir, specifiers),
+        );
       }
 
       for (const spec of specifiers) {
@@ -1254,7 +1325,7 @@ async function main() {
       `${result.stats.webFiles} web / ${result.stats.webLines}L [${result.stats.webCodeLines} code + ${result.stats.webCssLines} css]; ` +
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
-      `overlong=${r.overlongCodeLines}; ` +
+      `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );
