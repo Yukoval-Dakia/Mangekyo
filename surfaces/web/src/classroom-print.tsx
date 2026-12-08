@@ -5,7 +5,7 @@ import { roomApi, roomPath, type Classroom } from './classroom-contract';
 import MathText from './math-text';
 import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
-import { TurnArtifacts } from './presentation/TurnArtifact';
+import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { Banner, Button, LoadingIndicator } from './ui';
 
 type Sheet = { room: Classroom; history: MountedSession };
@@ -96,8 +96,7 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
             <li key={step.id}>
               <h2>{step.title}</h2>
               {step.status !== 'presented' && <p className="classroom-paper-status">{STEP_STATUS[step.status]}</p>}
-              {turn?.message && <Message text={turn.message} />}
-              <TurnArtifacts mounts={mounts} live={false} />
+              {(turn?.message || mounts.length > 0) && <InterleavedTurnBody message={turn?.message ?? ''} mounts={mounts} live={false} />}
             </li>
           );
         })}

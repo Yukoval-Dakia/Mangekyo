@@ -68,8 +68,9 @@ const safeJson = (value: unknown): string => {
 
 export const microCanvasFrameKey = (node: Pick<MicroCanvasNodeV2, 'id'>): string => node.id;
 
-export const buildMicroCanvasPatchMessage = (nonce: string, userStyle: string, bodyMarkup: string) => ({
+export const buildMicroCanvasPatchMessage = (nonce: string, userStyle: string, bodyMarkup: string, userScript?: string) => ({
   type: 'mangekyo:patch' as const, nonce, baseCss: BASE_CANVAS_CSS, userStyle, bodyMarkup,
+  ...(userScript ? { userScript } : {}),
 });
 
 export const buildMicroCanvasLockedMessage = (nonce: string, locked: boolean) => ({
@@ -79,11 +80,13 @@ export const buildMicroCanvasLockedMessage = (nonce: string, locked: boolean) =>
 export function dispatchMicroCanvasPatch(
   frameWin: Pick<Window, 'postMessage'> | null | undefined,
   nonce: string,
-  prev: { readonly bodyMarkup: string; readonly userStyle: string },
-  next: { readonly bodyMarkup: string; readonly userStyle: string },
+  prev: { readonly bodyMarkup: string; readonly userStyle: string; readonly userScript?: string | undefined },
+  next: { readonly bodyMarkup: string; readonly userStyle: string; readonly userScript?: string | undefined },
 ): boolean {
-  if (!frameWin || (prev.bodyMarkup === next.bodyMarkup && prev.userStyle === next.userStyle)) return false;
-  frameWin.postMessage(buildMicroCanvasPatchMessage(nonce, next.userStyle, next.bodyMarkup), '*');
+  const prevScript = prev.userScript ?? '';
+  const nextScript = next.userScript ?? '';
+  if (!frameWin || (prev.bodyMarkup === next.bodyMarkup && prev.userStyle === next.userStyle && prevScript === nextScript)) return false;
+  frameWin.postMessage(buildMicroCanvasPatchMessage(nonce, next.userStyle, next.bodyMarkup, nextScript || undefined), '*');
   return true;
 }
 
@@ -97,31 +100,30 @@ export function dispatchMicroCanvasLocked(
   return true;
 }
 
-export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, locked, hideLabel }: {
-  readonly node: MicroCanvasNodeV2;
-  readonly bridge: MangekyoBridge;
+export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, locked, hideLabel, streaming }: {
+  readonly node: MicroCanvasNodeV2; readonly bridge: MangekyoBridge;
   readonly calcSnapshots?: Readonly<Record<string, unknown>> | undefined;
   readonly bridgeState?: Readonly<Record<string, unknown>> | undefined;
-  readonly locked?: boolean | undefined;
-  readonly hideLabel?: boolean | undefined;
+  readonly locked?: boolean | undefined; readonly hideLabel?: boolean | undefined; readonly streaming?: boolean | undefined;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rawMarkup = node.markup ?? node.html ?? node.svg ?? '';
   const bodyMarkup = useMemo(() => hydrateCanvasMarkupMath(rawMarkup), [rawMarkup]);
   const userStyle = node.style ?? '';
   const userScript = node.script ?? '';
+  const [retrySeq, setRetrySeq] = useState(0);
 
-  // Stable identity per node.id: markup/style updates patch in-place without restarting the iframe.
-  const nonce = useMemo(() => makeNonce(), [node.id]);
+  // Stable identity per node.id: markup/style/script updates patch in-place without restarting the iframe.
+  const nonce = useMemo(() => makeNonce(), [node.id, retrySeq]);
   const nonceRef = useRef(nonce);
   nonceRef.current = nonce;
 
   const mountSentRef = useRef(false);
   const readyRef = useRef(false);
   const knownStateJsonRef = useRef('');
-  const lastPatchedRef = useRef({ bodyMarkup, userStyle });
+  const lastPatchedRef = useRef({ bodyMarkup, userStyle, userScript });
 
-  const [height, setHeight] = useState(() => Math.min(1600, Math.max(140, node.height ?? 280)));
+  const [height, setHeight] = useState(() => Math.min(6000, Math.max(140, node.height ?? 280)));
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -140,13 +142,13 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
 
   const postTheme = (w: Window) => w.postMessage({ nonce: nonceRef.current, type: 'mangekyo:theme', ...readM3ETokens() }, '*');
 
-  const postMountRef = useRef<(w: Window) => void>(() => {});
-  postMountRef.current = (frameWin: Window) => {
-    if (mountSentRef.current) return;
+  const postMountRef = useRef<(w: Window, force?: boolean) => void>(() => {});
+  postMountRef.current = (frameWin: Window, force = false) => {
+    if (mountSentRef.current && !force) return;
     mountSentRef.current = true;
     const initialState = { ...(node.initialState ?? {}), ...bridgeRef.current.getState(), ...(bridgeStateRef.current ?? {}) };
     knownStateJsonRef.current = safeJson(initialState);
-    lastPatchedRef.current = { bodyMarkup, userStyle };
+    lastPatchedRef.current = { bodyMarkup, userStyle, userScript };
     const { theme, tokens } = readM3ETokens();
     frameWin.postMessage(
       {
@@ -162,14 +164,20 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     readyRef.current = false;
     setFailed(null);
     setReady(false);
+    const retryHandshake = () => {
+      if (readyRef.current) return;
+      const w = iframeRef.current?.contentWindow;
+      if (w) postMountRef.current(w, true);
+    };
+    const p1 = window.setTimeout(retryHandshake, 1200);
+    const p2 = window.setTimeout(retryHandshake, 3200);
     const timer = window.setTimeout(() => {
-      setReady(curr => {
-        if (!curr) setFailed('微画布初始化超时，已切换为文字摘要。');
-        return curr;
-      });
-    }, 3500);
-    return () => window.clearTimeout(timer);
-  }, [node.id]);
+      if (!readyRef.current) setFailed('微画布初始化超时，已切换为文字摘要。');
+    }, 8000);
+    return () => {
+      for (const id of [p1, p2, timer]) window.clearTimeout(id);
+    };
+  }, [node.id, retrySeq]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -184,6 +192,7 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
       if (!msg) return;
       if (msg.type === 'mangekyo:ready') {
         readyRef.current = true;
+        setFailed(null);
         setReady(true);
         postTheme(frameWin);
       } else if (msg.type === 'mangekyo:height') {
@@ -204,16 +213,16 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [node.id]);
+  }, [node.id, retrySeq]);
 
-  // In-place hot patch for markup/style updates while preserving learner sandbox state.
+  // In-place hot patch for markup/style/script updates while preserving learner sandbox state.
   useEffect(() => {
     if (!ready || !readyRef.current) return;
-    const next = { bodyMarkup, userStyle };
+    const next = { bodyMarkup, userStyle, userScript };
     if (dispatchMicroCanvasPatch(iframeRef.current?.contentWindow, nonceRef.current, lastPatchedRef.current, next)) {
       lastPatchedRef.current = next;
     }
-  }, [ready, bodyMarkup, userStyle]);
+  }, [ready, bodyMarkup, userStyle, userScript]);
 
   // Pass through read-only lock status to sandboxed canvas controls.
   useEffect(() => {
@@ -241,24 +250,30 @@ export function MicroCanvasFrame({ node, bridge, calcSnapshots, bridgeState, loc
     return () => observer.disconnect();
   }, []);
 
-  if (failed) {
-    return (
-      <figure className="av-figure av-canvas-fallback" role="status">
-        <figcaption>{node.label}（已降级文字版）</figcaption>
-        <p>{node.fallback}</p>
-        <small>{failed}</small>
-      </figure>
-    );
-  }
-
+  const frameKey = retrySeq > 0 ? `${microCanvasFrameKey(node)}:${retrySeq}` : microCanvasFrameKey(node);
   return (
-    <figure className="av-figure av-micro-canvas" data-ready={ready ? 'true' : 'false'}>
-      {!hideLabel && node.label && <figcaption className="av-mc-head"><span>{node.label}</span></figcaption>}
+    <figure className={`av-figure ${failed ? 'av-canvas-fallback' : 'av-micro-canvas'}`} data-ready={ready ? 'true' : 'false'}>
+      {failed ? (
+        <div role="status">
+          <figcaption>{node.label}（已降级文字版）</figcaption>
+          <p>{node.fallback}</p>
+          <div className="av-mc-fallback-foot">
+            <small>{failed}</small>
+            <button type="button" className="tonal-button" onClick={() => setRetrySeq(s => s + 1)}>重试加载画布</button>
+          </div>
+        </div>
+      ) : (
+        !hideLabel && node.label && <figcaption className="av-mc-head"><span>{node.label}</span></figcaption>
+      )}
       <iframe
-        key={microCanvasFrameKey(node)} ref={iframeRef} title={node.label} sandbox="allow-scripts"
-        referrerPolicy="no-referrer" src="/sandbox/micro-canvas" className="av-mc-frame" style={{ height: `${height}px` }}
+        key={frameKey} ref={iframeRef} title={node.label} sandbox="allow-scripts"
+        referrerPolicy="no-referrer" src="/sandbox/micro-canvas" className="av-mc-frame"
+        hidden={Boolean(failed)} style={{ height: `${height}px` }}
         onLoad={() => { const w = iframeRef.current?.contentWindow; if (w) postMountRef.current(w); }}
       />
+      {streaming && !failed && (
+        <div className="av-mc-stream-pill" role="status" aria-label="正在流式生成交互画布"><span /><span /><span /></div>
+      )}
     </figure>
   );
 }

@@ -1,3 +1,4 @@
+import { stripArtifactAnchors } from '@mangekyo/contracts/presentation';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath,
@@ -160,7 +161,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
 }) {
   const footer = p.variant === 'page' && !isCarePauseTurn(p.turn) && p.turn.message?.trim() ? (
     <div className="companion-footnote-line">
-      <SmBtn type="button" onClick={() => void copySource(p.turn.message!, '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
+      <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(p.turn.message!), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
     </div>
   ) : undefined;
   return (

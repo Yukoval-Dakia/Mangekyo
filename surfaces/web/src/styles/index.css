@@ -14,14 +14,29 @@
 
 @layer overrides {
   .katex-display {
+    display: block !important;
+    text-align: center !important;
     max-width: 100% !important;
     overflow: auto hidden !important;
     -webkit-overflow-scrolling: touch;
-    padding-block: 0.25em;
+    margin-block: 1.2em !important;
+    padding: 14px 18px !important;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--surface-container-low) 68%, transparent);
   }
 
-  .katex-display > .katex { display: inline-block !important; max-width: none !important; }
-  .katex { max-width: 100%; }
+  .katex-display > .katex {
+    display: inline-block !important;
+    max-width: none !important;
+    font-size: 1.32em !important;
+    line-height: 1.5 !important;
+  }
+  .katex { max-width: 100%; font-size: 1.1em; }
+  :is(.ro-toc-title, .concept-formula-math, .tb-formula) .katex-display {
+    background: transparent !important;
+    padding: 0 !important;
+    margin-block: 0.25em !important;
+  }
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) {
     min-width: 0;
@@ -30,6 +45,14 @@
   }
 
   :is(.formatted-reply, .turn-message, .wbv2-prompt) p:has(.katex) { max-width: 100%; overflow: auto hidden; }
+  :is(.formatted-reply, .turn-message, .tb-blocks) p:has(> .katex:only-child) {
+    text-align: center;
+    margin-block: 1.15em;
+    padding: 12px 16px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--surface-container-low) 68%, transparent);
+  }
+  :is(.formatted-reply, .turn-message, .tb-blocks) p:has(> .katex:only-child) > .katex { font-size: 1.28em; }
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) :is(pre, table:not(.md-table)) {
     max-width: 100%;

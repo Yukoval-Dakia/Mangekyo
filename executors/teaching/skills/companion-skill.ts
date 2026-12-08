@@ -40,7 +40,7 @@ export type {
 };
 const nonCitationTools = new Set(['exa_search', 'python', 'read_file', 'write_file', 'find_tools', 'run_calculation']);
 const PREVIEW_THROTTLE_MS = 120;
-const PREVIEW_MAX_BYTES = 6400;
+const PREVIEW_MAX_BYTES = 65_536;
 export const companionSchoolCopilotGuidance =
   '校园共驾自然意图：当学习者提到今晚做了或要做校内作业（含主题、分钟数或卡住步骤），' +
   '或提到作业太多、卷子压力大、发烧/请假缺课等突发情况时，绝不要让对方去填表单；' +

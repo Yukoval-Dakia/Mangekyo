@@ -66,6 +66,9 @@ export function formatCanvasStateSummary(
   return parts.length ? `${prefix}${parts.join(', ')}）` : '';
 }
 
+export const isPracticeMount = (snapshot: ArtifactSnapshotV1): boolean =>
+  Boolean(snapshot.assessment || snapshot.predicting || snapshot.prediction || artifactRequiresSubmission(snapshot.view));
+
 export function TurnArtifacts({ mounts, apply, live, onPivotAction, onBridgeStateChange, onBridgeSubmit }: {
   mounts: ArtifactSnapshotV1[]; apply?: ApplySnapshot | undefined; live: boolean;
 } & TurnArtifactCallbacks) {
@@ -120,7 +123,7 @@ export function TurnArtifact({ snapshot, apply, onPivotAction, onBridgeStateChan
   );
   const sending = useRef(false);
   const retry = useRef<ArtifactIntentV1 | undefined>(undefined);
-  const practice = Boolean(snapshot.assessment || snapshot.predicting || snapshot.prediction || artifactRequiresSubmission(snapshot.view));
+  const practice = isPracticeMount(snapshot);
   const mergedBridgeState = useMemo(
     () => ({ ...(snapshot.bridgeState ?? {}), ...localBridgeState }),
     [snapshot.bridgeState, localBridgeState],

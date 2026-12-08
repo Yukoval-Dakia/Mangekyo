@@ -33,6 +33,7 @@ import { authorizeMounts,
   refreshDraftBases,
   streamSnapshot } from './session-artifacts.ts';
 import { formatCanvasStateSummary, TurnArtifactInteractionContext, TurnArtifacts } from './TurnArtifact.tsx';
+import { InterleavedTurnBody } from '../shell/CompanionThreadParts.tsx';
 import { resolveEffectiveVisualMode, syncVisualModeFromServer } from './visual-mode.ts';
 
 const ULID_OBJ = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -888,5 +889,78 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
     expect(BASE_CANVAS_CSS).toContain('.mk-tree-branches');
     expect(BASE_CANVAS_CSS).toContain('.mk-stepper');
     expect(BASE_CANVAS_CSS).toContain('.mk-split');
+    expect(BASE_CANVAS_CSS).toContain('.mk-carousel');
+    expect(BASE_CANVAS_CSS).toContain('.mk-hairline-list');
+    expect(BASE_CANVAS_CSS).toContain('.mk-kpi-strip');
+    expect(BASE_CANVAS_CSS).toContain('.mk-bar-row');
+  });
+
+  it('MAN-65 renders seamless single-canvas shell, streaming pill, script patch, and inline interleaved text -> canvas -> text', () => {
+    const singleCanvasView: InteractiveArtifactV2 = {
+      version: 2,
+      id: 'qc-inline',
+      revision: 'r1',
+      title: '拖动滑块改变此刻的浓度商',
+      fallback: '浓度商滑块摘要',
+      streamingState: 'streaming',
+      sections: [
+        {
+          id: 's1',
+          title: '互动区',
+          layout: 'stack',
+          nodes: [
+            {
+              kind: 'micro_canvas',
+              id: 'mc_qc',
+              label: '对反应 A ⇌ B 拖动滑块',
+              html: '<div class="mk-card"><div data-tex-block="Q_c = \\frac{[B]^b}{[A]^a}"></div></div>',
+              fallback: '滑块文字摘要',
+            },
+          ],
+        },
+      ],
+    };
+    const canvasOnlyHtml = renderToStaticMarkup(
+      createElement(ArtifactView, { view: singleCanvasView, mount: { mountId: 'preview_qc', stateRev: 0 }, onAction: () => {} }),
+    );
+    expect(canvasOnlyHtml).toContain('av-sheet--canvas-only');
+    expect(canvasOnlyHtml).toContain('av-mc-stream-pill');
+    expect(canvasOnlyHtml).not.toContain('av-streaming-foot');
+    expect(canvasOnlyHtml).not.toContain('<h3>互动区</h3>');
+    expect(canvasOnlyHtml).not.toContain('av-mc-head');
+
+    // Script arriving on final patch is forwarded in-place via mangekyo:patch.
+    const posted: unknown[] = [];
+    const fakeFrame = { postMessage: (msg: unknown) => posted.push(msg) };
+    expect(
+      dispatchMicroCanvasPatch(
+        fakeFrame,
+        'nonce-2',
+        { bodyMarkup: '<div>a</div>', userStyle: '', userScript: '' },
+        { bodyMarkup: '<div>a</div>', userStyle: '', userScript: 'window.MangekyoBridge.setState({ ready: 1 });' },
+      ),
+    ).toBe(true);
+    expect(posted[0]).toMatchObject({
+      type: 'mangekyo:patch',
+      nonce: 'nonce-2',
+      userScript: 'window.MangekyoBridge.setState({ ready: 1 });',
+    });
+
+    // InterleavedTurnBody places the demo micro_canvas strictly BETWEEN opening formula lead and trailing comparison text.
+    const interleavedHtml = renderToStaticMarkup(
+      createElement(InterleavedTurnBody, {
+        message: '先看浓度商的定义：\n\n$$Q_c = \\frac{[B]^b}{[A]^a}$$\n\n### 三种关系对照\n\n当 $Q_c < K_c$ 时向正反应方向进行。',
+        mounts: [],
+        previews: [{ id: 'tool_1', view: singleCanvasView }],
+        streaming: true,
+        live: true,
+      }),
+    );
+    const introPos = interleavedHtml.indexOf('先看浓度商的定义');
+    const iframePos = interleavedHtml.indexOf('src="/sandbox/micro-canvas"');
+    const tailPos = interleavedHtml.indexOf('三种关系对照');
+    expect(introPos).toBeGreaterThan(-1);
+    expect(iframePos).toBeGreaterThan(introPos);
+    expect(tailPos).toBeGreaterThan(iframePos);
   });
 });

@@ -100,9 +100,7 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
           {data.formulas.map(card => (
             <article className="concept-formula-card" key={card.id}>
               <strong>{card.title}</strong>
-              <div className="concept-formula-math">
-                <MathText text={`$$\n${card.latex}\n$$`} />
-              </div>
+              <div className="concept-formula-math"><MathText text={`$$\n${card.latex}\n$$`} /></div>
               <small>{card.condition}</small>
             </article>
           ))}
@@ -115,42 +113,29 @@ function Stage({ data, mountId }: { data: Enhancement; mountId: string }) {
           <p>{data.guidance}</p>
           {response && (
             <div className="concept-stage-readouts" aria-label="实时读数">
-              {response.readouts.map(r => (
-                <output key={r.split(' · ')[0]}>{r}</output>
-              ))}
+              {response.readouts.map(r => <output key={r.split(' · ')[0]}>{r}</output>)}
             </div>
           )}
         </div>
         {view ? (
           <ArtifactView
-            view={view}
-            mount={{ mountId, stateRev: 0 }}
-            hideTitle
-            onRangeChange={(id, i) => setSelection(p => ({ ...p, [id]: i }))}
-            onAction={() => undefined}
+            view={view} mount={{ mountId, stateRev: 0 }} hideTitle
+            onRangeChange={(id, i) => setSelection(p => ({ ...p, [id]: i }))} onAction={() => undefined}
           />
-        ) : (
-          <p role="status">互动图解暂不可用。</p>
-        )}
+        ) : <p role="status">互动图解暂不可用。</p>}
         {base && (
-          <Disclosure className="concept-stage-conclusion" variant="inline" summary="查看图解结论">
-            <p>{base.fallback}</p>
-          </Disclosure>
+          <Disclosure className="concept-stage-conclusion" variant="inline" summary="查看图解结论"><p>{base.fallback}</p></Disclosure>
         )}
       </section>
       {data.comparison && (
         <article className="concept-comparison-card" aria-label="易错对比">
           <div>
             <span className="m3e-tonal-chip m3e-tonal-chip--amber">容易混淆</span>
-            <div>
-              <MathText text={data.comparison.wrong} />
-            </div>
+            <div><MathText text={data.comparison.wrong} /></div>
           </div>
           <div>
             <span className="m3e-tonal-chip m3e-tonal-chip--strong">正确判据</span>
-            <div>
-              <MathText text={data.comparison.correct} />
-            </div>
+            <div><MathText text={data.comparison.correct} /></div>
           </div>
         </article>
       )}

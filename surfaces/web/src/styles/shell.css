@@ -177,41 +177,42 @@
   width: 100%; resize: vertical; color: var(--on-surface); border: 1px solid var(--outline); background: var(--surface); padding: 12px;
   border-radius: var(--shape-md);
 }
-.product-shell .formatted-reply, .product-shell .formatted-reply p { white-space: normal; overflow-wrap: anywhere; line-height: 1.76; }
+.product-shell .formatted-reply, .product-shell .formatted-reply p { white-space: normal; overflow-wrap: anywhere; line-height: 1.82; }
 .formatted-reply > :first-child, .formatted-reply blockquote > :first-child { margin-top: 0; }
 .formatted-reply > :last-child, .formatted-reply blockquote > :last-child { margin-bottom: 0; }
-.formatted-reply p { margin-block: 0.72em; }
-.formatted-reply ul, .formatted-reply ol { margin-block: 0.72em; padding-inline-start: 1.55em; }
-.formatted-reply li { margin-block: 0.3em; }
-.formatted-reply li > p { margin-block: 0.22em; }
-.formatted-reply strong { font-weight: 650; color: var(--on-surface); }
+.formatted-reply p { margin-block: 0.86em; }
+.formatted-reply ul, .formatted-reply ol { margin-block: 0.88em; padding-inline-start: 1.6em; }
+.formatted-reply li { margin-block: 0.42em; }
+.formatted-reply li > p { margin-block: 0.28em; }
+.formatted-reply strong { font-weight: 660; color: var(--on-surface); }
 .formatted-reply :not(pre) > code {
   font-family: var(--font-mono); font-size: 0.88em; padding: 0.14em 0.42em; border-radius: 6px;
   background: var(--surface-container-high); color: var(--on-surface);
 }
-.formatted-reply pre, .formatted-reply .katex-display { max-width: 100%; overflow: auto; }
-.formatted-reply .katex-display { margin-block: 0.95em; padding-block: 0.3em; }
 .formatted-reply pre {
-  margin-block: 0.9em; padding: 14px 16px; border-radius: 14px;
+  max-width: 100%; overflow: auto; margin-block: 1.05em; padding: 14px 16px; border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--outline-variant) 85%, transparent); background: var(--surface-container-low);
   font-family: var(--font-mono); font-size: 0.88em; line-height: 1.62; white-space: pre;
 }
 .formatted-reply blockquote {
-  margin: 0.9em 0; padding: 10px 16px; border-radius: 0 12px 12px 0;
+  margin: 1.15em 0; padding: 12px 18px; border-radius: 0 12px 12px 0;
   border-inline-start: 3px solid color-mix(in srgb, var(--primary) 65%, transparent); background: var(--surface-container-low);
   color: var(--on-surface-variant);
 }
-.formatted-reply hr { border: 0; border-top: 1px solid var(--outline-variant); margin-block: 1.25em; }
-.formatted-reply h1 { font-size: 1.32em; font-weight: 680; line-height: 1.38; letter-spacing: -0.02em; margin-block: 1.35em 0.55em; }
-.formatted-reply h2 { font-size: 1.18em; font-weight: 660; line-height: 1.4; letter-spacing: -0.015em; margin-block: 1.25em 0.48em; }
-.formatted-reply h3 { font-size: 1.07em; font-weight: 650; line-height: 1.45; margin-block: 1.1em 0.38em; }
-.formatted-reply h4 { font-size: 1em; font-weight: 640; line-height: 1.5; margin-block: 0.95em 0.32em; }
+.formatted-reply hr { border: 0; border-top: 1px solid var(--outline-variant); margin-block: 1.75em; }
+.formatted-reply h1 { font-size: 1.52em; font-weight: 700; line-height: 1.32; letter-spacing: -0.025em; margin-block: 1.65em 0.68em; color: var(--on-surface); }
+.formatted-reply h2 {
+  font-size: 1.32em; font-weight: 680; line-height: 1.36; letter-spacing: -0.02em; margin-block: 1.6em 0.62em;
+  padding-bottom: 0.34em; border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent); color: var(--on-surface);
+}
+.formatted-reply h3 { font-size: 1.15em; font-weight: 660; line-height: 1.4; margin-block: 1.35em 0.46em; color: var(--on-surface); }
+.formatted-reply h4 { font-size: 1.04em; font-weight: 640; line-height: 1.46; margin-block: 1.1em 0.36em; color: var(--on-surface-variant); }
 .formatted-reply .md-table-wrap {
-  margin-block: 0.95em; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  margin-block: 1.1em; overflow-x: auto; -webkit-overflow-scrolling: touch;
   border: 1px solid color-mix(in srgb, var(--outline-variant) 85%, transparent); border-radius: 14px;
   background: var(--surface-container-lowest);
 }
-.formatted-reply .md-table { width: 100%; border-collapse: collapse; font-size: 0.92em; line-height: 1.58; }
+.formatted-reply .md-table { width: 100%; border-collapse: collapse; font-size: 0.92em; line-height: 1.6; }
 .formatted-reply .md-table th, .formatted-reply .md-table td {
   padding: 10px 14px; text-align: left; vertical-align: top;
   border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 65%, transparent);
@@ -221,7 +222,6 @@
 }
 .formatted-reply .md-table tbody tr:last-child td { border-bottom: 0; }
 .formatted-reply a { text-decoration: underline; }
-.formatted-reply .katex { font-size: 1.06em; }
 
 /* --- Drawer Thread, Streaming, Inline Citations & Help Dialog --- */
 .drawer-focus-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--on-surface-variant); }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { splitInterleavedTurn, stripArtifactAnchors } from '../../../packages/contracts/presentation.ts';
 import {
   artifactRequiresSubmission,
   compileArtifact,
@@ -381,7 +382,7 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
       if (!res.ok) expect(res.selfHeal.code).toBe('MICRO_CANVAS_SECURITY_VIOLATION');
     }
 
-    // Height cap raised to 1600 in compiler & bridge validator.
+    // Height cap raised to 6000 in compiler & bridge validator for tall streaming GenUI 3.6 canvases.
     const tall = compileArtifact({
       version: 2,
       id: 'tall-mc',
@@ -394,15 +395,15 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     if (tall.ok && tall.view.version === 2) {
       expect(tall.view.sections[0].nodes[0].height).toBe(1200);
     }
-    expect(validateBridgeMessage({ type: 'mangekyo:height', nonce: 'n1', height: 1450 }, 'n1')).toEqual({
-      type: 'mangekyo:height',
-      nonce: 'n1',
-      height: 1450,
-    });
     expect(validateBridgeMessage({ type: 'mangekyo:height', nonce: 'n1', height: 2500 }, 'n1')).toEqual({
       type: 'mangekyo:height',
       nonce: 'n1',
-      height: 1600,
+      height: 2500,
+    });
+    expect(validateBridgeMessage({ type: 'mangekyo:height', nonce: 'n1', height: 7500 }, 'n1')).toEqual({
+      type: 'mangekyo:height',
+      nonce: 'n1',
+      height: 6000,
     });
   });
 
@@ -540,5 +541,59 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     });
     expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: '', tex: 'x' }, 'n1')).toBeUndefined();
     expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: 'm2', tex: '   ' }, 'n1')).toBeUndefined();
+  });
+
+  it('MAN-65 streams clean micro_canvas previews (trims broken tail, drops partial script) and interleaves inline turn segments', () => {
+    const partialCanvas = extractStreamingArtifactPreview(
+      '{"view":{"version":2,"id":"qc-demo","title":"浓度商演示","sectionLayout":"tabs","sections":[{"id":"s1","title":"互动","badge":"实验","summary":"拖动滑块","nodes":[{"kind":"micro_canvas","id":"mc1","label":"滑块","html":"<div class=\\"mk-card\\"><p>Q < K 时正向进行</p></div><div class=\\"incomp","script":"const broken = ("}]}]}}',
+    );
+    expect(partialCanvas?.sectionLayout).toBe('tabs');
+    expect(partialCanvas?.sections[0]?.badge).toBe('实验');
+    expect(partialCanvas?.sections[0]?.summary).toBe('拖动滑块');
+    const mcNode = partialCanvas?.sections[0]?.nodes[0];
+    expect(mcNode?.kind).toBe('micro_canvas');
+    if (mcNode?.kind === 'micro_canvas') {
+      expect(mcNode.html).toBe('<div class="mk-card"><p>Q < K 时正向进行</p></div>');
+      expect(mcNode.script).toBeUndefined();
+    }
+
+    const demoItem = { key: 'qc-demo', matchIds: ['mnt_1', 'qc-demo'], isPractice: false };
+    const practiceItem = { key: 'qc-check', matchIds: ['mnt_2', 'qc-check'], isPractice: true };
+
+    // Auto editorial interleaving: keeps intro + standalone display math above demo, puts tables/details below, keeps practice at bottom.
+    const msg = [
+      '浓度商衡量此刻反应走到哪一步：',
+      '$$Q_c = \\frac{[B]^b}{[A]^a}$$',
+      '### 三种关系对照\n\n当 $Q_c < K_c$ 时，反应正向进行。',
+    ].join('\n\n');
+    const autoSegs = splitInterleavedTurn(msg, [demoItem, practiceItem]);
+    expect(autoSegs.map(s => (s.kind === 'artifact' ? `art:${s.key}` : 'text'))).toEqual([
+      'text',
+      'art:qc-demo',
+      'text',
+      'art:qc-check',
+    ]);
+    expect(autoSegs[0]?.kind === 'text' && autoSegs[0].text).toContain('$$Q_c = \\frac{[B]^b}{[A]^a}$$');
+    expect(autoSegs[2]?.kind === 'text' && autoSegs[2].text).toContain('三种关系对照');
+
+    // Does NOT split between intro and its lone trailing formula while still streaming paragraph 1 + formula.
+    const leadOnlySegs = splitInterleavedTurn('浓度商定义：\n\n$$Q_c = \\frac{[B]^b}{[A]^a}$$', [demoItem], { streaming: true });
+    expect(leadOnlySegs.map(s => s.kind)).toEqual(['text', 'artifact']);
+
+    // Explicit [[artifact:<id>]] anchor places visual at exact requested spot and trims trailing partial anchor mid-stream.
+    const explicitSegs = splitInterleavedTurn(
+      '先看背景。\n\n[[artifact:qc-demo]]\n\n再做总结。\n\n[[artif',
+      [demoItem],
+      { streaming: true },
+    );
+    expect(explicitSegs).toEqual([
+      { kind: 'text', text: '先看背景。' },
+      { kind: 'artifact', key: 'qc-demo' },
+      { kind: 'text', text: '再做总结。' },
+    ]);
+
+    // Strips stray anchors cleanly when no artifacts are mounted.
+    expect(splitInterleavedTurn('正文 [[artifact:ghost]] 结尾', [])).toEqual([{ kind: 'text', text: '正文  结尾' }]);
+    expect(stripArtifactAnchors('前文\n\n[[artifact:qc-demo]]\n\n后文')).toBe('前文\n\n后文');
   });
 });

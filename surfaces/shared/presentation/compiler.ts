@@ -694,7 +694,7 @@ export function validateBridgeMessage(raw: unknown, expectedNonce: string): Brid
       return { type: 'mangekyo:submit', nonce: expectedNonce, capturePayload: raw.capturePayload as Record<string, unknown> };
     case 'mangekyo:height':
       if (typeof raw.height !== 'number' || !Number.isFinite(raw.height)) return undefined;
-      return { type: 'mangekyo:height', nonce: expectedNonce, height: Math.min(1600, Math.max(120, Math.round(raw.height))) };
+      return { type: 'mangekyo:height', nonce: expectedNonce, height: Math.min(6000, Math.max(120, Math.round(raw.height))) };
     case 'mangekyo:math':
       if (typeof raw.id !== 'string' || !raw.id || raw.id.length > 64 || typeof raw.tex !== 'string' || !raw.tex.trim()) return undefined;
       return { type: 'mangekyo:math', nonce: expectedNonce, id: raw.id, tex: raw.tex.slice(0, 2048), display: Boolean(raw.display) };

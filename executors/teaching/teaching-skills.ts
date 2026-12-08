@@ -351,7 +351,7 @@ export const companionGenerativeUiGuidance = [
   '具体采用何种信息层次、多视角切换与交互教具，不套固定模板，而是依据当前认知瓶颈与上下文已召回的教研经验（Playbooks）自主设计。',
   GENUI_CAPABILITY_REFERENCE,
   '调用时所有字段放 view 内；严禁往演示画板里硬塞选择题、判断题或伪小测，正规练习与检验全部留在独立题目与作答步骤。',
-  '挂载交互活文档后正文仍须把道理讲透；普通纯文字问答或寒暄无需硬塞组件，保持 1–2 轮干净收口。',
+  '挂载交互活文档后正文仍须把道理讲透；需要精确指定画布在正文中的位置时，可在段落间单行写 [[artifact:<view.id>]]（或 [[artifact]]），否则自动穿插在开篇导语之后；普通纯文字问答无需硬塞组件。',
 ].join('\n');
 export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): string | undefined {
   if (mode === 'simple') {

@@ -1041,6 +1041,14 @@ function parsePartialJsonObject(raw: string): Record<string, unknown> | undefine
   }
 }
 
+function trimIncompleteHtmlTail(raw: string): string {
+  const lastOpen = raw.lastIndexOf('<');
+  if (lastOpen < 0) return raw;
+  const lastClose = raw.lastIndexOf('>');
+  if (lastOpen <= lastClose) return raw;
+  return /^<[a-zA-Z/!?]/.test(raw.slice(lastOpen)) ? raw.slice(0, lastOpen) : raw;
+}
+
 function sanitizePreviewNode(raw: unknown, fallbackText: string): InteractiveNodeV2 | undefined {
   if (!isRecord(raw) || !nonEmpty(raw.id) || !nonEmpty(raw.kind)) return undefined;
   const kind = raw.kind === 'topology' ? 'graph' : raw.kind === 'linkedText' ? 'annotatedText' : raw.kind;
@@ -1102,15 +1110,23 @@ function sanitizePreviewNode(raw: unknown, fallbackText: string): InteractiveNod
     return actions.length ? ({ ...next, actions } as unknown as InteractiveNodeV2) : undefined;
   }
   if (kind === 'micro_canvas') {
-    const markup = [next.markup, next.html, next.svg].filter((v): v is string => typeof v === 'string').join('');
-    if (!markup.trim() || hasForbiddenCanvasCode(markup)) return undefined;
+    const cleanField = (v: unknown) => (typeof v === 'string' ? trimIncompleteHtmlTail(v) : undefined);
+    const markupStr = cleanField(next.markup);
+    const htmlStr = cleanField(next.html);
+    const svgStr = cleanField(next.svg);
+    const combined = [markupStr, htmlStr, svgStr].filter((v): v is string => typeof v === 'string').join('');
+    if (!combined.trim() || hasForbiddenCanvasCode(combined)) return undefined;
     if (
       (typeof next.script === 'string' && hasForbiddenCanvasCode(next.script)) ||
       (typeof next.style === 'string' && hasForbiddenCanvasCode(next.style))
     )
       return undefined;
+    const { script: _omitStreamingScript, ...rest } = next;
     return {
-      ...next,
+      ...rest,
+      ...(markupStr !== undefined ? { markup: markupStr } : {}),
+      ...(htmlStr !== undefined ? { html: htmlStr } : {}),
+      ...(svgStr !== undefined ? { svg: svgStr } : {}),
       label: nodeLabel,
       fallback: nonEmpty(next.fallback) ? next.fallback : fallbackText,
     } as unknown as InteractiveNodeV2;
@@ -1150,6 +1166,8 @@ export function extractStreamingArtifactPreview(rawArgs: string): InteractiveArt
         sections.push({
           id: rawSec.id,
           title: nonEmpty(rawSec.title) ? rawSec.title : rawSec.id,
+          ...(nonEmpty(rawSec.summary) ? { summary: rawSec.summary } : {}),
+          ...(nonEmpty(rawSec.badge) ? { badge: rawSec.badge } : {}),
           layout: rawSec.layout === 'columns' ? 'columns' : 'stack',
           nodes,
         });
@@ -1183,6 +1201,7 @@ export function extractStreamingArtifactPreview(rawArgs: string): InteractiveArt
       : [];
     const visualMode: ArtifactVisualMode | undefined =
       rawView.visualMode === 'auto' || rawView.visualMode === 'rich' || rawView.visualMode === 'simple' ? rawView.visualMode : undefined;
+    const sectionLayout = rawView.sectionLayout === 'tabs' || rawView.sectionLayout === 'split' ? rawView.sectionLayout : undefined;
     return {
       version: 2,
       id: nonEmpty(rawView.id) ? rawView.id : 'streaming-preview',
@@ -1192,6 +1211,7 @@ export function extractStreamingArtifactPreview(rawArgs: string): InteractiveArt
       streamingState: 'streaming',
       ...(simpleSummary ? { simpleSummary } : {}),
       ...(visualMode ? { visualMode } : {}),
+      ...(sectionLayout ? { sectionLayout } : {}),
       ...(detents.length ? { detents } : {}),
       ...(presets.length ? { presets } : {}),
       ...(predictGate ? { predictGate } : {}),
@@ -1200,4 +1220,140 @@ export function extractStreamingArtifactPreview(rawArgs: string): InteractiveArt
   } catch {
     return undefined;
   }
+}
+
+const ARTIFACT_ANCHOR_RE = /\[\[artifact(?::([^\]\s]+))?\]\]/gi;
+const HEADING_LINE_RE = /^#{1,6}\s/;
+const STANDALONE_MATH_BLOCK_RE = /^(?:\$\$[\s\S]*\$\$|\\\[[\s\S]*\\\]|\$[^$\n]+\$)$/;
+const CODE_FENCE_LINE_RE = /^\s*(?:```|~~~)/;
+const DISPLAY_MATH_FENCE_RE = /^\s*\$\$\s*$/;
+
+export type InterleavedArtifactRef = {
+  readonly key: string;
+  readonly matchIds: readonly string[];
+  readonly isPractice?: boolean | undefined;
+};
+
+export type InterleavedSegment =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'artifact'; readonly key: string };
+
+export const stripArtifactAnchors = (text: string): string =>
+  text.replace(ARTIFACT_ANCHOR_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+
+function trimTrailingPartialAnchor(text: string): string {
+  const open = text.lastIndexOf('[[');
+  if (open < 0 || text.indexOf(']]', open) >= 0) return text;
+  const tail = text.slice(open + 2).toLowerCase();
+  return 'artifact'.startsWith(tail) || tail.startsWith('artifact:') ? text.slice(0, open) : text;
+}
+
+function splitMarkdownBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let buf: string[] = [];
+  let inFence = false;
+  let inMath = false;
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    if (!inMath && CODE_FENCE_LINE_RE.test(line)) {
+      inFence = !inFence;
+      buf.push(line);
+    } else if (!inFence && DISPLAY_MATH_FENCE_RE.test(line)) {
+      inMath = !inMath;
+      buf.push(line);
+    } else if (!inFence && !inMath && !line.trim()) {
+      if (buf.length) {
+        blocks.push(buf.join('\n'));
+        buf = [];
+      }
+    } else {
+      buf.push(line);
+    }
+  }
+  if (buf.length) blocks.push(buf.join('\n'));
+  return blocks;
+}
+
+function findLeadBlockEnd(blocks: readonly string[]): number {
+  if (blocks.length < 2) return -1;
+  let idx = 0;
+  while (idx < blocks.length - 1 && HEADING_LINE_RE.test(blocks[idx]!.trim())) idx += 1;
+  if (idx >= blocks.length - 1) return -1;
+  if (idx + 1 < blocks.length && STANDALONE_MATH_BLOCK_RE.test(blocks[idx + 1]!.trim())) idx += 1;
+  return idx < blocks.length - 1 ? idx : -1;
+}
+
+export function splitInterleavedTurn(
+  rawMessage: string,
+  items: readonly InterleavedArtifactRef[],
+  options?: { readonly streaming?: boolean | undefined },
+): InterleavedSegment[] {
+  const cleaned = options?.streaming ? trimTrailingPartialAnchor(rawMessage) : rawMessage;
+  if (!items.length) {
+    const stripped = stripArtifactAnchors(cleaned);
+    return stripped ? [{ kind: 'text', text: stripped }] : [];
+  }
+  if (!cleaned.trim()) return items.map(it => ({ kind: 'artifact', key: it.key }));
+
+  const anchorRe = new RegExp(ARTIFACT_ANCHOR_RE.source, 'gi');
+  const matches = [...cleaned.matchAll(anchorRe)];
+  if (matches.length > 0) {
+    const out: InterleavedSegment[] = [];
+    const placed = new Set<string>();
+    const pick = (id?: string) => {
+      if (id) {
+        const exact = items.find(it => !placed.has(it.key) && it.matchIds.includes(id));
+        if (exact) return exact;
+      }
+      return items.find(it => !placed.has(it.key) && !it.isPractice) ?? items.find(it => !placed.has(it.key));
+    };
+    let cursor = 0;
+    for (const m of matches) {
+      const idx = m.index ?? 0;
+      const before = cleaned.slice(cursor, idx).trim();
+      if (before) out.push({ kind: 'text', text: before });
+      const chosen = pick(m[1]);
+      if (chosen) {
+        placed.add(chosen.key);
+        out.push({ kind: 'artifact', key: chosen.key });
+      }
+      cursor = idx + m[0].length;
+    }
+    const after = cleaned.slice(cursor).trim();
+    if (after) out.push({ kind: 'text', text: after });
+    for (const it of items) {
+      if (!placed.has(it.key)) out.push({ kind: 'artifact', key: it.key });
+    }
+    return out;
+  }
+
+  const demos = items.filter(it => !it.isPractice);
+  const practices = items.filter(it => it.isPractice);
+  const blocks = splitMarkdownBlocks(cleaned);
+  const leadEnd = demos.length > 0 ? findLeadBlockEnd(blocks) : -1;
+  if (leadEnd < 0) {
+    return [{ kind: 'text', text: cleaned }, ...items.map(it => ({ kind: 'artifact' as const, key: it.key }))];
+  }
+
+  const out: InterleavedSegment[] = [];
+  let cursor = 0;
+  let remaining = demos.length;
+  for (let d = 0; d < demos.length; d++) {
+    let splitAt = d === 0 ? leadEnd : cursor + Math.max(1, Math.floor((blocks.length - 1 - cursor) / (remaining + 1)));
+    while (splitAt < blocks.length - 1 && HEADING_LINE_RE.test(blocks[splitAt]!.trim())) splitAt += 1;
+    if (splitAt >= blocks.length - 1) {
+      if (cursor < blocks.length) {
+        out.push({ kind: 'text', text: blocks.slice(cursor).join('\n\n') });
+        cursor = blocks.length;
+      }
+      for (let rest = d; rest < demos.length; rest++) out.push({ kind: 'artifact', key: demos[rest]!.key });
+      break;
+    }
+    out.push({ kind: 'text', text: blocks.slice(cursor, splitAt + 1).join('\n\n') });
+    out.push({ kind: 'artifact', key: demos[d]!.key });
+    cursor = splitAt + 1;
+    remaining -= 1;
+  }
+  if (cursor < blocks.length) out.push({ kind: 'text', text: blocks.slice(cursor).join('\n\n') });
+  for (const p of practices) out.push({ kind: 'artifact', key: p.key });
+  return out;
 }

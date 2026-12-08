@@ -140,9 +140,10 @@ function Revision(props: MountedProps) {
       </section>
     );
   }
+  const isPreviewMount = mount.mountId.startsWith('preview_');
   return (
     <Editor
-      key={JSON.stringify([definition.id, definition.revision, mount.stateRev])} {...props}
+      key={isPreviewMount ? mount.mountId : JSON.stringify([definition.id, definition.revision, mount.stateRev])} {...props}
       view={definition} alternative={result.ok ? undefined : definition.fallback}
     />
   );
@@ -344,6 +345,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
           <MicroCanvasFrame
             node={n} bridge={bridge} bridgeState={docState} calcSnapshots={effectiveCalcSnapshots}
             locked={Boolean(readOnly || locks.has(n.id))} hideLabel={hideSingleLabel}
+            streaming={view.version === 2 && view.streamingState === 'streaming'}
           />
         );
       case 'text':
@@ -486,6 +488,12 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   }
 
   const sectionLayout = view.version === 2 ? (view.sectionLayout ?? 'stack') : 'stack';
+  const isStreamingV2 = view.version === 2 && view.streamingState === 'streaming';
+  const isCanvasOnly =
+    view.version === 2 && view.sections.length === 1 && view.sections[0]!.nodes.length === 1 &&
+    view.sections[0]!.nodes[0]!.kind === 'micro_canvas' &&
+    !view.presets?.length && !view.predictGate && !view.capture?.slots.length && !calcBindings?.length && !calcVerification;
+  const hasStreamingCanvas = isStreamingV2 && view.sections.some(s => s.nodes.some(n => n.kind === 'micro_canvas'));
   const isTabbed = sectionLayout === 'tabs' && view.sections.length > 1;
   const activeTabId = isTabbed
     ? (typeof docState.__activeTab === 'string' && view.sections.some(s => s.id === docState.__activeTab)
@@ -496,8 +504,12 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   const visibleSections = isTabbed ? view.sections.filter(s => s.id === activeTabId) : view.sections;
 
   return (
-    <article className="av-sheet" data-version={view.version} data-section-layout={sectionLayout}>
-      {!hideTitle && <h2><MathText text={view.title} /></h2>}
+    <article
+      className={isCanvasOnly ? 'av-sheet av-sheet--canvas-only' : 'av-sheet'}
+      data-version={view.version}
+      data-section-layout={sectionLayout}
+    >
+      {!hideTitle && <h2 className={isCanvasOnly ? 'av-canvas-only-title' : undefined}><MathText text={view.title} /></h2>}
       {view.version === 2 && view.presets && view.presets.length > 0 && (
         <div className="av-doc-presets" role="group" aria-label="场景预设">
           {view.presets.map(preset => (
@@ -530,7 +542,8 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
       )}
       <div className={sectionLayout === 'split' && view.sections.length > 1 ? 'av-sections-split' : undefined}>
         {visibleSections.map(s => {
-          const omitHeading = isTabbed || (view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim());
+          const omitHeading =
+            isTabbed || isCanvasOnly || (view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim());
           const summary = 'summary' in s ? s.summary : undefined;
           const badge = 'badge' in s ? s.badge : undefined;
           return (
@@ -544,8 +557,10 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
               {summary && <p className="av-section-summary"><MathText text={summary} /></p>}
               <div className={`av-nodes av-${s.layout}`}>
                 {s.nodes.map(n => {
-                  const hideLabel = s.nodes.length === 1 && 'label' in n && typeof n.label === 'string' &&
-                    (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim()));
+                  const hideLabel =
+                    isCanvasOnly ||
+                    (s.nodes.length === 1 && 'label' in n && typeof n.label === 'string' &&
+                      (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim())));
                   return (
                     <div key={n.id} data-node={n.id}>
                       {renderNode(n, hideLabel)}
@@ -558,7 +573,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
           );
         })}
       </div>
-      {view.version === 2 && view.streamingState === 'streaming' && (
+      {isStreamingV2 && !hasStreamingCanvas && (
         <div className="av-streaming-foot" role="status">
           <span className="av-stream-dot" aria-hidden="true" />
           <span>正在渐进生成交互图解…</span>

@@ -3,35 +3,23 @@ import { useEffect, useRef, useState } from 'react';
 
 export type ResolveAsset = (assetId: string) => Blob | null | Promise<Blob | null>;
 
-const ACCEPTED = {
-  image: ['image/jpeg', 'image/png', 'image/webp'],
-  audio: ['audio/wav', 'audio/mpeg', 'audio/ogg'],
-};
+const ACCEPTED = { image: ['image/jpeg', 'image/png', 'image/webp'], audio: ['audio/wav', 'audio/mpeg', 'audio/ogg'] };
 
 export function Asset({ id, label, media, resolve }: {
-  id: string;
-  label: string;
-  media: 'image' | 'audio';
-  resolve?: ResolveAsset | undefined;
+  id: string; label: string; media: 'image' | 'audio'; resolve?: ResolveAsset | undefined;
 }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     let active = true;
     let owned = '';
     setUrl('');
-    Promise.resolve()
-      .then(() => resolve?.(id))
-      .then((blob) => {
-        if (active && blob instanceof Blob && blob.size <= artifactLimits.bytesPerAsset && ACCEPTED[media].includes(blob.type)) {
-          owned = URL.createObjectURL(blob);
-          setUrl(owned);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      if (owned) URL.revokeObjectURL(owned);
-    };
+    Promise.resolve().then(() => resolve?.(id)).then(blob => {
+      if (active && blob instanceof Blob && blob.size <= artifactLimits.bytesPerAsset && ACCEPTED[media].includes(blob.type)) {
+        owned = URL.createObjectURL(blob);
+        setUrl(owned);
+      }
+    }).catch(() => {});
+    return () => { active = false; if (owned) URL.revokeObjectURL(owned); };
   }, [id, media, resolve]);
 
   if (!url) return <p>{label}（媒体暂无可用预览）</p>;

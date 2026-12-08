@@ -117,7 +117,7 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       expect(shellHtml).toContain('mangekyo:patch');
       expect(shellHtml).toContain('mangekyo:locked');
       expect(shellHtml).toContain('MangekyoBridge');
-      expect(shellHtml).toContain('Math.min(1600');
+      expect(shellHtml).toContain('Math.min(6000');
 
       const shellHead = await httpReq('HEAD', port, '/sandbox/micro-canvas', { 'sec-fetch-site': 'same-origin' });
       expect(shellHead.status).toBe(200);
@@ -279,11 +279,91 @@ describe('http-kit static compression, immutable cache/ETag, and SPA 404 fallbac
       expect(rootEl.inert).toBe(false);
       expect(rootEl.style).toEqual({ pointerEvents: '', opacity: '' });
 
-      // GenUI 3.5 MangekyoCanvas runtime exposes tabs/stepper/toggleGroup/svg/math and handles mangekyo:mathResult.
+      // GenUI 3.5/3.6 MangekyoCanvas runtime exposes tabs/stepper/carousel/morph/toggleGroup/svg/math and handles mangekyo:mathResult.
       const mcApi = (sandbox.window as { MangekyoCanvas: Record<string, unknown> }).MangekyoCanvas;
-      for (const fn of ['el', 'svg', 'tabs', 'stepper', 'toggleGroup', 'math', 'hydrateAuto', 'clamp', 'lerp', 'fmt', 'snap']) {
+      for (const fn of ['el', 'svg', 'tabs', 'stepper', 'carousel', 'toggleGroup', 'morph', 'math', 'hydrateAuto', 'clamp', 'lerp', 'fmt', 'snap']) {
         expect(typeof mcApi[fn]).toBe('function');
       }
+      // Verify MangekyoCanvas.carousel wires prev/next buttons & scroll stepping cleanly.
+      const trackHandlers: Record<string, () => void> = {};
+      const btnHandlers: Record<string, () => void> = {};
+      const track = {
+        scrollLeft: 0, scrollWidth: 900, clientWidth: 300, dataset: {} as Record<string, string>,
+        addEventListener: (ev: string, fn: () => void) => { trackHandlers[ev] = fn; },
+        scrollBy: ({ left }: { left: number }) => { track.scrollLeft = Math.max(0, Math.min(600, track.scrollLeft + left)); trackHandlers.scroll?.(); },
+      };
+      const prevBtn = { disabled: false, dataset: {} as Record<string, string>, addEventListener: (_: string, fn: () => void) => { btnHandlers.prev = fn; } };
+      const nextBtn = { disabled: false, dataset: {} as Record<string, string>, addEventListener: (_: string, fn: () => void) => { btnHandlers.next = fn; } };
+      const carScope = {
+        querySelector: (sel: string) => (sel.includes('track') ? track : sel.includes('prev') ? prevBtn : sel.includes('next') ? nextBtn : null),
+      };
+      (mcApi.carousel as (root: unknown) => unknown)(carScope);
+      expect(prevBtn.disabled).toBe(true);
+      expect(nextBtn.disabled).toBe(false);
+      btnHandlers.next?.();
+      expect(track.scrollLeft).toBeGreaterThan(200);
+      expect(prevBtn.disabled).toBe(false);
+
+      // Verify MangekyoCanvas.morph patches existing DOM children in-place (preserving identity) and appends new tail nodes with mk-morph-enter.
+      type MockEl = {
+        nodeType: number; nodeName: string; nodeValue?: string; childNodes: MockEl[]; parentNode: MockEl | null;
+        attributes: Array<{ name: string; value: string }>; dataset: Record<string, string>;
+        classList: { set: Set<string>; add: (c: string) => void; contains: (c: string) => boolean };
+        getAttribute: (n: string) => string | null; setAttribute: (n: string, v: string) => void;
+        hasAttribute: (n: string) => boolean; removeAttribute: (n: string) => void;
+        appendChild: (c: MockEl) => MockEl; removeChild: (c: MockEl) => void; replaceChild: (n: MockEl, o: MockEl) => void;
+        cloneNode: () => MockEl; readonly lastChild: MockEl | null;
+      };
+      const mkNode = (tag: string, text?: string): MockEl => {
+        const cls = new Set<string>();
+        const attrs = new Map<string, string>();
+        const node: MockEl = {
+          nodeType: text !== undefined ? 3 : 1, nodeName: text !== undefined ? '#text' : tag.toUpperCase(),
+          ...(text !== undefined ? { nodeValue: text } : {}), childNodes: [], parentNode: null,
+          get attributes() { return [...attrs.entries()].map(([name, value]) => ({ name, value })); },
+          dataset: {}, classList: { set: cls, add: c => cls.add(c), contains: c => cls.has(c) },
+          getAttribute: n => attrs.get(n) ?? null, setAttribute: (n, v) => { attrs.set(n, v); },
+          hasAttribute: n => attrs.has(n), removeAttribute: n => { attrs.delete(n); },
+          appendChild: c => { c.parentNode = node; node.childNodes.push(c); return c; },
+          removeChild: c => { const i = node.childNodes.indexOf(c); if (i >= 0) node.childNodes.splice(i, 1); },
+          replaceChild: (n, o) => { const i = node.childNodes.indexOf(o); if (i >= 0) { n.parentNode = node; node.childNodes[i] = n; } },
+          cloneNode: () => {
+            const cp = mkNode(tag, node.nodeValue);
+            for (const [k, v] of attrs) cp.setAttribute(k, v);
+            for (const ch of node.childNodes) cp.appendChild(ch.cloneNode());
+            return cp;
+          },
+          get lastChild() { return node.childNodes.at(-1) ?? null; },
+        };
+        return node;
+      };
+      const origCreate = doc.createElement;
+      doc.createElement = ((tag: string) => {
+        if (tag !== 'template') return origCreate(tag);
+        const content = mkNode('fragment');
+        return {
+          content,
+          set innerHTML(html: string) {
+            content.childNodes = [];
+            for (const m of html.matchAll(/<p>([^<]*)<\/p>/g)) {
+              const p = mkNode('p');
+              p.appendChild(mkNode('#text', m[1]!));
+              content.appendChild(p);
+            }
+          },
+        } as unknown as ReturnType<typeof origCreate>;
+      }) as typeof doc.createElement;
+      const morphRoot = mkNode('div');
+      const existingP = mkNode('p');
+      existingP.appendChild(mkNode('#text', '第一段'));
+      morphRoot.appendChild(existingP);
+      (mcApi.morph as (parent: unknown, html: string) => void)(morphRoot, '<p>第一段（更新）</p><p>第二段流式长出</p>');
+      expect(morphRoot.childNodes).toHaveLength(2);
+      expect(morphRoot.childNodes[0]).toBe(existingP);
+      expect(morphRoot.childNodes[0]!.childNodes[0]!.nodeValue).toBe('第一段（更新）');
+      expect(morphRoot.childNodes[1]!.childNodes[0]!.nodeValue).toBe('第二段流式长出');
+      expect(morphRoot.childNodes[1]!.classList.contains('mk-morph-enter')).toBe(true);
+      doc.createElement = origCreate;
       const mathEl = { textContent: '', innerHTML: '' };
       (mcApi.math as (el: unknown, tex: string, display?: boolean) => void)(mathEl, 'a_{n+1}=2a_n+3', true);
       const mathReq = posted.find(m => (m as { type?: string }).type === 'mangekyo:math') as

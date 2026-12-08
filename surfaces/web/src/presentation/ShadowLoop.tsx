@@ -73,24 +73,14 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     let active = true;
     setState(INITIAL);
     if (assetId) {
-      Promise.resolve()
-        .then(() => (active ? resolveRef.current?.(assetId) : null))
+      Promise.resolve().then(() => (active ? resolveRef.current?.(assetId) : null))
         .then(blob => (blob instanceof Blob ? decodeAudio(audioContext(), blob) : null))
-        .then(buf => {
-          if (active && buf) {
-            demoBuf.current = buf;
-            patch({ demoReady: true });
-          }
-        })
-        .catch(() => {});
+        .then(buf => { if (active && buf) { demoBuf.current = buf; patch({ demoReady: true }); } }).catch(() => {});
     }
     if (sessionId) {
       const opGen = gen.current;
       fetchShadowObservations(mountId)
-        .then(list => {
-          if (active && opGen === gen.current) patch({ observations: list });
-        })
-        .catch(() => {});
+        .then(list => { if (active && opGen === gen.current) patch({ observations: list }); }).catch(() => {});
     }
     return () => {
       gen.current += 1;
@@ -105,13 +95,8 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
   }, [assetId, mountId, nodeId, label, sessionId, audioContext, halt, releaseRecorder, patch]);
 
   useEffect(() => {
-    const release = () => {
-      halt();
-      releaseRecorder();
-    };
-    const onVis = () => {
-      if (document.hidden) release();
-    };
+    const release = () => { halt(); releaseRecorder(); };
+    const onVis = () => { if (document.hidden) release(); };
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('pagehide', release);
     return () => {
@@ -120,11 +105,8 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     };
   }, [halt, releaseRecorder]);
 
-  const demoSource: 'artifact' | 'cloud-tts' | 'loading' | 'unavailable' = state.demoReady
-    ? 'artifact'
-    : speech.status === 'ready'
-      ? 'cloud-tts'
-      : speech.status;
+  const demoSource: 'artifact' | 'cloud-tts' | 'loading' | 'unavailable' =
+    state.demoReady ? 'artifact' : speech.status === 'ready' ? 'cloud-tts' : speech.status;
 
   const playAudio = (buffer: AudioBuffer, single: boolean, onEnded?: () => void) => {
     const curGen = playGen.current;
@@ -238,23 +220,15 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
   const hasTake = state.takeSeconds !== null;
   const statusId = `sl-status-${nodeId}`;
   const canDemo = demoSource === 'artifact' || demoSource === 'cloud-tts';
-  const statusText = state.playing
-    ? PLAYING_STATUS[state.playing]
-    : state.recording
-      ? '正在录音，说完点「停止录音」（最长 20 秒）。'
-      : SOURCE_STATUS[demoSource];
+  const statusText = state.playing ? PLAYING_STATUS[state.playing]
+    : state.recording ? '正在录音，说完点「停止录音」（最长 20 秒）。' : SOURCE_STATUS[demoSource];
   const sourceTag = demoSource === 'artifact' ? '示范音' : demoSource === 'cloud-tts' ? '云端语音示范' : null;
   const noteVisible = hasTake || state.observations.length > 0 || state.noteOpen;
 
   return (
     <div
-      className="sl-loop"
-      data-mount={mountId}
-      data-node={nodeId}
-      {...(sessionId ? { 'data-session': sessionId } : {})}
-      data-demo-source={demoSource}
-      data-playing={state.playing ?? 'none'}
-      data-take={hasTake}
+      className="sl-loop" data-mount={mountId} data-node={nodeId} {...(sessionId ? { 'data-session': sessionId } : {})}
+      data-demo-source={demoSource} data-playing={state.playing ?? 'none'} data-take={hasTake}
     >
       <p className="sl-title">
         <span className="sl-heading">跟读一句</span>
@@ -263,38 +237,27 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       </p>
       <div className="sl-lanes">
         <button
-          type="button"
-          className="sl-action"
+          type="button" className="sl-action"
           disabled={state.recording || !canDemo || state.playing === 'mine' || state.playing === 'alternate'}
-          {...(demoSource === 'unavailable' ? { 'aria-describedby': statusId } : {})}
-          onClick={() => startPlaying('demo')}
+          {...(demoSource === 'unavailable' ? { 'aria-describedby': statusId } : {})} onClick={() => startPlaying('demo')}
         >
           {state.playing === 'demo' ? '停止' : demoSource === 'loading' ? '加载云端语音…' : '听原句'}
         </button>
-        <button
-          type="button"
-          className="sl-action sl-action-record"
-          disabled={!canRecord && !state.recording}
-          onClick={() => void record()}
-        >
+        <button type="button" className="sl-action sl-action-record" disabled={!canRecord && !state.recording} onClick={() => void record()}>
           {state.recording ? '停止录音' : hasTake ? '重录一遍' : '跟读一遍'}
         </button>
         {hasTake && (
           <>
             <button
-              type="button"
-              className="sl-action"
-              disabled={state.recording || state.playing === 'demo' || state.playing === 'alternate'}
+              type="button" className="sl-action" disabled={state.recording || state.playing === 'demo' || state.playing === 'alternate'}
               onClick={() => startPlaying('mine')}
             >
               {state.playing === 'mine' ? '停止' : `听自己 · ${state.takeSeconds!.toFixed(1)}秒`}
             </button>
             {canDemo && (
               <button
-                type="button"
-                className="sl-action sl-action-alt"
-                disabled={state.recording || state.playing === 'demo' || state.playing === 'mine'}
-                onClick={alternate}
+                type="button" className="sl-action sl-action-alt"
+                disabled={state.recording || state.playing === 'demo' || state.playing === 'mine'} onClick={alternate}
               >
                 {state.playing === 'alternate' ? '停止' : '连播对比'}
               </button>
@@ -302,52 +265,29 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
           </>
         )}
       </div>
-      <p className="sl-status" id={statusId} role="status">
-        {statusText}
-        <span className="sl-privacy">录音仅留在本页内存，不上传</span>
-      </p>
-      {state.error && (
-        <p className="sl-error" role="alert">
-          {state.error}
-        </p>
-      )}
+      <p className="sl-status" id={statusId} role="status">{statusText}<span className="sl-privacy">录音仅留在本页内存，不上传</span></p>
+      {state.error && <p className="sl-error" role="alert">{state.error}</p>}
       {sessionId && noteVisible && (
         <div className="sl-note">
-          <label className="sl-note-label" htmlFor={`sl-note-${nodeId}`}>
-            记一句下次要调整的地方
-          </label>
+          <label className="sl-note-label" htmlFor={`sl-note-${nodeId}`}>记一句下次要调整的地方</label>
           <div className="sl-note-row">
             <input
-              id={`sl-note-${nodeId}`}
-              className="sl-note-input"
-              maxLength={240}
-              value={state.note}
-              placeholder="例如：重音落在第二个音节，句尾不要拖"
-              onChange={e => patch({ note: e.target.value })}
+              id={`sl-note-${nodeId}`} className="sl-note-input" maxLength={240} value={state.note}
+              placeholder="例如：重音落在第二个音节，句尾不要拖" onChange={e => patch({ note: e.target.value })}
             />
-            <button
-              type="button"
-              className="sl-action sl-action-save"
-              disabled={!state.note.trim() || state.saving}
-              onClick={() => void save()}
-            >
+            <button type="button" className="sl-action sl-action-save" disabled={!state.note.trim() || state.saving} onClick={() => void save()}>
               {state.saving ? '保存中…' : '保存'}
             </button>
           </div>
         </div>
       )}
       {sessionId && !noteVisible && (
-        <button type="button" className="text-button" onClick={() => patch({ noteOpen: true })}>
-          + 记一句调整点
-        </button>
+        <button type="button" className="text-button" onClick={() => patch({ noteOpen: true })}>+ 记一句调整点</button>
       )}
       {state.observations.length > 0 && (
         <ul className="sl-observations" aria-label="已保存的跟读观察">
           {state.observations.map(item => (
-            <li key={item.id}>
-              {item.sentence !== undefined && <q>{item.sentence}</q>}
-              <span>{item.note}</span>
-            </li>
+            <li key={item.id}>{item.sentence !== undefined && <q>{item.sentence}</q>}<span>{item.note}</span></li>
           ))}
         </ul>
       )}
