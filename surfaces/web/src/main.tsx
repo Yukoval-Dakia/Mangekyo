@@ -50,8 +50,6 @@ const ClassroomRoom = lazyNamed(() => import('./classroom'), 'ClassroomRoom');
 const ClassroomPrint = lazy(() => import('./classroom-print').then(m => ({ default: m.ClassroomPrint })));
 const SettingsDialog = lazyNamed(() => import('./settings'), 'SettingsDialog');
 const TextbookAccessDialog = lazyNamed(() => import('./workspace-access'), 'TextbookAccessDialog');
-const StarterLesson = lazyNamed(() => import('./starter'), 'StarterLesson');
-const StarterPractice = lazyNamed(() => import('./starter'), 'StarterPractice');
 const WorkspaceLibrary = lazyNamed(() => import('./workspace-records'), 'WorkspaceLibrary');
 const WorkspaceRecord = lazyNamed(() => import('./workspace-records'), 'WorkspaceRecord');
 const Organizer = lazyNamed(() => import('./organizer'), 'Organizer');
@@ -369,7 +367,15 @@ function App() {
       />
     );
   } else if (builtinPack) {
-    content = builtinPack.kind === 'practice' ? <StarterPractice pack={builtinPack} /> : <StarterLesson pack={builtinPack} />;
+    content = (
+      <p role="status">
+        起步示例已整合至正式学习空间。
+        <a href={builtinPack.kind === 'practice' ? '/papers' : '/materials'} onClick={e => {
+          e.preventDefault();
+          navigate(builtinPack.kind === 'practice' ? '/papers' : '/materials');
+        }}>前往{builtinPack.kind === 'practice' ? '练习卷' : '材料'}</a>
+      </p>
+    );
   } else if (path === '/materials') {
     content = (
       <MaterialsPage

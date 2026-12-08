@@ -116,12 +116,12 @@
 
 /* --- 5. SideSheet, ModalDialog & Settings Dialog --- */
 .m3-scrim {
-  position: fixed; inset: 0; z-index: 35; background: var(--scrim); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  position: fixed; inset: 0; z-index: 60; background: var(--scrim); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   opacity: 0; pointer-events: none; transition: opacity var(--dur-effects-default) var(--motion-effects-default);
 }
 .m3-scrim[data-open="true"] { opacity: 1; pointer-events: auto; }
 .m3-sheet {
-  position: fixed; top: 0; inset-inline-end: 0; bottom: 0; z-index: 40; width: min(var(--drawer-width), 100vw);
+  position: fixed; top: 0; inset-inline-end: 0; bottom: 0; z-index: 65; width: min(var(--drawer-width), 100vw);
   background: var(--surface); color: var(--on-surface); border-start-start-radius: var(--shape-xl);
   border-end-start-radius: var(--shape-xl); box-shadow: var(--elevation-3); display: flex; flex-direction: column; overflow: hidden;
   transform: translateX(104%); visibility: hidden; pointer-events: none;
