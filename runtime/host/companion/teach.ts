@@ -63,7 +63,7 @@ import { openLearningTools } from './learning-tools.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { teachingMemoryBasis } from './memory-overview.ts';
-import { caseId, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle } from './sessions.ts';
+import { caseId, clearEphemeralScratchDraft, peekEphemeralScratchDraft, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
 
@@ -548,27 +548,34 @@ export async function teach(
             });
             return learningMemory;
           },
-          assembleContext: () =>
-            host.snapshot(tx =>
+          assembleContext: async () => {
+            const assembled = await host.snapshot(tx =>
               createLearnerContextAssembler(tx).assemble({
                 surface: submission.classroom
-                  ? submission.classroom.mode === 'start'
-                    ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance'
+                  ? submission.classroom.mode === 'start' ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance'
                   : 'copilot',
                 privacyProfile: submission.turnOnly ? 'turn_only' : 'standard', purposeMask: [purpose],
                 ...(submission.answer ? { query: submission.answer } : {}),
-                ...(submission.currentObject
-                  ? {
-                      currentObject: {
-                        id: submission.currentObject.id, rev: submission.currentObject.rev,
-                        kind: submission.currentObject.kind ?? 'object',
-                      },
-                    }
-                  : {}),
+                ...(submission.currentObject ? { currentObject: { id: submission.currentObject.id, rev: submission.currentObject.rev, kind: submission.currentObject.kind ?? 'object' } } : {}),
                 recipientCheck: async fact => maySend(fact), now: new Date().toISOString(),
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
-            ),
+            );
+            const scratch = peekEphemeralScratchDraft(slotKey);
+            if (!scratch || submission.classroom) return assembled;
+            const scope = [
+              `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
+              ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
+            ].join('；');
+            const renderedText = `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`;
+            return {
+              ...assembled,
+              blocks: [...assembled.blocks, {
+                id: 'B4', cache: 'dynamic', provenance: 'turn_confirmed', renderedText, estimatedTokens: 80,
+                items: [{ text: renderedText, sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'] }],
+              }],
+            };
+          },
           loadTeachingCraft: context =>
             host.snapshot(tx =>
               loadTeachingCraft(tx, {
@@ -722,6 +729,7 @@ export async function teach(
     if (!failure) throw error;
     await failTeaching(db, ref, job, failure);
   } finally {
+    clearEphemeralScratchDraft(slotKey);
     releaseActiveTurn(slotKey, turnAbort);
   }
 }

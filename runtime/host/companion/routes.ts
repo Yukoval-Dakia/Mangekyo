@@ -1,11 +1,5 @@
 import { commandId, factId, type Db } from '../../../kernel/src/host-api.ts';
-import {
-  companionPersonaType,
-  formatPersonaPrompt,
-  normalizeCompanionPersona,
-  parseCompanionPersona,
-  savePersonaCommand,
-} from '../../../modules/companion/persona.ts';
+import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '../../../modules/companion/persona.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
@@ -24,10 +18,8 @@ function knownMountIds(query: URLSearchParams) {
 }
 
 export type CompanionRouteDeps = {
-  readonly db: Db;
-  readonly studio: Awaited<ReturnType<typeof openStudio>>;
-  readonly workspace: ReturnType<typeof openWorkspaceAccess>;
-  readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
+  readonly db: Db; readonly studio: Awaited<ReturnType<typeof openStudio>>;
+  readonly workspace: ReturnType<typeof openWorkspaceAccess>; readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
   readonly recall: RecallHttp;
 };
 
@@ -48,38 +40,24 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     const memoryNetwork = openMemoryNetwork(db);
     post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));
     postOne('/api/memory/preferences/:ulid', (id, input) =>
-      memoryNetwork.mutatePreference(input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise', {
-        ...input,
-        id,
-      }),
+      memoryNetwork.mutatePreference(input.action === 'retract' ? 'retract' : input.action === 'purposes' ? 'purposes' : 'revise', { ...input, id }),
     );
-
     const personaId = factId(stableId('companion-persona', studioLearner));
-    const readPersona = () =>
-      studioHost(db).snapshot(async tx => {
-        const fact = await openClaimFact(tx, personaId, 'storage');
-        const row = fact?.type === companionPersonaType ? fact : undefined;
-        const persona = normalizeCompanionPersona(row?.value);
-        return {
-          persona,
-          revision: row?.ref.rev ?? 0,
-          promptPreview: formatPersonaPrompt(persona),
-          redlineNote: '仅调表达，不改防剧透与安全红线。',
-        };
-      });
+    const readPersona = () => studioHost(db).snapshot(async tx => {
+      const fact = await openClaimFact(tx, personaId, 'storage');
+      const row = fact?.type === companionPersonaType ? fact : undefined;
+      const persona = normalizeCompanionPersona(row?.value);
+      return { persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
+    });
     get('/api/me/persona', readPersona);
     put('/api/me/persona', async input => {
       let data: ReturnType<typeof parseCompanionPersona>;
-      try {
-        data = parseCompanionPersona(input.persona ?? input);
-      } catch (err) {
-        throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。');
-      }
+      try { data = parseCompanionPersona(input.persona ?? input); }
+      catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
       const current = await readPersona();
       const handle = studioHost(db).boundHandler([await studioModule('companion')], createStudioCommandHooks());
       await handle({
-        purpose: 'storage',
-        type: savePersonaCommand,
+        purpose: 'storage', type: savePersonaCommand,
         id: commandId(stableId('save-persona', studioLearner, String(current.revision), JSON.stringify(data))),
         input: { id: personaId, revision: current.revision, data },
       });
@@ -89,22 +67,10 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     get('/api/cases', () => ({ cases }));
     get('/api/conversations', () => recentConversations(db));
     const turnTail = (i: Record<string, unknown>) =>
-      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding] as const;
-    post(
-      '/api/sessions',
-      i =>
-        studio.start(
-          caseId(i.caseId),
-          endpointRequestId(i),
-          i.question,
-          i.attachment,
-          i.mcpGrants,
-          i.route,
-          i.currentObject,
-          i.allowBackgroundUnderstanding,
-        ),
-      202,
-    );
+      [endpointRequestId(i), i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft] as const;
+    post('/api/sessions', i => studio.start(
+      caseId(i.caseId), endpointRequestId(i), i.question, i.attachment, i.mcpGrants, i.route, i.currentObject, i.allowBackgroundUnderstanding, i.scratchDraft,
+    ), 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
       serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams), {
         includeMounts: url.searchParams.get('includeMounts') === '1',

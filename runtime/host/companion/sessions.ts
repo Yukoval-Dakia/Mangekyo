@@ -451,36 +451,58 @@ const requireText = (value: unknown, message: string) => {
   return value.trim();
 };
 
+export type EphemeralScratchDraft = {
+  readonly cropMode: 'lasso' | 'ink'; readonly route: string; readonly title: string; readonly strokeCount: number;
+  readonly questionId?: string; readonly paperId?: string; readonly blockId?: string; readonly expiresAt: number;
+};
+const SCRATCH_DRAFT_TTL_MS = 15 * 60 * 1000;
+const ephemeralScratchDrafts = new Map<string, EphemeralScratchDraft>();
+const boundedStr = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+
+export function parseEphemeralScratchDraft(input: unknown): EphemeralScratchDraft | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const o = input as Record<string, unknown>;
+  const route = boundedStr(o.route, 200), title = boundedStr(o.title, 160);
+  const strokeCount = typeof o.strokeCount === 'number' && Number.isSafeInteger(o.strokeCount) && o.strokeCount > 0 ? Math.min(o.strokeCount, 10_000) : 0;
+  if (!route || !title || !strokeCount) return undefined;
+  const questionId = boundedStr(o.questionId, 80), blockId = boundedStr(o.blockId, 80);
+  const paperId = typeof o.paperId === 'string' && ulidExact.test(o.paperId) ? o.paperId : undefined;
+  return {
+    cropMode: o.cropMode === 'lasso' ? 'lasso' : 'ink', route, title, strokeCount, expiresAt: Date.now() + SCRATCH_DRAFT_TTL_MS,
+    ...(questionId ? { questionId } : {}), ...(paperId ? { paperId } : {}), ...(blockId ? { blockId } : {}),
+  };
+}
+function rememberEphemeralScratchDraft(turnId: string, raw: unknown) {
+  const parsed = parseEphemeralScratchDraft(raw);
+  if (!parsed) return;
+  const now = Date.now();
+  for (const [k, v] of ephemeralScratchDrafts) if (v.expiresAt <= now) ephemeralScratchDrafts.delete(k);
+  if (ephemeralScratchDrafts.size >= 32) {
+    const oldest = ephemeralScratchDrafts.keys().next().value;
+    if (oldest) ephemeralScratchDrafts.delete(oldest);
+  }
+  ephemeralScratchDrafts.set(turnId, parsed);
+}
+export function peekEphemeralScratchDraft(turnId: string): EphemeralScratchDraft | undefined {
+  const item = ephemeralScratchDrafts.get(turnId);
+  if (!item) return undefined;
+  if (item.expiresAt <= Date.now()) { ephemeralScratchDrafts.delete(turnId); return undefined; }
+  return item;
+}
+export function clearEphemeralScratchDraft(turnId: string): void { ephemeralScratchDrafts.delete(turnId); }
+
 function buildTurnRequest(
-  req: string,
-  session: string,
-  parent: string | null,
-  answer: string | null,
-  requestedMcp?: unknown,
-  requestedRoute?: unknown,
-  requestedObject?: unknown,
-  requestedBackground?: unknown,
-  attachment?: TurnRequest['attachment'],
+  req: string, session: string, parent: string | null, answer: string | null,
+  requestedMcp?: unknown, requestedRoute?: unknown, requestedObject?: unknown, requestedBackground?: unknown, attachment?: TurnRequest['attachment'],
 ): TurnRequest {
   let grants;
-  try {
-    grants = studyMcpGrants(requestedMcp);
-  } catch {
-    throw new RequestError(400, '本轮 MCP 工具选择无效。');
-  }
+  try { grants = studyMcpGrants(requestedMcp); } catch { throw new RequestError(400, '本轮 MCP 工具选择无效。'); }
   const currentObject = studyCurrentObjectRequest(requestedObject);
   if (currentObject === null) throw new RequestError(400, '当前学习对象须包含类型、ID 和版本。');
   if (requestedBackground !== undefined && typeof requestedBackground !== 'boolean') throw new RequestError(400, '本轮后台理解授权无效。');
   return {
-    req,
-    session,
-    parent,
-    answer,
-    ...(attachment ? { attachment } : {}),
-    requestedRoute,
-    grants,
-    currentObject,
-    allowBackgroundUnderstanding: requestedStudyBackgroundUnderstanding(requestedBackground),
+    req, session, parent, answer, ...(attachment ? { attachment } : {}),
+    requestedRoute, grants, currentObject, allowBackgroundUnderstanding: requestedStudyBackgroundUnderstanding(requestedBackground),
   };
 }
 
@@ -682,12 +704,14 @@ export async function openStudio(
         }
       }
       const req = buildTurnRequest(reqId, firstTurn(reqId), null, answer, rest[0], rest[1], rest[2], rest[3], attachment);
+      if (selected === 'companion' && rest[4] !== undefined) rememberEphemeralScratchDraft(req.session, rest[4]);
       return (await replay(req)) ?? submitOrReplay(req, selected);
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
       const text = requireText(input, '请输入 1 至 4000 字的回答。');
       if (typeof parent !== 'string' || !ulidExact.test(parent)) throw new RequestError(400, '提交时须指明当前问题。');
       const req = buildTurnRequest(reqId, session, parent, text, rest[0], rest[1], rest[2], rest[3]);
+      if (rest[4] !== undefined) rememberEphemeralScratchDraft(nextTurn(session, parent), rest[4]);
       const prior = await replay(req);
       if (prior) return prior;
       const last = (await loadHistory(db, session)).at(-1);
