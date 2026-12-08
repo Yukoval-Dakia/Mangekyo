@@ -13,7 +13,7 @@ import {
 import { saveWorkbookPaperCommand, workbookRequestId } from '../../../modules/activity/views/workbook-values.ts';
 import { arithmeticQuestionId, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../../modules/content/generated-practice.ts';
+import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../../modules/content/views/generated-practice.ts';
 import { saveQuestionCommand } from '../../../modules/content/views/question-writes.ts';
 import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost, ulidExact } from '../core/index.ts';
 import { grantsPurpose, isPositiveInt } from './shared.ts';

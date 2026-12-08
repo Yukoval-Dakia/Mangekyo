@@ -4,7 +4,7 @@ import { parseAsset, questionSolutionFields, type QuestionAsset } from './views/
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, normalizeStoredLatex, normalizeStoredText,
   numberParagraphs, partLabel, partOrderFromScope, projectSharedMaterialBlock, truncateSafeMath, type StructureBankRow,
-} from './question-structure.ts';
+} from './views/question-structure.ts';
 
 const question = (value: Record<string, unknown>): QuestionAsset =>
   parseAsset({ kind: 'question', blocks: [], ...value }) as QuestionAsset;

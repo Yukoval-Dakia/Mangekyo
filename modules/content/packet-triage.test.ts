@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   assessExamSpecFreshness, BUILTIN_EXAM_SPEC_PROFILES, createUnknownExamSpec, findBuiltinExamSpec,
   parseExamSpecProfile, reconcileExamSpecSources,
-} from './exam-spec.ts';
+} from './views/exam-spec.ts';
 import { runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
-import { buildReadingPreflight, verifyVerbatimGrounding } from './reading-preflight.ts';
-import { reconcileChapterSources } from './source-reconciler.ts';
+import { buildReadingPreflight, verifyVerbatimGrounding } from './views/reading-preflight.ts';
+import { reconcileChapterSources } from './views/source-reconciler.ts';
 import { resolveExamSpecIntel, sanitizePublicQuery } from '../../executors/teaching/skills/exam-spec-intel.ts';
 import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../executors/teaching/skills/grounded-corpus.ts';
 import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';

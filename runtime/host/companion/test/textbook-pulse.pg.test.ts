@@ -10,7 +10,7 @@ import { saveWorkspaceEntryCommand, setWorkspaceTeachingCommand } from '../../..
 import { createKnowledgeEdgeCommand } from '../../../../modules/content/views/knowledge-edge.ts';
 import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from './fixtures/correction-micro-variant.ts';
 import { localVerificationExecution } from '../../../../modules/content/samples/fixtures/question.ts';
-import { verificationSteps } from '../../../../modules/content/question-effects.ts';
+import { verificationSteps } from '../../../../modules/content/views/question-effects.ts';
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
 import { seedVerification } from './fixtures/question-verification.ts';
 import { stableId } from '../../core/identity.ts';

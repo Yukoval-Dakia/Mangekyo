@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { materialType } from '../../../../modules/content/text-material.ts';
+import { materialType } from '../../../../modules/content/views/text-material.ts';
 import { captureIntakeCommand, retainedWithoutExtraction } from '../../../../modules/capture/views/intake-document.ts';
 import { setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
 import { stableId } from '../../core/identity.ts';

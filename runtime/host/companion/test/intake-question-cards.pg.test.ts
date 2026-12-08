@@ -5,7 +5,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { completeVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, materialType, type IntakeExtraction } from '../../../../modules/capture/views/intake-document.ts';
 import type { StructuredPaperOcr } from '../../../../modules/capture/vision-paper-ocr.ts';
 import { intakeQuestionId } from '../../../../modules/content/views/intake-question-bank.ts';
-import { verificationSteps } from '../../../../modules/content/question-effects.ts';
+import { verificationSteps } from '../../../../modules/content/views/question-effects.ts';
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
 import { localVerificationExecution, numericQuestion } from '../../../../modules/content/samples/fixtures/question.ts';
 import { intakeWriteTargets, openIntake, type IntakeMetadata } from '../../core/intake.ts';

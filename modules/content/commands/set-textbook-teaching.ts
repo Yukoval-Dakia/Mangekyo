@@ -1,3 +1,3 @@
-import { textbookPurposeCommand } from '../textbook-purpose.ts';
+import { textbookPurposeCommand } from '../textbook-writes.ts';
 
 export default textbookPurposeCommand('content.setTextbookTeaching', 'teaching');

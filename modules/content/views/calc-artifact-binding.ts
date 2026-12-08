@@ -1,6 +1,6 @@
 import type { CalcArtifactBindingWire, CalcBindingsFreezeVerificationWire, FactId, Json, JsonObject, Revision } from '@mangekyo/kernel';
-import { compareText } from './views/content-guard.ts';
-import { choice, compact, fields, list, nonNegInt, opt, pageId, record, requireIso, revision, text } from './views/parse.ts';
+import { compareText } from './content-guard.ts';
+import { choice, compact, fields, list, nonNegInt, opt, pageId, record, requireIso, revision, text } from './parse.ts';
 
 export const calcHandlePattern = /^@calc_[a-zA-Z0-9_-]{1,64}$/;
 export const calcArtifactFactType = 'activity.calcArtifact';

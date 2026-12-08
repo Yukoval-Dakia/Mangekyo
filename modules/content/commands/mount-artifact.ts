@@ -1,5 +1,5 @@
 import { defineCommand, factId } from '@mangekyo/kernel';
-import { artifactMount } from '../artifact.ts';
+import { artifactMount } from '../views/artifact.ts';
 
 export default defineCommand({
   type: 'content.mountArtifact',

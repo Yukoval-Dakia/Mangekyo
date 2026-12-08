@@ -1,5 +1,5 @@
-import type { AssessmentAnswerValue, AssessmentCriterion } from './views/assessment.ts';
-import { fields, list, record, text } from './views/parse.ts';
+import type { AssessmentAnswerValue, AssessmentCriterion } from './assessment.ts';
+import { fields, list, record, text } from './parse.ts';
 
 export const selectionConstraintEvaluator = { id: 'selection-constraint', version: '1' } as const;
 const selectionIds = (value: unknown, label: string) => list(value).map(id => text(id, label));

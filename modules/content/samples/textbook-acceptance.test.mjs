@@ -1,17 +1,17 @@
-import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '@mangekyo/module-content/graph-evolution';
-import { previewTextbookDiffItem, textbookDiffProposals } from '@mangekyo/module-content/textbook-diff';
-import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '@mangekyo/module-content/knowledge-edge';
-import { openKnowledgeEntity, openKnowledgeName } from '@mangekyo/module-content/knowledge-entity';
-import { buildAuthoredQuestionCommands } from '@mangekyo/module-content/question-authoring';
+import { evolveGraphCommand, splitConceptHierarchyEdgeId } from '../views/graph-evolution.ts';
+import { previewTextbookDiffItem, textbookDiffProposals } from '../textbook-edits.ts';
+import { createKnowledgeEdgeCommand, openKnowledgeEdgeRevision, walkKnowledgeEdges } from '../views/knowledge-edge.ts';
+import { openKnowledgeEntity, openKnowledgeName } from '../views/knowledge-entity.ts';
+import { buildAuthoredQuestionCommands } from '../question-authoring.ts';
 import { gather, openQuestionMetaDraft, questionKey, questionMetaDeriver, questionMetaEffectResult, questionMetaType,
-  readQuestionHintLevel, settle } from '@mangekyo/module-content/question-meta';
+  readQuestionHintLevel, settle } from '../question-meta.ts';
 import { proposeQuestionMetaCommand, saveQuestionCommand } from '../views/question-writes.ts';
 import graph from './graph-evolution.json' with { type: 'json' };
 
 export default async function exerciseContent(fixture, decideProposal) {
   const { db, learner, load, send, sendCompanion, stableId, assert, read, current, content, hooks } = fixture;
   const { openTextbookBlock } = await load('modules/content/views/textbook-page.ts');
-  const { openTextbookConflict } = await load('modules/content/textbook-conflict.ts');
+  const { openTextbookConflict } = await load('modules/content/textbook-writes.ts');
   const { previewTextbookRevision, selectTextbookEdits } = await load('modules/content/textbook-edits.ts');
   const idFor = name => stableId('textbook-acceptance', name);
   const [id, source, child] = ['page', 'fragment', 'child'].map(idFor);

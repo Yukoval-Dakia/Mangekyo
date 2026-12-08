@@ -35,7 +35,7 @@ import {
   parseBankConfirmRequest, summarizeIntakeQuestionConfirmation,
 } from '../../../modules/content/views/intake-question-bank.ts';
 import { questionMetaDraftType, questionStateType } from '../../../modules/content/views/question-state.ts';
-import { materialType } from '../../../modules/content/text-material.ts';
+import { materialType } from '../../../modules/content/views/text-material.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { readHttpBody, sendHttpJson } from './http-kit.ts';

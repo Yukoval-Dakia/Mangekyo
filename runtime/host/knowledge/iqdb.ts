@@ -23,25 +23,25 @@ import {
 import { setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
-import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/exam-spec.ts';
+import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/views/exam-spec.ts';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '../../../modules/content/intake-question-graph.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
-} from '../../../modules/content/question-effects.ts';
-import { readQuestionPartMaterial } from '../../../modules/content/question-part-material.ts';
+} from '../../../modules/content/views/question-effects.ts';
+import { readQuestionPartMaterial } from '../../../modules/content/views/question-part-material.ts';
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope,
   type QuestionStructure, type StructureBankRow,
-} from '../../../modules/content/question-structure.ts';
+} from '../../../modules/content/views/question-structure.ts';
 import {
   gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult,
   questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
   type QuestionVerificationEffectReceipt,
 } from '../../../modules/content/question-verification.ts';
-import { verifyVerbatimGrounding } from '../../../modules/content/reading-preflight.ts';
+import { verifyVerbatimGrounding } from '../../../modules/content/views/reading-preflight.ts';
 import { foldArchetypeClusters } from '../../../modules/content/views/archetype-folding.ts';
 import {
   assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionPrompt, questionSolutionFields,

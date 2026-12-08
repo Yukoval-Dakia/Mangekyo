@@ -44,7 +44,7 @@
       "activity": 12144,
       "capture": 7266,
       "companion": 5965,
-      "content": 12430,
+      "content": 12408,
       "learner": 10949,
       "plan": 7931
     },
@@ -74,7 +74,7 @@
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 24,
-    "moduleRootSubpathExports": 41,
+    "moduleRootSubpathExports": 34,
     "webRawFetchCalls": 0
   },
   "semanticTargets": {

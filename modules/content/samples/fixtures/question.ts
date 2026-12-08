@@ -1,5 +1,5 @@
 import type { EffectRequest, JsonObject } from '@mangekyo/kernel';
-import { bindQuestionExecution, type QuestionExecution } from '../../question-effects.ts';
+import { bindQuestionExecution, type QuestionExecution } from '../../views/question-effects.ts';
 
 export function numericQuestion(title: string, prompt: string, criterionId: string, parameters: number | JsonObject, blocks: readonly JsonObject[]) {
   const statement = { id: 'statement', parentId: null, body: { kind: 'text', text: prompt } };

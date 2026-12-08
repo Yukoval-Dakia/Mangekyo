@@ -12,7 +12,7 @@ import {
   inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, type PaperPageRouteEntry, type SchoolChapterEntry,
 } from '../../../modules/capture/vision-paper-ocr.ts';
 import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '../../../modules/content/packet-triage.ts';
-import { materialType } from '../../../modules/content/text-material.ts';
+import { materialType } from '../../../modules/content/views/text-material.ts';
 import { assetType, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
 import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
 import { campaignArcType, normalizeCampaignArcPhase } from '../../../modules/plan/campaign-arc.ts';

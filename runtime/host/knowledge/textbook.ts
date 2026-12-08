@@ -34,7 +34,7 @@ import { buildAuthoredTextbookCommands } from '../../../modules/content/textbook
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '../../../modules/content/textbook-classroom-patch.ts';
-import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../../modules/content/textbook-diff.ts';
+import { filterRebasedPreviewItems, rebaseTextbookProposal } from '../../../modules/content/textbook-edits.ts';
 import {
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '../../../modules/content/textbook-edits.ts';
@@ -46,13 +46,13 @@ import { readTextbookBlockConcepts } from '../../../modules/content/views/textbo
 import {
   checkTextbookBasis, openTextbookBlock, parseTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,
 } from '../../../modules/content/views/textbook-page.ts';
-import { undoTextbookReceipt } from '../../../modules/content/textbook-undo-receipt.ts';
+import { undoTextbookReceipt } from '../../../modules/content/textbook-undo.ts';
 import {
   accessPurpose, checkBodyReference, classifyTextbookWriteError, creationPurposes, pageView, parseProposalBlockSelection,
   projectTextbookProposalView, TextbookConflictError, TextbookReferenceScopeError, textbookShelfPage,
   textbookWriteReceipt as writeReceipt, type TextbookPageView, type TextbookSummary, type TextbookWriteReceipt,
-} from '../../../modules/content/textbook-view.ts';
-import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '../../../modules/content/thought-pin.ts';
+} from '../../../modules/content/views/textbook-view.ts';
+import { readThoughtPinsByConcept, thoughtPinPurpose, type ThoughtPinNoteSnapshot } from '../../../modules/content/views/thought-pin.ts';
 import {
   classifyTextbookWriteError as classifyWorkspaceTextbookWriteError, findTextbookPreviewFailure, findUnopenedTextbookLink,
   violatesTextbookBlockAnchor,

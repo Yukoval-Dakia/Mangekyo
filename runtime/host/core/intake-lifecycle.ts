@@ -29,7 +29,7 @@ import {
 } from '../../../modules/capture/views/intake-document.ts';
 import { RequestError } from '../../../modules/capture/views/request.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { calcArtifactFactType } from '../../../modules/content/calc-artifact-binding.ts';
+import { calcArtifactFactType } from '../../../modules/content/views/calc-artifact-binding.ts';
 import { planIntakeBankErasure } from '../../../modules/content/views/intake-answer-reference.ts';
 import { memorizeErasurePlan } from '../../../modules/learner/memorize-erasure.ts';
 import { intakeIdFor, slotType, stableId, studioHost, studioLearner } from './identity.ts';

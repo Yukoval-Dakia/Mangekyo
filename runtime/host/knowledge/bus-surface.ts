@@ -10,9 +10,9 @@ import annotationFact from '../../../modules/activity/facts/passage-annotation.t
 import { sourceReference } from '../../../modules/activity/source-values.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
-import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/reading-preflight.ts';
-import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/source-reconciler.ts';
-import { materialType } from '../../../modules/content/text-material.ts';
+import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/views/reading-preflight.ts';
+import { compareReadingPassages, selectReadingSource, type ReadingDifference } from '../../../modules/content/views/source-reconciler.ts';
+import { materialType } from '../../../modules/content/views/text-material.ts';
 import {
   AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
 } from '../../../modules/content/views/asset-contract.ts';

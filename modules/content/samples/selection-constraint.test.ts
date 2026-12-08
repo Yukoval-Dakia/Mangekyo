@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { assert, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import { bindQuestionAssessment, matchesSelectionConstraint } from '../views/assessment.ts';
-import { publicAnswerControls } from '../question-controls.ts';
+import { publicAnswerControls } from '../views/question-controls.ts';
 
 it('binds independent selection rules to the frozen question and evaluates unseen compositions', () => {
   const question = JSON.parse(readFileSync(new URL('./two-voice-question.json', import.meta.url), 'utf8'));

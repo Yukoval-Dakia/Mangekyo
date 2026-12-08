@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { parseSplitTextbookPage, splitTextbookPage } from '../textbook-structure.ts';
+import { parseSplitTextbookPage, splitTextbookPage } from '../textbook-writes.ts';
 
 export default defineCommand({
   type: 'content.splitTextbookPage',
