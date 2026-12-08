@@ -22,6 +22,7 @@ import {
   TeachingError,
 } from './index.ts';
 import { prepareOpenAiCacheTopology, resolveModelAliases, verifyTeachingModel } from './provider.ts';
+import { effortForTask } from './routing-policy.ts';
 
 describe('@mangekyo/executor-llm-transport', () => {
   it('leaves the static prefix and cache key stable as turn data changes', () => {
@@ -176,9 +177,16 @@ describe('@mangekyo/executor-llm-transport', () => {
 
   it('gates reasoningEffort by supportsReasoning and remote catalog reasoningLevels', () => {
     const discovered=parseDiscoveredModel({id:'vendor/custom-reasoner',reasoning:true,reasoning_levels:['medium','high'],});
-    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'high', capabilities: discovered?.capabilities }).reasoningEffort).toBe('high');
-    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'low', capabilities: discovered?.capabilities }).reasoningEffort).toBe('default');
-    expect(profileFor({baseUrl:'https://api.example.com/v1',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true},}).reasoningEffort).toBe('default');
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'high', capabilities: discovered?.capabilities })).toMatchObject({ reasoningEffort: 'high' });
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'vendor/custom-reasoner', reasoningEffort: 'low', capabilities: discovered?.capabilities })).toMatchObject({ reasoningEffort: 'default', reasoningDroppedReason: 'unsupported_by_endpoint' });
+    expect(profileFor({baseUrl:'https://api.example.com/v1',model:'gpt-4o',reasoningEffort:'high',capabilities:{contextWindow:128_000,maxOutputTokens:16_384,supportsVision:true,supportsReasoning:false,supportsTools:true,source:'manual'},})).toMatchObject({ reasoningEffort: 'default', reasoningDroppedReason: 'unsupported_by_endpoint' });
+    // MAN-88 three-state policy: catalog guess / missing capabilities optimistically passes through explicit effort
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'group/flash', reasoningEffort: 'low', capabilities: { contextWindow: 128_000, maxOutputTokens: 8_192, supportsVision: false, supportsReasoning: false, supportsTools: true, source: 'catalog' } })).toEqual({ model: 'group/flash', reasoningEffort: 'low' });
+    expect(profileFor({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash', reasoningEffort: 'low' })).toEqual({ model: 'auto/deepseek-v4.1-flash', reasoningEffort: 'low' });
+    expect(effortForTask('companion', 'high', false)).toBe('low');
+    expect(effortForTask('companion', 'high', true)).toBe('high');
+    expect(effortForTask('onboarding', 'xhigh', false)).toBe('low');
+    expect(effortForTask('onboarding', 'high', true)).toBe('high');
     const huge = { baseUrl: 'https://api.example.com/v1', model: 'group/powerful', capabilities: { contextWindow: 1_048_576, maxOutputTokens: 1_048_576, supportsVision: true, supportsReasoning: true, supportsTools: true } };
     const msgs = [{ role: 'user', content: '解释康德的先验范畴' }];
     const maxOut = resolveModelMaxOutputTokens(huge, { messages: msgs });
@@ -256,5 +264,36 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(antBody.tool_choice).toEqual({ type: 'tool', name: 'emit_json' });
     const toolUserMsg = (antBody.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>)[2];
     expect(toolUserMsg?.content[0]).toMatchObject({ type: 'tool_result', tool_use_id: 'tu_1', is_error: true });
+  });
+
+  it('retries once without reasoning_effort on HTTP 400 reasoning rejection and records fallback_after_400 (MAN-88)', async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const fallbacks: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      sentBodies.push(parsed);
+      if (sentBodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: reasoning_effort is not supported by this model' } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ id: 'c-fb', model: 'group/flash', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      const res = await requestCompletion(
+        'https://example.com/v1/chat/completions',
+        JSON.stringify({ model: 'group/flash', reasoning_effort: 'low', messages: [{ role: 'user', content: '你好' }] }),
+        'sk-test',
+        'req-man88-400',
+        { onReasoningFallback: r => fallbacks.push(r) },
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(sentBodies[0]).toHaveProperty('reasoning_effort', 'low');
+      expect(sentBodies[1]).not.toHaveProperty('reasoning_effort');
+      expect(fallbacks).toEqual(['fallback_after_400']);
+      expect(res).toMatchObject({ content: 'ok', reasoningDroppedReason: 'fallback_after_400' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

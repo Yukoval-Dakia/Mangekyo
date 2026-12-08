@@ -1,32 +1,14 @@
 import {
-  cleanText,
-  extractJsonObject,
-  formatCurrentDatePrompt,
-  isRecord,
-  runAgent,
-  stringList,
-  ToolRegistry,
-  type AgentSpec,
-  type AgentUsage,
+  cleanText, extractJsonObject, formatCurrentDatePrompt, isRecord, runAgent, stringList, ToolRegistry,
+  type AgentSpec, type AgentUsage,
 } from '@mangekyo/executor-agent-platform';
 import { type CompletionTransport, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import { buildStudyToolSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 
 export type OnboardingMode = 'llm' | 'offline_manual';
-export type OnboardingQuickPrefs = {
-  stage?: string;
-  dailyMinutes?: number;
-  campaign?: 'steady' | 'sprint' | 'recovery';
-  teachingStyle?: string;
-};
-export type OnboardingInput = {
-  profileText: string;
-  currentDate: string;
-  timeZone: string;
-  quickPrefs?: OnboardingQuickPrefs;
-  mode?: OnboardingMode;
-};
+export type OnboardingQuickPrefs = { stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string };
+export type OnboardingInput = { profileText: string; currentDate: string; timeZone: string; quickPrefs?: OnboardingQuickPrefs; mode?: OnboardingMode };
 export type OnboardingExam = { title: string; date: string; subjects: string[] };
 export type OnboardingPlan = {
   goalText: string;
@@ -295,11 +277,14 @@ export async function runOnboardingSkill(
     transport?: CompletionTransport;
     signal?: AbortSignal;
     requestId?: string;
+    onStage?: (stage: string, label: string) => void | Promise<void>;
   },
 ): Promise<{ plan: OnboardingPlan; usage?: AgentUsage }> {
+  await options?.onStage?.('parsing_profile', '正在识别选科、考试日期与每周休整约定');
   if (input.mode === 'offline_manual') return { plan: buildManualOnboardingPlan(input) };
   if (!options?.provider?.baseUrl?.trim()) throw new Error('尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。');
   try {
+    await options.onStage?.('planning_curriculum', '正在构建学科主干、核心知识点与起步题');
     const res = await runAgent(
       OnboardingSkill,
       {

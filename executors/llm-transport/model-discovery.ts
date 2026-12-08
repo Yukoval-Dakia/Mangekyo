@@ -38,56 +38,25 @@ const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const EFFORT_RE = /^[a-z][a-z0-9._-]{0,31}$/i;
 
-function positiveInt(value: unknown, min = 128, max = 10_000_000): number | undefined {
+const positiveInt = (value: unknown, min = 128, max = 10_000_000): number | undefined => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   const n = Math.floor(value);
   return n >= min && n <= max ? n : undefined;
-}
-
-function firstInt(values: readonly unknown[], min = 128, max = 10_000_000): number | undefined {
-  for (const value of values) {
-    const parsed = positiveInt(value, min, max);
-    if (parsed !== undefined) return parsed;
-  }
-  return undefined;
-}
-
-function firstBool(values: readonly unknown[]): boolean | undefined {
-  for (const value of values) {
-    if (typeof value === 'boolean') return value;
-  }
-  return undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {};
-}
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim());
-}
-
-function stripRoutingPrefix(modelId: string): string {
+};
+const firstInt = (values: readonly unknown[], min = 128, max = 10_000_000) =>
+  values.map(v => positiveInt(v, min, max)).find((v): v is number => v !== undefined);
+const firstBool = (values: readonly unknown[]) => values.find((v): v is boolean => typeof v === 'boolean');
+const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map(v => v.trim()) : [];
+const stripRoutingPrefix = (modelId: string): string => {
   const lower = modelId.trim().toLowerCase();
   const slash = lower.lastIndexOf('/');
   return slash >= 0 && slash < lower.length - 1 ? lower.slice(slash + 1) : lower;
-}
-
-type CatalogRule = {
-  readonly match: RegExp;
-  readonly caps: Omit<ModelCapabilities, 'source'>;
 };
 
-type CatalogRow = readonly [
-  match: RegExp,
-  contextWindow: number,
-  maxOutputTokens: number,
-  supportsVision: boolean,
-  supportsReasoning: boolean,
-  supportsPromptCaching: boolean,
-  reasoningLevels?: readonly string[],
-];
+type CatalogRule = { readonly match: RegExp; readonly caps: Omit<ModelCapabilities, 'source'> };
+type CatalogRow = readonly [RegExp, number, number, boolean, boolean, boolean, (readonly string[])?];
 
 const LMH = ['low', 'medium', 'high'] as const;
 const LMH_MAX = ['low', 'medium', 'high', 'max'] as const;
