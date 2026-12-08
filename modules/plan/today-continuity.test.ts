@@ -191,4 +191,23 @@ describe('7–14d zero-debt re-entry (MAN-34)', () => {
     const exhausted = planToday({ ...base, candidates: [{ ...mkReentry('w2', 'review', 28), state: 'in-progress' as const }, short] });
     expect(exhausted.items).toHaveLength(0);
   });
+
+  it('respects recurring rest_weekday and flexible daily_budget without hardcoded 19:30 window (MAN-71)', () => {
+    const c = mkReentry('c1', 'review', 15);
+    const rules = [{ kind: 'daily_budget' as const, minutes: 60 }, { kind: 'rest_weekday' as const, weekday: 6 }];
+    const friNight = planToday({
+      now: '2026-11-13T13:30:00.000Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] }, rules, candidates: [c],
+    });
+    expect(friNight.resting).toBe(false);
+    expect(friNight.budgetMinutes).toBe(60);
+    expect(friNight.items).toHaveLength(1);
+    const sat = planToday({
+      now: '2026-11-14T11:30:00.000Z', timeZone: 'Asia/Shanghai', includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] }, rules, candidates: [c],
+    });
+    expect(sat.resting).toBe(true);
+    expect(sat.budgetMinutes).toBe(0);
+    expect(sat.items).toHaveLength(0);
+  });
 });

@@ -12,7 +12,7 @@ import { withActivityProgressPulse } from '../../../executors/temporal/src/index
 import { applyFactWrites, isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,
-  listWorkRows, readLatestCompletedEffect, stableId, type CommandHooks, type Db, type DbTransaction, type FactId,
+  listWorkRows, stableId, type CommandHooks, type Db, type DbTransaction, type FactId,
   type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -39,7 +39,8 @@ import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
 import {
   buildMaintenanceContext, chooseTextbookMaintenanceTarget, DEFAULT_MAINTENANCE_IDLE_COOLDOWN_MS,
   DEFAULT_MAINTENANCE_MIN_INTERVAL_MS, extractMaintenanceInputFromFlow, isMaintenanceCircuitOpen, planMaintenanceActions,
-  textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type TextbookMaintenanceTarget,
+  textbookMaintenanceTopics, type MaintenanceConceptUse, type MaintenanceEventTrigger, type MaintenanceTrigger,
+  type TextbookMaintenanceTarget,
 } from '../../../modules/plan/maintenance-policy.ts';
 import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
@@ -114,7 +115,35 @@ type TextbookBuildArg = Parameters<typeof buildAuthoredTextbookCommands>[0];
 type GardenCandidateWithSol = QuestionGardeningCandidate & ReturnType<typeof questionSolutionFields>;
 type ReinterpretProposal = { readonly targetLayer: string; readonly mutatesFrozenAttempt: boolean; readonly preservesSticky: boolean };
 type ModelCallFn = (step: string, input: Json, invoke: (id: string) => Promise<Json>) => Promise<MaintenanceModelOutcome | undefined>;
-type LastEffectRes = { ranAtMs?: number; basisDigest?: string; zeroOutputStreak?: number; failureCodes?: readonly string[] };
+type LastEffectRes = {
+  ranAtMs?: number; basisDigest?: string; zeroOutputStreak?: number;
+  failureCodes?: readonly string[]; trigger?: MaintenanceTrigger;
+};
+const VALID_TRIGGERS = new Set<MaintenanceTrigger>(['new_signal', 'idle_cruise', 'empty_textbook_bootstrap']);
+
+function summarizeMaintenanceHistory(
+  rows: readonly { readonly endedTick: string | null; readonly input: unknown; readonly result: unknown }[],
+  currentDate: string,
+  timeZone: string,
+) {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone });
+  const latest = rows[0];
+  const lastRes = latest?.result as LastEffectRes | undefined;
+  const lastTrigger = lastRes?.trigger && VALID_TRIGGERS.has(lastRes.trigger) ? lastRes.trigger : null;
+  let runsToday = 0, idleRunsToday = 0, consecutiveIdleRuns = 0, countingIdle = true;
+  for (const row of rows) {
+    const res = row.result as LastEffectRes | undefined;
+    const forced = Boolean((row.input as { force?: boolean } | null)?.force);
+    const trigger = res?.trigger && VALID_TRIGGERS.has(res.trigger) ? res.trigger : null;
+    if (countingIdle && trigger === 'idle_cruise') consecutiveIdleRuns += 1;
+    else countingIdle = false;
+    if (typeof res?.ranAtMs === 'number' && fmt.format(new Date(res.ranAtMs)) === currentDate) {
+      if (!forced) runsToday += 1;
+      if (trigger === 'idle_cruise') idleRunsToday += 1;
+    }
+  }
+  return { latest, lastRes, lastTrigger, runsToday, idleRunsToday, consecutiveIdleRuns };
+}
 
 const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSnapshotFact) => stickyIds.has(id) || fact?.sticky === true;
 const sumTokens = (base: number | undefined, extra: number) => (extra ? (base ?? 0) + extra : base);
@@ -576,8 +605,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         [...snapshots].map(([id, s]) => [id, { id, rev: s.ref.rev, accessEpoch: s.accessEpoch }]),
       );
       const teachingIds = new Set<string>([...snapshots].filter(([, s]) => purposeAllows(s.purpose, 'teaching')).map(([id]) => id));
-      const last = await readLatestCompletedEffect(tx, MAINTENANCE_LABEL);
-      const lastRes = last?.result as LastEffectRes | undefined;
+      const history = summarizeMaintenanceHistory(
+        await listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done', order: 'ended_desc', limit: 24 }),
+        currentDate,
+        timeZone,
+      );
+      const { latest: last, lastRes, lastTrigger, runsToday, idleRunsToday, consecutiveIdleRuns } = history;
       const flow = extractMaintenanceInputFromFlow(snap, {
         currentDate, nowMs, lastRunAtMs: lastRes?.ranAtMs ?? null, lastRunTick: last?.endedTick ?? null,
         accessEpochs: new Map([...snapshots].map(([id, s]) => [id, s.accessEpoch])),
@@ -588,6 +621,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const pace = settings?.pace ?? 'standard';
       const buildInput = {
         ...flow,
+        runsToday,
+        idleRunsToday,
+        consecutiveIdleRuns,
+        ...(lastTrigger ? { lastTrigger } : {}),
         ...(textbookTarget ? { textbookTarget } : {}),
         ...(lastRes?.basisDigest ? { lastBasisDigest: lastRes.basisDigest } : {}),
         ...(typeof lastRes?.zeroOutputStreak === 'number' ? { zeroOutputStreak: lastRes.zeroOutputStreak } : {}),
@@ -724,26 +761,6 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (saved?.state === 'proposed') counts.proposedEdges += 1;
     }
 
-    if (plan.prepNote) {
-      const prep = plan.prepNote;
-      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prep.dedupKey));
-      const saved = await commitWithBasis(
-        prep.basis.length ? snapshotsForIds(prep.basis.map(u => u.id)) : [...snapshots.values()],
-        'activity.saveWorkspaceEntry',
-        commandId(stableId('knowledge-maintenance-prep-cmd', prep.dedupKey)),
-        {
-          id: candidatePrepId,
-          purpose: purposeFor(prep.basis.map(u => u.id)),
-          entry: {
-            kind: 'page', title: prep.title, tags: ['maintenance', 'prep-note'], links: [],
-            body: `${prep.summary}\n\n${prep.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(),
-          },
-          basis: prep.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
-        },
-      ).catch(() => undefined);
-      if (saved?.state === 'done') counts.prepNoteId = candidatePrepId;
-    }
-
     for (const update of plan.textbookUpdates) {
       if (!force && context.textbookTarget?.pageId !== update.pageId) continue;
       const saved = await host
@@ -781,6 +798,26 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (published) counts.authoredTextbookPages += 1;
     }
     preparing = undefined;
+
+    if (plan.prepNote && failureCodes.length === 0 && (force || lastBasisDigest !== context.basisDigest)) {
+      const prep = plan.prepNote;
+      const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prep.dedupKey));
+      const saved = await commitWithBasis(
+        prep.basis.length ? snapshotsForIds(prep.basis.map(u => u.id)) : [...snapshots.values()],
+        'activity.saveWorkspaceEntry',
+        commandId(stableId('knowledge-maintenance-prep-cmd', prep.dedupKey)),
+        {
+          id: candidatePrepId,
+          purpose: purposeFor(prep.basis.map(u => u.id)),
+          entry: {
+            kind: 'page', title: prep.title, tags: ['maintenance', 'prep-note'], links: [],
+            body: `${prep.summary}\n\n${prep.actionSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}`.trim(),
+          },
+          basis: prep.basis.map(u => ({ id: u.id, rev: u.rev, epoch: u.accessEpoch })),
+        },
+      ).catch(() => undefined);
+      if (saved?.state === 'done') counts.prepNoteId = candidatePrepId;
+    }
 
     const verifyQuestion = deps.verifyQuestion ?? verifyAuthoredQuestionDraft;
     for (const draft of plan.questionDrafts) {
@@ -875,11 +912,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (res?.state === 'proposed') counts.gardenedQuestionMeta += 1;
     }
 
-    const totalOutputs =
-      counts.proposedEdges + (counts.prepNoteId ? 1 : 0) + counts.proposedTextbookUpdates +
+    const durableOutputs =
+      counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +
       addons.compressedEmergencyCards + addons.reinterpretedAttempts + addons.liveOverlayProposals.length;
-    const zeroOutputStreak = totalOutputs > 0 ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
+    const hadSubstantiveProgress = durableOutputs > 0 && failureCodes.length === 0;
+    const zeroOutputStreak = hadSubstantiveProgress ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
     const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
     const totalInputTokens = sumTokens(inputTokens, gardenUsage.inputTokens);
     const totalOutputTokens = sumTokens(outputTokens, gardenUsage.outputTokens);
@@ -894,7 +932,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             ...(totalInputTokens !== undefined ? { inputTokens: totalInputTokens } : {}),
             ...(totalOutputTokens !== undefined ? { outputTokens: totalOutputTokens } : {}),
             durationMs: durationMs + gardenUsage.durationMs, route: 'knowledge-maintenance', ranAtMs: nowMs,
-            basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
+            trigger: context.trigger, basisDigest: context.basisDigest, zeroOutputStreak, failureCodes,
             ...(failureCodes[0] ? { failureReason: failureCodes[0] } : {}),
             ...(eventTrigger ? { eventTrigger } : {}), ...counts, ...addons,
           } as Json,
@@ -952,6 +990,14 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return kind;
     },
     dispose: clearPendingTrigger,
+    shouldAutoDispatch: () =>
+      inFlight
+        ? Promise.resolve(false)
+        : host.snapshot(async tx => {
+            const { blocked } = await gateStatus(tx, false, now().getTime());
+            if (blocked) return false;
+            return (await listFactIds(tx, { types: ['content.asset'], purpose: 'teaching', limit: 1 })).length > 0;
+          }),
     shelf: (empty: boolean) =>
       host.snapshot(async tx => {
         const enabled = (await currentResearchSettings(tx))?.enabled ?? true;

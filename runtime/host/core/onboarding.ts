@@ -69,23 +69,10 @@ const hasConfiguredModel = (p: ProviderSettings | undefined) =>
   );
 
 const saveSessionEffect = (
-  tx: DbTransaction,
-  tick: Tick,
-  ownerId: string,
-  stepKey: string,
-  label: string,
-  input: Json,
-  result: Json,
-  providerEffectId?: string,
+  tx: DbTransaction, tick: Tick, ownerId: string, stepKey: string, label: string, input: Json, result: Json, providerEffectId?: string,
 ) =>
   recordCompletedEffect(tx, tick, {
-    ownerKind: 'session',
-    ownerId,
-    stepKey,
-    label,
-    input,
-    result,
-    ...(providerEffectId ? { providerEffectId } : {}),
+    ownerKind: 'session', ownerId, stepKey, label, input, result, ...(providerEffectId ? { providerEffectId } : {}),
   });
 
 export function openOnboarding(
@@ -101,8 +88,14 @@ export function openOnboarding(
   const authorize =
     options.authorizeModel ??
     (async () => {
-      const p = await loadProvider().catch(() => undefined);
-      if (hasConfiguredModel(p)) await syncWorkspaceRouteAuthorization(p!);
+      const [onboardProvider, defaultProvider] = await Promise.all([
+        loadProvider().catch(() => undefined),
+        loadSettings().catch(() => undefined),
+      ]);
+      if (hasConfiguredModel(onboardProvider)) await syncWorkspaceRouteAuthorization(onboardProvider!);
+      if (hasConfiguredModel(defaultProvider) && defaultProvider?.activeProviderId !== onboardProvider?.activeProviderId) {
+        await syncWorkspaceRouteAuthorization(defaultProvider!);
+      }
     });
 
   const prepare = async (raw: Record<string, unknown>) => {
@@ -198,8 +191,7 @@ export function openOnboarding(
                 provider: provider!,
                 signal: ctx.signal,
                 requestId,
-                allowSearch: Boolean(provider?.allowSearch),
-                ...(provider?.exaApiKey ? { exaApiKey: provider.exaApiKey } : {}),
+                allowSearch: false,
               });
         await ctx.emit('stage', { stage: 'writing', status: 'active' });
         const manifest: ManifestEntry[] = [];
@@ -252,58 +244,38 @@ export function openOnboarding(
             eid,
           );
         };
+        const saveRule = (key: string, suffix: string, data: Json) => {
+          const ruleId = mkId('rule', suffix);
+          return run('plan.saveRule', key, { id: ruleId, expectedRev: null, data }, 'plan.rule', ruleId, 0, 'storage');
+        };
         const goalId = mkId('goal');
-        await run(
-          setStudyGoal,
-          'goal',
-          { id: goalId, data: { text: plan.goalText, status: 'active' } },
-          'activity.studyGoal',
-          goalId,
-          0,
-          'storage',
-        );
-        await run(
-          'plan.saveRule',
-          'r0',
-          { id: mkId('rule', '0'), expectedRev: null, data: planRule({ kind: 'campaign', campaign: plan.campaign }) },
-          'plan.rule',
-          mkId('rule', '0'),
-          0,
-          'storage',
-        );
-        await run(
-          'plan.saveRule',
-          'r1',
-          {
-            id: mkId('rule', '1'),
-            expectedRev: null,
-            data: planRule({ kind: 'window', weekday: null, start: 1170, end: Math.min(1439, 1170 + plan.dailyMinutes) }),
-          },
-          'plan.rule',
-          mkId('rule', '1'),
-          0,
-          'storage',
-        );
+        await run(setStudyGoal, 'goal', { id: goalId, data: { text: plan.goalText, status: 'active' } }, 'activity.studyGoal', goalId, 0, 'storage');
+        if (plan.campaign !== 'steady') await saveRule('r0', '0', planRule({ kind: 'campaign', campaign: plan.campaign }));
+        await saveRule('r1', '1', planRule({ kind: 'daily_budget', minutes: plan.dailyMinutes }));
+        for (const [i, exam] of (plan.exams ?? []).entries()) {
+          const scope = [...new Set(exam.subjects.filter(Boolean))];
+          const effectiveScope = scope.length ? scope : plan.disciplines.map(d => d.title);
+          const baseW = effectiveScope.length ? Math.floor(100 / effectiveScope.length) : 0;
+          const weights = effectiveScope.map((topic, idx) => ({
+            topic,
+            weight: idx === effectiveScope.length - 1 ? 100 - baseW * (effectiveScope.length - 1) : baseW,
+          }));
+          await saveRule(`exam:${i}`, `exam:${i}`, planRule({ kind: 'exam', date: exam.date, title: exam.title, scope: effectiveScope, weights }));
+        }
+        for (const wd of plan.restWeekdays ?? []) {
+          await saveRule(`rest:${wd}`, `rest:${wd}`, planRule({ kind: 'rest_weekday', weekday: wd }));
+        }
         const discs = new Map<string, ReturnType<typeof use>>();
         const concepts = new Map<string, ReturnType<typeof use>>();
         for (const [i, d] of plan.disciplines.entries()) {
           const id = mkId('disc', d.key || String(i));
           const r = await run(
-            'content.saveDisciplineContext',
-            `d:${i}`,
+            'content.saveDisciplineContext', `d:${i}`,
             {
-              id,
-              purpose: ['storage', 'teaching'],
-              title: d.title,
-              discipline_context: {
-                learningScope: d.learningScope,
-                mastery: d.mastery,
-                assessment: d.assessment,
-                boundaries: d.boundaries,
-              },
+              id, purpose: ['storage', 'teaching'], title: d.title,
+              discipline_context: { learningScope: d.learningScope, mastery: d.mastery, assessment: d.assessment, boundaries: d.boundaries },
             },
-            'content.disciplineContext',
-            id,
+            'content.disciplineContext', id,
           );
           const u = use(id, r.wrote.find(x => x.id === id)?.rev);
           discs.set(d.title, u).set(d.key, u);
@@ -337,49 +309,24 @@ export function openOnboarding(
                 const allowedPurpose = ['storage', 'teaching'];
                 const cmdId = commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`));
                 await tx.insert('facts', {
-                  learner_id: tx.learner,
-                  id,
-                  type: 'content.asset',
-                  current_rev: 1,
-                  access_epoch: 0,
-                  purpose: allowedPurpose,
-                  sticky: false,
-                  retracted_rev: null,
-                  created_tick: tick,
-                  changed_tick: tick,
+                  learner_id: tx.learner, id, type: 'content.asset', current_rev: 1, access_epoch: 0,
+                  purpose: allowedPurpose, sticky: false, retracted_rev: null, created_tick: tick, changed_tick: tick,
                 });
                 await tx.insert('fact_revs', {
-                  learner_id: tx.learner,
-                  fact_id: id,
-                  rev: 1,
-                  purpose: allowedPurpose,
-                  sticky: false,
-                  source_derivation_id: null,
-                  kind: 'value',
-                  author: 'learner',
-                  command_id: cmdId,
-                  tick,
-                  corrects_rev: null,
+                  learner_id: tx.learner, fact_id: id, rev: 1, purpose: allowedPurpose, sticky: false,
+                  source_derivation_id: null, kind: 'value', author: 'learner', command_id: cmdId, tick, corrects_rev: null,
                   data: JSON.stringify({
-                    kind: 'concept',
-                    title: c.title,
-                    aliases: [],
-                    merged_into: null,
+                    kind: 'concept', title: c.title, aliases: [], merged_into: null,
                     blocks: summary ? [{ id: 'summary', parentId: null, body: { kind: 'text', text: summary } }] : [],
                     basis: [{ id: src.id, rev: src.rev, epoch: src.accessEpoch, type: 'content.asset' }],
                   }),
                 });
                 await restoreWithHook(
-                  tx,
-                  tick,
+                  tx, tick,
                   {
-                    id: nameId,
-                    expectedRev: nameRow.current_rev,
-                    kind: 'value',
+                    id: nameId, expectedRev: nameRow.current_rev, kind: 'value',
                     data: { kind: 'concept', normalized: normalizeKnowledgeName(c.title), entityId: id },
-                    purpose: allowedPurpose,
-                    sticky: nameRow.sticky,
-                    commandId: cmdId,
+                    purpose: allowedPurpose, sticky: nameRow.sticky, commandId: cmdId,
                   },
                   'content.knowledgeName',
                   [{ ref: { learner: tx.learner, id, rev: 1 as Revision }, factType: 'content.asset', kind: 'create' }],
@@ -416,6 +363,15 @@ export function openOnboarding(
         }
         for (const [i, q] of plan.starterQuestions.entries()) {
           const id = mkId('q', q.key || String(i));
+          const boundIds = [...new Set(q.conceptKeys.map(ck => concepts.get(ck)?.id).filter((v): v is FactId => Boolean(v)))];
+          const kcLinks = boundIds.length
+            ? boundIds.map((kcId, idx) => ({
+                kcId,
+                weight: idx === boundIds.length - 1 ? Number((1 - Math.floor((1000 / boundIds.length)) / 1000 * (boundIds.length - 1)).toFixed(4)) : Number((Math.floor(1000 / boundIds.length) / 1000).toFixed(4)),
+                role: 'target' as const,
+                source: 'authored' as const,
+              }))
+            : undefined;
           const r = await run(
             'content.saveQuestion',
             `q:${i}`,
@@ -429,6 +385,18 @@ export function openOnboarding(
                 blocks: [
                   { id: 'prompt', parentId: null, body: { kind: 'text', text: q.prompt } },
                   { id: 'answer', parentId: null, body: { kind: 'text', text: `参考答案：${q.answer}\n评分要点：${q.rubric}` } },
+                ],
+                response_schema: [{ slotId: 'answer', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+                assessment_contract: [
+                  {
+                    criterionId: 'rubric',
+                    inputs: [{ slotId: 'answer', path: '' }],
+                    maximum: 1,
+                    missingEvidence: 'insufficient-evidence',
+                    evaluator: { id: 'workbook-text-rubric', version: '1' },
+                    parameters: { rubric: q.rubric, referenceAnswer: q.answer },
+                    ...(kcLinks ? { kcLinks } : {}),
+                  },
                 ],
               },
             },
@@ -500,16 +468,9 @@ export function openOnboarding(
           tx.withLearnerWrite(async tick => {
             if (usage) {
               await saveSessionEffect(
-                tx,
-                tick,
-                `onboarding:${requestId}`,
-                'onboarding-setup',
-                'onboarding-setup',
-                { requestId, mode: 'llm' },
+                tx, tick, `onboarding:${requestId}`, 'onboarding-setup', 'onboarding-setup', { requestId, mode: 'llm' },
                 {
-                  model: usage.model,
-                  durationMs: usage.durationMs,
-                  route: 'onboarding-setup',
+                  model: usage.model, durationMs: usage.durationMs, route: 'onboarding-setup',
                   ...(usage.reportedModel ? { reportedModel: usage.reportedModel } : {}),
                   ...(usage.inputTokens !== undefined ? { inputTokens: usage.inputTokens } : {}),
                   ...(usage.outputTokens !== undefined ? { outputTokens: usage.outputTokens } : {}),
@@ -518,27 +479,15 @@ export function openOnboarding(
               );
             }
             await saveSessionEffect(
-              tx,
-              tick,
-              `onboarding:${undoToken}`,
-              'onboarding-undo',
-              'onboarding-undo',
-              { requestId, undoToken, expiresAtMs },
-              { manifest, undoneAtMs: null, expiresAtMs },
+              tx, tick, `onboarding:${undoToken}`, 'onboarding-undo', 'onboarding-undo',
+              { requestId, undoToken, expiresAtMs }, { manifest, undoneAtMs: null, expiresAtMs },
             );
           }),
         );
         await ctx.emit('stage', { stage: 'done', status: 'done' });
         return {
-          applied: {
-            goalId,
-            disciplineCount: plan.disciplines.length,
-            conceptCount: concepts.size,
-            questionCount: plan.starterQuestions.length,
-          },
-          undoToken,
-          expiresAtMs,
-          honestyNote: plan.honestyNote,
+          applied: { goalId, disciplineCount: plan.disciplines.length, conceptCount: concepts.size, questionCount: plan.starterQuestions.length },
+          undoToken, expiresAtMs, honestyNote: plan.honestyNote,
           links: { today: '/today', graph: '/materials?tab=graph', bank: '/materials?tab=bank' },
         };
       },
