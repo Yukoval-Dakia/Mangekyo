@@ -462,6 +462,9 @@
   }
 
   @media (max-width: 599px) {
+    .wbv2 { padding-top: 10px; }
+    .wbv2-paper-head { padding-top: 6px; scroll-margin-top: calc(var(--top-bar-height, 56px) + 14px); }
+    .wbv2-paper-title { line-height: 1.35; overflow-wrap: anywhere; }
     .wbv2-card { padding: 16px; border-radius: var(--shape-lg); }
     .wbv2-review-digest { padding: 12px 14px; }
     .wbv2-compare-grid { grid-template-columns: minmax(0, 1fr); }

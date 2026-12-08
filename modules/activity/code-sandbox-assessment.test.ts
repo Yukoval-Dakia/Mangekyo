@@ -154,4 +154,54 @@ describe('MAN-108 traceFrames backward compatibility', () => {
     expect(frames.every(f => f.caseId !== 'secret')).toBe(true);
     expect(frames[0]).toEqual({ caseId: 'long', line: 2, event: 'line', variables: { n: 1 } });
   });
+
+  it('MAN-143 collects controlled sys.settrace frames for free-form Python only on the minimal public failing case', async () => {
+    const cases = [
+      { caseId: 'long', input: '12345678', expectedOutput: '8', weight: 1 },
+      { caseId: 'tiny', input: '5', expectedOutput: '5', weight: 1 },
+      { caseId: 'secret', input: '9', expectedOutput: '9', weight: 1, hidden: true },
+    ];
+    const release = codeRelease(cases, { language: 'python' });
+    const seenCalls: { caseIds: string[]; hasTraceHarness: boolean }[] = [];
+    const run = async (input: { sourceCode: string; cases: readonly { caseId: string; input: string }[] }) => {
+      const hasTraceHarness = input.sourceCode.includes('sys.settrace');
+      seenCalls.push({ caseIds: input.cases.map(c => c.caseId), hasTraceHarness });
+      if (hasTraceHarness) {
+        return {
+          executorKind: 'isolated-code-sandbox', language: 'python',
+          results: input.cases.map(c => ({
+            caseId: c.caseId, status: 'failed', actualOutput: '6',
+            stderr: '\nMANGEKYO_TRACE_FRAMES_V1=[{"line":1,"event":"line","variables":{"n":5}},{"line":2,"event":"line","variables":{"n":5,"ans":6}}]',
+          })),
+        };
+      }
+      return {
+        executorKind: 'isolated-code-sandbox', language: 'python',
+        results: input.cases.map(c => ({ caseId: c.caseId, status: 'failed', actualOutput: 'wrong' })),
+      };
+    };
+    const outcome = await evaluateCodeSandboxCriterion(
+      release.items[0]!, release.items[0]!.criteria[0]!,
+      submission(release, { kind: 'text', value: 'n = int(input())\nans = n + 1\nprint(ans)' }), run,
+    );
+    const sandbox = (outcome.state === 'scored' || outcome.state === 'partial' ? outcome.sandboxResult : null) as Record<string, Json> | null;
+    expect(seenCalls).toHaveLength(2);
+    expect(seenCalls[0]).toEqual({ caseIds: ['long', 'tiny', 'secret'], hasTraceHarness: false });
+    expect(seenCalls[1]).toEqual({ caseIds: ['tiny'], hasTraceHarness: true });
+    expect(sandbox).toMatchObject({ verdict: 'failed', minimalFailingCaseId: 'tiny', breakpointLine: 2 });
+    expect(sandbox?.traceFrames).toEqual([
+      { caseId: 'tiny', line: 1, event: 'line', variables: { n: 5 } },
+      { caseId: 'tiny', line: 2, event: 'line', variables: { n: 5, ans: 6 } },
+    ]);
+  });
+
+  it('MAN-143 suppresses minimalFailingCaseId when unfinished code abstains as unknown', async () => {
+    const release = codeRelease(publicCases, { language: 'python' });
+    const { sandbox } = await evaluate(release, { kind: 'text', value: 'def solve():\n  pass\n' }, {
+      ...baseReport, language: 'python',
+      results: publicCases.map(c => ({ caseId: c.caseId, status: 'failed', actualOutput: '' })),
+    });
+    expect(sandbox?.verdict).toBe('unknown');
+    expect(sandbox?.minimalFailingCaseId).toBeUndefined();
+  });
 });

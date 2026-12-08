@@ -134,6 +134,7 @@ export function normalizeCodeSandboxResult(raw: CodeSandboxResultWire | unknown)
 }
 // 与后端 selectMinimalFailingCounterexample 同序的客户端兜底：优先消费后端选定结果；无输入字节时按帧数 → 用例顺序。
 export function selectMinimalFailingCaseId(result: NonNullable<ReturnType<typeof normalizeCodeSandboxResult>>): string | null {
+  if (result.verdict === 'unknown') return null;
   const chosen = result.minimalFailingCaseId;
   if (chosen && result.caseOutcomes.some(c => c.caseId === chosen && !c.hidden && !c.passed)) return chosen;
   let best: { readonly id: string; readonly frames: number } | null = null;
@@ -267,8 +268,9 @@ function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
   const extraChips = [
     result.totalDurationMs !== undefined && `总耗时 ${result.totalDurationMs} ms`, result.peakMemoryMb !== undefined && `峰值内存 ${result.peakMemoryMb} MB`,
   ].filter((x): x is string => Boolean(x));
-  const minimalCaseId = selectMinimalFailingCaseId(result);
-  const replayFrames = minimalCaseId ? result.traceFrames.filter(f => f.caseId === minimalCaseId) : result.traceFrames;
+  const isUnknown = result.verdict === 'unknown';
+  const minimalCaseId = isUnknown ? null : selectMinimalFailingCaseId(result);
+  const replayFrames = isUnknown ? [] : minimalCaseId ? result.traceFrames.filter(f => f.caseId === minimalCaseId) : result.traceFrames;
   const askCompanion = (frame?: CodeTraceFrameWire) => openDeskLens('companion', buildBreakpointCompanionPayload({
     sourceCode: traceSource, line: result.breakpointLine ?? frame?.line, caseId: minimalCaseId ?? undefined, variables: frame?.variables, reason: result.abstainReason,
   }));
@@ -300,7 +302,7 @@ function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
         {result.missingCaseIds.length > 0 && (
           <p className="wbv2-code-missing" role="status">以下测试用例尚未返回结果：{result.missingCaseIds.join('、')}</p>
         )}
-        {result.caseOutcomes.length > 0 ? (
+        {!isUnknown && (result.caseOutcomes.length > 0 ? (
           <ul className="wbv2-code-list">
             {result.caseOutcomes.map(item => (
               <li key={item.caseId} className="wbv2-code-item">
@@ -315,7 +317,7 @@ function CaseOutcomesZone({ result, heading, subtitle, traceSource }: {
               </li>
             ))}
           </ul>
-        ) : <p className="wbv2-code-muted">暂无逐用例执行明细。</p>}
+        ) : <p className="wbv2-code-muted">暂无逐用例执行明细。</p>)}
       </section>
       {replayFrames.length > 0 ? (
         <PythonTraceStepper frames={replayFrames} sourceCode={traceSource} breakpointLine={result.breakpointLine}
@@ -379,7 +381,7 @@ export function CodeSandboxCard({
     <section className="wbv2-code-card" aria-label={`代码作答区（${langLabel}）`}>
       <header className="wbv2-code-head">
         <div className="wbv2-code-meta">
-          <Chip tone="sage">{langLabel} <code>{spec.language}</code></Chip>
+          <Chip tone="sage">{langLabel}</Chip>
           {metaStats.map(stat => <span key={stat} className="wbv2-code-stat">{stat}</span>)}
         </div>
         {!submitted && (

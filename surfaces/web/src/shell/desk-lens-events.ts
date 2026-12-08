@@ -20,13 +20,24 @@ export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
-let pendingScratchAsk: ScratchAskPayload | null = null;
-export function consumePendingScratchAsk(): ScratchAskPayload | null {
-  const next = pendingScratchAsk;
-  pendingScratchAsk = null;
-  return next;
+function createPendingSlot<T>() {
+  let value: T | null = null;
+  return {
+    set: (next: T) => { value = next; },
+    consume: () => {
+      const next = value;
+      value = null;
+      return next;
+    },
+    clear: () => { value = null; },
+  };
 }
-export const clearPendingScratchAsk = () => { pendingScratchAsk = null; };
+const pendingScratchSlot = createPendingSlot<ScratchAskPayload>();
+const pendingBacktraceSlot = createPendingSlot<BacktraceLensPayload>();
+export const consumePendingScratchAsk = pendingScratchSlot.consume;
+export const clearPendingScratchAsk = pendingScratchSlot.clear;
+export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
+export const clearPendingCompanionBacktrace = pendingBacktraceSlot.clear;
 export function openDeskLens(
   slot: DeskLensSlot,
   payload?: BacktraceLensPayload | { readonly backtrace?: BacktraceLensPayload | undefined; readonly scratchAsk?: ScratchAskPayload | undefined },
@@ -37,7 +48,8 @@ export function openDeskLens(
   const detail: OpenDeskLensDetail = wrapped
     ? { slot, ...(wrapped.backtrace ? { backtrace: wrapped.backtrace } : {}), ...(wrapped.scratchAsk ? { scratchAsk: wrapped.scratchAsk } : {}) }
     : { slot, ...(payload ? { backtrace: payload as BacktraceLensPayload } : {}) };
-  if (detail.scratchAsk) pendingScratchAsk = detail.scratchAsk;
+  if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);
+  if (slot === 'companion' && detail.backtrace) pendingBacktraceSlot.set(detail.backtrace);
   window.dispatchEvent(new CustomEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT, { detail }));
 }
 export const setDeskLensSpoilerShield = (state: SpoilerShieldState) =>
