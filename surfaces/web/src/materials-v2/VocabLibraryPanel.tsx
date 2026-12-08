@@ -46,7 +46,7 @@ function DeckMenu({ deck, onChanged, onError }: {
     }
   }
 
-  const unitLabel = deck.deckKind === 'qa' ? '这个卡包' : '这本词书';
+  const unitLabel = deck.deckKind === 'qa' || deck.deckKind === 'mixed' ? '这个卡包' : '这本词书';
   return (
     <div className="vocab-menu-wrap" ref={wrapRef}>
       <button type="button" className="vocab-menu-button" aria-haspopup="dialog" aria-expanded={open} aria-label={`${deck.title} 的更多操作`} onClick={() => { setOpen(!open); setConfirming(false); }}>
@@ -159,24 +159,28 @@ export function VocabLibraryPanel({ onNavigate }: { readonly onNavigate?: ((href
                   const pct = deck.entryCount > 0 ? Math.min(100, Math.round((deck.learned / deck.entryCount) * 100)) : 0;
                   const href = sessionHref(deck.id);
                   const isQa = deck.deckKind === 'qa';
-                  const dueNote = deck.enabled && (deck.dueCount ?? 0) > 0 ? ` · 今日待复习 ${deck.dueCount} ${isQa ? '张' : '词'}` : '';
+                  const isMixed = deck.deckKind === 'mixed';
+                  const isCardDeck = isQa || isMixed;
+                  const dueNote = deck.enabled && (deck.dueCount ?? 0) > 0 ? ` · 今日待复习 ${deck.dueCount} ${isCardDeck ? '张' : '词'}` : '';
+                  const langLabel = deck.lang === 'mixed' ? '中英混合' : deck.lang === 'zh' ? '中文' : '英语';
+                  const progressLabel = isQa ? '已掌握' : isMixed ? '已过卡' : '已在语境认出';
                   return (
                     <article key={deck.id} className="m3-card vocab-deck" data-paused={!deck.enabled}>
                       <header className="vocab-deck-head">
-                        {isQa && <span className="m3-chip" data-tone="sage">记忆卡</span>}
-                        <span className="m3-chip">{deck.lang === 'zh' ? '中文' : '英语'}</span>
+                        {isCardDeck && <span className="m3-chip" data-tone="sage">{isMixed ? '混合卡包' : '记忆卡'}</span>}
+                        <span className="m3-chip">{langLabel}</span>
                         {deck.hasAudio && <span className="m3-chip">含音频</span>}
                         {!deck.enabled && <span className="m3-chip" data-tone="amber">已暂停编排</span>}
                         <DeckMenu deck={deck} onChanged={reload} onError={setNotice} />
                       </header>
                       <h4>{deck.title}</h4>
                       <p className="vocab-deck-meta">
-                        {deck.entryCount} {isQa ? '张' : '词'}{deck.hasExamples ? ' · 含例句' : ''}{deck.mediaCount > 0 ? ` · 媒体 ${deck.mediaCount}` : ''}
+                        {deck.entryCount} {isCardDeck ? '张' : '词'}{deck.hasExamples ? ' · 含例句' : ''}{deck.mediaCount > 0 ? ` · 媒体 ${deck.mediaCount}` : ''}
                       </p>
-                      <div className="vocab-progress" role="progressbar" aria-valuemin={0} aria-valuemax={deck.entryCount} aria-valuenow={deck.learned} aria-label={isQa ? '已掌握进度' : '已在语境认出进度'}>
+                      <div className="vocab-progress" role="progressbar" aria-valuemin={0} aria-valuemax={deck.entryCount} aria-valuenow={deck.learned} aria-label={`${progressLabel}进度`}>
                         <i style={{ width: `${pct}%` }} />
                       </div>
-                      <p className="vocab-deck-meta">{isQa ? '已掌握' : '已在语境认出'} {deck.learned}/{deck.entryCount}{dueNote}</p>
+                      <p className="vocab-deck-meta">{progressLabel} {deck.learned}/{deck.entryCount}{dueNote}</p>
                       <a className="tonal-button vocab-start" href={href} onClick={onLink(onNavigate, href)}>开始今日一组</a>
                     </article>
                   );

@@ -81,7 +81,10 @@ export function AnkiImportDialog({
     void analyze(picked);
   }
 
-  const previewIsQa = step.kind === 'preview' && classifyMemorizeDeck(step.preview.sample) === 'qa';
+  const previewKind = step.kind === 'preview'
+    ? (step.preview.lang === 'mixed' ? 'mixed' : classifyMemorizeDeck(step.preview.sample))
+    : 'vocab';
+  const previewIsQa = previewKind !== 'vocab';
   const commit = () =>
     step.kind === 'preview' && !busy && runBusy(async () => {
       const result = await commitVocabImport({
@@ -167,12 +170,14 @@ export function AnkiImportDialog({
             <input value={title} onChange={e => setTitle(e.target.value)} maxLength={80} />
           </label>
           <div className="vocab-chips" role="note">
-            <span className="m3-chip" data-tone={previewIsQa ? 'sage' : undefined}>{previewIsQa ? '问答 / 概念卡' : '词汇卡'}</span>
+            <span className="m3-chip" data-tone={previewIsQa ? 'sage' : undefined}>
+              {previewKind === 'mixed' ? '混合记忆卡' : previewKind === 'qa' ? '问答 / 概念卡' : '词汇卡'}
+            </span>
             <span className="m3-chip">识别 {step.preview.counts.total} 条</span>
             <span className="m3-chip">保留 {step.preview.counts.kept} 条</span>
             {step.preview.counts.merged > 0 && <span className="m3-chip">合并重复 {step.preview.counts.merged} 条</span>}
             {step.preview.counts.skipped > 0 && <span className="m3-chip">跳过 {step.preview.counts.skipped} 条</span>}
-            <span className="m3-chip">{step.preview.lang === 'zh' ? '中文' : '英语'}</span>
+            <span className="m3-chip">{step.preview.lang === 'mixed' ? '中英混合' : step.preview.lang === 'zh' ? '中文' : '英语'}</span>
           </div>
           {step.preview.warnings.length > 0 && (
             <ul className="vocab-warnings">
