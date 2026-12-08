@@ -12,8 +12,8 @@ import { allAssessments } from './learning-attempt-read.ts';
 import { materialType, storagePurpose, textMaterial } from './library-values.ts';
 import { openSealedPractice, practiceCustodyId, practiceCustodyType, readPracticeCustody } from './sealed-practice.ts';
 import {
-  asReadTx, asRecords, compareAscii, compareCreatedId, isPositiveRevision, openFactOrNull,
-  optionalRecord, recordAt, sameJsonValue, tryFactId,
+  asReadTx, asRecords, catchUnavailable, compareAscii, compareCreatedId, compareTicksDesc,
+  isPositiveRevision, openAttachmentReader, openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { completedLegacyRubric, legacyRubricInput, rubricAssessmentIdentity, sameWorkbookDraft } from './workbook-assessment-values.ts';
 import {
@@ -31,6 +31,7 @@ import {
 import {
   authorizeWorkbookPresentation, recordWorkbookPresentationCommand, workbookPresentation, WorkbookPresentationError,
 } from './workbook-presentation.ts';
+import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   checkWorkbookPacingItems, gradeWorkbook, independentlyAuthoredPaper, saveWorkbookPaperCommand,
   submitWorkbookAttemptCommand, workbookAssessmentRequest, workbookAssessmentResult, workbookAttempt,
@@ -39,7 +40,7 @@ import {
   workbookRubricAssessmentType, workbookRubricAssessmentVersion, WorkbookSourceMismatch,
   type WorkbookAnswer, type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookAttemptRequest,
   type WorkbookDetail, type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
-  type WorkbookRubricAssessmentView, type WorkbookRubricQuestion, type WorkbookSourceView,
+  type WorkbookRubricQuestion, type WorkbookSourceView,
 } from './views/workbook-values.ts';
 import { projectWorkbookDetail, readWorkbookAttempts } from './workbook-views.ts';
 
@@ -51,23 +52,16 @@ export type WorkbookPaperSnapshot =
   | { paper: WorkbookPaper; revision: Revision; pending: true; epoch?: undefined }
   | { paper: WorkbookPaper; revision: Revision; epoch: string; pending?: undefined };
 export type PreparedWorkbookSubmit = {
-  readonly paperId: FactId;
-  readonly data: WorkbookAttemptRequest;
-  readonly attemptId: FactId;
-  readonly attachmentIds: readonly FactId[];
-  readonly paperRev: Revision | undefined;
-  readonly versioned: boolean;
-  readonly legacyCommand: CommandId;
-  readonly versionedCommand: CommandId;
+  readonly paperId: FactId; readonly data: WorkbookAttemptRequest; readonly attemptId: FactId;
+  readonly attachmentIds: readonly FactId[]; readonly paperRev: Revision | undefined;
+  readonly versioned: boolean; readonly legacyCommand: CommandId; readonly versionedCommand: CommandId;
 };
 
 function fail(status: number, message: string): never {
   throw new RequestError(status, message);
 }
 const storageRead = (tx: ReadTransaction) => createCommandReadContext(tx, storagePurpose);
-const factTypeOf = async (tx: ReadTransaction, id: FactId): Promise<string | null> =>
-  (await listFactsStatus(tx, [id]))[0]?.type ?? null;
-const isContextUnavailable = (error: unknown) => isFactUnavailable(error) || error instanceof WorkbookSourceMismatch;
+const factTypeOf = async (tx: ReadTransaction, id: FactId): Promise<string | null> => (await listFactsStatus(tx, [id]))[0]?.type ?? null;
 const isPracticeWorkbookTx = async (tx: ReadTransaction, paperId: FactId): Promise<boolean> =>
   (await readPracticeCustody(storageRead(tx), await practiceCustodyId(paperId)))?.value.paper.id === paperId;
 const isCommandConflict = (error: unknown) =>
@@ -81,11 +75,8 @@ function invalidInput(error: unknown, message: string): never {
   fail(400, error instanceof Error ? error.message : message);
 }
 function parseOrInvalid<T>(run: () => T, message: string): T {
-  try {
-    return run();
-  } catch (error) {
-    invalidInput(error, message);
-  }
+  try { return run(); }
+  catch (error) { invalidInput(error, message); }
 }
 
 export function workbookFactIdOf(value: unknown, message: string): FactId {
@@ -118,10 +109,7 @@ export async function listWorkbookPaperIds(tx: ActivityEvidenceReadScope): Promi
   });
   const burned = await listTombstonedIds(readTx, 'fact', sealed.map(s => s.id));
   return [...papers, ...sealed.filter(s => !burned.has(s.id))]
-    .sort((a, b) => {
-      const diff = BigInt(b.createdTick) - BigInt(a.createdTick);
-      return diff < 0n ? -1 : diff > 0n ? 1 : compareAscii(a.id, b.id);
-    })
+    .sort((a, b) => compareTicksDesc(a.createdTick, b.createdTick) || compareAscii(a.id, b.id))
     .map(row => factId(row.id));
 }
 
@@ -136,9 +124,7 @@ export async function listWorkbookCorrectionIds(tx: ActivityEvidenceReadScope, p
 }
 
 export async function hasWorkbookOnceAttachmentReuse(
-  tx: ActivityEvidenceReadScope,
-  attemptId: FactId,
-  onceIds: readonly FactId[],
+  tx: ActivityEvidenceReadScope, attemptId: FactId, onceIds: readonly FactId[],
 ): Promise<boolean> {
   if (!onceIds.length) return false;
   const onceSet = new Set<string>(onceIds);
@@ -148,9 +134,7 @@ export async function hasWorkbookOnceAttachmentReuse(
 }
 
 export async function readWorkbookPaperSnapshot(
-  tx: ReadTransaction,
-  id: FactId,
-  assertUnburnedFact: (ids: readonly string[]) => Promise<void>,
+  tx: ReadTransaction, id: FactId, assertUnburnedFact: (ids: readonly string[]) => Promise<void>,
 ): Promise<WorkbookPaperSnapshot> {
   const type = await factTypeOf(tx, id);
   if (type === null) {
@@ -184,17 +168,12 @@ export function prepareWorkbookBankSave(input: unknown) {
   const { requestId, title, questions, materialId, assessmentRelease } = input as JsonObject;
   if (assessmentRelease !== undefined) fail(400, '题库题项的评估契约由服务器冻结。');
   const paperId = factId(stableId('workbook-paper', parseOrInvalid(() => workbookRequestId(requestId), '题库请求标识无效。')));
-  const key = commandId(stableId('save-workbook-paper', paperId));
   const bankDraft = { title, questions, materialId: materialId ?? null };
   if (!isJson(bankDraft)) fail(400, '题库组卷格式无效。');
   const refIds = Array.isArray(questions) ? questions.map(workbookBankReference).flatMap(r => (r ? [r.id] : [])) : [];
   return {
-    paperId,
-    commandKey: key,
-    bankDraft: bankDraft as JsonObject,
-    refIds,
-    unburnedIds: [paperId, ...(typeof materialId === 'string' ? [materialId] : [])],
-    deletionWatermark: submittedWatermark(input),
+    paperId, commandKey: commandId(stableId('save-workbook-paper', paperId)), bankDraft: bankDraft as JsonObject, refIds,
+    unburnedIds: [paperId, ...(typeof materialId === 'string' ? [materialId] : [])], deletionWatermark: submittedWatermark(input),
   };
 }
 
@@ -205,8 +184,7 @@ export function mapWorkbookBankSaveError(error: unknown): never {
 }
 
 export function prepareWorkbookSavePaper<TRelease extends NonNullable<WorkbookPaper['assessmentRelease']>>(
-  input: unknown,
-  prepareRelease?: (release: unknown, paperId: FactId, draft: WorkbookDraft) => TRelease,
+  input: unknown, prepareRelease?: (release: unknown, paperId: FactId, draft: WorkbookDraft) => TRelease,
 ) {
   return parseOrInvalid(() => {
     const row = input as { requestId?: unknown; assessmentRelease?: unknown; expectedIntakeRev?: unknown } | null;
@@ -214,22 +192,13 @@ export function prepareWorkbookSavePaper<TRelease extends NonNullable<WorkbookPa
     const draft: WorkbookDraft & Pick<WorkbookPaper, 'assessmentRelease'> = workbookDraft(input);
     const expectedIntakeRev = row?.expectedIntakeRev;
     if (expectedIntakeRev !== undefined && !isPositiveRevision(expectedIntakeRev)) throw new Error('题卡版本无效。');
-    if (row?.assessmentRelease !== undefined && prepareRelease) {
-      draft.assessmentRelease = prepareRelease(row.assessmentRelease, paperId, draft);
-    }
-    return {
-      paperId,
-      commandKey: commandId(stableId('save-workbook-paper', paperId)),
-      draft,
-      expectedIntakeRev,
-    };
+    if (row?.assessmentRelease !== undefined && prepareRelease) draft.assessmentRelease = prepareRelease(row.assessmentRelease, paperId, draft);
+    return { paperId, commandKey: commandId(stableId('save-workbook-paper', paperId)), draft, expectedIntakeRev };
   }, '试卷格式无效。');
 }
 
 export async function handleWorkbookSavePaperError(
-  error: unknown,
-  draft: WorkbookDraft,
-  readExisting: () => Promise<WorkbookPaper | null>,
+  error: unknown, draft: WorkbookDraft, readExisting: () => Promise<WorkbookPaper | null>,
 ): Promise<boolean> {
   if (error instanceof WorkbookSourceMismatch) fail(409, error.message);
   if (error instanceof FactNotFoundError) fail(409, '找不到引用的来源版本。');
@@ -250,31 +219,17 @@ export async function loadWorkbookDetail<
   TQuestion extends WorkbookQuestionView,
   TFormal extends { releaseRef?: unknown; score?: { earned: number; maximum: number } | null },
 >(
-  tx: ReadTransaction,
-  paperId: FactId,
-  snapshot: WorkbookPaperSnapshot,
+  tx: ReadTransaction, paperId: FactId, snapshot: WorkbookPaperSnapshot,
   projectQuestions: (paper: WorkbookPaper, mount: PaperMount) => Promise<TQuestion[]>,
-  formalAssessment: (
-    paper: WorkbookPaper,
-    ref: FactRevisionRef,
-  ) => Promise<{ view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2] } | undefined>,
-): Promise<
-  WorkbookDetail & {
-    assessmentReleaseRef?: TFormal['releaseRef'];
-    attempts: (WorkbookDetail['attempts'][number] & {
-      rev: number;
-      formalAssessment?: TFormal;
-      paperRev?: number;
-      questions: TQuestion[];
-    })[];
-  }
-> {
+  formalAssessment: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<{ view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2] } | undefined>,
+): Promise<WorkbookDetail & {
+  assessmentReleaseRef?: TFormal['releaseRef'];
+  attempts: (WorkbookDetail['attempts'][number] & { rev: number; formalAssessment?: TFormal; paperRev?: number; questions: TQuestion[] })[];
+}> {
   const read = storageRead(tx);
   const { paper, revision, epoch, pending } = snapshot;
   const [sealedPractice, assessments, attempts] = await Promise.all([
-    isPracticeWorkbookTx(tx, paperId),
-    allAssessments(tx, paperId),
-    readWorkbookAttempts(tx, read, isFactUnavailable, paperId),
+    isPracticeWorkbookTx(tx, paperId), allAssessments(tx, paperId), readWorkbookAttempts(tx, read, isFactUnavailable, paperId),
   ]);
   const source = paper.materialId === null ? null : await readWorkbookSourceView(read, paper.materialId);
   const corrections = attempts.length
@@ -284,26 +239,15 @@ export async function loadWorkbookDetail<
     ? (workbookQuestionsView(paper) as TQuestion[])
     : await projectQuestions(paper, { paper: { id: paperId, rev: revision }, epoch });
   return projectWorkbookDetail(
-    paperId,
-    revision,
-    paper,
-    source,
-    Boolean(pending) || sealedPractice,
+    paperId, revision, paper, source, Boolean(pending) || sealedPractice,
     { questions, attempts, assessments, corrections, read },
     {
       async frozenAttempt(fact, attempt) {
-        try {
-          await readFrozenWorkbookBank(read, attempt.paper);
-        } catch (error) {
-          if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) return;
-          throw error;
-        }
-        const mount = await historicalWorkbookMount(tx, paperId, fact, read, isContextUnavailable);
+        if ((await catchUnavailable(() => readFrozenWorkbookBank(read, attempt.paper).then(() => true), isWorkbookUnavailable)) === undefined) return;
+        const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
         return mount
           ? { questions: await projectQuestions(attempt.paper, mount), paperRev: mount.paper.rev }
-          : attempt.paperRev === undefined
-            ? { questions: [] }
-            : undefined;
+          : attempt.paperRev === undefined ? { questions: [] } : undefined;
       },
       formalAssessment,
     },
@@ -311,24 +255,21 @@ export async function loadWorkbookDetail<
   );
 }
 
-export function parseWorkbookCorrectionInput(paperId: string, attemptId: string, input: Record<string, unknown>) {
-  return parseOrInvalid(
+export const parseWorkbookCorrectionInput = (paperId: string, attemptId: string, input: Record<string, unknown>) =>
+  parseOrInvalid(
     () => workbookCorrectionTarget({ paperId, attempt: { id: attemptId, rev: input.attemptRev }, itemId: input.itemId }),
     '订正请求无效。',
   );
-}
 
 export async function runWorkbookCorrection(
-  tx: ReadTransaction,
-  data: ReturnType<typeof workbookCorrectionTarget>,
-  attemptId: string,
+  tx: ReadTransaction, data: ReturnType<typeof workbookCorrectionTarget>, attemptId: string,
   formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<Parameters<typeof workbookCorrectionItems>[2]>,
   recordCorrection: (id: FactId, data: ReturnType<typeof workbookCorrectionTarget>) => Promise<{ state: string }>,
 ): Promise<{ id: FactId }> {
   try {
     const read = storageRead(tx);
     const { fact: original, attempt } = await openWorkbookCorrectionTarget(read, data);
-    if (!(await historicalWorkbookMount(tx, data.paperId, original, read, isContextUnavailable))) {
+    if (!(await historicalWorkbookMount(tx, data.paperId, original, read, isWorkbookUnavailable))) {
       fail(409, '无法确认这次作答的原卷版本。');
     }
     const [formal, grades, appeals] = await Promise.all([
@@ -352,9 +293,7 @@ export async function runWorkbookCorrection(
 }
 
 export async function runWorkbookPresentation(
-  tx: ReadTransaction,
-  id: string,
-  input: unknown,
+  tx: ReadTransaction, id: string, input: unknown,
   record: (key: CommandId, data: ReturnType<typeof workbookPresentation>) => Promise<void>,
 ) {
   try {
@@ -377,28 +316,21 @@ export function prepareWorkbookSubmit(id: string, input: unknown, now: string): 
   const data = parseOrInvalid(() => workbookAttemptRequest(input, { paperId, submittedAt: now }), '作答格式无效。');
   const attemptId = factId(stableId('workbook-attempt', paperId, data.requestId));
   return {
-    paperId,
-    data,
-    attemptId,
-    attachmentIds: uniqueWorkbookAttachmentIds(data.questionAttachments),
-    paperRev: data.paperRev,
-    versioned: data.paperRev !== undefined,
+    paperId, data, attemptId, attachmentIds: uniqueWorkbookAttachmentIds(data.questionAttachments),
+    paperRev: data.paperRev, versioned: data.paperRev !== undefined,
     legacyCommand: commandId(stableId('submit-workbook-attempt', attemptId)),
     versionedCommand: commandId(stableId('submit-versioned-workbook-attempt', data.requestId)),
   };
 }
 
 export function prepareWorkbookAttachmentRequest<TBytes extends Uint8Array>(
-  paperValue: string,
-  input: WorkbookAttachmentUploadInput<TBytes> & { readonly deletionWatermark?: unknown },
-  generatedRequestId: string,
+  paperValue: string, input: WorkbookAttachmentUploadInput<TBytes> & { readonly deletionWatermark?: unknown }, generatedRequestId: string,
 ) {
   const paperId = workbookFactIdOf(paperValue, '找不到这份试卷。');
   const explicitWatermark = input.deletionWatermark === undefined ? undefined : submittedWatermark({ deletionWatermark: input.deletionWatermark });
   let prepared;
-  try {
-    prepared = prepareWorkbookAttachmentUpload({ ...input, generatedRequestId });
-  } catch (error) {
+  try { prepared = prepareWorkbookAttachmentUpload({ ...input, generatedRequestId }); }
+  catch (error) {
     failAttachmentError(error);
     invalidInput(error, '单题图片上传请求无效。');
   }
@@ -408,41 +340,21 @@ export function prepareWorkbookAttachmentRequest<TBytes extends Uint8Array>(
 }
 
 export function buildWorkbookAttachmentCapture(params: {
-  readonly paper: WorkbookPaper;
-  readonly paperId: FactId;
-  readonly originalId: FactId;
-  readonly prepared: ReturnType<typeof prepareWorkbookAttachmentUpload>;
-  readonly sha256: string;
-  readonly prior: RecordedWorkbookCommand | null | undefined;
-  readonly captureCommandType: string;
-  readonly existing: FactSnapshot | null;
+  readonly paper: WorkbookPaper; readonly paperId: FactId; readonly originalId: FactId;
+  readonly prepared: ReturnType<typeof prepareWorkbookAttachmentUpload>; readonly sha256: string;
+  readonly prior: RecordedWorkbookCommand | null | undefined; readonly captureCommandType: string; readonly existing: FactSnapshot | null;
 }): { readonly envelope: JsonObject; readonly receipt: WorkbookAttachmentUploadReceipt } {
   const { paper, paperId, originalId, prepared, sha256, prior, captureCommandType, existing } = params;
-  if (prepared.itemId !== undefined && !paper.questions.some(q => q.id === prepared.itemId)) {
-    fail(400, '所选题号不在目标试卷中。');
-  }
+  if (prepared.itemId !== undefined && !paper.questions.some(q => q.id === prepared.itemId)) fail(400, '所选题号不在目标试卷中。');
   if (prior && prior.type !== captureCommandType) fail(409, '同一个请求标识已用于其他操作。');
   const envelope = buildWorkbookAttachmentSourceEnvelope({
-    originalId,
-    paperId,
-    ...(prepared.itemId === undefined ? {} : { itemId: prepared.itemId }),
-    scope: prepared.scope,
-    name: prepared.name,
-    title: prepared.title,
-    mimeType: prepared.mimeType,
-    size: prepared.size,
-    sha256,
+    originalId, paperId, ...(prepared.itemId === undefined ? {} : { itemId: prepared.itemId }),
+    scope: prepared.scope, name: prepared.name, title: prepared.title, mimeType: prepared.mimeType, size: prepared.size, sha256,
     recordedAt: (existing && workbookAttachmentRecordedAt(existing)) ?? new Date().toISOString(),
   });
   return {
     envelope,
-    receipt: {
-      originalId,
-      rev: (existing?.ref.rev ?? 1) as Revision,
-      url: workbookAttachmentUrl(originalId),
-      mimeType: prepared.mimeType,
-      scope: prepared.scope,
-    },
+    receipt: { originalId, rev: (existing?.ref.rev ?? 1) as Revision, url: workbookAttachmentUrl(originalId), mimeType: prepared.mimeType, scope: prepared.scope },
   };
 }
 
@@ -455,19 +367,13 @@ export function mapWorkbookAttachmentUploadError(error: unknown): never {
 export async function verifyWorkbookSubmit(
   tx: ReadTransaction,
   state: {
-    readonly prepared: PreparedWorkbookSubmit;
-    readonly deletionWatermark: string;
-    readonly snapshot: WorkbookPaperSnapshot;
-    readonly sealed: boolean;
-    readonly existing: WorkbookAttempt | null;
-    readonly legacyReplay: boolean;
+    readonly prepared: PreparedWorkbookSubmit; readonly deletionWatermark: string; readonly snapshot: WorkbookPaperSnapshot;
+    readonly sealed: boolean; readonly existing: WorkbookAttempt | null; readonly legacyReplay: boolean;
     readonly recorded: RecordedWorkbookCommand | null | undefined;
   },
   checkFrozenSubmission: (
-    release: NonNullable<WorkbookPaper['assessmentRelease']>,
-    ref: FactRevisionRef,
-    answers: Record<string, WorkbookAnswer>,
-    questionAttachments?: WorkbookQuestionAttachments,
+    release: NonNullable<WorkbookPaper['assessmentRelease']>, ref: FactRevisionRef,
+    answers: Record<string, WorkbookAnswer>, questionAttachments?: WorkbookQuestionAttachments,
   ) => void,
 ) {
   const { prepared, deletionWatermark, snapshot, sealed, existing, legacyReplay, recorded } = state;
@@ -492,9 +398,7 @@ export async function verifyWorkbookSubmit(
   const graded = parseOrInvalid(() => {
     checkWorkbookPacingItems(paper, data.pacing);
     const out = gradeWorkbook(paper, data.answers, data.questionAttachments);
-    if (paper.assessmentRelease) {
-      checkFrozenSubmission(paper.assessmentRelease, { id: attemptId, rev: 1 as Revision }, out.answers, data.questionAttachments);
-    }
+    if (paper.assessmentRelease) checkFrozenSubmission(paper.assessmentRelease, { id: attemptId, rev: 1 as Revision }, out.answers, data.questionAttachments);
     return out;
   }, '作答格式无效。');
   if (existing) {
@@ -503,31 +407,21 @@ export async function verifyWorkbookSubmit(
       !sameJsonValue(existing.assessmentConsent ?? null, data.assessmentConsent ?? null) ||
       !sameJsonValue(existing.questionAttachments ?? null, data.questionAttachments ?? null) ||
       (data.preSubmitRevisions !== undefined && !sameRecordedSubmit(existing, recorded))
-    ) {
-      conflict();
-    }
+    ) conflict();
     return { kind: 'replay' as const };
   }
   if (attachmentIds.length) {
     const onceIds: FactId[] = [];
     for (const attachmentId of attachmentIds) {
-      if (parseWorkbookAttachmentSource(await read.fact(attachmentId, { mode: 'following' }), paperId)?.scope === 'once') {
-        onceIds.push(attachmentId);
-      }
+      if (parseWorkbookAttachmentSource(await read.fact(attachmentId, { mode: 'following' }), paperId)?.scope === 'once') onceIds.push(attachmentId);
     }
     if (onceIds.length && (await hasWorkbookOnceAttachmentReuse(tx, attemptId, onceIds))) {
       fail(409, '仅本次使用的图片附件已绑定到其他作答，请重新上传。');
     }
   }
   return {
-    kind: 'submit' as const,
-    pending: Boolean(snapshot.pending),
-    request: {
-      ...envelope,
-      type: submitWorkbookAttemptCommand,
-      deletionWatermark,
-      id: versioned ? versionedCommand : legacyCommand,
-    },
+    kind: 'submit' as const, pending: Boolean(snapshot.pending),
+    request: { ...envelope, type: submitWorkbookAttemptCommand, deletionWatermark, id: versioned ? versionedCommand : legacyCommand },
   };
 }
 
@@ -548,11 +442,7 @@ export const parseWorkbookAssessmentParams = (paperValue: string, attemptValue: 
 });
 
 export async function selectWorkbookRubricAssessment(
-  tx: ReadTransaction,
-  paperId: FactId,
-  paper: WorkbookPaper,
-  attemptId: FactId,
-  questionId: string,
+  tx: ReadTransaction, paperId: FactId, paper: WorkbookPaper, attemptId: FactId, questionId: string,
 ) {
   const attempt = await readWorkbookAttemptOrNull(tx, attemptId);
   if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
@@ -561,9 +451,7 @@ export async function selectWorkbookRubricAssessment(
   const { question, answer } = input;
   const assessmentId = factId(stableId(...rubricAssessmentIdentity(attemptId, question)));
   const reads = storageRead(tx);
-  const inputFor = (id: FactId, rev: Revision, accessEpoch: string) => ({
-    kind: 'fact' as const, id, rev, accessEpoch, mode: 'following' as const,
-  });
+  const inputFor = (id: FactId, rev: Revision, accessEpoch: string) => ({ kind: 'fact' as const, id, rev, accessEpoch, mode: 'following' as const });
   const manifestInputs = [];
   for (const source of [paperId, attemptId]) {
     const rec = await reads.fact(source, { mode: 'following' });
@@ -571,26 +459,16 @@ export async function selectWorkbookRubricAssessment(
   }
   if (question.sharedMaterials?.length) {
     const tracked = new Map<FactId, FactSnapshot>();
-    try {
-      await readFrozenWorkbookBank(reads, attempt.paper, (fact, mode) => {
-        if (mode === 'following') tracked.set(fact.ref.id, fact);
-      });
-    } catch (error) {
-      if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) fail(409, '共享材料来源当前不可读取。');
-      throw error;
-    }
+    const ok = await catchUnavailable(
+      () => readFrozenWorkbookBank(reads, attempt.paper, (fact, mode) => { if (mode === 'following') tracked.set(fact.ref.id, fact); }).then(() => true),
+      isWorkbookUnavailable,
+    );
+    if (!ok) fail(409, '共享材料来源当前不可读取。');
     for (const fact of tracked.values()) manifestInputs.push(inputFor(fact.ref.id, fact.ref.rev, fact.accessEpoch));
   }
-  const attached = await readWorkbookQuestionAttachments(
-    async id => (await openFactOrNull(reads, id, { mode: 'following' }, isFactUnavailable)) ?? null,
-    attempt,
-    question.id,
-  );
+  const attached = await readWorkbookQuestionAttachments(openAttachmentReader(reads, isFactUnavailable), attempt, question.id);
   for (const { basis } of attached) manifestInputs.push(inputFor(basis.id, basis.rev, basis.epoch));
-  const manifest = parseManifest({
-    version: 1, learner: tx.learner, purpose: storagePurpose,
-    gatherTick: await readLearnerClock(tx), inputs: manifestInputs,
-  });
+  const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: await readLearnerClock(tx), inputs: manifestInputs });
   return {
     question, answer, assessmentId, manifest,
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
@@ -599,10 +477,8 @@ export async function selectWorkbookRubricAssessment(
 }
 
 export function validateWorkbookRubricRoute(params: {
-  request: WorkbookAssessmentRequest;
-  inputRoute: unknown;
-  settings: { readonly allowSearch: boolean; readonly baseUrl: string };
-  routeMatches: (route: unknown) => boolean;
+  request: WorkbookAssessmentRequest; inputRoute: unknown;
+  settings: { readonly allowSearch: boolean; readonly baseUrl: string }; routeMatches: (route: unknown) => boolean;
 }) {
   if (params.request.publicSearchQuery && !params.settings.allowSearch) fail(400, '请在设置中启用公开检索。');
   if (params.request.providerBaseUrl !== params.settings.baseUrl || !params.routeMatches(params.inputRoute)) {
@@ -611,36 +487,21 @@ export function validateWorkbookRubricRoute(params: {
 }
 
 export const buildWorkbookRubricEffectInput = (params: {
-  attemptId: FactId;
-  paperId: FactId;
-  question: WorkbookRubricQuestion;
-  request: WorkbookAssessmentRequest;
-  baseUrl: string;
-  step: { readonly index: number; readonly model: string; readonly requestDigest: string };
-  generation: string;
+  attemptId: FactId; paperId: FactId; question: WorkbookRubricQuestion; request: WorkbookAssessmentRequest;
+  baseUrl: string; step: { readonly index: number; readonly model: string; readonly requestDigest: string }; generation: string;
 }) => ({
   stepKey: `rubric:${params.question.id}:${params.generation}:${params.step.index}`,
   label: 'workbook-rubric',
   input: {
-    assessmentVersion: workbookRubricAssessmentVersion,
-    attemptId: params.attemptId,
-    paperId: params.paperId,
-    questionId: params.question.id,
-    rubricVersion: params.question.rubricVersion,
-    consent: params.request.consent,
-    provider: params.baseUrl,
-    model: params.step.model,
-    requestDigest: params.step.requestDigest,
+    assessmentVersion: workbookRubricAssessmentVersion, attemptId: params.attemptId, paperId: params.paperId,
+    questionId: params.question.id, rubricVersion: params.question.rubricVersion, consent: params.request.consent,
+    provider: params.baseUrl, model: params.step.model, requestDigest: params.step.requestDigest,
   },
 });
 
 export function validateWorkbookRubricPreSend(params: {
-  sameProvider: boolean;
-  sameApiKey: boolean;
-  isSearchStep: boolean;
-  allowSearch: boolean;
-  sameExaKey: boolean;
-  manifestValid: boolean;
+  sameProvider: boolean; sameApiKey: boolean; isSearchStep: boolean;
+  allowSearch: boolean; sameExaKey: boolean; manifestValid: boolean;
 }) {
   if (!params.sameProvider || !params.sameApiKey) fail(409, '模型配置已变化，请重新确认批改。');
   if (params.isSearchStep && (!params.allowSearch || !params.sameExaKey)) fail(409, '公开检索授权已撤回。');
@@ -648,9 +509,7 @@ export function validateWorkbookRubricPreSend(params: {
 }
 
 export function unwrapWorkbookRubricEffect(effect: {
-  kind: string;
-  providerEffectId?: string | null | undefined;
-  result?: unknown;
+  kind: string; providerEffectId?: string | null | undefined; result?: unknown;
 }): string {
   if (effect.kind === 'unknown') {
     throw new UncertainRubricEffect(
@@ -671,28 +530,15 @@ export function classifyWorkbookRubricError(error: unknown, isTeachingError: (er
 }
 
 export const buildWorkbookRubricPublication = (params: {
-  attemptId: FactId;
-  paperId: FactId;
-  assessmentId: FactId;
-  generation: string;
-  question: WorkbookRubricQuestion;
-  request: WorkbookAssessmentRequest;
-  result: ReturnType<typeof workbookAssessmentResult>;
-  assessedAt: string;
-  route: {
-    readonly providerBaseUrl: string;
-    readonly requestedModel: string;
-    readonly providerProtocol: string;
-    readonly providerId: string;
-  };
+  attemptId: FactId; paperId: FactId; assessmentId: FactId; generation: string;
+  question: WorkbookRubricQuestion; request: WorkbookAssessmentRequest;
+  result: ReturnType<typeof workbookAssessmentResult>; assessedAt: string;
+  route: { readonly providerBaseUrl: string; readonly requestedModel: string; readonly providerProtocol: string; readonly providerId: string };
   priorId?: string | undefined;
 }) => ({
   kind: 'publish' as const,
   id: derivationId(stableId('rubric-result', params.assessmentId, params.generation, params.request.requestId)),
-  slotType: workbookRubricAssessmentType,
-  key: params.assessmentId,
-  deriver: workbookRubricAssessmentVersion,
+  slotType: workbookRubricAssessmentType, key: params.assessmentId, deriver: workbookRubricAssessmentVersion,
   scope: { paperId: params.paperId, attemptId: params.attemptId },
-  value: completedLegacyRubric(params),
-  previous: params.priorId ? derivationId(params.priorId) : null,
+  value: completedLegacyRubric(params), previous: params.priorId ? derivationId(params.priorId) : null,
 });

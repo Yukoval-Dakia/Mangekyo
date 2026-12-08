@@ -1,11 +1,7 @@
 import { derivationId, factId, type DerivationId, type FactId } from '@mangekyo/kernel';
 import { parseStudyMethodPlanInstance, type StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import {
-  buildFallbackHandout,
-  ClassroomConflict,
-  freezeHandoutArchive,
-  parseHandoutDocument,
-  type HandoutDocument,
+  buildFallbackHandout, ClassroomConflict, freezeHandoutArchive, parseHandoutDocument, type HandoutDocument,
 } from './classroom-handout.ts';
 import { factIdParser, int32Revision, isPositiveRevision, parseEnum, textValue } from './validation.ts';
 import { object, studyCurrentObjectSelection } from './values.ts';
@@ -17,16 +13,9 @@ export const classroomOperations = ['adjust', 'advance', 'skip', 'finish', 'arch
 export type ClassroomOperation = (typeof classroomOperations)[number];
 type Step = { id: string; title: string; status: 'pending' | 'active' | 'presented' | 'skipped'; turnId?: FactId };
 export type Classroom = {
-  version?: 2;
-  topic: string;
-  minutes: number;
-  sessionId: FactId;
-  status: 'active' | 'finished' | 'archived';
-  steps: Step[];
-  plans: { turnId: FactId; derivationId: DerivationId }[];
-  lastTurnId: FactId;
-  studyMethodPlan?: StudyMethodPlanInstance;
-  handout?: HandoutDocument;
+  version?: 2; topic: string; minutes: number; sessionId: FactId; status: 'active' | 'finished' | 'archived';
+  steps: Step[]; plans: { turnId: FactId; derivationId: DerivationId }[]; lastTurnId: FactId;
+  studyMethodPlan?: StudyMethodPlanInstance; handout?: HandoutDocument;
   pending?: { turnId: FactId; kind: 'start' | 'adjust' };
 };
 export type ClassroomEvidence = { mountId: FactId; stateRev: number; assessmentId?: DerivationId | null };
@@ -37,19 +26,14 @@ const idField = factIdParser(() => new Error('课堂引用无效。'));
 
 export function classroomStart(raw: Record<string, unknown>) {
   const { topic, minutes = 20, currentObject, studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion } = raw;
-  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 5 || minutes > 90)
-    throw new Error('课堂时长须为 5 到 90 分钟。');
-  if (currentObject !== undefined && Object.keys(object(currentObject)).length !== 3)
-    throw new Error('当前学习对象须包含类型、ID 和版本。');
+  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 5 || minutes > 90) throw new Error('课堂时长须为 5 到 90 分钟。');
+  if (currentObject !== undefined && Object.keys(object(currentObject)).length !== 3) throw new Error('当前学习对象须包含类型、ID 和版本。');
   if ((templateId === undefined) !== (templateVersion === undefined)) throw new Error('学法模板标识与版本必须同时提供。');
-  if (
-    templateId !== undefined &&
-    (typeof templateId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(templateId) || !isPositiveRevision(templateVersion))
-  )
+  if (templateId !== undefined && (typeof templateId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(templateId) || !isPositiveRevision(templateVersion))) {
     throw new Error('学法模板选择无效。');
+  }
   return {
-    topic: boundedText(topic, 300),
-    minutes,
+    topic: boundedText(topic, 300), minutes,
     ...(currentObject === undefined ? {} : { currentObject: studyCurrentObjectSelection(currentObject) }),
     ...(templateId === undefined ? {} : { studyMethodTemplateId: templateId, studyMethodTemplateVersion: templateVersion as number }),
   };
@@ -61,18 +45,9 @@ export function classroomFact(input: unknown): Classroom {
   if (!Array.isArray(raw.plans) || !Array.isArray(raw.steps)) throw new Error('课堂编排无效。');
   const steps = raw.steps.map((entry): Step => {
     const { id, title, status: stepStatus, turnId } = object(entry);
-    const parsedStatus = parseEnum(
-      stepStatus,
-      ['pending', 'active', 'presented', 'skipped'] as const,
-      () => new Error('课堂步骤状态无效。'),
-    );
+    const parsedStatus = parseEnum(stepStatus, ['pending', 'active', 'presented', 'skipped'] as const, () => new Error('课堂步骤状态无效。'));
     if ((parsedStatus === 'active' || parsedStatus === 'presented') && turnId === undefined) throw new Error('缺少课堂步骤回合。');
-    return {
-      id: boundedText(id, 32),
-      title: boundedText(title, 180),
-      status: parsedStatus,
-      ...(turnId === undefined ? {} : { turnId: idField(turnId) }),
-    };
+    return { id: boundedText(id, 32), title: boundedText(title, 180), status: parsedStatus, ...(turnId === undefined ? {} : { turnId: idField(turnId) }) };
   });
   const plans = raw.plans.map(entry => {
     const plan = object(entry);
@@ -82,14 +57,8 @@ export function classroomFact(input: unknown): Classroom {
   const pending = raw.pending === undefined ? undefined : object(raw.pending);
   const { topic, minutes } = classroomStart(raw);
   const state: Classroom = {
-    ...(raw.version === 2 ? { version: 2 as const } : {}),
-    topic,
-    minutes,
-    status,
-    steps,
-    plans,
-    sessionId: idField(raw.sessionId),
-    lastTurnId: idField(raw.lastTurnId),
+    ...(raw.version === 2 ? { version: 2 as const } : {}), topic, minutes, status, steps, plans,
+    sessionId: idField(raw.sessionId), lastTurnId: idField(raw.lastTurnId),
     ...(raw.studyMethodPlan === undefined ? {} : { studyMethodPlan: parseStudyMethodPlanInstance(raw.studyMethodPlan) }),
     ...(raw.handout === undefined ? {} : { handout: parseHandoutDocument(raw.handout) }),
   };
@@ -102,13 +71,12 @@ export function classroomRoute(raw: unknown) {
   if (raw === undefined) return;
   const route = object(raw);
   const { accountRevision } = route;
-  if (accountRevision !== undefined && (typeof accountRevision !== 'string' || !/^[0-9a-f-]{36}$/i.test(accountRevision)))
+  if (accountRevision !== undefined && (typeof accountRevision !== 'string' || !/^[0-9a-f-]{36}$/i.test(accountRevision))) {
     throw new Error('模型账户代次无效。');
+  }
   return {
-    providerId: boundedText(route.providerId, 100),
-    protocol: boundedText(route.protocol, 32),
-    baseUrl: boundedText(route.baseUrl, 2000),
-    model: boundedText(route.model, 200),
+    providerId: boundedText(route.providerId, 100), protocol: boundedText(route.protocol, 32),
+    baseUrl: boundedText(route.baseUrl, 2000), model: boundedText(route.model, 200),
     reasoningEffort: boundedText(route.reasoningEffort, 40),
     ...(accountRevision === undefined ? {} : { accountRevision }),
   };
@@ -127,55 +95,32 @@ export function classroomReply(raw: string) {
 }
 
 export const seedClassroom = (
-  start: ReturnType<typeof classroomStart>,
-  sessionId: FactId,
-  plan?: StudyMethodPlanInstance,
-  handout?: HandoutDocument,
+  start: ReturnType<typeof classroomStart>, sessionId: FactId, plan?: StudyMethodPlanInstance, handout?: HandoutDocument,
 ): Classroom => ({
-  version: 2,
-  topic: start.topic,
-  minutes: start.minutes,
-  sessionId,
-  status: 'active',
-  plans: [],
-  lastTurnId: sessionId,
+  version: 2, topic: start.topic, minutes: start.minutes, sessionId, status: 'active', plans: [], lastTurnId: sessionId,
   ...(plan === undefined ? {} : { studyMethodPlan: plan }),
   ...(handout
     ? {
         handout,
-        steps: handout.blocks.map(
-          (block, index): Step => ({
-            id: block.id,
-            title: block.title,
-            status: index === 0 ? 'active' : 'pending',
-            ...(index === 0 ? { turnId: sessionId } : {}),
-          }),
-        ),
+        steps: handout.blocks.map((block, index): Step => ({
+          id: block.id, title: block.title, status: index === 0 ? 'active' : 'pending', ...(index === 0 ? { turnId: sessionId } : {}),
+        })),
       }
     : { steps: [], pending: { turnId: sessionId, kind: 'start' } }),
 });
 
-export function classroomPlan(
-  state: Classroom,
-  titles: readonly string[],
-  derivationId: DerivationId,
-  handout?: HandoutDocument,
-): Classroom {
+export function classroomPlan(state: Classroom, titles: readonly string[], derivationId: DerivationId, handout?: HandoutDocument): Classroom {
   const { pending, ...base } = state;
   if (!pending) return state;
   const steps = titles.map((title, index): Step => {
     const id = `${pending.turnId}-${index + 1}`;
-    return pending.kind === 'start' && index === 0
-      ? { id, title, status: 'active', turnId: pending.turnId }
-      : { id, title, status: 'pending' };
+    return pending.kind === 'start' && index === 0 ? { id, title, status: 'active', turnId: pending.turnId } : { id, title, status: 'pending' };
   });
-  const nextHandout =
-    pending.kind === 'start'
-      ? (handout ?? state.handout ?? (state.version === 2 ? buildFallbackHandout(state.topic, titles, state.studyMethodPlan) : undefined))
-      : state.handout;
+  const nextHandout = pending.kind === 'start'
+    ? (handout ?? state.handout ?? (state.version === 2 ? buildFallbackHandout(state.topic, titles, state.studyMethodPlan) : undefined))
+    : state.handout;
   return {
-    ...base,
-    steps: [...state.steps.filter(s => s.status !== 'pending'), ...steps],
+    ...base, steps: [...state.steps.filter(s => s.status !== 'pending'), ...steps],
     plans: [...base.plans, { turnId: pending.turnId, derivationId }],
     ...(nextHandout ? { version: 2 as const, handout: nextHandout } : {}),
   };
@@ -206,33 +151,27 @@ export function transitionClassroom(state: Classroom, op: ClassroomOperation, tu
   const next = op === 'finish' ? undefined : state.steps.find(s => s.status === 'pending');
   const { pending: _p, ...base } = state;
   return {
-    ...base,
-    ...(next ? { lastTurnId: turnId } : {}),
-    status: next ? 'active' : 'finished',
+    ...base, ...(next ? { lastTurnId: turnId } : {}), status: next ? 'active' : 'finished',
     steps: state.steps.map(step =>
-      step.id === next?.id
-        ? { ...step, status: 'active', turnId }
-        : step === active
-          ? { ...step, status: op === 'skip' ? 'skipped' : 'presented' }
-          : !next && step.status === 'pending'
-            ? { ...step, status: 'skipped' }
-            : step,
+      step.id === next?.id ? { ...step, status: 'active', turnId }
+        : step === active ? { ...step, status: op === 'skip' ? 'skipped' : 'presented' }
+        : !next && step.status === 'pending' ? { ...step, status: 'skipped' } : step,
     ),
   };
 }
 
 export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Classroom, note?: string) {
   const topic = JSON.stringify(state.topic);
-  if (mode === 'advance')
+  if (mode === 'advance') {
     return `继续课堂 ${topic}，只呈现当前步骤 ${JSON.stringify(activeClassroomStep(state)?.title)}。按教学需要挂载统一 GenUI 2.0 交互作品。不要提前呈现后续步骤。`;
+  }
   const format =
     '最终仅返回 JSON {"message":"给学生的开场简述","steps":["块标题"],"handout":{"blocks":[{"id":"blk-1","kind":"explanation","title":"标题","markdown":"讲解正文"},{"id":"blk-2","kind":"question","title":"嵌入式真题","snapshot":{"prompt":"题干","kind":"short-answer"},"gradingKey":{"expected":"参考答案","explanation":"解析要点"}},{"id":"blk-3","kind":"artifact","title":"直观交互","view":{"version":2,"id":"art-1","revision":"r1","title":"标题","fallback":"纯文本回退","sections":[...]}}]}}，steps 与 blocks 最多八个，禁止向未作答题目泄露答案，交互块严禁包含 assessment_contract。';
   if (mode === 'start') {
     const plan = state.studyMethodPlan;
-    const constraint =
-      plan === undefined
-        ? '一次编排完整活讲义骨架（有序组合 explanation 讲解块、question 嵌入式题目块与按需 GenUI 2.0 artifact 交互块）'
-        : `严格按照冻结学法「${plan.templateName}」v${plan.templateVersion} 一次编排完整活讲义骨架，依次落实：${JSON.stringify(plan.steps.map(s => s.title))}。凡 blocksSpoiler 步骤（含独立检查与迁移检验）在学生提交作答前绝不呈现答案、解析或提示`;
+    const constraint = plan === undefined
+      ? '一次编排完整活讲义骨架（有序组合 explanation 讲解块、question 嵌入式题目块与按需 GenUI 2.0 artifact 交互块）'
+      : `严格按照冻结学法「${plan.templateName}」v${plan.templateVersion} 一次编排完整活讲义骨架，依次落实：${JSON.stringify(plan.steps.map(s => s.title))}。凡 blocksSpoiler 步骤（含独立检查与迁移检验）在学生提交作答前绝不呈现答案、解析或提示`;
     return `正式开课：主题 ${topic}，约 ${state.minutes} 分钟。${constraint}。讲解块用大白话讲透直觉与反例；按需嵌入真题块（供学生原位作答）或统一 GenUI 2.0 交互图解块（遵循顿悟契约，≤2 滑块、关键临界点配 detents）。不要强制塞入变式题或多余微探针，学生理解到位可随时收课归档。${format}`;
   }
   const pendingTitles = JSON.stringify(state.steps.filter(s => s.status === 'pending').map(s => s.title));
@@ -249,28 +188,20 @@ export function classroomTurn(value: unknown) {
   const { mode, evidence, evidenceTurn, noteOnly, blockId } = object(value);
   const parsedMode = parseEnum(mode, ['start', 'adjust', 'advance', 'chat', 'prepared'] as const, () => new Error('课堂回合无效。'));
   if (
-    !Array.isArray(evidence) ||
-    evidence.length > 16 ||
+    !Array.isArray(evidence) || evidence.length > 16 ||
     (noteOnly !== undefined && (noteOnly !== true || parsedMode !== 'adjust' || evidence.length !== 0)) ||
     (parsedMode === 'adjust' ? !evidence.length && noteOnly !== true : evidence.length !== 0)
-  )
-    throw new Error('课堂证据无效。');
+  ) throw new Error('课堂证据无效。');
   if (parsedMode === 'adjust' && typeof evidenceTurn !== 'string') throw new Error('缺少课堂证据回合。');
   const parsedBlockId = typeof blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(blockId) ? blockId : undefined;
   return {
-    mode: parsedMode,
-    ...(noteOnly === true ? { noteOnly } : {}),
-    ...(parsedBlockId ? { blockId: parsedBlockId } : {}),
+    mode: parsedMode, ...(noteOnly === true ? { noteOnly } : {}), ...(parsedBlockId ? { blockId: parsedBlockId } : {}),
     ...(typeof evidenceTurn === 'string' ? { evidenceTurn: factId(evidenceTurn) } : {}),
     evidence: evidence.map((item): ClassroomEvidence => {
       const { mountId, stateRev, assessmentId } = object(item);
       if (typeof mountId !== 'string' || !isPositiveRevision(stateRev)) throw new Error('课堂证据版本无效。');
       if (assessmentId !== undefined && assessmentId !== null && typeof assessmentId !== 'string') throw new Error('课堂评估见证无效。');
-      return {
-        mountId: factId(mountId),
-        stateRev,
-        ...(assessmentId === undefined ? {} : { assessmentId: assessmentId === null ? null : derivationId(assessmentId) }),
-      };
+      return { mountId: factId(mountId), stateRev, ...(assessmentId === undefined ? {} : { assessmentId: assessmentId === null ? null : derivationId(assessmentId) }) };
     }),
   };
 }

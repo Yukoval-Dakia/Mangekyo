@@ -11,9 +11,10 @@ import {
 } from '@mangekyo/module-plan/views/dual-backtrace';
 import { factBirthTick, frozenWorkbookRevision, mountedWorkbookItemProcess, readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './evidence-read.ts';
 import { helpExposure, helpExposureType } from './help-exposure-values.ts';
-import { asReadTx, isInt32Revision, optionalRecord, tryFactId, tryOr } from './validation.ts';
+import { asReadTx, catchUnavailable, isInt32Revision, optionalRecord, tryFactId, tryOr } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch } from './views/workbook-values.ts';
+import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
+import { sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType } from './views/workbook-values.ts';
 
 const clip = (text: string, limit: number) => text.replace(/\s+/g, ' ').trim().slice(0, limit) || undefined;
 const bigTick = (tick: string) => tryOr(() => BigInt(tick)) ?? 0n;
@@ -36,7 +37,7 @@ function collectBacktraceRows(snap: FlowGraphSnapshot, limit = 500): readonly Ba
     const paperId = paperRev !== undefined ? tryFactId(attempt!.paperId) : undefined;
     if (!attempt || !paperId || paperRev === undefined) continue;
     for (const feedback of attempt.feedback) {
-      const question = attempt.paper.questions.find(item => item.id === feedback.questionId);
+      const question = questionOf(attempt.paper, feedback.questionId);
       const source = question?.sourceQuestionRef;
       const sourceId = source ? tryFactId(source.id) : undefined;
       if (!question || !source || !sourceId || !snap.factsById.has(sourceId)) continue;
@@ -118,23 +119,18 @@ async function scanBacktraceHelpLevels(
     }
     witnessed += 1;
     let level: DualBacktraceHelpExposure = 'unknown';
-    try {
+    await catchUnavailable(async () => {
       const [attemptSnap, paperSnap] = [snapshots.get(row.input.attemptId), snapshots.get(row.paperId)];
-      if (attemptSnap?.type === workbookAttemptType && paperSnap?.type === workbookPaperType) {
-        const attempt = workbookAttempt(attemptSnap.value);
-        const birth = sameWorkbookJson(workbookPaper(paperSnap.value), attempt.paper) ? await readActivitySubmissionBirth(tx, attemptSnap.ref, attemptSnap.type) : undefined;
-        if (birth?.unchanged && birth.submittedAt === attempt.submittedAt) {
-          const [paperBirth, frozenRev] = await Promise.all([factBirthTick(tx, row.paperId), frozenWorkbookRevision(tx, row.paperId, birth.tick, null)]);
-          if (paperBirth && frozenRev) {
-            const { process } = await mountedWorkbookItemProcess(tx, read, attemptSnap.ref, { id: row.paperId, rev: frozenRev.rev }, row.itemId, birth.tick, unavailable, paperBirth as Tick);
-            level = process.helpLevel === 'independent' ? 'none' : process.helpLevel === 'solution_seen' ? 'solution_seen'
-              : process.helpLevel === 'hint_l1' || process.helpLevel === 'hint_l2' || process.helpLevel === 'hinted' ? 'hint' : 'unknown';
-          }
-        }
-      }
-    } catch (error) {
-      if (!unavailable(error)) throw error;
-    }
+      if (attemptSnap?.type !== workbookAttemptType || paperSnap?.type !== workbookPaperType) return;
+      const attempt = workbookAttempt(attemptSnap.value);
+      const birth = sameWorkbookJson(workbookPaper(paperSnap.value), attempt.paper) ? await readActivitySubmissionBirth(tx, attemptSnap.ref, attemptSnap.type) : undefined;
+      if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
+      const [paperBirth, frozenRev] = await Promise.all([factBirthTick(tx, row.paperId), frozenWorkbookRevision(tx, row.paperId, birth.tick, null)]);
+      if (!paperBirth || !frozenRev) return;
+      const { process } = await mountedWorkbookItemProcess(tx, read, attemptSnap.ref, { id: row.paperId, rev: frozenRev.rev }, row.itemId, birth.tick, unavailable, paperBirth as Tick);
+      level = process.helpLevel === 'independent' ? 'none' : process.helpLevel === 'solution_seen' ? 'solution_seen'
+        : process.helpLevel === 'hint_l1' || process.helpLevel === 'hint_l2' || process.helpLevel === 'hinted' ? 'hint' : 'unknown';
+    }, unavailable);
     levels.set(key, level);
   }
   return levels;
@@ -146,7 +142,7 @@ export function latestItemErrorStage(snap: FlowGraphSnapshot, paperId: string, i
     const attempt = fact.type === workbookAttemptType ? tryOr(() => workbookAttempt(fact.data)) : undefined;
     if (!attempt || attempt.paperId !== paperId) continue;
     const assessed = snap.assessmentsByKey.get(`${fact.id}:${itemId}`)?.errorStage;
-    const feedbackStage = attempt.feedback.find(item => item.questionId === itemId)?.errorStage;
+    const feedbackStage = feedbackOf(attempt, itemId)?.errorStage;
     const stage = typeof assessed === 'string' ? assessed : typeof feedbackStage === 'string' ? feedbackStage : undefined;
     if (stage !== undefined && (!found || attempt.submittedAt > found.submittedAt)) found = { submittedAt: attempt.submittedAt, errorStage: stage };
   }
@@ -175,17 +171,15 @@ async function openAuthorizedPaper(
   }
   if (snapshot.type !== workbookPaperType) throw new RequestError(messages.missingStatus, messages.missing);
   const paper = workbookPaper(snapshot.value);
-  try { await readFrozenWorkbookBank(read, paper); }
-  catch (error) {
-    if (isFactUnavailable(error) || error instanceof WorkbookSourceMismatch) throw new RequestError(403, messages.denied);
-    throw error;
+  if ((await catchUnavailable(() => readFrozenWorkbookBank(read, paper).then(() => true), isWorkbookUnavailable)) === undefined) {
+    throw new RequestError(403, messages.denied);
   }
   return paper;
 }
 
 export async function readPaperItem(read: Pick<ReadContext, 'fact'>, paperId: FactId, itemId: string, _legacyChecks?: object) {
   const paper = await openAuthorizedPaper(read, paperId, { denied: '这份试卷当前不可读取。', missing: '这份试卷不存在。', missingStatus: 404 });
-  const question = paper.questions.find(item => item.id === itemId);
+  const question = questionOf(paper, itemId);
   if (!question) throw new RequestError(404, '这道题目不在该试卷中。');
   return question;
 }

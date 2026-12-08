@@ -1,7 +1,10 @@
 import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
 import sourceFact from '@mangekyo/module-capture/facts/source';
 import { storagePurpose } from '../library-values.ts';
-import { QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, allowsPurpose, isInt32Revision, memoAsync, openFactOrNull, optionalRecord, tryFactId, tryOr } from '../validation.ts';
+import {
+  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, allowsPurpose, isInt32Revision, memoAsync,
+  openAttachmentReader, openFactOrNull, optionalRecord, parseUniqueList, tryFactId, tryOr,
+} from '../validation.ts';
 
 const workbookAttachmentScopes = ['inherit', 'once'] as const;
 export type WorkbookAttachmentScope = (typeof workbookAttachmentScopes)[number];
@@ -121,14 +124,11 @@ export function parseWorkbookQuestionAttachments(value: unknown): WorkbookQuesti
 
 export function parseWorkbookAttemptBasis(value: unknown): readonly FactRevisionBasis[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > totalLimit) fail(400, '作答附件依据格式无效。');
-  const seen = new Set<string>();
-  const entries = value.map(rawEntry => {
-    const parsed = parseFactRevisionBasis(rawEntry);
-    if (seen.has(parsed.id)) fail(400, '作答附件依据包含重复原件。');
-    seen.add(parsed.id);
-    return parsed;
-  });
+  const entries = parseUniqueList(
+    value, totalLimit, parseFactRevisionBasis, entry => entry.id,
+    () => new WorkbookAttachmentError(400, '作答附件依据格式无效。'),
+    () => new WorkbookAttachmentError(400, '作答附件依据包含重复原件。'),
+  );
   return entries.length ? entries : undefined;
 }
 
@@ -202,7 +202,7 @@ export async function projectWorkbookAttemptAttachments(
   read: Pick<ReadContext, 'fact'>, attempt: AttachmentAttemptLike, unavailable: (error: unknown) => boolean,
 ): Promise<WorkbookQuestionAttachmentViews | undefined> {
   if (!attempt.questionAttachments) return undefined;
-  const open = memoAsync((id: FactId) => openFactOrNull(read, id, { mode: 'following' }, unavailable).then(fact => fact ?? null));
+  const open = memoAsync(openAttachmentReader(read, unavailable));
   const projected: WorkbookQuestionAttachmentViews = {};
   let count = 0;
   for (const questionId of Object.keys(attempt.questionAttachments)) {

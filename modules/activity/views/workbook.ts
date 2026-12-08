@@ -4,46 +4,28 @@ import { parseCodeTestSuiteRule, pythonTemplateSlotIds } from '@mangekyo/module-
 import { questionTopologyInputs } from '@mangekyo/module-content/views/question-release';
 import {
   formalItemErrorStage,
-  type AssessmentErrorStage,
-  type AssessmentRelease,
-  type AssessmentResult,
-  type AssessmentRevisionRef,
-  type FormalAssessmentValue,
+  type AssessmentErrorStage, type AssessmentRelease, type AssessmentResult,
+  type AssessmentRevisionRef, type FormalAssessmentValue,
 } from './assessment-values.ts';
 import type { HelpTarget } from '../help-exposure-values.ts';
 import type { PracticeView } from '../practice-values.ts';
 import type { SourceRefV1 } from '../source-values.ts';
 import { sameRevisionRef, scoreReleaseItem, scoreToVerdict } from '../validation.ts';
+import { questionOf, releaseItemOf } from '../workbook-read-helpers.ts';
 import type {
-  WorkbookAttempt,
-  WorkbookAttemptView,
-  WorkbookExpected,
-  WorkbookFeedback,
-  WorkbookPaper,
-  WorkbookQuestion,
-  WorkbookQuestionView,
-  WorkbookRubricAssessmentView,
-  WorkbookSourceView,
-  WorkbookSummary,
+  WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
+  WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
 } from './workbook-values.ts';
 import { projectHelpExposure, type AdmittedHelpEvent } from './help-exposure.ts';
 
 export type ReviewEntry = {
-  paperId: string;
-  title: string;
-  questionId: string;
-  prompt: string;
-  answer: string;
-  expected: string;
-  explanation: string | null;
-  errorStage?: AssessmentErrorStage;
+  paperId: string; title: string; questionId: string; prompt: string;
+  answer: string; expected: string; explanation: string | null; errorStage?: AssessmentErrorStage;
 };
 export type DiagnosisValue = { readonly state: 'available' | 'unavailable' | 'observed' | 'unknown' } & Record<string, unknown>;
 export type WorkbookDiagnosisContext = {
-  readonly imageCrop: DiagnosisValue;
-  readonly conceptHistory: DiagnosisValue;
-  readonly mastery: DiagnosisValue;
-  readonly retention: DiagnosisValue;
+  readonly imageCrop: DiagnosisValue; readonly conceptHistory: DiagnosisValue;
+  readonly mastery: DiagnosisValue; readonly retention: DiagnosisValue;
 };
 
 const noDiagnosisContext: WorkbookDiagnosisContext = {
@@ -61,9 +43,7 @@ export function formatWorkbookExpected(expected: WorkbookExpected, labeled = fal
 }
 
 export function workbookQuestionView(
-  question: WorkbookQuestion,
-  release?: AssessmentRelease,
-  mount?: { readonly id: string; readonly rev: number },
+  question: WorkbookQuestion, release?: AssessmentRelease, mount?: { readonly id: string; readonly rev: number },
 ): WorkbookQuestionView {
   const base = { id: question.id, prompt: question.prompt };
   if (question.kind !== 'bank') {
@@ -93,12 +73,8 @@ export function workbookQuestionView(
       : (true as const);
   const topologyInputs = questionTopologyInputs(item.criteria, item.slots);
   return {
-    ...base,
-    kind: 'bank',
-    selfCheck: false,
-    sourceQuestionRef: question.sourceQuestionRef,
-    responseSchema: item.slots,
-    sharedMaterials: question.sharedMaterials,
+    ...base, kind: 'bank', selfCheck: false, sourceQuestionRef: question.sourceQuestionRef,
+    responseSchema: item.slots, sharedMaterials: question.sharedMaterials,
     ...(question.blocks ? { blocks: question.blocks } : {}),
     ...(item.criteria.some(c => c.evaluator.id === 'workbook-text-rubric') ? { requiresAssessmentConsent: true as const } : {}),
     ...(suite ? { codeSandbox, codeLanguage: suite.language } : {}),
@@ -116,19 +92,15 @@ export const publicBankAssessment = (value: FormalAssessmentValue) => ({
   criteria: value.criteria.map(({ source, ...criterion }) => ({ ...criterion, source: { kind: source.kind, ref: source.ref } })),
 });
 export const scoredFormalOutcome = (
-  paper: WorkbookPaper,
-  itemId: string,
-  outcomes: AssessmentResult['outcomes'],
+  paper: WorkbookPaper, itemId: string, outcomes: AssessmentResult['outcomes'],
 ): { earned: number; maximum: number } | undefined => {
-  const criteria = paper.assessmentRelease?.items.find(item => item.itemId === itemId)?.criteria;
+  const criteria = releaseItemOf(paper, itemId)?.criteria;
   return criteria ? scoreReleaseItem(criteria, outcomes, itemId, 'scored-only') : undefined;
 };
 
 export function currentWorkbookScore(
-  paper: WorkbookPaper,
-  result: AssessmentResult | undefined,
-  original: { earned: number; maximum: number } | null | undefined,
-  appeals?: WorkbookAppealGrades,
+  paper: WorkbookPaper, result: AssessmentResult | undefined,
+  original: { earned: number; maximum: number } | null | undefined, appeals?: WorkbookAppealGrades,
 ) {
   if (!original || !appeals?.size) return original;
   let earned = original.earned;
@@ -141,22 +113,14 @@ export function currentWorkbookScore(
 }
 
 export function formalItemOutcome(
-  paper: WorkbookPaper,
-  itemId: string,
+  paper: WorkbookPaper, itemId: string,
   formal?: { state: string; releaseRef: AssessmentRevisionRef; result?: AssessmentResult },
-):
-  | { readonly result: 'correct' | 'incorrect' | 'unknown'; readonly scoreNorm?: number; readonly errorStage?: AssessmentErrorStage }
-  | undefined {
+): { readonly result: 'correct' | 'incorrect' | 'unknown'; readonly scoreNorm?: number; readonly errorStage?: AssessmentErrorStage } | undefined {
   const release = paper.assessmentRelease;
   if (
-    !release ||
-    !formal ||
-    formal.state !== 'complete' ||
-    !formal.result ||
-    !sameRevisionRef(release.releaseRef, formal.releaseRef) ||
-    !release.items.some(item => item.itemId === itemId)
-  )
-    return;
+    !release || !formal || formal.state !== 'complete' || !formal.result ||
+    !sameRevisionRef(release.releaseRef, formal.releaseRef) || !releaseItemOf(paper, itemId)
+  ) return;
   const scored = scoredFormalOutcome(paper, itemId, formal.result.outcomes);
   if (!scored) return { result: 'unknown' };
   if (scored.maximum <= 0) return;
@@ -166,11 +130,8 @@ export function formalItemOutcome(
 }
 
 export function workbookAttemptView(
-  id: string,
-  attempt: WorkbookAttempt,
-  assessments: WorkbookRubricAssessmentView[],
-  formal?: AssessmentResult,
-  appeals?: WorkbookAppealGrades,
+  id: string, attempt: WorkbookAttempt, assessments: WorkbookRubricAssessmentView[],
+  formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ): WorkbookAttemptView {
   const bank = new Set(attempt.paper.questions.filter(q => q.kind === 'bank').map(q => q.id));
   const feedback = attempt.feedback.map(item => {
@@ -182,10 +143,8 @@ export function workbookAttemptView(
     const sandboxOutcome = formal?.outcomes.find(
       o => o.itemId === item.questionId && (o.state === 'scored' || o.state === 'partial') && o.sandboxResult !== undefined,
     );
-    const sandbox =
-      sandboxOutcome && 'sandboxResult' in sandboxOutcome && sandboxOutcome.sandboxResult !== undefined
-        ? { sandboxResult: sandboxOutcome.sandboxResult }
-        : {};
+    const sandbox = sandboxOutcome && 'sandboxResult' in sandboxOutcome && sandboxOutcome.sandboxResult !== undefined
+      ? { sandboxResult: sandboxOutcome.sandboxResult } : {};
     if (item.result === 'unanswered') return { ...item, expected: null, explanation: null, ...sandbox };
     const formalStage = formalItemErrorStage(formal?.outcomes, item.questionId);
     const rubric = assessments.find(v => v.questionId === item.questionId);
@@ -194,23 +153,19 @@ export function workbookAttemptView(
       const stage = item.result === 'correct' ? undefined : (formalStage ?? rubricStage);
       return { ...item, ...(stage ? { errorStage: stage } : {}), ...sandbox };
     }
-    const criteria = attempt.paper.assessmentRelease?.items.find(({ itemId }) => itemId === item.questionId)?.criteria;
+    const criteria = releaseItemOf(attempt.paper, item.questionId)?.criteria;
     const scored = criteria && scoreReleaseItem(criteria, formal.outcomes, item.questionId, 'all-scored');
     if (!scored) return Object.keys(sandbox).length ? { ...item, ...sandbox } : item;
     const result = scoreToVerdict(scored.earned, scored.maximum);
     return { ...item, ...(result !== 'correct' && formalStage ? { errorStage: formalStage } : {}), result, ...sandbox };
   });
   return {
-    id,
-    requestId: attempt.requestId,
-    submittedAt: attempt.submittedAt,
-    gradingVersion: attempt.gradingVersion,
+    id, requestId: attempt.requestId, submittedAt: attempt.submittedAt, gradingVersion: attempt.gradingVersion,
     ...(attempt.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: attempt.effectiveDurationMs }),
     ...(attempt.paperRev === undefined ? {} : { paperRev: attempt.paperRev }),
     ...(attempt.pacing === undefined ? {} : { pacing: attempt.pacing }),
     ...(attempt.preSubmitRevised ? { preSubmitRevised: true as const } : {}),
-    answers: attempt.answers,
-    feedback,
+    answers: attempt.answers, feedback,
     assessments: assessments.filter(grade => !appeals?.has(grade.questionId)),
     correctCount: workbookCorrectCount(feedback),
     total: attempt.paper.questions.filter(
@@ -236,51 +191,35 @@ export function workbookAttemptUsage(attempts: readonly { attempt: WorkbookAttem
 }
 
 export const workbookSummary = (
-  id: FactId,
-  paper: WorkbookPaper,
-  source: WorkbookSourceView | null,
-  usage?: { count: number; last: string },
+  id: FactId, paper: WorkbookPaper, source: WorkbookSourceView | null, usage?: { count: number; last: string },
 ): WorkbookSummary => ({
-  id,
-  title: paper.title,
-  questionCount: paper.questions.length,
-  savedAt: paper.savedAt,
-  sourceId: paper.materialId,
-  sourceTitle: source?.title ?? null,
-  attemptCount: usage?.count ?? 0,
-  lastAttemptAt: usage?.last ?? null,
+  id, title: paper.title, questionCount: paper.questions.length, savedAt: paper.savedAt,
+  sourceId: paper.materialId, sourceTitle: source?.title ?? null,
+  attemptCount: usage?.count ?? 0, lastAttemptAt: usage?.last ?? null,
 });
 
 export function workbookMistakes(
-  attempt: WorkbookAttempt,
-  assessments: readonly WorkbookRubricAssessmentView[],
-  seen: Set<string>,
-  formal?: AssessmentResult,
-  appeals?: WorkbookAppealGrades,
+  attempt: WorkbookAttempt, assessments: readonly WorkbookRubricAssessmentView[],
+  seen: Set<string>, formal?: AssessmentResult, appeals?: WorkbookAppealGrades,
 ): ReviewEntry[] {
   const result: ReviewEntry[] = [];
   for (const f of attempt.feedback) {
     const key = `${attempt.paperId}/${f.questionId}`;
     const grade = assessments.find(v => v.questionId === f.questionId);
-    const scored =
-      !grade && f.result === 'pending' && formal ? scoredFormalOutcome(attempt.paper, f.questionId, formal.outcomes) : undefined;
+    const scored = !grade && f.result === 'pending' && formal ? scoredFormalOutcome(attempt.paper, f.questionId, formal.outcomes) : undefined;
     const formalVerdict = scored && scored.maximum > 0 ? scoreToVerdict(scored.earned, scored.maximum) : undefined;
     const appeal = appeals?.get(f.questionId);
     const verdict = appeal?.verdict ?? grade?.verdict ?? formalVerdict ?? f.result;
     if (verdict === 'pending' || verdict === 'unanswered' || verdict === 'self-check' || seen.has(key)) continue;
     seen.add(key);
     if (verdict !== 'incorrect' && verdict !== 'partial') continue;
-    const q = attempt.paper.questions.find(item => item.id === f.questionId);
+    const q = questionOf(attempt.paper, f.questionId);
     if (!q || (!f.expected && !appeal)) continue;
     const errorStage = appeal ? undefined : (grade?.errorStage ?? formalItemErrorStage(formal?.outcomes, f.questionId));
     const formalFeedback =
       formal?.outcomes.flatMap(o => (o.itemId === f.questionId && 'feedback' in o && o.feedback ? [o.feedback] : [])).join('\n') || null;
     result.push({
-      paperId: attempt.paperId,
-      title: attempt.paper.title,
-      questionId: q.id,
-      prompt: q.prompt,
-      answer: String(f.answer),
+      paperId: attempt.paperId, title: attempt.paper.title, questionId: q.id, prompt: q.prompt, answer: String(f.answer),
       expected: f.expected ? formatWorkbookExpected(f.expected) : '',
       explanation: appeal ? '按申诉复核结果判分。' : (grade?.feedback ?? formalFeedback ?? f.explanation),
       ...(errorStage ? { errorStage } : {}),
@@ -296,16 +235,10 @@ export function ridingReview(practice: PracticeView): ReviewEntry[] {
       const question = attempt.paper.questions.find(q => q.id === feedback.questionId);
       if (!question || feedback.result === 'unanswered') continue;
       if (feedback.result === 'correct') entries.delete(question.id);
-      else
-        entries.set(question.id, {
-          paperId: 'riding',
-          title: attempt.paper.title,
-          questionId: question.id,
-          prompt: question.prompt,
-          answer: String(feedback.answer),
-          expected: `${feedback.expected} ${question.unit}`,
-          explanation: feedback.explanation,
-        });
+      else entries.set(question.id, {
+        paperId: 'riding', title: attempt.paper.title, questionId: question.id, prompt: question.prompt,
+        answer: String(feedback.answer), expected: `${feedback.expected} ${question.unit}`, explanation: feedback.explanation,
+      });
     }
   }
   return [...entries.values()];
@@ -313,24 +246,21 @@ export function ridingReview(practice: PracticeView): ReviewEntry[] {
 
 export function formalDiagnosisSummary(
   formal: { state: string; score?: { earned: number; maximum: number } | null; result?: AssessmentResult } | undefined,
-  paper: WorkbookPaper,
-  appeals?: WorkbookAppealGrades,
+  paper: WorkbookPaper, appeals?: WorkbookAppealGrades,
 ) {
   if (!formal) return paper.assessmentRelease ? { state: 'unavailable' as const } : undefined;
   const errorStages = (formal.result?.outcomes ?? []).flatMap(o =>
     !appeals?.has(o.itemId) && 'errorStage' in o && o.errorStage !== undefined ? [{ itemId: o.itemId, errorStage: o.errorStage }] : [],
   );
   return {
-    state: formal.state,
-    score: currentWorkbookScore(paper, formal.result, formal.score, appeals),
+    state: formal.state, score: currentWorkbookScore(paper, formal.result, formal.score, appeals),
     ...(errorStages.length ? { errorStages } : {}),
   };
 }
 
 export function workbookDiagnosisView<Formal>(
   source: { id: string; rev: number; title: string; sourceRef: SourceRefV1 },
-  attempt: WorkbookAttempt,
-  paper: { id: FactId; rev: Revision },
+  attempt: WorkbookAttempt, paper: { id: FactId; rev: Revision },
   { ref, cutoff, targets, events }: { ref: FactRef; cutoff: Tick; targets: readonly HelpTarget[]; events: readonly AdmittedHelpEvent[] },
   assessments: readonly Pick<WorkbookRubricAssessmentView, 'questionId' | 'verdict' | 'score' | 'errorStage'>[],
   formalAssessment: Formal | undefined,
@@ -340,11 +270,7 @@ export function workbookDiagnosisView<Formal>(
   const byQuestion = new Map(
     assessments.map(({ questionId, verdict, score, errorStage }) => [
       questionId,
-      {
-        verdict,
-        ...(score ? { score } : {}),
-        ...(errorStage && (verdict === 'incorrect' || verdict === 'partial') ? { errorStage } : {}),
-      },
+      { verdict, ...(score ? { score } : {}), ...(errorStage && (verdict === 'incorrect' || verdict === 'partial') ? { errorStage } : {}) },
     ]),
   );
   const formalStages =
@@ -362,10 +288,7 @@ export function workbookDiagnosisView<Formal>(
           ? formalItemErrorStage(formalStages, id)
           : undefined;
     return {
-      id,
-      prompt,
-      answer: attempt.answers[id],
-      kind,
+      id, prompt, answer: attempt.answers[id], kind,
       assessment: stage ? { ...assessment, errorStage: stage } : assessment,
       ...(kind === 'numeric' ? { unit: question.unit } : {}),
       independence: observed.kind === 'exposed' ? 'exposed' : 'unknown',
@@ -376,19 +299,11 @@ export function workbookDiagnosisView<Formal>(
     };
   });
   return {
-    id: source.id,
-    rev: source.rev,
-    title: source.title,
-    kind: 'attempt',
-    lens: 'diagnose',
-    sourceRef: source.sourceRef,
-    frozenPaper: paper,
-    questions,
+    id: source.id, rev: source.rev, title: source.title, kind: 'attempt', lens: 'diagnose',
+    sourceRef: source.sourceRef, frozenPaper: paper, questions,
     ...(formalAssessment ? { formalAssessment } : {}),
-    image_crop: diagnosisContext.imageCrop,
-    concept_history: diagnosisContext.conceptHistory,
-    mastery: diagnosisContext.mastery,
-    retention: diagnosisContext.retention,
+    image_crop: diagnosisContext.imageCrop, concept_history: diagnosisContext.conceptHistory,
+    mastery: diagnosisContext.mastery, retention: diagnosisContext.retention,
     effective_duration_ms:
       attempt.effectiveDurationMs === undefined
         ? { state: 'unavailable' as const }

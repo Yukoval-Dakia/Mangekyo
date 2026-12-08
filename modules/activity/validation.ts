@@ -1,5 +1,5 @@
 import {
-  canonicalJsonString, factId, isFactUnavailable,
+  canonicalJsonString, factId, isFactUnavailable, readLearnerClock,
   type BusWitness, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 
@@ -107,9 +107,43 @@ export function utcTimestamp(value: unknown, invalid: ErrorFactory, catchInvalid
   return value;
 }
 
+export const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+export const asText = (value: unknown): string | null => (value == null ? null : String(value));
+export const isFactUnavailableOrDenied = (error: unknown): boolean =>
+  isFactUnavailable(error) ||
+  isDenialReason(error) ||
+  (error instanceof Error && (error.name === 'FactReadDeniedError' || error.name === 'FactNotFoundError'));
+export const checkedRecordParser =
+  (invalidRecord: ErrorFactory, invalidFields: ErrorFactory = invalidRecord) =>
+  (input: unknown, allowed: readonly string[]): Record<string, unknown> => {
+    const row = optionalRecord(input);
+    if (!row) throw invalidRecord();
+    if (Object.keys(row).some(key => !allowed.includes(key))) throw invalidFields();
+    return row;
+  };
+export function parseUniqueList<T>(
+  value: unknown,
+  max: number,
+  parseItem: (entry: unknown, index: number) => T,
+  keyOf: (item: T) => string,
+  invalid: ErrorFactory,
+  dup: ErrorFactory = invalid,
+  allowEmpty = true,
+): T[] {
+  if (!Array.isArray(value) || value.length > max || (!allowEmpty && !value.length)) throw invalid();
+  const parsed = value.map(parseItem);
+  if (new Set(parsed.map(keyOf)).size !== parsed.length) throw dup();
+  return parsed;
+}
+export const compareTicks = (a: string | bigint, b: string | bigint): number => {
+  const [left, right] = [typeof a === 'bigint' ? a : BigInt(a), typeof b === 'bigint' ? b : BigInt(b)];
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+export const compareTicksDesc = (a: string | bigint, b: string | bigint): number => compareTicks(b, a);
+export const readClockOrZero = (tx: ReadTransaction): Promise<Tick> => readLearnerClock(tx).catch(() => '0' as Tick);
 export const compareAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const compareCreatedId = (a: { readonly createdTick: string; readonly id: string }, b: { readonly createdTick: string; readonly id: string }) =>
-  a.createdTick === b.createdTick ? compareAscii(a.id, b.id) : BigInt(a.createdTick) < BigInt(b.createdTick) ? -1 : 1;
+  a.createdTick === b.createdTick ? compareAscii(a.id, b.id) : compareTicks(a.createdTick, b.createdTick);
 export function pushToMap<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
@@ -128,20 +162,40 @@ export function tryOr<T>(fn: () => T): T | undefined {
   try { return fn(); }
   catch { return undefined; }
 }
-export async function openFactOrNull(
-  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> },
-  id: FactId, options: Parameters<ReadContext['fact']>[1] = { mode: 'following' },
+export async function catchUnavailable<T>(
+  run: () => Promise<T>,
   unavailable: (error: unknown) => boolean = isFactUnavailable,
-): Promise<FactSnapshot | undefined> {
-  try { return await read.fact(id, options); }
+): Promise<T | undefined> {
+  try { return await run(); }
   catch (error) {
     if (unavailable(error)) return undefined;
     throw error;
   }
 }
+export async function openFactOrNull(
+  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> },
+  id: FactId, options: Parameters<ReadContext['fact']>[1] = { mode: 'following' },
+  unavailable: (error: unknown) => boolean = isFactUnavailable,
+): Promise<FactSnapshot | undefined> {
+  return catchUnavailable(() => read.fact(id, options), unavailable);
+}
+export const openAttachmentReader = (
+  read: { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> },
+  unavailable: (error: unknown) => boolean = isFactUnavailable,
+) => async (id: FactId): Promise<FactSnapshot | null> => (await openFactOrNull(read, id, { mode: 'following' }, unavailable)) ?? null;
 export const busWitnessOf = (
   fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>, mode: 'pinned' | 'following' = 'following',
 ): BusWitness => ({ learner: fact.ref.learner, id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, type: fact.type, mode });
+export function witnessCollector(initial: readonly BusWitness[] = []) {
+  const map = new Map(initial.map(w => [JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]), w]));
+  const add = (w: BusWitness) => { map.set(JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]), w); };
+  return {
+    add,
+    track: (fact: Pick<FactSnapshot<unknown>, 'ref' | 'accessEpoch' | 'type'>, mode: 'pinned' | 'following' = 'following') =>
+      add(busWitnessOf(fact, mode)),
+    values: () => [...map.values()],
+  };
+}
 export const factRefMeta = (fact: Pick<FactSnapshot<unknown>, 'ref' | 'type'>) => ({ id: fact.ref.id, rev: fact.ref.rev, type: fact.type });
 export const scoreToVerdict = (earned: number, maximum: number): 'correct' | 'partial' | 'incorrect' =>
   earned === maximum ? 'correct' : earned > 0 ? 'partial' : 'incorrect';

@@ -8,6 +8,7 @@ import { isTick, ITEM_ID_PATTERN, openFactOrNull, pushToMap, scoreReleaseItem } 
 import { object } from './values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
+import { questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import {
   workbookAttempt, workbookAttemptType, WorkbookSourceMismatch,
   type WorkbookAttempt, type WorkbookQuestion, type WorkbookRubricAssessmentView,
@@ -53,7 +54,7 @@ export function workbookCorrectionItems(
     if (answer === null) return false;
     const appeal = appeals?.get(questionId);
     if (appeal) return appeal.verdict === 'incorrect' || appeal.verdict === 'partial';
-    const item = attempt.paper.assessmentRelease?.items.find(({ itemId }) => itemId === questionId);
+    const item = releaseItemOf(attempt.paper, questionId);
     if (!item) {
       const verdict = assessments.findLast(grade => grade.questionId === questionId)?.verdict ?? result;
       return verdict === 'incorrect' || verdict === 'partial';
@@ -84,7 +85,7 @@ export async function openWorkbookCorrectionTarget(read: ReadContext, target: Re
     throw new WorkbookSourceMismatch('作答已变化，请重新打开原作答。');
   }
   const attempt = workbookAttempt(fact.value);
-  const question = attempt.paper.questions.find(item => item.id === target.itemId);
+  const question = questionOf(attempt.paper, target.itemId);
   if (attempt.paperId !== target.paperId || !question ||
       !attempt.feedback.some(item => item.questionId === target.itemId && item.answer !== null)) {
     throw new WorkbookSourceMismatch('在这份作答中找不到已提交的题位。');

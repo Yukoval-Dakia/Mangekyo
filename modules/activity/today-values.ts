@@ -9,17 +9,13 @@ import { studyRecordFact, studyTurn, studyTurnType } from './values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { sameWorkbookCorrectionAttempt, workbookCorrection, workbookCorrectionType } from './workbook-correction.ts';
 import {
-  workbookAttempt,
-  workbookAttemptType,
-  workbookPaper,
-  workbookPaperType,
-  workbookRubricAssessment,
-  workbookRubricAssessmentType,
-  WorkbookSourceMismatch,
-  type WorkbookRubricAssessmentView,
+  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessment,
+  workbookRubricAssessmentType, WorkbookSourceMismatch, type WorkbookPaper, type WorkbookRubricAssessmentView,
 } from './views/workbook-values.ts';
 
 const todayModes = ['any', 'one-hand', 'voice'] as const;
+const isInlineStandalonePaper = (paper: WorkbookPaper) =>
+  !paper.assessmentRelease && !paper.questions.some(q => q.sourceQuestionRef);
 
 export function todaySettings(params: URLSearchParams, now: string) {
   const mode = parseEnum(params.get('mode') ?? 'any', todayModes, () => new Error('学习模式无效。'));
@@ -48,18 +44,10 @@ export function todayCompletion(fact: FactSnapshot, today: string, dayOf: (at: s
 }
 
 export function todayPaper(
-  fact: FactSnapshot,
-  completed: ReadonlySet<string | null>,
-  day: string,
-  visibleIntakePapers?: ReadonlySet<string>,
+  fact: FactSnapshot, completed: ReadonlySet<string | null>, day: string, visibleIntakePapers?: ReadonlySet<string>,
 ) {
   const paper = workbookPaper(fact.value);
-  if (
-    paper.assessmentRelease ||
-    paper.questions.some(q => q.sourceQuestionRef) ||
-    (paper.materialId && !visibleIntakePapers?.has(fact.ref.id))
-  )
-    return;
+  if (!isInlineStandalonePaper(paper) || (paper.materialId && !visibleIntakePapers?.has(fact.ref.id))) return;
   const { id, rev } = fact.ref;
   return {
     id: `${id}@${rev}`,
@@ -82,22 +70,14 @@ export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], re
   for (const fact of facts) {
     if (!allowsPurpose(fact.purpose, 'teaching')) continue;
     if (fact.type === materialType) materials.add(fact.ref.id);
-    else if (fact.type === intakeFactType) {
-      const doc = intakeDocument(fact.value);
-      if (doc.extraction.drafts?.questions.length) intakes.add(doc.materialId);
+    else if (fact.type === intakeFactType && intakeDocument(fact.value).extraction.drafts?.questions.length) {
+      intakes.add(intakeDocument(fact.value).materialId);
     }
   }
   for (const fact of facts) {
     if (fact.type !== workbookPaperType) continue;
     const paper = workbookPaper(fact.value);
-    if (
-      !paper.materialId ||
-      !materials.has(paper.materialId) ||
-      !intakes.has(paper.materialId) ||
-      paper.assessmentRelease ||
-      paper.questions.some(q => q.sourceQuestionRef)
-    )
-      continue;
+    if (!paper.materialId || !materials.has(paper.materialId) || !intakes.has(paper.materialId) || !isInlineStandalonePaper(paper)) continue;
     const available = await readable(() => readFrozenWorkbookBank(read, paper).then(() => true)).catch(error => {
       if (error instanceof WorkbookSourceMismatch) return false;
       throw error;
@@ -108,20 +88,11 @@ export async function visibleIntakeRepractice(facts: readonly FactSnapshot[], re
 }
 
 type PendingCorrectionItem = {
-  itemId: string;
-  outcome: 'incorrect' | 'partial';
-  source: 'attempt' | 'rubric';
-  corrected: boolean;
-  evidenceRef: string;
+  itemId: string; outcome: 'incorrect' | 'partial'; source: 'attempt' | 'rubric'; corrected: boolean; evidenceRef: string;
 };
 export type FreshMaterialSource = {
-  readonly id: string;
-  readonly rev: number;
-  readonly title: string;
-  readonly savedAt: string;
-  readonly hasDerivedActivity: boolean;
-  readonly questionCount?: number;
-  readonly redPenErrorCount?: number;
+  readonly id: string; readonly rev: number; readonly title: string; readonly savedAt: string;
+  readonly hasDerivedActivity: boolean; readonly questionCount?: number; readonly redPenErrorCount?: number;
 };
 
 export async function collectPendingCorrectionSources(
@@ -139,13 +110,8 @@ export async function collectPendingCorrectionSources(
     else if (fact.type === workbookCorrectionType) corrections.push({ ...workbookCorrection(fact.value), id: fact.ref.id });
   }
   const rows: {
-    paperId: string;
-    paperRev: number;
-    attemptId: string;
-    attemptRev: number;
-    title: string;
-    submittedAt: string;
-    items: readonly PendingCorrectionItem[];
+    paperId: string; paperRev: number; attemptId: string; attemptRev: number;
+    title: string; submittedAt: string; items: readonly PendingCorrectionItem[];
   }[] = [];
   for (const attemptFact of attempts) {
     const attempt = workbookAttempt(attemptFact.value);
@@ -157,47 +123,38 @@ export async function collectPendingCorrectionSources(
       if ((outcome !== 'incorrect' && outcome !== 'partial') || seen.has(evidenceRef)) return;
       seen.add(evidenceRef);
       items.push({
-        itemId,
-        outcome,
-        source,
-        corrected: corrections.some(
-          r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact),
-        ),
-        evidenceRef,
+        itemId, outcome, source, evidenceRef,
+        corrected: corrections.some(r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact)),
       });
     };
     const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
     for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', `${grade.ref.id}@${grade.ref.rev}`);
     for (const fb of attempt.feedback) {
-      if (!appeals.has(fb.questionId) && fb.answer !== null)
+      if (!appeals.has(fb.questionId) && fb.answer !== null) {
         recordItem(fb.questionId, fb.result, 'attempt', `${attemptFact.ref.id}@${attemptFact.ref.rev}`);
+      }
     }
     for (const rubricFact of rubrics) {
       const grade = workbookRubricAssessment(rubricFact.value);
-      if (!appeals.has(grade.questionId) && grade.attemptId === attemptFact.ref.id && grade.paperId === attempt.paperId)
+      if (!appeals.has(grade.questionId) && grade.attemptId === attemptFact.ref.id && grade.paperId === attempt.paperId) {
         recordItem(grade.questionId, grade.verdict, 'rubric', `${rubricFact.ref.id}@${rubricFact.ref.rev}`);
+      }
     }
     for (const grade of settledRubrics?.get(attemptFact.ref.id) ?? []) {
-      if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId)
-        recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
+      if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
     }
-    if (items.length)
+    if (items.length) {
       rows.push({
-        paperId: paper.ref.id,
-        paperRev: paper.ref.rev,
-        attemptId: attemptFact.ref.id,
-        attemptRev: attemptFact.ref.rev,
-        title: workbookPaper(paper.value).title,
-        submittedAt: attempt.submittedAt,
-        items,
+        paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
+        title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items,
       });
+    }
   }
   return rows;
 }
 
 export function collectFreshMaterialSources(
-  facts: readonly FactSnapshot[],
-  confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>,
+  facts: readonly FactSnapshot[], confirmedCorrectDrafts?: ReadonlyMap<string, ReadonlySet<string>>,
 ): FreshMaterialSource[] {
   const sources = new Map<string, Omit<FreshMaterialSource, 'hasDerivedActivity'>>();
   const [derived, blocked] = [new Set<string>(), new Set<string>()];
@@ -205,8 +162,9 @@ export function collectFreshMaterialSources(
   for (const fact of facts) {
     if (fact.type === materialType) {
       const material = textMaterial(fact.value);
-      if (material.savedAt !== undefined)
+      if (material.savedAt !== undefined) {
         sources.set(fact.ref.id, { id: fact.ref.id, rev: fact.ref.rev, title: material.title, savedAt: material.savedAt });
+      }
     } else if (fact.type === intakeFactType) {
       const doc = intakeDocument(fact.value);
       if (!allowsPurpose(fact.purpose, 'teaching')) blocked.add(doc.materialId);
@@ -214,9 +172,7 @@ export function collectFreshMaterialSources(
     } else if (fact.type === workbookPaperType) {
       const paper = workbookPaper(fact.value);
       if (paper.materialId !== null) derived.add(paper.materialId);
-      paper.questions.forEach(q => {
-        if (q.sourceQuestionRef?.id !== undefined) derived.add(q.sourceQuestionRef.id);
-      });
+      paper.questions.forEach(q => { if (q.sourceQuestionRef?.id !== undefined) derived.add(q.sourceQuestionRef.id); });
     } else if (fact.type === studyTurnType) {
       const turn = studyTurn(fact.value);
       if (turn.attachment !== undefined) derived.add(turn.attachment.id);
@@ -229,16 +185,11 @@ export function collectFreshMaterialSources(
 }
 
 const reviewNumbers = (items: readonly { number: string }[]) =>
-  `第 ${items
-    .slice(0, 5)
-    .map(i => i.number)
-    .join('、')}${items.length > 5 ? ' 等题' : ' 题'}`;
+  `第 ${items.slice(0, 5).map(i => i.number).join('、')}${items.length > 5 ? ' 等题' : ' 题'}`;
 
 function capturedReviewCandidate(
-  material: FactSnapshot,
-  intake: CapturedPaperGrades['intake'],
-  wrong: CapturedPaperGrades['items'],
-  unchecked: readonly { number: string }[],
+  material: FactSnapshot, intake: CapturedPaperGrades['intake'],
+  wrong: CapturedPaperGrades['items'], unchecked: readonly { number: string }[],
 ) {
   const { title } = textMaterial(material.value);
   const count = wrong.length + unchecked.length;

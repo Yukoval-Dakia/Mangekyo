@@ -5,7 +5,7 @@ import {
 import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
-import { optionalRecord, tryOr } from './validation.ts';
+import { asText, compareAscii, compareTicks, optionalRecord, tryOr } from './validation.ts';
 import type { LearningOverview, LearningOverviewFact, LearningOverviewTask, LearningOverviewWitness } from './workspace-values.ts';
 
 export const learningOverviewPurpose = 'teaching';
@@ -46,22 +46,15 @@ export async function readTasks(
   limit: number | null = taskLimit, read: FactReader = createCommandReadContext(tx, access.callerPurpose),
 ): Promise<LearningOverview['tasks']> {
   const live = await listLiveFactRows(tx, { types: [task.type], purpose: access.callerPurpose });
-  const dateOf = (data: unknown) => {
-    const raw = optionalRecord(data)?.date;
-    return raw == null ? null : String(raw);
-  };
+  const dateOf = (data: unknown) => asText(optionalRecord(data)?.date);
   const doneRank = (data: unknown) => {
     const raw = optionalRecord(data)?.done;
     return raw === false || raw === 'false' ? 0 : raw === true || raw === 'true' ? 1 : 2;
   };
   const rows = [...live].sort((a, b) => {
-    const da = dateOf(a.data);
-    const db = dateOf(b.data);
-    if (da !== db) return da === null ? 1 : db === null ? -1 : da < db ? -1 : 1;
-    const doneDiff = doneRank(a.data) - doneRank(b.data);
-    if (doneDiff !== 0) return doneDiff;
-    if (limit !== null && a.createdTick !== b.createdTick) return BigInt(a.createdTick) < BigInt(b.createdTick) ? -1 : 1;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    const [da, db] = [dateOf(a.data), dateOf(b.data)];
+    if (da !== db) return da === null ? 1 : db === null ? -1 : compareAscii(da, db);
+    return doneRank(a.data) - doneRank(b.data) || (limit !== null ? compareTicks(a.createdTick, b.createdTick) : 0) || compareAscii(a.id, b.id);
   });
   const items: LearningOverviewTask[] = [];
   const witnesses: LearningOverviewWitness[] = [];

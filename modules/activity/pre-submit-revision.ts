@@ -1,6 +1,6 @@
 import { factId, FactNotFoundError, type BusWitness, type FactId, type FactSnapshot, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import { licensedQuestionCopy, type ActivityEvidenceReadScope, type ActivityFactReader } from './evidence-read.ts';
-import { busWitnessOf, openFactOrNull, optionalRecord, tryOr } from './validation.ts';
+import { busWitnessOf, catchUnavailable, openFactOrNull, optionalRecord, tryOr, witnessCollector } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import {
   normalizeExactWorkbookAnswer, normalizeWorkbookAnswer, sameWorkbookJson, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
@@ -46,13 +46,6 @@ export async function resolveWorkbookPreSubmitRevised(read: ReadContext, params:
 
 const isUnavailable = (error: unknown, isDenied: (error: unknown) => boolean) => error instanceof FactNotFoundError || error instanceof WorkbookSourceMismatch || isDenied(error);
 
-function witnessCollector() {
-  const map = new Map<string, BusWitness>();
-  const add = (w: BusWitness) => map.set(JSON.stringify([w.learner, w.id, w.rev, w.accessEpoch, w.type, w.mode]), w);
-  const track = (dep: FactSnapshot, mode: 'pinned' | 'following' = 'following') => add(busWitnessOf(dep, mode));
-  return { add, track, values: () => [...map.values()] };
-}
-
 export async function collectPreSubmitRuleBasis(params: {
   readonly read: ActivityFactReader; readonly isDenied: (error: unknown) => boolean;
   readonly kind: 'sticky' | 'misconception' | 'metacognitive_habit'; readonly id: FactId; readonly extraBasis?: readonly BusWitness[];
@@ -95,7 +88,7 @@ export async function openFrozenPreSubmitPaper(params: {
   if (!opened || opened.type !== workbookPaperType || opened.ref.rev !== params.witness.rev || opened.accessEpoch !== params.witness.accessEpoch) return undefined;
   const paper = workbookPaper(opened.value);
   const basis = witnessCollector();
-  try {
+  return catchUnavailable(async () => {
     if (paper.materialId !== null) basis.track(await params.read.fact(factId(paper.materialId), { mode: 'following' }));
     await readFrozenWorkbookBank(params.read as Pick<ReadContext, 'fact'>, paper, basis.track);
     const items = [];
@@ -111,8 +104,5 @@ export async function openFrozenPreSubmitPaper(params: {
       items.push({ itemId: question.id, number: index + 1, conceptIds: [...new Set(links.map(link => link.conceptId))] });
     }
     return { ref: params.witness, items, basis: basis.values() };
-  } catch (error) {
-    if (skip(error)) return undefined;
-    throw error;
-  }
+  }, skip);
 }
