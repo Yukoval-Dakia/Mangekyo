@@ -180,6 +180,46 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
         skillSource: string; degraded: boolean; readerLensNote: string;
       };
       expect(lensRes).toMatchObject({ skillSource: 'llm', degraded: false, readerLensNote: expect.stringContaining('半年后维护者') });
+
+      // MAN-133: short 60-char draft degrades excess-ratio LLM critique to pure anchor observation (HTTP 200, no 400)
+      const shortCreated = (await degradedApi.post('/api/studio-critique/projects', {
+        op: 'create', title: 'Rust 异步取消安全分析', kind: 'code', goal: '保证异步任务取消时不泄漏状态',
+      })) as { project: { id: string; summaryMarkdown: string } };
+      const spid = shortCreated.project.id;
+      expect(shortCreated.project.summaryMarkdown).not.toMatch(/\(code\)|`draft`|v0-spine \(pinned\)|零污染/);
+      await degradedApi.post('/api/studio-critique/projects', { op: 'pressure_test', id: spid });
+      await degradedApi.post('/api/studio-critique/projects', {
+        op: 'lock_spine', id: spid, thesisOrGoal: '取消点前后必须满足状态不变量',
+        structureNodes: '1. 状态封装\n2. Drop 兜底', counterTensions: '取消可能发生在任意 await',
+      });
+      await degradedApi.post('/api/studio-critique/projects', {
+        op: 'draft', id: spid, body: 'async fn send_once(tx: Sender) { let item = pop(); tx.send(item).await; }',
+      });
+      const verboseApi = mountHandlers({
+        db,
+        loadProvider: async () => ({
+          baseUrl: 'https://studio.local/v1', apiKey: 'test-key', model: 'critique-fixture', protocol: 'openai',
+          activeProviderId: 'test', providers: [], allowSearch: false, exaApiKey: '',
+        }) as unknown as ProviderSettings,
+        transport: async () => ({
+          model: 'critique-fixture',
+          content: JSON.stringify({
+            layer: 'macro',
+            annotations: [{
+              id: 'm-long', quote: 'tx.send(item).await',
+              observation: '这段代码在 pop() 之后立即进入 await 挂起点，如果外部 select! 取消了当前 future，已经弹出的 item 就会永久丢失且无法回滚到原队列中。',
+              promptQuestion: '你是否考虑改用 reserve() 先占坑再在同步阶段提交，从而确保在任意 await 边界被取消时队列状态仍然保持一致？',
+            }],
+          }),
+        }),
+      });
+      const shortCrit = (await verboseApi.post('/api/studio-critique/projects', { op: 'critique', id: spid, layer: 'macro' })) as {
+        rewriteGuardDegraded: boolean; project: { summaryMarkdown: string; drafts: { annotations: { layer: string }[] }[] };
+      };
+      expect(shortCrit.rewriteGuardDegraded).toBe(true);
+      expect(shortCrit.project.drafts.at(-1)?.annotations).toHaveLength(1);
+      expect(shortCrit.project.summaryMarkdown).toContain('已定主干');
+      expect(shortCrit.project.summaryMarkdown).not.toMatch(/\(code\)|`draft`|v0-spine \(pinned\)|零污染/);
     }, { postgres: false });
   } finally {
     cfg.close();

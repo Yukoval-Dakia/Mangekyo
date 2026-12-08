@@ -12,7 +12,7 @@ import { ownWordsClaimType } from '../../../modules/activity/takeaway-values.ts'
 import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import {
   allowedNextCritiqueLayers, applyStudioProjectAction, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
-  parseStudioProject, recordVoiceHabit,
+  noFullRewriteGuard, parseStudioProject, recordVoiceHabit,
   type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject, type VoiceHabitRecord,
 } from '../../../modules/content/views/critique-project.ts';
 import {
@@ -70,10 +70,33 @@ async function loadStudioState(tx: ReadTransaction) {
 }
 
 const CRITIQUE_FALLBACK_PROMPTS: Record<CritiqueLayer, { obs: string; q: string }> = {
-  macro: { obs: '主干与开篇切入的张力还可再明确。', q: '这一段是否直接承接了你的 pinned v0-spine？' },
-  meso: { obs: '段间过渡或模块接口的因果衔接偏紧。', q: '下一段/模块依赖的最小前提是什么？' },
-  micro: { obs: '局部措辞或命名还可以更贴近读者预期。', q: '有没有一个更具体而不失个人语气的说法？' },
+  macro: { obs: '主干与开篇切入的张力还可再明确。', q: '这一段是否直接承接了你的已定主干？' },
+  meso: { obs: '段间过渡或模块接口的因果衔接偏紧。', q: '下一段或模块依赖的最小前提是什么？' },
+  micro: { obs: '局部措辞或命名还可更贴近读者预期。', q: '有没有更具体而不失个人语气的说法？' },
 };
+
+function fitAnnotationsToRewriteGuard(
+  draftBody: string,
+  layer: CritiqueLayer,
+  title: string,
+  annotations: readonly StudioAnchorAnnotation[],
+): { annotations: StudioAnchorAnnotation[]; degraded: boolean } {
+  const combined = annotations.map(a => `${a.observation} ${a.promptQuestion}`).join('\n');
+  const allOk =
+    annotations.length > 0 &&
+    noFullRewriteGuard(draftBody, combined).allowed &&
+    annotations.every(a => noFullRewriteGuard(draftBody, `${a.observation} ${a.promptQuestion}`).allowed);
+  if (allOk) return { annotations: [...annotations], degraded: false };
+  const first = annotations[0];
+  const fallback = CRITIQUE_FALLBACK_PROMPTS[layer];
+  const quote = first?.quote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
+  const observation = fallback.obs.slice(0, 22);
+  const promptQuestion = fallback.q.slice(0, 24);
+  return {
+    degraded: true,
+    annotations: [{ id: first?.id || `anchor-${layer}-1`, layer, quote, observation, promptQuestion }],
+  };
+}
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
@@ -296,9 +319,11 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
           ...(existing.spine?.thesisOrGoal ? { spineSummary: existing.spine.thesisOrGoal } : {}),
           ...(latestDraft.codeSandbox ? { codeSandboxReport: latestDraft.codeSandbox } : {}),
         });
-        const annotations: StudioAnchorAnnotation[] = (res.output.annotations ?? []).map(a => ({ ...a, layer }));
-        normalizedInput = { ...input, layer, annotations };
+        const rawAnnotations: StudioAnchorAnnotation[] = (res.output.annotations ?? []).map(a => ({ ...a, layer }));
+        const fitted = fitAnnotationsToRewriteGuard(latestDraft.body, layer, existing.title, rawAnnotations);
+        normalizedInput = { ...input, layer, annotations: fitted.annotations };
         skillMeta = skillMetaOf(res, {
+          ...(fitted.degraded ? { rewriteGuardDegraded: true } : {}),
           ...(res.output.codeSandboxSummary ? { codeSandboxSummary: res.output.codeSandboxSummary } : {}),
           ...(res.output.readabilityNotes ? { readabilityNotes: res.output.readabilityNotes } : {}),
         });
