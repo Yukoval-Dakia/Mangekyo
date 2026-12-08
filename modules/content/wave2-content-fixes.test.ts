@@ -4,7 +4,7 @@ import confirmIntake from './commands/confirm-intake-questions.ts';
 import { parseTextbookBlockBody } from './views/asset-contract.ts';
 import type { AssessmentCriterion } from './views/assessment.ts';
 import { intakeQuestionId, IntakeQuestionConfirmConflict, materialType } from './views/intake-question-bank.ts';
-import { evaluateNumericEquivalence, numericEquivalenceEvaluator } from './question-evaluators.ts';
+import { evaluateNumericEquivalence, numericEquivalenceEvaluator } from './views/question-evaluators.ts';
 import { applyClassroomDistillPatch, rollbackClassroomPatchL1 } from './textbook-classroom-patch.ts';
 import type { TextbookBlock, TextbookPage } from './views/textbook-page.ts';
 

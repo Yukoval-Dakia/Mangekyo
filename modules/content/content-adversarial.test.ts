@@ -14,7 +14,7 @@ import {
   validateMultiSchemeBest,
   validateNumericEquivalence,
   validateRangeConstraint,
-} from './question-evaluators.ts';
+} from './views/question-evaluators.ts';
 import {
   checkTextbookTree,
   isPurposeWidenedContinuation,
@@ -36,7 +36,7 @@ import {
   orderedBlocks,
   structuredBlocks,
   type StructureBankRow,
-} from './question-structure.ts';
+} from './views/question-structure.ts';
 import { applyTriageUserOverrides, auditSourceErrata, runPacketTriage, type PacketQuestionItem } from './packet-triage.ts';
 import {
   buildMarginAnnotation,
