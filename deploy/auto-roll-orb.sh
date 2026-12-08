@@ -14,7 +14,8 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/Users/yuqi/.orbstack/bin:/usr/bin:/bin"
 
-REPO_DIR="${MANGEKYO_REPO_DIR:-/Users/yuqi/Documents/ChatGPT/Mangekyō/.clonk-worktrees/v0.14.2-mega-sprint}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="${MANGEKYO_REPO_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 DEPLOY_DIR="$REPO_DIR/deploy"
 STATE_DIR="${MANGEKYO_ORB_STATE_DIR:-$HOME/.local/share/mangekyo-orb}"
 LOCK_DIR="$STATE_DIR/roll.lock"
