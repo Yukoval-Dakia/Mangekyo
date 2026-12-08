@@ -60,3 +60,43 @@ it('two-clock post-exam autopsy groups staggered returns, windows 48h from actua
   expect(late.state).toBe('archived');
   expect(projectPostExamAutopsy({ now: '2026-12-04T10:00:00+08:00', examDates, receipts: [], corrections }).state).toBe('none');
 });
+
+it('MAN-87 auto-switches 4 exam stages (>14d steady -> 14-4d focus -> 72-24h taper -> 24h quiet), overrides stale steady rule in taper, honors rest_weekday, and populates 9-day reentry buckets from masteryLevel', () => {
+  const examRule: PlanRule = { kind: 'exam', date: '2026-12-20', title: '期末物理', scope: ['物理'], weights: [{ topic: '物理', weight: 100 }] };
+  const staleSteady: PlanRule = { kind: 'campaign', campaign: 'steady' };
+  const satRest: PlanRule = { kind: 'rest_weekday', weekday: 6 };
+
+  expect(resolveCampaignState({ now: '2026-12-01T08:00:00+08:00', rules: [examRule] })).toMatchObject({ phase: 'steady', label: '日常稳步', daysToExam: 19 });
+  expect(resolveCampaignState({ now: '2026-12-10T08:00:00+08:00', rules: [examRule] })).toMatchObject({ phase: 'sprint', label: '考前聚焦', daysToExam: 10 });
+  expect(resolveCampaignState({ now: '2026-12-17T08:00:00+08:00', rules: [examRule, staleSteady] })).toMatchObject({
+    phase: 'sprint', label: '考前减量', daysToExam: 3, policy: { maxNewLoad: 'paused', suppressHeavyNewTasks: true },
+  });
+  expect(resolveCampaignState({ now: '2026-12-19T08:00:00+08:00', rules: [examRule, staleSteady] })).toMatchObject({
+    phase: 'sprint', label: '考前安静夜', daysToExam: 1, policy: { maxNewLoad: 'paused', suppressHeavyNewTasks: true },
+  });
+
+  // Saturday rest_weekday yields resting=true and budgetMinutes=0 with zero todo items.
+  const satPlan = planToday({
+    now: '2026-12-12T09:00:00+08:00', timeZone: 'Asia/Shanghai', rules: [satRest], candidates: [],
+    constraints: { budget_min: 60, locks: [], deadlines: [] },
+  });
+  expect(satPlan.resting).toBe(true);
+  expect(satPlan.budgetMinutes).toBe(0);
+  expect(satPlan.items).toEqual([]);
+
+  // 9-day reentry populates likelyStillSolid & likelyFaded from masteryLevel when retrievability is null.
+  const hostView = resolveTodayHostView(
+    { now: '2026-12-25T09:00:00+08:00', timeZone: 'Asia/Shanghai', day: '2026-12-25', lastOpenedAt: '2026-12-16T09:00:00+08:00' },
+    [],
+    [],
+    [
+      { id: 'c1', title: '牛顿第二定律', retrievability: null, masteryLevel: 'solid' },
+      { id: 'c2', title: '电磁感应', retrievability: null, masteryLevel: 'fading' },
+      { id: 'c3', title: '动量守恒', retrievability: null, masteryLevel: 'unknown' },
+    ],
+  );
+  expect(hostView.reentryPlan.triggered).toBe(true);
+  expect(hostView.reentryPlan.buckets.likelyStillSolid.map(c => c.title)).toEqual(['牛顿第二定律']);
+  expect(hostView.reentryPlan.buckets.likelyFaded.map(c => c.title)).toEqual(['电磁感应']);
+  expect(hostView.reentryPlan.buckets.uncertainNeedsProbe.map(c => c.title)).toEqual(['动量守恒']);
+});

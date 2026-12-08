@@ -6,6 +6,7 @@ import {
   OfflinePackCard,
   PostExamRecoveryCard,
   TodayArrangementPanel,
+  TodayReentryCard,
   TomorrowWarmupCard,
 } from './TodayTasks.tsx';
 
@@ -103,5 +104,29 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
     expect(arrangeHtml).toContain('期末数学');
     expect(arrangeHtml).toContain('2026-12-10');
     expect(arrangeHtml).toContain('登记考试');
+
+    const reentryHtml = renderToStaticMarkup(
+      createElement(TodayReentryCard, {
+        reentryPlan: {
+          triggered: true,
+          headline: '欢迎回来，按今天的状态接着走就行',
+          reassuranceMessage: '长假旧日程已自动收起。',
+          buckets: {
+            likelyStillSolid: [{ conceptId: 'c1', title: '牛顿第二定律' }, { conceptId: 'c2', title: '能量守恒' }],
+            likelyFaded: [{ conceptId: 'c3', title: '电磁感应' }],
+          },
+          probeItems: [],
+          suppressedOverdueCount: 4,
+        },
+        offline: false,
+        locked: false,
+        probeOptIn: false,
+        issuingConceptId: '',
+        onEnableProbe: () => {},
+        onIssueConcept: () => {},
+      }),
+    );
+    expect(reentryHtml).toContain('还稳着：牛顿第二定律、能量守恒');
+    expect(reentryHtml).toContain('值得 5 分钟热身：电磁感应');
   });
 });

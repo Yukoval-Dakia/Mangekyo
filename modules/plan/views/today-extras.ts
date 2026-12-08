@@ -22,7 +22,7 @@ import { parseMicroDrillStudyRecord } from './micro-drill.ts';
 export { tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
 export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
 
-type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null };
+type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null; readonly masteryLevel?: string };
 export type TodayHostInput = {
   readonly now: string; readonly timeZone?: string; readonly day?: string; readonly paused?: boolean;
   readonly mode?: string | null; readonly duration?: string | null;
@@ -203,10 +203,8 @@ export function resolveTodayHostView(
     concepts: settings.paused
       ? []
       : graphSources.map(s => ({
-          conceptId: s.id,
-          title: s.title,
-          retentionProbability: s.retrievability,
-          examWeight: 1,
+          conceptId: s.id, title: s.title, examWeight: 1,
+          retentionProbability: s.retrievability ?? (s.masteryLevel === 'solid' ? 0.78 : s.masteryLevel === 'fading' || s.masteryLevel === 'weak' ? 0.35 : null),
           ...(deferredIds.has(s.id) || deferredIds.has(`concept:${s.id}`) ? { refused: true as const } : {}),
         })),
     lockedActivityIds: settings.paused ? [] : lockedActivityIds,

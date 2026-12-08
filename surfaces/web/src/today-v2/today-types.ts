@@ -36,8 +36,8 @@ export type TodayReentryPlan = {
   readonly headline: string;
   readonly reassuranceMessage: string;
   readonly buckets: {
-    readonly likelyStillSolid: readonly { readonly conceptId: string }[];
-    readonly likelyFaded: readonly { readonly conceptId: string }[];
+    readonly likelyStillSolid: readonly { readonly conceptId: string; readonly title?: string }[];
+    readonly likelyFaded: readonly { readonly conceptId: string; readonly title?: string }[];
   };
   readonly probeItems: readonly { readonly conceptId: string; readonly title: string }[];
   readonly suppressedOverdueCount: number;

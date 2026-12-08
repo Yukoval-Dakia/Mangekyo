@@ -124,9 +124,11 @@ function examPolicy(rules: readonly PlanRule[], day: string) {
     .sort((a, b) => a.date.localeCompare(b.date));
   const next = exams.find(e => e.date >= day);
   const previous = [...exams].reverse().find(e => e.date < day);
+  const nextDays = next ? days(day, next.date) : null;
   const automatic: Campaign =
-    next && days(day, next.date) <= 7 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
-  const campaign = rules.findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign')?.campaign ?? automatic;
+    nextDays !== null && nextDays <= 14 ? 'sprint' : previous && days(previous.date, day) <= 2 ? 'recovery' : 'steady';
+  const savedCampaign = rules.findLast((r): r is Extract<PlanRule, { kind: 'campaign' }> => r.kind === 'campaign')?.campaign;
+  const campaign = savedCampaign && !(nextDays !== null && nextDays <= 3 && savedCampaign === 'steady') ? savedCampaign : automatic;
   const baseOf = (e: Extract<PlanRule, { kind: 'exam' }>): ExamSummaryBase => ({
     date: e.date, title: e.title ?? null, scope: e.scope, weights: e.weights,
   });
