@@ -303,39 +303,33 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
       await assertUnburned(tx, 'fact', [id]);
       await assertDeletionWatermark(tx, watermark);
     },
-    erase: (id: string, input: Record<string, unknown>) => {
+    erase: async (id: string, input: Record<string, unknown>) => {
       const { root, rev, requestKey } = parseIntakeErasureRequest(id, input);
-      return eraseOriginal(
-        db,
-        host.scope,
+      const receipt = await eraseOriginal(
+        db, host.scope,
         { actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-intake', requestKey)), root, expectedRev: rev },
         async tx => {
           const read = host.read(tx, intakePurpose);
           const material = await read.fact(root, { mode: 'following' });
-          const doc =
-            material.type === captureSourceType
-              ? undefined
-              : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
+          const doc = material.type === captureSourceType
+            ? undefined : await read.fact(intakeIdFor(root), { mode: 'following' }).catch(() => undefined);
           if (plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc)) {
             if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
-            return { ids: [root], commandTypes: [] };
+            return { ids: [root], commandTypes: [], hasObject: false };
           }
           const sourcePlan = planIntakeErasureTarget(
-            root,
-            rev,
-            { type: material.type, rev: material.ref.rev, value: material.value },
+            root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
             doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value },
           );
           if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
           const [bankPlan, memorizePlan] = await Promise.all([planIntakeBankErasure(tx, root, sourcePlan), memorizeErasurePlan(tx, root)]);
           return { ids: [...bankPlan.ids, ...memorizePlan.ids], commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes] };
         },
-        async () => {
-          await removeObject(root);
-          await purgeTtsCache();
-        },
+        () => removeObject(root).catch(err => { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; }),
         teachingErasure,
       );
+      await purgeTtsCache();
+      return receipt;
     },
   };
 }

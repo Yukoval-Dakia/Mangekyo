@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -47,5 +47,26 @@ it('encrypts each page and destroys keys on expiry, completion and cancellation'
   } finally {
     clock.mockRestore();
     await rm(root, {recursive: true, force: true});
+  }
+});
+
+it('completes erase cleanly when no physical blob exists (ENOENT) while still rejecting unmarked legacy originals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'intake-erasure-enoent-'));
+  const owner = 'A'.repeat(26) + ':' + 'B'.repeat(26);
+  const objects = openOwnedOriginalFiles(root, {
+    ephemeral: true, decode: value => value as { name: string; mediaType: string; size: number; sha256: string },
+    maximumSize: 1000, unavailable: () => new Error('unavailable'), conflict: () => new Error('conflict'),
+    locations: async id => ({ owner, scoped: join(root, id), legacy: join(root, 'legacy-' + id) }),
+    unavailableOwner: () => false, whenUncommitted: async () => {},
+  });
+  try {
+    await expect(objects.erase('plain-text-no-blob')).resolves.toBeUndefined();
+    const unmarkedLegacy = join(root, 'legacy-unmarked');
+    await mkdir(unmarkedLegacy, { recursive: true });
+    await writeFile(join(unmarkedLegacy, 'original'), 'keep-me');
+    await expect(objects.erase('unmarked')).rejects.toThrow('conflict');
+    expect(await readFile(join(unmarkedLegacy, 'original'), 'utf8')).toBe('keep-me');
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
