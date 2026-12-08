@@ -17,12 +17,8 @@ type SelectionInfo = {
 };
 type IssuedCitation = { ref: string; href: string; id: string; rev: number; granularity: string; materialRev?: number };
 
-export type TriageAction = 'keep' | 'defer' | 'archive';
-export type TriageItem = { readonly id: string; readonly title: string; readonly detail?: string };
 export const formatCalmBadgeCount = (n: number) => Math.min(1, Math.max(0, Math.trunc(n)));
 
-const TRIAGE_KEYS: Record<string, TriageAction> = { a: 'keep', l: 'defer', z: 'archive' };
-const TRIAGE_BUTTONS: readonly [TriageAction, string][] = [['keep', '保留 (A)'], ['defer', '延后 (L)'], ['archive', '归档 (Z)']];
 const MISSING_OFFSET_MSG = '请切换到「按原文选段」后再试。';
 const annotationRequestId = () => `ann_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
@@ -328,10 +324,13 @@ export function SelectionAskBar({
 }
 
 export function InlineDiffView({
-  before, after, sticky, onAccept, onReject, onUndo,
-}: { before: string; after: string; sticky?: boolean; onAccept?: () => void; onReject?: () => void; onUndo?: () => void }) {
+  before, after, sticky, onAccept, onReject, onUndo, acceptLabel = '采纳', rejectLabel = '拒绝', reason,
+}: {
+  before: string; after: string; sticky?: boolean; onAccept?: () => void; onReject?: () => void; onUndo?: () => void;
+  acceptLabel?: string; rejectLabel?: string; reason?: string;
+}) {
   const hold = (e: MouseEvent<HTMLButtonElement>) => e.preventDefault();
-  const actions: readonly [string, (() => void) | undefined][] = [['采纳', onAccept], ['拒绝', onReject], ['撤回', onUndo]];
+  const actions: readonly [string, (() => void) | undefined][] = [[acceptLabel, onAccept], [rejectLabel, onReject], ['撤回', onUndo]];
   return (
     <aside className="dw-diff" aria-label="行内修订建议">
       <div className="dw-diff-head">
@@ -339,61 +338,13 @@ export function InlineDiffView({
         {sticky && <em className="dw-pill">手写保护·不覆盖</em>}
       </div>
       {before !== after && <div className="dw-diff-body"><del>{before}</del><ins>{after}</ins></div>}
+      {reason && <p className="field-help">{reason}</p>}
       <div className="dw-diff-actions">
         {actions.map(([label, handler]) => handler && (
           <button key={label} type="button" onMouseDown={hold} onClick={handler}>{label}</button>
         ))}
       </div>
     </aside>
-  );
-}
-
-export function TriageFlow({
-  items, autoAdvance: initAuto = true, onDecision,
-}: { items: readonly TriageItem[]; autoAdvance?: boolean; onDecision: (item: TriageItem, action: TriageAction) => void }) {
-  const [idx, setIdx] = useState(0);
-  const [autoAdvance, setAutoAdvance] = useState(initAuto);
-  const current = items[Math.min(idx, Math.max(0, items.length - 1))];
-  const decide = useCallback(
-    (action: TriageAction) => {
-      if (!current) return;
-      onDecision(current, action);
-      if (autoAdvance) setIdx(i => Math.min(i + 1, Math.max(0, items.length - 1)));
-    },
-    [current, onDecision, autoAdvance, items.length],
-  );
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
-      const action = !isImeComposing(e) && !isTextEditingTarget(e.target) && !e.metaKey && !e.ctrlKey && !e.altKey
-        ? TRIAGE_KEYS[e.key.toLowerCase()] : undefined;
-      if (action) decide(action);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [decide]);
-
-  if (!current) return <p className="dw-triage-empty">当前队列已清空，无需挂心。</p>;
-  return (
-    <section className="dw-triage" aria-label="零压单键处理队列">
-      <header className="dw-triage-head">
-        <span>待看提示 · {formatCalmBadgeCount(items.length)}</span>
-        <label>
-          <input type="checkbox" checked={autoAdvance} onChange={e => setAutoAdvance(e.target.checked)} />
-          自动下一条
-        </label>
-      </header>
-      <div className="dw-triage-card">
-        <strong>{current.title}</strong>
-        {current.detail && <p>{current.detail}</p>}
-      </div>
-      <div className="dw-triage-actions">
-        {TRIAGE_BUTTONS.map(([action, label]) => (
-          <button key={action} type="button" onClick={() => decide(action)}>{label}</button>
-        ))}
-      </div>
-    </section>
   );
 }
 

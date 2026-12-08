@@ -5,11 +5,8 @@
   .proposal-details .m3e-disclosure-trigger { color: var(--primary); padding-inline: 0; }
   .proposal-review { margin-top: 8px; }
   .proposal-item { background: var(--surface-container-low); border-radius: var(--shape-lg); padding: 12px; }
-  .proposal-item label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
-  .proposal-item input { accent-color: var(--primary); width: 18px; height: 18px; }
-  .proposal-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); gap: 6px; }
-  .proposal-version { min-width: 0; overflow: auto; padding: 12px; background: var(--surface-container-lowest); border-radius: var(--shape-md); }
-  .proposal-version:last-child { background: var(--surface-container); }
-  .proposal-version small { display: block; color: var(--on-surface-variant); }
-  .proposal-version p { white-space: pre-wrap; }
+  .proposal-dots { display: flex; gap: 10px; padding-block: 4px; }
+  .proposal-dot { width: 10px; height: 10px; padding: 0; border: none; border-radius: 50%; background: var(--outline-variant, currentColor); opacity: 0.28; cursor: pointer; }
+  .proposal-dot:hover, .proposal-dot:focus-visible { opacity: 0.55; }
+  .proposal-dot-active { opacity: 0.9; background: var(--primary); }
 }

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Button, IconButton } from './Button.tsx';
 import { Chip } from './Chip.tsx';
 import { ConnectedGroup } from './ConnectedGroup.tsx';
-import { InlineDiffView, TriageFlow, formatCalmBadgeCount } from './DeepWorkKit.tsx';
+import { InlineDiffView, formatCalmBadgeCount } from './DeepWorkKit.tsx';
 import { DurableJobProgressBar } from './DurableJobProgressBar.tsx';
 import { ErrorBoundary } from './ErrorBoundary.tsx';
 import {
@@ -140,14 +140,6 @@ describe('UI primitives real component rendering', () => {
     expect(diffHtml).toContain('<del>旧表述</del>');
     expect(diffHtml).toContain('<ins>新表述</ins>');
 
-    const triageHtml = renderToStaticMarkup(
-      createElement(TriageFlow, {
-        items: [{ id: 't1', title: '核对定义', detail: '补充反例' }],
-        onDecision: () => {},
-      }),
-    );
-    expect(triageHtml).toContain('待看提示 · 1');
-    expect(triageHtml).toContain('核对定义');
     expect(formatCalmBadgeCount(99)).toBe(1);
     expect(formatCalmBadgeCount(0)).toBe(0);
 

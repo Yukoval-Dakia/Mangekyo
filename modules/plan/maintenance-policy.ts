@@ -20,31 +20,24 @@ export type MaintenanceTrigger = 'new_signal' | 'idle_cruise' | 'empty_textbook_
 export type MaintenanceEventTrigger = 'goal_established' | 'material_ingested' | 'paper_submitted' | 'classroom_ended' | 'campaign_shifted';
 export type MaintenanceConceptUse = { readonly id: string; readonly rev: number; readonly accessEpoch: string };
 export type MaintenanceEdgeInput = { readonly fromId: string; readonly toId: string; readonly kind: string };
-export type MaintenanceSignalInput = {
-  readonly id: string; readonly kind: MaintenanceSignalKind; readonly title: string; readonly excerpt: string; readonly tick?: string;
-};
+export type MaintenanceSignalInput = { readonly id: string; readonly kind: MaintenanceSignalKind; readonly title: string; readonly excerpt: string; readonly tick?: string };
 export type MaintenanceContextConcept = {
-  readonly id: string; readonly title: string; readonly summary?: string; readonly masteryLevel: MaintenanceMasteryLevel;
-  readonly attemptCount: number; readonly errorStages: readonly string[]; readonly linkedQuestionCount?: number;
+  readonly id: string; readonly title: string; readonly summary?: string; readonly masteryLevel: MaintenanceMasteryLevel; readonly attemptCount: number;
+  readonly errorStages: readonly string[]; readonly linkedQuestionCount?: number;
 };
-export type MaintenanceConceptInput = MaintenanceContextConcept & {
-  readonly rev?: number; readonly accessEpoch?: string; readonly updatedTick?: string;
-};
+export type MaintenanceConceptInput = MaintenanceContextConcept & { readonly rev?: number; readonly accessEpoch?: string; readonly updatedTick?: string };
 export type MaintenanceTextbookPageInput = {
   readonly id: string; readonly rev?: number; readonly accessEpoch?: string; readonly title: string;
   readonly excerpt?: string; readonly conceptIds: readonly string[]; readonly updatedTick?: string;
 };
 export type TextbookMaintenanceTarget = {
-  readonly title: string; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[];
-  readonly reason: 'goal' | 'mistakes' | 'material';
+  readonly title: string; readonly conceptIds: readonly string[]; readonly sourceIds: readonly string[]; readonly reason: 'goal' | 'mistakes' | 'material';
   readonly goalId?: string; readonly goalRevision?: number; readonly pageId?: string;
 };
 export type MaintenanceBuildInput = {
-  readonly currentDate: string; readonly nowMs: number; readonly carePaused?: boolean;
-  readonly textbookTarget?: TextbookMaintenanceTarget;
-  readonly lastRunAtMs?: number | null; readonly lastRunTick?: string | bigint | null;
-  readonly latestSignalTick?: string | bigint | null; readonly lastTrigger?: MaintenanceTrigger | null;
-  readonly lastBasisDigest?: string | null; readonly zeroOutputStreak?: number;
+  readonly currentDate: string; readonly nowMs: number; readonly carePaused?: boolean; readonly textbookTarget?: TextbookMaintenanceTarget;
+  readonly lastRunAtMs?: number | null; readonly lastRunTick?: string | bigint | null; readonly latestSignalTick?: string | bigint | null;
+  readonly lastTrigger?: MaintenanceTrigger | null; readonly lastBasisDigest?: string | null; readonly zeroOutputStreak?: number;
   readonly lastFailureCode?: string | null; readonly eventTrigger?: MaintenanceEventTrigger | null;
   readonly consecutiveIdleRuns?: number; readonly idleRunsToday?: number; readonly runsToday?: number;
   readonly concepts: readonly MaintenanceConceptInput[]; readonly edges: readonly MaintenanceEdgeInput[];
@@ -62,21 +55,10 @@ export type MaintenanceContext = {
   readonly recentSignals: readonly MaintenanceSignalInput[];
   readonly textbookPages?: readonly Pick<MaintenanceTextbookPageInput, 'id' | 'title' | 'excerpt' | 'conceptIds'>[];
 };
-export type SuggestedTextbookPage = {
-  readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly conceptIds: readonly string[];
-  readonly basis: string; readonly sourceIds: readonly string[];
-};
-export type SuggestedMaintenanceEdge = {
-  readonly fromId: string; readonly toId: string; readonly kind: MaintenanceEdgeKind; readonly rationale: string;
-};
-export type SuggestedPrepNote = {
-  readonly title: string; readonly focusConceptIds: readonly string[];
-  readonly summary: string; readonly actionSteps: readonly string[];
-};
-export type SuggestedTextbookUpdate = {
-  readonly pageId: string; readonly conceptIds?: readonly string[];
-  readonly changeSummary: string; readonly rationale: string; readonly suggestedAddition?: string;
-};
+export type SuggestedTextbookPage = { readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly conceptIds: readonly string[]; readonly basis: string; readonly sourceIds: readonly string[] };
+export type SuggestedMaintenanceEdge = { readonly fromId: string; readonly toId: string; readonly kind: MaintenanceEdgeKind; readonly rationale: string };
+export type SuggestedPrepNote = { readonly title: string; readonly focusConceptIds: readonly string[]; readonly summary: string; readonly actionSteps: readonly string[] };
+export type SuggestedTextbookUpdate = { readonly pageId: string; readonly conceptIds?: readonly string[]; readonly changeSummary: string; readonly rationale: string; readonly suggestedAddition?: string };
 export type SuggestedMaintenanceQuestion = {
   readonly conceptId: string; readonly prompt: string; readonly answer: string; readonly explanation: string;
   readonly difficulty?: 'foundation' | 'standard' | 'challenge'; readonly errorStage?: string; readonly rationale: string;
@@ -84,8 +66,7 @@ export type SuggestedMaintenanceQuestion = {
 export type MaintenanceProposal = {
   readonly shouldAct: boolean; readonly rationale: string; readonly suggestedEdges: readonly SuggestedMaintenanceEdge[];
   readonly suggestedPrepNote?: SuggestedPrepNote; readonly suggestedTextbookUpdates?: readonly SuggestedTextbookUpdate[];
-  readonly suggestedTextbookPages?: readonly SuggestedTextbookPage[];
-  readonly suggestedQuestions?: readonly SuggestedMaintenanceQuestion[];
+  readonly suggestedTextbookPages?: readonly SuggestedTextbookPage[]; readonly suggestedQuestions?: readonly SuggestedMaintenanceQuestion[];
 };
 export type PlannedKnowledgeEdgeProposal = {
   readonly commandType: 'content.createKnowledgeEdge'; readonly dedupKey: string;
@@ -100,20 +81,13 @@ export type PlannedKnowledgeEdgeProposal = {
     };
   };
 };
-export type PlannedPrepNote = SuggestedPrepNote & {
-  readonly dedupKey: string; readonly basis: readonly MaintenanceConceptUse[];
-};
+export type PlannedPrepNote = SuggestedPrepNote & { readonly dedupKey: string; readonly basis: readonly MaintenanceConceptUse[] };
 export type PlannedTextbookUpdate = Omit<SuggestedTextbookUpdate, 'conceptIds'> & {
   readonly commandType: 'content.reviseTextbookPage'; readonly dedupKey: string;
   readonly pageUse: MaintenanceConceptUse; readonly basis: readonly MaintenanceConceptUse[];
 };
-export type PlannedTextbookCreation = {
-  readonly dedupKey: string; readonly mode: 'full' | 'cheatsheet'; readonly title: string;
-  readonly conceptIds: readonly string[]; readonly target: TextbookMaintenanceTarget;
-};
-export type PlannedQuestionDraft = SuggestedMaintenanceQuestion & {
-  readonly dedupKey: string; readonly conceptUse: MaintenanceConceptUse;
-};
+export type PlannedTextbookCreation = { readonly dedupKey: string; readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly conceptIds: readonly string[]; readonly target: TextbookMaintenanceTarget };
+export type PlannedQuestionDraft = SuggestedMaintenanceQuestion & { readonly dedupKey: string; readonly conceptUse: MaintenanceConceptUse };
 export type MaintenanceActionPlan = {
   readonly shouldAct: boolean; readonly rationale: string;
   readonly edgeProposals: readonly PlannedKnowledgeEdgeProposal[]; readonly prepNote: PlannedPrepNote | null;
@@ -135,6 +109,11 @@ const SIGNAL_PRIORITY: Readonly<Record<MaintenanceSignalKind, number>> = {
 
 const toBigIntTick = (v: string | bigint | null | undefined): bigint =>
   typeof v === 'bigint' ? (v >= 0n ? v : 0n) : typeof v === 'string' && /^\d+$/.test(v.trim()) ? BigInt(v.trim()) : 0n;
+const maxTickOf = (...values: readonly (string | bigint | null | undefined)[]): bigint => {
+  let out = 0n;
+  for (const v of values) { const t = toBigIntTick(v); if (t > out) out = t; }
+  return out;
+};
 const cap = (v: number | undefined, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback);
 const nonNegInt = (v: number | undefined, fallback = 0) => Math.max(0, Math.floor(Number.isFinite(v) ? v! : fallback));
 const isAssetKind = (fact: { type: string; data: unknown } | undefined, kind: string) =>
@@ -157,18 +136,13 @@ function dedupeStrings(values: readonly string[], maxItems: number, maxLen: numb
 
 function extractTextExcerpt(data: unknown, firstOnly = false): string | undefined {
   const obj = asRecord(data);
-  const direct = firstOnly
-    ? cleanBounded(obj.summary, 600)
-    : cleanBounded(obj.summary, 600) || cleanBounded(obj.excerpt, 600) || cleanBounded(obj.text, 600);
+  const direct = firstOnly ? cleanBounded(obj.summary, 600) : cleanBounded(obj.summary, 600) || cleanBounded(obj.excerpt, 600) || cleanBounded(obj.text, 600);
   if (direct) return direct;
   const parts: string[] = [];
   for (const raw of Array.isArray(obj.blocks) ? obj.blocks : []) {
     const body = asRecord(asRecord(raw).body);
-    const rowsText =
-      !firstOnly && Array.isArray(body.rows)
-        ? body.rows.map(r => (Array.isArray(r) ? r.map(c => cleanBounded(c, 120)).join(' ｜ ') : '')).join('；')
-        : '';
-    const part = cleanBounded(body.text, 600) || (!firstOnly ? cleanBounded(body.latex, 600) || rowsText : '');
+    const rows = !firstOnly && Array.isArray(body.rows) ? body.rows.map(r => (Array.isArray(r) ? r.map(c => cleanBounded(c, 120)).join(' ｜ ') : '')).join('；') : '';
+    const part = cleanBounded(body.text, 600) || (!firstOnly ? cleanBounded(body.latex, 600) || rows : '');
     if (part) {
       if (firstOnly) return part;
       parts.push(part);
@@ -193,10 +167,8 @@ export function extractMaintenanceInputFromFlow(
   const recentSignals: MaintenanceSignalInput[] = [];
   const textbookPages: MaintenanceTextbookPageInput[] = [];
   let maxTick = 0n;
-  const trackTick = (rawTick: string | undefined) => {
-    const t = toBigIntTick(rawTick);
-    if (t > maxTick) maxTick = t;
-  };
+  const trackTick = (rawTick: string | undefined) => { const t = toBigIntTick(rawTick); if (t > maxTick) maxTick = t; };
+  const epochOf = (id: string) => meta.accessEpochs?.get(id);
 
   for (const fact of snap.factsById.values()) {
     const data = asRecord(fact.data);
@@ -221,16 +193,11 @@ export function extractMaintenanceInputFromFlow(
       }
       const title = cleanBounded(data.title, 160);
       const excerpt = extractTextExcerpt(fact.data);
-      const accessEpoch = meta.accessEpochs?.get(fact.id);
+      const pageEpoch = epochOf(fact.id);
       if (title)
         textbookPages.push({
-          id: fact.id,
-          rev: fact.rev,
-          ...(accessEpoch ? { accessEpoch } : {}),
-          title,
-          ...(excerpt ? { excerpt } : {}),
-          conceptIds: [...conceptIds],
-          updatedTick: fact.createdTick,
+          id: fact.id, rev: fact.rev, ...(pageEpoch ? { accessEpoch: pageEpoch } : {}), title,
+          ...(excerpt ? { excerpt } : {}), conceptIds: [...conceptIds], updatedTick: fact.createdTick,
         });
     } else if (isAssetKind(fact, 'concept')) {
       const flow = projectRecordFlow(fact.id, snap);
@@ -242,29 +209,19 @@ export function extractMaintenanceInputFromFlow(
         8,
         48,
       );
-      const accessEpoch = meta.accessEpochs?.get(fact.id);
       const linkedQuestionCount = (snap.neighborsById.get(fact.id) ?? []).filter(e =>
         isAssetKind(snap.factsById.get(e.targetId), 'question'),
       ).length;
+      const conceptEpoch = epochOf(fact.id);
       concepts.push({
-        id: fact.id,
-        rev: fact.rev,
-        ...(accessEpoch ? { accessEpoch } : {}),
-        title: flow.identity.title,
-        ...(summary ? { summary } : {}),
-        masteryLevel: flow.mastery.level,
-        attemptCount: flow.attempts.length,
-        errorStages,
-        linkedQuestionCount,
-        updatedTick: fact.createdTick,
+        id: fact.id, rev: fact.rev, ...(conceptEpoch ? { accessEpoch: conceptEpoch } : {}), title: flow.identity.title,
+        ...(summary ? { summary } : {}), masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
+        errorStages, linkedQuestionCount, updatedTick: fact.createdTick,
       });
       if (flow.graphNeighbors.length === 0) {
         recentSignals.push({
-          id: fact.id,
-          kind: 'concept',
-          title: flow.identity.title,
-          excerpt: summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念',
-          tick: fact.createdTick,
+          id: fact.id, kind: 'concept', title: flow.identity.title,
+          excerpt: summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念', tick: fact.createdTick,
         });
       }
     } else if (fact.type === 'activity.workbookAttempt') {
@@ -278,11 +235,8 @@ export function extractMaintenanceInputFromFlow(
         return result === 'incorrect' || result === 'partial';
       }).length;
       recentSignals.push({
-        id: fact.id,
-        kind: 'attempt',
-        title: paperTitle,
-        excerpt: wrongCount > 0 ? `近期提交作答，发现 ${wrongCount} 道待复盘/错题` : '近期提交作答记录',
-        tick: fact.createdTick,
+        id: fact.id, kind: 'attempt', title: paperTitle,
+        excerpt: wrongCount > 0 ? `近期提交作答，发现 ${wrongCount} 道待复盘/错题` : '近期提交作答记录', tick: fact.createdTick,
       });
     } else if (fact.type === 'companion.memoryAssertion') {
       trackTick(fact.createdTick);
@@ -299,16 +253,11 @@ export function extractMaintenanceInputFromFlow(
   }
 
   return {
-    currentDate: meta.currentDate,
-    nowMs: meta.nowMs,
+    currentDate: meta.currentDate, nowMs: meta.nowMs,
     ...(meta.carePaused !== undefined ? { carePaused: meta.carePaused } : {}),
     ...(meta.lastRunAtMs !== undefined ? { lastRunAtMs: meta.lastRunAtMs } : {}),
     ...(meta.lastRunTick !== undefined ? { lastRunTick: meta.lastRunTick } : {}),
-    latestSignalTick: maxTick.toString(),
-    concepts,
-    edges,
-    recentSignals,
-    textbookPages,
+    latestSignalTick: maxTick.toString(), concepts, edges, recentSignals, textbookPages,
   };
 }
 
@@ -318,12 +267,8 @@ export function textbookMaintenanceTopics(input: MaintenanceBuildInput, goal?: T
   const rank = (c: MaintenanceConceptInput) => Number(c.masteryLevel === 'unknown' || c.masteryLevel === 'fragile');
   return [...input.concepts].sort(
     (l, r) =>
-      rel(r.title) - rel(l.title) ||
-      rank(r) - rank(l) ||
-      r.errorStages.length - l.errorStages.length ||
-      l.attemptCount - r.attemptCount ||
-      (r.linkedQuestionCount ?? 0) - (l.linkedQuestionCount ?? 0) ||
-      l.id.localeCompare(r.id),
+      rel(r.title) - rel(l.title) || rank(r) - rank(l) || r.errorStages.length - l.errorStages.length ||
+      l.attemptCount - r.attemptCount || (r.linkedQuestionCount ?? 0) - (l.linkedQuestionCount ?? 0) || l.id.localeCompare(r.id),
   );
 }
 
@@ -364,12 +309,9 @@ export function chooseTextbookMaintenanceTarget(
     const first = conceptSources[0]!;
     if (concepts[1] || first.independentCount >= 2) {
       return {
-        title: first.concept.title,
-        conceptIds: concepts.slice(0, 2).map(c => c.id),
+        title: first.concept.title, conceptIds: concepts.slice(0, 2).map(c => c.id),
         sourceIds: [...new Set([...first.mistakes, ...first.materials])].slice(0, 6),
-        goalId: goal.id,
-        goalRevision: goal.rev,
-        reason: 'goal',
+        goalId: goal.id, goalRevision: goal.rev, reason: 'goal',
       };
     }
   }
@@ -378,10 +320,7 @@ export function chooseTextbookMaintenanceTarget(
       const evidence = reason === 'mistakes' ? mistakes : materials;
       if (!evidence.some(isNew)) continue;
       return {
-        title: concept.title,
-        conceptIds: [concept.id],
-        sourceIds: evidence.slice(0, 6),
-        reason,
+        title: concept.title, conceptIds: [concept.id], sourceIds: evidence.slice(0, 6), reason,
         ...(goal ? { goalId: goal.id, goalRevision: goal.rev } : {}),
         ...(pageId ? { pageId } : {}),
       };
@@ -400,14 +339,9 @@ export function computeMaintenanceBasisDigest(
       .filter(p => !p.startsWith('@'))
       .sort()
       .join(',');
-  let maxTick = toBigIntTick(input.latestSignalTick);
-  for (const s of input.recentSignals) {
-    const t = toBigIntTick(s.tick);
-    if (t > maxTick) maxTick = t;
-  }
+  const maxTick = maxTickOf(input.latestSignalTick, ...input.recentSignals.map(s => s.tick));
   const canonical = `g:${goalPart}|c:${partOf(input.concepts)}|p:${partOf(input.textbookPages ?? [])}|t:${maxTick}`;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
   for (let i = 0; i < canonical.length; i++) {
     const code = canonical.charCodeAt(i);
     h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
@@ -448,14 +382,11 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   }
   const allConcepts = [...conceptMap.values()];
   if (!allConcepts.length) return null;
-
   const degree = new Map<string, number>();
   const validEdges: MaintenanceEdgeInput[] = [];
   const seenEdges = new Set<string>();
   for (const raw of input.edges) {
-    const fromId = cleanBounded(raw.fromId, 128),
-      toId = cleanBounded(raw.toId, 128),
-      kind = cleanBounded(raw.kind, 64);
+    const fromId = cleanBounded(raw.fromId, 128), toId = cleanBounded(raw.toId, 128), kind = cleanBounded(raw.kind, 64);
     const sig = `${fromId}\0${toId}\0${kind}`;
     if (!fromId || !toId || fromId === toId || !kind || !conceptMap.has(fromId) || !conceptMap.has(toId) || seenEdges.has(sig)) continue;
     seenEdges.add(sig);
@@ -464,9 +395,7 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
     degree.set(toId, (degree.get(toId) ?? 0) + 1);
   }
 
-  let isolatedCount = 0,
-    weakOrErrorCount = 0,
-    missingQuestionCount = 0;
+  let isolatedCount = 0, weakOrErrorCount = 0, missingQuestionCount = 0;
   for (const c of allConcepts) {
     if ((degree.get(c.id) ?? 0) === 0) isolatedCount += 1;
     const weak = c.masteryLevel === 'fragile' || c.errorStages.length > 0;
@@ -495,11 +424,7 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   const elapsedMs = input.lastRunAtMs == null ? Number.POSITIVE_INFINITY : Math.max(0, input.nowMs - input.lastRunAtMs);
 
   const lastRunTick = toBigIntTick(input.lastRunTick);
-  let latestSignalTick = toBigIntTick(input.latestSignalTick);
-  for (const s of input.recentSignals) {
-    const t = toBigIntTick(s.tick);
-    if (t > latestSignalTick) latestSignalTick = t;
-  }
+  const latestSignalTick = maxTickOf(input.latestSignalTick, ...input.recentSignals.map(s => s.tick));
   const hasNewHighSignal =
     latestSignalTick > lastRunTick &&
     (input.recentSignals.some(s => s.tick === undefined || toBigIntTick(s.tick) > lastRunTick) ||
@@ -762,4 +687,48 @@ export function planMaintenanceActions(
 
   const shouldAct = edgeProposals.length > 0 || prepNote !== null || textbookUpdates.length > 0 || textbookCreations.length > 0 || questionDrafts.length > 0;
   return { shouldAct, rationale, edgeProposals, prepNote, textbookUpdates, textbookCreations, questionDrafts, rejectedCount };
+}
+
+export const YELLOW_PROPOSAL_TTL_MS = 14 * 86_400_000;
+export const YELLOW_EXPANDED_LIMIT = 1;
+export type YellowProposalInput = {
+  readonly id: string; readonly title?: string; readonly priority?: number;
+  readonly createdAtMs?: number | null; readonly kind?: string;
+};
+export type YellowProposalGuardState = {
+  readonly nowMs: number; readonly suppressDiffs?: boolean; readonly campaignPhase?: string; readonly carePaused?: boolean;
+};
+export type YellowProposalBudget<T extends YellowProposalInput = YellowProposalInput> = {
+  readonly expanded: readonly T[]; readonly dots: readonly T[]; readonly expired: readonly T[]; readonly suppressed: boolean;
+};
+const yellowAgeMs = (createdAtMs: number | null | undefined, nowMs: number): number => {
+  if (typeof createdAtMs !== 'number' || !Number.isFinite(createdAtMs) || createdAtMs < 0) return 0;
+  return Math.max(0, nowMs - createdAtMs);
+};
+export function budgetYellowProposals<T extends YellowProposalInput>(
+  proposals: readonly T[],
+  guardState: YellowProposalGuardState,
+): YellowProposalBudget<T> {
+  const silent = guardState.suppressDiffs === true || guardState.carePaused === true || guardState.campaignPhase === 'shield';
+  if (silent) return { expanded: [], dots: [], expired: [], suppressed: true };
+  const nowMs = Number.isFinite(guardState.nowMs) ? guardState.nowMs : 0;
+  const fresh: T[] = [];
+  const expired: T[] = [];
+  for (const proposal of proposals) {
+    if (!proposal || !proposal.id) continue;
+    if (yellowAgeMs(proposal.createdAtMs, nowMs) > YELLOW_PROPOSAL_TTL_MS) expired.push(proposal);
+    else fresh.push(proposal);
+  }
+  const ranked = [...fresh].sort(
+    (a, b) =>
+      (b.priority ?? 0) - (a.priority ?? 0) ||
+      yellowAgeMs(a.createdAtMs, nowMs) - yellowAgeMs(b.createdAtMs, nowMs) ||
+      a.id.localeCompare(b.id),
+  );
+  return {
+    expanded: ranked.slice(0, YELLOW_EXPANDED_LIMIT),
+    dots: ranked.slice(YELLOW_EXPANDED_LIMIT),
+    expired,
+    suppressed: false,
+  };
 }

@@ -3,7 +3,7 @@ import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-f
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
 import { buildConceptAuthoringContext } from '../learner/authoring-context.ts';
 import {
-  buildMaintenanceContext, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
+  buildMaintenanceContext, budgetYellowProposals, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
   isMaintenanceCircuitOpen, planMaintenanceActions,
   type MaintenanceBuildInput, type MaintenanceConceptInput,
 } from './maintenance-policy.ts';
@@ -126,5 +126,68 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     expect(buildMaintenanceContext(baseInput({ lastRunAtMs: NOW - 12 * 60_000, textbookTarget: target, lastBasisDigest: digest, zeroOutputStreak: 1, lastFailureCode: 'model_failed' }))?.trigger).toBe('empty_textbook_bootstrap');
     expect(buildMaintenanceContext(baseInput({ runsToday: 6 }))).toBeNull();
     expect(buildMaintenanceContext(baseInput({ runsToday: 6 }), { force: true })?.trigger).toBe('idle_cruise');
+  });
+});
+
+describe('modules/plan budgetYellowProposals (MAN-113 Horvitz 注意力预算硬顶)', () => {
+  it('keeps at most one proposal expanded, ranks by priority then recency then id, and parks the rest as dots', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z');
+    const mk = (id: string, createdAtMs: number, priority = 0) => ({ id, title: `提议-${id}`, createdAtMs, priority });
+    const out = budgetYellowProposals(
+      [mk('p-low', nowMs - 60_000, 1), mk('p-high', nowMs - 120_000, 9), mk('p-mid', nowMs - 30_000, 5), mk('p-mid-older', nowMs - 90_000, 5)],
+      { nowMs },
+    );
+    expect(out.suppressed).toBe(false);
+    expect(out.expanded.length).toBeLessThanOrEqual(1);
+    expect(out.expanded.map(p => p.id)).toEqual(['p-high']);
+    expect(out.dots.map(p => p.id)).toEqual(['p-mid', 'p-mid-older', 'p-low']);
+    expect(out.expanded.length + out.dots.length).toBe(4);
+  });
+
+  it('goes fully silent during shield phase, carePaused or suppressDiffs without surfacing even dots or expired entries', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z');
+    const proposals = [{ id: 'p-1', createdAtMs: nowMs - 1000 }, { id: 'p-old', createdAtMs: nowMs - 20 * 86_400_000 }];
+    for (const guard of [
+      { nowMs, campaignPhase: 'shield' },
+      { nowMs, carePaused: true },
+      { nowMs, suppressDiffs: true },
+    ]) {
+      const out = budgetYellowProposals(proposals, guard);
+      expect([out.expanded, out.dots, out.expired]).toEqual([[], [], []]);
+      expect(out.suppressed).toBe(true);
+    }
+    expect(budgetYellowProposals(proposals, { nowMs, campaignPhase: 'converge' }).suppressed).toBe(false);
+    expect(budgetYellowProposals(proposals, { nowMs, campaignPhase: 'shield', suppressDiffs: false }).expanded).toEqual([]);
+  });
+
+  it('expires low-priority unattended proposals after exactly 14 days and treats unknown timestamps as fresh', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z');
+    const exact = nowMs - 14 * 86_400_000;
+    const out = budgetYellowProposals(
+      [
+        { id: 'p-boundary-alive', createdAtMs: exact },
+        { id: 'p-expired', createdAtMs: exact - 1 },
+        { id: 'p-ancient', createdAtMs: 0 },
+        { id: 'p-unknown' },
+        { id: 'p-nan', createdAtMs: Number.NaN },
+        { id: 'p-future', createdAtMs: nowMs + 86_400_000 },
+      ],
+      { nowMs },
+    );
+    expect(out.expired.map(p => p.id).sort()).toEqual(['p-ancient', 'p-expired']);
+    expect([...out.expanded, ...out.dots].map(p => p.id).sort()).toEqual(['p-boundary-alive', 'p-future', 'p-nan', 'p-unknown'].sort());
+    expect(out.expired.some(p => p.id === 'p-boundary-alive')).toBe(false);
+  });
+
+  it('returns an empty calm result for empty input and ignores entries without an id', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z');
+    const empty = budgetYellowProposals([], { nowMs });
+    expect([empty.expanded, empty.dots, empty.expired, empty.suppressed]).toEqual([[], [], [], false]);
+    const mixed = budgetYellowProposals(
+      [{ id: '', createdAtMs: nowMs }, { id: 'p-real', createdAtMs: nowMs - 1000 } as const],
+      { nowMs },
+    );
+    expect(mixed.expanded.map(p => p.id)).toEqual(['p-real']);
+    expect(mixed.dots).toEqual([]);
   });
 });
