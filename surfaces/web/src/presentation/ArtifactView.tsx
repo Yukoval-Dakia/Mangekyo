@@ -15,6 +15,7 @@ import type { editorDrafts } from './editor-draft.ts';
 import { CurveFigure, SceneFigure, type Reading } from './graphics.tsx';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
 import { MicroCanvasFrame } from './MicroCanvasFrame.tsx';
+import { pageDocState, PageDocStateProvider, usePageDocScope } from './page-doc-state.ts';
 import { isPresetActive } from './native-kit-layout.ts';
 import {
   AnnotatedTextNodeV2Renderer, ChecklistNodeV2Renderer, CompareTableNodeV2Renderer, GraphNodeV2Renderer,
@@ -36,6 +37,7 @@ export interface ArtifactViewProps {
   onBridgeSubmit?: ((capturePayload: Readonly<Record<string, unknown>>) => void) | undefined;
   onPivotAction?: ((action: PivotActionsNodeV2['actions'][number]) => void) | undefined;
   calcSnapshots?: Readonly<Record<string, unknown>> | undefined; readOnly?: boolean | undefined;
+  docScopeId?: string | undefined;
 }
 
 type MountedProps = Omit<ArtifactViewProps, 'mount'> & { mount: ArtifactMount };
@@ -153,8 +155,11 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   const {
     mount, hostState, view, onAction, onRangeChange, hideTitle, resolveAsset: resolve, alternative,
     saved, unavailable, drafts, calcBindings, calcVerification, sessionId, bridgeState,
-    onBridgeStateChange, onBridgeSubmit, onPivotAction, calcSnapshots, readOnly,
+    onBridgeStateChange, onBridgeSubmit, onPivotAction, calcSnapshots, readOnly, docScopeId,
   } = props;
+  const inheritedScope = usePageDocScope();
+  const symScopeId = docScopeId ?? inheritedScope?.scopeId ?? mount.mountId;
+  const symStore = inheritedScope?.store ?? pageDocState;
 
   const locks = operationLocks(view, mount, hostState);
   for (const [id, reason] of Object.entries(unavailable ?? {})) locks.set(id, reason);
@@ -504,10 +509,12 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   const visibleSections = isTabbed ? view.sections.filter(s => s.id === activeTabId) : view.sections;
 
   return (
+    <PageDocStateProvider scopeId={symScopeId} store={symStore}>
     <article
       className={isCanvasOnly ? 'av-sheet av-sheet--canvas-only' : 'av-sheet'}
       data-version={view.version}
       data-section-layout={sectionLayout}
+      data-sym-scope={symScopeId}
     >
       {!hideTitle && <h2 className={isCanvasOnly ? 'av-canvas-only-title' : undefined}><MathText text={view.title} /></h2>}
       {view.version === 2 && view.presets && view.presets.length > 0 && (
@@ -586,5 +593,6 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
       )}
       {(calcBindings?.length || calcVerification) && <CalcBindingStrip bindings={calcBindings} verification={calcVerification} />}
     </article>
+    </PageDocStateProvider>
   );
 }

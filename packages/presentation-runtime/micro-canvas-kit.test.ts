@@ -9,6 +9,8 @@ describe('micro-canvas-kit', () => {
     expect(MICRO_CANVAS_KIT_CSS).toContain('.mk-stepper');
     expect(MICRO_CANVAS_KIT_CSS).toContain('.mk-carousel');
     expect(MICRO_CANVAS_KIT_CSS).toContain('.mk-kpi-strip');
+    expect(MICRO_CANVAS_KIT_CSS).toContain('.mk-draggable');
+    expect(MICRO_CANVAS_KIT_CSS).toContain('[data-sym]');
     expect(MICRO_CANVAS_KIT_CSS).toContain('math[display="block"]');
     expect(hasForbiddenCanvasCode(MICRO_CANVAS_KIT_CSS)).toBe(false);
   });
@@ -16,7 +18,11 @@ describe('micro-canvas-kit', () => {
   it('documents neutral GenUI capabilities and security boundaries without external URLs', () => {
     expect(GENUI_CAPABILITY_REFERENCE).toContain('InteractiveArtifactV2');
     expect(GENUI_CAPABILITY_REFERENCE).toContain('micro_canvas');
-    expect(GENUI_CAPABILITY_REFERENCE).toContain('window.MangekyoCanvas');
+    expect(GENUI_CAPABILITY_REFERENCE).toContain('window.MangekyoCanvas.drag');
+    expect(GENUI_CAPABILITY_REFERENCE).toContain('data-sym');
+    expect(GENUI_CAPABILITY_REFERENCE).toContain('highlightSym');
+    expect(GENUI_CAPABILITY_REFERENCE).toContain('syncSymValue');
+    expect(GENUI_CAPABILITY_REFERENCE).toContain('>3');
     expect(GENUI_CAPABILITY_REFERENCE).toContain('assessment_contract');
     expect(GENUI_CAPABILITY_REFERENCE).not.toMatch(/https?:\/\//i);
   });
@@ -244,5 +250,244 @@ describe('micro-canvas-kit', () => {
     kit.hydrateAuto(autoRoot);
     expect(posted.length).toBeGreaterThanOrEqual(3);
     expect(heightSynced).toBeGreaterThan(0);
+  });
+
+  it('supports MangekyoCanvas.drag SVG viewBox mapping, 1D/2D constraints, magnetic snap, pointer capture, and data-sym sync', () => {
+    const state: Record<string, unknown> = {};
+    const bridgePatches: Array<Record<string, unknown>> = [];
+    const windowListeners = new Map<string, Array<(ev: unknown) => void>>();
+
+    class SvgFakeEl {
+      nodeType = 1;
+      nodeName: string;
+      attrs = new Map<string, string>();
+      dataset: Record<string, string> = {};
+      style: Record<string, string> = {};
+      childNodes: SvgFakeEl[] = [];
+      listeners = new Map<string, Array<(ev: unknown) => void>>();
+      parentNode: SvgFakeEl | null = null;
+      ownerSVGElement: SvgFakeEl | null = null;
+      textContent = '';
+      captured: number[] = [];
+      released: number[] = [];
+      rect = { left: 10, top: 20, width: 400, height: 200 };
+      ctmScale: { sx: number; sy: number; ox: number; oy: number } | null = null;
+      classList = {
+        set: new Set<string>(),
+        toggle(cls: string, on?: boolean) {
+          if (on === undefined) {
+            if (this.set.has(cls)) this.set.delete(cls);
+            else this.set.add(cls);
+          } else if (on) this.set.add(cls);
+          else this.set.delete(cls);
+        },
+        add(cls: string) { this.set.add(cls); },
+        remove(cls: string) { this.set.delete(cls); },
+        contains(cls: string) { return this.set.has(cls); },
+      };
+      constructor(tag: string) { this.nodeName = tag; }
+      setAttribute(k: string, v: string) { this.attrs.set(k, v); }
+      getAttribute(k: string) { return this.attrs.get(k) ?? null; }
+      removeAttribute(k: string) { this.attrs.delete(k); }
+      hasAttribute(k: string) { return this.attrs.has(k); }
+      appendChild(child: SvgFakeEl) {
+        child.parentNode = this;
+        if (this.nodeName.toLowerCase() === 'svg') child.ownerSVGElement = this;
+        else if (this.ownerSVGElement) child.ownerSVGElement = this.ownerSVGElement;
+        this.childNodes.push(child);
+        return child;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      emit(type: string, ev: Record<string, unknown>) {
+        for (const fn of [...(this.listeners.get(type) ?? [])]) fn(ev);
+      }
+      setPointerCapture(id: number) { this.captured.push(id); }
+      releasePointerCapture(id: number) { this.released.push(id); }
+      getBoundingClientRect() { return this.rect; }
+      getScreenCTM() {
+        if (!this.ctmScale) return null;
+        const { sx, sy, ox, oy } = this.ctmScale;
+        return {
+          inverse: () => ({ sx, sy, ox, oy }),
+        };
+      }
+      createSVGPoint() {
+        return {
+          x: 0,
+          y: 0,
+          matrixTransform(inv: { sx: number; sy: number; ox: number; oy: number }) {
+            return { x: (this.x - inv.ox) / inv.sx, y: (this.y - inv.oy) / inv.sy };
+          },
+        };
+      }
+      querySelectorAll(sel: string): SvgFakeEl[] {
+        const all: SvgFakeEl[] = [];
+        const walk = (node: SvgFakeEl) => {
+          for (const c of node.childNodes) {
+            if (
+              (sel === '[data-sym]' && c.hasAttribute('data-sym')) ||
+              (sel === '[data-sym-value]' && c.hasAttribute('data-sym-value'))
+            ) all.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return all;
+      }
+    }
+
+    const mcRoot = new SvgFakeEl('div');
+    const fakeDoc = {
+      createElement: (tag: string) => new SvgFakeEl(tag),
+      createElementNS: (_ns: string, tag: string) => new SvgFakeEl(tag),
+      createTextNode: (text: string) => Object.assign(new SvgFakeEl('#text'), { nodeType: 3, textContent: text }),
+      getElementById: (id: string) => (id === 'mc-root' ? mcRoot : null),
+      body: mcRoot,
+    };
+    const fakeWindow: Record<string, unknown> = {
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(fn);
+        windowListeners.set(type, list);
+      },
+      MangekyoBridge: {
+        setState: (patch: Record<string, unknown>) => {
+          Object.assign(state, patch);
+          bridgePatches.push(patch);
+        },
+      },
+    };
+
+    const runner = new Function('window', 'document', 'post', 'syncHeight', 'mathTargets', 'state', MICRO_CANVAS_KIT_SCRIPT);
+    runner(fakeWindow, fakeDoc, () => {}, () => {}, {}, state);
+
+    const kit = fakeWindow.MangekyoCanvas as {
+      drag: (el: SvgFakeEl, opts?: Record<string, unknown>) => { getPoint: () => { x: number; y: number }; destroy: () => void };
+      highlightSym: (key: string | null) => void;
+      syncSymValue: (key: string, text: string | number) => void;
+      hydrateAuto: (root?: SvgFakeEl) => void;
+    };
+
+    // 1. 1D axis:'x' + bounds + magnetic snap + viewBox fallback mapping (rect 400x200 -> viewBox 0 0 200 100 => scale 2)
+    const svg1 = new SvgFakeEl('svg');
+    svg1.setAttribute('viewBox', '0 0 200 100');
+    svg1.rect = { left: 10, top: 20, width: 400, height: 200 };
+    const handle1 = new SvgFakeEl('circle');
+    handle1.setAttribute('cx', '40');
+    handle1.setAttribute('cy', '50');
+    handle1.setAttribute('data-sym', 'theta');
+    const readout = new SvgFakeEl('span');
+    readout.setAttribute('data-sym-value', 'regime');
+    svg1.appendChild(handle1);
+    mcRoot.appendChild(svg1);
+    mcRoot.appendChild(readout);
+
+    const dragged: Array<{ x: number; y: number; snapped: unknown; pointerType: string }> = [];
+    const snappedEvents: Array<{ label?: string | undefined; x: number }> = [];
+    const ended: Array<{ x: number; y: number }> = [];
+
+    const drag1 = kit.drag(handle1, {
+      axis: 'x',
+      bounds: { minX: 20, maxX: 180 },
+      snap: [{ x: 100, label: '45°', threshold: 6 }, { x: 180, label: '90°', threshold: 6 }],
+      onDrag: (pt: { x: number; y: number }, info: { snapped: unknown; pointerType: string }) =>
+        dragged.push({ x: pt.x, y: pt.y, snapped: info.snapped, pointerType: info.pointerType }),
+      onSnap: (s: { label?: string }, pt: { x: number }) => snappedEvents.push({ label: s.label, x: pt.x }),
+      onEnd: (pt: { x: number; y: number }) => ended.push(pt),
+    });
+
+    expect(handle1.classList.contains('mk-draggable')).toBe(true);
+    expect(handle1.style.touchAction).toBe('none');
+
+    // Secondary mouse button must be ignored
+    handle1.emit('pointerdown', { pointerId: 1, pointerType: 'mouse', button: 2, clientX: 90, clientY: 120 });
+    expect(handle1.captured).toEqual([]);
+
+    // Apple Pencil / pen pointerdown at viewBox x=40 (clientX = 10 + 40*2 = 90)
+    handle1.emit('pointerdown', { pointerId: 7, pointerType: 'pen', button: 0, clientX: 90, clientY: 120 });
+    expect(handle1.captured).toEqual([7]);
+    expect(handle1.classList.contains('is-dragging')).toBe(true);
+    expect(bridgePatches).toContainEqual({ __symActive: 'theta' });
+    expect(handle1.getAttribute('data-sym-active')).toBe('true');
+
+    // Different pointerId move must be ignored
+    handle1.emit('pointermove', { pointerId: 99, pointerType: 'touch', clientX: 200, clientY: 120 });
+    expect(dragged).toHaveLength(0);
+
+    // Drag near 45° snap (viewBox x=97 -> clientX = 10 + 97*2 = 204; clientY varies wildly but axis:'x' locks y=50)
+    handle1.emit('pointermove', { pointerId: 7, pointerType: 'pen', clientX: 204, clientY: 180 });
+    expect(dragged[0]).toMatchObject({ x: 100, y: 50, pointerType: 'pen' });
+    expect(snappedEvents).toEqual([{ label: '45°', x: 100 }]);
+    expect(handle1.getAttribute('data-snapped')).toBe('true');
+    expect(handle1.getAttribute('data-snap-label')).toBe('45°');
+
+    // Moving slightly within the same snap does not duplicate onSnap
+    handle1.emit('pointermove', { pointerId: 7, pointerType: 'pen', clientX: 206, clientY: 180 });
+    expect(snappedEvents).toHaveLength(1);
+
+    // Drag beyond bounds minX=20 (viewBox x=-10 -> clientX = -10)
+    handle1.emit('pointermove', { pointerId: 7, pointerType: 'pen', clientX: -10, clientY: 120 });
+    expect(dragged[2]).toMatchObject({ x: 20, y: 50, snapped: null });
+    expect(handle1.getAttribute('data-snapped')).toBeNull();
+
+    // Pointerup releases capture, clears dragging + sym highlight
+    handle1.emit('pointerup', { pointerId: 7, pointerType: 'pen', clientX: -10, clientY: 120 });
+    expect(handle1.released).toEqual([7]);
+    expect(handle1.classList.contains('is-dragging')).toBe(false);
+    expect(ended).toEqual([{ x: 20, y: 50 }]);
+    expect(bridgePatches[bridgePatches.length - 1]).toEqual({ __symActive: null });
+    expect(drag1.getPoint()).toEqual({ x: 20, y: 50 });
+
+    // Destroy detaches listeners
+    drag1.destroy();
+    handle1.emit('pointerdown', { pointerId: 8, pointerType: 'mouse', button: 0, clientX: 150, clientY: 120 });
+    expect(handle1.captured).toEqual([7]);
+
+    // 2. 2D custom constrain(pt) (unit circle radius=100) + getScreenCTM mapping + 2D snap
+    const svg2 = new SvgFakeEl('svg');
+    svg2.ctmScale = { sx: 2, sy: 2, ox: 50, oy: 40 };
+    const handle2 = new SvgFakeEl('circle');
+    handle2.setAttribute('cx', '100');
+    handle2.setAttribute('cy', '0');
+    svg2.appendChild(handle2);
+    const arcPts: Array<{ x: number; y: number }> = [];
+    kit.drag(handle2, {
+      constrain: (pt: { x: number; y: number }) => {
+        const r = Math.hypot(pt.x, pt.y) || 1;
+        return { x: (pt.x / r) * 100, y: (pt.y / r) * 100 };
+      },
+      snap: [{ x: 0, y: 100, label: '90°', threshold: 8 }],
+      onDrag: (pt: { x: number; y: number }) => arcPts.push(pt),
+    });
+    // CTM maps clientX = 50 + 2*x, clientY = 40 + 2*y
+    handle2.emit('pointerdown', { pointerId: 3, pointerType: 'touch', clientX: 250, clientY: 40 });
+    // Move to raw (4, 150) -> normalized to radius 100 (~2.66, 99.96) -> within threshold 8 of (0, 100)!
+    handle2.emit('pointermove', { pointerId: 3, pointerType: 'touch', clientX: 58, clientY: 340 });
+    expect(arcPts[0]).toEqual({ x: 0, y: 100 });
+    handle2.emit('pointercancel', { pointerId: 3, pointerType: 'touch' });
+    expect(handle2.released).toEqual([3]);
+
+    // 3. syncSymValue & echo-free incoming mangekyo:state
+    kit.syncSymValue('regime', '临界静止');
+    expect(readout.textContent).toBe('临界静止');
+    expect(bridgePatches[bridgePatches.length - 1]).toEqual({ __symValues: { regime: '临界静止' } });
+
+    const patchCountBefore = bridgePatches.length;
+    for (const fn of windowListeners.get('mangekyo:state') ?? []) {
+      fn({ detail: { __symActive: 'theta', __symValues: { regime: '已滑动' } } });
+    }
+    expect(handle1.getAttribute('data-sym-active')).toBe('true');
+    expect(readout.textContent).toBe('已滑动');
+    expect(bridgePatches.length).toBe(patchCountBefore);
   });
 });

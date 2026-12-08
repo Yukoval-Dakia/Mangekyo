@@ -14,6 +14,8 @@
     "./streaming": "./streaming.ts",
     "./interleave": "./interleave.ts",
     "./inline-citations": "./inline-citations.ts",
-    "./micro-canvas-kit": "./micro-canvas-kit.ts"
+    "./micro-canvas-kit": "./micro-canvas-kit.ts",
+    "./math-expr": "./math-expr.ts",
+    "./page-doc-state": "./page-doc-state.ts"
   }
 }
