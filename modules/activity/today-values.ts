@@ -124,7 +124,9 @@ export async function collectPendingCorrectionSources(
       seen.add(evidenceRef);
       items.push({
         itemId, outcome, source, evidenceRef,
-        corrected: corrections.some(r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact)),
+        corrected: corrections.some(
+          r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact) && r.verdict !== 'incorrect',
+        ),
       });
     };
     const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);

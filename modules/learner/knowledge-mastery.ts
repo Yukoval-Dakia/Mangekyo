@@ -1,7 +1,7 @@
 import type { CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScore } from './evidence-refs.ts';
 import {
-  classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, toConceptMasteryStatus,
+  classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, summarizeCorrectionMastery, toConceptMasteryStatus,
   type ConceptMasteryStatus,
 } from './views/mastery.ts';
 
@@ -10,53 +10,35 @@ export type { ConceptMasteryStatus } from './views/mastery.ts';
 export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 
 export type ConceptMasteryView = {
-  readonly status: ConceptMasteryStatus;
-  readonly retrievability: number | null;
-  readonly independentCount: number;
+  readonly status: ConceptMasteryStatus; readonly retrievability: number | null; readonly independentCount: number;
+  readonly correctionCount?: number; readonly lastCorrectionAt?: string;
   readonly basisRefs: readonly ConceptMasteryBasisRef[];
   readonly reason?: 'no-independent-evidence' | 'incomplete-coverage' | 'unavailable';
 };
 
 export type ConceptAttemptEvidence = {
-  readonly conceptId: FactId;
-  readonly submission: ConceptMasteryBasisRef;
-  readonly questionId: FactId;
-  readonly itemId?: string;
-  readonly occurredAt: string;
-  readonly recordedTick: Tick;
-  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
-  readonly scoreNorm?: number;
-  readonly exposure: 'independent' | 'exposed' | 'unknown';
-  readonly basisRefs: readonly ConceptMasteryBasisRef[];
-  readonly criteria?: readonly CriterionObservationV2[];
+  readonly conceptId: FactId; readonly submission: ConceptMasteryBasisRef; readonly questionId: FactId;
+  readonly itemId?: string; readonly occurredAt: string; readonly recordedTick: Tick;
+  readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown'; readonly scoreNorm?: number;
+  readonly exposure: 'independent' | 'exposed' | 'unknown'; readonly evidenceKind?: 'attempt' | 'correction';
+  readonly basisRefs: readonly ConceptMasteryBasisRef[]; readonly criteria?: readonly CriterionObservationV2[];
 };
 
 export type ConceptForecastSignal = {
-  readonly conceptId: FactId;
-  readonly effectiveTick: Tick;
-  readonly observedThrough: Tick;
-  readonly probability: number;
-  readonly crossingAt?: string;
-  readonly basisRefs: readonly ConceptMasteryBasisRef[];
+  readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
+  readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
 };
 
 export type BatchConceptMasteryInput = {
-  readonly asOf: string;
-  readonly conceptIds: readonly FactId[];
-  readonly attempts: readonly ConceptAttemptEvidence[];
+  readonly asOf: string; readonly conceptIds: readonly FactId[]; readonly attempts: readonly ConceptAttemptEvidence[];
   readonly forecasts?: readonly ConceptForecastSignal[];
-  readonly incompleteConceptIds?: ReadonlySet<string>;
-  readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
+  readonly incompleteConceptIds?: ReadonlySet<string>; readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
 };
 
 export type CalibrationInputRecord = {
-  readonly id: string;
-  readonly key: string;
-  readonly forecastId: string;
-  readonly itemId: string;
+  readonly id: string; readonly key: string; readonly forecastId: string; readonly itemId: string;
   readonly status: 'contaminated' | 'awaiting-independent' | 'observed' | 'matched' | 'missed';
-  readonly effectiveTick: Tick;
-  readonly method: { readonly id: string; readonly version: string };
+  readonly effectiveTick: Tick; readonly method: { readonly id: string; readonly version: string };
   readonly window: { readonly requestedAt: string; readonly through: string };
   readonly observation: { readonly result: 'correct' | 'incorrect' | 'unknown'; readonly exposure: 'independent' | 'exposed' | 'unknown' };
   readonly href: string;
@@ -64,16 +46,12 @@ export type CalibrationInputRecord = {
 
 export type CalibrationRecord = Omit<CalibrationInputRecord, 'observation'> & {
   readonly outcome: 'confirmed' | 'missed' | 'contaminated' | 'awaiting-independent' | 'observed';
-  readonly observedResult: 'correct' | 'incorrect' | 'unknown';
-  readonly exposure: 'independent' | 'exposed' | 'unknown';
+  readonly observedResult: 'correct' | 'incorrect' | 'unknown'; readonly exposure: 'independent' | 'exposed' | 'unknown';
 };
 
 export type CalibrationSummary = {
-  readonly status: 'available' | 'unknown';
-  readonly totalReconciliations: number;
-  readonly confirmed: number;
-  readonly missed: number;
-  readonly recent: readonly CalibrationRecord[];
+  readonly status: 'available' | 'unknown'; readonly totalReconciliations: number;
+  readonly confirmed: number; readonly missed: number; readonly recent: readonly CalibrationRecord[];
 };
 
 const OUTCOME_SEVERITY: Readonly<Record<ConceptAttemptEvidence['outcome'], number>> = { unknown: 0, correct: 1, partial: 2, incorrect: 3 };
@@ -159,17 +137,34 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
         return diff === 0n ? 0 : diff > 0n ? 1 : -1;
       })[0];
 
-    const basisRefs = dedupeRefs([...independent.flatMap(e => [e.submission, ...e.basisRefs]), ...(usableForecast?.basisRefs ?? [])]);
+    const corrections = allAttempts.filter(
+      a => a.evidenceKind === 'correction' || a.submission.type === 'activity.workbookCorrection',
+    );
+    const basisRefs = dedupeRefs([
+      ...independent.flatMap(e => [e.submission, ...e.basisRefs]),
+      ...corrections.map(c => c.submission),
+      ...(usableForecast?.basisRefs ?? []),
+    ]);
     const retrievability = usableForecast ? Number(usableForecast.probability.toFixed(4)) : null;
+    const hasMisconception = Boolean(input.activeMisconceptionConceptIds?.has(conceptId));
     const canonical = classifyMasteryState({
-      isWeak: eventKcIsWeak(latest, conceptId, MASTERY_CROSSING_PROBABILITY) || Boolean(input.activeMisconceptionConceptIds?.has(conceptId)),
+      isWeak: eventKcIsWeak(latest, conceptId, MASTERY_CROSSING_PROBABILITY) || hasMisconception,
       retrievability: usableForecast?.probability ?? null,
       crossingAt: usableForecast?.crossingAt,
       nowMs: now,
       elapsedDays: Math.max(0, (now - Date.parse(latest.occurredAt)) / DAY_MS),
       quality: latest.outcome === 'partial' ? eventKcPartialScore(latest, conceptId) : 1,
     });
-    result.set(conceptId, { status: toConceptMasteryStatus(canonical), retrievability, independentCount: independent.length, basisRefs });
+    const corrected = summarizeCorrectionMastery({
+      baseStatus: toConceptMasteryStatus(canonical), latestIndependentAt: latest.occurredAt,
+      hasActiveMisconception: hasMisconception, corrections, asOfMs: now,
+    });
+    result.set(conceptId, {
+      status: corrected.status, retrievability, independentCount: independent.length,
+      ...(corrected.correctionCount > 0 ? { correctionCount: corrected.correctionCount } : {}),
+      ...(corrected.lastCorrectionAt ? { lastCorrectionAt: corrected.lastCorrectionAt } : {}),
+      basisRefs,
+    });
   }
   return result;
 }
@@ -196,13 +191,9 @@ export function projectCalibrationSummary(reconciliations: readonly CalibrationI
 
 export function extractConceptForecastSignals(
   forecasts: readonly {
-    readonly effectiveTick: Tick;
-    readonly observedThrough: Tick;
-    readonly probability: number;
-    readonly crossingAt?: string;
-    readonly kcId?: string;
-    readonly paperQuestionIds: readonly string[];
-    readonly basisRefs: readonly ConceptMasteryBasisRef[];
+    readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
+    readonly crossingAt?: string; readonly kcId?: string;
+    readonly paperQuestionIds: readonly string[]; readonly basisRefs: readonly ConceptMasteryBasisRef[];
   }[],
   conceptIdSet: ReadonlySet<string>,
   conceptsByQuestion: ReadonlyMap<string, readonly FactId[]>,
@@ -210,19 +201,12 @@ export function extractConceptForecastSignals(
   const signals: ConceptForecastSignal[] = [];
   for (const row of forecasts) {
     const targets = new Set<FactId>();
-    if (row.kcId) {
-      if (conceptIdSet.has(row.kcId)) targets.add(row.kcId as FactId);
-    } else {
-      for (const qid of row.paperQuestionIds) for (const cid of conceptsByQuestion.get(qid) ?? []) targets.add(cid);
-    }
+    if (row.kcId) { if (conceptIdSet.has(row.kcId)) targets.add(row.kcId as FactId); }
+    else for (const qid of row.paperQuestionIds) for (const cid of conceptsByQuestion.get(qid) ?? []) targets.add(cid);
     for (const conceptId of targets) {
       signals.push({
-        conceptId,
-        effectiveTick: row.effectiveTick,
-        observedThrough: row.observedThrough,
-        probability: row.probability,
-        ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}),
-        basisRefs: row.basisRefs,
+        conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
+        probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
       });
     }
   }

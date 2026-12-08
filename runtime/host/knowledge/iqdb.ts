@@ -114,21 +114,32 @@ const paperHref = (id: string) => `/papers/${encodeURIComponent(id)}`;
 const jsonText = (v: unknown): string | undefined =>
   v == null ? undefined : typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : JSON.stringify(v);
 const tryParseEdge = (data: unknown) => {
-  try {
-    return parseKnowledgeEdge(data as Json);
-  } catch {
-    return null;
-  }
+  try { return parseKnowledgeEdge(data as Json); } catch { return null; }
 };
 const tryParseQuestion = (fact: { type: string; value: Json } | undefined): QuestionAsset | null => {
   if (fact?.type !== assetType) return null;
   try {
     const asset = parseAsset(fact.value);
     return asset.kind === 'question' ? asset : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 };
+
+export function questionContractHints(asset: QuestionAsset) {
+  const base = questionSolutionFields(asset);
+  const criteria = asset.assessment_contract ?? [];
+  const params = criteria.map(c => rec(c.parameters));
+  const equivalentAnswers = params.flatMap(p =>
+    Array.isArray(p.equivalentAnswers)
+      ? p.equivalentAnswers.map(e => jsonText(rec(e).value)?.trim()).filter((v): v is string => Boolean(v))
+      : [],
+  );
+  const rubric = base.rubric ?? params.map(p => jsonText(p.rubric)?.trim()).find(Boolean);
+  const answer = base.answer ?? params.map(p => jsonText(p.referenceAnswer ?? p.value)?.trim()).find(Boolean) ?? equivalentAnswers[0];
+  const kcIds = criteria.flatMap(c =>
+    Array.isArray(c.kcLinks) ? c.kcLinks.map(l => jsonText(rec(l).kcId)).filter((v): v is string => Boolean(v)) : [],
+  );
+  return { answer, rubric, equivalentAnswers, kcIds };
+}
 
 /** Map vetted controlled-attempt evidence to canonical events; unwitnessed independence becomes an omission. */
 export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
@@ -397,9 +408,15 @@ async function deriveSelectionInfoGain(
   }
 }
 
-export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
+export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev'], allowUnverifiedPractice = false) =>
   readAvailable(() =>
-    inspectTeachingBankQuestion({ ...teachingRead(tx), slot: readCurrentQuestionVerification(tx) }, storageRead(tx), id, pinned),
+    inspectTeachingBankQuestion(
+      { ...teachingRead(tx), slot: readCurrentQuestionVerification(tx) },
+      storageRead(tx),
+      id,
+      pinned,
+      allowUnverifiedPractice ? { allowUnverifiedPractice: true } : undefined,
+    ),
   );
 
 export function openIqdb(
@@ -421,11 +438,14 @@ export function openIqdb(
   const authorFn = authoring?.authorQuestions ?? authorQuestionsWithModel;
   const validated = <T>(parse: () => T) => parseRequest(parse, '题库请求无效。');
 
+  const inspect = (tx: ReadTransaction, id: FactId, pinned?: QuestionRef['rev']) =>
+    inspectQuestion(tx, id, pinned, !verificationConfigured);
+
   async function listQuestions(tx: ReadTransaction, teachingOnly = false) {
     const { rows } = await listStoredQuestionIds(tx, assetType, purpose);
     const questions: (NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>['public'] & { teachingAuthorized: boolean })[] = [];
     for (const { id, purpose: purposes } of rows) {
-      const strict = hasTeaching(purposes) ? await inspectQuestion(tx, id) : undefined;
+      const strict = hasTeaching(purposes) ? await inspect(tx, id) : undefined;
       const opened = strict
         ? { view: strict, teachingAuthorized: true }
         : await storedIqdbQuestionView(tx, { id, purposes, teachingOnly, teachingPurpose: purpose });
@@ -537,7 +557,7 @@ export function openIqdb(
         const requested = recordedReferences(saved);
         const selected: NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>[] = [];
         for (const ref of requested) {
-          const opened = await inspectQuestion(tx, ref.id, ref.rev);
+          const opened = await inspect(tx, ref.id, ref.rev);
           if (!opened) continue;
           if (verificationConfigured && opened.public.status === 'needs_verification' && !opened.reviewed)
             await enqueueQuestionVerification(tx, opened.version);
@@ -563,7 +583,7 @@ export function openIqdb(
 
     papers: async ({ deletionWatermark: _, ...raw }: Record<string, unknown>, watermark: string) => {
       const input = validated(() => parsePaper(raw));
-      return host.lockedTx(async tx => {
+      const outcome = await host.lockedTx(async tx => {
         await assertDeletionWatermark(tx, watermark);
         const refs = input.sourceRef
           ? [input.sourceRef]
@@ -574,8 +594,49 @@ export function openIqdb(
               },
             );
         if (!refs.length) throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
-        return issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark });
+        const inspected = await Promise.all(refs.map(ref => inspect(tx, ref.id, ref.rev)));
+        if (inspected.every(item => item?.public.status === 'release_ready')) {
+          return { kind: 'bank' as const, issued: await issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark }) };
+        }
+        if (verificationConfigured || !authoring?.savePaper || inspected.some(item => !item || !(item.public.status === 'release_ready' || item.public.practiceReady))) {
+          throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
+        }
+        const read = teachingRead(tx);
+        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
+        const linkConceptMap = new Map<string, FactId[]>();
+        for (const link of conceptLinksFromSnap(snap)) {
+          const list = linkConceptMap.get(link.questionId) ?? [];
+          if (!list.includes(link.conceptId)) list.push(link.conceptId);
+          linkConceptMap.set(link.questionId, list);
+        }
+        const questions = await Promise.all(refs.map(async ref => {
+          const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
+          if (!asset) throw requestError(409, '题目当前不可读取。');
+          const sharedMaterials = await resolveQuestionSharedMaterials(read, asset);
+          const { answer, rubric, equivalentAnswers, kcIds } = questionContractHints(asset);
+          const conceptIds = [...new Set([...(linkConceptMap.get(ref.id) ?? []), ...kcIds])].filter(cid => ulidExact.test(cid));
+          const shared = {
+            prompt: questionPrompt(asset), sourceQuestionRef: { id: ref.id, rev: ref.rev },
+            ...(sharedMaterials.length ? { sharedMaterials } : {}), ...(conceptIds.length ? { conceptIds } : {}),
+          };
+          if (equivalentAnswers.length && !rubric) return { kind: 'exact' as const, answers: [...new Set(equivalentAnswers)], ...shared };
+          if (answer && !rubric) return { kind: 'exact' as const, answers: [answer], ...shared };
+          return {
+            kind: 'rubric' as const,
+            rubric: [answer && `参考答案：${answer}`, rubric].filter(Boolean).join('\n') || '请独立完成并结合解析核对。',
+            ...(answer ? { explanation: answer } : {}), ...shared,
+          };
+        }));
+        return { kind: 'unverified' as const, questions };
       });
+      if (outcome.kind === 'bank') return outcome.issued;
+      const saved = await authoring!.savePaper!({
+        requestId: stableId('iqdb-unverified-paper', input.requestId),
+        materialId: null,
+        title: '题库自编练习（未核验）',
+        questions: outcome.questions,
+      });
+      return { id: factId(saved.id), verificationStatus: 'unverified_ai' as const };
     },
 
     setTeaching: async (id: string, raw: Record<string, unknown>) => {
@@ -950,6 +1011,7 @@ export async function executeQuestionVerification(
 type BankListEntry = {
   readonly id: string; readonly rev: Revision; readonly title: string;
   readonly prompt: string; readonly status: string; readonly teachingAuthorized: boolean;
+  readonly practiceReady?: boolean; readonly verificationStatus?: string;
 };
 type BankStructureWire = {
   readonly summary: string; readonly prompt: string; readonly material: QuestionStructure['sharedMaterial'];
@@ -1078,7 +1140,9 @@ export async function projectQuestionBankStructure(
   const originals = new Map(entries.map(e => [e.id, e]));
   const compoundByParent = new Map(
     grouped.groups.map(group => {
-      const practiceRefs = group.parts.filter(p => p.status === 'release_ready').map(p => ({ id: p.id, rev: p.rev }));
+      const practiceRefs = group.parts
+        .filter(p => p.status === 'release_ready' || originals.get(p.id)?.practiceReady === true)
+        .map(p => ({ id: p.id, rev: p.rev }));
       return [
         group.parent.id,
         { key: `${group.parent.id}:${group.parent.rev}`, partCount: group.parts.length, practiceRefs, readyCount: practiceRefs.length },

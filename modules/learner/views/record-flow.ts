@@ -122,7 +122,7 @@ export type FlowGraphSnapshot = {
 
 export const FLOW_FACT_TYPES = [
   'content.asset', 'content.knowledgeEdge', 'content.textbookPage', 'activity.workspaceEntry',
-  'activity.workbookPaper', 'activity.workbookAttempt', workbookAppealGradeType,
+  'activity.workbookPaper', 'activity.workbookAttempt', 'activity.workbookCorrection', workbookAppealGradeType,
   'activity.retentionPaper', 'activity.retentionPosttest', 'activity.retentionPosttestSubmission',
   'activity.recallIssuance', 'activity.recallSubmission', 'activity.helpExposure',
   'activity.studyTurn', 'activity.textMaterial', 'activity.intakeDocument', 'activity.organizerNote',
@@ -675,14 +675,28 @@ export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivatio
         linkProvenance(fact.id, materialId, { upstreamRelation: '来自原件', derivedRelation: '派生试卷' });
       }
       for (const rawQ of arr(data.questions)) {
-        const srcRef = rec(rec(rawQ).sourceQuestionRef);
+        const q = rec(rawQ);
+        const srcRef = rec(q.sourceQuestionRef);
         const sourceQId = str(srcRef.id);
         const sourceQRev = num(srcRef.rev);
-        if (!sourceQId) continue;
-        addToMap(paperIdsByQuestion, sourceQId, fact.id);
-        addNeighbor(neighborsById, fact.id, sourceQId, 'contains_question');
-        linkProvenance(fact.id, sourceQId, { ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷' });
+        if (sourceQId) {
+          addToMap(paperIdsByQuestion, sourceQId, fact.id);
+          addNeighbor(neighborsById, fact.id, sourceQId, 'contains_question');
+          linkProvenance(fact.id, sourceQId, { ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷' });
+        }
+        for (const rawCid of arr(q.conceptIds)) {
+          const cid = str(rawCid);
+          if (cid) addNeighbor(neighborsById, fact.id, cid, 'targets_concept');
+        }
       }
+      continue;
+    }
+
+    if (fact.type === 'activity.workbookCorrection') {
+      const attemptId = str(rec(data.attempt).id);
+      const paperId = str(data.paperId);
+      if (attemptId) linkProvenance(fact.id, attemptId, { upstreamRelation: '订正原作答', derivedRelation: '错题订正' });
+      if (paperId) linkProvenance(fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '错题订正' });
       continue;
     }
 
@@ -698,6 +712,10 @@ export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivatio
       }
       for (const q of recordFlowAttemptQuestions(data, paperData).values()) {
         if (str(rec(q.sourceQuestionRef).id)) addToMap(attemptsByFact, str(rec(q.sourceQuestionRef).id), fact);
+        for (const rawCid of arr(q.conceptIds)) {
+          const cid = str(rawCid);
+          if (cid) addToMap(attemptsByFact, cid, fact);
+        }
       }
       const itemIds = new Set<string>([
         ...arr(data.feedback).map(r => str(rec(r).questionId)),
@@ -793,11 +811,16 @@ function collectAttempts(targetId: string, relatedIds: ReadonlySet<string>, snap
       const itemId = str(fb.questionId);
       const sig = `${attempt.id}:${itemId}`;
       if (!itemId || seen.has(sig)) continue;
-      const sourceQId = str(rec(questions.get(itemId)?.sourceQuestionRef).id);
+      const qRec = questions.get(itemId);
+      const sourceQId = str(rec(qRec?.sourceQuestionRef).id);
+      const directCids = arr(qRec?.conceptIds).map(str).filter(Boolean);
       const assessment = snap.assessmentsByKey.get(sig);
       const projectedCriteria = assessment?.projectedCriteria;
       const attributed = projectedCriteria?.length ? eventAttributedKcIds({ criteria: projectedCriteria }) : null;
-      if (!directPaperOrAttempt && (!sourceQId || !relatedIds.has(sourceQId)) && !(isConceptTarget && attributed?.includes(targetId))) continue;
+      if (
+        !directPaperOrAttempt && (!sourceQId || !relatedIds.has(sourceQId)) &&
+        !(isConceptTarget && (attributed?.includes(targetId) || directCids.includes(targetId)))
+      ) continue;
 
       let verdict: string;
       let errorStage: string | undefined;
@@ -1158,6 +1181,10 @@ export function collectSingleConceptFaultWitnesses(
           .filter(e => e.direction === 'out' && e.relation === 'targets_concept' && snap.factsById.get(e.targetId) && factKind(snap.factsById.get(e.targetId)!) === 'concept')
           .map(e => e.targetId));
         if (edgeKcIds.size === 1) conceptId = [...edgeKcIds][0]!;
+      } else if (directKcIds.size === 0) {
+        const directCids = arr(questions.get(itemId)?.conceptIds).map(str)
+          .filter(cid => Boolean(cid) && snap.factsById.has(cid) && factKind(snap.factsById.get(cid)!) === 'concept');
+        if (directCids.length === 1) conceptId = directCids[0]!;
       }
       if (!conceptId) continue;
       const conceptFact = snap.factsById.get(conceptId);

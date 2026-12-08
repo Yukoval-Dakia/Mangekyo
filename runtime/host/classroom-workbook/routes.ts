@@ -37,7 +37,7 @@ import {
 } from '../../../modules/companion/fault-pattern.ts';
 import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import {
-  applyAssetQuestionSolutions, parseAsset, questionPrompt, questionSolutionFields, resolveQuestionSharedMaterials,
+  applyAssetQuestionSolutions, parseAsset, questionPrompt, resolveQuestionSharedMaterials,
 } from '../../../modules/content/views/asset-contract.ts';
 import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../../modules/learner/diagnosis-slice.ts';
@@ -58,7 +58,7 @@ import {
   sendJson, stableId, storageRead, studioHost, studyMethodRoutePack, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
-import { loadExposedQuestionIds } from '../knowledge/iqdb.ts';
+import { loadExposedQuestionIds, questionContractHints, readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
@@ -314,9 +314,27 @@ export async function issueGraphQuickPaperResponse(
     const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
     if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
-    const links = graph.questionConceptLinks.filter(
-      l => l.conceptId === nodeId || graph.edges.some(e => e.kind === 'prereq_of' && e.toId === nodeId && e.fromId === l.conceptId),
-    );
+    const prereqIds = new Set(graph.edges.filter(e => e.kind === 'prereq_of' && e.toId === nodeId).map(e => e.fromId));
+    const targetScopeIds = new Set<FactId>([nodeId, ...prereqIds]);
+    const links = [...graph.questionConceptLinks.filter(l => targetScopeIds.has(l.conceptId))];
+    const seenLinkKeys = new Set(links.map(l => `${l.questionId}:${l.conceptId}`));
+    const assetRows = await listActiveFactsByTypes(tx, { types: ['content.asset'], purpose: 'storage', limit: 256 });
+    for (const row of assetRows.rows) {
+      const opened = await openFact(gated, row.id);
+      if (opened?.type !== 'content.asset') continue;
+      let asset;
+      try { asset = parseAsset(opened.value); } catch { continue; }
+      if (asset.kind !== 'question' || !asset.assessment_contract?.length) continue;
+      for (const kcId of questionContractHints(asset).kcIds) {
+        const cid = factId(kcId);
+        const lk = `${opened.ref.id}:${cid}`;
+        if (targetScopeIds.has(cid) && !seenLinkKeys.has(lk)) {
+          seenLinkKeys.add(lk);
+          links.push({ questionId: opened.ref.id, questionRev: opened.ref.rev, conceptId: cid, edgeRef: { id: opened.ref.id, rev: opened.ref.rev, type: 'content.asset' } });
+        }
+      }
+    }
+    const graphWithKcLinks = { ...graph, questionConceptLinks: links };
     const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
         snapshot => snapshot.paper,
@@ -326,33 +344,40 @@ export async function issueGraphQuickPaperResponse(
     if (replay?.conflict) throw new RequestError(409, '原组题依据已撤回。');
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
     const questions: NodePracticeQuestion[] = [];
+    const seenQuestions = new Set<FactId>();
     const materialIds = new Set<FactId>();
-    const solutions = new Map<FactId, ReturnType<typeof questionSolutionFields>>();
+    const solutions = new Map<FactId, { readonly answer?: string; readonly rubric?: string }>();
+    const verifiedQuestionIds = new Set<FactId>();
+    const slotReader = readCurrentQuestionVerification(tx);
     for (const link of links) {
+      if (seenQuestions.has(link.questionId)) continue;
       const opened = await openFact(gated, link.questionId);
+      const conceptIds = [...new Set(links.filter(l => l.questionId === link.questionId).map(l => l.conceptId))];
       if (opened?.type === 'content.asset') {
         const asset = parseAsset(opened.value);
         for (const source of asset.basis ?? []) if (source.type === 'activity.textMaterial') materialIds.add(source.id);
         if (asset.kind === 'question' && questionPrompt(asset).trim()) {
           const sharedMaterials = await resolveQuestionSharedMaterials(gated, asset);
           if (sharedMaterials.length !== asset.blocks.filter(block => block.body.kind === 'sharedMaterial').length) continue;
-          solutions.set(opened.ref.id, questionSolutionFields(asset));
+          const { answer, rubric } = questionContractHints(asset);
+          solutions.set(opened.ref.id, { ...(answer ? { answer } : {}), ...(rubric ? { rubric } : {}) });
+          const verSlot = await slotReader<{ status?: string }>(
+            { learner: tx.learner, type: 'content.questionVerification', key: `${opened.ref.id}:${opened.ref.rev}:0:4` },
+            { mode: 'following' },
+          ).catch(() => null);
+          if (verSlot?.outcome.kind === 'value' && verSlot.outcome.value.status === 'ready') verifiedQuestionIds.add(opened.ref.id);
+          seenQuestions.add(opened.ref.id);
           questions.push({
-            id: opened.ref.id,
-            rev: opened.ref.rev,
-            kind: 'content.asset',
-            prompt: questionPrompt(asset),
+            id: opened.ref.id, rev: opened.ref.rev, kind: 'content.asset', prompt: questionPrompt(asset), conceptIds,
             ...(sharedMaterials.length ? { sharedMaterials } : {}),
           });
         }
       } else if (opened?.type === 'activity.workspaceEntry') {
         const value = workspaceEntry(opened.value);
         if (value.kind === 'question' && value.body.trim()) {
+          seenQuestions.add(opened.ref.id);
           questions.push({
-            id: opened.ref.id,
-            rev: opened.ref.rev,
-            kind: 'activity.workspaceEntry',
-            prompt: value.body,
+            id: opened.ref.id, rev: opened.ref.rev, kind: 'activity.workspaceEntry', prompt: value.body, conceptIds,
             ...(value.answer !== undefined ? { answer: value.answer } : {}),
             ...(value.rubric !== undefined ? { rubric: value.rubric } : {}),
           });
@@ -373,7 +398,7 @@ export async function issueGraphQuickPaperResponse(
       activeMisconceptionConceptIds: new Set(),
     });
     const legacyInput = buildNodePracticeInput({
-      graph,
+      graph: graphWithKcLinks,
       nodeId,
       masteryByConcept: mastery,
       attempts: evidence.attempts,
@@ -402,7 +427,7 @@ export async function issueGraphQuickPaperResponse(
     };
     return selection.kind === 'empty'
       ? { ...selection, selectionInput }
-      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput };
+      : { kind: 'ready' as const, selection, selectionInput, questions, solutions, legacyInput, verifiedQuestionIds };
   });
   if (prepared.kind === 'replay') return { status: 201, body: prepared.body };
   const selectionPlan: QuestionSelectionPlan | undefined = pythonHost
@@ -427,15 +452,26 @@ export async function issueGraphQuickPaperResponse(
     redPenRefs: prepared.questions.filter(q => q.isRedPenError).map(q => q.id),
   });
   const rawDraft = mapQuickPaperDraft({ title: selection.title, questionRefs: selection.questionRefs.map(factId) }, prepared.questions);
-  const draft = rawDraft && applyAssetQuestionSolutions(rawDraft, prepared.solutions);
+  const conceptByQ = new Map(prepared.questions.map(q => [q.id, q.conceptIds]));
+  const enriched = rawDraft && applyAssetQuestionSolutions(rawDraft, prepared.solutions);
+  const draft = enriched && {
+    ...enriched,
+    questions: enriched.questions.map(q => {
+      const ref = 'sourceQuestionRef' in q ? q.sourceQuestionRef : undefined;
+      const cids = ref ? conceptByQ.get(factId(ref.id)) : undefined;
+      return cids?.length ? { ...q, conceptIds: cids } : q;
+    }),
+  };
   if (!draft) return { status: 200, body: { kind: 'empty', suggestedAction: 'start_classroom', reason: selection.reason, ...planField } };
   const paper = await workbook.save({ requestId: canonicalId, ...draft, materialId: null });
+  const allVerified = selection.questionRefs.every(qId => prepared.verifiedQuestionIds.has(factId(qId)));
   return {
     status: 201,
     body: {
       ...quickPaperReceipt(paper.id, selection.title, draft.questions.length),
       reason: selection.reason,
       basis: selection.basis,
+      verificationStatus: allVerified ? ('verified' as const) : ('unverified_ai' as const),
       ...planField,
     },
   };

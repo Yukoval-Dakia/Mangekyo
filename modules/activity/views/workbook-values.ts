@@ -43,7 +43,10 @@ export const workbookAssessmentConsent = 'send-question-answer-rubric';
 export const workbookAssessmentPurpose = 'workbook-assessment';
 
 export type WorkbookSourceQuestionRef = { readonly id: string; readonly rev: Revision };
-type WorkbookQuestionCore = { id: string; prompt: string; explanation: string | null; sourceQuestionRef?: WorkbookSourceQuestionRef; sharedMaterials?: readonly JsonObject[] };
+type WorkbookQuestionCore = {
+  id: string; prompt: string; explanation: string | null; sourceQuestionRef?: WorkbookSourceQuestionRef;
+  sharedMaterials?: readonly JsonObject[]; conceptIds?: readonly FactId[];
+};
 type InlineWorkbookQuestionCore = WorkbookQuestionCore & { diagramOverlay?: WorkbookDiagramOverlay; intakeDiagram?: IntakeWorkbookDiagram };
 export type WorkbookRubricQuestion = InlineWorkbookQuestionCore & { kind: 'rubric'; rubric: string; rubricVersion: string };
 export type WorkbookBankQuestion = WorkbookQuestionCore & {
@@ -78,13 +81,16 @@ export type WorkbookAttemptRequest = WorkbookAttemptShared & {
   answers: Record<string, string | readonly Json[] | null>;
   preSubmitRevisions?: readonly { readonly draftRequestId: string; readonly paperRev: Revision; readonly itemId: string; readonly originalAnswer: string | readonly Json[] | null }[];
 };
-type InlineQuestionView = Pick<InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay'> & { readonly blocks?: readonly JsonObject[] };
+type InlineQuestionView = Pick<
+  InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay' | 'conceptIds'
+> & { readonly blocks?: readonly JsonObject[] };
 export type WorkbookQuestionView =
   | (InlineQuestionView & { kind: 'numeric'; unit: string | null })
   | (InlineQuestionView & { kind: 'exact'; selfCheck: boolean })
   | (InlineQuestionView & { kind: 'rubric'; rubricVersion: string })
   | {
     id: string; kind: 'bank'; prompt: string; selfCheck: false; sourceQuestionRef: WorkbookSourceQuestionRef;
+    conceptIds?: readonly FactId[];
     responseSchema: AssessmentRelease['items'][number]['slots']; sharedMaterials: readonly JsonObject[];
     blocks?: readonly JsonObject[]; topologyInputs?: readonly QuestionTopologyInput[]; interaction?: JsonObject;
     requiresAssessmentConsent?: true; codeLanguage?: string;
@@ -94,8 +100,13 @@ export type WorkbookSourceView = { id: string; title: string | null; available: 
 export type WorkbookSummary = {
   id: string; title: string; questionCount: number; savedAt: string; sourceId: string | null; sourceTitle: string | null; attemptCount: number; lastAttemptAt: string | null;
 };
+export type WorkbookCorrectionSummary = {
+  readonly id: string; readonly correctedAnswer?: WorkbookAnswer; readonly verdict?: (typeof feedbackResults)[number];
+  readonly note?: string; readonly correctedAt: string;
+};
 export type WorkbookAttemptView = WorkbookAttemptMeta & {
-  id: string; rev?: Revision; correctionItemIds?: string[]; correctedItemIds?: string[]; gradingVersion: string;
+  id: string; rev?: Revision; correctionItemIds?: string[]; correctedItemIds?: string[];
+  corrections?: Record<string, WorkbookCorrectionSummary>; gradingVersion: string;
   answers: Record<string, WorkbookAnswer>; questionAttachments?: WorkbookQuestionAttachmentViews; feedback: WorkbookAttemptFeedback[];
   assessments: WorkbookRubricAssessmentView[]; correctCount: number; total: number; preSubmitRevised?: true;
 };
@@ -207,10 +218,23 @@ const alternatives = (value: unknown, limit: number): string[] =>
     () => new Error('精确答案至少需要一条，最多二十条。'), () => new Error('精确答案不能重复。'), false,
   );
 
+function optionalConceptIds(value: unknown, label: string): readonly FactId[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 20) throw new Error(`${label}知识点列表无效。`);
+  const seen = new Set<FactId>();
+  for (const entry of value) {
+    const id = tryFactId(entry);
+    if (!id) throw new Error(`${label}知识点标识无效。`);
+    seen.add(id);
+  }
+  return seen.size ? [...seen] : undefined;
+}
+
 function draftQuestion(value: unknown, index: number, stored = false): WorkbookQuestion {
   const row = record(value);
   const { kind } = row;
   const source = sourceQuestionRef(row.sourceQuestionRef);
+  const conceptIds = optionalConceptIds(row.conceptIds, `第 ${index + 1} 题`);
   if (row.diagramOverlay !== undefined && (kind === 'bank' || source)) throw new Error('图形作答区须由试卷作者随本卷题面提供。');
   const prompt = text(row.prompt, `第 ${index + 1} 题题面`, source ? 8000 : 4000, Boolean(source));
   const explanation = optionalText(row.explanation, `第 ${index + 1} 题解析`, 4000);
@@ -228,12 +252,13 @@ function draftQuestion(value: unknown, index: number, stored = false): WorkbookQ
     return {
       id, kind, prompt, explanation: null, sourceQuestionRef: source, sourceAccessEpoch,
       sourceBasis: parseTextbookBasis(sourceBasis), verification: jsonObject(verification),
+      ...(conceptIds ? { conceptIds } : {}),
       ...(blocks === undefined ? {} : { blocks: blocks.map(jsonObject) }),
       ...(interaction === undefined ? {} : { interaction: jsonObject(interaction) }), sharedMaterials: bankShared.map(jsonObject),
     };
   }
   const common = {
-    id, prompt, explanation, ...(sharedMaterials ? { sharedMaterials } : {}),
+    id, prompt, explanation, ...(sharedMaterials ? { sharedMaterials } : {}), ...(conceptIds ? { conceptIds } : {}),
     ...(row.diagramOverlay === undefined ? {} : { diagramOverlay: workbookDiagramOverlay(row.diagramOverlay) }),
     ...(row.intakeDiagram === undefined ? {} : { intakeDiagram: intakeWorkbookDiagram(row.intakeDiagram) }),
     ...(source ? { sourceQuestionRef: source } : {}),
@@ -391,6 +416,29 @@ export function normalizeWorkbookAnswer(paper: WorkbookPaper, question: Workbook
   return String(parsed) === trimmed ? parsed : trimmed;
 }
 
+export function gradeWorkbookQuestion(
+  paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number, hasAttachment = false,
+): { answer: WorkbookAnswer; feedback: WorkbookAttemptFeedback } {
+  const answer = normalizeWorkbookAnswer(paper, question, supplied, index);
+  let result: WorkbookAttemptFeedback['result'];
+  let expected: WorkbookExpected | null;
+  if (question.kind === 'numeric') {
+    const [actual, target, tol] = [answer === null ? null : numericAnswerRational(answer), numericAnswerRational(question.answer), numericAnswerRational(question.tolerance)];
+    result = actual === null ? (hasAttachment ? 'pending' : 'unanswered')
+      : target && tol && compareRationals(absRational(subtractRationals(actual, target)), tol) <= 0 ? 'correct' : 'incorrect';
+    expected = { kind: 'numeric', value: question.answer, tolerance: question.tolerance, unit: question.unit };
+  } else if (question.kind === 'rubric' || question.kind === 'bank') {
+    result = answer === null && !hasAttachment ? 'unanswered' : 'pending';
+    expected = question.kind === 'bank' ? null : { kind: 'rubric', rubric: question.rubric, rubricVersion: question.rubricVersion };
+  } else {
+    result = answer === null ? (hasAttachment ? (question.selfCheck ? 'self-check' : 'pending') : 'unanswered')
+      : question.selfCheck ? 'self-check'
+      : question.answers.some(exp => normalizeExactWorkbookAnswer(exp) === normalizeExactWorkbookAnswer(String(answer))) ? 'correct' : 'incorrect';
+    expected = { kind: 'exact', values: [...question.answers] };
+  }
+  return { answer, feedback: { questionId: question.id, result, answer, expected, explanation: question.explanation } };
+}
+
 export function gradeWorkbook(
   paper: WorkbookPaper, input: unknown, questionAttachments?: WorkbookQuestionAttachments,
 ): { answers: Record<string, WorkbookAnswer>; feedback: WorkbookAttemptFeedback[] } {
@@ -400,26 +448,9 @@ export function gradeWorkbook(
   checkWorkbookQuestionAttachments(new Set(byId.keys()), questionAttachments);
   const answers: Record<string, WorkbookAnswer> = {};
   const feedback: WorkbookAttemptFeedback[] = paper.questions.map((question, index) => {
-    const hasAttachment = (questionAttachments?.[question.id]?.length ?? 0) > 0;
-    const answer = normalizeWorkbookAnswer(paper, question, row[question.id] ?? null, index);
-    answers[question.id] = answer;
-    let result: WorkbookAttemptFeedback['result'];
-    let expected: WorkbookExpected | null;
-    if (question.kind === 'numeric') {
-      const [actual, target, tol] = [answer === null ? null : numericAnswerRational(answer), numericAnswerRational(question.answer), numericAnswerRational(question.tolerance)];
-      result = actual === null ? (hasAttachment ? 'pending' : 'unanswered')
-        : target && tol && compareRationals(absRational(subtractRationals(actual, target)), tol) <= 0 ? 'correct' : 'incorrect';
-      expected = { kind: 'numeric', value: question.answer, tolerance: question.tolerance, unit: question.unit };
-    } else if (question.kind === 'rubric' || question.kind === 'bank') {
-      result = answer === null && !hasAttachment ? 'unanswered' : 'pending';
-      expected = question.kind === 'bank' ? null : { kind: 'rubric', rubric: question.rubric, rubricVersion: question.rubricVersion };
-    } else {
-      result = answer === null ? (hasAttachment ? (question.selfCheck ? 'self-check' : 'pending') : 'unanswered')
-        : question.selfCheck ? 'self-check'
-        : question.answers.some(exp => normalizeExactWorkbookAnswer(exp) === normalizeExactWorkbookAnswer(String(answer))) ? 'correct' : 'incorrect';
-      expected = { kind: 'exact', values: [...question.answers] };
-    }
-    return { questionId: question.id, result, answer, expected, explanation: question.explanation };
+    const graded = gradeWorkbookQuestion(paper, question, row[question.id] ?? null, index, (questionAttachments?.[question.id]?.length ?? 0) > 0);
+    answers[question.id] = graded.answer;
+    return graded.feedback;
   });
   if (feedback.every(({ result }) => result === 'unanswered')) throw new Error('请至少作答一题再交卷。');
   return { answers, feedback };

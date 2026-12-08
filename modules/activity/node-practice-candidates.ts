@@ -6,7 +6,10 @@ import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/kn
 import { questionPartMembership, type ConceptMasteryState, type NodePracticeCandidate, type SelectNodePracticeInput } from '@mangekyo/module-plan/views/node-practice';
 import type { ConceptEvidenceRow } from './concept-evidence.ts';
 
-type NodePracticeQuestionBase = { readonly id: FactId; readonly rev: number; readonly prompt: string; readonly isRedPenError?: boolean };
+type NodePracticeQuestionBase = {
+  readonly id: FactId; readonly rev: number; readonly prompt: string; readonly isRedPenError?: boolean;
+  readonly conceptIds?: readonly FactId[];
+};
 export type NodePracticeQuestion =
   | (NodePracticeQuestionBase & { readonly kind: 'content.asset'; readonly sharedMaterials?: readonly JsonObject[] | undefined })
   | (NodePracticeQuestionBase & { readonly kind: 'activity.workspaceEntry'; readonly answer?: string | undefined; readonly rubric?: string | undefined });
@@ -69,15 +72,16 @@ export function mapQuickPaperDraft(selection: { title: string; questionRefs: rea
     title: selection.title,
     questions: selected.map(q => {
       const sourceQuestionRef = { id: q.id, rev: q.rev };
+      const concepts = q.conceptIds?.length ? { conceptIds: q.conceptIds } : {};
       if (q.kind === 'content.asset') {
         return {
           kind: 'rubric', prompt: q.prompt, rubric: '请独立完成并结合题目思路核对。',
-          ...(q.sharedMaterials?.length ? { sharedMaterials: q.sharedMaterials } : {}), sourceQuestionRef,
+          ...(q.sharedMaterials?.length ? { sharedMaterials: q.sharedMaterials } : {}), ...concepts, sourceQuestionRef,
         };
       }
-      if (q.answer !== undefined) return { kind: 'exact', prompt: q.prompt, answers: [q.answer], sourceQuestionRef };
-      if (q.rubric?.trim()) return { kind: 'rubric', prompt: q.prompt, rubric: q.rubric, sourceQuestionRef };
-      return { kind: 'rubric', prompt: q.prompt, rubric: '请独立完成并核对原题评分标准。' };
+      if (q.answer !== undefined) return { kind: 'exact', prompt: q.prompt, answers: [q.answer], ...concepts, sourceQuestionRef };
+      if (q.rubric?.trim()) return { kind: 'rubric', prompt: q.prompt, rubric: q.rubric, ...concepts, sourceQuestionRef };
+      return { kind: 'rubric', prompt: q.prompt, rubric: '请独立完成并核对原题评分标准。', ...concepts };
     }),
   };
 }

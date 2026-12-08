@@ -27,6 +27,7 @@ import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType,
   workbookPaper, workbookPaperType, workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookQuestion,
 } from './views/workbook-values.ts';
+import { sameWorkbookCorrectionAttempt, workbookCorrection, workbookCorrectionType } from './workbook-correction.ts';
 
 export type ConceptEvidenceRow = {
   readonly conceptId: FactId;
@@ -36,6 +37,7 @@ export type ConceptEvidenceRow = {
   readonly outcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
   readonly exposure: 'independent' | 'exposed' | 'unknown';
   readonly helpLevel: ActivityEvidenceObservation['helpLevel'];
+  readonly evidenceKind?: 'attempt' | 'correction';
   readonly scoreNorm?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
   readonly criteria?: readonly CriterionObservationV2[];
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
@@ -65,16 +67,27 @@ export async function readConceptAttemptEvidence(
     if (!byRev) linksByQuestion.set(link.questionId, (byRev = new Map()));
     pushToMap(byRev, link.questionRev, link);
   }
-  const submissionIds = await listFactIds(asReadTx(tx), {
-    types: links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], order: 'created_desc', limit: 256,
-  });
+  const [submissionIds, correctionIds] = await Promise.all([
+    listFactIds(asReadTx(tx), {
+      types: links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], order: 'created_desc', limit: 256,
+    }),
+    listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', limit: 256 }),
+  ]);
+  const correctionsByAttempt = new Map<FactId, { fact: FactSnapshot; data: ReturnType<typeof workbookCorrection> }[]>();
+  for (const cid of correctionIds) {
+    const corrFact = await openFactOrNull(read, factId(cid), { mode: 'following' }, unavailable);
+    if (!corrFact || corrFact.type !== workbookCorrectionType) continue;
+    const corrData = tryOr(() => workbookCorrection(corrFact.value));
+    if (!corrData || (corrData.verdict !== 'correct' && corrData.verdict !== 'incorrect' && corrData.verdict !== 'partial')) continue;
+    pushToMap(correctionsByAttempt, corrData.attempt.id, { fact: corrFact, data: corrData });
+  }
   const attempts: ConceptEvidenceRow[] = [];
   for (const rawId of submissionIds) {
     const submission = await openFactOrNull(read, factId(rawId), { mode: 'following' }, unavailable);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) continue;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) continue;
-    const matchedQuestions: { question: WorkbookQuestion; matched: QuestionConceptLink[] }[] = [];
+    const matchedQuestions: { question: WorkbookQuestion; matched: QuestionConceptLink[]; directConceptIds: readonly FactId[] }[] = [];
     for (const question of attempt.paper.questions) {
       const hasCritKcs = releaseItemOf(attempt.paper, question.id)?.criteria.some(c => Boolean(c.kcLinks?.length)) ?? false;
       const ref = question.sourceQuestionRef;
@@ -88,7 +101,8 @@ export async function readConceptAttemptEvidence(
           }
         }
       }
-      if (matched.length || hasCritKcs) matchedQuestions.push({ question, matched });
+      const directConceptIds = question.conceptIds ?? [];
+      if (matched.length || hasCritKcs || directConceptIds.length) matchedQuestions.push({ question, matched, directConceptIds });
     }
     if (!matchedQuestions.length) continue;
     const markIncomplete = () => matchedQuestions.forEach(({ matched }) => matched.forEach(link => incompleteConceptIds.add(link.conceptId)));
@@ -179,7 +193,7 @@ export async function readConceptAttemptEvidence(
       formal = val as FormalAssessmentValue;
       break;
     }
-    for (const { question, matched } of matchedQuestions) {
+    for (const { question, matched, directConceptIds } of matchedQuestions) {
       const { process } = await mountedWorkbookItemProcess(
         tx, read, submission.ref, { id: paperFact.ref.id, rev: paperFact.ref.rev }, question.id, birth.tick, unavailable, paperBirth,
       );
@@ -231,13 +245,16 @@ export async function readConceptAttemptEvidence(
       const attributed = criteria?.length ? eventAttributedKcIds({ criteria }) : null;
       if (outcome === 'unknown' && attributed === null) continue;
       const targets = [...matched];
-      if (attributed) {
+      if (attributed || directConceptIds.length) {
         const seen = new Set<string>(matched.map(link => link.conceptId));
         const [qId, qRev] = [factId(question.sourceQuestionRef?.id ?? paperFact.ref.id), question.sourceQuestionRef?.rev ?? paperFact.ref.rev];
-        for (const kcId of attributed) {
-          if (seen.has(kcId) || eventKcOutcome({ criteria }, kcId) === 'unknown') continue;
+        for (const kcId of [...(attributed ?? []), ...directConceptIds]) {
+          if (seen.has(kcId) || (attributed?.includes(kcId) && eventKcOutcome({ criteria }, kcId) === 'unknown')) continue;
           const conceptFact = await openFactOrNull(read, factId(kcId), { mode: 'following' }, unavailable);
-          if (conceptFact) targets.push({ conceptId: conceptFact.ref.id, questionId: qId, questionRev: qRev, edgeRef: factRefMeta(conceptFact) });
+          if (conceptFact) {
+            seen.add(kcId);
+            targets.push({ conceptId: conceptFact.ref.id, questionId: qId, questionRev: qRev, edgeRef: factRefMeta(conceptFact) });
+          }
         }
       }
       const authorizedKcIds = new Set<string>(targets.map(link => link.conceptId));
@@ -259,9 +276,43 @@ export async function readConceptAttemptEvidence(
         factRefMeta(paperFact),
         ...(appeal ? [{ ...appeal.ref, type: 'learner.workbookAppealGrade' }, ...appeal.basisRefs] : []),
       );
+      const itemCorrections = (correctionsByAttempt.get(submission.ref.id) ?? []).filter(
+        c => c.data.itemId === question.id && sameWorkbookCorrectionAttempt({ ...c.data, id: c.fact.ref.id }, submission),
+      );
+      for (const { fact: corrFact, data: corr } of itemCorrections) {
+        const corrTick = (await factBirthTick(tx, corrFact.ref.id)) ?? birth.tick;
+        for (const link of targets) {
+          attempts.push({
+            conceptId: link.conceptId, questionId: link.questionId, questionRev: link.questionRev,
+            submission: factRefMeta(corrFact), itemId: question.id, occurredAt: corr.correctedAt, recordedTick: corrTick,
+            outcome: corr.verdict as 'correct' | 'incorrect' | 'partial', exposure: 'exposed', helpLevel: 'solution_seen',
+            evidenceKind: 'correction', basisRefs: [factRefMeta(paperFact), factRefMeta(submission), link.edgeRef],
+          });
+        }
+      }
     }
   }
   return { attempts, incompleteConceptIds };
+}
+
+export async function countPaperConceptQuestions(
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
+): Promise<ReadonlyMap<FactId, ReadonlySet<string>>> {
+  const byConcept = new Map<FactId, Set<string>>();
+  for (const id of await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 })) {
+    const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
+    const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
+    if (!paper) continue;
+    for (const q of paper.questions) {
+      if (!q.conceptIds?.length) continue;
+      const qKey = q.sourceQuestionRef?.id ?? `${fact!.ref.id}#${q.id}`;
+      for (const cid of q.conceptIds) {
+        const set = byConcept.get(cid) ?? byConcept.set(cid, new Set()).get(cid)!;
+        set.add(qKey);
+      }
+    }
+  }
+  return byConcept;
 }
 
 export function mapConceptForecastInputs(
