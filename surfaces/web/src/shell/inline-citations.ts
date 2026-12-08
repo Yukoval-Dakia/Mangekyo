@@ -1,11 +1,13 @@
+import {
+  extractCitedIds,
+  stripCitationsText,
+  stripPendingCiteTail,
+  transformCitationsToMarkdown,
+} from '@mangekyo/presentation-runtime/inline-citations';
 import type { Turn, TurnWorkspaceWitness } from '../api';
 import { isUlid } from '../shared/safe-values';
 
-const CITE_PATTERN = /\[\[\s*cite\s*:([0-9A-HJKMNP-TV-Z]{26})\s*\]\]/gi;
-const ANY_CITE_PATTERN = /\[\[\s*cite\s*:([^\]]*)\]\]/gi;
-const EMPTY_FOOTNOTE_PATTERN = /\[\^\s*\]/g;
-const CODE_SPLIT_PATTERN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
-const PENDING_CITE_TAIL = /\[\[?\s*(?:c(?:i(?:t(?:e(?:\s*(?::[^\]\r\n]{0,64}\]?)?)?)?)?)?)?$/i;
+export { stripCitationsText, stripPendingCiteTail, transformCitationsToMarkdown };
 
 const SKIP_WITNESS_TYPES = new Set([
   'activity.studyTurn', 'companion.researchSettings', 'companion.researchRequest',
@@ -91,41 +93,14 @@ export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
   const byId = new Map<string, IndexedCitation>();
   const cited: IndexedCitation[] = [];
   const citedIds = new Set<string>();
-  const segments = turn.message.split(CODE_SPLIT_PATTERN);
 
-  for (let i = 0; i < segments.length; i += 2) {
-    const segment = segments[i];
-    if (!segment) continue;
-    for (const match of segment.matchAll(CITE_PATTERN)) {
-      const id = match[1]!;
-      const chip = !citedIds.has(id) ? whitelist.get(id) : undefined;
-      if (!chip) continue;
-      const indexed: IndexedCitation = { ...chip, index: cited.length + 1 };
-      byId.set(id, indexed);
-      cited.push(indexed);
-      citedIds.add(id);
-    }
+  for (const id of extractCitedIds(turn.message)) {
+    const chip = !citedIds.has(id) ? whitelist.get(id) : undefined;
+    if (!chip) continue;
+    const indexed: IndexedCitation = { ...chip, index: cited.length + 1 };
+    byId.set(id, indexed);
+    cited.push(indexed);
+    citedIds.add(id);
   }
   return { byId, cited, background: all.filter((chip) => !citedIds.has(chip.id)), all };
-}
-
-function mapOutsideCode(text: string, transform: (part: string) => string): string {
-  if (!text.includes('[')) return text;
-  return text.split(CODE_SPLIT_PATTERN).map((part, i) => (i % 2 ? part : transform(part))).join('');
-}
-
-export const stripPendingCiteTail = (text: string): string =>
-  mapOutsideCode(text, (part) => part.replace(PENDING_CITE_TAIL, ''));
-
-export const stripCitationsText = (text: string): string =>
-  mapOutsideCode(text, (part) => part.replace(ANY_CITE_PATTERN, '').replace(EMPTY_FOOTNOTE_PATTERN, '').replace(PENDING_CITE_TAIL, ''));
-
-export function transformCitationsToMarkdown(text: string, citations?: ReadonlyMap<string, IndexedCitation>): string {
-  return mapOutsideCode(text, (part) =>
-    part.replace(PENDING_CITE_TAIL, '').replace(EMPTY_FOOTNOTE_PATTERN, '').replace(ANY_CITE_PATTERN, (_whole, rawId: string) => {
-      const id = rawId.trim();
-      const entry = citations?.get(id);
-      return entry ? `[${entry.index}](#mk-cite-${id})` : '';
-    }),
-  );
 }

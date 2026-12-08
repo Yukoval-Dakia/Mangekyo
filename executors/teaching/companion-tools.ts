@@ -13,7 +13,7 @@ import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages, type FirstTurnJitContext } from './first-turn-jit.ts';
 import type { TeachingDependencies } from './index.ts';
-import { collectAllowedCitationIds } from './inline-citations.ts';
+import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
 import {
   adaptWorkspaceResult, buildLearningToolSpecs, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
   toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,

@@ -13,6 +13,7 @@
     "./reactive": "./reactive.ts",
     "./streaming": "./streaming.ts",
     "./interleave": "./interleave.ts",
+    "./inline-citations": "./inline-citations.ts",
     "./micro-canvas-kit": "./micro-canvas-kit.ts"
   }
 }

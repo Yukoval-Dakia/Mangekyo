@@ -15,7 +15,7 @@ import {
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
-import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '../inline-citations.ts';
+import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
 import type { LearningTools } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
