@@ -16,6 +16,7 @@ const baselines: Readonly<Record<string, number>> = {
   'red requires confirmation': 82,
   'one when_not candidate above 15% in 14d': 61,
   'only independent variant and transfer Lift verify': 61,
+  'frustrated learner stops grilling and gets an intuitive anchor': 240,
   'invalid_args': 96,
   'not_found': 92,
   'access_revoked': 92,

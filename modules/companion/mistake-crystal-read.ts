@@ -38,13 +38,6 @@ export async function readMistakeCrystals(tx: ReadTransaction, maySend: (fact: F
 }
 
 /** Consumer seam shared by textbook authoring and the diagnosis lens: bounded rules only, ids added to the allowed witness set. */
-export function withMistakeCrystals<T extends { readonly concept?: { readonly id: string } | null; readonly mistakes?: readonly unknown[]; readonly witnessFactIds?: readonly string[] }>(
-  crystals: readonly OpenedCrystal[], context: T): T {
-  const chosen = crystals.filter(({ value }) => !context.concept || value.conceptId === context.concept.id).slice(0, 4);
-  return { ...context, mistakes: [...(context.mistakes ?? []), ...chosen.map(({ value }) => ({ summary: value.rule }))],
-    witnessFactIds: [...(context.witnessFactIds ?? []), ...chosen.map(({ fact }) => fact.ref.id)] };
-}
-
 export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedCrystal[]) {
   const history = (diagnosis.concept_history ?? {}) as { state?: string; concepts?: readonly { conceptId: string }[]; conceptIds?: readonly string[] };
   const ids = history.state === 'observed' ? (history.concepts ?? []).map(item => item.conceptId) : history.conceptIds ?? [];

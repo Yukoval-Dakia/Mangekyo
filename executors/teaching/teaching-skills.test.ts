@@ -48,6 +48,20 @@ it('thermostat locks quiet on safety flags/brief asks, falls through navigator/b
     expect(pick.skills.length >= 1 && pick.skills.length <= 2 && pick.estimatedTokens <= 450 && !pick.skills.some(x => x.id === 'living-asset-expander')).toBe(true);
   }
   for (const [s, id] of [[{ reentryTriggered: true }, 'micro-sprint-guide'], [{ hasOldMistake: true }, 'spiral-revisit'], [{ hasBridgeEvidence: true }, 'knowledge-bridge']] as const) expect(selectTeachingSkills(s).primary?.id).toBe(id);
+
+  const anchored = selectTeachingSkills({ dialoguePacing: 'stop_grilling_anchor', hasCompetingModel: true });
+  expect(anchored.primary?.id).toBe('master-teacher-craft');
+  expect(anchored.skills.length).toBeGreaterThan(0);
+  const defaultPacing = selectTeachingSkills({ dialoguePacing: 'gentle_probe' });
+  expect(defaultPacing.primary?.id).not.toBe('master-teacher-craft');
+  const quietPacing = selectTeachingSkills({ dialoguePacing: 'leave_space', carePaused: true });
+  expect(quietPacing.mode).toBe('quiet');
+  const coexplore = composeCompanionSystemPrompt({ signals: { dialoguePacing: 'free_coexplore' } }, companionCrisisGuidance);
+  expect(coexplore).not.toContain('停追问');
+  const stopped = composeCompanionSystemPrompt({ signals: { dialoguePacing: 'stop_grilling_anchor', question: '这题算了，太绕了' } }, companionCrisisGuidance);
+  expect(stopped).toContain('熔断苏格拉底追问');
+  expect(stopped).toContain('直观锚点');
+  expect(stopped).not.toContain('第三拍 +1 邻域');
   expect(selectTeachingSkills({ historyTurnCount: 6, hasWriteTools: true }).secondary?.id).toBe('concept-crystallizer');
 });
 

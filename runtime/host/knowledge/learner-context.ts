@@ -7,7 +7,7 @@ import {
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '../../../kernel/src/host-api.ts';
-import { applySurfaceMask, type ContextCandidateItem } from '../../../modules/companion/learner-context-assembler.ts';
+import { applySurfaceMask, type ContextCandidateItem, type DialoguePacingInput } from '../../../modules/companion/learner-context-assembler.ts';
 import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
 import { formatPersonaPrompt } from '../../../modules/companion/persona.ts';
 import { inferConclusionTier } from '../../../modules/companion/understanding.ts';
@@ -94,7 +94,7 @@ function candidateFromFact(row: LiveFactRow, blockId: ContextBlockId): ContextCa
       return mk('system_guard', asStr(d.reason) || '学习者处于关怀暂停状态，请保持温和并暂缓推送催促。', '关怀暂停', 1);
     case 'companion.persona': {
       let text = '';
-      if ('addressAs' in d || 'strictness' in d || 'hintPacing' in d || 'note' in d) {
+      if (Object.keys(d).some(key => key !== 'temporaryFullSupportUntil')) {
         try { text = formatPersonaPrompt(d); } catch { text = ''; }
       }
       const voice = text ? '' : asStr(d.voice) || asStr(d.tone) || asStr(d.name) || asStr(d.summary) || asStr(d.text);
@@ -168,7 +168,7 @@ async function listAuthorizedRows(tx: ReadTransaction, types: readonly string[],
   return [...byId.values()].sort((a, b) => compareBigIntDesc(a.changedTick, b.changedTick) || compareIdAsc(a.id, b.id));
 }
 
-export function createLearnerContextAssembler(tx: ReadTransaction): LearnerContextAssemblerPort {
+export function createLearnerContextAssembler(tx: ReadTransaction, pacing?: DialoguePacingInput): LearnerContextAssemblerPort {
   return {
     async assemble(input: AssembleLearnerContextInput): Promise<AssembledLearnerContext> {
       const heldFactIds = await listMemoryHolds(tx);
@@ -332,6 +332,7 @@ export function createLearnerContextAssembler(tx: ReadTransaction): LearnerConte
 
       return applySurfaceMask(input.surface, input.privacyProfile, candidates, {
         heldFactIds, preOmissions, watermark, staleFallbackUsed, hashFn: sha256,
+        ...(pacing && input.surface !== 'today' ? { pacing } : {}),
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
       });

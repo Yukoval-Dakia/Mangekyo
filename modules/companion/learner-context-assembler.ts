@@ -4,6 +4,10 @@ import {
   type ContextBlockProvenance, type ContextSurface, type ContextWitness, type OmissionCause,
   type OmissionLedgerEntry, type PrivacyProfile, type StalenessWatermarkCheck,
 } from '@mangekyo/kernel';
+import {
+  deriveDialoguePacingMode, dialoguePacingLabel, type AutonomyFadingDecision, type DialogueMicroSignals, type DialoguePacingDecision,
+} from '@mangekyo/module-learner/views/dialogue-pacing';
+import { PERSONA_REDLINE_SUFFIX } from './persona.ts';
 import { computeFnv1aDigest, dedupeByKey, estimateBlockTokens } from './views/recall-budget.ts';
 
 export { estimateBlockTokens, computeFnv1aDigest as computeContextDigest };
@@ -27,6 +31,31 @@ export type ContextCandidateItem = {
   readonly surfacesVisible?: readonly ContextSurface[];
 };
 
+/** Live dialogue pacing for this turn; resolved by the host from the 0-LLM four-state pacing machine. */
+export type DialoguePacingInput = {
+  readonly autonomyDecision: Pick<AutonomyFadingDecision, 'safetyFallbackReason' | 'overriddenByLearner'>;
+  readonly microSignals?: DialogueMicroSignals | undefined;
+  readonly isCuriosityBoundary?: boolean | undefined;
+};
+
+const PACING_DIRECTIVE_MARK = '|节拍:';
+/** Splits a B1 persona line into `[head, pacingTail, redLineSuffix]` so any part can be rebuilt independently. */
+function splitB1Line(line: string): { head: string; paced: string; suffix: string } {
+  const guardIdx = line.lastIndexOf(PERSONA_REDLINE_SUFFIX);
+  const body = guardIdx >= 0 ? line.slice(0, guardIdx) : line;
+  const paceIdx = body.lastIndexOf(PACING_DIRECTIVE_MARK);
+  return { head: paceIdx >= 0 ? body.slice(0, paceIdx) : body, paced: paceIdx >= 0 ? body.slice(paceIdx) : '', suffix: guardIdx >= 0 ? line.slice(guardIdx) : PERSONA_REDLINE_SUFFIX };
+}
+/** Splices the live pacing directive into the B1 persona line, keeping the static prefix and the red-line suffix intact. */
+export function withPacingDirective(personaLine: string, decision: Pick<DialoguePacingDecision, 'pacingDirective'>): string {
+  const { head, suffix } = splitB1Line(personaLine.trim());
+  return decision.pacingDirective.trim() ? `${head}${PACING_DIRECTIVE_MARK}${decision.pacingDirective.trim()}${suffix}` : personaLine.trim();
+}
+
+export function resolvePacingDecision(input: DialoguePacingInput): DialoguePacingDecision {
+  return deriveDialoguePacingMode(input.autonomyDecision, input.microSignals ?? {}, input.isCuriosityBoundary === true);
+}
+
 export type AssembleBlockOptions = {
   readonly heldFactIds: ReadonlySet<string>;
   readonly preOmissions?: readonly OmissionLedgerEntry[];
@@ -35,6 +64,8 @@ export type AssembleBlockOptions = {
   readonly watermark?: readonly StalenessWatermarkCheck[];
   readonly staleFallbackUsed?: boolean;
   readonly hashFn?: (canonical: string) => string;
+  /** Live per-turn pacing; when present the directive is spliced into the B1 persona line (never a new block). */
+  readonly pacing?: DialoguePacingInput | undefined;
 };
 
 const ALL_SURFACES = Object.keys(SURFACE_BLOCK_MASKS) as readonly ContextSurface[];
@@ -72,19 +103,20 @@ export function applyTurnOnlySandbox(
   };
 }
 
-function fitB1Line(item: ContextCandidateItem, maxLineBudget: number): string | null {
-  const guardIdx = item.text.lastIndexOf('(仅调表达');
-  const suffix = guardIdx >= 0 ? item.text.slice(guardIdx) : '';
-  const body = guardIdx >= 0 ? item.text.slice(0, guardIdx) : item.text;
-  const noteIdx = body.indexOf('|注:');
-  const baseHead = noteIdx >= 0 ? body.slice(0, noteIdx) : body;
-  const noteBody = noteIdx >= 0 ? [...body.slice(noteIdx + 3)] : [];
+function fitB1Line(item: ContextCandidateItem, maxLineBudget: number, decision?: DialoguePacingDecision): string | null {
+  const fits = (text: string) => estimateBlockTokens(`- (${item.sourceLabel}) ${text}`) <= maxLineBudget;
+  const { head, paced, suffix } = splitB1Line(item.text);
+  const noteIdx = head.indexOf('|注:');
+  const baseHead = noteIdx >= 0 ? head.slice(0, noteIdx) : head;
+  const noteBody = noteIdx >= 0 ? [...head.slice(noteIdx + 3)] : [];
   for (let len = noteBody.length - 1; len >= 1; len -= 1) {
-    const candidateText = `${baseHead}|注:${noteBody.slice(0, len).join('')}…${suffix}`;
-    if (estimateBlockTokens(`- (${item.sourceLabel}) ${candidateText}`) <= maxLineBudget) return candidateText;
+    const candidate = `${baseHead}|注:${noteBody.slice(0, len).join('')}…${paced}${suffix}`;
+    if (fits(candidate)) return candidate;
   }
-  const baseOnly = `${baseHead}${suffix}`;
-  return estimateBlockTokens(`- (${item.sourceLabel}) ${baseOnly}`) <= maxLineBudget ? baseOnly : null;
+  if (fits(`${baseHead}${paced}${suffix}`)) return `${baseHead}${paced}${suffix}`;
+  if (!paced || !decision) return null;
+  const labelled = `${baseHead}${PACING_DIRECTIVE_MARK}${dialoguePacingLabel(decision.mode)}${suffix}`;
+  return fits(labelled) ? labelled : null;
 }
 
 export function applySurfaceMask(
@@ -95,6 +127,7 @@ export function applySurfaceMask(
 ): AssembledLearnerContext {
   const mask = SURFACE_BLOCK_MASKS[surface];
   const effectiveStripPersona = mask.stripPersona || options.blindRehearsal === true;
+  const pacing = options.pacing && !effectiveStripPersona ? resolvePacingDecision(options.pacing) : undefined;
   const staticSet = new Set<ContextBlockId>(mask.staticBlocks);
   const allowed = new Set<ContextBlockId>([...mask.staticBlocks, ...mask.dynamicBlocks]);
 
@@ -136,7 +169,7 @@ export function applySurfaceMask(
       continue;
     }
     const list = grouped.get(item.blockId) ?? [];
-    list.push({ ...item, text });
+    list.push({ ...item, text: pacing && item.blockId === 'B1' ? withPacingDirective(text, pacing) : text });
     grouped.set(item.blockId, list);
   }
 
@@ -170,7 +203,7 @@ export function applySurfaceMask(
       let lineTokens = estimateBlockTokens(line);
       const maxLineBudget = Math.min(blockBudget, remainingTotal) - usedTokens;
       if (blockId === 'B1' && lineTokens > maxLineBudget && maxLineBudget > 0) {
-        const fitted = fitB1Line(item, maxLineBudget);
+        const fitted = fitB1Line(item, maxLineBudget, pacing);
         if (fitted) {
           effectiveItem = { ...item, text: fitted };
           line = `- (${item.sourceLabel}) ${fitted}`;
@@ -242,5 +275,3 @@ export function applySurfaceMask(
     totalEstimatedTokens: blocks.reduce((sum, b) => sum + b.estimatedTokens, 0),
   };
 }
-
-export const assembleLearnerContextBlocks = applySurfaceMask;

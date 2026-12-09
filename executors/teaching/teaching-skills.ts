@@ -31,6 +31,8 @@ export type TeachingCraftSignals = {
   readonly wantsLateralIntuition?: boolean | undefined; readonly wantsMasterFirst30s?: boolean | undefined;
   readonly wantsExamSpecIntel?: boolean | undefined; readonly tensionFork?: TensionForkKind | null | undefined;
   readonly tensionContrast?: string | null | undefined;
+  /** MAN-146 four-state dialogue pacing resolved host-side; drives 「停追问给锚点」 skill choice. */
+  readonly dialoguePacing?: 'leave_space' | 'stop_grilling_anchor' | 'gentle_probe' | 'free_coexplore' | undefined;
 };
 export type TeachingSkill = {
   readonly id: TeachingSkillId; readonly category: TeachingSkillCategory; readonly title: string;
@@ -162,12 +164,16 @@ export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSki
   const canCrystallize = signals.hasWriteTools === true && (signals.historyTurnCount ?? 0) >= 4;
   let primary: Exclude<TeachingSkillId, 'living-asset-expander'>;
   let secondary: Exclude<TeachingSkillId, 'living-asset-expander'> | undefined;
-  const wantsMaster = signals.wantsLateralIntuition === true || signals.wantsMasterFirst30s === true;
+  const wantsMaster = signals.wantsLateralIntuition === true || signals.wantsMasterFirst30s === true || signals.dialoguePacing === 'stop_grilling_anchor';
   const hasMistake = signals.hasOldMistake === true || signals.hasMisconception === true;
   const hasBridge = signals.hasBridgeEvidence === true || signals.hasMasteredAnchor === true;
   if (mode === 'navigator') {
     primary = 'micro-sprint-guide';
     secondary = hasMistake ? 'gap-scout' : signals.wantsExamSpecIntel === true ? 'exam-spec-intel' : 'curiosity-seeder';
+  } else if (signals.dialoguePacing === 'stop_grilling_anchor') {
+    // 熔断苏格拉底追问：先稳半句节奏，再给 1 个直观锚点（master-teacher-craft），不泄题。
+    primary = 'master-teacher-craft';
+    secondary = 'knowledge-bridge';
   } else if (signals.hasCompetingModel === true) {
     primary = 'conceptual-surgery';
     secondary = wantsMaster ? 'master-teacher-craft' : signals.wantsExamSpecIntel === true ? 'exam-spec-intel' : 'boundary-probe';
@@ -297,7 +303,10 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
-  const parts = [layer1For(selection.mode, signals, toolsOpen)];
+  const pacingOverride = signals.dialoguePacing === 'stop_grilling_anchor'
+    ? '本轮节拍（优先于四拍中的追问）：学习者已显挫败或连续卡壳，立即熔断苏格拉底追问。先用半句稳稳接住情绪，再给 1 个生活类比、极限特例或几何画面式直观锚点，讲完收住，不再追问。不直接给完整解法或最终答案；学习者主动点「直接讲」才展开。'
+    : layer1For(selection.mode, signals, toolsOpen);
+  const parts = [pacingOverride];
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
     ? composeConceptualSurgeryPrompt({ ...signals.conceptualSurgery, sealedAssessment: signals.sealedAssessment }) : null;
   const cards: string[] = input.progressiveSkillTools
@@ -419,8 +428,6 @@ export {
   parseMasterFirst30s, type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput,
   type MasterFirst30sCard,
 } from './skills/master-teacher-craft.ts';
-export const EXAM_SPEC_INTEL_SKILL_PROMPT = DEFAULT_TEACHING_SKILL_REGISTRY.get('exam-spec-intel')!.document.body;
-export const GROUNDED_CORPUS_SKILL_PROMPT = DEFAULT_TEACHING_SKILL_REGISTRY.get('grounded-corpus')!.document.body;
 export {
   resolveExamSpecIntel, sanitizePublicQuery, type ExamIntelAuthorityTier, type ExamIntelQuestionSlot, type ExamIntelSource,
   type ExamSpecIntelProfile, type ExamSpecIntelQuery, type ExamSpecIntelResult, type ExternalSearchHit,

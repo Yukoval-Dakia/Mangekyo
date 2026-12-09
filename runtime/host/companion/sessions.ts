@@ -454,22 +454,30 @@ const requireText = (value: unknown, message: string) => {
 export type EphemeralScratchDraft = {
   readonly cropMode: 'lasso' | 'ink'; readonly route: string; readonly title: string; readonly strokeCount: number;
   readonly questionId?: string; readonly paperId?: string; readonly blockId?: string; readonly expiresAt: number;
+  /** Scalar-only dialogue micro signals; draft text and keystroke streams are never sent or stored. */
+  readonly draftRevisionCount?: number; readonly thinkingPauseMs?: number; readonly isScratching?: boolean;
 };
 const SCRATCH_DRAFT_TTL_MS = 15 * 60 * 1000;
 const ephemeralScratchDrafts = new Map<string, EphemeralScratchDraft>();
 const boundedStr = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
+const boundedCount = (v: unknown, max: number) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? Math.min(v, max) : undefined);
 
 export function parseEphemeralScratchDraft(input: unknown): EphemeralScratchDraft | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const o = input as Record<string, unknown>;
-  const route = boundedStr(o.route, 200), title = boundedStr(o.title, 160);
+  const route = boundedStr(o.route, 200), title = boundedStr(o.title, 160), questionId = boundedStr(o.questionId, 80), blockId = boundedStr(o.blockId, 80);
   const strokeCount = typeof o.strokeCount === 'number' && Number.isSafeInteger(o.strokeCount) && o.strokeCount > 0 ? Math.min(o.strokeCount, 10_000) : 0;
-  if (!route || !title || !strokeCount) return undefined;
-  const questionId = boundedStr(o.questionId, 80), blockId = boundedStr(o.blockId, 80);
   const paperId = typeof o.paperId === 'string' && ulidExact.test(o.paperId) ? o.paperId : undefined;
+  const draftRevisionCount = boundedCount(o.draftRevisionCount, 10_000), thinkingPauseMs = boundedCount(o.thinkingPauseMs, 3_600_000);
+  const isScratching = o.isScratching === true;
+  // Pacing-only payloads carry the three scalar micro signals and no draft snapshot; either shape is valid, a mix is not.
+  const pacingOnly = !route && !title && !strokeCount && Boolean(draftRevisionCount || thinkingPauseMs || isScratching);
+  if (!pacingOnly && (!route || !title || !strokeCount)) return undefined;
   return {
-    cropMode: o.cropMode === 'lasso' ? 'lasso' : 'ink', route, title, strokeCount, expiresAt: Date.now() + SCRATCH_DRAFT_TTL_MS,
+    cropMode: o.cropMode === 'lasso' ? 'lasso' : 'ink', route: route ?? 'companion', title: title ?? '对话草稿', strokeCount, expiresAt: Date.now() + SCRATCH_DRAFT_TTL_MS,
     ...(questionId ? { questionId } : {}), ...(paperId ? { paperId } : {}), ...(blockId ? { blockId } : {}),
+    ...(draftRevisionCount ? { draftRevisionCount } : {}), ...(thinkingPauseMs ? { thinkingPauseMs } : {}),
+    ...(isScratching ? { isScratching: true } : {}),
   };
 }
 function rememberEphemeralScratchDraft(turnId: string, raw: unknown) {

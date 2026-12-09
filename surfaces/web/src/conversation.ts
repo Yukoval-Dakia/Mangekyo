@@ -4,6 +4,7 @@ import {
   type Session, type SessionEvent, type StudyAttachment,
 } from './api';
 import type { CurrentObject } from './current-record';
+import type { PacingWire } from './shell/dialogue-pacing';
 import type { McpGrant, Route } from './model-route';
 import { editorDrafts } from './presentation/editor-draft';
 import { mountBatches, mountQuery } from './presentation/mount-coverage.ts';
@@ -520,7 +521,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   function start(
     question?: string, attachment?: StudyAttachment, mcpGrants?: McpGrant[], route?: Route,
-    currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean,
+    currentObject?: CurrentObject, allowBackgroundUnderstanding?: boolean, pacing?: PacingWire,
   ): Promise<boolean> {
     if (inFlight.current || retryOperation) return Promise.resolve(false);
     patchUi({ accountConflict: false });
@@ -530,13 +531,14 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       body: {
         caseId, requestId: requestId(), allowBackgroundUnderstanding, currentObject, route, mcpGrants,
         ...(text ? { question: text } : {}), ...(attachment ? { attachment } : {}),
+        ...(pacing ? { scratchDraft: pacing } : {}),
       },
     });
   }
 
   function send(
     mcpGrants?: McpGrant[], route?: Route, currentObject?: CurrentObject,
-    allowBackgroundUnderstanding?: boolean, overrideAnswer?: string,
+    allowBackgroundUnderstanding?: boolean, overrideAnswer?: string, pacing?: PacingWire,
   ): Promise<boolean> {
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
@@ -547,7 +549,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
     return perform({
       kind: 'answer', path: `${sessionPath(session.id)}/answers`, sessionId: session.id, label: answer, hasObject: Boolean(currentObject),
-      body: { requestId: requestId(), parentId, answer, allowBackgroundUnderstanding, currentObject, route, mcpGrants },
+      body: { requestId: requestId(), parentId, answer, allowBackgroundUnderstanding, currentObject, route, mcpGrants, ...(pacing ? { scratchDraft: pacing } : {}) },
     });
   }
 
