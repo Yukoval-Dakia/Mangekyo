@@ -5,7 +5,7 @@ import {
   readAvailable, readCommandsLog, readFactCommandBirth, readFactOrigin, readFactRevHistory, readFactsWithRevs,
   revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type Manifest, type ReadContext, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';

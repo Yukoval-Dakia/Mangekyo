@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { factId, type FactSnapshot, type Revision } from '../../../../kernel/src/host-api.ts';
+import { factId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import { validateArtifact } from '../../../../surfaces/shared/presentation/index.ts';
 import {
   calcArtifactFactType,

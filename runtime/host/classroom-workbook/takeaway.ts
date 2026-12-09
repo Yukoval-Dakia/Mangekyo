@@ -4,7 +4,7 @@ import {
   buildFallbackMasterFirst30s, parseMasterFirst30s, type MasterFirst30sCard,
 } from '../../../executors/teaching/skills/master-teacher-craft.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
 import { projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';

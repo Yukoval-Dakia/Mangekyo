@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FactNotFoundError, factId, learnerId,
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
-} from '../../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { stableId } from '../../core/identity.ts';
 import { readMemoryOverview } from '../memory-overview.ts';
 

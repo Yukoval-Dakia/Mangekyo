@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
+import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { ownWordsClaimType } from '../../../../modules/activity/takeaway-values.ts';
 import { forecastType } from '@mangekyo/module-learner/views/retention';

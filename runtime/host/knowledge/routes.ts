@@ -13,7 +13,7 @@ import {
   commandId, createCommandReadContext, createPropagationHooks, factId, FactNotFoundError, FactReadDeniedError, isFactUnavailable,
   listLiveFactRows, mapKernelError, type Db, type DbTransaction, type DurableJobManager, type EffectReceipt, type FactSnapshot,
   type Json, type LearnerId, type ReadTransaction, type SlotRef,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../../kernel/src/work/todos.ts';
 import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';

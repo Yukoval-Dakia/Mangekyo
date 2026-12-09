@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { storeSettledValue } from '../../../../kernel/src/derivations/settled-value.ts';
-import { derivationId } from '../../../../kernel/src/host-api.ts';
+import { derivationId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import * as skills from '../../../../executors/teaching/teaching-skills.ts';
 import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '@mangekyo/module-content/views/study-method-template';

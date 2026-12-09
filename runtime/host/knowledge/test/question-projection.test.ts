@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { factId, learnerId, type ReadTransaction, type Revision } from '../../../../kernel/src/host-api.ts';
+import { factId, learnerId, type ReadTransaction, type Revision } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType, type Block, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';

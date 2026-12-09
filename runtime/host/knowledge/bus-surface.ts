@@ -4,7 +4,7 @@ import {
   isFactUnavailable, isKernelErrorKind, listEffectRows, listFactIds, readAvailable, readCurrentFactValues,
   readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
 import annotationFact from '../../../modules/activity/facts/passage-annotation.ts';
 import { sourceReference } from '../../../modules/activity/source-values.ts';

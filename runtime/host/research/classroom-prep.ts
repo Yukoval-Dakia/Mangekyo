@@ -2,7 +2,7 @@ import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro
 import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
 import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
-import { listFactIds, type Db } from '../../../kernel/src/host-api.ts';
+import { listFactIds, type Db } from '@mangekyo/kernel/host-api';
 import { normalizeHandoutBlockDraft } from '../../../modules/activity/classroom-handout.ts';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';

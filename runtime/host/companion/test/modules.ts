@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
-import { commandId, type CommandRequest, type Db } from '../../../../kernel/src/host-api.ts';
+import { commandId, type CommandRequest, type Db } from '@mangekyo/kernel/host-api';
 import { loadModuleDirectory, type LoadedModule } from '../../../../kernel/src/loader.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 

@@ -15,7 +15,7 @@ import {
   type ReadTransaction,
   type Revision,
   type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { loadModuleDirectory, type LoadedModule } from '../../../kernel/src/loader.ts';
 import { RequestError } from '@mangekyo/module-capture/views/request';
 

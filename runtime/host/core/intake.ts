@@ -10,7 +10,7 @@ import {
   commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
   parseManifest, readLearnerClock,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { gradeIntakeView } from '../../../modules/activity/captured-paper-grade-view.ts';

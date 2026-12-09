@@ -1,4 +1,4 @@
-import { commandId, factId, type Db, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { commandId, factId, type Db, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { pauseCare, resumeCare, readCarePause, type CarePauseStatus } from '../../../modules/companion/care-pause.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';

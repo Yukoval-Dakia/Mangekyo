@@ -2,7 +2,7 @@ import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
   manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest,
   type FactSnapshot, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
 import {
   checkQuestionTeachingSources,

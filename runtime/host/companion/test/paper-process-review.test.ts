@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { digest } from '../../../../executors/document-extraction/original.ts';
 import { extractIntakePaperProcess } from '../../../../executors/document-extraction/paper-process-vision.ts';
-import { createCommandReadContext, factId, type FactWrite, type Revision } from '../../../../kernel/src/host-api.ts';
+import { createCommandReadContext, factId, type FactWrite, type Revision } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';

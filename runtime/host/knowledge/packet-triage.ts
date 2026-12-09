@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { defineModule, factId, stableId, type Db, type Json } from '../../../kernel/src/host-api.ts';
+import { defineModule, factId, stableId, type Db, type Json } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { assessExamSpecFreshness } from '@mangekyo/module-content/views/exam-spec';
 import {

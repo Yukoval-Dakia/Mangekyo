@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module'; import { factId } from '../../../../kernel/src/host-api.ts';
+import { createRequire } from 'node:module'; import { factId } from '@mangekyo/kernel/host-api';
 import { expect, it, vi } from 'vitest';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts'; import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
 import { compareReadingPassages } from '@mangekyo/module-content/views/source-reconciler'; import { selectReadingPrerequisites } from '@mangekyo/module-content/views/reading-preflight';

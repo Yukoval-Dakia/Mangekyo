@@ -12,7 +12,7 @@ import {
   type Json,
   type ReadContext,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';

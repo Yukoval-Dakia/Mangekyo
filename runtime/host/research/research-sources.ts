@@ -1,4 +1,4 @@
-import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/index.ts';
+import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
 import { isWorkbookMaterialAvailable, workbookAttempt, workbookAttemptType, type workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
 import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '../../../modules/companion/research.ts';

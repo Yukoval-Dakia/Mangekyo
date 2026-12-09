@@ -1,7 +1,7 @@
 import {
   commandId, createCommandReadContext, factId, isFactNotFound, stableId,
   type CommandReceipt, type CommandRequest, type DbTransaction, type FactId, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { factIdParser, isStorable, openFactOrNull } from '../../../modules/activity/validation.ts';
 import {
   closedPosttest, issuePosttestCommand, posttestIssuance, posttestSubmissionType, retentionPaper, retentionPaperType,

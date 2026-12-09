@@ -30,7 +30,7 @@ try {
     run(process.execPath, [tsrs, ...flags, path.join(temporary, file)], temporary);
   }
   run(process.execPath, ['--test', 'runtime.test.mjs'], temporary);
-  console.log('Packed consumer compiles and runs; Db imports are rejected.');
+  console.log('Packed consumer compiles and runs; Db imports are rejected outside the host API.');
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

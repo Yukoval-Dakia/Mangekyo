@@ -11,13 +11,13 @@ import {
 } from '../../../executors/temporal/src/index.ts';
 import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
-} from '../../../kernel/src/faculty-flywheel-contracts.ts';
+} from '@mangekyo/kernel';
 import {
   createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, listLiveFactRows, readAvailable,
   stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
   type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import {
   DREAMING_ZERO_EFFECT_BREAKER_STRIKES, entropyWeight as weightFor, netEntropyReduction, rankEntropyDebts,

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import {

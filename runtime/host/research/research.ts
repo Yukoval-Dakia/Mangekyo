@@ -2,13 +2,13 @@ import { invokeBackgroundCompletion } from '../../../executors/teaching/authorin
 import { generateResearchDraft } from '../../../executors/teaching/skills/research-draft-skill.ts';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
-import type { FactRevisionBasis } from '../../../kernel/src/declarations/fact-basis.ts';
+import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
   factId, learnerId, listFactIds, listWorkByFamily, listWorkRows, lockLearner, readAvailable, readLearnerClock, withLearnerLock,
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json,
   type ReadContext, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { expireResearchAnalysis, runEffect } from '../../../kernel/src/work/effects.ts';
 import {

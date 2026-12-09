@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import {
   EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Json,
-} from '../../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { externalLearningReader, externalSelectionFactId, externalSelectionWitness } from '../../../../modules/capture/external-selection.ts';
 import { prepareExternalIngest } from '../../../../modules/capture/external-source.ts';

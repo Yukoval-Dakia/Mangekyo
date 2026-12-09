@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { gatherSnapshot } from '../../../../kernel/src/derivations/gather.ts';
-import { factId, readRecordedCommand, revalidateManifest } from '../../../../kernel/src/host-api.ts';
+import { factId, readRecordedCommand, revalidateManifest } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { cognitiveRebuttalType } from '../../../../modules/learner/cognitive-rebuttal-values.ts';
 import { studioLearner } from '../../core/identity.ts';

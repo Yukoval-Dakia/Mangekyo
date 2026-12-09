@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { digest } from '../../../../executors/document-extraction/original.ts';
-import { commandId, createCommandReadContext, factId, type Revision } from '../../../../kernel/src/host-api.ts';
+import { commandId, createCommandReadContext, factId, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { sourceEnvelope } from '../../../../modules/capture/source.ts';
 import type { PaperProcessPage } from '../../../../modules/capture/paper-process.ts';

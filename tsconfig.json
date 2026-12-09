@@ -17,6 +17,14 @@
     "types": [
       "node"
     ],
+    "paths": {
+      "@mangekyo/kernel": [
+        "./kernel/src/index.ts"
+      ],
+      "@mangekyo/kernel/host-api": [
+        "./kernel/src/host-api.ts"
+      ]
+    },
     "skipLibCheck": true
   },
   "include": [

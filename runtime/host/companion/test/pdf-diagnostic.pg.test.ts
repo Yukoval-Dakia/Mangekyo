@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
-import type { Db } from '../../../../kernel/src/host-api.ts';
+import type { Db } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import type { PaperBox } from '../../../../modules/capture/paper-process.ts';
 import { openActivityCaptureStudio } from './support/studio-harness.ts';

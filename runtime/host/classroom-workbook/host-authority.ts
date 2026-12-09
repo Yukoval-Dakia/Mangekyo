@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { commandId, factId, type CommandId, type FactId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
-import type { CommandReceipt, JsonObject } from '../../../kernel/src/declarations/types.ts';
+import {
+  canonicalJsonString, commandId, factId, type CommandId, type CommandReceipt, type FactId, type JsonObject,
+  type LearnerId, type Revision,
+} from '@mangekyo/kernel';
 import {
   compileArtifact,
   isSafeBridgePayload,

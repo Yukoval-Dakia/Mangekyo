@@ -3,7 +3,7 @@ import { sameRoute } from '@mangekyo/executor-llm-transport/consent';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import {
   listEffectRows, listWorkRows, readCommandsLog, readFactRevHistory, readSlotDerivations, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { studyTurn } from '../../../modules/activity/values.ts';
 import { nextTurn, slotType, stableId } from './identity.ts';
 import { teachingOrigin } from './reading.ts';

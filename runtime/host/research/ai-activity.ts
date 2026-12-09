@@ -3,7 +3,7 @@ import {
   createCommandReadContext, FactNotFoundError, factId, isFactUnavailable, listFactIds, listLiveFactRows, listPendingProposals,
   listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,
   type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
 import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreground-digest.ts';
 import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts';

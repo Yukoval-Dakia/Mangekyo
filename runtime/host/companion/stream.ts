@@ -2,7 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '../../../executors/teaching/index.ts';
 import {
   listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import { mountPermissionFields, turnArtifacts } from '../classroom-workbook/presentation-store.ts';

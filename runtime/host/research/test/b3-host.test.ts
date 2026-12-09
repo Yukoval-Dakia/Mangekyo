@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { expect, it, vi } from 'vitest';
-import { factId, openDurableJobs, type Json } from '../../../../kernel/src/host-api.ts';
+import { factId, openDurableJobs, type Json } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';

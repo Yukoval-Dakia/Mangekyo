@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
-import { createAuthorizedFactReader, derivationId, factId, readLearnerClock } from '../../../../kernel/src/host-api.ts';
+import { createAuthorizedFactReader, derivationId, factId, readLearnerClock } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { closedPosttest, issuePosttestCommand } from '@mangekyo/module-activity/views/retention-posttest';

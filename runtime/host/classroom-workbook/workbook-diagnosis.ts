@@ -1,4 +1,4 @@
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import {
   mapConceptForecastInputs,
   readConceptAttemptEvidence,

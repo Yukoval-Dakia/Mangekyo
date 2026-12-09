@@ -5,7 +5,7 @@ import {
   TextbookAssistSkill,
   TextbookAuthorSkill,
 } from '../../../../executors/teaching/skills/textbook-author-skill.ts';
-import { factId, stableId } from '../../../../kernel/src/host-api.ts';
+import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { buildAuthoredTextbookCommands } from '../../../../modules/content/textbook-authoring.ts';
 import { projectElasticTextbook } from '@mangekyo/module-content/views/textbook-elastic';

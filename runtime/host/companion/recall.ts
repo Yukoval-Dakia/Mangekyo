@@ -20,7 +20,7 @@ import {
   type Json,
   type ReadTransaction,
   type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '../../../modules/activity/help-exposure-values.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';

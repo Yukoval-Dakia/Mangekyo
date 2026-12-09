@@ -13,16 +13,14 @@ import {
 import { createTeachingModelEffect } from '../../../executors/teaching/turn-effect.ts';
 import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '../../../executors/teaching/turn-errors.ts';
 import { createTurnWitnessLedger } from '../../../executors/teaching/turn-witness.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
-import { storeSettledValue } from '../../../kernel/src/derivations/settled-value.ts';
+import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds,
   parseManifest, readCurrentFactValues, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
   recipientId as makeRecipientId, revalidateManifest, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { bindSessionPayloadSources } from '../../../kernel/src/work/payload.ts';

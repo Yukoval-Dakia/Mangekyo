@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factId, stableId } from '../../../../kernel/src/host-api.ts';
+import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';

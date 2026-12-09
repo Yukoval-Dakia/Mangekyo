@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { recallStudyCandidates } from '../../../../executors/memory-engine/retrieve.ts';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
-import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
+import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { deletionWatermark } from '../../../../kernel/src/lifecycle.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';

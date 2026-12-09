@@ -4,7 +4,7 @@ import { recallStudyCandidates } from '../../../executors/memory-engine/retrieve
 import {
   factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus,
   type Db, type FactId, type FactSnapshot, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';

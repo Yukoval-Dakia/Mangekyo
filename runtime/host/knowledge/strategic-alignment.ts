@@ -4,7 +4,7 @@ import { readCurrentValueDerivations } from '../../../kernel/src/derivations/rev
 import {
   commandId, isKernelErrorKind, listFactIds, listFactsStatus, readCurrentFactValues,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';

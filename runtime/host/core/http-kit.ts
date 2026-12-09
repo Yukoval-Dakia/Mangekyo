@@ -7,7 +7,7 @@ import { MICRO_CANVAS_KIT_SCRIPT } from '@mangekyo/presentation-runtime/micro-ca
 import {
   createLearnerHost, DurableJobFailure, LifecycleError,
   type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { EffectIdentityMismatch, runEffect } from '../../../kernel/src/work/effects.ts';
 
 export type HttpStatusErrorFactory = (status: number, message: string, code?: string) => Error;

@@ -1,4 +1,4 @@
-import { readLatestSchemaMigration, type Db } from '../../../kernel/src/host-api.ts';
+import { readLatestSchemaMigration, type Db } from '@mangekyo/kernel/host-api';
 import { readEmbeddingCoverage } from '../../../executors/memory-engine/embedding-backfill.ts';
 import { openSystemRelease } from '../../../ops/release-updater/runtime.ts';
 import type { RoutePack } from './context.ts';

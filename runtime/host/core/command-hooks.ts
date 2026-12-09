@@ -1,4 +1,4 @@
-import type { CommandHooks } from '../../../kernel/src/index.ts';
+import type { CommandHooks } from '@mangekyo/kernel';
 import { createPropagationHooks, type SlotPropagationPolicy } from '../../../kernel/src/derivations/propagation.ts';
 
 export function createStudioCommandHooks({

@@ -6,7 +6,7 @@ import { extractIntakePaperProcess } from '../../../executors/document-extractio
 import { readPdfCrop } from '../../../executors/document-extraction/pdf-return-extractor-export.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';

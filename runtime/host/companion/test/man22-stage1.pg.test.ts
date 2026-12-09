@@ -4,7 +4,7 @@ import { firstTurnJitMessages } from '../../../../executors/teaching/first-turn-
 import { residentTaskHints } from '../../../../executors/teaching/learning-tools.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { lockLearner } from '../../../../kernel/src/db/learner.ts';
-import { commandId, factId, type Json, type Revision } from '../../../../kernel/src/host-api.ts';
+import { commandId, factId, type Json, type Revision } from '@mangekyo/kernel/host-api';
 import { deletionWatermark } from '../../../../kernel/src/lifecycle.ts';
 import { ensureRoutedTodoTrigger } from '../../../../kernel/src/work/index.ts';
 import { emitTodo } from '../../../../kernel/src/work/todos.ts';

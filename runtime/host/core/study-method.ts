@@ -13,7 +13,7 @@ import {
   type Json,
   type LearnerHost,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import {
   builtInStudyMethodTemplateById,

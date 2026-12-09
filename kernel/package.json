@@ -11,6 +11,10 @@
       "types": "./dist/kernel/src/index.d.ts",
       "default": "./dist/kernel/src/index.js"
     },
+    "./host-api": {
+      "types": "./dist/kernel/src/host-api.d.ts",
+      "default": "./dist/kernel/src/host-api.js"
+    },
     "./presentation-contract": {
       "types": "./dist/kernel/src/presentation-contract.d.ts",
       "browser": "./src/presentation-contract.ts",

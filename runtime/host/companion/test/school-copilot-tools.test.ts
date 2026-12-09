@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createLearningTurnAdapter } from '../../../../executors/teaching/learning-tools.ts';
 import { presentationTool } from '../../../../executors/teaching/workspace-tools.ts';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
-import { createCommandReadContext } from '../../../../kernel/src/host-api.ts';
+import { createCommandReadContext } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { planRule, planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';

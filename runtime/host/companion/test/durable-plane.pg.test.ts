@@ -7,7 +7,7 @@ import {
   openDurableJobs,
   parseSseText,
   WORK_OUTBOX_CHANNEL,
-} from '../../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { requestWork } from '../../../../kernel/src/work/index.ts';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

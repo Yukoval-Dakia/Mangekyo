@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { commandId, createCommandHandler, createPropagationHooks, factId, learnerId } from '../../../../kernel/src/host-api.ts';
+import { commandId, createCommandHandler, createPropagationHooks, factId, learnerId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioModule } from '../../core/identity.ts';
 import { handlePublicLinkRead, isPrivateIp } from '../../knowledge/routes.ts';

@@ -24,7 +24,7 @@ import {
   type ReadTransaction,
   type Revision,
   type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '../../../modules/activity/evidence-read.ts';
 import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '@mangekyo/module-activity/views/evidence';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';

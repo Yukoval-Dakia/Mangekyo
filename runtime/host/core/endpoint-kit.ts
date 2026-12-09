@@ -13,7 +13,7 @@ import {
   type FactSnapshot,
   type Json,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { AuthoringError } from '../../../executors/teaching/authoring-shared.ts';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { TeachingError } from '@mangekyo/executor-llm-transport';

@@ -7,7 +7,7 @@ import { readCurrentValueDerivations, revalidateManifest } from '../../../kernel
 import {
   commandId, factId, listActiveFactsByTypes, listEffectReceipts, parseManifest, readCurrentFactValues, recordCompletedEffect,
   type Db, type DbTransaction, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { ownWordsClaimType } from '../../../modules/activity/takeaway-values.ts';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {

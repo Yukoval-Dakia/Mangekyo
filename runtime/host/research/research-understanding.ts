@@ -5,7 +5,7 @@ import {
   commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, listWorkRows, parseManifest,
   readCommandsLog, readFactRevHistory, readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,
   type Json, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/effects.ts';
 import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';

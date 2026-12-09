@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Db } from '../../../../kernel/src/host-api.ts';
+import type { Db } from '@mangekyo/kernel/host-api';
 import { queryBusSurface, rankBusItems, resolveBusPreview, stripSpoilerFields } from '../bus-surface.ts';
 
 type StoredFact = { id: string; type: string; rev: number; retracted?: boolean; data: Record<string, unknown> };

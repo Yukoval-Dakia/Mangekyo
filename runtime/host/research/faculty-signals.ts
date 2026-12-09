@@ -5,7 +5,7 @@ import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, listFactIds, readAvailable,
   readEffectiveDerivation, revalidateManifest, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type FactId, type Json, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
 import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
