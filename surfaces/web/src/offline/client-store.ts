@@ -43,6 +43,21 @@ export function notifyQueueChanged(detail: unknown = null) {
   }
 }
 
+/** 全站唯一的出站队列变更订阅：同标签 CustomEvent 与跨标签 BroadcastChannel 一次收口。 */
+export function subscribeQueueChanged(change: (detail: unknown) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const onEvent = (event: Event) => change(event instanceof CustomEvent ? event.detail : null);
+  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
+  const onMessage = (event: MessageEvent) => change(event.data);
+  window.addEventListener(queueChanged, onEvent);
+  channel?.addEventListener('message', onMessage);
+  return () => {
+    window.removeEventListener(queueChanged, onEvent);
+    channel?.removeEventListener('message', onMessage);
+    channel?.close();
+  };
+}
+
 const fallbackLocks = new Map<string, Promise<unknown>>();
 
 export function withClientLock<T>(name: string, run: () => Promise<T>): Promise<T> {

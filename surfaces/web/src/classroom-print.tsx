@@ -1,11 +1,11 @@
-import { useState } from 'react';
-import { isCarePauseTurn, type Session } from './api';
-import { CLASSROOM_STEP_STATUS, roomApi, roomPath, sameJson, useClassroomPoll, type Classroom } from './classroom-contract';
+import { useCallback, useMemo, useState } from 'react';
+import { api, isCarePauseTurn, type Session } from './api';
+import { CLASSROOM_STEP_STATUS, roomApi, roomPath, type Classroom } from './classroom-contract';
 import MathText from './math-text';
 import { Message } from './message';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
-import { Banner, Button, LoadingIndicator } from './ui';
+import { Banner, Button, LoadingIndicator, useLiveResource } from './ui';
 import { PdfExportButton } from './workbook-v2/PdfExportReturnControls';
 
 type Sheet = { room: Classroom; history: MountedSession };
@@ -78,23 +78,21 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
 }
 
 export function ClassroomPrint({ id }: { id: string }) {
-  const [sheet, setSheet] = useState<Sheet>();
-  const [error, setError] = useState(false);
   const [presentedOnly, setPresentedOnly] = useState(false);
-
-  useClassroomPoll<PrintSnapshot>(`${roomApi(id)}/print`, {
-    onData({ classroom: room, session }) {
-      if (room.id !== id || !room.sessionId || room.sessionId !== session.id) throw new Error('Classroom print mismatch');
-      const next: Sheet = { room, history: readSession(session) };
-      setSheet(prev => (sameJson(prev, next) ? prev : next));
-      setError(false);
-      return room;
-    },
-    onError() {
-      setSheet(undefined);
-      setError(true);
-    },
+  const print = useLiveResource<PrintSnapshot>({
+    path: `${roomApi(id)}/print`,
+    fetcher: useCallback(async (signal: AbortSignal) => {
+      const snapshot = await api<PrintSnapshot>(`${roomApi(id)}/print`, { signal, cache: 'no-store' });
+      if (snapshot.classroom.id !== id || !snapshot.classroom.sessionId || snapshot.classroom.sessionId !== snapshot.session.id)
+        throw new Error('Classroom print mismatch');
+      return snapshot;
+    }, [id]),
+    pollIntervalMs: data => (data?.classroom.status === 'active' ? (data.classroom.generation === 'pending' ? 3_000 : 12_000) : 0),
   });
+  const sheet = useMemo<Sheet | undefined>(
+    () => (print.data ? { room: print.data.classroom, history: readSession(print.data.session) } : undefined),
+    [print.data],
+  );
 
   const carePause = isCarePauseSheet(sheet);
   const hasPending = Boolean(sheet?.room.steps.some(step => step.status === 'pending'));
@@ -115,7 +113,7 @@ export function ClassroomPrint({ id }: { id: string }) {
           {!carePause && <Button variant="filled" size="sm" disabled={!sheet} onClick={() => window.print()}>打印或存为 PDF</Button>}
         </div>
       </div>
-      {sheet ? <Paper value={sheet} presentedOnly={presentedOnly} /> : error ? (
+      {sheet ? <Paper value={sheet} presentedOnly={presentedOnly} /> : print.error ? (
         <Banner tone="danger">当前无法读取可打印的课堂。</Banner>
       ) : (
         <LoadingIndicator label="正在准备打印讲义…" />

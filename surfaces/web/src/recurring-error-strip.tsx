@@ -1,5 +1,5 @@
 import {useId, useLayoutEffect, useRef, useState} from 'react';
-import {latestKey, observedDeletionWatermark} from './deletion-watermark';
+import {observedDeletionWatermark, subscribeDeletionWatermark} from './deletion-watermark';
 import './recurring-error-strip.css';
 
 type ErrorAnchor = {
@@ -62,21 +62,18 @@ function Comparison({initial, reopen}: Props) {
   useLayoutEffect(() => {
     const resume = () => void read(false);
     const visibility = () => { if (document.visibilityState === 'visible') resume(); else clear(); };
-    const stored = (event: StorageEvent) => { if (event.key === latestKey || event.key === null) clear(); };
     if (document.visibilityState !== 'visible') clear();
+    const unsubscribe = subscribeDeletionWatermark(clear);
     window.addEventListener('pagehide', clear);
     window.addEventListener('pageshow', resume);
     window.addEventListener('focus', resume);
-    window.addEventListener(latestKey, clear);
-    window.addEventListener('storage', stored);
     document.addEventListener('visibilitychange', visibility);
     return () => {
       request.current?.abort();
+      unsubscribe();
       window.removeEventListener('pagehide', clear);
       window.removeEventListener('pageshow', resume);
       window.removeEventListener('focus', resume);
-      window.removeEventListener(latestKey, clear);
-      window.removeEventListener('storage', stored);
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [reopen]);

@@ -8,7 +8,7 @@ import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
 import { SelectionPlanPanel } from '../SelectionPlanPanel';
 import { paperPracticePath } from '../builtin-packs';
-import { latestKey } from '../deletion-watermark';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { useDraftWatermark } from '../draft-watermark';
 import { Icon } from '../icons';
 import { Message } from '../message';
@@ -284,17 +284,17 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       setCatalogState({ loading: true, error: null });
       void reload(true);
     };
+    const unsubscribeDeletion = subscribeDeletionWatermark(onDeletion);
     const listeners: readonly [EventTarget, string, EventListener][] = [
       [document, 'visibilitychange', () => {
         if (document.visibilityState === 'visible' && Date.now() - lastLoadedRef.current > REVALIDATE_COOLDOWN_MS) void reload(true);
       }],
       [window, 'pageshow', ((e: PageTransitionEvent) => { if (e.persisted) void reload(true); }) as EventListener],
-      [window, latestKey, onDeletion],
-      [window, 'storage', ((e: StorageEvent) => { if (e.key === latestKey) onDeletion(); }) as EventListener],
     ];
     for (const [target, event, handler] of listeners) target.addEventListener(event, handler);
     return () => {
       requestRef.current?.abort();
+      unsubscribeDeletion();
       for (const [target, event, handler] of listeners) target.removeEventListener(event, handler);
     };
   }, [reload]);

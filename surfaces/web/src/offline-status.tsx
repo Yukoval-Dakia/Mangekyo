@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
+import { subscribeQueueChanged } from './offline/client-store';
 import {
-  discardQueued, queueChanged, readOutboxSummary, synchronizeQueue, type OutboxSummary, type SyncResult,
+  discardQueued, readOutboxSummary, synchronizeQueue, type OutboxSummary, type SyncResult,
 } from './offline-queue';
 import type { PaperCaptureReceipt } from './offline/offline-outbox';
 
@@ -56,10 +57,9 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     };
     const reconnect = () => { refresh(); void reconcile(); };
     const onVisibility = () => { if (document.visibilityState === 'visible') reconnect(); };
-    const onQueueChange = (event: Event) => {
+    const onQueueChange = (detail: unknown) => {
       refresh();
-      const raw = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
-      const receipt = raw && typeof raw === 'object' && 'pageCount' in raw ? (raw as PaperCaptureReceipt) : null;
+      const receipt = detail && typeof detail === 'object' && 'pageCount' in detail ? (detail as PaperCaptureReceipt) : null;
       if (receipt?.deletionWatermark === observedDeletionWatermark()) {
         setPaperReceipts((cur) => [...cur.filter((item) => item.id !== receipt.id), receipt]);
       }
@@ -68,18 +68,17 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
       const current = observedDeletionWatermark();
       setPaperReceipts((receipts) => receipts.filter((item) => item.deletionWatermark === current));
     });
-    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
-    channel?.addEventListener('message', onQueueChange);
+    const unsubscribeQueue = subscribeQueueChanged(onQueueChange);
     reconnect();
 
     const winEvents: readonly [string, EventListener][] = [
-      ['online', reconnect], ['pageshow', reconnect], ['focus', reconnect], ['offline', refresh], [queueChanged, onQueueChange],
+      ['online', reconnect], ['pageshow', reconnect], ['focus', reconnect], ['offline', refresh],
     ];
     for (const [ev, fn] of winEvents) window.addEventListener(ev, fn);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       active = false;
-      channel?.close();
+      unsubscribeQueue();
       unsubscribe();
       for (const [ev, fn] of winEvents) window.removeEventListener(ev, fn);
       document.removeEventListener('visibilitychange', onVisibility);

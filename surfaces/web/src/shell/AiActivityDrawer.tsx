@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import '../companion.css';
 import { ApiError, runResearchMaintenance } from '../api';
 import { Icon } from '../icons';
@@ -16,15 +16,13 @@ import {
   SegmentedItem,
   SegmentedList,
   SurfaceCard,
-  useLiveResource,
 } from '../ui';
 import {
-  readAiActivity,
   callModelName,
   callRoutingDetails,
   callTokenText,
   summarizeUsageTokens,
-  type ActivityFallback,
+  useAiActivity,
   type AiActivity,
   type AiPendingProposalItem,
   type AiRecentToolItem,
@@ -32,7 +30,6 @@ import {
   type AiUsageCallItem,
 } from './aiActivity';
 
-type ReadyResult = { source: 'direct' | 'fallback'; activity?: AiActivity; fallback?: ActivityFallback };
 const ULID_SUFFIX = /\s*[·•-]?\s*(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}\b/g;
 const CMD_SUFFIX = /\s*[·•-]\s*[a-z][a-z0-9_]*\.[A-Za-z0-9_]+$/;
 const RAW_SLUG = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
@@ -239,8 +236,7 @@ export function AiActivityDrawer({
 }) {
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceNote, setMaintenanceNote] = useState('');
-  const fetcher = useCallback((signal: AbortSignal, meta: { force: boolean }) => readAiActivity(signal, meta.force), []);
-  const resource = useLiveResource<ReadyResult>({ fetcher, enabled: open, cacheKey: 'ai-activity', pollIntervalMs: 30_000 });
+  const resource = useAiActivity({ enabled: open, pollIntervalMs: 30_000 });
 
   async function runMaintenance() {
     if (maintenanceBusy) return;
@@ -270,8 +266,8 @@ export function AiActivityDrawer({
   }
 
   const ready = resource.data;
-  const fallback = ready?.source === 'fallback' ? ready.fallback : undefined;
-  const activity = ready?.source === 'direct' ? ready.activity : undefined;
+  const fallback = resource.fallback;
+  const activity = resource.activity;
   const activeRunning = activity ? activity.running.filter(item => !isBlocked(item)) : [];
   const pausedTasks = activity ? activity.running.filter(item => isBlocked(item) && runningKind(item) !== 'teaching') : [];
   const quiet = Boolean(

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { formatLearnerError } from '../api';
-import { latestKey } from '../deletion-watermark';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { useResource } from '../workspace';
 import { markVocabCue, vocabCuePath, type VocabCueReading, type VocabCueWord } from './vocab-cue';
@@ -83,9 +83,9 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
 
   useEffect(() => {
     const reload = () => reloadRef.current();
-    window.addEventListener(latestKey, reload);
+    const unsubscribe = subscribeDeletionWatermark(reload);
     window.addEventListener('focus', reload);
-    return () => { window.removeEventListener(latestKey, reload); window.removeEventListener('focus', reload); };
+    return () => { unsubscribe(); window.removeEventListener('focus', reload); };
   }, [materialId]);
 
   if (!interactive) return <>{fallback}</>;

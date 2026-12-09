@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { formatLearnerError, requestId } from '../api';
-import { latestKey, synchronizeDeletion } from '../deletion-watermark';
+import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
 import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
@@ -301,13 +301,13 @@ export function MemoryOverviewPanel({
   }, [reload]);
 
   useEffect(() => {
-    const sync = (e: StorageEvent) => { if (e.key === MEMORY_CHANGE_KEY || e.key === latestKey) reload(); };
+    const sync = (e: StorageEvent) => { if (e.key === MEMORY_CHANGE_KEY) reload(); };
     window.addEventListener('storage', sync);
-    window.addEventListener(latestKey, reload);
+    const unsubscribe = subscribeDeletionWatermark(reload);
     void synchronizeDeletion().catch(() => {});
     return () => {
       window.removeEventListener('storage', sync);
-      window.removeEventListener(latestKey, reload);
+      unsubscribe();
     };
   }, [reload]);
 

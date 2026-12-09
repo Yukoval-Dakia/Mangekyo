@@ -1,13 +1,12 @@
 import { Icon } from '../icons';
 import { forTask, taskLabels, type ModelTask } from '../model-route';
-import { callModelName, callRoutingDetails, type AiActivity } from '../shell/aiActivity';
+import { callModelName, callRoutingDetails, useAiActivity } from '../shell/aiActivity';
 import { Button, EmptyState, SurfaceCard } from '../ui';
-import { useResource } from '../workspace';
 import type { ModelBudgetPanelProps } from './types';
 
 export function ModelBudgetPanel({ settings, onOpenSettings }: ModelBudgetPanelProps) {
-  const activity = useResource<AiActivity>('/ai/activity');
-  const calls = activity.data?.usage.recentCalls.filter(call => call.cacheHitRate != null || call.fallbackHop != null).slice(0, 4);
+  const activity = useAiActivity();
+  const calls = activity.activity?.usage.recentCalls.filter(call => call.cacheHitRate != null || call.fallbackHop != null).slice(0, 4);
   const companion = settings && forTask(settings, 'companion');
   const active = companion?.providers.find(p => p.id === companion.activeProviderId);
 

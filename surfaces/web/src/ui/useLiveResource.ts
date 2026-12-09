@@ -1,15 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { latestKey } from '../deletion-watermark';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 
 const swrCache = new Map<string, unknown>();
+
+export type PollInterval<T> = number | ((data: T | undefined) => number);
+export type PollPredicate<T> = (data: T | undefined) => boolean;
 
 export interface UseLiveResourceOptions<T> {
   path?: string | null | undefined;
   fetcher?: ((signal: AbortSignal, meta: { force: boolean }) => Promise<T>) | undefined;
   enabled?: boolean | undefined;
   cacheKey?: string | undefined;
-  pollIntervalMs?: number | undefined;
+  pollIntervalMs?: PollInterval<T> | undefined;
+  pollWhen?: PollPredicate<T> | undefined;
+  onSyncStart?: (() => void) | undefined;
   ssePath?: string | undefined;
   refreshOnFocus?: boolean | undefined;
   watchDeletionWatermark?: boolean | undefined;
@@ -34,6 +39,8 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     enabled = true,
     cacheKey,
     pollIntervalMs = 0,
+    pollWhen,
+    onSyncStart,
     ssePath,
     refreshOnFocus = false,
     watchDeletionWatermark = false,
@@ -46,9 +53,11 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
   const [loading, setLoading] = useState(() => active && !(cacheKey && swrCache.has(cacheKey)));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  const refs = useRef({ fetcher, data, ctrl: null as AbortController | null });
+  const refs = useRef({ fetcher, data, ctrl: null as AbortController | null, pollWhen, onSyncStart });
   refs.current.fetcher = fetcher;
   refs.current.data = data;
+  refs.current.pollWhen = pollWhen;
+  refs.current.onSyncStart = onSyncStart;
 
   const run = useCallback(
     (force = false, silent = false) => {
@@ -81,6 +90,12 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     [active, path, cacheKey, keepStaleOnError],
   );
 
+  const requestedInterval = typeof pollIntervalMs === 'function' ? pollIntervalMs(data) : pollIntervalMs;
+  const interval = active && Number.isFinite(requestedInterval) ? Math.max(0, requestedInterval) : 0;
+  const intervalRef = useRef(interval);
+  intervalRef.current = interval;
+  const pollingConfigured = typeof pollIntervalMs === 'function' || pollIntervalMs > 0;
+
   useEffect(() => {
     if (!active) {
       refs.current.ctrl?.abort();
@@ -95,26 +110,29 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     run(false, cached !== undefined);
 
     const cleanups: (() => void)[] = [() => refs.current.ctrl?.abort()];
-    if (pollIntervalMs > 0) {
-      const id = window.setInterval(() => {
-        if (!document.hidden) run(false, true);
-      }, pollIntervalMs);
-      cleanups.push(() => window.clearInterval(id));
-    }
     if (ssePath && typeof EventSource !== 'undefined') {
       const es = new EventSource(ssePath);
       es.onmessage = () => run(false, true);
       cleanups.push(() => es.close());
     }
-    if (refreshOnFocus || pollIntervalMs > 0) {
+    if (refreshOnFocus || pollingConfigured) {
       const onVis = () => {
-        if (!document.hidden) run(false, true);
+        if (document.hidden) return;
+        refs.current.onSyncStart?.();
+        run(false, true);
+      };
+      const onPageShow = (event: PageTransitionEvent) => {
+        if (!event.persisted) return;
+        refs.current.onSyncStart?.();
+        run(false, true);
       };
       window.addEventListener('focus', onVis);
       document.addEventListener('visibilitychange', onVis);
+      window.addEventListener('pageshow', onPageShow);
       cleanups.push(() => {
         window.removeEventListener('focus', onVis);
         document.removeEventListener('visibilitychange', onVis);
+        window.removeEventListener('pageshow', onPageShow);
       });
     }
     if (broadcastChannel && typeof BroadcastChannel !== 'undefined') {
@@ -132,15 +150,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
         setData(undefined);
         run(true, false);
       };
-      const onStore = (e: StorageEvent) => {
-        if (e.key === latestKey) onInv();
-      };
-      window.addEventListener(latestKey, onInv);
-      window.addEventListener('storage', onStore);
-      cleanups.push(() => {
-        window.removeEventListener(latestKey, onInv);
-        window.removeEventListener('storage', onStore);
-      });
+      cleanups.push(subscribeDeletionWatermark(onInv));
     }
     if (subscribe) {
       const unsub = subscribe(run);
@@ -149,7 +159,26 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [active, path, cacheKey, pollIntervalMs, ssePath, refreshOnFocus, broadcastChannel, watchDeletionWatermark, subscribe, run]);
+  }, [active, path, cacheKey, ssePath, refreshOnFocus, pollingConfigured, broadcastChannel, watchDeletionWatermark, subscribe, run]);
+
+  useEffect(() => {
+    if (!active || interval <= 0) return;
+    let timer: number | undefined;
+    let stopped = false;
+    const schedule = (ms: number) => {
+      timer = window.setTimeout(() => {
+        if (stopped) return;
+        if (!document.hidden && (refs.current.pollWhen?.(refs.current.data) ?? true)) run(false, true);
+        const next = intervalRef.current;
+        if (!stopped && next > 0) schedule(next);
+      }, ms);
+    };
+    schedule(interval);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [active, interval, run]);
 
   const replace = useCallback(
     (value: T) => {

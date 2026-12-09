@@ -5,8 +5,8 @@ import {
 } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { summarizeTodayMemorize } from '../memorize/session-model';
-import { offlinePackCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store';
-import { enqueue, queueChanged, type OutboxReplayEvent } from '../offline/offline-outbox';
+import { offlinePackCacheKey, readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
+import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
 import { navigateHref } from '../shared/safe-navigation';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import {
@@ -181,9 +181,8 @@ export function TodaySurface({
   useEffect(() => {
     if (!pack.active || !pack.queued) return;
     const { id, rev } = pack.active;
-    const onQueueChange = (event: Event) => {
-      const raw = event instanceof MessageEvent ? event.data : event instanceof CustomEvent ? event.detail : null;
-      const ev = raw && typeof raw === 'object' ? (raw as Partial<OutboxReplayEvent>) : null;
+    const onQueueChange = (detail: unknown) => {
+      const ev = detail && typeof detail === 'object' ? (detail as Partial<OutboxReplayEvent>) : null;
       if (ev?.kind === 'replayed' && ev.commandKind === 'today-pack' && ev.packId === id && ev.rev === rev) {
         setPack(prev => (prev.active?.id === id && prev.active.rev === rev
           ? { ...prev, queued: false, result: { result: ev.result!, explanation: ev.explanation ?? '' } }
@@ -191,13 +190,8 @@ export function TodaySurface({
         reload();
       }
     };
-    const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
-    channel?.addEventListener('message', onQueueChange);
-    window.addEventListener(queueChanged, onQueueChange);
-    return () => {
-      channel?.close();
-      window.removeEventListener(queueChanged, onQueueChange);
-    };
+    const unsubscribe = subscribeQueueChanged(onQueueChange);
+    return () => unsubscribe();
   }, [pack.active, pack.queued]);
 
   async function runLocked(key: 'busy' | 'issue' | 'author', fn: () => Promise<void>) {
