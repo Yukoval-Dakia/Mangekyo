@@ -10,7 +10,7 @@
 
 **平台原语的主干是健康的，缺口集中在「边界处的第二条路」。** 九个能力域里，七个有明确的唯一入口且真的在用；真正的重复不是「两套平台」，而是「平台旁边又手搓了一条小路」——出站 HTTP、Python 执行、视觉作业、LLM 请求装配、证据检索各有一到三处旁路。
 
-按「价值 ÷ 风险」排序，最该先做的不是检索融合（价值最高但风险也最高），而是 **connectors 出站 HTTP 收口**：3 处宿主/执行器裸 `fetch` 绕开 `boundedFetch`，其中 1 处已丢失逐跳 SSRF 校验，修复面小、可加棘轮、无产品语义变化。
+按「价值 ÷ 风险」排序，最该先做的不是检索融合（价值最高但风险也最高），而是 **connectors 出站 HTTP 收口**：3 处宿主/执行器裸 `fetch` 绕开 `boundedFetch`，各自维护超时/重定向/字节上限，其中 1 处没有任何响应体上限。修复面小、可加棘轮、无产品语义变化。
 
 最不该做的是把 `memory-engine` 与 `modules/activity/workspace-search` 合成一个函数：两者语料、水位与用途不同，应融合「候选与排序」，而不是合并 corpus。
 
@@ -82,10 +82,10 @@
 
 - **规范原语**：`executors/connectors/bounded-http.ts:191`（统一 `assertPublicUrl` → 逐跳 `redirect` 策略 → 超时 → 字节上限）。§5 行 4 要求「唯一 `BoundedHttp`」。
 - **重复实现**：
-  1. `runtime/host/knowledge/routes.ts:52-62`：`defaultLinkTransport.readPublicText` 手写 `fetch`，只在外层调一次 `assertSafePublicUrl`（`:79,92`），随后 `redirect:'manual'` 自行判断 3xx——**重定向目标不再经过 DNS/私网校验**，与 `boundedFetch` 的 `requirePublic` 语义不等价。
+  1. `runtime/host/knowledge/routes.ts:52-62`：`defaultLinkTransport.readPublicText` 手写 `fetch`，自己维护一套**等价但独立**的守卫（10s 超时、`redirect:'manual'` 全 3xx 拒绝、`readBoundedText` 上限、`credentials:'omit'`），并在 `:92` 单独 `assertPublicUrl`。
   2. `executors/teaching/agent-tools.ts:369-392`：`send()` 直接 `fetch`，自己维护 `AbortController`、64KB 上限与 `x-api-key` 头。
-  3. `runtime/host/classroom-workbook/pdf-roundtrip.ts:557-559`：把裸 `fetch` 交给视觉读取器（有 effect 锁，但无 `requirePublic`/字节上限）。
-- **风险**：SSRF 校验口径漂移（尤其 302 → 内网）、响应体上限各自实现、超时语义三套。`webRawFetchCalls` 只覆盖 `surfaces/web`，**服务端没有任何棘轮**。
+  3. `runtime/host/classroom-workbook/pdf-roundtrip.ts:557-559`：把裸 `fetch` 交给视觉读取器（有 effect 锁，但无 `requirePublic`、无响应体字节上限）。
+- **风险**：三处守卫参数与拒绝语义各不相同（超时 10s / 8s / 仅调用方 signal；重定向 `manual` / `error` / 默认；字节上限有 / 有 / 无），**没有棘轮阻止新增旁路**；修一处不会覆盖另两处。`pdf-roundtrip` 路径的响应体由下游解析器兜底而非统一上限。
 - **建议批次**：批次 1。统一改调 `boundedFetch({requirePublic, maxBytes,...})`（或给 `boundedFetch` 补 `maxBytes` 以满足 `readBoundedText` 组合），随后新增语义棘轮 `serverOutboundFetchCalls`（见 §6）。
 - **MAN**：建议开票「平台原语收口 1：connectors 出站 HTTP 与服务端 fetch 棘轮」，父票 MAN-174。现有 MAN-175/178 只治理宿主深引与基线方向，不覆盖此项。
 
