@@ -55,7 +55,7 @@ import {
   type WorkspaceSource,
   type WorkspaceSourceRecipient,
 } from '../knowledge/source-read.ts';
-import { trySync } from './research-shared.ts';
+import { trySync } from '../core/read-support.ts';
 
 export {
   lexicalWorkspaceSql,

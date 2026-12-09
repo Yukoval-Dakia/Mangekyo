@@ -52,7 +52,7 @@ import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/re
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
-import { listMemoryHolds } from './research-reads.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { factExists, isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
 

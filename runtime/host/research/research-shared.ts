@@ -17,6 +17,7 @@ import {
 import type { createExternalSourceGuard, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
+import { trySync } from '../core/read-support.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 
 export function facultyModelBudget(usd: number) {
@@ -84,13 +85,7 @@ export const finiteProbability = (value: unknown): value is number =>
 export const isResearchUnavailable = (error: unknown, statuses?: readonly number[]): boolean =>
   isFactUnavailable(error) || (error instanceof RequestError && (!statuses || statuses.includes(error.status)));
 
-export function trySync<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
-}
+export { trySync } from '../core/read-support.ts';
 
 export const safeInstant = (value: string): number => {
   const ms = Date.parse(value);

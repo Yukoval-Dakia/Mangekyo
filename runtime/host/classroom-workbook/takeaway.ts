@@ -21,7 +21,7 @@ import { createStudioCommandHooks, purpose, RequestError, requestError as reject
 import {
   asRecord, assertDone, listCurrentFactsByRevDesc, openFact, parseRev, scanTypedFacts, verdictFromScore, type FactReader,
 } from './shared.ts';
-import { readWorkbookAssessment } from './workbook-assessment.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type Handle = (request: { id: k.CommandId; type: string; input: unknown; purpose: string }) => Promise<k.CommandReceipt>;
 type Mount = {

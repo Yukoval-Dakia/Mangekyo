@@ -25,7 +25,7 @@ import {
   readPosttestIssuance,
   retentionPurpose,
   studioWorkbookEvidence,
-} from '../research/retention-posttest.ts';
+} from '../knowledge/posttest-reads.ts';
 import { retentionHistoryValid } from '../research/retention.ts';
 import { isPracticeWorkbook } from './sealed-practice.ts';
 import { manifestValid, matchesFactVersion, readRevokedDripIds } from './shared.ts';

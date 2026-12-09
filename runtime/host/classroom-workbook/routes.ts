@@ -73,7 +73,7 @@ import {
 } from './shared.ts';
 import type { openTakeaway } from './takeaway.ts';
 import { workbookAppealRoutePack } from './workbook-appeal.ts';
-import { readWorkbookAssessment } from './workbook-assessment.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openWorkbook } from './workbook.ts';
 
 export type ExamPacingDeriver = (

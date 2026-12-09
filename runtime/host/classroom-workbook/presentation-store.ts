@@ -38,8 +38,9 @@ import {
   asRecord, externalScope, isPositiveInt, openFact, parseUlid, scanTypedFacts, sendPrivateBinary, sha256Canonical, type FactReader,
 } from './shared.ts';
 import {
-  assessmentExecutionFailed, assessmentInputsBlocked, readFormalAssessment, registerFormalAssessment, type AssessmentScope,
-} from './workbook-assessment.ts';
+  assessmentExecutionFailed, assessmentInputsBlocked, readFormalAssessment, type AssessmentScope,
+} from '../core/workbook-assessment-read.ts';
+import { registerFormalAssessment } from './workbook-assessment.ts';
 
 export { resolveSavePageWithCalcArtifacts } from '../../../executors/teaching/calc-artifacts.ts';
 export { mountPermissionFields } from '../../../modules/activity/artifact-action.ts';

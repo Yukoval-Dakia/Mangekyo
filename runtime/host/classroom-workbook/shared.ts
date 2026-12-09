@@ -4,16 +4,18 @@ import { readFactCollection } from '../../../kernel/src/commands/fact-collection
 import * as k from '../../../kernel/src/host-api.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { planRule, planRuleType, revokedDripIdsFromRules, type PlanRule } from '@mangekyo/module-plan/views/rules';
-import { externalSourceReadScope, openStudioEndpointHost, RequestError, storageRead, studioLearner, ulidExact } from '../core/index.ts';
+import {
+  externalSourceReadScope, factReader, grantsPurpose, manifestValidFor, openStudioEndpointHost, RequestError, storageRead, studioLearner,
+  ulidExact,
+} from '../core/index.ts';
 
-export type FactReader = { fact(id: k.FactId, options: k.FactReadOptions): Promise<k.FactSnapshot> };
+export type { FactReader } from '../core/index.ts';
+import type { FactReader } from '../core/index.ts';
 export type FactWitness = Extract<k.ManifestInput, { kind: 'fact' }>;
-export const grantsPurpose = (purposes: readonly string[], use: string) => purposes.includes(use) || purposes.includes('all');
+export { factReader, grantsPurpose, manifestValidFor };
 export const asRecord = (input: unknown): Record<string, unknown> =>
   input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
 export const isPositiveInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
-export const factReader = (tx: k.ReadTransaction, use: string, maySend?: (fact: k.FactSnapshot) => boolean): FactReader =>
-  maySend ? k.createAuthorizedFactReader(tx, use, maySend) : k.createCommandReadContext(tx, use);
 export const verdictFromScore = (score: { readonly earned: number; readonly maximum: number }): 'correct' | 'partial' | 'incorrect' =>
   score.earned === score.maximum ? 'correct' : score.earned > 0 ? 'partial' : 'incorrect';
 export const sha256Canonical = (data: unknown, options?: k.CanonicalJsonOptions) =>
@@ -55,12 +57,6 @@ export async function matchesFactVersion(
 ) {
   const fact = await read.fact(id, mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev });
   return fact.ref.rev === rev && fact.accessEpoch === accessEpoch ? fact : undefined;
-}
-export async function manifestValidFor(tx: k.ReadTransaction, manifest: k.Manifest, targetPurpose: string, requireCurrent = false) {
-  const ok = (verdict: Awaited<ReturnType<typeof k.revalidateManifest>>) =>
-    verdict.kind === 'valid' && (!requireCurrent || verdict.freshness === 'current');
-  if (!ok(await k.revalidateManifest(tx, manifest))) return false;
-  return manifest.purpose === targetPurpose || ok(await k.revalidateManifest(tx, manifest, targetPurpose));
 }
 export async function loadWorkbookAttempt(
   read: FactReader,

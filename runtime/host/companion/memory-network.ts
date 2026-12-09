@@ -19,7 +19,8 @@ import {
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { stableId, studioLearner, studioModule } from '../core/identity.ts';
-import { listMemoryHolds, readMemoryChangeCounts } from '../research/research-reads.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { readMemoryChangeCounts } from '../research/research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 
 export type HardMemoryInput = { source: 'goal' | 'refusal' | 'preference'; id: string; rev: number; text: string; declared?: boolean };

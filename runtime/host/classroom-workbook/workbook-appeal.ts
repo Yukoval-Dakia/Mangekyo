@@ -28,7 +28,7 @@ import {
   createWitnessTracker, loadWorkbookAttempt, manifestValid, matchesFactVersion, openUnconfirmedHost, optionalFact,
   verdictFromScore, type FactReader,
 } from './shared.ts';
-import { readWorkbookAssessment } from './workbook-assessment.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 export const resolveAppealEvaluation = rev.resolveAppealEvaluation;
 const teachingPending = '试卷、作答或复核依据的教学用途授权未能核实，申诉待复核。';

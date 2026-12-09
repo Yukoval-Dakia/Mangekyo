@@ -10,7 +10,7 @@ import { posttestSubmissionType } from '../../../modules/activity/views/retentio
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
 import { objectiveBeliefEvidence } from '../../../modules/companion/belief.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
-import { checkMemoryClaimsCurrent } from '../companion/memory-overview.ts';
+import { checkMemoryClaimsCurrent } from './memory-claims.ts';
 import { opensCitation, type ActivityCitation } from '../../../modules/companion/understanding.ts';
 
 export type WorkspaceAccessRow = {

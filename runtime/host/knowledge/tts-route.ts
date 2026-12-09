@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   configureSpeechPause,
@@ -17,7 +16,6 @@ import {
   synthesizeSpeech,
   synthesizeSpeechStream,
   ttsBaseUrl,
-  type SpeechAudio,
   type SynthesisTransportOptions,
   type TtsAudioFormat,
   type TtsResolvedProtocol,
@@ -28,6 +26,11 @@ import type { RoutePack } from '../core/context.ts';
 import { RequestError, sendJson } from '../core/endpoint-kit.ts';
 import { readHttpJsonObject } from '../core/http-kit.ts';
 import { readSpeechSettings, updateSpeechSettings } from '../core/settings.ts';
+import {
+  DEFAULT_TTS_CACHE_DIR, putCachedSpeech, rememberTtsCacheDir, takeCachedSpeech,
+} from '../core/tts-cache.ts';
+
+export { purgeTtsCache } from '../core/tts-cache.ts';
 
 type TtsRuntimeConfig = TtsStoredSettings & {
   readonly apiKey: string;
@@ -127,15 +130,7 @@ const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as
 const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
 const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
 const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
-const memory = new Map<string, SpeechAudio>();
-const DEFAULT_TTS_CACHE_DIR = join(tmpdir(), 'mangekyo-tts-cache');
-const knownCacheDirs = new Set<string>([DEFAULT_TTS_CACHE_DIR]);
 let hostCarePaused: SpeakOptions['carePaused'];
-
-export async function purgeTtsCache(cacheDir?: string): Promise<void> {
-  memory.clear();
-  await Promise.all((cacheDir ? [cacheDir] : [...knownCacheDirs]).map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})));
-}
 
 export function bindTtsCarePause(read: () => Promise<boolean>): void {
   hostCarePaused = read;
@@ -182,7 +177,7 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
     if (await (options.carePaused ?? hostCarePaused)?.()) throw new RequestError(409, '照护暂停期间可继续阅读文字。', 'speech_care_paused');
   };
   const cacheDir = options.cacheDir ?? DEFAULT_TTS_CACHE_DIR;
-  knownCacheDirs.add(cacheDir);
+  rememberTtsCacheDir(cacheDir);
   return kit => {
     kit.get('/api/tts/settings', async () => publicSpeech(await readSpeechSettings()));
     kit.post('/api/tts/settings', input => saveTtsSettings(input));
@@ -227,11 +222,8 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
         const key = createHash('sha256')
           .update(JSON.stringify([config.baseUrl, config.model, voice, speed, format, instructions, text, config.resolvedProtocol]))
           .digest('hex');
-        let audio = cacheable ? memory.get(key) : undefined;
-        if (audio) {
-          memory.delete(key);
-          memory.set(key, audio);
-        } else if (cacheable) {
+        let audio = cacheable ? takeCachedSpeech(key) : undefined;
+        if (!audio && cacheable) {
           const cached = await readFile(join(cacheDir, key)).catch(() => undefined);
           if (cached?.length)
             audio = { bytes: cached, format: speechOutputFormat(config.resolvedProtocol, format), protocol: config.resolvedProtocol };
@@ -268,8 +260,7 @@ export function createTtsRoutePack(options: SpeakOptions = {}): RoutePack {
           await checkPause();
           audio = await synthesizeSpeech(request, { ...options, signal: controller.signal });
           if (cacheable) {
-            memory.set(key, audio);
-            if (memory.size > 48) memory.delete(memory.keys().next().value!);
+            putCachedSpeech(key, audio);
             await mkdir(cacheDir, { recursive: true, mode: 0o700 }).catch(() => {});
             await writeFile(join(cacheDir, key), audio.bytes, { mode: 0o600 }).catch(() => {});
           }

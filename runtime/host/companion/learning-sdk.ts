@@ -49,7 +49,8 @@ import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmeti
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../../modules/learner/retention-slice.ts';
-import { openWorkbookQuestionSources, readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
+import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import { readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, purposeReader } from '../core/identity.ts';
@@ -63,8 +64,8 @@ import {
 } from '../knowledge/source-read.ts';
 import { readForgettingRisks, type RetentionBasis } from '../research/learner-radar.ts';
 import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
-import { openControlledSubmission, studioWorkbookEvidence } from '../research/retention-posttest.ts';
-import { readWorkspaceAppealGrades } from '../research/workspace-read.ts';
+import { openControlledSubmission, studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
+import { readWorkspaceAppealGrades } from '../knowledge/workspace-read.ts';
 
 type ActivityEvidenceObservation = Parameters<typeof activityEvidenceSlice>[3][number];
 type RawItemObservation = Omit<ActivityEvidenceObservation, 'novelty' | 'itemId'> & {

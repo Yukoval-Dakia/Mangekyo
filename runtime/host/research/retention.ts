@@ -43,10 +43,10 @@ import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
 import { isResearchUnavailable } from './research-shared.ts';
 import {
-  afterFreeze, createPosttestWriter, openRetentionTarget, posttestAttemptFor, posttestIdFor,
-  readComparableWorkbookEvidence, readItemDimensions, readPosttestIssuance, readWorkbookObservation, recordId,
-  requestInput, requireIndependentPosttest,
-} from './retention-posttest.ts';
+  afterFreeze, openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
+  readPosttestIssuance, readWorkbookObservation, requestInput, requireIndependentPosttest,
+} from '../knowledge/posttest-reads.ts';
+import { createPosttestWriter, recordId } from './retention-posttest.ts';
 
 export type ForecastScope = {
   target: RetentionTarget;

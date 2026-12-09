@@ -5,20 +5,15 @@ import {
   type ConceptEvidenceRow,
 } from '../../../modules/activity/concept-evidence.ts';
 import type { StudioDiagnosisAccess } from '../../../modules/activity/diagnosis-contracts.ts';
-import { frozenWorkbookRevision, licensedQuestionCopy } from '../../../modules/activity/evidence-read.ts';
 import { helpAppliesTo } from '../../../modules/activity/help-exposure-values.ts';
-import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { materialType } from '../../../modules/activity/library-values.ts';
+import { readActivityHelpEvents } from '../../../modules/activity/learning-attempt-read.ts';
 import { sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
-import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
-import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   extractProbabilisticForecastInputs,
@@ -30,12 +25,12 @@ import {
 } from '../../../modules/learner/diagnosis-slice.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
-import { purpose, storageRead, teachingRead } from '../core/index.ts';
-import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
+import { purpose, teachingRead } from '../core/index.ts';
+import { createKnowledgeGraphAccess, openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { readAuthorizedRetention } from '../research/learner-radar.ts';
-import { readWorkspaceAttemptAssessments } from '../research/workspace-read.ts';
-import { readSavedWorkbookAssessment } from './workbook-assessment.ts';
+import { readWorkspaceAttemptAssessments } from '../knowledge/workspace-read.ts';
+import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 export type { StudioDiagnosisAccess as WorkbookDiagnosisAccess };
 
@@ -176,29 +171,6 @@ async function readDiagnosisContext(
   }
 }
 
-async function openFrozenPaper(tx: k.ReadTransaction, attempt: wb.WorkbookAttempt, cutoff: k.Tick, access: StudioDiagnosisAccess) {
-  const id = k.factId(attempt.paperId);
-  const ref = attempt.paper.assessmentRelease?.releaseRef;
-  if (ref && ref.id !== id) return;
-  const version = await frozenWorkbookRevision(tx, id, cutoff, ref?.rev ?? null);
-  if (!version) return;
-  const read = k.createAuthorizedFactReader(tx, access.purpose ?? purpose, access.maySend);
-  const matches = (fact: k.FactSnapshot) =>
-    fact.type === wb.workbookPaperType && wb.sameWorkbookJson(wb.workbookPaper(fact.value), attempt.paper);
-  try {
-    const frozen = await read.fact(id, { mode: 'pinned', rev: version.rev });
-    if (!matches(frozen)) return;
-    access.track(frozen, 'pinned');
-  } catch (error) {
-    if (!k.isFactReadDenied(error) || error.reason !== 'purpose') throw error;
-    const current = await read.fact(id, { mode: 'following' });
-    if (!matches(current) || !(await k.revisionsOnlyChangeGrants(tx, id, version.rev, current.ref.rev))) return;
-    if (!matches(await storageRead(tx).fact(id, { mode: 'pinned', rev: version.rev }))) return;
-    access.track(current, 'following');
-  }
-  return { id, rev: version.rev };
-}
-
 export async function readReleasedAssessment(
   tx: k.ReadTransaction,
   attempt: wb.WorkbookAttempt,
@@ -220,43 +192,6 @@ export async function readReleasedAssessment(
     access.track(current, 'following');
     access.track(paper, 'following');
     return result;
-  });
-}
-
-export async function openWorkbookQuestionSources(
-  tx: k.ReadTransaction,
-  submission: k.FactSnapshot,
-  access: StudioDiagnosisAccess,
-  itemId?: string,
-) {
-  if (submission.type !== wb.workbookAttemptType || submission.ref.learner !== tx.learner) return;
-  const attempt = wb.workbookAttempt(submission.value);
-  const birth = await readActivitySubmissionBirth(tx, submission.ref, wb.workbookAttemptType);
-  if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
-  return ifAvailable(async () => {
-    const paper = await openFrozenPaper(tx, attempt, birth.tick, access);
-    if (!paper) return;
-    const sourceAccess = { ...access, recipient: 'workspace' as const, purpose: access.purpose ?? purpose };
-    if (
-      attempt.paper.materialId !== null &&
-      (await resolveSource(tx, attempt.paper.materialId, sourceAccess))?.sourceRef.fact.type !== materialType
-    )
-      return;
-    const questions = itemId === undefined ? attempt.paper.questions : attempt.paper.questions.filter(q => q.id === itemId);
-    const read = k.createAuthorizedFactReader(tx, sourceAccess.purpose, access.maySend);
-    await readFrozenWorkbookBank(read, { ...attempt.paper, questions }, access.track);
-    for (const { kind, sourceQuestionRef, prompt } of questions) {
-      if (kind === 'bank' || !sourceQuestionRef) continue;
-      const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
-      const { type } = await read.fact(k.factId(readable.id), { mode: 'pinned', rev: readable.rev as k.Revision });
-      if (
-        (type !== assetType && type !== workspaceEntryType) ||
-        (await resolveSource(tx, { v: 1, fact: { ...readable, type }, anchor: { kind: 'question', itemId: 'question' } }, sourceAccess))
-          ?.content !== prompt
-      )
-        return;
-    }
-    return { attempt, birth, paper, sourceAccess };
   });
 }
 

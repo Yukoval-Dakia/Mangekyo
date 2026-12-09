@@ -75,8 +75,8 @@ import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/exte
 import { parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '../core/studio-reads.ts';
-import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
-import { studioWorkbookSourceResolver } from '../research/retention-posttest.ts';
+import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { studioWorkbookSourceResolver } from './posttest-reads.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { assembleTeachingContext, loadAuthoringBasis } from './learner-context.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';

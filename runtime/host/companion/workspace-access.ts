@@ -46,7 +46,7 @@ import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import { bindWorkspaceAccessCatalog, readWorkspaceAccessRow, type WorkspaceAccessRow } from '../core/studio-reads.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
-import { lexicalWorkspaceSql, trigramFunction, workspaceQuery } from '../research/workspace-read.ts';
+import { lexicalWorkspaceSql, trigramFunction, workspaceQuery } from '../knowledge/workspace-read.ts';
 
 export { workspaceGrantRevision, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
 export { displayOf } from '@mangekyo/module-activity/views/workspace';

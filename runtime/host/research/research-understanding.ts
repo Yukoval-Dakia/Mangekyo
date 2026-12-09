@@ -29,7 +29,7 @@ import {
   type ActivityCitation,
 } from '../../../modules/companion/understanding.ts';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
-import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
+import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import {

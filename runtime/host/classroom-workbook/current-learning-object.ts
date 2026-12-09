@@ -13,7 +13,7 @@ import { claimRef } from '../../../modules/companion/claim.ts';
 import type { ExtractedUnderstanding } from '../../../modules/companion/understanding.ts';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { hasAttemptAnswerContent, sortStudyObjectBasis } from '../../../modules/content/workspace-slice.ts';
-import { openWorkbookDiagnosisSource } from '../classroom-workbook/workbook-diagnosis.ts';
+import { openWorkbookDiagnosisSource } from './workbook-diagnosis.ts';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, teachingRead } from '../core/identity.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';

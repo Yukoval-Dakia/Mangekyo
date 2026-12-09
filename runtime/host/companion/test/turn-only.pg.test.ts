@@ -13,7 +13,7 @@ import { getSession, openStudio, recentConversations } from '../sessions.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
-import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../research/workspace-read.ts';
+import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 

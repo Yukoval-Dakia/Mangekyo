@@ -36,7 +36,7 @@ import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } fr
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
 import * as hc from '../core/index.ts';
-import { purgeTtsCache } from '../knowledge/tts-route.ts';
+import { purgeTtsCache } from '../core/tts-cache.ts';
 import { isPositiveInt, optionalFact, readRevokedDripIds } from './shared.ts';
 
 const fail = (status: number, message: string) => new hc.RequestError(status, message);

@@ -46,7 +46,7 @@ import * as hc from '../core/index.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import {
   posttestAttemptFor, readPosttestIssuance, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
-} from '../research/retention-posttest.ts';
+} from '../knowledge/posttest-reads.ts';
 import { openClassrooms } from './classroom.ts';
 import { commitPdfPaperPage, diagnosePdfReturnPage, readPdfCorrectionPasses, type PdfPageCommit } from './pdf-roundtrip.ts';
 import { externalScope, openFact, sendPrivateBinary } from './shared.ts';
