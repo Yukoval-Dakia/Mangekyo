@@ -28,6 +28,7 @@ export type Page = TextbookPage & {
   elastic?: { blocks?: readonly ElasticBlockProjection[]; suppressDiffs?: boolean };
   pulse?: { initial: PulseRows; read: PulseReader };
   linkedConcepts?: readonly TextbookLinkedConcept[];
+  transitionPrimer?: import('./TransitionPrimerStrip.tsx').TransitionPrimerView | null;
 };
 export type Address = { id: string; rev?: number; block?: string };
 export const seenKey = (id: string) => `mangekyo-textbook-seen:${id}`;

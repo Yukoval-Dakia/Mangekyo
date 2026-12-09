@@ -16,7 +16,10 @@ const regular = { taper: null, anxious: false };
  * 考前 72 小时渐隐模式：作为 TodaySurface 顶部的内联区段渲染，
  * 绝不吞并常规「今天」面板——口袋小抄、通勤音频、作业清场与风暴保护始终可达。
  */
-export function ExamTaperSection({ mode = 'any', duration, onNavigate, onFocusToday }: TodaySurfaceProps & { readonly onFocusToday?: (() => void) | undefined }) {
+export function ExamTaperSection({ mode = 'any', duration, onNavigate, onFocusToday, steadyStateNote }: TodaySurfaceProps & {
+  readonly onFocusToday?: (() => void) | undefined;
+  readonly steadyStateNote?: { readonly lines: readonly [string, string, string] } | null | undefined;
+}) {
   const [clock, setClock] = useState(() => new Date());
   const [result, setResult] = useState<TaperResponse>();
   const localDay = clock.toDateString();
@@ -55,7 +58,7 @@ export function ExamTaperSection({ mode = 'any', duration, onNavigate, onFocusTo
 
   return (
     <>
-      {taper && <ExamTaperCard key={`${taper.date}:${taper.stage}`} data={{ ...taper, reviews }} onNavigate={onNavigate} />}
+      {taper && <ExamTaperCard key={`${taper.date}:${taper.stage}`} data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }} onNavigate={onNavigate} />}
       {canWrite && <WorryDumpPad {...(onFocusToday ? { onFocus: onFocusToday } : {})} />}
     </>
   );

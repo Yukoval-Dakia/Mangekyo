@@ -49,6 +49,10 @@
   .tb-meta span { border-radius: var(--shape-full); background: color-mix(in srgb, var(--cover-ink) 12%, transparent); padding: 3px 12px; }
   .tb-meta a { color: var(--cover-cta-bg); font-weight: 600; }
   .tb-concept-strip { gap: 7px; margin-top: 12px; }
+  .tb-primer { margin: 0 0 16px; font-size: var(--type-body); }
+  .tb-primer :is(p, ul) { margin: 0; line-height: 1.7; }
+  .tb-primer ul { padding-inline-start: 1.3em; display: grid; gap: 4px; }
+  .tb-primer-actions { margin-top: 2px; }
   .tb-concept-pill {
     display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 11px; cursor: pointer;
     border-radius: var(--shape-full); border: 1px solid color-mix(in srgb, var(--cover-ink) 22%, transparent);

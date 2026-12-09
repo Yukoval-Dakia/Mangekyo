@@ -255,6 +255,10 @@ export type DualBacktraceResult = {
   }[];
   readonly excludedRevokedCount: number;
   readonly faultMicrocardDrips?: readonly FaultMicrocardDrip[];
+  readonly transferBridge?: {
+    readonly lines: readonly [string, string]; readonly traceLabel: '看当年那步原迹';
+    readonly traceTarget: { readonly attemptId: string; readonly questionId: string; readonly paperId?: string; readonly materialId?: string };
+  } | null;
 };
 export type NearMissVerifyResult =
   | { readonly source: 'variant_pool'; readonly questionId: string; readonly paperId: string; readonly paperHref: string; readonly errorStage?: string }

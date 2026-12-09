@@ -24,6 +24,7 @@ import {
   openReadingAid, ReadingTocRail, readingAidTriggerId, useReadingAidBlock, useReadingAidLinks, type TocHeading,
 } from './ReadingOrbitRail.tsx';
 import { TextbookPulse } from './TextbookPulse';
+import { TransitionPrimerStrip } from './TransitionPrimerStrip.tsx';
 import {
   TextbookSpeechSession, createCloudSpeechTransport, normalizeTextbookBlockForSpeech, syncCanvasSpeechStep,
   textbookSpeechGate, trackCanvasSpeechSteps, type SpeechQueueItem, type SpeechStatus,
@@ -506,6 +507,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
               />
             )}
           </header>
+          {page && !calmShield && page.transitionPrimer && (
+            <TransitionPrimerStrip key={`${page.id}:${page.rev}`} primer={page.transitionPrimer} />
+          )}
           {page && !page.purpose?.some(v => v === 'teaching' || v === 'all') && (
             <p className="field-help">本章节尚未开放给伴学，可在「我 → 偏好与隐私」统一开启。</p>
           )}

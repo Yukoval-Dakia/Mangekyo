@@ -22,6 +22,7 @@ import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.
 import { AssessTrigger, MarkCorrectedButton, RubricAssessmentCard, verdictMeta } from './RubricAssessmentCard.tsx';
 import { extractBankSchemaSlots, replaceBankAnswerRow, type BankSchemaSlot } from './sitting-draft.ts';
 import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
+import { TransferBridgeStrip } from './TransferBridgeStrip.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import type {
   CompanionCitation, ExamTimeValueState, FocusedQuestion, HintLadder, L0Source, MasterFirst30sWire, OpenedHintState, ReviewAttachment,
@@ -650,6 +651,7 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} submittedRawAnswer={rawShownAnswer}
               onRawAnswerChange={encoded => onAnswer(question.id, encoded)} submitted disabled={disabled} sandboxResult={sandboxResult} />
           )}
+          {attemptId && <TransferBridgeStrip paperId={paperId} questionId={question.id} questionNumber={index + 1} attemptId={attemptId} />}
           {((!codeQuestion && shownAnswer) || formattedExpected || feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
             <section className="wbv2-feedback" aria-label="本题复盘">
               {!codeQuestion && shownAnswer && (
