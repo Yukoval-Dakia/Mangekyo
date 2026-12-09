@@ -104,7 +104,28 @@ export type CommuteAudioBriefing = {
   readonly mediaSession: { readonly title: string; readonly artist: string; readonly album: string; readonly bookmarkActionLabel: string };
 };
 
+export type TodayFirstWeekArc =
+  | { readonly state: 'inactive' }
+  | {
+      readonly state: 'active';
+      readonly accountAgeDays: number;
+      readonly day2?: {
+        readonly painLabel: string;
+        readonly reasonLine: string;
+        readonly targetCandidateIds: readonly string[];
+        readonly openHref?: string;
+      };
+      readonly day4?: { readonly summaryLine: string; readonly dismissible: true };
+      readonly day7?: {
+        readonly lines: readonly [string, string];
+        readonly compareLine: string;
+        readonly href?: string;
+        readonly toneVerified: true;
+      };
+    };
+
 export type TodayPlanV2 = {
+  firstWeekArc?: TodayFirstWeekArc;
   day: string;
   openedAt: string;
   overview: { retained: string[]; faded: string[]; unknown: string[] } | null;

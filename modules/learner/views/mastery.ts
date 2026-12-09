@@ -33,6 +33,22 @@ export function clip(value: string, max: number): string {
   return cleaned.length > max ? `${cleaned.slice(0, max - 1)}…` : cleaned;
 }
 
+export const QUIET_COPY_HYPE_RE =
+  /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
+const QUIET_COPY_EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
+
+/** Deterministic anti-hype quiet-tone filter shared by memory surfacing views (zero gamified copy). */
+export function sanitizeQuietTone(input: string): string {
+  return input
+    .replace(QUIET_COPY_EMOJI_RE, '')
+    .replace(QUIET_COPY_HYPE_RE, '')
+    .replace(/[!！]+/g, '。')
+    .replace(/。{2,}/g, '。')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^[\s，,。、:：]+/, '')
+    .trim();
+}
+
 export function nearFlashCrossing(crossing: string, nowMs: number): boolean {
   const remaining = Date.parse(crossing) - nowMs;
   return remaining > 0 && remaining <= DAY_MS;
