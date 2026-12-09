@@ -5,6 +5,7 @@ import {
   changeCoupling,
   collectFunctionComplexity,
   crossConfirm,
+  gitLogArgs,
   hotspots,
   ownCyclomaticComplexity,
 } from './hotspot-report.mjs';
@@ -240,6 +241,30 @@ describe('changeCoupling', () => {
     }
     // Guards the test itself: the random inputs must reach beyond the saturated 100% case.
     expect(nonSaturated).toBeGreaterThan(100);
+  });
+});
+
+// The full report parses ~1,120 files / ~22,400 functions and takes ~20s, far past vitest's
+// default timeout, so it is exercised as a command rather than here. Only the log-window
+// wiring is unit-tested: which git args each mode builds, and that the label says so.
+describe('git log window args', () => {
+  it('--since builds a ref range and does not add a date filter', () => {
+    expect(gitLogArgs({ since: 'v0.17.5' })).toEqual([
+      'log',
+      'v0.17.5..HEAD',
+      '--format=@@@%H@@@',
+      '--name-only',
+    ]);
+  });
+
+  it('--days builds a rolling date window on HEAD', () => {
+    expect(gitLogArgs({ days: 7 })).toEqual([
+      'log',
+      '--since=7 days ago',
+      'HEAD',
+      '--format=@@@%H@@@',
+      '--name-only',
+    ]);
   });
 });
 

@@ -162,11 +162,20 @@ async function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 }
 
-export async function buildHotspotReport(root, { days = 30, top = DEFAULT_TOP } = {}) {
-  const [tracked, log] = await Promise.all([
-    git(root, ['ls-files']),
-    git(root, ['log', `--since=${days} days ago`, '--format=@@@%H@@@', '--name-only', 'HEAD']),
-  ]);
+// `--since <ref>` is the release-oriented window (everything after a tag); `--days` is the
+// rolling one. Exported so the wiring is unit-testable without parsing the whole repo.
+export function gitLogArgs({ since, days = 30 }) {
+  return since
+    ? ['log', `${since}..HEAD`, '--format=@@@%H@@@', '--name-only']
+    : ['log', `--since=${days} days ago`, 'HEAD', '--format=@@@%H@@@', '--name-only'];
+}
+
+export async function buildHotspotReport(root, { since, days = 30, top = DEFAULT_TOP } = {}) {
+  // `--since <ref>` is the release-oriented window (everything since the last tag);
+  // `--days` is the rolling one. They are mutually exclusive on purpose: a report must be
+  // able to say which window it covers, and the change-frequency half is window-dependent.
+  const logArgs = gitLogArgs({ since, days });
+  const [tracked, log] = await Promise.all([git(root, ['ls-files']), git(root, logArgs)]);
 
   const isSource = file => SOURCE_PATTERN.test(file) && !TEST_OR_GENERATED_PATTERN.test(file);
   const existing = new Set(tracked.split('\n').filter(isSource));
@@ -202,7 +211,8 @@ export async function buildHotspotReport(root, { days = 30, top = DEFAULT_TOP } 
   const confirmed = crossConfirm(topFunctions, hotspotEntries.map(entry => entry.file));
 
   return {
-    windowDays: days,
+    window: since ? `since ${since}` : `last ${days}d`,
+    windowDays: since ? null : days,
     commits: commits.length,
     sourceFiles: sourceFiles.length,
     functions: functions.length,
@@ -218,6 +228,58 @@ export async function buildHotspotReport(root, { days = 30, top = DEFAULT_TOP } 
     topByHotspot: hotspotEntries,
     topChangeCoupling: changeCoupling(commits).slice(0, top),
   };
+}
+
+// Markdown, so a release PR or release notes can paste it verbatim.
+function printMarkdown(report) {
+  const out = console.log;
+  out(`## Architecture hotspots (${report.window})`);
+  out('');
+  out(`\`${report.commits}\` commits · \`${report.sourceFiles}\` source files · \`${report.functions}\` functions.`);
+  out('Information only: a hotspot is where refactoring pays off most, not proof of a defect.');
+  out('');
+  out('### Cross-confirmed: top-complexity function in a top-hotspot file');
+  out('');
+  if (report.crossConfirmed.length === 0) {
+    out('_None in this window. Both signals must flag the same file; try a wider window._');
+    out('');
+  } else {
+    out('| own complexity | changes | location | function |');
+    out('|---:|---:|---|---|');
+    for (const fn of report.crossConfirmed) {
+      out(`| ${fn.complexity} | ${fn.changes} | \`${fn.file}:${fn.line}\` | \`${fn.name}\` |`);
+    }
+    out('');
+  }
+  out('### Own cyclomatic complexity, top functions');
+  out('');
+  out('| own complexity | location | function |');
+  out('|---:|---|---|');
+  for (const fn of report.topByComplexity) {
+    out(`| ${fn.complexity} | \`${fn.file}:${fn.line}\` | \`${fn.name}\` |`);
+  }
+  out('');
+  out('### Hotspots (changes x lines)');
+  out('');
+  out('| changes | lines | score | file |');
+  out('|---:|---:|---:|---|');
+  for (const entry of report.topByHotspot) {
+    out(`| ${entry.changes} | ${entry.lines} | ${entry.score} | \`${entry.file}\` |`);
+  }
+  out('');
+  out(`### Change coupling (>= ${MIN_COUPLING_REVISIONS} shared commits)`);
+  out('');
+  out('100% only means one side never changed alone; read it next to the revision counts.');
+  out('');
+  out('| shared | left revisions | right revisions | % | pair |');
+  out('|---:|---:|---:|---:|---|');
+  for (const pair of report.topChangeCoupling) {
+    out(`| ${pair.revisionsTogether} | ${pair.leftRevisions} | ${pair.rightRevisions} | ${pair.couplingPercent} | \`${pair.left}\` <-> \`${pair.right}\` |`);
+  }
+  out('');
+  out('### Own-complexity distribution');
+  out('');
+  out(`\`${JSON.stringify(report.complexityDistribution)}\``);
 }
 
 function printReport(report) {
@@ -252,7 +314,7 @@ function printReport(report) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const flagsWithValue = new Set(['--days', '--top']);
+  const flagsWithValue = new Set(['--days', '--top', '--since']);
   const positional = [];
   for (let i = 0; i < args.length; i += 1) {
     if (flagsWithValue.has(args[i])) {
@@ -266,14 +328,16 @@ async function main() {
     const index = args.indexOf(name);
     return index >= 0 ? args[index + 1] : undefined;
   };
+  const since = option('--since');
   const days = Number(option('--days') ?? 30);
-  if (!Number.isInteger(days) || days <= 0) {
+  if (!since && (!Number.isInteger(days) || days <= 0)) {
     console.error('hotspot-report: --days must be a positive integer');
     process.exitCode = 2;
     return;
   }
-  const report = await buildHotspotReport(root, { days, top: Number(option('--top') ?? DEFAULT_TOP) });
+  const report = await buildHotspotReport(root, { since, days, top: Number(option('--top') ?? DEFAULT_TOP) });
   if (args.includes('--json')) console.log(JSON.stringify(report, null, 2));
+  else if (args.includes('--md')) printMarkdown(report);
   else printReport(report);
 }
 
