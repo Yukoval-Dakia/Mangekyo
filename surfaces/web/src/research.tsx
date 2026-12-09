@@ -4,7 +4,7 @@ import { Icon } from './icons';
 import { ReadState, useResource } from './workspace';
 
 type Sheet = { id: string; title: string; steps: string[]; source: { href: string } };
-type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean; pace: string; retentionDays: number };
+type ResearchPreferences = { revision: number; enabled: boolean; jitPrep: boolean };
 const researchSettingsChanged = 'research-settings-changed';
 
 export const CARE_PAUSE_CHANGED_EVENT = 'mangekyo:care-pause-changed';
@@ -90,20 +90,14 @@ export function ResearchSettings({ hideCarePause }: { hideCarePause?: boolean })
         <button type="button" className="tonal-button" disabled={busy || !care.data} onClick={() => void togglePause()}>
           {care.data?.pause.active ? '恢复后台整理' : '安心暂停 24 小时'}
         </button>
+        <p className="field-help">暂停期间不整理也不催练，学习记录原样保留；24 小时后自动恢复。</p>
       </div>
             )}
-            <Disclosure title="高级">
-        <label className="field">后台整理频率
-          <select disabled={busy} value={preferences.pace} onChange={e => void save({ pace: e.target.value })}>
-            <option value="gentle">轻柔</option><option value="standard">标准（推荐）</option><option value="active">积极</option>
-          </select>
-        </label>
-        <label className="field">后台分析资料保留期
-          <select disabled={busy} value={preferences.retentionDays} onChange={e => void save({ retentionDays: Number(e.target.value) })}>
-            <option value={7}>7 天</option><option value={30}>30 天（默认）</option><option value={90}>90 天</option><option value={0}>仅本次</option>
-          </select>
-        </label>
-      </Disclosure>
+      <p className="field-help" role="status">
+        {preferences.enabled
+          ? '后台整理的快慢由教研团按你最近的学习情况自动调整，分析资料也会按需要自动清理，你不用做任何选择。'
+          : '后台整理已关闭，不会整理也不会分析你的学习记录。'}
+      </p>
     </>)}
     {message && (
         <p role="alert" className="error-text">{message}</p>

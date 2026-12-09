@@ -77,7 +77,7 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     expect(text).not.toContain('季节蜕皮');
     expect(text).not.toContain('Notion 连接');
     expect(text).not.toContain('后台主动整理');
-    expect(countOccurrences(text, '自动备课、整理频率与分析资料保留期')).toBe(1);
+    expect(countOccurrences(text, '自动备课与即时备课的开关')).toBe(1);
     await view.unmount();
   });
 
