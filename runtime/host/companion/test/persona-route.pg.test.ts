@@ -23,7 +23,7 @@ function mountPersonaRoutes(deps: CompanionRouteDeps) {
 }
 
 studioPgTest('persona 服务端单一写入口：24h 临时完整帮助往返 + 过期自然回弹 + 旧风格字段可撤销', async db => {
-  const personaId = factId(stableId('companion-persona', 'studio'));
+  const personaId = factId(stableId('companion-persona', studioLearner));
   const host = studioHost(db);
   const api = mountPersonaRoutes({ db, studio: {} as never, workspace: {} as never, memoryManagement: {} as never, recall: {} as never });
 
@@ -58,19 +58,10 @@ studioPgTest('persona 服务端单一写入口：24h 临时完整帮助往返 + 
   expect((stored?.value as Record<string, unknown>).temporaryFullSupportUntil).toBeTruthy();
 
   const expired = new Date(Date.now() - 60_000).toISOString();
-  await host.lockedTx(async tx => {
-    await tx.withLearnerWrite(async tick => {
-      await tx.insert('facts', {
-        learner_id: tx.learner, purpose: ['storage'], id: personaId, type: companionPersonaType,
-        current_rev: 5, created_tick: tick, changed_tick: tick,
-      });
-      await tx.insert('fact_revs', {
-        learner_id: tx.learner, purpose: ['storage'], fact_id: personaId, rev: 5, kind: 'value',
-        author: 'learner', command_id: `persona-expire-${expired}`, tick,
-        data: JSON.stringify({ addressAs: '小林', temporaryFullSupportUntil: expired }),
-      });
-    });
-  });
+  await api.put('/api/me/persona', { addressAs: '小林', temporaryFullSupportUntil: expired });
+  const lapsed = await host.snapshot(tx => openClaimFact(tx, personaId, 'storage'));
+  expect(lapsed?.ref.rev).toBe(5);
+  expect((lapsed?.value as Record<string, unknown>).temporaryFullSupportUntil).toBe(expired);
 
   const bounced = (await api.get('/api/me/persona')) as { persona: Record<string, unknown>; temporaryFullSupportActive: boolean };
   expect(bounced.persona).toEqual({ addressAs: '小林' });
