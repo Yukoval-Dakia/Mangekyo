@@ -12,7 +12,7 @@ import {
 import {
   ProviderTransportFailure,
   providerEndpoint,
-  providerProtocol,
+  providerProtocol, readBoundedText,
   type CompletionTransport,
   type ModelCapabilities,
   type TeachingProvider,
@@ -213,7 +213,7 @@ function fetchToTransport(fetchImpl: typeof fetch): CompletionTransport {
       throw new ProviderTransportFailure('provider_unavailable', err instanceof Error ? err.message : String(err));
     }
     if (!response.ok) {
-      const detail = (await response.text().catch(() => '')).slice(0, 500);
+      const detail = (await readBoundedText(response, 8 * 1024).catch(() => '')).slice(0, 500);
       return { rejectedHttpStatus: response.status, ...(detail ? { rejectedReason: detail } : {}) };
     }
     return isAnthropic ? readAnthropicCompletion(response, hooks) : readProviderCompletion(response, hooks);

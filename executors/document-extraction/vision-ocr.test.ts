@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { extractPhotoWithVisionOrFallback, readVisionLlmConfigFromEnv, type PhotoVisionExtractionInput, type VisionLlmConfig } from './vision-ocr.ts';
+import {
+  extractPhotoWithVisionOrFallback, readPreparedVisionImage, readVisionLlmConfigFromEnv,
+  type PhotoVisionExtractionInput, type VisionLlmConfig,
+} from './vision-ocr.ts';
 
 const png = () => sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } }).png().toBuffer();
 const reply = (content: string, finishReason = 'stop') =>
@@ -58,4 +61,23 @@ it('dispatches Anthropic vision OCR requests with multimodal base64 image blocks
   const res = await extractPhotoWithVisionOrFallback({ ...(await base({ baseUrl: 'https://a.test', protocol: 'anthropic', model: 'claude-sonnet-5' })), fetch: send as typeof fetch });
   expect(res.kind).toBe('vision_llm');
   if (res.kind === 'vision_llm') expect(res.usage).toEqual({ promptTokens: 100, completionTokens: 40, totalTokens: 140 });
+});
+
+it('caps rejected provider bodies instead of buffering the whole error payload', async () => {
+  let pulled = 0;
+  const chunk = new Uint8Array(4 * 1024).fill(120);
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled >= 64 * 1024) { controller.close(); return; }
+      pulled += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  });
+  const send = vi.fn(async () => new Response(body, { status: 500, headers: { 'content-type': 'text/plain' } }));
+  await expect(readPreparedVisionImage({ mediaType: 'image/png', data: '' }, {
+    visionConfig: { baseUrl: 'https://v.test', model: 'm' },
+    systemPrompt: 's', userPrompt: 'u', parseStructuredOutput: value => value as unknown,
+    fetch: send as typeof fetch,
+  })).rejects.toThrow();
+  expect(pulled).toBeLessThan(64 * 1024);
 });

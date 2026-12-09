@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { boundedFetch } from '@mangekyo/executor-connectors/http';
 import {
   pagePixelBox, paperImageIsBlurry, resolvePaperCrop, type PaperImage, type PixelBox,
 } from '../../../executors/document-extraction/paper-extraction.ts';
@@ -554,9 +555,17 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
               ...(red ? { annotationUrl: `data:image/png;base64,${red.toString('base64')}` } : {}),
               ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
               parse: value => decodePdfStage(value, process, raster, stage) as unknown as Json,
-              fetch: (url, init) => hc.dispatchLockedEffect(
-                db, host.learner, checkDispatch, authorize, () => fetch(url, init), started => started,
-              ),
+              fetch: (input, init) => {
+                const href = input instanceof Request ? input.url : input;
+                const { signal: outer, ...requestInit } = init ?? {};
+                return hc.dispatchLockedEffect(
+                  db, host.learner, checkDispatch, authorize,
+                  () => boundedFetch(href, {
+                    ...requestInit, redirect: 'error', timeoutMs: 600_000, ...(outer ? { signal: outer } : {}),
+                  }),
+                  started => started,
+                );
+              },
             });
             if (output.kind === 'empty') return { kind: 'empty' };
             const { output: rows, usage } = output.result;

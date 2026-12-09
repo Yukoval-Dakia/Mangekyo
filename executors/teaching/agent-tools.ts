@@ -1,7 +1,7 @@
 import type { ToolSpec } from '@mangekyo/executor-agent-platform';
 import { runDockerCommand } from '@mangekyo/executor-code-sandbox';
 import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-connectors';
-import { HttpValidationError, readBoundedText } from '@mangekyo/executor-connectors/http';
+import { boundedFetch, HttpValidationError, readBoundedText } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
 import type { PythonRead } from './python-sdk.ts';
@@ -365,13 +365,16 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     if (!isRecord(args) || !validText(args.query) || !args.query.trim()) return fail('invalid_args', '请输入检索主题。', 'query');
     const query = args.query.trim();
     if (query.length > MAX_QUERY_CHARS) return fail('invalid_args', `检索主题最多 ${MAX_QUERY_CHARS} 字符。`, 'query');
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
-    const send = (url: string, init: RequestInit) => dispatch ? dispatch(() => fetch(url, init)) : fetch(url, init);
+    const send = (url: string, init: RequestInit) => {
+      const { signal, ...rest } = init;
+      const request = () => boundedFetch(url, { ...rest, redirect: 'error', timeoutMs: SEARCH_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      return dispatch ? dispatch(request) : request();
+    };
     try {
       if (!exaApiKey) {
         try {
           const raw = await callStatelessMcpTool('https://mcp.exa.ai/mcp?tools=web_search_exa', 'web_search_exa', { query, numResults: 2 }, {
-            timeoutMs: SEARCH_TIMEOUT_MS, maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES, signal: controller.signal, ...(dispatch ? { dispatch } : {}),
+            timeoutMs: SEARCH_TIMEOUT_MS, maxResponseBytes: MAX_SEARCH_RESPONSE_BYTES, ...(dispatch ? { dispatch } : {}),
           });
           const result = isRecord(raw) ? raw as { isError?: boolean; content?: unknown } : undefined;
           if (!result || result.isError || !Array.isArray(result.content)) return fail('execution_failed', '检索服务未能完成查询。');
@@ -384,7 +387,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
       }
       const response = await send(EXA_ENDPOINT, {
         method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json', 'x-api-key': exaApiKey },
-        body: JSON.stringify({ query, type: 'auto', numResults: 3, contents: { highlights: true } }), signal: controller.signal,
+        body: JSON.stringify({ query, type: 'auto', numResults: 3, contents: { highlights: true } }),
       });
       if (!response.ok) { await response.body?.cancel(); return fail(response.status === 429 ? 'budget_or_limit' : 'execution_failed', `检索服务返回 HTTP ${response.status}。`); }
       let body: string;
@@ -396,7 +399,7 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return fail('budget_or_limit', '检索超时，请缩小检索范围。', 'query');
       return fail('execution_failed', '检索服务未能完成查询。');
-    } finally { clearTimeout(timer); }
+    }
   }
 
   const handlers: Record<string, (args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[], dispatch?: import('./index.ts').TeachingDispatch) => Promise<string | ToolError>> = {
