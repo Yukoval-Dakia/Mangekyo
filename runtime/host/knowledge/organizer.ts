@@ -51,7 +51,7 @@ import saveRule from '../../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
 import planTodayDeriver from '../../../modules/plan/derivers/today.ts';
-import { deriveExamTaper, stableExamAssetTopics } from '../../../modules/plan/exam-taper.ts';
+import { deriveExamTaper, stableExamAssetTopics } from '../../../modules/plan/views/exam-taper.ts';
 import type { GoalStatus } from '../../../modules/plan/goal-values.ts';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
@@ -77,7 +77,7 @@ import {
   countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
 } from '../../../modules/plan/views/micro-drill.ts';
 import { projectVocabDeckPractice } from '../../../modules/plan/vocab-deck-practice.ts';
-import { projectVocabRehearsal } from '../../../modules/plan/vocab-rehearsal.ts';
+import { projectVocabRehearsal } from '../../../modules/plan/views/vocab-rehearsal.ts';
 import { buildSteadyStateNote } from '../../../modules/plan/views/transfer-bridge.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../companion/studio-retrieval.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';

@@ -5,7 +5,7 @@ import { workbookCorrectionType } from '../../../../modules/activity/workbook-co
 import { allAssessments } from '../../../../modules/activity/learning-attempt-read.ts';
 import { collectPendingCorrectionSources } from '../../../../modules/activity/today-values.ts';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType, workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
-import { projectPendingCorrectionCandidates } from '../../../../modules/plan/pending-corrections.ts';
+import { projectPendingCorrectionCandidates } from '../../../../modules/plan/views/pending-corrections.ts';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { seedRubricAssessment } from '../../companion/test/fixtures/studio-pg.ts';

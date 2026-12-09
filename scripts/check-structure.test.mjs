@@ -52,7 +52,7 @@ describe('check-structure Gate v2', () => {
       'modules/plan/package.json': '{"name":"@mangekyo/module-plan","exports":{"./views/today-summary":"./views/today-summary.ts"}}',
       'modules/plan/views/today-summary.ts': 'export const ok = 1;',
       'modules/companion/package.json': '{"name":"@mangekyo/module-companion"}',
-      'modules/companion/a.ts': "import { ok } from '@mangekyo/module-plan/views/today-summary';\nexport { ok };",
+      'modules/companion/views/a.ts': "import { ok } from '@mangekyo/module-plan/views/today-summary';\nexport { ok };",
     })).ok).toBe(true);
 
     expect((await check({ 'modules/x/foo-host.ts': 'export const x = 1;' })).ok).toBe(false);
@@ -69,7 +69,12 @@ describe('check-structure Gate v2', () => {
   });
 
   it('does not swallow exam-spec.ts as a test file and counts CSS in surfaces/web totals', async () => {
+    const contentRootBaseline = JSON.stringify({
+      version: 2,
+      semanticRatchets: { moduleRootFiles: { content: 1 } },
+    });
     const specCheck = await check({
+      'scripts/ratchet-baselines.json': contentRootBaseline,
       'modules/content/exam-spec.ts': 'export const examSpec = 1;\nexport const two = 2;\n',
       'modules/content/exam-spec.test.ts': 'import { expect } from "vitest";\nexpect(1).toBe(1);\n',
       'modules/content/tests/helper.ts': 'export const h = 1;\n',
@@ -86,6 +91,7 @@ describe('check-structure Gate v2', () => {
 
     // Verify exam-spec.ts is actively audited for module boundary violations.
     const badExamSpec = await check({
+      'scripts/ratchet-baselines.json': contentRootBaseline,
       'modules/content/exam-spec.ts': 'export const x = process.env.SECRET;\n',
     });
     expect(badExamSpec.ok).toBe(false);
@@ -254,7 +260,7 @@ describe('check-structure Gate v2', () => {
       'packages/contracts/primitives.ts': 'export type Id = string;',
       'packages/contracts/wire.ts': "import type { Id } from './primitives.ts';\nexport type Wire = { id: Id };",
       'kernel/src/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type K = Wire;",
-      'modules/demo/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type M = Wire;",
+      'modules/demo/views/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type M = Wire;",
       'executors/demo/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type E = Wire;",
       'runtime/companion/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type R = Wire;",
       'surfaces/shared/a.ts': "import type { Wire } from '@mangekyo/contracts/wire';\nexport type S = Wire;",
@@ -275,7 +281,7 @@ describe('check-structure Gate v2', () => {
       'packages/contracts/presentation.ts': 'export type Artifact = { id: string };',
       'packages/presentation-runtime/package.json': '{"name":"@mangekyo/presentation-runtime"}',
       'packages/presentation-runtime/index.ts': "import type { Artifact } from '@mangekyo/contracts/presentation';\nexport const check = (a: Artifact) => a.id;",
-      'modules/demo/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const m = check;",
+      'modules/demo/views/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const m = check;",
       'executors/demo/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const e = check;",
       'runtime/host/core/a.ts': "import { check } from '@mangekyo/presentation-runtime';\nexport const r = check;",
       'surfaces/shared/a.ts': "import { check } from '../../packages/presentation-runtime/index.ts';\nexport const s = check;",
@@ -371,6 +377,7 @@ describe('check-structure Gate v2', () => {
         smuggledHostFiles: 1,
         modulePortsBags: 2,
         studioServiceLocatorCalls: 1,
+        moduleRootFiles: { demo: 2 },
       },
     };
 
@@ -396,6 +403,7 @@ describe('check-structure Gate v2', () => {
         expect(persisted.lineBudgets.modules.demo).toBe(1);
         expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(1);
         expect(persisted.semanticRatchets.fakeModuleExports).toBe(0);
+        expect(persisted.semanticRatchets.moduleRootFiles.demo).toBe(1);
       },
     );
 
@@ -494,6 +502,51 @@ describe('check-structure Gate v2', () => {
     expect(rawWebFetch.ok).toBe(false);
     expect(rawWebFetch.stats.semanticRatchets.webRawFetchCalls).toBe(2);
     expect(rawWebFetch.violations.some(v => v.includes('ratchet [webRawFetchCalls]'))).toBe(true);
+  });
+
+  it('counts moduleRootFiles per module and only shrinks the baseline downward', async () => {
+    const baseFiles = {
+      'modules/demo/package.json': JSON.stringify({
+        name: '@mangekyo/module-demo',
+        exports: { '.': './module.ts' },
+      }),
+      'modules/demo/module.ts': 'export default {};\n',
+      'modules/demo/index.ts': 'export const indexEntry = 1;\n',
+      'modules/demo/root-helper.ts': 'export const helper = 1;\n',
+      'modules/demo/root-helper.test.ts': 'export const testOnly = 1;\n',
+      'modules/demo/views/v.ts': 'export const v = 1;\n',
+    };
+
+    const unconfigured = await check(baseFiles);
+    expect(unconfigured.ok).toBe(false);
+    expect(unconfigured.stats.semanticRatchets.moduleRootFiles).toEqual({ demo: 1 });
+    expect(unconfigured.violations.some(v => v.includes('ratchet [moduleRootFiles.demo]'))).toBe(true);
+
+    const allowed = await check({
+      ...baseFiles,
+      'scripts/ratchet-baselines.json': JSON.stringify({
+        version: 2,
+        semanticRatchets: { moduleRootFiles: { demo: 1 } },
+      }),
+    });
+    expect(allowed.ok).toBe(true);
+    expect(allowed.stats.semanticRatchets.moduleRootFiles).toEqual({ demo: 1 });
+
+    const shrunk = await withTempRepo({
+      'modules/demo/package.json': baseFiles['modules/demo/package.json'],
+      'modules/demo/module.ts': baseFiles['modules/demo/module.ts'],
+      'modules/demo/views/root-helper.ts': 'export const helper = 1;\n',
+      'scripts/ratchet-baselines.json': JSON.stringify({
+        version: 2,
+        semanticRatchets: { moduleRootFiles: { demo: 1 } },
+      }),
+    }, async root => {
+      const res = await updateRatchetBaselines(root);
+      expect(res.ok).toBe(true);
+      expect(res.changed).toBe(true);
+      return JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+    });
+    expect(shrunk.semanticRatchets.moduleRootFiles.demo).toBe(0);
   });
 
   it('enforces hostDeepInternalImports sub-ratchets for modules, executors, and kernel', async () => {

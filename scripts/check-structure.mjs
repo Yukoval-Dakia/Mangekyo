@@ -44,13 +44,26 @@ const SEMANTIC_RATCHET_KEYS = [
   'overlongCodeLines',
   'runtimeHostLayerViolations',
   'moduleRootSubpathExports',
+  'moduleRootFiles',
   'webRawFetchCalls',
   'hostDeepInternalImports',
 ];
 
-// hostDeepInternalImports is the only semantic ratchet with per-tree sub-ceilings:
+const MODULE_ENTRY_FILENAMES = new Set([
+  'module.ts',
+  'module.tsx',
+  'index.ts',
+  'index.tsx',
+  'index.js',
+  'index.jsx',
+  'index.mts',
+  'index.cts',
+]);
+
+// hostDeepInternalImports uses per-tree sub-ceilings:
 // modules/executors/kernel shrink independently so a win in one tree can never offset
 // a regression in another. See docs/adr/0018-host-deep-import-boundary.md.
+// moduleRootFiles uses per-module sub-ceilings for the same reason (MAN-176).
 const HOST_DEEP_IMPORT_TREES = ['modules', 'executors', 'kernel'];
 const SEMANTIC_RATCHET_SUBKEYS = new Map([['hostDeepInternalImports', HOST_DEEP_IMPORT_TREES]]);
 
@@ -423,6 +436,49 @@ async function scanModuleRootSubpathExports(moduleDirs) {
     }
   }
   return hits;
+}
+
+function packageEntryPoint(manifest) {
+  const root = manifest?.exports?.['.'];
+  if (typeof root === 'string') return root;
+  if (root && typeof root === 'object') {
+    for (const key of ['import', 'default', 'require', 'module']) {
+      if (typeof root[key] === 'string') return root[key];
+    }
+  }
+  return null;
+}
+
+// moduleRootFiles (MAN-176): production source files sitting at a module's depth-1 root
+// instead of the five constructs. Package entries (manifest "." target, module.ts/index.*)
+// and test/fixture/generated files are not debt; everything else is counted per module.
+async function scanModuleRootFiles(moduleDirs) {
+  const filesByModule = {};
+  for (const { dir, name } of moduleDirs) {
+    let manifest;
+    try {
+      manifest = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
+    } catch {
+      manifest = null;
+    }
+    const entryPoint = packageEntryPoint(manifest);
+    const entryRel = typeof entryPoint === 'string' ? normalizeRel(entryPoint).replace(/^\.\//, '') : null;
+    const files = [];
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (MODULE_ENTRY_FILENAMES.has(entry.name) || entry.name === entryRel) continue;
+      const relToRoot = normalizeRel(path.join('modules', name, entry.name));
+      if (isSourceFile(relToRoot)) files.push(relToRoot);
+    }
+    filesByModule[name] = files.sort();
+  }
+  return filesByModule;
 }
 
 function findWebRawFetchCalls(relToRoot, sourceFile) {
@@ -826,6 +882,7 @@ export async function checkStructure(root) {
       overlongCodeLines: 0,
       runtimeHostLayerViolations: 0,
       moduleRootSubpathExports: 0,
+      moduleRootFiles: {},
       webRawFetchCalls: 0,
       hostDeepInternalImports: emptyHostDeepImportCounts(),
     },
@@ -942,6 +999,7 @@ export async function checkStructure(root) {
     overlongCodeLines: [],
     runtimeHostLayerViolations: [],
     moduleRootSubpathExports: await scanModuleRootSubpathExports(moduleDirs),
+    moduleRootFiles: await scanModuleRootFiles(moduleDirs),
     webRawFetchCalls: [],
     hostDeepInternalImports: emptyHostDeepImportHits(),
   };
@@ -1121,6 +1179,18 @@ export async function checkStructure(root) {
         const limit = typeof ceilings?.[subKey] === 'number' ? ceilings[subKey] : 0;
         if (actual > limit) {
           violations.push(formatRatchetBreach(`${key}.${subKey}`, actual, limit, hits));
+        }
+      }
+      continue;
+    }
+    if (key === 'moduleRootFiles') {
+      const ceilings = ratchetCeilings[key] ?? {};
+      for (const [name, hits] of Object.entries(semanticHits[key])) {
+        const actual = hits.length;
+        stats.semanticRatchets[key][name] = actual;
+        const limit = typeof ceilings[name] === 'number' ? ceilings[name] : 0;
+        if (actual > limit) {
+          violations.push(formatRatchetBreach(`${key}.${name}`, actual, limit, hits));
         }
       }
       continue;
@@ -1436,6 +1506,18 @@ export async function updateRatchetBaselines(root) {
         }
         continue;
       }
+      if (key === 'moduleRootFiles') {
+        const bucket = current.semanticRatchets[key];
+        if (!bucket || typeof bucket !== 'object') continue;
+        for (const [name, actual] of Object.entries(stats.semanticRatchets[key])) {
+          const ceiling = bucket[name];
+          if (typeof ceiling === 'number' && actual < ceiling) {
+            changes.push(`semanticRatchets.${key}.${name}: ${ceiling} -> ${actual}`);
+            bucket[name] = actual;
+          }
+        }
+        continue;
+      }
       const ceiling = current.semanticRatchets[key];
       const actual = stats.semanticRatchets[key];
       if (typeof ceiling === 'number' && actual < ceiling) {
@@ -1490,6 +1572,7 @@ async function main() {
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
+      `rootFiles=${Object.values(r.moduleRootFiles).reduce((sum, count) => sum + count, 0)}, ` +
       `webRawFetch=${r.webRawFetchCalls}, hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +

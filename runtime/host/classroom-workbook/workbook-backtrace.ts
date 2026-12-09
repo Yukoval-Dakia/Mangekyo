@@ -11,7 +11,7 @@ import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
 import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../../modules/companion/adversarial-inputs.ts';
-import { backtrace } from '../../../modules/plan/retention-backtrace.ts';
+import { backtrace } from '../../../modules/plan/views/retention-backtrace.ts';
 import { projectBacktraceFaultDrips } from '../../../modules/plan/views/backtrace-drip.ts';
 import { projectTransferBridge } from '../../../modules/plan/views/transfer-bridge.ts';
 import * as hc from '../core/index.ts';

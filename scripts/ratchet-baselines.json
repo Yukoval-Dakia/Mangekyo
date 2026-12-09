@@ -75,6 +75,14 @@
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 23,
     "moduleRootSubpathExports": 0,
+    "moduleRootFiles": {
+      "activity": 60,
+      "capture": 36,
+      "companion": 32,
+      "content": 13,
+      "learner": 30,
+      "plan": 11
+    },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
       "modules": 747,
@@ -92,6 +100,7 @@
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 0,
     "moduleRootSubpathExports": 0,
+    "moduleRootFiles": 0,
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
       "modules": 224,
