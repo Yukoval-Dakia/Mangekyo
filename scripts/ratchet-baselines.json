@@ -74,7 +74,7 @@
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 23,
-    "moduleRootSubpathExports": 34,
+    "moduleRootSubpathExports": 0,
     "webRawFetchCalls": 0
   },
   "semanticTargets": {
