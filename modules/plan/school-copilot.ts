@@ -9,21 +9,7 @@ export type RoamModeState = {
   readonly suggested: boolean;
   readonly badge: string | null;
 };
-export type FrictionSignalInput = {
-  readonly recentAttemptDurationsMs?: readonly number[];
-  readonly medianDurationMs?: number;
-  readonly consecutiveErrors?: number;
-  readonly repeatedAbandons?: number;
-  readonly slipsLast5Min?: number;
-};
-export type FrictionSignalResult = {
-  readonly triggered: boolean;
-  readonly action: 'handoff_halfway' | 'none';
-  readonly message: string | null;
-  readonly stopAddingQuestions: boolean;
-  readonly reasons: readonly string[];
-  readonly persistedToMastery: false;
-};
+
 export type DignifiedSignOffInput = {
   readonly now: string;
   readonly timeZone: string;
@@ -139,23 +125,6 @@ export function applyRoamMode<
   return { candidates: kept, excludedCount, badge: '今天只听不考' };
 }
 
-export function evaluateFrictionSignal(input: FrictionSignalInput): FrictionSignalResult {
-  const reasons: string[] = [];
-  const median = input.medianDurationMs ?? 0;
-  const rapid = median > 0 && (input.recentAttemptDurationsMs ?? []).some(ms => Number.isFinite(ms) && ms > 0 && ms < median * 0.45);
-  if ((input.consecutiveErrors ?? 0) >= 2 && rapid) reasons.push('rapid_errors');
-  if ((input.repeatedAbandons ?? 0) >= 2) reasons.push('repeated_abandons');
-  if ((input.slipsLast5Min ?? 0) >= 2) reasons.push('slips_cluster');
-  const triggered = reasons.length > 0;
-  return {
-    triggered,
-    action: triggered ? 'handoff_halfway' : 'none',
-    message: triggered ? '这几步有点卡，先别硬扛。让我接手半程，或直接体面收工。' : null,
-    stopAddingQuestions: triggered,
-    reasons,
-    persistedToMastery: false,
-  };
-}
 
 export function buildDignifiedSignOff(input: DignifiedSignOffInput): DignifiedSignOffCard {
   const hour = localHourAt(input.now, input.timeZone);

@@ -8,7 +8,6 @@ import {
   buildDignifiedSignOff,
   buildHomeworkTriage,
   buildPreClassHook,
-  evaluateFrictionSignal,
   parseStormDeclaration,
 } from './school-copilot.ts';
 import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './today-c5-signals.ts';
@@ -67,9 +66,6 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
   });
 
   it('triggers local-only friction circuit-breaker, 2-line sign-off, pre-class hook, homework triage & storm parser', () => {
-    const friction = evaluateFrictionSignal({ consecutiveErrors: 2, medianDurationMs: 20_000, recentAttemptDurationsMs: [6_000] });
-    expect(friction).toMatchObject({ triggered: true, action: 'handoff_halfway', stopAddingQuestions: true, persistedToMastery: false });
-    expect(evaluateFrictionSignal({ consecutiveErrors: 1, medianDurationMs: 20_000, recentAttemptDurationsMs: [18_000] }).triggered).toBe(false);
 
     const signOff = buildDignifiedSignOff({ now: '2026-12-05T13:30:00.000Z', timeZone: 'Asia/Shanghai', completedTitles: ['力学受力分析', '能量守恒'], remainingCount: 1 });
     expect(signOff).toMatchObject({ visible: true, trigger: 'late_evening', bankedCount: 2, parkedCount: 1 });

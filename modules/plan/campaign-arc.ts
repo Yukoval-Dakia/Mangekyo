@@ -136,10 +136,6 @@ export function normalizeCampaignArcPhase(value: unknown): CampaignArcPhase | nu
   return typeof value === 'string' ? (PHASE_ALIASES[value] ?? null) : null;
 }
 
-export function toLegacyCampaignPhase(phase: CampaignArcPhase): CampaignPhase {
-  return PHASE_POLICIES[phase].legacyPhase;
-}
-
 export function isScopeDormant(scopeId: string, dormantScopes: readonly DormantScope[], daysToMajorExam: number | null): boolean {
   const match = dormantScopes.find(item => item.scopeId === scopeId);
   if (!match) return false;

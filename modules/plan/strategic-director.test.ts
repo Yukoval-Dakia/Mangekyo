@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCampaignPhaseGate, isScopeDormant, normalizeCampaignArcPhase, resolveCampaignArc, toLegacyCampaignPhase } from './campaign-arc.ts';
+import { applyCampaignPhaseGate, isScopeDormant, normalizeCampaignArcPhase, resolveCampaignArc } from './campaign-arc.ts';
 import { evaluateCapacityLedger } from './capacity-ledger.ts';
 import { applySchoolPulseRelief, computeSchoolPulse } from './school-pulse.ts';
 import { detectStrategicInflection, MAX_YEARLY_ALIGNMENT_CARDS, projectStrategicAlignment } from './strategic-alignment.ts';
@@ -34,7 +34,6 @@ describe('MAN-19 Cross-Semester Strategic Director', () => {
 
     const atReset = resolveCampaignArc({ now: '2026-06-22T09:00:00Z', exams, dormantScopes });
     expect(atReset.phase).toBe('reset');
-    expect(toLegacyCampaignPhase(atReset.phase)).toBe('decompress');
     expect(normalizeCampaignArcPhase('foundation')).toBe('sync');
     expect(normalizeCampaignArcPhase('taper')).toBe('shield');
   });
