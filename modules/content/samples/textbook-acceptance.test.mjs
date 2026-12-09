@@ -13,7 +13,7 @@ export default async function exerciseContent(fixture, decideProposal) {
   const { openTextbookConflict } = await load('modules/content/textbook-writes.ts');
   const { previewTextbookRevision, selectTextbookEdits } = await load('modules/content/textbook-edits.ts');
   const idFor = name => stableId('textbook-acceptance', name);
-  const id = idFor('page');
+  const [id, source, child] = ['page', 'fragment', 'child'].map(idFor);
   const body = text => ({ kind: 'text', text });
   const block = (id, text, parentId = null) => ({ id, parentId, body: body(text) });
   const rewrite = (blockId, text) => ({ kind: 'rewrite', blockId, body: body(text) });
@@ -24,9 +24,29 @@ export default async function exerciseContent(fixture, decideProposal) {
   const formula = { id: 'formula', parentId: null, body: { kind: 'formula', latex: 's/t' } };
   const note = block('note', '时间比时间；全程。');
   await create(id, [formula, note, block('intro', '目标块')]);
+  const { wrote: [original] } = await create(source, [block('intro', '来源块'), block('proof', '子块', 'intro')]);
+  await send('content.mergeTextbookPages', {
+    target: { id, expectedRev: 1 }, sources: [{ id: source, expectedRev: 1 }],
+  });
+  const openBlock = (blockId, mode, purpose) => read(context => openTextbookBlock(context, original, blockId, mode), purpose);
+  const moved = await openBlock('intro', 'following');
+  assert.equal(moved.ref.id, id);
+  assert.notEqual(moved.block.id, 'intro');
+  assert.deepEqual(moved.block.body, body('来源块'));
+  const split = { source: { id, expectedRev: 2 }, title: '子页', blockIds: [moved.block.id] };
+  await assert.rejects(send('content.splitTextbookPage', { ...split, newId: source }), /Fact already exists/);
+  await send('content.splitTextbookPage', { ...split, newId: child });
+  const proof = await openBlock('proof', 'following');
+  assert.deepEqual([proof.ref.id, proof.block], [child, block('proof', '子块', moved.block.id)]);
+  assert.deepEqual((await openBlock('intro')).block, block('intro', '来源块'));
+  await send('content.archiveTextbookPage', { id: child, expectedRev: 1 });
+  await assert.rejects(send('content.reviseTextbookPage', {
+    id: child, expectedRev: 2, clientEditSeq: 1, edits: [rewrite('proof', '归档后编辑')],
+  }), /教材已归档/);
+
   const devices = ['甲设备', '乙设备'].map(text => ({ text, draftId: idFor(text) }));
   const save = ({ text, draftId }, edit = {}, request = text, purpose = 'storage') => send('content.saveTextbookDraft', {
-    id, draftId, base_rev: 1, clientEditSeq: 1, edits: [rewrite('intro', text)], ...edit,
+    id, draftId, base_rev: 3, clientEditSeq: 1, edits: [rewrite('intro', text)], ...edit,
   }, { commandId: idFor(request), purpose });
   await assert.rejects(save(devices[0], {}, 'teaching-first', 'teaching'), /requires purpose storage/);
   const saves = await Promise.all(devices.map(device => save(device)));
@@ -43,11 +63,10 @@ export default async function exerciseContent(fixture, decideProposal) {
   const rewriteFormula = { kind: 'rewrite', blockId: formula.id, body: rewritten.body };
   const example = block('example', '新例子');
   const insert = { kind: 'insert_after', blockId: example.id, afterId: note.id, body: example.body };
-  const revision={id,expectedRev:2,clientEditSeq:2,edits:[rewrite('missing','失效提议'),rewriteFormula,{kind:'replace_anchor',blockId:note.id,anchor:'时间',replacement:'路程'},insert,{kind:'delete_block',blockId:'intro'},],};
-  const dependent = { ...insert, blockId: 'followup', afterId: example.id };
+  const revision={id,expectedRev:4,clientEditSeq:2,edits:[rewrite('missing','失效提议'),rewriteFormula,{kind:'replace_anchor',blockId:note.id,anchor:'时间',replacement:'路程'},insert,{kind:'delete_block',blockId:'intro'},],};
   const proposal = await sendCompanion('content.reviseTextbookPage', revision, 'teaching');
   assert.equal(proposal.state, 'proposed');
-  assert.equal((await current(id)).ref.rev, 2);
+  assert.equal((await current(id)).ref.rev, 4);
   const preview = await read(context => previewTextbookRevision({ learner, read: context }, revision));
   assert.deepEqual(preview.items.map(item => item.state), ['invalid', 'ready', 'invalid', 'ready', 'ready']);
   const [, formulaDiff, anchorDiff, insertDiff, deleteDiff] = preview.items;
@@ -62,16 +81,16 @@ export default async function exerciseContent(fixture, decideProposal) {
   await assert.rejects(decide(['missing']), /请选择有效/);
   const accepted = await decide(['formula', 'example']);
   assert.equal(accepted.status, 'applied');
-  assert.equal(accepted.result.rev, 3);
+  assert.equal(accepted.result.rev, 5);
   assert.deepEqual((await current(id)).value.blocks, [rewritten, note, example, savedIntro]);
 
   const undo = (blockId, expectedRev) => send('content.undoTextbookWrite', {
-    id, expectedRev, appliedRev: 3, priorRev: 2, blockIds: [blockId],
+    id, expectedRev, appliedRev: 5, priorRev: 4, blockIds: [blockId],
   });
-  await undo('formula', 3);
+  await undo('formula', 5);
   assert.deepEqual((await current(id)).value.blocks, [formula, note, example, savedIntro]);
-  await assert.rejects(undo('formula', 4), /教材块自采纳后已变更/);
-  await undo('example', 4);
+  await assert.rejects(undo('formula', 6), /教材块自采纳后已变更/);
+  await undo('example', 6);
   assert.deepEqual((await current(id)).value.blocks, [formula, note, savedIntro]);
   const nextDraft = { clientEditSeq: 2, edits: [rewrite('intro', text + '续写'), rewrite('note', '续写笔记')] };
   await assert.rejects(save(loser, nextDraft, 'teaching-continued', 'teaching'), /requires purpose storage/);
@@ -84,14 +103,14 @@ export default async function exerciseContent(fixture, decideProposal) {
   assert.deepEqual(await save(loser), saves[1 - winner]);
   await assert.rejects(save(loser, nextDraft), /different command identity/);
   await assert.rejects(save(loser, {}, 'delayed-save'), /草稿编辑序号已过时/);
-  await assert.rejects(save(loser, { ...nextDraft, base_rev: 5 }, 'wrong-base'), /草稿所属页或基版本不符/);
+  await assert.rejects(save(loser, { ...nextDraft, base_rev: 7 }, 'wrong-base'), /草稿所属页或基版本不符/);
   const copies = await read(context => openTextbookConflict({ learner, read: context }, draftId));
-  assert.deepEqual([copies.base.rev, copies.saved.ref.rev], [1, 2]);
+  assert.deepEqual([copies.base.rev, copies.saved.ref.rev], [3, 4]);
   assert.deepEqual(copies.saved.page.blocks, [formula, note, savedIntro]);
   assert.equal(copies.ref.rev, 2);
   assert.equal(copies.draft.clientEditSeq, 2);
   assert.deepEqual(copies.draft.page.blocks, [formula, block('note', '续写笔记'), block('intro', text + '续写')]);
-  await send('content.setTextbookTeaching', { id, expectedRev: 5, enabled: false });
+  await send('content.setTextbookTeaching', { id, expectedRev: 7, enabled: false });
 
   const disciplineId = idFor('discipline');
   const discipline_context={learningScope:'使用充足材料修复不同弦乐弓',mastery:'给出能复核的材料、工序与验收条件',assessment:['比较修复前后的稳定性'],boundaries:['音色偏好不可客观评分'],};
