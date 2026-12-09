@@ -45,7 +45,22 @@ const SEMANTIC_RATCHET_KEYS = [
   'runtimeHostLayerViolations',
   'moduleRootSubpathExports',
   'webRawFetchCalls',
+  'hostDeepInternalImports',
 ];
+
+// hostDeepInternalImports is the only semantic ratchet with per-tree sub-ceilings:
+// modules/executors/kernel shrink independently so a win in one tree can never offset
+// a regression in another. See docs/adr/0018-host-deep-import-boundary.md.
+const HOST_DEEP_IMPORT_TREES = ['modules', 'executors', 'kernel'];
+const SEMANTIC_RATCHET_SUBKEYS = new Map([['hostDeepInternalImports', HOST_DEEP_IMPORT_TREES]]);
+
+function emptyHostDeepImportCounts() {
+  return { modules: 0, executors: 0, kernel: 0 };
+}
+
+function emptyHostDeepImportHits() {
+  return { modules: [], executors: [], kernel: [] };
+}
 
 const RUNTIME_HOST_LAYER_RANK = {
   core: 0,
@@ -457,6 +472,49 @@ function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers
   return hits;
 }
 
+// hostDeepInternalImports (ADR-0018): count one hit per literal import/export/require
+// specifier that starts with "./" or "../" and resolves into modules/, executors/, or
+// kernel/. Type-only imports are counted too; relative paths are the debt even when the
+// target file is otherwise public, because the package specifier is the only legal form.
+// Bare package specifiers, imports inside runtime/host itself, non-literal dynamic
+// specifiers, and test/fixture/generated files are out of scope.
+function findHostDeepInternalImports(relToRoot, filePath, rootDir, sourceFile) {
+  const hits = [];
+  const record = (node, specifier) => {
+    if (!specifier.startsWith('./') && !specifier.startsWith('../')) return;
+    const resolved = path.resolve(path.dirname(filePath), specifier);
+    const relToTarget = normalizeRel(path.relative(rootDir, resolved));
+    if (relToTarget.startsWith('..') || path.isAbsolute(relToTarget)) return;
+    const tree = relToTarget.split('/')[0];
+    if (!HOST_DEEP_IMPORT_TREES.includes(tree)) return;
+    hits.push({
+      tree,
+      message: `${relToRoot}:${lineOf(sourceFile, node)}: deep relative import "${specifier}" into ${tree}/`,
+    });
+  };
+  const visit = node => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier ? literalText(node.moduleSpecifier) : null;
+      if (specifier !== null) record(node, specifier);
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const specifier = literalText(node.moduleReference.expression);
+      if (specifier !== null) record(node, specifier);
+    } else if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const firstArg = node.arguments[0];
+      const isDynamicImport = callee.kind === ts.SyntaxKind.ImportKeyword;
+      const isRequire = ts.isIdentifier(callee) && callee.text === 'require';
+      if (isDynamicImport || isRequire) {
+        const specifier = firstArg ? literalText(firstArg) : null;
+        if (specifier !== null) record(node, specifier);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return hits;
+}
+
 function isBusQueryCall(callNode) {
   const callee = callNode.expression;
   const receiver = ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)
@@ -769,6 +827,7 @@ export async function checkStructure(root) {
       runtimeHostLayerViolations: 0,
       moduleRootSubpathExports: 0,
       webRawFetchCalls: 0,
+      hostDeepInternalImports: emptyHostDeepImportCounts(),
     },
     auditedCommands: 0,
     auditedDerivers: 0,
@@ -884,6 +943,7 @@ export async function checkStructure(root) {
     runtimeHostLayerViolations: [],
     moduleRootSubpathExports: await scanModuleRootSubpathExports(moduleDirs),
     webRawFetchCalls: [],
+    hostDeepInternalImports: emptyHostDeepImportHits(),
   };
 
   for (const group of groups) {
@@ -942,6 +1002,11 @@ export async function checkStructure(root) {
         semanticHits.runtimeHostLayerViolations.push(
           ...findRuntimeHostLayerViolations(relToRoot, file, rootDir, specifiers),
         );
+        if (relToRoot.startsWith('runtime/host/') && /\.ts$/i.test(file)) {
+          for (const hit of findHostDeepInternalImports(relToRoot, file, rootDir, sourceFile)) {
+            semanticHits.hostDeepInternalImports[hit.tree].push(hit.message);
+          }
+        }
       }
 
       for (const spec of specifiers) {
@@ -1042,9 +1107,24 @@ export async function checkStructure(root) {
     );
   }
 
-  // Enforce all 6 semantic Anti-Goodhart ratchets (default ceiling 0 if no ratchet file exists).
+  // Enforce all semantic Anti-Goodhart ratchets (default ceiling 0 for scalars and for
+  // every hostDeepInternalImports sub-tree when no ratchet file exists).
   const ratchetCeilings = baselines?.semanticRatchets ?? {};
   for (const key of SEMANTIC_RATCHET_KEYS) {
+    const subKeys = SEMANTIC_RATCHET_SUBKEYS.get(key);
+    if (subKeys) {
+      const ceilings = ratchetCeilings[key];
+      for (const subKey of subKeys) {
+        const hits = semanticHits[key][subKey];
+        const actual = hits.length;
+        stats.semanticRatchets[key][subKey] = actual;
+        const limit = typeof ceilings?.[subKey] === 'number' ? ceilings[subKey] : 0;
+        if (actual > limit) {
+          violations.push(formatRatchetBreach(`${key}.${subKey}`, actual, limit, hits));
+        }
+      }
+      continue;
+    }
     const hits = semanticHits[key];
     const actual = hits.length;
     stats.semanticRatchets[key] = actual;
@@ -1339,9 +1419,23 @@ export async function updateRatchetBaselines(root) {
     }
   }
 
-  // Monotonically shrink all 6 semanticRatchets.
+  // Monotonically shrink all semanticRatchets; nested ratchets shrink each sub-key.
   if (current.semanticRatchets && typeof current.semanticRatchets === 'object') {
     for (const key of SEMANTIC_RATCHET_KEYS) {
+      const subKeys = SEMANTIC_RATCHET_SUBKEYS.get(key);
+      if (subKeys) {
+        const bucket = current.semanticRatchets[key];
+        if (!bucket || typeof bucket !== 'object') continue;
+        for (const subKey of subKeys) {
+          const ceiling = bucket[subKey];
+          const actual = stats.semanticRatchets[key][subKey];
+          if (typeof ceiling === 'number' && actual < ceiling) {
+            changes.push(`semanticRatchets.${key}.${subKey}: ${ceiling} -> ${actual}`);
+            bucket[subKey] = actual;
+          }
+        }
+        continue;
+      }
       const ceiling = current.semanticRatchets[key];
       const actual = stats.semanticRatchets[key];
       if (typeof ceiling === 'number' && actual < ceiling) {
@@ -1396,7 +1490,8 @@ async function main() {
       `ratchets: fakeExports=${r.fakeModuleExports}, rawSql=${r.nonKernelRawSqlCalls}, coreDml=${r.nonKernelCoreDmlWrites}, ` +
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
-      `webRawFetch=${r.webRawFetchCalls}; ` +
+      `webRawFetch=${r.webRawFetchCalls}, hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
+      `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +
       `${result.stats.auditedTools} tools, ${result.stats.auditedRoutes} routes)`,
     );

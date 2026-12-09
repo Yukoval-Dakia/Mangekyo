@@ -495,4 +495,90 @@ describe('check-structure Gate v2', () => {
     expect(rawWebFetch.stats.semanticRatchets.webRawFetchCalls).toBe(2);
     expect(rawWebFetch.violations.some(v => v.includes('ratchet [webRawFetchCalls]'))).toBe(true);
   });
+
+  it('enforces hostDeepInternalImports sub-ratchets for modules, executors, and kernel', async () => {
+    const zeroBaseline = JSON.stringify({
+      version: 2,
+      semanticRatchets: { hostDeepInternalImports: { modules: 0, executors: 0, kernel: 0 } },
+    });
+
+    const clean = await check({
+      'scripts/ratchet-baselines.json': zeroBaseline,
+      'runtime/host/core/a.ts': [
+        "import { factId } from '@mangekyo/kernel';",
+        "import { id } from './id.ts';",
+        'export const a = factId + id;',
+      ].join('\n'),
+      'runtime/host/core/id.ts': 'export const id = 1;\n',
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 0, executors: 0, kernel: 0 });
+
+    const deep = await check({
+      'scripts/ratchet-baselines.json': zeroBaseline,
+      'runtime/host/core/a.ts': [
+        "import { today } from '../../../modules/plan/today.ts';",
+        "import type { Goal } from '../../../modules/plan/goal.ts';",
+        "import { teach } from '../../../executors/teaching/teach.ts';",
+        "import { k } from '../../../kernel/src/host-api.ts';",
+        'export type A = Goal;',
+        'export const a = today + teach + k;',
+      ].join('\n'),
+    });
+    expect(deep.ok).toBe(false);
+    expect(deep.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 2, executors: 1, kernel: 1 });
+    expect(deep.violations.some(v => v.includes('ratchet [hostDeepInternalImports.modules]'))).toBe(true);
+    expect(deep.violations.some(v => v.includes('ratchet [hostDeepInternalImports.executors]'))).toBe(true);
+    expect(deep.violations.some(v => v.includes('ratchet [hostDeepInternalImports.kernel]'))).toBe(true);
+
+    const ignored = await check({
+      'scripts/ratchet-baselines.json': zeroBaseline,
+      'runtime/host/core/a.test.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const a = today;",
+      'runtime/host/core/a.spec.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const b = today;",
+      'runtime/host/core/tests/helper.ts': "import { today } from '../../../../modules/plan/today.ts';\nexport const c = today;",
+      'runtime/host/core/fixtures/deck.ts': "import { today } from '../../../../modules/plan/today.ts';\nexport const d = today;",
+    });
+    expect(ignored.ok).toBe(true);
+    expect(ignored.stats.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 0, executors: 0, kernel: 0 });
+  });
+
+  it('--update-ratchet shrinks hostDeepInternalImports sub-counts independently and refuses to raise them', async () => {
+    const initialBaselines = {
+      version: 2,
+      semanticRatchets: { hostDeepInternalImports: { modules: 3, executors: 2, kernel: 2 } },
+    };
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify(initialBaselines, null, 2),
+        'runtime/host/core/a.ts': [
+          "import { today } from '../../../modules/plan/today.ts';",
+          "import { k } from '../../../kernel/src/host-api.ts';",
+          'export const a = today + k;',
+        ].join('\n'),
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root);
+        expect(res.ok).toBe(true);
+        expect(res.changed).toBe(true);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.semanticRatchets.hostDeepInternalImports).toEqual({ modules: 1, executors: 0, kernel: 1 });
+      },
+    );
+
+    await withTempRepo(
+      {
+        'scripts/ratchet-baselines.json': JSON.stringify({
+          version: 2,
+          semanticRatchets: { hostDeepInternalImports: { modules: 0, executors: 0, kernel: 0 } },
+        }, null, 2),
+        'runtime/host/core/a.ts': "import { today } from '../../../modules/plan/today.ts';\nexport const a = today;",
+      },
+      async root => {
+        const res = await updateRatchetBaselines(root);
+        expect(res.ok).toBe(false);
+        const persisted = JSON.parse(await fs.readFile(path.join(root, 'scripts/ratchet-baselines.json'), 'utf8'));
+        expect(persisted.semanticRatchets.hostDeepInternalImports.modules).toBe(0);
+      },
+    );
+  });
 });

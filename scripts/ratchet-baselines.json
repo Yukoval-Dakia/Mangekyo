@@ -75,7 +75,12 @@
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 23,
     "moduleRootSubpathExports": 0,
-    "webRawFetchCalls": 0
+    "webRawFetchCalls": 0,
+    "hostDeepInternalImports": {
+      "modules": 747,
+      "executors": 139,
+      "kernel": 250
+    }
   },
   "semanticTargets": {
     "fakeModuleExports": 0,
@@ -87,6 +92,11 @@
     "overlongCodeLines": 0,
     "runtimeHostLayerViolations": 0,
     "moduleRootSubpathExports": 0,
-    "webRawFetchCalls": 0
+    "webRawFetchCalls": 0,
+    "hostDeepInternalImports": {
+      "modules": 224,
+      "executors": 41,
+      "kernel": 75
+    }
   }
 }
