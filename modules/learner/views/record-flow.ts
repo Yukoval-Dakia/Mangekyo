@@ -484,308 +484,380 @@ export function buildCognitionInputsFromSnap(
   };
 }
 
-/** Index active facts and effective derivations into an in-memory multi-hop lookup graph. */
-export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[]): FlowGraphSnapshot {
-  const factsById = new Map<string, RawFlowFact>(facts.map(f => [f.id, f]));
-  const [neighborsById, onboardingTaggedIds] = [new Map<string, IndexedNeighbor[]>(), new Set<string>()];
-  const [upstreamById, downstreamById] = [new Map<string, IndexedProvenanceLink[]>(), new Map<string, IndexedProvenanceLink[]>()];
-  const [attemptsByFact, assertionsByRef, turnsByRef] = [
-    new Map<string, RawFlowFact[]>(), new Map<string, RawFlowFact[]>(), new Map<string, RawFlowFact[]>(),
-  ];
-  const [assessmentsByKey, feedbackByTurnId] = [new Map<string, IndexedAssessment>(), new Map<string, IndexedFeedback>()];
-  const [paperIdsByQuestion, paperIdsByMaterial] = [new Map<string, string[]>(), new Map<string, string[]>()];
-  const rankedMastery = new Map<string, RankedMastery>();
+type FlowIndexState = {
+  readonly factsById: ReadonlyMap<string, RawFlowFact>;
+  readonly neighborsById: Map<string, IndexedNeighbor[]>;
+  readonly upstreamById: Map<string, IndexedProvenanceLink[]>;
+  readonly downstreamById: Map<string, IndexedProvenanceLink[]>;
+  readonly onboardingTaggedIds: Set<string>;
+  readonly attemptsByFact: Map<string, RawFlowFact[]>;
+  readonly assessmentsByKey: Map<string, IndexedAssessment>;
+  readonly assertionsByRef: Map<string, RawFlowFact[]>;
+  readonly turnsByRef: Map<string, RawFlowFact[]>;
+  readonly feedbackByTurnId: Map<string, IndexedFeedback>;
+  readonly paperIdsByQuestion: Map<string, string[]>;
+  readonly paperIdsByMaterial: Map<string, string[]>;
+  readonly rankedMastery: Map<string, RankedMastery>;
+};
+type FormalOutcomeBucket = { criteria: IndexedAssessmentCriterion[]; verdict?: string; errorStages: Set<string>; scoreText?: string };
+type FormalOutcomeRow = {
+  readonly itemId: string; readonly criterionId: string; readonly state: string | undefined;
+  readonly verdict: string | undefined; readonly errorStage: string | undefined; readonly scoreText: string | undefined;
+};
 
-  const linkProvenance = (
-    childId: string, parentId: string,
-    meta?: { rev?: number; upstreamRelation?: string; derivedRelation?: string; excerpt?: string; edgeFactId?: string },
-  ) => {
-    if (!childId || !parentId || childId === parentId) return;
-    const shared = { ...(meta?.excerpt ? { excerpt: meta.excerpt } : {}), ...(meta?.edgeFactId ? { edgeFactId: meta.edgeFactId } : {}) };
-    const up = { targetId: parentId, ...(meta?.rev !== undefined ? { rev: meta.rev } : {}), ...shared };
-    addToMap(upstreamById, childId, meta?.upstreamRelation ? { ...up, relation: meta.upstreamRelation } : up);
-    addToMap(downstreamById, parentId, { targetId: childId, ...(meta?.derivedRelation ? { relation: meta.derivedRelation } : {}), ...shared });
+function createFlowIndex(facts: readonly RawFlowFact[]): FlowIndexState {
+  return {
+    factsById: new Map(facts.map(f => [f.id, f])),
+    neighborsById: new Map(), upstreamById: new Map(), downstreamById: new Map(), onboardingTaggedIds: new Set(),
+    attemptsByFact: new Map(), assessmentsByKey: new Map(), assertionsByRef: new Map(), turnsByRef: new Map(),
+    feedbackByTurnId: new Map(), paperIdsByQuestion: new Map(), paperIdsByMaterial: new Map(), rankedMastery: new Map(),
   };
+}
 
+function linkProvenance(
+  state: FlowIndexState, childId: string, parentId: string,
+  meta?: { readonly rev?: number; readonly upstreamRelation?: string; readonly derivedRelation?: string; readonly excerpt?: string; readonly edgeFactId?: string },
+): void {
+  if (!childId || !parentId || childId === parentId) return;
+  const shared = { ...(meta?.excerpt ? { excerpt: meta.excerpt } : {}), ...(meta?.edgeFactId ? { edgeFactId: meta.edgeFactId } : {}) };
+  const up = { targetId: parentId, ...(meta?.rev !== undefined ? { rev: meta.rev } : {}), ...shared };
+  addToMap(state.upstreamById, childId, meta?.upstreamRelation ? { ...up, relation: meta.upstreamRelation } : up);
+  addToMap(state.downstreamById, parentId, { targetId: childId, ...(meta?.derivedRelation ? { relation: meta.derivedRelation } : {}), ...shared });
+}
+
+function indexTeachingFeedback(state: FlowIndexState, deriv: RawFlowDerivation, val: Record<string, unknown>): void {
+  if (val.carePause) {
+    state.feedbackByTurnId.set(deriv.slotKey, { turnId: deriv.slotKey, message: '', referencedIds: [], writtenIds: [], isCrisis: true });
+    return;
+  }
+  const refs = new Set<string>();
+  extractRefIdsFromValue(deriv.manifest, refs);
+  extractRefIdsFromValue(val, refs);
+  const writtenIds = new Set<string>(arr(val.writes).map(w => str(rec(w).id) || str(rec(rec(w).ref).id)).filter(id => id && id !== deriv.slotKey));
+  state.feedbackByTurnId.set(deriv.slotKey, {
+    turnId: deriv.slotKey, message: clip(str(val.message) || str(val.rationale), 180),
+    referencedIds: [...refs], writtenIds: [...writtenIds],
+  });
+}
+
+function indexRubricAssessment(state: FlowIndexState, val: Record<string, unknown>): void {
+  const attemptId = str(val.attemptId);
+  const questionId = str(val.questionId);
+  if (!attemptId || !questionId) return;
+  const key = `${attemptId}:${questionId}`;
+  const verdict = str(val.verdict);
+  const errorStage = str(val.errorStage) || str(val.error_stage);
+  const scoreText = parseScoreText(val.score);
+  const assessedAt = str(val.assessedAt);
+  const existing = state.assessmentsByKey.get(key);
+  if (existing?.hasFormalOutcomes) {
+    if (!existing.verdict && verdict) {
+      state.assessmentsByKey.set(key, {
+        ...existing, verdict,
+        ...(errorStage && !existing.errorStage && verdict !== 'correct' ? { errorStage } : {}),
+        ...(scoreText && !existing.scoreText ? { scoreText } : {}),
+        ...(assessedAt && !existing.assessedAt ? { assessedAt } : {}),
+      });
+    }
+    return;
+  }
+  state.assessmentsByKey.set(key, mkAssessment(verdict || undefined, errorStage || undefined, scoreText, assessedAt || undefined));
+}
+
+function formalOutcomeRow(item: Record<string, unknown>): FormalOutcomeRow {
+  return {
+    itemId: str(item.itemId) || str(item.questionId) || str(rec(item.item).id),
+    criterionId: str(item.criterionId),
+    state: str(item.state) || undefined,
+    verdict: str(item.verdict) || str(item.result) || str(item.outcome) || undefined,
+    errorStage: str(item.errorStage) || str(item.error_stage) || undefined,
+    scoreText: parseScoreText(item.score),
+  };
+}
+
+function appendFormalCriterion(
+  bucket: FormalOutcomeBucket, item: Record<string, unknown>, row: FormalOutcomeRow,
+  meta: ReturnType<typeof parseCriterionMeta> | undefined,
+): void {
+  const outcome = meta?.outcome || row.verdict;
+  bucket.criteria.push({
+    criterionId: row.criterionId, earned: num(item.earned) ?? meta?.earned ?? null,
+    ...(row.state ? { state: row.state } : {}), ...(outcome ? { outcome } : {}),
+    ...(meta?.maximum !== undefined ? { maximum: meta.maximum } : {}), ...(row.errorStage ? { errorStage: row.errorStage } : {}),
+    ...(meta?.evaluator ? { evaluator: meta.evaluator } : {}), ...(meta?.inputs ? { inputs: meta.inputs } : {}),
+    ...(meta?.kcLinks ? { kcLinks: meta.kcLinks } : {}), ...(meta?.interaction ? { interaction: meta.interaction } : {}),
+  });
+}
+
+function groupFormalOutcomes(val: Record<string, unknown>, rawOutcomes: readonly unknown[]): Map<string, FormalOutcomeBucket> {
+  const metaByKey = new Map<string, ReturnType<typeof parseCriterionMeta>>();
+  for (const raw of arr(val.criteria)) {
+    const parsed = parseCriterionMeta(raw);
+    if (parsed.itemId && parsed.criterionId) metaByKey.set(`${parsed.itemId}:${parsed.criterionId}`, parsed);
+  }
+  const grouped = new Map<string, FormalOutcomeBucket>();
+  for (const rawItem of rawOutcomes) {
+    const item = rec(rawItem);
+    const row = formalOutcomeRow(item);
+    if (!row.itemId) continue;
+    const bucket = grouped.get(row.itemId) ?? { criteria: [], errorStages: new Set<string>() };
+    if (row.verdict && !bucket.verdict) bucket.verdict = row.verdict;
+    if (row.scoreText && !bucket.scoreText) bucket.scoreText = row.scoreText;
+    if (row.errorStage) bucket.errorStages.add(row.errorStage);
+    if (row.criterionId) appendFormalCriterion(bucket, item, row, metaByKey.get(`${row.itemId}:${row.criterionId}`));
+    grouped.set(row.itemId, bucket);
+  }
+  return grouped;
+}
+
+function settleFormalGroups(state: FlowIndexState, attemptId: string, grouped: Map<string, FormalOutcomeBucket>): void {
+  const attemptData = rec(state.factsById.get(attemptId)?.data);
+  const attemptPaperId = str(attemptData.paperId);
+  const releaseCriteriaByItem = extractReleaseCriteriaByItem(rec((attemptPaperId ? state.factsById.get(attemptPaperId)?.data : undefined) ?? attemptData.paper));
+  for (const [itemId, bucket] of grouped) {
+    const key = `${attemptId}:${itemId}`;
+    const prior = state.assessmentsByKey.get(key);
+    const singleStage = bucket.errorStages.size === 1 ? [...bucket.errorStages][0] : undefined;
+    const projected = bucket.criteria.length ? formalItemCriteriaV2(bucket.criteria, releaseCriteriaByItem.get(itemId)) : undefined;
+    const settled = Boolean(projected && projected.outcome !== 'unknown');
+    const formalScoreText = settled && projected ? summarizeCriteriaScore(projected.criteria).scoreText : undefined;
+    const verdict = (settled ? projected!.outcome : undefined) ?? bucket.verdict ?? prior?.verdict;
+    const scoreText = formalScoreText ?? bucket.scoreText ?? prior?.scoreText;
+    const errorStage = settled
+      ? (projected!.outcome === 'correct' ? undefined : (projected!.errorStage ?? singleStage))
+      : (projected?.errorStage ?? singleStage ?? prior?.errorStage);
+    state.assessmentsByKey.set(key, {
+      ...mkAssessment(verdict, errorStage, scoreText, prior?.assessedAt),
+      ...(bucket.criteria.length ? { hasFormalOutcomes: true, criteria: bucket.criteria } : {}),
+      ...(projected?.criteria.length ? { projectedCriteria: projected.criteria } : {}),
+    });
+  }
+}
+
+function indexFormalLegacyItems(state: FlowIndexState, attemptId: string, rawItems: readonly unknown[]): void {
+  for (const rawItem of rawItems) {
+    const item = rec(rawItem);
+    const questionId = str(item.questionId) || str(item.itemId) || str(rec(item.item).id);
+    const key = `${attemptId}:${questionId}`;
+    if (!attemptId || !questionId || state.assessmentsByKey.has(key)) continue;
+    const verdict = str(item.verdict) || str(item.result) || str(item.outcome) || undefined;
+    const errorStage = str(item.errorStage) || str(item.error_stage) || undefined;
+    state.assessmentsByKey.set(key, mkAssessment(verdict, errorStage, parseScoreText(item.score)));
+  }
+}
+
+function indexFormalAssessment(state: FlowIndexState, val: Record<string, unknown>): void {
+  const result = rec(val.result) as LegacyFormalAssessmentResult;
+  const attemptId = str(rec(result.submissionRef).id) || str(val.attemptId) || str(rec(val.submissionRef).id);
+  const rawOutcomes = arr(result.outcomes);
+  if (rawOutcomes.length > 0 && attemptId) {
+    settleFormalGroups(state, attemptId, groupFormalOutcomes(val, rawOutcomes));
+    return;
+  }
+  indexFormalLegacyItems(state, attemptId, arr(result.items).length ? arr(result.items) : arr(val.items));
+}
+
+function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFlowDerivation[]): void {
   for (const deriv of derivations) {
     const rawVal = rec(deriv.value);
     const envelopeKind = str(rawVal.kind);
     if (['unknown', 'error', 'failed', 'rejected'].includes(envelopeKind)) continue;
     const val = envelopeKind === 'value' && rawVal.value !== null && typeof rawVal.value === 'object' && !Array.isArray(rawVal.value)
       ? rec(rawVal.value) : rawVal;
-
-    if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition') {
-      indexCognitionDerivation(val, deriv, rankedMastery);
-      continue;
-    }
-
-    if (deriv.slotType === 'activity.teachingFeedback') {
-      if (val.carePause) {
-        feedbackByTurnId.set(deriv.slotKey, { turnId: deriv.slotKey, message: '', referencedIds: [], writtenIds: [], isCrisis: true });
-        continue;
-      }
-      const refs = new Set<string>();
-      extractRefIdsFromValue(deriv.manifest, refs);
-      extractRefIdsFromValue(val, refs);
-      const writtenIds = new Set<string>(arr(val.writes).map(w => str(rec(w).id) || str(rec(rec(w).ref).id)).filter(id => id && id !== deriv.slotKey));
-      feedbackByTurnId.set(deriv.slotKey, {
-        turnId: deriv.slotKey, message: clip(str(val.message) || str(val.rationale), 180),
-        referencedIds: [...refs], writtenIds: [...writtenIds],
-      });
-      continue;
-    }
-
-    if (deriv.slotType === 'activity.workbookRubricAssessment') {
-      const attemptId = str(val.attemptId);
-      const questionId = str(val.questionId);
-      if (!attemptId || !questionId) continue;
-      const key = `${attemptId}:${questionId}`;
-      const verdict = str(val.verdict);
-      const errorStage = str(val.errorStage) || str(val.error_stage);
-      const scoreText = parseScoreText(val.score);
-      const assessedAt = str(val.assessedAt);
-      const existing = assessmentsByKey.get(key);
-      if (existing?.hasFormalOutcomes) {
-        if (!existing.verdict && verdict) {
-          assessmentsByKey.set(key, {
-            ...existing, verdict,
-            ...(errorStage && !existing.errorStage && verdict !== 'correct' ? { errorStage } : {}),
-            ...(scoreText && !existing.scoreText ? { scoreText } : {}),
-            ...(assessedAt && !existing.assessedAt ? { assessedAt } : {}),
-          });
-        }
-        continue;
-      }
-      assessmentsByKey.set(key, mkAssessment(verdict || undefined, errorStage || undefined, scoreText, assessedAt || undefined));
-      continue;
-    }
-
-    if (deriv.slotType === 'activity.workbookFormalAssessment') {
-      const result = rec(val.result) as LegacyFormalAssessmentResult;
-      const attemptId = str(rec(result.submissionRef).id) || str(val.attemptId) || str(rec(val.submissionRef).id);
-      const rawOutcomes = arr(result.outcomes);
-      if (rawOutcomes.length > 0 && attemptId) {
-        const metaByKey = new Map<string, ReturnType<typeof parseCriterionMeta>>();
-        for (const raw of arr(val.criteria)) {
-          const parsed = parseCriterionMeta(raw);
-          if (parsed.itemId && parsed.criterionId) metaByKey.set(`${parsed.itemId}:${parsed.criterionId}`, parsed);
-        }
-        const grouped = new Map<string, { criteria: IndexedAssessmentCriterion[]; verdict?: string; errorStages: Set<string>; scoreText?: string }>();
-        for (const rawItem of rawOutcomes) {
-          const item = rec(rawItem);
-          const itemId = str(item.itemId) || str(item.questionId) || str(rec(item.item).id);
-          if (!itemId) continue;
-          const bucket = grouped.get(itemId) ?? { criteria: [], errorStages: new Set<string>() };
-          const criterionId = str(item.criterionId);
-          const state = str(item.state) || undefined;
-          const verdict = str(item.verdict) || str(item.result) || str(item.outcome) || undefined;
-          const errorStage = str(item.errorStage) || str(item.error_stage) || undefined;
-          const scoreText = parseScoreText(item.score);
-          if (verdict && !bucket.verdict) bucket.verdict = verdict;
-          if (scoreText && !bucket.scoreText) bucket.scoreText = scoreText;
-          if (errorStage) bucket.errorStages.add(errorStage);
-          if (criterionId) {
-            const meta = metaByKey.get(`${itemId}:${criterionId}`);
-            const outcomeVal = meta?.outcome || verdict;
-            bucket.criteria.push({
-              criterionId, earned: num(item.earned) ?? meta?.earned ?? null,
-              ...(state ? { state } : {}), ...(outcomeVal ? { outcome: outcomeVal } : {}),
-              ...(meta?.maximum !== undefined ? { maximum: meta.maximum } : {}), ...(errorStage ? { errorStage } : {}),
-              ...(meta?.evaluator ? { evaluator: meta.evaluator } : {}), ...(meta?.inputs ? { inputs: meta.inputs } : {}),
-              ...(meta?.kcLinks ? { kcLinks: meta.kcLinks } : {}), ...(meta?.interaction ? { interaction: meta.interaction } : {}),
-            });
-          }
-          grouped.set(itemId, bucket);
-        }
-        const attemptData = rec(factsById.get(attemptId)?.data);
-        const attemptPaperId = str(attemptData.paperId);
-        const releaseCriteriaByItem = extractReleaseCriteriaByItem(rec((attemptPaperId ? factsById.get(attemptPaperId)?.data : undefined) ?? attemptData.paper));
-
-        for (const [itemId, bucket] of grouped) {
-          const key = `${attemptId}:${itemId}`;
-          const prior = assessmentsByKey.get(key);
-          const singleStage = bucket.errorStages.size === 1 ? [...bucket.errorStages][0] : undefined;
-          const projected = bucket.criteria.length ? formalItemCriteriaV2(bucket.criteria, releaseCriteriaByItem.get(itemId)) : undefined;
-          const settled = Boolean(projected && projected.outcome !== 'unknown');
-          const formalScoreText = settled && projected ? summarizeCriteriaScore(projected.criteria).scoreText : undefined;
-          const verdict = (settled ? projected!.outcome : undefined) ?? bucket.verdict ?? prior?.verdict;
-          const scoreText = formalScoreText ?? bucket.scoreText ?? prior?.scoreText;
-          const errorStage = settled
-            ? (projected!.outcome === 'correct' ? undefined : (projected!.errorStage ?? singleStage))
-            : (projected?.errorStage ?? singleStage ?? prior?.errorStage);
-          assessmentsByKey.set(key, {
-            ...mkAssessment(verdict, errorStage, scoreText, prior?.assessedAt),
-            ...(bucket.criteria.length ? { hasFormalOutcomes: true, criteria: bucket.criteria } : {}),
-            ...(projected?.criteria.length ? { projectedCriteria: projected.criteria } : {}),
-          });
-        }
-        continue;
-      }
-      for (const rawItem of arr(result.items).length ? arr(result.items) : arr(val.items)) {
-        const item = rec(rawItem);
-        const questionId = str(item.questionId) || str(item.itemId) || str(rec(item.item).id);
-        const key = `${attemptId}:${questionId}`;
-        if (!attemptId || !questionId || assessmentsByKey.has(key)) continue;
-        const verdict = str(item.verdict) || str(item.result) || str(item.outcome) || undefined;
-        const errorStage = str(item.errorStage) || str(item.error_stage) || undefined;
-        assessmentsByKey.set(key, mkAssessment(verdict, errorStage, parseScoreText(item.score)));
-      }
-    }
+    if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition') indexCognitionDerivation(val, deriv, state.rankedMastery);
+    else if (deriv.slotType === 'activity.teachingFeedback') indexTeachingFeedback(state, deriv, val);
+    else if (deriv.slotType === 'activity.workbookRubricAssessment') indexRubricAssessment(state, val);
+    else if (deriv.slotType === 'activity.workbookFormalAssessment') indexFormalAssessment(state, val);
   }
+}
 
+function indexAppealGrades(state: FlowIndexState, facts: readonly RawFlowFact[]): void {
   for (const fact of facts) {
     if (fact.type !== workbookAppealGradeType) continue;
     const grade = workbookAppealGrade(fact.data);
-    const attempt = factsById.get(grade.attemptId);
+    const attempt = state.factsById.get(grade.attemptId);
     if (attempt?.type !== 'activity.workbookAttempt' || attempt.rev !== grade.attemptRev || rec(attempt.data).paperId !== grade.paperId) continue;
-    assessmentsByKey.set(`${grade.attemptId}:${grade.itemId}`, {
+    state.assessmentsByKey.set(`${grade.attemptId}:${grade.itemId}`, {
       verdict: grade.verdict, assessedAt: grade.resolvedAt, hasFormalOutcomes: true,
       ...(grade.score ? { scoreText: `${grade.score.earned}/${grade.score.maximum}` } : {}),
     });
   }
+}
 
+function crisisSessionIdsFrom(state: FlowIndexState): Set<string> {
   const crisisSessionIds = new Set<string>();
-  for (const [turnId, fb] of feedbackByTurnId) {
+  for (const [turnId, fb] of state.feedbackByTurnId) {
     if (!fb.isCrisis) continue;
-    const fact = factsById.get(turnId);
+    const fact = state.factsById.get(turnId);
     crisisSessionIds.add((fact?.type === 'activity.studyTurn' ? str(rec(fact.data).sessionId) : '') || turnId);
   }
+  return crisisSessionIds;
+}
 
-  for (const fact of facts) {
-    const data = rec(fact.data);
-    if (fact.type === 'content.knowledgeEdge') {
-      const fromId = str(rec(rec(data.from).sourceUse).id);
-      const toId = str(rec(rec(data.to).sourceUse).id);
-      const relation = str(data.kind) || 'related_to';
-      addNeighbor(neighborsById, fromId, toId, relation, fact.id);
-      if (str(data.scope).startsWith('冷启动')) {
-        if (fromId) onboardingTaggedIds.add(fromId);
-        if (toId) onboardingTaggedIds.add(toId);
-      }
-      if (relation === 'derived_from') linkProvenance(fromId, toId, { edgeFactId: fact.id });
-      else if (relation === 'maps_to_chapter') linkProvenance(fromId, toId, { upstreamRelation: '源自教材', edgeFactId: fact.id });
-      continue;
-    }
+function indexKnowledgeEdgeFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  const fromId = str(rec(rec(data.from).sourceUse).id);
+  const toId = str(rec(rec(data.to).sourceUse).id);
+  const relation = str(data.kind) || 'related_to';
+  addNeighbor(state.neighborsById, fromId, toId, relation, fact.id);
+  if (str(data.scope).startsWith('冷启动')) {
+    if (fromId) state.onboardingTaggedIds.add(fromId);
+    if (toId) state.onboardingTaggedIds.add(toId);
+  }
+  if (relation === 'derived_from') linkProvenance(state, fromId, toId, { edgeFactId: fact.id });
+  else if (relation === 'maps_to_chapter') linkProvenance(state, fromId, toId, { upstreamRelation: '源自教材', edgeFactId: fact.id });
+}
 
-    if (fact.type === 'activity.workbookPaper') {
-      const materialId = str(data.materialId);
-      if (materialId) {
-        addToMap(paperIdsByMaterial, materialId, fact.id);
-        addNeighbor(neighborsById, fact.id, materialId, 'derived_from');
-        linkProvenance(fact.id, materialId, { upstreamRelation: '来自原件', derivedRelation: '派生试卷' });
-      }
-      for (const rawQ of arr(data.questions)) {
-        const q = rec(rawQ);
-        const srcRef = rec(q.sourceQuestionRef);
-        const sourceQId = str(srcRef.id);
-        const sourceQRev = num(srcRef.rev);
-        if (sourceQId) {
-          addToMap(paperIdsByQuestion, sourceQId, fact.id);
-          addNeighbor(neighborsById, fact.id, sourceQId, 'contains_question');
-          linkProvenance(fact.id, sourceQId, { ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷' });
-        }
-        for (const rawCid of arr(q.conceptIds)) {
-          const cid = str(rawCid);
-          if (cid) addNeighbor(neighborsById, fact.id, cid, 'targets_concept');
-        }
-      }
-      continue;
+function indexWorkbookPaperFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  const materialId = str(data.materialId);
+  if (materialId) {
+    addToMap(state.paperIdsByMaterial, materialId, fact.id);
+    addNeighbor(state.neighborsById, fact.id, materialId, 'derived_from');
+    linkProvenance(state, fact.id, materialId, { upstreamRelation: '来自原件', derivedRelation: '派生试卷' });
+  }
+  for (const rawQ of arr(data.questions)) {
+    const q = rec(rawQ);
+    const srcRef = rec(q.sourceQuestionRef);
+    const sourceQId = str(srcRef.id);
+    const sourceQRev = num(srcRef.rev);
+    if (sourceQId) {
+      addToMap(state.paperIdsByQuestion, sourceQId, fact.id);
+      addNeighbor(state.neighborsById, fact.id, sourceQId, 'contains_question');
+      linkProvenance(state, fact.id, sourceQId, { ...(sourceQRev !== null ? { rev: sourceQRev } : {}), upstreamRelation: '源于源题', derivedRelation: '派生试卷' });
     }
-
-    if (fact.type === 'activity.workbookCorrection') {
-      const attemptId = str(rec(data.attempt).id);
-      const paperId = str(data.paperId);
-      if (attemptId) linkProvenance(fact.id, attemptId, { upstreamRelation: '订正原作答', derivedRelation: '错题订正' });
-      if (paperId) linkProvenance(fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '错题订正' });
-      continue;
-    }
-
-    if (fact.type === 'activity.workbookAttempt') {
-      const paperId = str(data.paperId);
-      addToMap(attemptsByFact, fact.id, fact);
-      const paperData = rec(factsById.get(paperId)?.data);
-      if (paperId) {
-        addToMap(attemptsByFact, paperId, fact);
-        addNeighbor(neighborsById, fact.id, paperId, 'attempt_of');
-        linkProvenance(fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '派生作答' });
-        if (str(paperData.materialId)) addToMap(attemptsByFact, str(paperData.materialId), fact);
-      }
-      for (const q of recordFlowAttemptQuestions(data, paperData).values()) {
-        if (str(rec(q.sourceQuestionRef).id)) addToMap(attemptsByFact, str(rec(q.sourceQuestionRef).id), fact);
-        for (const rawCid of arr(q.conceptIds)) {
-          const cid = str(rawCid);
-          if (cid) addToMap(attemptsByFact, cid, fact);
-        }
-      }
-      const itemIds = new Set<string>([
-        ...arr(data.feedback).map(r => str(rec(r).questionId)),
-        ...arr(rec(data.paper).questions).map(r => str(rec(r).id)),
-      ].filter(Boolean));
-      for (const itemId of itemIds) {
-        const assessed = assessmentsByKey.get(`${fact.id}:${itemId}`);
-        for (const kcId of (assessed?.projectedCriteria?.length ? eventAttributedKcIds({ criteria: assessed.projectedCriteria }) : null) ?? []) {
-          addToMap(attemptsByFact, kcId, fact);
-        }
-      }
-      continue;
-    }
-
-    if (fact.type === 'companion.memoryAssertion') {
-      const refs = new Set<string>();
-      const quoteExcerpt = clip(str(data.quote_excerpt), 160);
-      const linkAssertionEvidence = (id: string, rev: number | null, excerpt: string, recordRef: boolean) => {
-        if (!id) return;
-        if (recordRef) refs.add(id);
-        linkProvenance(fact.id, id, {
-          ...(rev !== null ? { rev } : {}), upstreamRelation: '证据依据', derivedRelation: '派生错因',
-          ...(excerpt ? { excerpt } : {}),
-        });
-      };
-      for (const link of arr(data.links)) {
-        const id = str(rec(link).id);
-        if (id) { refs.add(id); addToMap(downstreamById, id, { targetId: fact.id, relation: '派生错因' }); }
-      }
-      for (const ev of arr(data.evidence)) linkAssertionEvidence(str(rec(ev).id), num(rec(ev).rev), quoteExcerpt, true);
-      for (const ev of arr(data.evidence_refs)) linkAssertionEvidence(str(rec(ev).id), num(rec(ev).rev), clip(str(rec(ev).excerpt) || quoteExcerpt, 160), true);
-      const sourceRef = rec(data.sourceRef);
-      linkAssertionEvidence(str(sourceRef.id) || str(rec(sourceRef.fact).id), num(sourceRef.rev) ?? num(rec(sourceRef.fact).rev), quoteExcerpt, true);
-      const belief = rec(data.belief);
-      if (str(belief.turn)) linkProvenance(fact.id, str(belief.turn), { upstreamRelation: '由同伴对话提取', derivedRelation: '派生错因' });
-      for (const ob of arr(belief.objectBasis)) linkAssertionEvidence(str(rec(ob).id), num(rec(ob).rev), '', false);
-      for (const refId of refs) addToMap(assertionsByRef, refId, fact);
-      continue;
-    }
-
-    if (fact.type === 'activity.studyTurn') {
-      const fb = feedbackByTurnId.get(fact.id);
-      if (fb?.isCrisis || crisisSessionIds.has(str(data.sessionId) || fact.id)) continue;
-      const refs = new Set<string>([str(rec(data.attachment).id), str(rec(data.currentObject).id), ...(fb?.referencedIds ?? []).filter(id => id !== fact.id)].filter(Boolean));
-      for (const writtenId of fb?.writtenIds ?? []) linkProvenance(writtenId, fact.id, { upstreamRelation: '由同伴对话提取' });
-      for (const refId of refs) addToMap(turnsByRef, refId, fact);
-      continue;
-    }
-
-    for (const rawLink of arr(data.links)) {
-      const linkId = typeof rawLink === 'string' ? str(rawLink) : str(rec(rawLink).id);
-      if (linkId) addNeighbor(neighborsById, fact.id, linkId, 'references');
-    }
-    for (const rawBasis of arr(data.basis)) {
-      const bRec = rec(rawBasis);
-      const bFact = rec(bRec.fact);
-      const basisId = str(bRec.id) || str(bFact.id);
-      if (!basisId) continue;
-      const basisRev = num(bRec.rev) ?? num(bFact.rev);
-      const excerpt = clip(str(bRec.excerpt) || str(bRec.quote), 160);
-      addNeighbor(neighborsById, fact.id, basisId, 'based_on');
-      linkProvenance(fact.id, basisId, { ...(basisRev !== null ? { rev: basisRev } : {}), ...(excerpt ? { excerpt } : {}) });
+    for (const rawCid of arr(q.conceptIds)) {
+      const cid = str(rawCid);
+      if (cid) addNeighbor(state.neighborsById, fact.id, cid, 'targets_concept');
     }
   }
+}
 
+function indexWorkbookCorrectionFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  const attemptId = str(rec(data.attempt).id);
+  const paperId = str(data.paperId);
+  if (attemptId) linkProvenance(state, fact.id, attemptId, { upstreamRelation: '订正原作答', derivedRelation: '错题订正' });
+  if (paperId) linkProvenance(state, fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '错题订正' });
+}
+
+function indexWorkbookAttemptFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  const paperId = str(data.paperId);
+  addToMap(state.attemptsByFact, fact.id, fact);
+  const paperData = rec(state.factsById.get(paperId)?.data);
+  if (paperId) {
+    addToMap(state.attemptsByFact, paperId, fact);
+    addNeighbor(state.neighborsById, fact.id, paperId, 'attempt_of');
+    linkProvenance(state, fact.id, paperId, { upstreamRelation: '对应试卷', derivedRelation: '派生作答' });
+    if (str(paperData.materialId)) addToMap(state.attemptsByFact, str(paperData.materialId), fact);
+  }
+  for (const q of recordFlowAttemptQuestions(data, paperData).values()) {
+    if (str(rec(q.sourceQuestionRef).id)) addToMap(state.attemptsByFact, str(rec(q.sourceQuestionRef).id), fact);
+    for (const rawCid of arr(q.conceptIds)) {
+      const cid = str(rawCid);
+      if (cid) addToMap(state.attemptsByFact, cid, fact);
+    }
+  }
+  const itemIds = new Set<string>([
+    ...arr(data.feedback).map(r => str(rec(r).questionId)), ...arr(rec(data.paper).questions).map(r => str(rec(r).id)),
+  ].filter(Boolean));
+  for (const itemId of itemIds) {
+    const assessed = state.assessmentsByKey.get(`${fact.id}:${itemId}`);
+    for (const kcId of (assessed?.projectedCriteria?.length ? eventAttributedKcIds({ criteria: assessed.projectedCriteria }) : null) ?? []) {
+      addToMap(state.attemptsByFact, kcId, fact);
+    }
+  }
+}
+
+function linkAssertionEvidence(
+  state: FlowIndexState, fact: RawFlowFact, refs: Set<string>,
+  evidence: { readonly id: string; readonly rev: number | null; readonly excerpt: string; readonly recordRef: boolean },
+): void {
+  if (!evidence.id) return;
+  if (evidence.recordRef) refs.add(evidence.id);
+  linkProvenance(state, fact.id, evidence.id, {
+    ...(evidence.rev !== null ? { rev: evidence.rev } : {}), upstreamRelation: '证据依据', derivedRelation: '派生错因',
+    ...(evidence.excerpt ? { excerpt: evidence.excerpt } : {}),
+  });
+}
+
+function indexMemoryAssertionFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  const refs = new Set<string>();
+  const quoteExcerpt = clip(str(data.quote_excerpt), 160);
+  for (const link of arr(data.links)) {
+    const id = str(rec(link).id);
+    if (id) { refs.add(id); addToMap(state.downstreamById, id, { targetId: fact.id, relation: '派生错因' }); }
+  }
+  for (const ev of arr(data.evidence)) {
+    linkAssertionEvidence(state, fact, refs, { id: str(rec(ev).id), rev: num(rec(ev).rev), excerpt: quoteExcerpt, recordRef: true });
+  }
+  for (const ev of arr(data.evidence_refs)) {
+    linkAssertionEvidence(state, fact, refs, {
+      id: str(rec(ev).id), rev: num(rec(ev).rev), excerpt: clip(str(rec(ev).excerpt) || quoteExcerpt, 160), recordRef: true,
+    });
+  }
+  const sourceRef = rec(data.sourceRef);
+  linkAssertionEvidence(state, fact, refs, {
+    id: str(sourceRef.id) || str(rec(sourceRef.fact).id), rev: num(sourceRef.rev) ?? num(rec(sourceRef.fact).rev),
+    excerpt: quoteExcerpt, recordRef: true,
+  });
+  const belief = rec(data.belief);
+  if (str(belief.turn)) linkProvenance(state, fact.id, str(belief.turn), { upstreamRelation: '由同伴对话提取', derivedRelation: '派生错因' });
+  for (const ob of arr(belief.objectBasis)) {
+    linkAssertionEvidence(state, fact, refs, { id: str(rec(ob).id), rev: num(rec(ob).rev), excerpt: '', recordRef: false });
+  }
+  for (const refId of refs) addToMap(state.assertionsByRef, refId, fact);
+}
+
+function indexStudyTurnFact(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>, crisisSessionIds: ReadonlySet<string>): void {
+  const fb = state.feedbackByTurnId.get(fact.id);
+  if (fb?.isCrisis || crisisSessionIds.has(str(data.sessionId) || fact.id)) return;
+  const refs = new Set<string>([
+    str(rec(data.attachment).id), str(rec(data.currentObject).id), ...(fb?.referencedIds ?? []).filter(id => id !== fact.id),
+  ].filter(Boolean));
+  for (const writtenId of fb?.writtenIds ?? []) linkProvenance(state, writtenId, fact.id, { upstreamRelation: '由同伴对话提取' });
+  for (const refId of refs) addToMap(state.turnsByRef, refId, fact);
+}
+
+function indexBasisLinks(state: FlowIndexState, fact: RawFlowFact, data: Record<string, unknown>): void {
+  for (const rawLink of arr(data.links)) {
+    const linkId = typeof rawLink === 'string' ? str(rawLink) : str(rec(rawLink).id);
+    if (linkId) addNeighbor(state.neighborsById, fact.id, linkId, 'references');
+  }
+  for (const rawBasis of arr(data.basis)) {
+    const bRec = rec(rawBasis);
+    const bFact = rec(bRec.fact);
+    const basisId = str(bRec.id) || str(bFact.id);
+    if (!basisId) continue;
+    const basisRev = num(bRec.rev) ?? num(bFact.rev);
+    const excerpt = clip(str(bRec.excerpt) || str(bRec.quote), 160);
+    addNeighbor(state.neighborsById, fact.id, basisId, 'based_on');
+    linkProvenance(state, fact.id, basisId, { ...(basisRev !== null ? { rev: basisRev } : {}), ...(excerpt ? { excerpt } : {}) });
+  }
+}
+
+function indexFlowFacts(state: FlowIndexState, facts: readonly RawFlowFact[], crisisSessionIds: ReadonlySet<string>): void {
+  for (const fact of facts) {
+    const data = rec(fact.data);
+    if (fact.type === 'content.knowledgeEdge') indexKnowledgeEdgeFact(state, fact, data);
+    else if (fact.type === 'activity.workbookPaper') indexWorkbookPaperFact(state, fact, data);
+    else if (fact.type === 'activity.workbookCorrection') indexWorkbookCorrectionFact(state, fact, data);
+    else if (fact.type === 'activity.workbookAttempt') indexWorkbookAttemptFact(state, fact, data);
+    else if (fact.type === 'companion.memoryAssertion') indexMemoryAssertionFact(state, fact, data);
+    else if (fact.type === 'activity.studyTurn') indexStudyTurnFact(state, fact, data, crisisSessionIds);
+    else indexBasisLinks(state, fact, data);
+  }
+}
+
+/** Index active facts and effective derivations into an in-memory multi-hop lookup graph. */
+export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[]): FlowGraphSnapshot {
+  const state = createFlowIndex(facts);
+  indexFlowDerivations(state, derivations);
+  indexAppealGrades(state, facts);
+  indexFlowFacts(state, facts, crisisSessionIdsFrom(state));
   return {
-    factsById, neighborsById, upstreamById, downstreamById, onboardingTaggedIds,
-    attemptsByFact, assessmentsByKey, assertionsByRef, turnsByRef, feedbackByTurnId,
-    paperIdsByQuestion, paperIdsByMaterial,
-    masteryByConcept: new Map<string, RecordFlowMastery>([...rankedMastery].map(([k, v]) => [k, v.mastery])),
+    factsById: state.factsById, neighborsById: state.neighborsById, upstreamById: state.upstreamById, downstreamById: state.downstreamById,
+    onboardingTaggedIds: state.onboardingTaggedIds, attemptsByFact: state.attemptsByFact, assessmentsByKey: state.assessmentsByKey,
+    assertionsByRef: state.assertionsByRef, turnsByRef: state.turnsByRef, feedbackByTurnId: state.feedbackByTurnId,
+    paperIdsByQuestion: state.paperIdsByQuestion, paperIdsByMaterial: state.paperIdsByMaterial,
+    masteryByConcept: new Map<string, RecordFlowMastery>([...state.rankedMastery].map(([k, v]) => [k, v.mastery])),
   };
 }
 
