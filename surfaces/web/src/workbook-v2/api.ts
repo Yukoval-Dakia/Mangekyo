@@ -128,6 +128,16 @@ export const assessRubric = (
 export const markCorrected = (paperId: string, attemptId: string, body: { requestId: string; attemptRev: number; itemId: string; correctedAnswer?: string; note?: string }) =>
   post<{ id: string; verdict?: string; correctedAnswer?: string | number; note?: string }>(attemptPath(paperId, attemptId, '/corrections'), body);
 
+export const recheckCritique = (
+  paperId: string,
+  attemptId: string,
+  body: {
+    requestId: string; questionId: string; checkId: string; revisedAnswer: string;
+    consent: 'send-question-answer-rubric'; providerBaseUrl: string;
+    route?: { providerId: string; model: string; protocol: string; baseUrl: string; reasoningEffort: string };
+  },
+) => post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/critique-rechecks'), body);
+
 export const saveTakeaway = (
   paperId: string,
   attemptId: string,

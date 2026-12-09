@@ -58,6 +58,16 @@ const pacingAnchor = (attemptRef: ExamTimeValueRef, paperKey: string, itemId: st
 });
 
 export const activityEvidenceEventRef = (submission: FactRef['id'], itemId?: string) => (itemId ? `${submission}#${itemId}` : submission);
+/** 硬守卫：无冻结满分的核查条目（含保持 unknown 的主观维度）禁止携带分数进入 cognition@6.1 掌握度折算。 */
+export function assertNoUngradableScoreLeak(events: readonly EvidenceEventV2[]): void {
+  for (const event of events) {
+    for (const criterion of event.criteria ?? []) {
+      if (criterion.maximum === null && (criterion.score_norm !== undefined || (criterion.earned ?? 0) > 0)) {
+        throw new Error(`核查条目 ${criterion.criterion_id} 无冻结满分，禁止携带分数进入 cognition@6.1 掌握度折算。`);
+      }
+    }
+  }
+}
 export const unknownExamTimeValue = (paper: ExamTimeValueRef, attemptRef: ExamTimeValueRef): ExamTimeValueView => ({
   method_version: examTimeValueMethod, paper, attempt_ref: attemptRef, kind: 'unknown',
 });
@@ -155,6 +165,7 @@ export function activityEvidenceSlice(
   const conceptGraph = options?.conceptGraph || nodes.size > 0
     ? { nodes: [...nodes.values()], edges: options?.conceptGraph?.edges ?? [] }
     : undefined;
+  assertNoUngradableScoreLeak(events);
   return buildCanonicalEvidenceSliceV2({
     clock_watermark: watermark, as_of_at: asOf,
     authorization: options?.authorization ?? { purpose: ['cognition'], recipient_id: 'activity-evidence', inputs: [] },

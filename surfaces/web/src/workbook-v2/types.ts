@@ -167,6 +167,34 @@ export type WorkbookFormalCriterion = {
   readonly materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
 };
 
+export type VerifiableCheckState = 'met' | 'gap' | 'unknown';
+export type WorkbookV2VerifiableCheck = {
+  readonly checkId: string;
+  readonly label: string;
+  readonly state: VerifiableCheckState;
+  readonly observation: string;
+  readonly anchor?: { readonly quote: string };
+  readonly followUpPrompt?: string;
+};
+export type WorkbookV2UngradableDimension = {
+  readonly dimension: string;
+  readonly state: 'unknown';
+  readonly countsTowardMastery: false;
+  readonly reason: string;
+};
+export type WorkbookV2CritiqueRecheck = {
+  readonly checkId: string;
+  readonly revisedQuote: string;
+  readonly state: VerifiableCheckState;
+  readonly observation: string;
+  readonly followUpPrompt?: string;
+  readonly checkedAt: string;
+};
+export type WorkbookV2Critique = {
+  readonly verifiableChecks: readonly WorkbookV2VerifiableCheck[];
+  readonly ungradableDimensions: readonly WorkbookV2UngradableDimension[];
+  readonly rechecks?: readonly WorkbookV2CritiqueRecheck[];
+};
 export type WorkbookV2Assessment = {
   id: string;
   questionId: string;
@@ -178,6 +206,7 @@ export type WorkbookV2Assessment = {
   trace?: readonly string[];
   sandboxResult?: CodeSandboxResultWire;
   codeSandboxResult?: CodeSandboxResultWire;
+  critique?: WorkbookV2Critique;
 };
 export type WorkbookV2Expected =
   | { kind: 'numeric'; value: number; tolerance: number; unit: string | null }

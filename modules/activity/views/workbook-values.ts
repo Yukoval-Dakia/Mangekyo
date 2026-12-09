@@ -6,7 +6,7 @@ import { intakeWorkbookDiagram, type IntakeWorkbookDiagram } from '@mangekyo/mod
 import { parseTextbookBasis, type TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { absRational, compareRationals, numericAnswerRational, subtractRationals } from '@mangekyo/module-content/views/parse';
 import type { QuestionTopologyInput } from '@mangekyo/module-content/views/question-release';
-import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
+import { assessmentRelease, isAssessmentErrorStage, openCritiqueValue, type AssessmentErrorStage, type AssessmentRelease, type OpenCritique } from './assessment-values.ts';
 import {
   QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isDurationMs, isInt32Revision, isStorable, isTick, isValidScore,
   openFactOrNull, optionalRecord, parseEnum, parseFinite, parseUniqueList, patternParser, recordParser,
@@ -118,6 +118,7 @@ export type WorkbookRubricAssessment = {
   rubricVersion: string; rubric: string; providerBaseUrl: string; requestedModel?: string; providerId?: string;
   providerProtocol?: string; verdict: WorkbookAssessmentVerdict; score?: { earned: number; maximum: number };
   errorStage?: WorkbookErrorStage; feedback: string; evidence: string[]; trace: string[]; reportedModel?: string;
+  critique?: OpenCritique;
 };
 export type WorkbookRubricAssessmentView = WorkbookRubricAssessment & { id: string };
 export type WorkbookAssessmentRequest = Pick<WorkbookRubricAssessment, 'requestId' | 'questionId' | 'publicSearchQuery' | 'providerBaseUrl'> & { consent: typeof workbookAssessmentConsent };
@@ -402,6 +403,41 @@ export function workbookAssessmentRequest(input: unknown): WorkbookAssessmentReq
   };
 }
 
+export type WorkbookCritiqueRecheckRequest = {
+  requestId: string; questionId: string; checkId: string; revisedAnswer: string; providerBaseUrl: string;
+  consent: typeof workbookAssessmentConsent;
+};
+export function workbookCritiqueRecheckRequest(input: unknown): WorkbookCritiqueRecheckRequest {
+  const row = record(input);
+  if (row.consent !== workbookAssessmentConsent) throw new Error('请明确同意本次单点复核。');
+  if (!isQuestionId(row.questionId)) throw new Error('题目标识无效。');
+  return {
+    requestId: workbookRequestId(row.requestId), questionId: row.questionId, consent: workbookAssessmentConsent,
+    checkId: text(row.checkId, '核查标识', 100), revisedAnswer: text(row.revisedAnswer, '修改后的原稿句段', 16_000),
+    providerBaseUrl: text(row.providerBaseUrl, '模型端点', 2000),
+  };
+}
+
+/** 数据驱动的开放作答双轨核查定义：由题面评分标准中的声明行给出，0 行学科硬编码。 */
+export function workbookCritiqueDefinition(rubric: string): { verifiableChecks: { checkId: string; label: string }[]; ungradableDimensions: string[] } | undefined {
+  const verifiableChecks: { checkId: string; label: string }[] = [];
+  const ungradableDimensions: string[] = [];
+  for (const rawLine of rubric.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const check = /^@check\s+([A-Za-z0-9_][A-Za-z0-9_.:-]{0,63})\s*\|\s*(.+)$/.exec(line);
+    if (check) {
+      if (verifiableChecks.some(entry => entry.checkId === check[1])) throw new Error('可核验硬核查标识重复。');
+      verifiableChecks.push({ checkId: check[1]!, label: text(check[2], '核查项名称', 120) });
+      continue;
+    }
+    const unknown = /^@unknown\s+(.+)$/.exec(line);
+    if (unknown) ungradableDimensions.push(text(unknown[1], '保持 unknown 维度', 120));
+  }
+  if (verifiableChecks.length > 8 || ungradableDimensions.length > 8) throw new Error('开放作答双轨核查声明过多。');
+  if (new Set(ungradableDimensions).size !== ungradableDimensions.length) throw new Error('保持 unknown 维度重复。');
+  return verifiableChecks.length || ungradableDimensions.length ? { verifiableChecks, ungradableDimensions } : undefined;
+}
+
 export function normalizeWorkbookAnswer(paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number): WorkbookAnswer {
   const item = question.kind === 'bank' ? paper.assessmentRelease?.items.find(e => e.itemId === question.id) : undefined;
   const slot = item?.slots.length === 1 ? item.slots[0] : undefined;
@@ -539,7 +575,7 @@ const stringList = (value: unknown, label: string, limit = 40, length = 4000): s
   return value.map((entry, index) => text(entry, `${label}第 ${index + 1} 项`, length));
 };
 
-export function workbookAssessmentResult(input: unknown) {
+export function workbookAssessmentResult(input: unknown, draft?: string) {
   const row = record(input);
   const reportedModel = optionalText(row.reportedModel, '模型标识', 240);
   const rawScore = row.score === undefined ? undefined : record(row.score);
@@ -550,9 +586,12 @@ export function workbookAssessmentResult(input: unknown) {
   const { errorStage } = row;
   if (errorStage !== undefined && (!isAssessmentErrorStage(errorStage) || (verdict !== 'incorrect' && verdict !== 'partial') || !evidence.length ||
       (score !== undefined && score.earned >= score.maximum))) throw new Error('错步分类须有错答判定及合法枚举。');
+  const critique = row.critique === undefined ? undefined : openCritiqueValue(row.critique, draft);
+  if (critique && score !== undefined) throw new Error('开放作答双轨批注不得携带伪总分。');
   return {
     verdict, ...(score ? { score } : {}), ...(errorStage === undefined ? {} : { errorStage }),
     feedback: text(row.feedback, '批改说明', 8000), evidence, trace: stringList(row.trace, '工具轨迹'),
+    ...(critique ? { critique } : {}),
     ...(reportedModel === null ? {} : { reportedModel }),
   };
 }

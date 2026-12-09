@@ -20,7 +20,12 @@ export type StudioCritiqueSkillOutput = Readonly<{
 }>;
 
 const MAX_ANCHORS = 3;
+const REWRITE_RATIO_LIMIT = 0.25;
 const REWRITE_BANNED_PHRASES = ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten'] as const;
+// 与 modules/activity/views/assessment-values.ts 的开放作答双轨批注共用同一组硬守卫上限（测试锁定，防漂移）。
+export const studioCritiqueAnchorCap = MAX_ANCHORS;
+export const studioCritiqueRewriteRatioLimit = REWRITE_RATIO_LIMIT;
+export const studioCritiqueBannedPhrases = REWRITE_BANNED_PHRASES;
 const STUDIO_LAYER0 = '你是万花筒开放作品精修工作室的同侪编辑与结构教练。\n严禁替学习者全文代写、严禁洗成模板腔，所有反馈必须保留学习者的个人声音。\n分层红笔严格按 Macro（结构/立意/边界）→ Meso（段间逻辑/模块耦合）→ Micro（字句/命名）推进。\n每轮红笔硬顶最多 3 处最高杠杆锚点批注，每处只给精确摘录 + 诊断观察 + 1 个反问，不给整段改写。\n编程项目必须把单测运行结果（事实）与可读性/边界点评（判断）分栏输出。';
 const STUDIO_LAYER1 = '输出必须是严格合法的 JSON 对象，不加多余解释文本。\n开题压测最多提出 2 个直击要害的问题，帮助学习者锁定 pinned v0-spine。\n读者透镜只能由单一同伴以指定视角转述，不切人格、不评分数。';
 const ACTION_PROMPTS: Record<StudioCritiqueAction, string> = {
@@ -41,7 +46,7 @@ function assertNotGhostwriting(draftBody: string | undefined, text: string): voi
   const trimmed = text.trim(), len = Array.from(trimmed).length;
   const paragraphs = trimmed.split(/\r?\n\s*\r?\n+/).filter(p => Array.from(p.trim()).length >= 20);
   if (paragraphs.length > 1 && len >= 80) throw new Error('单次局部建议不得超过 1 个自然段，禁止全文代写。');
-  if (draftBody && Array.from(draftBody.trim()).length >= 80 && len >= 60 && len > Array.from(draftBody.trim()).length * 0.25) {
+  if (draftBody && Array.from(draftBody.trim()).length >= 80 && len >= 60 && len > Array.from(draftBody.trim()).length * REWRITE_RATIO_LIMIT) {
     throw new Error('单轮或单条批注超过原稿 25% 上限，请压缩为简短锚点观察与追问（或仅走 L2 局部 Diff）。');
   }
 }

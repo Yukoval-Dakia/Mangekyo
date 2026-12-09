@@ -16,6 +16,7 @@ import {
   isPositiveRevision, openAttachmentReader, openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { completedLegacyRubric, legacyRubricInput, rubricAssessmentIdentity, sameWorkbookDraft } from './workbook-assessment-values.ts';
+import { applyOpenCritiqueRecheck, openCritiqueValue } from './views/assessment-values.ts';
 import {
   buildWorkbookAttachmentSourceEnvelope, parseWorkbookAttachmentSource, prepareWorkbookAttachmentUpload,
   readWorkbookQuestionAttachments, uniqueWorkbookAttachmentIds, workbookAttachmentErrorStatus,
@@ -35,12 +36,12 @@ import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   checkWorkbookPacingItems, gradeWorkbook, independentlyAuthoredPaper, saveWorkbookPaperCommand,
   submitWorkbookAttemptCommand, workbookAssessmentRequest, workbookAssessmentResult, workbookAttempt,
-  workbookAttemptRequest, workbookAttemptType, workbookBankReference, workbookDraft, workbookPaper,
+  workbookAttemptRequest, workbookAttemptType, workbookBankReference, workbookCritiqueRecheckRequest, workbookDraft, workbookPaper,
   workbookPaperType, workbookQuestionsView, workbookRequestId, WorkbookRevisionMismatch,
   workbookRubricAssessmentType, workbookRubricAssessmentVersion, WorkbookSourceMismatch,
   type WorkbookAnswer, type WorkbookAssessmentRequest, type WorkbookAttempt, type WorkbookAttemptRequest,
   type WorkbookDetail, type WorkbookDraft, type WorkbookPaper, type WorkbookQuestionView,
-  type WorkbookRubricQuestion, type WorkbookSourceView,
+  type WorkbookRubricAssessment, type WorkbookRubricQuestion, type WorkbookSourceView,
 } from './views/workbook-values.ts';
 import { projectWorkbookDetail, readWorkbookAttempts } from './workbook-views.ts';
 
@@ -462,6 +463,35 @@ export const parseWorkbookAssessmentParams = (paperValue: string, attemptValue: 
   attemptId: workbookFactIdOf(attemptValue, '找不到这次作答。'),
   request: parseOrInvalid(() => workbookAssessmentRequest(input), '评分标准批改请求无效。'),
 });
+
+export const parseWorkbookCritiqueRecheckParams = (paperValue: string, attemptValue: string, input: unknown) => ({
+  paperId: workbookFactIdOf(paperValue, '找不到这份试卷。'),
+  attemptId: workbookFactIdOf(attemptValue, '找不到这次作答。'),
+  request: parseOrInvalid(() => workbookCritiqueRecheckRequest(input), '单点复核请求无效。'),
+});
+
+/** 单句修改「只复核这处修改」：仅合并被复核的那一条可证伪核查，其余核查与 unknown 维度原样保留。 */
+export function mergeWorkbookCritiqueRecheck(
+  prior: WorkbookRubricAssessment, checkId: string, raw: unknown, revisedAnswer: string, checkedAt: string,
+): ReturnType<typeof workbookAssessmentResult> {
+  if (!prior.critique) fail(409, '这次批改没有可复核的双轨批注，请先完成整题批改。');
+  const target = prior.critique.verifiableChecks.find(check => check.checkId === checkId);
+  if (!target) fail(404, '找不到这条可核验硬核查。');
+  const parsed = openCritiqueValue(raw, revisedAnswer);
+  if (parsed.verifiableChecks.length !== 1 || parsed.verifiableChecks[0]?.checkId !== checkId) {
+    fail(502, '单点复核必须只返回被复核的那一条核查。');
+  }
+  const check = parsed.verifiableChecks[0]!;
+  const merged = applyOpenCritiqueRecheck(prior.critique, {
+    checkId, revisedQuote: check.anchor?.quote ?? revisedAnswer, state: check.state,
+    observation: check.observation, ...(check.followUpPrompt ? { followUpPrompt: check.followUpPrompt } : {}), checkedAt,
+  });
+  return workbookAssessmentResult({
+    verdict: prior.verdict, feedback: prior.feedback, evidence: prior.evidence, trace: prior.trace,
+    ...(prior.score ? { score: prior.score } : {}), ...(prior.errorStage ? { errorStage: prior.errorStage } : {}),
+    ...(prior.reportedModel ? { reportedModel: prior.reportedModel } : {}), critique: merged,
+  });
+}
 
 export async function selectWorkbookRubricAssessment(
   tx: ReadTransaction, paperId: FactId, paper: WorkbookPaper, attemptId: FactId, questionId: string,

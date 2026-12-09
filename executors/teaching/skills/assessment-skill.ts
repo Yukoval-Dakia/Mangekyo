@@ -7,10 +7,17 @@ import type { TeachingDependencies } from '../index.ts';
 
 type MaterialRef = { readonly paragraphId: string; readonly charSpan: readonly [start: number, end: number] };
 type MaterialEvidence = MaterialRef & { readonly criterionRef: string; readonly materialQuote: string; readonly quote: string };
+export type CritiqueCheckDefinition = { readonly checkId: string; readonly label: string };
+export type CritiqueGradingInput = {
+  readonly verifiableChecks?: readonly CritiqueCheckDefinition[];
+  readonly ungradableDimensions?: readonly string[];
+  readonly focusCheckId?: string;
+};
 type GradingInput = {
   question: string; answer: string; rubric: string; appeal?: { reason: string; prior: unknown };
   readonly moduleScope?: string; readonly requiredActor?: string;
   readonly criterionRef?: Readonly<Record<string, MaterialRef>>; readonly paragraphs?: Readonly<Record<string, string>>;
+  readonly critique?: CritiqueGradingInput;
 };
 const errorStages = ['reading', 'modeling', 'strategy', 'execution', 'expression'] as const;
 type ErrorStage = (typeof errorStages)[number];
@@ -19,6 +26,8 @@ export type Assessment = {
   score?: { earned: number; maximum: number }; errorStage?: ErrorStage;
   evidence: string[]; trace: string[]; materialEvidence?: readonly MaterialEvidence[];
   reportedModel?: string; usage?: CompletionUsage;
+  /** 模型返回的开放作答双轨批注原始 JSON，由模块层 openCritiqueValue 校验后才可入库。 */
+  critiqueRaw?: unknown;
 };
 
 const instructions = `你是学习评阅 Agent。按题内保存的评分约定评阅正式提交，接受符合约定的等价解。
@@ -33,6 +42,13 @@ const instructions = `你是学习评阅 Agent。按题内保存的评分约定�
 const gateInstructions = `
 若输入有 moduleScope 或 requiredActor，在 gates 的同名字段中分别报告 {value,quote}。value 是依据原答识别的实际模块名或原答中的实际行为主体，quote 是支撑该识别的连续学生原文；缺乏证据时填 null。不可从题面补出主体。
 若输入有 criterionRef，每个已绑定的评分项须恰有一条 check，填写 criterionRef（输入中的键）。quote 是学生引用或联系材料的原文，materialQuote 是该标准指定段落范围内的逐字原文。原答只给出正确原理且未与材料建立关联时，填写 principleMet:true 并省略 materialQuote，quote 保留原理证据。charSpan 为 0 起始、末尾不含的 UTF-16 字符范围。`;
+
+const critiqueInstructions = `
+若输入有 critique，额外返回 "critique":{"verifiableChecks":[{"checkId","label","state":"met|gap|unknown","observation","anchor":{"quote"},"followUpPrompt"}],"ungradableDimensions":[{"dimension","state":"unknown","countsTowardMastery":false,"reason"}]}。
+verifiableChecks 只评输入 critique.verifiableChecks 声明的可证伪客观核查项，checkId 与 label 原样回显；state 只能三选一，无法客观判定的部分如实填 unknown，绝不伪造分数。
+anchor.quote 必须是学生原答中的逐字连续句段，每轮最多 3 处带锚点批注，每处锚点必须带 1 个指向具体改法的 followUpPrompt 追问，严禁整段代写或给出改写范文。
+ungradableDimensions 只列输入声明的主观/审美/立意维度，state 必须保持 unknown、countsTowardMastery 必须为 false，reason 如实说明无法客观判分的原因，严禁给这些维度打分或折算总分。
+若输入 critique.focusCheckId 存在，这是单句修改后的轻量复核：只复核该一条核查并输出这一条，其余核查与维度不要重复输出。`;
 
 const labels = { correct: '满足', partial: '部分满足', incorrect: '未满足', pending: '待判' } as const;
 type Verdict = keyof typeof labels;
@@ -149,7 +165,8 @@ function parseAssessmentOutput(
     typeof output.error_stage === 'string' && evidence.size && (score === undefined || score.earned < score.maximum)
     ? { errorStage: output.error_stage as ErrorStage } : {};
   return { verdict, ...(score ? { score } : {}), ...errorStage, feedback: feedback.join('\n'), evidence: [...evidence],
-    ...(materialEvidence.length ? { materialEvidence } : {}), ...audit };
+    ...(materialEvidence.length ? { materialEvidence } : {}),
+    ...(input.critique && isRecord(output.critique) ? { critiqueRaw: output.critique } : {}), ...audit };
 }
 
 export async function assessWithAgent(
@@ -179,7 +196,10 @@ export async function assessWithAgent(
   const spec: AgentSpec<GradingInput, Assessment> = {
     id: 'assessment', maxRounds: 2, toolCallBudget: 1, verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
-    buildInitialMessages: i => [{ role: 'system', content: gated ? instructions + gateInstructions : instructions }, { role: 'user', content: JSON.stringify({ ...i, maximum }) }],
+    buildInitialMessages: i => [
+      { role: 'system', content: (gated ? instructions + gateInstructions : instructions) + (i.critique ? critiqueInstructions : '') },
+      { role: 'user', content: JSON.stringify({ ...i, maximum }) },
+    ],
     finalize: state => parseAssessmentOutput(state.lastText, input, maximum, {
       trace: state.trace, ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}), ...(lastUsage ? { usage: lastUsage } : {}),
     }, spans),

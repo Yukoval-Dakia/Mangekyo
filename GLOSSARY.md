@@ -181,8 +181,18 @@ _避免_：生词表、词汇量、标签
 **先验信念（Prior belief / `prior_belief`）**
 尚无直接独立作答证据，仅由先修图谱、跨轴层级部分池化或反向隐式续期（`implicit_fire`）推导出的宽区间信念状态。它与 `observed`、`unknown` 构成三态信念契约，任何时候不得伪装为已直接观测或翻为 `known`。
 
-**KLI 四形态（KLI Knowledge Profiles）**
-按知识本质为每个知识点独立绑定的四类异构评估与遗忘动力学剖面：`memory_discrimination`（记忆与易混辨析）、`procedural_fluency`（程序与执行熟练）、`principle_intuition`（概念与原理直觉）、`open_construction`（开放论证与建构）。
+**可核验硬核查（Verifiable check）**
+开放论述或实验设计中可证伪的客观核查项，状态只有 `met | gap | unknown`。它必须给出客观观察，锚点必须是原稿逐字句段（每轮至多 3 处），并各带 1 个指向具体改法的追问；不折算总分。
+_避免_：量规打分条、雷达图
+
+**保持 unknown 维度（Ungradable dimension）**
+主观、审美或立意类维度，强制 `state: 'unknown'` 且 `countsTowardMastery: false`，只如实说明无法客观判分的原因，永不进入 `cognition@6.1` 掌握度折算。
+_避免_：伪总分、印象分
+
+**单点复核（Critique recheck）**
+原稿单句修改后只对被修改的那一条可核验硬核查重新核查的轻动作，留存修订轨迹，不重填整套表单、不重评其他维度。
+
+**KLI 四形态（KLI Knowledge Profiles）**按知识本质为每个知识点独立绑定的四类异构评估与遗忘动力学剖面：`memory_discrimination`（记忆与易混辨析）、`procedural_fluency`（程序与执行熟练）、`principle_intuition`（概念与原理直觉）、`open_construction`（开放论证与建构）。
 
 **反向隐式续期（Implicit FIRe / `implicit_fire`）**
 学习者独立做对高阶综合节点时，沿已核证有向先修边向先修节点回传的有上限稳定性续期学分，用于压缩冗余基础复习队列。它只记录为隐式续期，绝不将从未直接作答的先修节点伪造为 `observed` 独立掌握。

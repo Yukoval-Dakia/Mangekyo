@@ -576,6 +576,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       readWorkbookDisplayAccess(db, p!, a!, url.searchParams.get('after')),
     );
     post('/api/papers/:ulid/attempts/:ulid/assessments', (input, [p, a]) => workbook.assess(p!, a!, input));
+    post('/api/papers/:ulid/attempts/:ulid/critique-rechecks', (input, [p, a]) => workbook.recheckCritique(p!, a!, input));
     offline('/api/papers/:ulid/attempts/:ulid/corrections', (input, wm, [p, a]) => workbook.correct(p!, a!, input, wm));
     offline('/api/papers/:ulid/attempts/:ulid/step-repairs', (input, wm, [p, a]) => workbook.repairStep(p!, a!, input, wm));
     offline('/api/papers/:ulid(?:/attempts/:ulid)?/takeaways(?:/(open|display|undo))?', (input, _wm, [p, a, action]) =>

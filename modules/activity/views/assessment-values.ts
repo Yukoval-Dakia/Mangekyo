@@ -226,6 +226,8 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
   const state = choice(row.state, outcomeStates, '结果状态');
   const submitted = new Set(submission.answers.filter(a => a.itemId === key.itemId).map(inputKey));
   const available = new Set(criterion.inputs.map(inputKey).filter(k => submitted.has(k)));
+  // 硬守卫：无冻结满分的条目（主观/审美维度）永不接受 scored 结果，杜绝伪总分流入掌握度折算。
+  if (state === 'scored' && criterion.maximum === null) throw new Error('无冻结满分的标准禁止 scored，必须如实保持 unknown。');
   if (state !== 'scored' && state !== 'qualitative' && state !== 'partial') {
     record(row, '未完成的评估结果', [...outcomeKeys, 'reason']);
     if (state === 'unsubmitted' && available.size > 0) throw new Error('已有标准输入，不能标为未交。');
@@ -320,4 +322,146 @@ export function formalAssessmentValue(
     }),
   );
   return { result, score: readAssessmentScore(result, release, submission), criteria, receipts };
+}
+
+// —— 开放论述 / 实验设计「可核验事实 × unknown 诚实分轨」原位批注契约 ——
+// 完全数据驱动（核查维度由题目/语境配置传入，0 行学科硬编码），且永远不折算假总分：
+// 本契约不携带任何 numeric score，ungradable 维度强制 unknown 且不计入掌握度。
+export const critiqueAnchorCap = 3;
+export const critiqueRewriteRatioLimit = 0.25;
+export const critiqueBannedPhrases = ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten'] as const;
+export const verifiableCheckStates = ['met', 'gap', 'unknown'] as const;
+export type VerifiableCheckState = (typeof verifiableCheckStates)[number];
+export type VerifiableCheckAnchor = { readonly quote: string };
+export type VerifiableCheck = {
+  readonly checkId: string; readonly label: string; readonly state: VerifiableCheckState;
+  readonly observation: string; readonly anchor?: VerifiableCheckAnchor; readonly followUpPrompt?: string;
+};
+export type UngradableDimension = {
+  readonly dimension: string; readonly state: 'unknown'; readonly countsTowardMastery: false; readonly reason: string;
+};
+export type CritiqueRecheck = {
+  readonly checkId: string; readonly revisedQuote: string; readonly state: VerifiableCheckState;
+  readonly observation: string; readonly followUpPrompt?: string; readonly checkedAt: string;
+};
+export type OpenCritique = {
+  readonly verifiableChecks: readonly VerifiableCheck[]; readonly ungradableDimensions: readonly UngradableDimension[];
+  readonly rechecks?: readonly CritiqueRecheck[];
+};
+
+const charLen = (value: string) => Array.from(value).length;
+const critiqueText = (value: unknown, label: string, limit: number): string => {
+  const parsed = text(value, label);
+  if (charLen(parsed) > limit) throw new Error(`${label}过长。`);
+  return parsed;
+};
+const assertNoGhostwriting = (draft: string | undefined, pieces: readonly string[]): void => {
+  const joined = pieces.join(' ');
+  if (critiqueBannedPhrases.some(phrase => joined.toLowerCase().includes(phrase))) throw new Error('检测到全文代写倾向，请改为锚点诊断与追问。');
+  if (draft === undefined || charLen(draft) < 80) return;
+  const budget = Math.floor(charLen(draft) * critiqueRewriteRatioLimit);
+  if (charLen(joined) >= 60 && charLen(joined) > budget) throw new Error('批注总量超过原稿 25% 上限，严禁全文代写。');
+  if (pieces.some(piece => piece.split(/\r?\n\s*\r?\n+/).filter(p => charLen(p.trim()) >= 20).length > 1 && charLen(piece) >= 80)) {
+    throw new Error('单条批注不得超过一个自然段，严禁整段代写。');
+  }
+};
+
+export function openCritiqueValue(value: unknown, draft?: string): OpenCritique {
+  const row = record(value, '开放作答双轨批注', ['verifiableChecks', 'ungradableDimensions', 'rechecks']);
+  const verifiableChecks = uniqueList(
+    row.verifiableChecks, '可核验硬核查', '核查标识',
+    entry => {
+      const item = record(entry, '可核验硬核查', ['checkId', 'label', 'state', 'observation', 'anchor', 'followUpPrompt']);
+      const state = choice(item.state, verifiableCheckStates, '核查状态');
+      const check: VerifiableCheck = {
+        checkId: token(item.checkId, '核查标识'), label: critiqueText(item.label, '核查项名称', 120), state,
+        observation: critiqueText(item.observation, '客观观察', 320),
+        ...(item.followUpPrompt === undefined ? {} : { followUpPrompt: critiqueText(item.followUpPrompt, '改法追问', 240) }),
+      };
+      if (item.anchor === undefined) return check;
+      const anchor = record(item.anchor, '原稿锚点', ['quote']);
+      const quote = critiqueText(anchor.quote, '锚点原文摘录', 500);
+      if (draft !== undefined && !draft.includes(quote)) throw new Error('锚点必须是原稿中的逐字句段。');
+      return { ...check, anchor: { quote } };
+    },
+    check => check.checkId, true,
+  );
+  const ungradableDimensions = uniqueList(
+    row.ungradableDimensions, '保持 unknown 维度', '维度名称',
+    entry => {
+      const item = record(entry, '保持 unknown 维度', ['dimension', 'state', 'countsTowardMastery', 'reason']);
+      const dimension = critiqueText(item.dimension, '维度名称', 120);
+      const reason = critiqueText(item.reason, '无法判分原因', 320);
+      if (item.state !== 'unknown' || item.countsTowardMastery !== false) {
+        throw new Error(`维度「${dimension}」必须保持 unknown 且永不计入掌握度。`);
+      }
+      return { dimension, state: 'unknown' as const, countsTowardMastery: false as const, reason };
+    },
+    dim => dim.dimension, true,
+  );
+  if (!verifiableChecks.length && !ungradableDimensions.length) throw new Error('开放作答双轨批注不能为空。');
+  if (verifiableChecks.length > 8 || ungradableDimensions.length > 8) throw new Error('开放作答双轨批注条目过多。');
+  if (verifiableChecks.filter(check => check.anchor !== undefined).length > critiqueAnchorCap) {
+    throw new Error(`每轮最多 ${critiqueAnchorCap} 处原稿锚点批注。`);
+  }
+  if (verifiableChecks.some(check => check.anchor !== undefined && !check.followUpPrompt?.trim())) {
+    throw new Error('每处锚点批注必须带 1 个指向具体改法的追问。');
+  }
+  const rechecks = row.rechecks === undefined
+    ? undefined
+    : uniqueList(
+        row.rechecks, '单点复核记录', '复核记录',
+        entry => {
+          const item = record(entry, '单点复核记录', ['checkId', 'revisedQuote', 'state', 'observation', 'followUpPrompt', 'checkedAt']);
+          const checkId = token(item.checkId, '复核核查标识');
+          if (!verifiableChecks.some(check => check.checkId === checkId)) throw new Error('复核记录必须指向已声明的核查项。');
+          const checkedAt = critiqueText(item.checkedAt, '复核时间', 40);
+          if (!Number.isFinite(Date.parse(checkedAt))) throw new Error('复核时间无效。');
+          return {
+            checkId, revisedQuote: critiqueText(item.revisedQuote, '复核后的原稿句段', 500),
+            state: choice(item.state, verifiableCheckStates, '核查状态'), observation: critiqueText(item.observation, '客观观察', 320),
+            ...(item.followUpPrompt === undefined ? {} : { followUpPrompt: critiqueText(item.followUpPrompt, '改法追问', 240) }),
+            checkedAt,
+          };
+        },
+        recheck => JSON.stringify([recheck.checkId, recheck.checkedAt]), true,
+      );
+  assertNoGhostwriting(draft, verifiableChecks.flatMap(check => [check.observation, check.followUpPrompt ?? '']));
+  return {
+    verifiableChecks, ungradableDimensions,
+    ...(rechecks?.length ? { rechecks } : {}),
+  };
+}
+
+/** 单句修改「只复核这处修改」：仅更新被复核的那一条可证伪核查，留存修订轨迹，其余核查与 unknown 维度原样保留。 */
+export function applyOpenCritiqueRecheck(critique: OpenCritique, recheck: unknown): OpenCritique {
+  const entry = openCritiqueValue(
+    {
+      verifiableChecks: critique.verifiableChecks, ungradableDimensions: critique.ungradableDimensions,
+      rechecks: [recheck],
+    },
+  ).rechecks?.[0];
+  if (!entry) throw new Error('单点复核记录无效。');
+  return {
+    verifiableChecks: critique.verifiableChecks.map(check =>
+      check.checkId !== entry.checkId
+        ? check
+        : {
+            ...check, state: entry.state, observation: entry.observation,
+            ...(entry.followUpPrompt === undefined ? {} : { followUpPrompt: entry.followUpPrompt }),
+            ...(check.anchor === undefined ? {} : { anchor: { quote: entry.revisedQuote } }),
+          },
+    ),
+    ungradableDimensions: critique.ungradableDimensions,
+    rechecks: [...(critique.rechecks ?? []), entry],
+  };
+}
+
+/** 硬阻断内核规则：ungradable 维度永不携带任何分数/掌握度输入。 */
+export function assertUngradableDimensionsMasteryFree(dimensions: readonly UngradableDimension[]): void {
+  for (const dimension of dimensions) {
+    if (dimension.state !== 'unknown' || dimension.countsTowardMastery !== false) {
+      throw new Error(`维度「${dimension.dimension}」禁止进入 cognition@6.1 掌握度折算。`);
+    }
+  }
 }
