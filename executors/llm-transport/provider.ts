@@ -270,7 +270,7 @@ export async function postWatchedCompletion<T>(
       const send = async () => {
         try {
           watchdog.signal.throwIfAborted();
-          return { response: await fetch(endpoint, { method: 'POST', headers, body: activeBody, signal: watchdog.signal, redirect: 'error' }) };
+          return { response: await (hooks.fetch ?? fetch)(endpoint, { method: 'POST', headers, body: activeBody, signal: watchdog.signal, redirect: 'error' }) };
         } catch {
           return {};
         }

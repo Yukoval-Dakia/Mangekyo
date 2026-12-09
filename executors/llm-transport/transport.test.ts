@@ -299,6 +299,99 @@ describe('@mangekyo/executor-llm-transport', () => {
     }
   });
 
+  it('routes injected fetch through canonical headers and Anthropic body translation (MAN-185)', async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fakeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(input), init: init ?? {} });
+      if (calls.length === 1) {
+        return Response.json({ id: 'c1', model: 'gpt-vision', choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+      }
+      return Response.json({
+        id: 'msg_1', type: 'message', model: 'claude-sonnet-5', stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 7, output_tokens: 3 },
+      });
+    });
+    const hooks = { fetch: fakeFetch as typeof fetch };
+
+    const open = await requestCompletion(
+      'https://open.test/v1/chat/completions',
+      JSON.stringify({ model: 'gpt-vision', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }),
+      'sk-open', 'req-open', hooks, { baseUrl: 'https://open.test', model: 'gpt-vision', protocol: 'openai' },
+    );
+    expect(open).toMatchObject({ content: 'ok' });
+    const openHeaders = new Headers(calls[0]!.init.headers);
+    expect(openHeaders.get('authorization')).toBe('Bearer sk-open');
+    expect(openHeaders.get('x-client-request-id')).toBe('req-open');
+    expect(openHeaders.get('content-type')).toBe('application/json');
+    expect(openHeaders.get('anthropic-version')).toBeNull();
+    expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({
+      model: 'gpt-vision', max_tokens: 64, messages: [{ role: 'user', content: 'hi' }],
+    });
+
+    const anthropic = await requestCompletion(
+      'https://a.test/v1/messages',
+      JSON.stringify({
+        model: 'claude-sonnet-5', max_tokens: 64,
+        messages: [
+          { role: 'system', content: 'ocr engine' },
+          { role: 'user', content: [
+            { type: 'text', text: '转写' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } },
+          ] },
+        ],
+      }),
+      'sk-ant', 'req-ant', hooks, { baseUrl: 'https://a.test', model: 'claude-sonnet-5', protocol: 'anthropic' },
+    );
+    expect(anthropic).toMatchObject({ content: 'ok', usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+    const antHeaders = new Headers(calls[1]!.init.headers);
+    expect(antHeaders.get('x-api-key')).toBe('sk-ant');
+    expect(antHeaders.get('anthropic-version')).toBe('2023-06-01');
+    expect(antHeaders.get('authorization')).toBeNull();
+    expect(antHeaders.get('x-client-request-id')).toBe('req-ant');
+    const antBody = JSON.parse(String(calls[1]!.init.body)) as {
+      model: string; max_tokens: number; stream: boolean; system: unknown[]; messages: Array<{ content: unknown[] }>;
+    };
+    expect(antBody).toMatchObject({ model: 'claude-sonnet-5', max_tokens: 64, stream: true });
+    expect(antBody.system).toMatchObject([{ type: 'text', text: 'ocr engine', cache_control: { type: 'ephemeral' } }]);
+    expect(antBody.messages[0]?.content).toEqual([
+      { type: 'text', text: '转写' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+    ]);
+  });
+
+  it('maps injected-fetch failures through the canonical retry and error semantics (MAN-185)', async () => {
+    const endpoint = 'https://open.test/v1/chat/completions';
+    const body = JSON.stringify({ messages: [{ role: 'user', content: 'hi' }], max_tokens: 16 });
+    const provider = { baseUrl: 'https://open.test', model: 'gpt-vision', protocol: 'openai' } as const;
+
+    const fatal = vi.fn(async () => Response.json({ error: { message: 'invalid api key' } }, { status: 401 }));
+    await expect(requestCompletion(endpoint, body, undefined, 'req-401', { maxRetries: 0, fetch: fatal as typeof fetch }, provider))
+      .resolves.toMatchObject({ rejectedHttpStatus: 401, rejectedReason: expect.stringContaining('鉴权') });
+    expect(fatal).toHaveBeenCalledTimes(1);
+
+    const limited = vi.fn(async () => new Response('slow down', { status: 429 }));
+    await expect(requestCompletion(endpoint, body, undefined, 'req-429', { maxRetries: 0, fetch: limited as typeof fetch }, provider))
+      .resolves.toEqual({ rejectedHttpStatus: 429 });
+
+    const retried = vi.fn(async () => new Response('upstream down', { status: 503 }));
+    await expect(requestCompletion(
+      endpoint, body, undefined, 'req-503', { maxRetries: 1, retryBaseDelayMs: 0, fetch: retried as typeof fetch }, provider,
+    )).rejects.toMatchObject({ code: 'provider_unavailable', httpStatus: 503 });
+    expect(retried).toHaveBeenCalledTimes(2);
+
+    const offline = vi.fn(async () => { throw new TypeError('fetch failed'); });
+    await expect(requestCompletion(endpoint, body, undefined, 'req-offline', { maxRetries: 0, fetch: offline as typeof fetch }, provider))
+      .rejects.toMatchObject({ code: 'provider_unavailable' });
+
+    const controller = new AbortController();
+    controller.abort();
+    const cancelled = vi.fn(async () => Response.json({ choices: [] }));
+    await expect(requestCompletion(
+      endpoint, body, undefined, 'req-abort', { maxRetries: 0, fetch: cancelled as typeof fetch }, provider, controller.signal,
+    )).rejects.toMatchObject({ code: 'provider_timeout' });
+    expect(cancelled).not.toHaveBeenCalled();
+  });
+
   it('sanitizes full-width DSML, tool_call_begin, and namespaced function_calls in both streaming and final text (MAN-102)', () => {
     expect(publicAssistantContent).toBe(sanitizeProtocolMarkup);
     const dsmlLeak = [

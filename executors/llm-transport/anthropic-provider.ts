@@ -10,7 +10,6 @@ import {
   readSseData,
 } from './provider-stream.ts';
 
-const anthropicVersion = '2023-06-01';
 const maximumContent = 64_000;
 const maximumArguments = 64_000;
 const maximumToolCalls = 16;
@@ -521,7 +520,7 @@ export async function requestAnthropicCompletion(
   const headers = new Headers({
     'content-type': 'application/json',
     accept: 'text/event-stream, application/json',
-    'anthropic-version': anthropicVersion,
+    'anthropic-version': '2023-06-01',
     'x-client-request-id': clientRequestId,
   });
   if (apiKey) headers.set('x-api-key', apiKey);

@@ -10,16 +10,11 @@ import {
   type StructuredSkillSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
-  ProviderTransportFailure,
   providerEndpoint,
-  providerProtocol, readBoundedText,
-  type CompletionTransport,
   type ModelCapabilities,
   type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { checkRouteCapability, isWeakVisionRouteModel } from '@mangekyo/executor-llm-transport/routing';
-import { anthropicRequestBody, readAnthropicCompletion } from '@mangekyo/executor-llm-transport/anthropic';
-import { readProviderCompletion } from '@mangekyo/executor-llm-transport/provider-stream';
 import { extractIntakePdfLocally, extractLocalDocument, rasterizeIntakePdf } from './local.ts';
 import { normalizeImageForVisionOcr, type NormalizedVisionImage, type VisionImageNormalizeOptions } from './image.ts';
 import { paperImageIsBlurry } from './paper-extraction.ts';
@@ -194,32 +189,6 @@ export function createVisionOcrSkill<TParsed = unknown>(): StructuredSkillSpec<V
   };
 }
 
-function fetchToTransport(fetchImpl: typeof fetch): CompletionTransport {
-  return async (endpoint, body, apiKey, clientRequestId, hooks, provider, signal) => {
-    const isAnthropic = providerProtocol(provider) === 'anthropic';
-    const headers = new Headers({
-      'content-type': 'application/json',
-      accept: 'text/event-stream, application/json',
-      'x-client-request-id': clientRequestId,
-      ...(isAnthropic ? { 'anthropic-version': '2023-06-01' } : {}),
-    });
-    if (apiKey) headers.set(isAnthropic ? 'x-api-key' : 'authorization', isAnthropic ? apiKey : `Bearer ${apiKey}`);
-    const payload = isAnthropic ? JSON.stringify(anthropicRequestBody(JSON.parse(body))) : body;
-    let response: Response;
-    try {
-      response = await fetchImpl(endpoint, { method: 'POST', headers, body: payload, ...(signal ? { signal } : {}), redirect: 'error' });
-    } catch (err) {
-      if (signal?.aborted) throw new ProviderTransportFailure('provider_timeout', '强视觉模型请求超时或已取消。');
-      throw new ProviderTransportFailure('provider_unavailable', err instanceof Error ? err.message : String(err));
-    }
-    if (!response.ok) {
-      const detail = (await readBoundedText(response, 8 * 1024).catch(() => '')).slice(0, 500);
-      return { rejectedHttpStatus: response.status, ...(detail ? { rejectedReason: detail } : {}) };
-    }
-    return isAnthropic ? readAnthropicCompletion(response, hooks) : readProviderCompletion(response, hooks);
-  };
-}
-
 function mapVisionUsage(u: AgentUsage): VisionUsageSummary | undefined {
   if (u.inputTokens === undefined && u.outputTokens === undefined) return undefined;
   const totalTokens = u.inputTokens !== undefined && u.outputTokens !== undefined ? u.inputTokens + u.outputTokens : undefined;
@@ -270,8 +239,10 @@ function buildSkillRunOptions(
     timeoutMs: clampNumber(config.timeoutMs, defaultTimeoutMs, 1000, 600_000),
     maxTokens: clampNumber(config.maxTokens, defaultMaxTokens, 256, 128_000),
     temperature: opts.forceZeroTemp ? 0 : clampNumber(config.temperature, 0, 0, 2),
+    // MAN-25：视觉 POST 不可安全重发，未确认的结果交给效果账本裁决，传输层不自动重试。
+    maxRetries: 0,
     ...(opts.signal ? { signal: opts.signal } : {}),
-    ...(opts.fetch ? { transport: fetchToTransport(opts.fetch) } : {}),
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
   };
 }
 

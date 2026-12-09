@@ -81,3 +81,18 @@ it('caps rejected provider bodies instead of buffering the whole error payload',
   })).rejects.toThrow();
   expect(pulled).toBeLessThan(64 * 1024);
 });
+
+it('falls back with the unified transport auth error mapping', async () => {
+  const denied = vi.fn(async () => Response.json({ error: { message: 'invalid api key' } }, { status: 401 }));
+  const res = await extractPhotoWithVisionOrFallback({ ...(await base()), fetch: denied as typeof fetch });
+  expect(res.kind).toBe('vision_fallback');
+  if (res.kind === 'vision_fallback') expect(res.fallbackReason).toContain('鉴权');
+  expect(denied).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the MAN-25 no-resend contract for unclear vision transport failures', async () => {
+  const broken = vi.fn(async () => { throw new TypeError('socket destroyed'); });
+  const res = await extractPhotoWithVisionOrFallback({ ...(await base()), fetch: broken as typeof fetch });
+  expect(res.kind).toBe('vision_fallback');
+  expect(broken).toHaveBeenCalledTimes(1);
+});
