@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId } from '../../../../kernel/src/host-api.ts';
+import { factId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { classroomPaperId } from '../../../../modules/activity/classroom-handout.ts';
 import { helpExposureType } from '../../../../modules/activity/help-exposure-values.ts';

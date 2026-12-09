@@ -1,4 +1,4 @@
-import type { Db, DurableJobManager } from '../../../kernel/src/host-api.ts';
+import type { Db, DurableJobManager } from '@mangekyo/kernel/host-api';
 import type { RoutePack } from '../core/context.ts';
 import { studioLearner } from '../core/identity.ts';
 import { openFacultyDraftShelf } from './faculty-artifacts.ts';

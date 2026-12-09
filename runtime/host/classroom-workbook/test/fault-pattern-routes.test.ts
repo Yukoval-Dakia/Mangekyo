@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { factId, readEffectiveDerivation } from '../../../../kernel/src/host-api.ts';
+import { factId, readEffectiveDerivation } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';

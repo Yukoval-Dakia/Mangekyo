@@ -1,5 +1,5 @@
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';

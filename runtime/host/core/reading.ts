@@ -14,7 +14,7 @@ import {
   type FactSnapshot,
   type ReadTransaction,
   type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';
 import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../../modules/activity/source-values.ts';
 import { studyTurn, studyTurnForRouting, type studyAttachment } from '../../../modules/activity/values.ts';

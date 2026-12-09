@@ -1,7 +1,7 @@
 import { lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { factId, lockLearner, stableId } from '../../../../kernel/src/host-api.ts';
+import { factId, lockLearner, stableId } from '@mangekyo/kernel/host-api';
 import { workerStorage } from '../../../../kernel/src/schema.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createHostCoreHttp } from '../../companion/http.ts';

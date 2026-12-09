@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { factId, stableId } from '../../../../kernel/src/host-api.ts';
+import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import recordVocabEncounterCmd from '../../../../modules/learner/commands/record-vocab-encounter.ts';

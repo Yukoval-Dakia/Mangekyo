@@ -13,7 +13,7 @@ import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import {
   ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable, readSlotStatus,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
 import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';

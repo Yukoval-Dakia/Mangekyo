@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { factId } from '../../../../kernel/src/host-api.ts';
+import { factId } from '@mangekyo/kernel/host-api';
 import { freezeQuestionAssessment, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { revision } from '@mangekyo/module-content/views/parse';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';

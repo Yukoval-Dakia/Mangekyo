@@ -7,12 +7,10 @@ import {
   type LearningTools, type PersistedCalcArtifact,
 } from '../../../executors/teaching/learning-tools.ts';
 import { learningPythonReadLabel, questionExposureReceiptVersion } from '../../../executors/teaching/question-read-receipts.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { parseManifest } from '../../../kernel/src/derivations/manifest.ts';
-import { revalidateManifest } from '../../../kernel/src/derivations/revalidate.ts';
+import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
   commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';

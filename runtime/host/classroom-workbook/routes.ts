@@ -5,7 +5,7 @@ import {
   listActiveFactsByTypes, mapKernelError, parseManifest, readEffectiveDerivation, readFactCommandBirth, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type ModelCompetitionOutputV1, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';

@@ -1,4 +1,4 @@
-import { listWorkRows, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { listWorkRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
 import {
   evaluateShadowCalibrationPk,

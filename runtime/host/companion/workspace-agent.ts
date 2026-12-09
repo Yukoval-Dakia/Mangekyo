@@ -8,13 +8,13 @@ import {
   workspaceStoredReceipt, workspaceWriteResult, type ImageCrop, type OpenLearningArgs, type ReceiveStudyImage,
   type StudyImage, type WorkspaceWriteReceipt,
 } from '../../../executors/teaching/workspace-tools.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { canonicalJsonString } from '@mangekyo/kernel';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, isJson,
   isKernelErrorKind, readable, stableId, type Db, type ExternalSourceRecipient, type FactId, type FactSnapshot,
   type Json, type LearnerHost, type Manifest, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';

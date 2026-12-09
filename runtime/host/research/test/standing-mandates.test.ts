@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factId } from '../../../../kernel/src/host-api.ts';
+import { factId } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';

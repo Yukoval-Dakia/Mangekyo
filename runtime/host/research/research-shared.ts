@@ -13,7 +13,7 @@ import {
   type FactSnapshot,
   type Json,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { createExternalSourceGuard, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';

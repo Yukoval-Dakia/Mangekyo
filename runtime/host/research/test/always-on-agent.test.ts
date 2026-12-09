@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   factId, openDurableJobs, readEffectiveDerivation, type Revision, type Tick,
-} from '../../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { workbookAttemptType, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';

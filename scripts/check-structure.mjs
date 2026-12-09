@@ -1386,6 +1386,9 @@ function checkImport({
     ) {
       return `shared must not depend on modules or executors; got "${specifier}"`;
     }
+    if (kernelNames.has(packageName) && subpath !== '') {
+      return `shared may only import kernel package root "${KERNEL_PACKAGE}"; got "${specifier}"`;
+    }
     return null;
   }
   if (kind === 'module') {
@@ -1416,11 +1419,17 @@ function checkImport({
     return null;
   }
   if (kind === 'executor') {
-    if (kernelNames.has(packageName) && subpath === '') return null;
+    if (kernelNames.has(packageName)) {
+      if (subpath === '') return null;
+      return `executor may only import kernel package root "${KERNEL_PACKAGE}"; got "${specifier}"`;
+    }
     if (modulePackageNames.has(packageName) || packageName.startsWith('@mangekyo/module-')) {
       return `executors may only depend on kernel and contracts; got "${specifier}"`;
     }
     return null;
+  }
+  if (kind === 'runtime' && kernelNames.has(packageName) && subpath !== '' && subpath !== 'host-api') {
+    return `runtime/host may only import kernel package root or "${KERNEL_PACKAGE}/host-api"; got "${specifier}"`;
   }
   return null;
 }

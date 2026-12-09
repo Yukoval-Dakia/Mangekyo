@@ -11,7 +11,7 @@ import {
   readSlotStatus, revalidateManifest, stableId,
   type CommandHooks, type Db, type DbTransaction, type EvidenceEventV1, type FactId, type Json, type ReadContext,
   type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';

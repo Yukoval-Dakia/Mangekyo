@@ -12,6 +12,13 @@ test('domain package has no database execution entrypoint', async () => {
   );
 });
 
+test('host API entry exposes the host-only runtime barrel', async () => {
+  const host = await import('@mangekyo/kernel/host-api');
+  assert.equal(typeof host.openDurableJobs, 'function');
+  assert.equal(typeof host.mountDurableJobRoutes, 'function');
+  assert.equal('createPgDb' in host, false);
+});
+
 test('missing fact classification survives separate package loads', async () => {
   const built = await import('./package/dist/kernel/src/index.js');
   assert.notEqual(built.FactNotFoundError, domain.FactNotFoundError);

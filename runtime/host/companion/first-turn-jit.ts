@@ -3,11 +3,11 @@ import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-
 import {
   firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
 } from '../../../executors/teaching/first-turn-jit.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { canonicalJsonString } from '@mangekyo/kernel';
 import {
   factId, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readFactOrigin,
   type Db, type FactSnapshot, type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';

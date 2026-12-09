@@ -1,4 +1,4 @@
-import { commandId, factId, type Db } from '../../../kernel/src/host-api.ts';
+import { commandId, factId, type Db } from '@mangekyo/kernel/host-api';
 import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '../../../modules/companion/persona.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';

@@ -3,7 +3,7 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import type { BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../../executors/teaching/skills/adversarial-skill.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../../modules/activity/backtrace-evidence.ts';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
 import * as nm from '../../../modules/activity/near-miss-scan.ts';

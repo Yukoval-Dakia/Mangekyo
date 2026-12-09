@@ -28,7 +28,7 @@ import {
   type ReadTransaction,
   type Revision,
   type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { preservesUnexposedPractice } from '../../../modules/activity/arithmetic-practice-history.ts';
 import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
 import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';

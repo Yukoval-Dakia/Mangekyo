@@ -9,7 +9,7 @@ import {
   type ReadTransaction,
   type Revision,
   type Tick,
-} from '../../../kernel/src/index.ts';
+} from '@mangekyo/kernel';
 import { workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
 import { readTeachingAttemptAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';

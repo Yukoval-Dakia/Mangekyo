@@ -4,7 +4,7 @@ import {
   readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
   type CommandHooks, type Db, type DbTransaction, type DirectFactRevisionSpec, type DurableJobHandler,
   type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';

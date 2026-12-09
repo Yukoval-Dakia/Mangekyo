@@ -1,4 +1,4 @@
-import type { Db } from '../../../../../kernel/src/host-api.ts';
+import type { Db } from '@mangekyo/kernel/host-api';
 import { openCapturePapers } from '../../../classroom-workbook/capture-papers.ts';
 import { openWorkbook } from '../../../classroom-workbook/workbook.ts';
 import { createStudioCommandHooks } from '../../../core/command-hooks.ts';

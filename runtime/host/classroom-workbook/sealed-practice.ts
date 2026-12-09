@@ -1,7 +1,7 @@
 import {
   commandId, factId, listFactIds, listFactsStatus, mapKernelError, readAvailable, readCurrentFactValues,
   type CommandHooks, type CommandRequest, type Db, type FactId, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { classroomFact, classroomType } from '../../../modules/activity/classroom.ts';

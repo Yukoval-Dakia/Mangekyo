@@ -6,7 +6,7 @@ import type { TeachingDispatch } from '../../../executors/teaching/index.ts';
 import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
 import { readFactType as factType } from '../../../kernel/src/commands/fact-collection.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { newUlid } from '../../../kernel/src/work/identity.ts';

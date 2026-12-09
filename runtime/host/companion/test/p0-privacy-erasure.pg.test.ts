@@ -11,7 +11,7 @@ import {
   type FactSnapshot,
   type Revision,
   type Tick,
-} from '../../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { lockLearner } from '../../../../kernel/src/db/learner.ts';
 import { recordCompletedEffect } from '../../../../kernel/src/work/effects.ts';
 import { retrieveStudioContext } from '../studio-retrieval.ts';

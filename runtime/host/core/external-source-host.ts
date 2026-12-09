@@ -3,7 +3,7 @@ import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '../
 import type { WorkFailureCause } from '../../../executors/temporal/src/work-failure.ts';
 import { sealCandidate, submitCandidate } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
+import { manifestFactInputs } from '@mangekyo/kernel';
 import {
   cancelPendingWork, classifyKernelError, commandId, createAuthorizedFactReader, createCommandReadContext,
   createExternalSourceReadFence, createExternalSourceReadPlan, EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner,
@@ -16,7 +16,7 @@ import {
   type ExternalSourceRecipient, type ExternalSourceResourceAuthority, type ExternalSourceVerifyOptions, type FactChange,
   type FactId, type FactReadOptions, type FactSnapshot, type Json, type LearnerId, type Manifest, type ReadTransaction,
   type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';

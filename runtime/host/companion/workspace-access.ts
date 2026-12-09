@@ -4,7 +4,7 @@ import {
   commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, mapKernelError,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { carryRubricAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';

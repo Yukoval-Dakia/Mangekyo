@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId, readEffectiveDerivation, type Revision, type Tick } from '../../../../kernel/src/host-api.ts';
+import { factId, readEffectiveDerivation, type Revision, type Tick } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTakeaway, loadPaperHintsAndTakeaways } from '../takeaway.ts';

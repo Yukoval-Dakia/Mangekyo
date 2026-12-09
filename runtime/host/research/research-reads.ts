@@ -3,7 +3,7 @@ import {
   listEffectRows, listFactsStatus, listLiveFactRows, listTombstonedIds, listWorkByFamily, listWorkRows,
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
   type FactId, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 
 const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

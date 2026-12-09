@@ -12,11 +12,11 @@ import { pdfRasterPng } from '../../../executors/document-extraction/pdf-return-
 import {
   extractReturnedPdf, readPdfReturnRasters, readPdfReturnSlot, type ExtractedPdfPage,
 } from '../../../executors/document-extraction/pdf-return-extractor.ts';
-import { listEffectLabels } from '../../../kernel/src/commands/fact-queries.ts';
+import { listEffectLabels } from '@mangekyo/kernel';
 import {
   canonicalJsonString, commandId, factId,
   type CommandId, type Db, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import {

@@ -5,7 +5,7 @@ import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
-import * as k from '../../../kernel/src/host-api.ts';
+import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, readWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { artifactActionRecord } from '../../../modules/activity/artifact-action.ts';

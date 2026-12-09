@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
-import { commandId, createCommandHandler, createPropagationHooks, defineModule, factId, type Json } from '../../../../kernel/src/host-api.ts';
+import { commandId, createCommandHandler, createPropagationHooks, defineModule, factId, type Json } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import playbookFact from '../../../../modules/learner/facts/playbook.ts';
 import retirePlaybookCmd from '../../../../modules/learner/commands/retire-playbook.ts';

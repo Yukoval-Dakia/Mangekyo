@@ -3,9 +3,9 @@ import {
   listFactsStatus, readEffectReceipt, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { readRetrievalTierCounts } from '../../../kernel/src/retrieval-tiers.ts';
+import { readRetrievalTierCounts } from '@mangekyo/kernel';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import {
   buildKbGardeningPlan, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,

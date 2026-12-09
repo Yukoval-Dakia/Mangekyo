@@ -11,7 +11,7 @@ import { withActivityProgressPulse } from '../../../executors/temporal/src/index
 import {
   commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
 import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';

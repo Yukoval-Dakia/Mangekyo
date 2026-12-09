@@ -5,7 +5,7 @@ import { researchRepresentationWithModel } from '../../../executors/teaching/ski
 import { assistTextbookBlockWithModel, authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
 import { learningToolError } from '../../../executors/teaching/tool-error.ts';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { canonicalJsonString } from '@mangekyo/kernel';
 import { readCommandProposals, readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
@@ -14,7 +14,7 @@ import {
   isKernelErrorKind, learnerId, listFactIds, mapKernelError, readAvailable, readFactRevHistory, snapshotFactReaders, stableId,
   type BusWitness, type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyView } from '../../../modules/activity/organizer-values.ts';
 import { parseLearningReference, sourceReference } from '../../../modules/activity/source-values.ts';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factId, type FactSnapshot, type Revision } from '../../../../kernel/src/host-api.ts';
+import { factId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { decodePassageRef, encodePassageRef, extractPassageBlocks, issueBusCitation, locateQuoteInBlocks, passagePayloadFromProjection, projectionFromPayload } from '../bus-surface.ts';
 

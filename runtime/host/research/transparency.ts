@@ -3,7 +3,7 @@ import {
   readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
   type BusWitness, type CriterionObservationV2, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
   type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import {
   countPaperConceptQuestions, mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '../../../modules/activity/concept-evidence.ts';

@@ -9,7 +9,7 @@ import {
   commandId, createBusScope, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied, isFactUnavailable, listFactsStatus,
   mapKernelError, readable, readFactCommandBirth, stableId, type CommandHooks, type Db, type FactSnapshot, type Json,
   type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { readGoal, readTasks } from '../../../modules/activity/learning-overview.ts';

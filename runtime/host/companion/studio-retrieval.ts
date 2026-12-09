@@ -1,4 +1,4 @@
-import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '../../../kernel/src/host-api.ts';
+import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { memoryAssertion, memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
 import type { KeypointCandidate } from '../../../modules/companion/memory-keypoints.ts';
 import { matchesMemoryAssertionScope } from '../../../modules/companion/memory-slice.ts';

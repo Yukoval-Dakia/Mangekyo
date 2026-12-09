@@ -8,13 +8,13 @@ import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts
 import { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot, MissingSlotInputs } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
-import type { FlywheelScheduleRequest } from '../../../kernel/src/faculty-flywheel-contracts.ts';
+import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
   commandId, createAuthorizedFactReader, createCommandReadContext, createLearnerHost, deleteWorkOutboxForWork, derivationId,
   factId, listFactIds, readAvailable, readCoRetrievalNeighbors, readRecordedCommand, stableId, type CommandHooks, type Db,
   type DerivationId, type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerHost, type LearnerId,
   type ReadContext, type ReadTransaction, type Revision, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';

@@ -14,7 +14,7 @@ import {
   readFactCommandBirth,
   type Db,
   type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect } from '../../../kernel/src/work/index.ts';
 import { studyTurn, turnResearchAccess, turnResearchPurpose } from '../../../modules/activity/values.ts';

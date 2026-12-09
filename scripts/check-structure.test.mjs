@@ -306,6 +306,33 @@ describe('check-structure Gate v2', () => {
     expect(kernelDependsRuntime.violations.some(v => v.includes('kernel must not depend on'))).toBe(true);
   });
 
+  it('limits kernel subpath imports to the runtime host API (MAN-192)', async () => {
+    const valid = await check({
+      'runtime/host/core/a.ts': "import { factId } from '@mangekyo/kernel';\nimport { appendDirectFactRevision } from '@mangekyo/kernel/host-api';\nexport const k = [factId, appendDirectFactRevision];",
+      'executors/demo/a.ts': "import { factId } from '@mangekyo/kernel';\nexport const e = factId;",
+      'surfaces/shared/a.ts': "import { factId } from '@mangekyo/kernel';\nexport const s = factId;",
+    });
+    expect(valid.ok).toBe(true);
+
+    const runtimeSubpath = await check({
+      'runtime/host/core/a.ts': "import { createPgDb } from '@mangekyo/kernel/db';\nexport const db = createPgDb;",
+    });
+    expect(runtimeSubpath.ok).toBe(false);
+    expect(runtimeSubpath.violations.some(v => v.includes('runtime/host may only import kernel package root or'))).toBe(true);
+
+    const executorSubpath = await check({
+      'executors/demo/a.ts': "import { appendDirectFactRevision } from '@mangekyo/kernel/host-api';\nexport const e = appendDirectFactRevision;",
+    });
+    expect(executorSubpath.ok).toBe(false);
+    expect(executorSubpath.violations.some(v => v.includes('executor may only import kernel package root'))).toBe(true);
+
+    const sharedSubpath = await check({
+      'surfaces/shared/a.ts': "import { appendDirectFactRevision } from '@mangekyo/kernel/host-api';\nexport const s = appendDirectFactRevision;",
+    });
+    expect(sharedSubpath.ok).toBe(false);
+    expect(sharedSubpath.violations.some(v => v.includes('shared may only import kernel package root'))).toBe(true);
+  });
+
   it('enforces MAN-22 No-Orphan Wiring across commands, derivers, tools, and all runtime/**/*.ts routes', async () => {
     const orphanCmd = await check({
       'modules/demo/commands/ghost.ts': "import { defineCommand } from '@mangekyo/kernel';\nexport default defineCommand({ type: 'demo.ghostCommand', write: () => [] });",

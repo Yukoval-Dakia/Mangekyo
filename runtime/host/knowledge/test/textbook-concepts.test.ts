@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
-import { factId, listFactIds, stableId } from '../../../../kernel/src/host-api.ts';
+import { factId, listFactIds, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';

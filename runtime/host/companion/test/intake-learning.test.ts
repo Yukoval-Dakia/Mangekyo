@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createCommandReadContext, factId } from '../../../../kernel/src/host-api.ts';
+import { createCommandReadContext, factId } from '@mangekyo/kernel/host-api';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts';
 import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';

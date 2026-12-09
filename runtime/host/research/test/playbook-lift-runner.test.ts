@@ -7,7 +7,7 @@ import {
 import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
 import type { ExplicitPairInput } from '../../../../modules/learner/intervention-lift.ts';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
-import type { FactId, Revision, Tick } from '../../../../kernel/src/host-api.ts';
+import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
 
 let seq = 0;
 function ref(): { id: FactId; rev: Revision; accessEpoch: Tick } {

@@ -16,8 +16,8 @@ import { createPgDb } from '../../kernel/src/db/pg.ts';
 import {
   attachPgNotificationListener, createAuthorizedFactReader, ensureDatabaseSchema, ExternalSourceTemporaryError, factId,
   getDbNotificationBus, openDurableJobs, readAvailable, WORK_OUTBOX_CHANNEL,
-} from '../../kernel/src/host-api.ts';
-import { deriveDeclarationSurface } from '../../kernel/src/index.ts';
+} from '@mangekyo/kernel/host-api';
+import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { applyKernelSchema, workerStorage } from '../../kernel/src/schema.ts';
 import { newUlid } from '../../kernel/src/work/identity.ts';
 import {

@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createCredentialVault } from '@mangekyo/executor-connectors';
-import { lockLearner, type Db, type DbTransaction } from '../../../kernel/src/host-api.ts';
+import { lockLearner, type Db, type DbTransaction } from '@mangekyo/kernel/host-api';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { defaultTtsSettings, normalizeTtsSettings, type TtsStoredSettings } from '@mangekyo/executor-llm-transport';
 import { readJsonConfig, writeJsonConfig } from '@mangekyo/executor-llm-transport/local-config';

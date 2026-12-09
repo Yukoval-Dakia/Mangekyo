@@ -1,5 +1,5 @@
 import { it, type TestOptions } from 'vitest';
-import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '../../../../../kernel/src/host-api.ts';
+import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
 import { workbookRubricAssessmentVersion, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { slotType as turnSlotType, stableId, studioLearner } from '../../../core/identity.ts';

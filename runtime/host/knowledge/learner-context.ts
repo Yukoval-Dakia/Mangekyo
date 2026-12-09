@@ -6,7 +6,7 @@ import {
   type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { applySurfaceMask, type ContextCandidateItem } from '../../../modules/companion/learner-context-assembler.ts';
 import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
 import { formatPersonaPrompt } from '../../../modules/companion/persona.ts';

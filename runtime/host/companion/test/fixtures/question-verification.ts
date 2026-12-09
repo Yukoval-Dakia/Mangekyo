@@ -1,4 +1,4 @@
-import type { Db, FactId, LearnerId, Revision, Tick } from '../../../../../kernel/src/host-api.ts';
+import type { Db, FactId, LearnerId, Revision, Tick } from '@mangekyo/kernel/host-api';
 import { questionStateId, questionVerificationKey, questionVerificationMethodVersion, questionVerificationType } from '@mangekyo/module-content/views/question-state';
 import { localVerificationExecution } from '../../../../../modules/content/samples/fixtures/question.ts';
 

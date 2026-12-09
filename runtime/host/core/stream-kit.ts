@@ -4,7 +4,7 @@ import {
   attachPgNotificationListener, createLearnerHost, createSseWriter, deleteTurnStreamByTurns, ensureTurnStreamTable,
   formatSseFrame, getDbNotificationBus, hasPgNotificationListener, listFactsStatus, readCurrentFactValues, sendPgNotify,
   TURN_STREAM_CHANNEL, upsertTurnStreamState, type Db, type DbQuery, type LearnerId, type Manifest, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 
 const utf8Encoder = new TextEncoder();

@@ -1,7 +1,7 @@
 import { readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
 import {
   commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readGoal } from '../../../modules/activity/learning-overview.ts';
 import { claimType } from '../../../modules/companion/claim.ts';
 import {

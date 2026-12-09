@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { request, type IncomingHttpHeaders, type OutgoingHttpHeaders } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { appendDirectFactRevision, DurableJobFailure, LifecycleError } from '../../../../kernel/src/host-api.ts';
+import { appendDirectFactRevision, DurableJobFailure, LifecycleError } from '@mangekyo/kernel/host-api';
 import { commandId, createCommandHandler, factId, type Json } from '../../../../kernel/src/index.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';

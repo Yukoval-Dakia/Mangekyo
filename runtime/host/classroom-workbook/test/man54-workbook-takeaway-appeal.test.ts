@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId, type Revision, type Tick } from '../../../../kernel/src/host-api.ts';
+import { factId, type Revision, type Tick } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../../kernel/src/loader.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';

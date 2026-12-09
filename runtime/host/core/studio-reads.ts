@@ -4,7 +4,7 @@ import {
   listRevisionProvenance, listSlotStates, readable, readCommandsLog, readEffectiveDerivation, readFactCommandBirth,
   readFactOrigin, readFactRevHistory, readFactsWithRevs, readRecordedCommand, readSlotDerivations, searchFactsLexical,
   type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
 import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';

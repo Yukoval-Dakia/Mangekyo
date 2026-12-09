@@ -14,7 +14,7 @@ import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,
   listWorkRows, stableId, type CommandHooks, type Db, type DbTransaction, type FactId,
   type FactSnapshot, type Json, type JsonObject, type LearnerId, type ReadTransaction,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import {
   EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect,

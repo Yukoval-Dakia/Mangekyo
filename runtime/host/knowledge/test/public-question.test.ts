@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
-import type { Db } from '../../../../kernel/src/host-api.ts';
+import type { Db } from '@mangekyo/kernel/host-api';
 import { freezeWorkbookBank, readFrozenWorkbookBank } from '../../../../modules/activity/workbook-bank.ts';
 import { workbookPaper, workbookQuestionView } from '@mangekyo/module-activity/views/workbook-values';
 import { questionStateId, questionStateType, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';
@@ -36,8 +36,8 @@ const read: ReadContext = {
 };
 const tx = { learner, query: async () => ({ rows: [], rowCount: 0 }) };
 const readPage = vi.fn();
-vi.mock('../../../../kernel/src/host-api.ts', async importOriginal => ({
-  ...await importOriginal<typeof import('../../../../kernel/src/host-api.ts')>(), createCommandReadContext: () => read,
+vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
+  ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(), createCommandReadContext: () => read,
 }));
 vi.mock('../../core/identity.ts', async importOriginal => ({
   ...await importOriginal<typeof import('../../core/identity.ts')>(),

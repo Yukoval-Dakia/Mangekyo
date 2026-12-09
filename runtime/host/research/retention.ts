@@ -1,6 +1,6 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
 import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { canonicalJsonString } from '@mangekyo/kernel';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import {
@@ -8,7 +8,7 @@ import {
   isFactReadDenied, learnerId, listWorkRows, markSlotFailed, parseManifest, readEffectiveDerivation, readSlotDerivations,
   readSlotStatus, revalidateManifest, type Db, type DbTransaction, type DerivationId, type FactId, type GatherContext,
   type Json, type JsonObject, type LearnerId, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '../../../modules/activity/evidence-read.ts';

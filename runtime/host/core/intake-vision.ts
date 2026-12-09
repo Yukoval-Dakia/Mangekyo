@@ -10,7 +10,7 @@ import { paperPageProcessInstructions, refineIntakePaperProcess } from '../../..
 import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
 import {
   recordCompletedEffect, type CommandHooks, type Db, type DbTransaction, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { deletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { WorkRef } from '../../../kernel/src/work/index.ts';

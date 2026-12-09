@@ -6,7 +6,7 @@ import {
   commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,
   LifecycleError, listErasureRequestsRows, listFactsStatus, readFactRevHistory, readFactsWithRevs, readTurnStreamEvents,
   type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type LearnerHost, type ReadTransaction, type Tick,
-} from '../../../kernel/src/host-api.ts';
+} from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionState, eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';

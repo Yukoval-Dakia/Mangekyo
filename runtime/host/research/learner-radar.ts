@@ -1,7 +1,7 @@
 import { radarArguments } from '../../../executors/teaching/workspace-tools.ts';
-import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { canonicalJsonString } from '@mangekyo/kernel';
 import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
-import { guardAccess, parseManifest, revalidateManifest, type ReadTransaction } from '../../../kernel/src/index.ts';
+import { guardAccess, parseManifest, revalidateManifest, type ReadTransaction } from '@mangekyo/kernel';
 import {
   createLearnerRadarSupport,
   type Access,
