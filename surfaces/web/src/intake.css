@@ -28,6 +28,8 @@
     display: flex; justify-content: flex-end; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--outline-variant);
   }
   .intake-danger-zone .erasure-trigger { min-height: 40px; padding-inline: 12px; font-size: var(--type-body-sm); color: var(--error); }
+  .erasure-consequences, .erasure-receipt { display: grid; gap: 8px; margin: 14px 0 4px; padding-inline-start: 1.4em; font-size: var(--type-body-sm); line-height: 1.65; }
+  .erasure-hold-button.tonal-button[data-armed] { border-color: var(--error); color: var(--error); background: var(--error-container); }
   .intake-cards-jump {
     display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px;
     border-radius: var(--shape-full); background: var(--secondary-container); color: var(--on-secondary-container);
