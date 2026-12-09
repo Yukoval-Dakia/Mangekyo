@@ -21,7 +21,8 @@ export type Completion = {
   reasoningDroppedReason?: ReasoningDroppedReason;
 } & ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
-  dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>;
+  /** Transport overrides: host-mediated dispatch and an injected HTTP sender. */
+  dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>; fetch?: typeof fetch;
   allowTools?: boolean;
   model?: (model: unknown) => void;
   content?: (text: string) => Promise<void>;

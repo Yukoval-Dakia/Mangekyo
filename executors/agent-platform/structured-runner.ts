@@ -31,7 +31,7 @@ export type StructuredSkillSpec<TInput, TOutput> = {
 export type StructuredRunOptions = {
   readonly provider: TeachingProvider; readonly requestId?: string; readonly timeoutMs?: number;
   readonly ttftMs?: number; readonly idleMs?: number; readonly maxTokens?: number; readonly temperature?: number;
-  readonly transport?: CompletionTransport; readonly effectLedger?: EffectLedgerPort;
+  readonly transport?: CompletionTransport; readonly fetch?: typeof fetch; readonly maxRetries?: number; readonly effectLedger?: EffectLedgerPort;
   readonly signal?: AbortSignal; readonly stream?: boolean; readonly now?: () => number;
 };
 
@@ -103,7 +103,7 @@ export async function runStructuredSkill<TInput, TOutput>(
       const ttftMs = options.ttftMs ?? (remainingBudgetMs ?? options.timeoutMs);
       const idleMs = options.idleMs ?? (remainingBudgetMs ?? options.timeoutMs);
       const runCall = async (clientRequestId: string): Promise<string> => {
-        const hooks: ProviderHooks = { allowTools: Boolean(anthropicForced), ...definedProps({ ttftMs, idleMs }) };
+        const hooks: ProviderHooks = { allowTools: Boolean(anthropicForced), ...definedProps({ ttftMs, idleMs, fetch: options.fetch, maxRetries: options.maxRetries }) };
         const raw = await invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, options.signal, skill.id);
         if ('rejectedHttpStatus' in raw) return JSON.stringify(raw);
         const completion = raw as Completion;
