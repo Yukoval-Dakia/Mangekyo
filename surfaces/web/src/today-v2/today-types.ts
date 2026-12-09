@@ -43,6 +43,7 @@ export type TodayReentryPlan = {
   readonly suppressedOverdueCount: number;
 };
 
+export type TodayFirstCut = { href: string };
 export type TodayCandidate = {
   kind: CandidateKind;
   id: string;
@@ -53,6 +54,7 @@ export type TodayCandidate = {
   reason: string;
   state?: 'in-progress' | 'completed';
   linkedQuestionCount?: number;
+  firstCut?: TodayFirstCut;
 };
 
 export type RuleAction = 'defer' | 'replace' | 'rest' | 'lock';

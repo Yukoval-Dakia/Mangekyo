@@ -93,6 +93,9 @@ export function SavedMaterial({
   const [questionCardReading, setQuestionCardReading] = useState<{ id: string; count: number } | null>(null);
   const [pendingRefresh, setPendingRefresh] = useState<{ id: string; staleData: Workspace } | null>(null);
   const m = library.data?.materials.find(x => x.id === id);
+  const cutParams = typeof location === 'undefined' ? null : new URLSearchParams(location.search);
+  const cutBar = cutParams?.get('cutQuote')
+    ? { label: `${cutParams.get('cutPages') ?? '原文'} · 约 ${cutParams.get('cutMinutes') ?? '9'} 分钟`, reason: cutParams.get('cutReason') ?? '', quote: cutParams.get('cutQuote') ?? '' } : null;
   const needsRefresh = Boolean(!erasure && library.data && !m && !library.error && pendingRefresh?.id !== id);
   const refreshing = needsRefresh || (pendingRefresh?.id === id && library.data === pendingRefresh.staleData && !library.error);
 
@@ -149,6 +152,15 @@ export function SavedMaterial({
               </a>
             )}
           </PageTitle>
+          {cutBar && (
+            <section className="m3-card intake-details" aria-label="本次咬合切口">
+              <p><strong>本次咬合切口</strong> · 只切今天用得上的一小段，读完就收口。</p>
+              <a className="text-button" href={`#:~:text=${encodeURIComponent(cutBar.quote.slice(0, 40))}`}>{cutBar.label} ↓ 直跳原文页段</a>
+              <p className="field-help">{cutBar.reason}</p>
+              <p style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{cutBar.quote}</p>
+              <div className="study-actions"><a className="tonal-button" href={`/companion?mode=prepare&material=${m.id}`}>这口消化了 → 顺手补进活教材（黄灯确认）</a><a href="/materials">先放回书架</a></div>
+            </section>
+          )}
           <div className="study-actions material-actions">
             <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
               让同伴备课

@@ -30,6 +30,7 @@ export type PlanCandidate = {
   state?: 'in-progress' | 'completed'; date?: string; draftRef?: string;
   returnProbeResult?: 'correct' | 'incorrect' | 'unknown';
   pendingCorrection?: PendingCorrectionSummary; freshMaterial?: FreshMaterialSummary;
+  firstCut?: { readonly href: string };
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
   linkedQuestionCount?: number;
 };
@@ -45,24 +46,6 @@ export type TodayInput = {
   explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
 };
 
-export function applyCandidateInformation(
-  candidates: readonly PlanCandidate[],
-  rankedCandidates: readonly { readonly ref: string; readonly info_gain: number; readonly uncertainty: CandidateUncertainty }[],
-  pool: CanonicalEvidenceSliceV1['candidate_pool'],
-): PlanCandidate[] {
-  const screened = new Set(pool.map(c => c.ref));
-  const info = new Map(rankedCandidates.map(r => [r.ref, r]));
-  const explicitIds = new Set(candidates.map(c => c.id));
-  const screenedPacks = packCandidates().filter(p => screened.has(p.id) && !explicitIds.has(p.id));
-  return [...candidates, ...screenedPacks].map(c => {
-    if (!screened.has(c.id)) return c;
-    const row = info.get(c.id);
-    if (!row) return { ...c, excludedFromProbePool: true };
-    if (!c.open || c.refused || c.state || !c.evidence.length) return c;
-    return { ...c, excludedFromProbePool: false, information: row.info_gain, uncertainty: row.uncertainty };
-  });
-}
-
 export function todayDuration(value: string | null): { duration?: TodayDuration } {
   return value === null ? {} : { duration: oneOf(value, ['3min', '5min', '15min', '30min+', '45min+']) };
 }
@@ -75,19 +58,6 @@ function localClock(at: string, zone: string) {
   }).formatToParts(new Date(instant(at)));
   const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)!.value;
   return { day: `${get('year')}-${get('month')}-${get('day')}`, minute: Number(get('hour')) * 60 + Number(get('minute')) };
-}
-
-export function sessionRule(now: string, timeZone: string, minutes: number, condition: 'time' | 'tired' | 'anxious', sessionEnd?: string): PlanRule {
-  const day = localClock(now, timeZone).day;
-  let low = Date.parse(now), high = low + 2 * DAY_MS;
-  while (high - low > 1) {
-    const mid = Math.floor((low + high) / 2);
-    if (localClock(new Date(mid).toISOString(), timeZone).day === day) low = mid;
-    else high = mid;
-  }
-  const end = Math.min(high, sessionEnd ? Date.parse(instant(sessionEnd)) : high);
-  if (end <= Date.parse(now)) throw new Error('本次时段已结束。');
-  return { kind: 'session', date: day, expiresAt: new Date(end).toISOString(), minutes: integer(minutes, 0, 1440), condition };
 }
 
 function availableWindows(rules: readonly PlanRule[], day: string, minute: number) {

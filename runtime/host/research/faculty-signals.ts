@@ -202,7 +202,6 @@ export async function dispatchFacultySignals(input: {
     return { surgeries, weakTopics, activeTopics, preppedActiveCount, adversarial, livingMine };
   });
 
-  // 1. Quiet conceptual-surgery (0-LLM deterministic; never blocked by cruiseBudgetUsd = 0)
   for (const s of scan.surgeries.slice(0, 2)) {
     if (input.signal.aborted) break;
     const ok = await host.lockedTx(tx => input.emit(
@@ -227,7 +226,6 @@ export async function dispatchFacultySignals(input: {
     return input.jobs!.start(kind, { requestId: reqId, ...payload }).then(() => true, () => false);
   };
 
-  // 2. Auto-dispatch classroom_prep onto 「课堂」 shelf when high-priority weak topic has no duplicate
   if (scan.preppedActiveCount < 3) {
     const existingPreps = await input.jobs.list({ kind: 'classroom_prep' }).catch(() => []);
     const inFlightTopics = new Set(
@@ -249,13 +247,11 @@ export async function dispatchFacultySignals(input: {
     }
   }
 
-  // 3. Dispatch adversarial-skill (spot_the_flaw / mastery_bridge)
   if (scan.adversarial) {
     const ok = await startUniqueJob('adversarial_activity', stableId('faculty-adv', scan.adversarial.dedupKey), scan.adversarial.payload);
     if (ok) out.adversarialDispatched += 1;
   }
 
-  // 4. Dispatch living-mine-skill (emergency card / retroactive reinterpretation)
   if (scan.livingMine) {
     const ok = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', scan.livingMine.dedupKey), {
       goal: scan.livingMine.goal, scopeKey: scan.livingMine.scopeKey, budgetUsd: childBudget, cruiseKey: input.cruiseKey,

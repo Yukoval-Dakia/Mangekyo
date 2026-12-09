@@ -86,7 +86,6 @@ export async function sealedAssessment(
           targets.add(classroomPaperId(id, b.id));
         }
       } catch {
-        // ignore malformed classroom fact
       }
     }
     const list = type === 'activity.workbookPaper' || type === 'activity.retentionPaper'

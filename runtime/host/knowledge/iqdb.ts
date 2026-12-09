@@ -142,7 +142,6 @@ export function questionContractHints(asset: QuestionAsset) {
   return { answer, rubric, equivalentAnswers, kcIds };
 }
 
-/** Map vetted controlled-attempt evidence to canonical events; unwitnessed independence becomes an omission. */
 export function selectionEvidenceRows(attempts: readonly SelectionEvidenceAttempt[], snap?: FlowGraphSnapshot) {
   const groups = new Map<string, SelectionEvidenceAttempt[]>();
   for (const row of attempts) {

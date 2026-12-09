@@ -11,7 +11,6 @@ import { materialPath, type Resource, type Workspace } from '../workspace';
 import { formatFeedTime, formatFileSize, handleSpaNavigation, isTechnicalIdentifier, MediaPlaceholder } from './shared';
 import './today-v2.css';
 
-// Share the same lazy chunk with AppShell so capture forms stay out of the main bundle.
 const UnifiedCaptureSheet = lazy(() => import('../ui/UnifiedCaptureSheet').then(m => ({ default: m.UnifiedCaptureSheet })));
 
 export type IntakeStatus = 'organizing' | 'indexed' | 'needs-confirm' | 'saved';

@@ -33,6 +33,8 @@ import {
   KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite,
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '../../../modules/content/views/knowledge-edge.ts';
+import sourceGapCutDeriver from '../../../modules/content/derivers/source-gap-cut.ts';
+import { sourceGapCutInputForMaterial } from '../../../modules/content/views/source-gap-cut.ts';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
 import { cognitiveRebuttalType } from '../../../modules/learner/cognitive-rebuttal-values.ts';
 import { isCuriosityIsolated } from '../../../modules/learner/curiosity-isolation.ts';
@@ -88,7 +90,6 @@ import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { createLearnerContextAssembler } from './learner-context.ts';
 import { readKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
-
 const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
 const todayFactTypes = [
   planRuleType, materialType, intakeFactType, studyTurnType, workbookPaperType,
@@ -125,7 +126,6 @@ export function translateOrganizerError(error: unknown): Error {
     otherwise: () => (error instanceof Error ? error : new Error('安排保存失败。')),
   });
 }
-
 export function projectOrganizerCandidatesForDay<S>(
   papers: readonly FactSnapshot[], completed: ReadonlySet<string | null>, day: string, now: string, freshSources: readonly S[],
   pendingCorrections: ReturnType<typeof projectPendingCorrectionCandidates>,
@@ -370,6 +370,29 @@ export function openOrganizer(
                   allAssessments(tx),
                   visibleIntakeRepractice(pendingFacts, read),
                 ]);
+                if (sourceGapCutDeriver.name !== 'content/source-gap-cut') throw new Error('首切推导器接线不一致。');
+                const cutSignals = graphSources.flatMap(source => {
+                  const status = source.masteryLevel === 'fragile' ? 'weak' as const
+                    : source.masteryLevel === 'developing' ? 'shaky' as const : null;
+                  return status ? [{ conceptId: source.id, label: source.title, state: 'observed' as const, status,
+                    ...(source.errorStageCount > 0 ? { mistakeLabel: `${source.title}错因` } : {}) }] : [];
+                });
+                const freshSources = await Promise.all(captures.freshSources.map(async source => {
+                  const material = materials.get(source.id);
+                  if (!material || !isTeaching(material)) return source;
+                  const docFact = pendingFacts.find(f => f.type === intakeFactType && intakeDocument(f.value).materialId === source.id);
+                  const doc = docFact && isTeaching(docFact) ? intakeDocument(docFact.value) : null;
+                  const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
+                  const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
+                    .map(page => ({ page: page.page, text: page.text })) ?? [];
+                  const questions = doc?.extraction.drafts?.questions ?? [];
+                  const outcome = await sourceGapCutDeriver.derive(sourceGapCutInputForMaterial({
+                    materialId: source.id, materialRev: material.ref.rev, title: doc?.title ?? source.title,
+                    purpose: material.purpose, text, ...(pages.length ? { pages } : {}), questionCount: questions.length,
+                    questionChars: questions.reduce((sum, question) => sum + question.stem.length, 0),
+                  }, cutSignals));
+                  return outcome.kind !== 'value' || outcome.value.status === 'not_applicable' ? source : { ...source, firstCut: outcome.value };
+                }));
                 const vocabRehearsal = projectVocabDeckPractice({
                   words,
                   contextHits: [texts.slice(0, 2000), stems.slice(0, 2000), graphSources.map(s => s.title).join('\n').slice(0, 2000)],
@@ -423,13 +446,13 @@ export function openOrganizer(
                 const toPaper = (fact: FactSnapshot, done: ReadonlySet<string | null>, date: string) =>
                   todayPaper(fact, done, date, visibleIntakePapers);
                 todayCandidates = projectOrganizerCandidatesForDay(
-                  papers, completed, day, restSettings.now, captures.freshSources, pendingCorrections,
+                  papers, completed, day, restSettings.now, freshSources, pendingCorrections,
                   vocabRehearsal ? [...graphAndBank, vocabRehearsal] : graphAndBank, toPaper,
                 );
                 if (tomorrowTarget)
                   tomorrowCandidates = projectOrganizerCandidatesForDay(
                     papers, tomorrowCompleted, tomorrowTarget.day, tomorrowTarget.startsAt,
-                    captures.freshSources, pendingCorrections, graphAndBank, toPaper,
+                    freshSources, pendingCorrections, graphAndBank, toPaper,
                   );
               }
 

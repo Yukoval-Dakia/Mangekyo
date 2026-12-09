@@ -545,7 +545,7 @@ function OriginalDetails({
       )}
       {ex.warnings.map(w => <Banner key={w} tone="amber" className="intake-details">{w}</Banner>)}
       {ex.status !== 'pending' && metadata.fullText !== null && (
-        <Disclosure className="intake-details" defaultOpen={metadata.characterCount <= 4000}
+        <Disclosure className="intake-details" defaultOpen={metadata.characterCount <= 4000 || new URLSearchParams(location.search).has('fulltext')}
           summary={`完整文字 · ${metadata.characterCount} 字`}>
           {passageState === 'hidden' && <Banner tone="amber">这条出处已被撤回或不再可用，原文内容不再可见。</Banner>}
           {passageNotice && (

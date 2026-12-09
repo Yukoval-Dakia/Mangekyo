@@ -108,6 +108,32 @@ describe('MAN-103 Today authoring target', () => {
     await view.unmount();
   });
 
+  it('shows a gap-anchored first cut card and deep-links into the real source slice', async () => {
+    const materialId = '01ARZ3NDEKTSV4RRFFQ69G5FZZ';
+    const href = `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;
+    state.plan = plan({
+      items: [{
+        candidate: candidate({
+          id: 'material:m1@1', title: '《分析力学第 2 章》只先看第 14–15 页（虚位移边界）· 约 9 分钟',
+          minutes: 9, topic: '分析力学', open: { kind: 'material', id: materialId, rev: 1 },
+          reason: '正好补你「虚位移边界」的薄弱缺口，也接上上次「拉格朗日约束漏符号」的错因。',
+          firstCut: { href },
+        }),
+        why: [], actions: [],
+      }],
+      reentryPlan: undefined,
+    });
+    const onNavigate = vi.fn();
+    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+    expect(view.container.textContent).toContain('正好补你「虚位移边界」的薄弱缺口');
+    expect(view.container.textContent).toContain('咬合切口 · 直跳原文');
+    const link = Array.from(view.container.querySelectorAll('a')).find(item => item.textContent?.includes('打开原件'));
+    expect(link).toBeDefined();
+    await clickElement(link!);
+    expect(onNavigate).toHaveBeenCalledWith(href);
+    await view.unmount();
+  });
+
   it('clicking 生成一份练习 with only a goal topic still authors instead of dropping the anchor', async () => {
     state.plan = plan({ reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID });

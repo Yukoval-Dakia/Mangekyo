@@ -122,7 +122,7 @@ function TaskActionButton({
     const packRef = candidate.open;
     return <Button {...base} onClick={() => onOpenPack(packRef)}>{primaryLabel(candidate, roamActive)}</Button>;
   }
-  const openHref = candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null;
+  const openHref = candidate.firstCut?.href ?? (candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null);
   return openHref ? <Button {...base} href={openHref} onNavigate={onNavigate}>{primaryLabel(candidate, roamActive)}</Button> : null;
 }
 
@@ -224,6 +224,7 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
         {mutedOffline ? '联网后可用' : rest.roamActive ? '只听不考 · 轻看' : (kindLabel[candidate.kind] ?? '今日重点')}
       </Chip>
       {candidate.minutes > 0 && <Chip>约 {candidate.minutes} 分钟</Chip>}
+      {candidate.firstCut && <Chip tone="sage">咬合切口 · 直跳原文</Chip>}
     </>
   );
   const alert = (

@@ -299,9 +299,6 @@ export const postCognitiveRebuttal = (body: { kind: ApiRebuttalKind; conceptId: 
   runActionSpec({ method: 'POST', path: '/api/memory/rebuttals', body: { requestId: requestId(), ...body } }) as Promise<{
     status?: string; ref?: { id: string; rev: number }; undo_token?: string;
   }>;
-export const undoCognitiveRebuttal = (id: string, undoToken: string) =>
-  postSpec(`/api/memory/rebuttals/${encodeURIComponent(id)}/undo`, { undo_token: undoToken });
-
 export async function submitCognitiveRebuttal(input: {
   kind: RebuttalKind; conceptId: string; title: string; targetSubmissionId?: string | undefined; note?: string | undefined;
   primaryId?: string | undefined; primaryHeld?: boolean | undefined; correctAction?: MemoryActionSpec | undefined;

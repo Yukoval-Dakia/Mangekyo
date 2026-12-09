@@ -39,7 +39,6 @@ const preferenceCommands: Record<PreferenceAction, string> = {
   purposes: setPreferencePurposesCommand,
 };
 
-/** Uniform hard-keypoint candidates shared by the turn injection and the memory-network page. */
 export function hardKeypointCandidates(inputs: readonly HardMemoryInput[]): KeypointCandidate[] {
   return inputs.map(input => {
     const base = {
@@ -63,7 +62,6 @@ export function hardKeypointCandidates(inputs: readonly HardMemoryInput[]): Keyp
   });
 }
 
-/** The exact brief pipeline shared by automatic injection and the learner-facing preview. */
 export function buildKeypointBrief(input: {
   readonly hard: readonly HardMemoryInput[];
   readonly extraSoft?: readonly KeypointCandidate[];

@@ -48,7 +48,6 @@ export const citeToCompanionDrawer = (citation: CompanionCitationPayload) =>
   window.dispatchEvent(new CustomEvent<CompanionCitationPayload>(CITE_TO_COMPANION_EVENT, { detail: citation }));
 export const openHelpSheet = () => window.dispatchEvent(new CustomEvent(OPEN_HELP_SHEET_EVENT));
 
-// Five canonical top-level tabs (今天 / 课堂 / 同伴 / 材料 / 我) + global 交入 capture.
 export const destinations: { path: string; text: string; icon: IconName }[] = [
   { path: '/today', text: '今天', icon: 'today' },
   { path: '/classroom', text: '课堂', icon: 'classroom' },

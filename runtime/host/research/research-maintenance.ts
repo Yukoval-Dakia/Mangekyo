@@ -443,7 +443,6 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
   };
 
-  // Wave 0 revocation guard: re-verify every basis fact, edge, and teaching source before external dispatch or write.
   const recheckFacts = (tx: ReadTransaction, facts: Iterable<FactSnapshot>, maySend: (fact: FactSnapshot) => boolean) =>
     recheckFactBasis(tx, 'teaching', facts, maySend, {
       message: '学习依据已变更。',

@@ -1,15 +1,12 @@
 import {
-  FactNotFoundError, type DerivationId, type FactId, type FactReadOptions, type FactRef, type FactSnapshot,
-  type GatherContext, type GatherInput, type Json, type JsonObject, type ReadContext, type Revision, type Tick,
+  type FactId, type FactSnapshot, type GatherContext, type GatherInput, type Json, type JsonObject, type Revision,
 } from '@mangekyo/kernel';
-import { AssetBasisError, assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis, type AssetReadContext } from './views/asset-contract.ts';
-import { getOrInit } from './views/content-guard.ts';
-import { compact, dedupeBy, hasPurpose, isPlainObject, jsonDeepEqual, record } from './views/parse.ts';
+import { assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, type AssetBasis } from './views/asset-contract.ts';
+import { compact, dedupeBy, hasPurpose, record } from './views/parse.ts';
 import { parseQuestionMetadata } from './question-authoring.ts';
 import { jsonObject, readQuestionEffect, sameEffectInput, type QuestionEffectReceipt, type SealedQuestionEffects } from './views/question-effects.ts';
 import {
-  openQuestionMetaDraft, parseQuestionMetaDraft, questionKey, questionMetaType, questionSolutionKey, questionTagKey,
-  readQuestionState, validateQuestionMetaReferences, type QuestionMetaDraft,
+  openQuestionMetaDraft, parseQuestionMetaDraft, questionKey, questionMetaType, questionSolutionKey, questionTagKey, type QuestionMetaDraft,
 } from './views/question-state.ts';
 import { projectQuestionPrompt } from './question-verification.ts';
 
@@ -20,7 +17,6 @@ export type { QuestionEffectReceipt as QuestionMetaEffectReceipt } from './views
 export const questionMetaMethodVersion = '3';
 export const questionMetaDeriver = 'content/question-meta';
 const gardeningStep = { stepKey: 'garden', label: 'question-meta-gardening' } as const;
-const hintSteps = { 1: { kind: 'hint_l1', order: 1 }, 2: { kind: 'hint_l2', order: 2 } } as const;
 
 type BoundSource = { readonly ref: string; readonly basis: AssetBasis };
 type GardeningPlan = { readonly methodVersion: string; readonly question: AssetBasis; readonly metadata: AssetBasis; readonly sources: readonly BoundSource[] };
@@ -33,18 +29,6 @@ type SuggestedMetadata = {
   readonly solutions: readonly Suggested<ConfirmedMetadata['solutions'][number]>[];
   readonly hint_ladder?: Suggested<NonNullable<ConfirmedMetadata['hint_ladder']>>;
 };
-export type QuestionHintAccess = Pick<AssetReadContext, 'learner'> & {
-  readonly read: Pick<ReadContext, 'fact' | 'slot'>;
-  readonly purpose: string; readonly recipient: string;
-  readonly isUnavailable: (error: unknown) => boolean;
-  readonly authorizeSolution?: (scope: { readonly question: QuestionHintInput['question']; readonly purpose: string; readonly recipient: string }) => boolean | Promise<boolean>;
-};
-export type QuestionHintInput = {
-  readonly question: FactRef & { readonly accessEpoch: Tick };
-  readonly level: 1 | 2 | 3; readonly reveal?: 'worked-example' | 'solution'; readonly expectedDerivationId?: DerivationId;
-};
-class QuestionHintUnavailable extends Error {}
-
 const witness = ({ ref, type, accessEpoch }: FactSnapshot): AssetBasis => ({ id: ref.id, rev: ref.rev, type, epoch: accessEpoch });
 const source = (basis: AssetBasis, blockId: string): BoundSource => ({
   ref: JSON.stringify({ v: 1, fact: { id: basis.id, rev: basis.rev, type: basis.type }, anchor: { kind: 'block', blockId } }), basis,
@@ -150,52 +134,5 @@ export function settle(sealed: SealedQuestionEffects, receipts: readonly Questio
       suggestions(checked.result, (binding as GardeningPlan).sources));
   } catch {
     return review('园艺结果的标签、解法或来源无效。');
-  }
-}
-
-export async function readQuestionHintLevel(access: QuestionHintAccess, { question, level, reveal, expectedDerivationId }: QuestionHintInput) {
-  if ((level !== 1 && level !== 2 && level !== 3) || question.learner !== access.learner ||
-      typeof access.recipient !== 'string' || !access.recipient.trim() || typeof access.purpose !== 'string' || !access.purpose.trim() ||
-      (level === 3 ? reveal !== 'worked-example' && reveal !== 'solution' : reveal !== undefined)) return undefined;
-  const snapshots = new Map<string, ReturnType<AssetReadContext['read']['fact']>>();
-  const read: AssetReadContext['read'] = {
-    async fact(id, options) {
-      const pinned = options.mode === 'pinned';
-      const request: FactReadOptions = pinned ? { ...options, requirePurpose: 'teaching' } : options;
-      const fact = await getOrInit(snapshots, JSON.stringify([id, options.mode, pinned ? options.rev : null]), () => access.read.fact(id, request));
-      if (fact.ref.learner !== access.learner || fact.ref.id !== id || (pinned && fact.ref.rev !== options.rev) ||
-          !hasPurpose(fact.purpose, 'teaching') || !hasPurpose(fact.purpose, access.purpose)) throw new QuestionHintUnavailable();
-      return fact;
-    },
-  };
-  try {
-    const frozen = await read.fact(question.id, { mode: 'pinned', rev: question.rev });
-    if (frozen.type !== assetType || frozen.accessEpoch !== question.accessEpoch) return undefined;
-    const { state } = await readQuestionState(read, question.id);
-    if (state.arithmeticPractice || state.restrictions.some(({ scope }) =>
-      scope === 'all' || scope === 'teaching' || scope === access.purpose)) return undefined;
-    const { draft } = await openQuestionMetaDraft(read, question);
-    const ladder = draft.append_metadata?.hint_ladder;
-    if (!draft.sticky || !ladder) return undefined;
-    validateQuestionMetaReferences(draft);
-    await checkQuestionTeachingSources(read, questionAsset(frozen.value));
-    await checkQuestionTeachingSources(read, { basis: draft.basis });
-    const slot = { learner: access.learner, type: questionMetaType, key: questionKey(question) };
-    const overlay = await access.read.slot(slot, { mode: 'following' });
-    const value = overlay?.outcome?.kind === 'value' ? overlay.outcome.value : undefined;
-    if (!overlay?.id || !jsonDeepEqual(slot, overlay.slot) || (expectedDerivationId !== undefined && overlay.id !== expectedDerivationId) ||
-        !isPlainObject(value) || value.sticky !== true || !value.hint_ladder || !value.basis ||
-        !jsonDeepEqual(value.hint_ladder, { ...ladder, verification: 'learner-reviewed' }) || !jsonDeepEqual(value.basis, draft.basis)) {
-      return undefined;
-    }
-    const scope = { question: { ...frozen.ref, accessEpoch: frozen.accessEpoch }, purpose: access.purpose, recipient: access.recipient };
-    const witnessInfo = { ...scope, overlay: { slot, derivationId: overlay.id } };
-    if (level !== 3) return { level, text: ladder[`l${level}`], step: hintSteps[level], witness: witnessInfo };
-    const textValue = reveal === 'worked-example' ? ladder.worked_example : await access.authorizeSolution?.(scope) === true ? ladder.l3 : undefined;
-    return textValue ? { level, text: textValue, step: { kind: reveal!, order: 3 } as const, witness: witnessInfo } : undefined;
-  } catch (error) {
-    if (error instanceof FactNotFoundError || error instanceof AssetBasisError ||
-        error instanceof QuestionHintUnavailable || access.isUnavailable(error)) return undefined;
-    throw error;
   }
 }

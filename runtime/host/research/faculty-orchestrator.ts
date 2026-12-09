@@ -56,7 +56,6 @@ import {
 } from './research-shared.ts';
 import { currentResearchSettings } from './research-sources.ts';
 
-/** PRD D07: paid background cruise budget defaults strictly to 0 unless explicitly configured. */
 export function resolveCruiseBudgetUsd(raw: string | undefined): number {
   if (!raw?.trim()) return 0;
   const parsed = Number(raw);
@@ -536,7 +535,6 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             await live(tx);
             await recheckFactBasis(tx, PURPOSE, facts.values(), route.maySend);
           };
-          // Wave 0 erasure binding: record all sourceFactIds so eraseOriginal purges cruise effect rows cleanly.
           const sourceFactIds = [...new Set([...facts.keys(), ...directiveIds, ...phase1.dueWatches.map(w => w.id)])].sort();
           const result = (await runDurableEndpointEffect(
             db,

@@ -535,7 +535,6 @@ async function runLane<T>(
 }
 
 async function gatherLiftInput(deps: PlaybookLiftRunnerDeps, tx: ReadTransaction, ctx: GatherContext, id: PlaybookIdentity, asOf: string) {
-  // Read live fact outside gather manifest before pinning so same-version apply stamps do not self-invalidate.
   const live = await createCommandReadContext(tx, liftEvidencePurpose).fact(id.id, { mode: 'following' });
   if (live.type !== playbookType) throw new Error('需要待核验的策略。');
   assertPlaybookIdentity(parsePlaybook(live.value, { allowStatus: true }), id);
