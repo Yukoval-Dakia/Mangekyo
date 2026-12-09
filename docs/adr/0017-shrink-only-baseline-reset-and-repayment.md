@@ -24,21 +24,23 @@ Anti-Goodhart Gate v2 的 Shrink-Only 行数预算（`scripts/ratchet-baselines.
 
 ## 分桶数字
 
-以 `origin/main` = `eee05407` 为基线（已含 `#472`、`#473` 的净减）：
+以 `origin/main` = `78c68607` 为基线（已含 `#472`、`#473`、`#475` 的净减）：
 
 | 桶 | 实际 | open PR 实测净增 | 新上限 | 余量 |
 |---|---:|---:|---:|---:|
 | `runtimeTotal` | 39,175 | +1,021 | 40,248 | +52 |
-| `surfacesWeb` | 52,684 | +649 | 53,366 | +33 |
+| `surfacesWeb` | 52,682 | +649 | 53,364 | +33 |
 | `surfacesShared` | 1,849 | −532 | 1,317 | 0 |
-| `modules.plan` | 8,127 | +287 | 8,429 | +15 |
+| `modules.plan` | 8,123 | +287 | 8,425 | +15 |
 | `modules.activity` | 12,304 | +224 | 12,540 | +12 |
-| `modules.content` | 12,404 | +137 | 12,548 | +7 |
+| `modules.content` | 12,384 | +137 | 12,528 | +7 |
 | `modules.learner` | 10,951 | +81 | 11,037 | +5 |
 | `modules.companion` | 5,965 | +55 | 6,023 | +3 |
 | `executors.teaching` | 9,506 | +32 | 9,540 | +2 |
 
 毛增需求合计 **`2,486L`**，按增量 5% 计的纯余量合计 **`129L`**。`surfacesShared` 的 `-532L` 是 `#467` 带来的独立减重，**不与借入额相抵**（减重是减重，借债是借债，混在一起算会让欠账凭空消失）。各 PR 对应分桶：`#463` `MAN-146`（learner +70 / runtime +67 / companion +55 / web +39 / teaching +7）、`#466` `MAN-116`（web +90）、`#467` `MAN-162`（runtime +524 / shared −532）、`#468` `MAN-100`（plan +287 / runtime +133 / web +39）、`#469` `MAN-107`（web +246 / activity +224 / runtime +77 / teaching +25 / learner +11）、`#470` `MAN-112`（runtime +170 / web +153）、`#471` `MAN-135`（content +137 / web +82 / runtime +50）。
+
+**关于 `#475`（`MAN-144`）释放的 `26L`**：该 PR 在既有上限内落地，**未抬高任何基线**，使 `modules.content` −20、`modules.plan` −4、`surfacesWeb` −2。这 `26L` 的作用是**让三个桶的新上限更低**（相对初版 −20 / −4 / −2），**不是让欠账更少**——借入额由 open PR 的增量决定，与 `main` 当前实际值无关。两者不可混算。
 
 ## 还款义务
 
