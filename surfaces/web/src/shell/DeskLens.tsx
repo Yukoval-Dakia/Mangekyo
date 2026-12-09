@@ -10,9 +10,11 @@ import { Message, ReadReply } from '../message';
 import { chatRoute, type Route } from '../model-route';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import { formatCanvasStateSummary, TurnArtifactInteractionContext, type ApplySnapshot, type TurnArtifactCallbacks } from '../presentation/TurnArtifact';
+import { PurposeCapsule } from '../purpose-capsule';
 import { RecoveryGuide } from '../recovery';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { SpeechDictationButton } from '../shared/SpeechControls';
+import type { IntakePurpose } from '../intake-purpose';
 import {
   Banner, Button, CalmEmptyCard, Chip, Disclosure, extractSingleCurrentObject, formatStudyObjectCompanionContext,
   IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, showUndoToast, StudyObjectChips,
@@ -206,6 +208,7 @@ export function CompanionCorePane({
   const [openingRecord, setOpeningRecord] = useState(entry);
   const [pickedItems, setPickedItems] = useState<StudyObjectItem[]>([]);
   const [keepForTurn, setKeepForTurn] = useState<string>();
+  const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>('save_only');
   const lastRecord = recordFromSession(session?.currentObject);
   const choiceKey = lastRecord && `${session?.currentTurnId ?? ''}:${lastRecord.kind}:${lastRecord.id}:${lastRecord.rev}`;
   const displayedRecord = sessionId ? lastRecord : openingRecord;
@@ -250,6 +253,8 @@ export function CompanionCorePane({
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
   const allowBg = (caseId === 'companion' && !isTurnOnly && !teaching) || undefined;
+  // 「只聊这一轮」：不外发工具授权、不带学习项/引用、不写后台理解；后端本轮不落持续学习效果。
+  const turnScoped = isTurnOnly || turnPurpose === 'turn_only';
   const edit = useCallback((text: string) => {
     if (sessionId) chat.editDraft(text);
     else { setOpening(text); remember(draftKey, text || null); }
@@ -288,7 +293,7 @@ export function CompanionCorePane({
     unavailable, cancelling: chat.cancelling, hasRetry: Boolean(chat.retryOperation),
   });
   const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
-    api<Session>(path, { method: 'POST', body: { requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg, ...body } });
+    api<Session>(path, { method: 'POST', body: { requestId: reqId, route, mcpGrants: turnScoped ? [] : permitted, allowBackgroundUnderstanding: turnScoped ? undefined : allowBg, ...body } });
   async function submitSteer() {
     const text = steer.draft.trim();
     if (!canSteer || steer.sending || !text || text.length > 4000 || !sessionId || !session?.currentTurnId) return;
@@ -322,23 +327,25 @@ export function CompanionCorePane({
     if (canSteer) return void submitSteer();
     if (pending || sendBlocked || fatalLock || !canSendContent || messageTooLong || chat.retryOperation || chat.outdatedDraft || chat.refreshingConflict) return;
     pinToBottom();
-    const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
+    const effectiveRecord = turnScoped ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
+    const sendGrants = turnScoped ? [] : permitted, sendBg = turnScoped ? undefined : allowBg;
     let ok = false;
     if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord);
     else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route);
     else if (sessionId) {
-      const hasExtra = pickedItems.length > 0 || Boolean(quote);
+      const hasExtra = !turnScoped && (pickedItems.length > 0 || Boolean(quote));
       const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
-      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override);
+      ok = await chat.send(sendGrants, route, effectiveRecord, sendBg, turnScoped ? rawDraft : override);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      ok = await chat.start(composedPayload, att, permitted, route, effectiveRecord, allowBg);
+      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, sendGrants, route, effectiveRecord, sendBg);
     }
     if (ok) {
       bridgeStatesRef.current = {};
       if (!sessionId) { setOpening(''); remember(draftKey, null); }
       if (pickedItems.length > 0) setPickedItems([]);
       if (quote || attachment) onClearQuote?.();
+      setTurnPurpose('save_only');
     }
     patchRoute({ reviewing: false });
   }
@@ -438,7 +445,7 @@ export function CompanionCorePane({
   const showRouteReview = isPage && !sessionId && !pending && !chat.retryOperation && !reviewingRoute && route
     && (routeUnavailable || chat.accountConflict || chat.problem?.source === 'write' || routeChanged);
   const composerForm = (
-    <form className={isPage ? 'chat-composer' : 'companion-drawer-composer'} onSubmit={e => void submit(e)}>
+    <form className={isPage ? 'chat-composer' : 'companion-drawer-composer'} onSubmit={e => void submit(e)} data-purpose-mode={turnScoped ? 'turn_only' : undefined}>
       {scratchAsk && (
         <div className="pen-scratch-card" data-scratch-preview="true">
           <img src={scratchAsk.imageDataUrl} alt="临时手写草稿快照" className="pen-scratch-thumb" />
@@ -468,13 +475,19 @@ export function CompanionCorePane({
       {dangerBanners.map((msg, i) => <Banner key={i} tone="danger">{msg}</Banner>)}
       {isTurnOnly && <div className="companion-privacy-bar" role="status"><Chip tone="amber">🔒 仅本轮隐私模式</Chip><span>本轮不会带入外部工具或写入后台整理。</span></div>}
       <div className="companion-mode-bar" role="toolbar" aria-label="对话模式">
-        {!isTurnOnly && !attachment && <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} disabled={toolbarLocked || !route} title="选要带给同伴的学习项" label={pickerLabel} />}
-        {caseId === 'companion' && !prepare && !isTurnOnly && !attachment && (
+        <PurposeCapsule
+          value={isTurnOnly ? 'turn_only' : turnPurpose} disabled={toolbarLocked} onChange={setTurnPurpose}
+          unavailable={{ ephemeral_24h: '同伴对话暂不支持阅后即焚；需要时请在「交入」里选它。' }}
+        />
+        {!turnScoped && !attachment && <StudyObjectPickerTrigger selected={pickedItems} onChange={setPickedItems} disabled={toolbarLocked || !route} title="选要带给同伴的学习项" label={pickerLabel} />}
+        {caseId === 'companion' && !prepare && !turnScoped && !attachment && (
           <SmBtn type="button" v={teaching ? 'filled' : 'tonal'} disabled={toolbarLocked || !route} aria-pressed={teaching}
             onClick={() => { edit(teaching ? value : teachCompanionMarker + value.slice(0, 4000 - teachCompanionMarker.length)); textarea.current?.focus(); }}>{teaching ? '退出「我来教同伴」' : '我来教同伴'}</SmBtn>
         )}
       </div>
-      {pickedItems.length > 0 && <StudyObjectChips items={pickedItems} disabled={toolbarLocked} onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />}
+      {pickedItems.length > 0 && !turnScoped && (
+        <StudyObjectChips items={pickedItems} disabled={toolbarLocked} onRemove={item => setPickedItems(prev => prev.filter(x => studyObjectKey(x) !== studyObjectKey(item)))} />
+      )}
       <textarea ref={textarea} aria-label={canSteer ? '中途插话给同伴' : '给同伴的话'} rows={isPage ? 3 : 2} maxLength={canSteer ? 4000 : maxLength} value={activeValue} disabled={inputLocked}
         placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…' : !route ? '配置模型后即可直接在这里提问'
           : pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching ? '用自己的话解释原理或方法…' : isPage ? '写给学习同伴…' : '写下卡住的那一步…'}

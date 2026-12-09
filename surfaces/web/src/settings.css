@@ -85,10 +85,9 @@
   .settings-card-body--plain, .settings-card > .settings-card-body:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
   .settings-select-card { margin-block: 12px; }
   .settings-select-card .field-help { margin-top: 0; font-weight: 400; }
-  .settings-model-filter-block, .settings-selected-model-params, .settings-connector-notion {
+  .settings-model-filter-block, .settings-selected-model-params {
     padding-top: 10px; border-top: 1px solid var(--outline-variant);
   }
-  .settings-connector-notion { margin-top: 18px; padding-top: 16px; }
   .settings-smart-hint {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px;
     border-radius: var(--shape-md); background: var(--tertiary-container); color: var(--on-tertiary-container);

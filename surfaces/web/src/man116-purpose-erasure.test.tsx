@@ -1,0 +1,307 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
+import { EraseOriginal, ErasureProgress, type ErasureRequestRecord } from './erasure.tsx';
+import { isTransientPurpose, purposeCapsuleLabel, transientRibbonLabel } from './intake-purpose.ts';
+import { CompanionCorePane } from './shell/DeskLens.tsx';
+import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
+import type { Settings, StudyAttachment } from './api.ts';
+
+const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
+const json = (body: unknown, status = 200, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>
+  new Response(JSON.stringify(body), { status, headers });
+
+const settings = {
+  activeProviderId: 'p1', accountRevision: '00000000-0000-4000-8000-000000000001', protocol: 'openai',
+  baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', reasoningEffort: 'low',
+  providers: [{ id: 'p1', label: '本机模型', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', reasoningEffort: 'low',
+    hasKey: true, accountRevision: '00000000-0000-4000-8000-000000000001' }],
+  mcpServers: [{ id: 'tools', label: '学习工具', url: 'https://tools.example/mcp', allowedTools: ['search'], enabled: true, hasToken: true }],
+  hasExaKey: false, allowSearch: false,
+} as unknown as Settings;
+
+const fetchLog: { url: string; init?: RequestInit | undefined }[] = [];
+let reply: (url: string, init: RequestInit | undefined) => Response | Promise<Response> = () => json({ error: 'unhandled in test' }, 503);
+
+beforeEach(() => {
+  localStorage.clear();
+  fetchLog.length = 0;
+  vi.stubGlobal('EventSource', class { constructor(public url: string) {} addEventListener() {} removeEventListener() {} close() {} });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    fetchLog.push({ url, init });
+    return reply(url, init);
+  });
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+const intakeReplies = (): void => {
+  reply = (url, init) => {
+    if (url.endsWith('/api/lifecycle')) return json({ watermark: '0', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
+    if (url.endsWith('/api/intake')) {
+      const purposePreset = String((init?.body as FormData).get('purposePreset'));
+      const extraction = String((init?.body as FormData).get('extraction'));
+      const receipt = purposePreset === 'ephemeral_24h'
+        ? { purposePreset, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shredded: true, text: '本机识别出的临时文字' }
+        : { id: MATERIAL, title: '课后速记', revision: 1, purposePreset, pageCount: 1, teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
+      return json(receipt, 201, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0', ...(extraction ? {} : {}) });
+    }
+    return json({ error: 'unhandled in test' }, 503);
+  };
+};
+
+async function mountCapture(): Promise<{ view: MountedHarness; saved: UnifiedCaptureResult[] }> {
+  intakeReplies();
+  const saved: UnifiedCaptureResult[] = [];
+  const view = await mountComponent(createElement(UnifiedCaptureSheet, { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
+  return { view, saved };
+}
+
+const capsule = (root: ParentNode) => root.querySelector<HTMLElement>('.purpose-capsule');
+const trigger = (root: ParentNode) => root.querySelector<HTMLButtonElement>('.purpose-capsule-trigger');
+const menuItems = (root: ParentNode) => [...root.querySelectorAll<HTMLButtonElement>('.purpose-capsule-menu [role="menuitemradio"]')];
+async function choose(root: ParentNode, label: string): Promise<void> {
+  await clickElement(trigger(root)!);
+  const item = menuItems(root).find(btn => btn.textContent?.includes(label));
+  expect(item, `menu item ${label}`).toBeTruthy();
+  await clickElement(item!);
+}
+
+describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
+  it('用 4 句大白话替换策略腔，保留原 preset id，并提供瞬态判定与单行轻标', () => {
+    expect(purposeCapsuleLabel('save_only')).toBe('只我自己存着');
+    expect(purposeCapsuleLabel('learning')).toBe('交给教研团一起学');
+    expect(purposeCapsuleLabel('turn_only')).toBe('只聊这一轮');
+    expect(purposeCapsuleLabel('ephemeral_24h')).toBe('阅后即焚（≤24h）');
+    expect([isTransientPurpose('turn_only'), isTransientPurpose('ephemeral_24h'), isTransientPurpose('save_only'), isTransientPurpose('learning')])
+      .toEqual([true, true, false, false]);
+    expect(transientRibbonLabel('turn_only')).toBe('「仅本轮 · 不入记忆」');
+    expect(transientRibbonLabel('ephemeral_24h')).toBe('「临时便笺 · 用完即焚」');
+    expect(transientRibbonLabel('save_only')).toBe('');
+  });
+
+  it('交入：零 <select>，默认严守 save_only（只我自己存着），1 点切换四档', async () => {
+    const { view } = await mountCapture();
+    const root = view.container;
+    expect(root.querySelector('select')).toBeNull();
+    expect(trigger(root)!.textContent).toContain('只我自己存着');
+    expect(root.querySelector('[data-purpose-mode]')).toBeNull();
+    await clickElement(trigger(root)!);
+    expect(menuItems(root).map(b => b.textContent)).toEqual([
+      expect.stringContaining('只我自己存着'), expect.stringContaining('交给教研团一起学'),
+      expect.stringContaining('只聊这一轮'), expect.stringContaining('阅后即焚（≤24h）'),
+    ]);
+    expect(menuItems(root)[0]!.getAttribute('aria-checked')).toBe('true');
+    await view.unmount();
+  });
+
+  it.each([
+    ['只聊这一轮', 'turn_only', '「仅本轮 · 不入记忆」'],
+    ['阅后即焚（≤24h）', 'ephemeral_24h', '「临时便笺 · 用完即焚」'],
+  ])('交入：切到 %s 激活虚线纸笺态与轻标，并按 %s 真实提交', async (label, purpose, ribbon) => {
+    const { view, saved } = await mountCapture();
+    await setInputValue(view.container.querySelector('textarea')!, '这是课后速记');
+    await choose(view.container, label);
+    expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe(purpose);
+    expect(capsule(view.container)!.textContent).toContain(ribbon);
+    const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    await clickElement(submit);
+    await flushMicrotasks(12);
+    const posted = fetchLog.find(call => call.url.endsWith('/api/intake'));
+    expect(posted).toBeTruthy();
+    expect(String((posted!.init!.body as FormData).get('purposePreset'))).toBe(purpose);
+    expect(saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h' ? { temporary: { purposePreset: 'ephemeral_24h', shredded: true } } : { metadata: { purposePreset: 'turn_only' } });
+    await view.unmount();
+  });
+
+  it('同伴：零 <select>，默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
+    const posted: Record<string, unknown>[] = [];
+    reply = (url, init) => {
+      if (url.endsWith('/api/sessions')) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        posted.push(body);
+        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending', currentTurnId: null, turns: [], privacyProfile: body.turnOnly ? 'turn_only' : 'standard' }, 202);
+      }
+      return json({ error: 'unhandled in test' }, 503);
+    };
+    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
+    const form = () => view.container.querySelector('form')!;
+    expect(view.container.querySelector('select')).toBeNull();
+    expect(trigger(view.container)!.textContent).toContain('只我自己存着');
+    expect(form().getAttribute('data-purpose-mode')).toBeNull();
+
+    await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
+    await clickElement(trigger(view.container)!);
+    const ephemeral = menuItems(view.container).find(b => b.textContent?.includes('阅后即焚'))!;
+    expect(ephemeral.getAttribute('aria-disabled')).toBe('true');
+    expect(ephemeral.textContent).toContain('同伴对话暂不支持阅后即焚');
+    await clickElement(ephemeral);
+    expect(trigger(view.container)!.textContent).toContain('只我自己存着');
+
+    await clickElement(trigger(view.container)!);
+    await clickElement(menuItems(view.container).find(b => b.textContent?.includes('只聊这一轮'))!);
+    expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+    expect(capsule(view.container)!.textContent).toContain('「仅本轮 · 不入记忆」');
+    expect(view.container.querySelector('[aria-label="选要带给同伴的学习项"]')).toBeNull();
+
+    await clickElement(view.container.querySelector('button[type="submit"]')!);
+    await flushMicrotasks(12);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ caseId: 'companion', question: '这道题我卡在哪一步？', mcpGrants: [] });
+    expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
+    expect(form().getAttribute('data-purpose-mode')).toBeNull();
+    await view.unmount();
+  });
+
+  it('同伴：默认 save_only 仍照常带上已授权工具，不受本轮档位影响', async () => {
+    const posted: Record<string, unknown>[] = [];
+    reply = (url, init) => {
+      if (url.endsWith('/api/sessions')) {
+        posted.push(JSON.parse(String(init?.body)));
+        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending', currentTurnId: null, turns: [] }, 202);
+      }
+      return json({ error: 'unhandled in test' }, 503);
+    };
+    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
+    await setInputValue(view.container.querySelector('textarea')!, '普通学习对话');
+    await clickElement(view.container.querySelector('button[type="submit"]')!);
+    await flushMicrotasks(12);
+    expect(posted[0]!.mcpGrants).toEqual([{ id: 'tools', url: 'https://tools.example/mcp', allowedTools: ['search'] }]);
+    expect(posted[0]!.allowBackgroundUnderstanding).toBe(true);
+    await view.unmount();
+  });
+
+  it('同伴：带「仅本轮」材料附件时锁定为 turn_only，胶囊只读呈现', async () => {
+    const attachment: StudyAttachment = { id: MATERIAL, title: '私密卷', text: '某段原文', mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };
+    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, attachment, onClearQuote() {} }));
+    expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe('turn_only');
+    expect(trigger(view.container)!.textContent).toContain('只聊这一轮');
+    expect(view.container.textContent).toContain('仅本轮隐私模式');
+    await view.unmount();
+  });
+});
+
+const holdButton = (root: ParentNode) => root.querySelector<HTMLButtonElement>('.erasure-hold-button');
+const openDialog = async (view: MountedHarness) => {
+  await clickElement(view.container.querySelector('.erasure-trigger')!);
+  return view.container.querySelector('dialog')!;
+};
+const pointer = (el: Element, type: string) => act(async () => { el.dispatchEvent(new Event(type, { bubbles: true })); });
+const key = (el: Element, type: 'keydown' | 'keyup', k: string) =>
+  act(async () => { el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true })); });
+
+describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () => {
+  it('确认卡：零 "DELETE" 输入框、零 <input>，仅 3 行直白后果；轻点不删除', async () => {
+    const confirmed = vi.fn();
+    const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 3, onConfirmed: confirmed }));
+    const dialog = await openDialog(view);
+    const lines = [...dialog.querySelectorAll('.erasure-consequences li')].map(li => li.textContent);
+    expect(lines).toEqual([
+      '彻底清除这份原件、修订、错因与检索索引，且不会借备份复活。',
+      '不波及无关记录，也不会假称撤回已经外发给外部模型的请求。',
+      '确认后不可撤销。',
+    ]);
+    expect(dialog.querySelector('input')).toBeNull();
+    expect(dialog.textContent).not.toMatch(/DELETE|输入.*删除/);
+    expect(confirmed).not.toHaveBeenCalled();
+    await clickElement(holdButton(dialog)!);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)).toBeNull();
+    await view.unmount();
+  });
+
+  it('长按满 1.5s 才落删除意图并切换到回执；提前松手一律取消', async () => {
+    vi.useFakeTimers();
+    try {
+      const confirmed = vi.fn();
+      const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 2, onConfirmed: confirmed }));
+      const dialog = await openDialog(view);
+      const btn = holdButton(dialog)!;
+      await pointer(btn, 'pointerdown');
+      expect(btn.hasAttribute('data-armed')).toBe(true);
+      expect(btn.textContent).toContain('继续按住');
+      vi.advanceTimersByTime(1000);
+      await pointer(btn, 'pointerup');
+      vi.advanceTimersByTime(2000);
+      expect(confirmed).not.toHaveBeenCalled();
+      expect(btn.hasAttribute('data-armed')).toBe(false);
+      await pointer(btn, 'pointerdown');
+      vi.advanceTimersByTime(1499);
+      expect(confirmed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(confirmed).toHaveBeenCalledTimes(1);
+      const intent = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { expectedRev: number; requestId: string };
+      expect(intent.expectedRev).toBe(2);
+      expect(typeof intent.requestId).toBe('string');
+      await view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('键盘可达：按住空格满 1.5s 确认，Escape 取消，松键不重复触发', async () => {
+    vi.useFakeTimers();
+    try {
+      const confirmed = vi.fn();
+      const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 1, onConfirmed: confirmed }));
+      const dialog = await openDialog(view);
+      const btn = holdButton(dialog)!;
+      await key(btn, 'keydown', ' ');
+      await key(btn, 'keydown', ' ');
+      await key(btn, 'keydown', 'Escape');
+      vi.advanceTimersByTime(3000);
+      expect(confirmed).not.toHaveBeenCalled();
+      await key(btn, 'keydown', ' ');
+      vi.advanceTimersByTime(1500);
+      await key(btn, 'keyup', ' ');
+      expect(confirmed).toHaveBeenCalledTimes(1);
+      await view.unmount();
+    } finally { vi.useRealTimers(); }
+  });
+
+  const receiptDone = { id: MATERIAL, generation: '7', blocked: true, original: 'removed', copies: 'unverified', backups: 'unverified', devices: 'unverified',
+    stage: 'offline_backup_notice', stages: { accessBlocked: true, onlinePurged: true, offlineBackupsUnverified: true } };
+  const receiptPending = { ...receiptDone, original: 'pending', stage: 'blocked', stages: { accessBlocked: true, onlinePurged: false, offlineBackupsUnverified: true } };
+  const steps = (root: ParentNode) => [...root.querySelectorAll('.erasure-receipt li')].map(li => [li.getAttribute('data-state'), li.textContent?.replace(/^[✓…○]\s*/, '')]);
+  const intent = { requestId: 'erase-1', expectedRev: 1 };
+
+  it('回执：确认后先如实显示等待，绝不伪造完成', async () => {
+    reply = () => new Promise<Response>(() => {});
+    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    expect(steps(view.container)).toEqual([
+      ['waiting', '1. 已推进访问代次阻断读取'], ['waiting', '2. 已清除派生与索引载荷'], ['waiting', '3. 已落无正文防复活凭据'],
+    ]);
+    expect(view.container.textContent).not.toContain('✓');
+    await view.unmount();
+  });
+
+  it('回执：服务端回执 original=pending 时 ② 保持待核对并给出「以原请求继续核对」', async () => {
+    reply = () => json(receiptPending);
+    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    await flushMicrotasks(12);
+    expect(steps(view.container)).toEqual([
+      ['done', '1. 已推进访问代次阻断读取'], ['pending', '2. 已清除派生与索引载荷'], ['done', '3. 已落无正文防复活凭据'],
+    ]);
+    expect(view.container.textContent).toContain('以原请求继续核对');
+    await view.unmount();
+  });
+
+  it('回执：服务端确认 onlinePurged 后三步全部实态完成，并如实保留离线副本未核实声明', async () => {
+    reply = (url, init) => {
+      if (url.endsWith('/erasure')) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ requestId: 'erase-1', expectedRev: 1, confirmation: 'permanently-delete-original' });
+        return json(receiptDone);
+      }
+      return json({ watermark: '7', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '7' });
+    };
+    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    await flushMicrotasks(12);
+    expect(steps(view.container)).toEqual([
+      ['done', '1. 已推进访问代次阻断读取'], ['done', '2. 已清除派生与索引载荷'], ['done', '3. 已落无正文防复活凭据'],
+    ]);
+    expect(view.container.textContent).not.toContain('以原请求继续核对');
+    expect(view.container.textContent).toContain('离线备份、其他设备与外部副本无法远端核实');
+    const saved = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { receipt: ErasureRequestRecord };
+    expect(saved.receipt).toMatchObject({ generation: '7', original: 'removed' });
+    await view.unmount();
+  });
+});
