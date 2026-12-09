@@ -122,7 +122,7 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
       const steps = buildFeynmanPhaseSteps(round);
       expect(steps).toHaveLength(4);
       expect(steps.map(s => s.phase)).toEqual(['paraphrase', 'counterexample', 'defense', 'independent_check']);
-      expect(steps.every(s => s.blocksSpoiler)).toBe(true);
+      expect(steps.every(s => s.spoilerGuarded)).toBe(true);
       expect(steps.filter(s => s.status === 'done')).toHaveLength(round - 1);
       expect(steps.find(s => s.status === 'current')?.round).toBe(round);
       expect(steps.filter(s => s.status === 'upcoming')).toHaveLength(4 - round);

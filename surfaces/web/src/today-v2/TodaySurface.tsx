@@ -11,7 +11,7 @@ import { navigateHref } from '../shared/safe-navigation';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import {
   Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure,
-  DurableJobProgressBar, LoadingIndicator, SegmentedList, SurfaceCard, type ConnectedOption,
+  DurableJobProgressBar, LoadingIndicator, SegmentedList, showUndoToast, SurfaceCard, type ConnectedOption,
 } from '../ui';
 import { ExamTaperSection } from './ExamTaperToday';
 import {
@@ -222,7 +222,11 @@ export function TodaySurface({
   const setApiError = (failure: unknown, fallback: string) =>
     setMutationError(failure instanceof ApiError ? failure.message : fallback);
 
-  const applyRule = (data: ExtendedRulePayload | null, existing?: StoredRule) => {
+  const applyRule = (
+    data: ExtendedRulePayload | null,
+    existing?: StoredRule,
+    meta?: { readonly replacementTitle?: string },
+  ) => {
     if (data && (data.kind === 'defer' || data.kind === 'replace')) recordLocalFriction();
     if (busyMode !== null) return;
     void runLocked('busy', async () => {
@@ -238,8 +242,20 @@ export function TodaySurface({
           setQueuedNotice('已存入本机待发，连网后自动同步。');
           return;
         }
-        await api('/today/rules', { method: 'POST', body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) } });
+        const saved = await api<{ id?: string; rev?: number }>('/today/rules', {
+          method: 'POST',
+          body: { ...payload, requestId: id, deletionWatermark: bindDeletionWatermark(id) },
+        });
         reload();
+        if (data?.kind === 'replace' && saved?.id && typeof saved.rev === 'number') {
+          const created: StoredRule = { id: saved.id, rev: saved.rev, data };
+          showUndoToast({
+            phase: 'success',
+            message: meta?.replacementTitle ? `已换为更轻的「${meta.replacementTitle}」` : '已换为更轻的任务',
+            undoLabel: '撤回替换',
+            onUndo: () => applyRule(null, created),
+          });
+        }
       } catch (failure) {
         if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
           void synchronizeDeletion().catch(() => {});
@@ -666,6 +682,7 @@ export function TodaySurface({
           alternateChoices={alternateChoices}
           planActions={signoffVisible ? plan.actions.filter(a => a !== 'rest') : plan.actions} locked={locked}
           defaultOpen={new URLSearchParams(location.search).has('adjust')} onApplyRule={applyRule}
+          onPromptExamSchedule={() => handoffToCompanion('登记考试日程', '帮我登记一场考试并调整近期学习节奏：', '考试日程')}
         />
       )}
 

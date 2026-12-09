@@ -1,40 +1,68 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { draftFromTemplate, saveStudyMethod, undoStudyMethod, type StudyMethodTemplate } from './study-method-templates-model';
+import { describe, expect, it } from 'vitest';
+import {
+  CLASSROOM_DURATION_PRESETS,
+  inferDefaultRhythmIntent,
+  resolveRhythmPresetTemplate,
+  RHYTHM_INTENT_PRESETS,
+  snapDurationBudget,
+  type StudyMethodTemplate,
+} from './study-method-templates-model';
 
-const deletion = vi.hoisted(() => ({ watermark: '2' }));
-vi.mock('./deletion-watermark', () => ({
-  observedDeletionWatermark: () => deletion.watermark,
-  synchronizeDeletion: async () => deletion.watermark,
-}));
-vi.mock('./api', () => ({ api: vi.fn(), requestId: () => 'submit', remembered: () => null }));
+const templates: readonly StudyMethodTemplate[] = [
+  {
+    templateId: 'predict_counterexample_check',
+    version: 2,
+    name: '预测-反例-独立检验',
+    goal: '直觉优先',
+    disciplineTags: ['stem'],
+    observationRequirements: [],
+    steps: [],
+    author: 'co_created',
+  },
+  {
+    templateId: 'worked_faded_independent',
+    version: 3,
+    name: '样例-渐隐-独立完成',
+    goal: '边练边讲',
+    disciplineTags: ['stem'],
+    observationRequirements: [],
+    steps: [],
+    author: 'co_created',
+  },
+  {
+    templateId: 'teach_companion_transfer',
+    version: 1,
+    name: '费曼教导-独立迁移检验',
+    goal: '重难点速过',
+    disciplineTags: ['general'],
+    observationRequirements: [],
+    steps: [],
+    author: 'co_created',
+  },
+];
 
-import { api } from './api';
-const send = vi.mocked(api);
-const source: StudyMethodTemplate = {
-  templateId: 'method', version: 2, name: '先预测', goal: '独立检验',
-  disciplineTags: [], observationRequirements: [], steps: [], author: 'co_created',
-  undoToken: 'undo:method-template:old',
-};
-
-afterEach(() => send.mockReset());
-
-it('submits a proposed revision and applies only the server template and undo receipt', async () => {
-  const draft = draftFromTemplate(source);
-  const published = { ...source, version: 3, name: '服务端模板' };
-  send.mockResolvedValueOnce({ template: published, undoToken: 'undo:method-template:server' });
-  const saved = await saveStudyMethod(draft, 2, '2');
-  expect(send.mock.calls[0]?.[1]?.body).toEqual({
-    ...draft, version: 3, replacesVersion: 2, requestId: 'submit', deletionWatermark: '2',
+describe('MAN-149 semantic rhythm presets & duration budget snapping', () => {
+  it('exposes exactly 3 rhythm intents and 3 duration presets', () => {
+    expect(RHYTHM_INTENT_PRESETS.map(p => p.label)).toEqual(['先讲透直觉', '边练边讲', '只抓重难点速过']);
+    expect(CLASSROOM_DURATION_PRESETS.map(p => p.label)).toEqual(['10分', '20分', '35分']);
   });
-  expect(saved).toEqual({ ...published, undoToken: 'undo:method-template:server' });
-  send.mockResolvedValueOnce({ status: 'undone', templateId: 'method', template: source });
-  expect(await undoStudyMethod(saved, '2', 'undo-id')).toEqual(source);
-  expect(send.mock.calls[1]?.[1]?.body).toMatchObject({ undoToken: saved.undoToken, requestId: 'undo-id' });
-});
 
-it('rejects missing receipts and submits nothing after the deletion watermark changes', async () => {
-  send.mockResolvedValueOnce({});
-  await expect(saveStudyMethod(draftFromTemplate(source), 2, '2')).rejects.toThrow('保存回执');
-  await expect(saveStudyMethod(draftFromTemplate(source), 2, '1')).rejects.toThrow('删除水位');
-  expect(send).toHaveBeenCalledOnce();
+  it('infers default rhythm intent from remembered or Lift-recommended template and resolves matching template', () => {
+    expect(inferDefaultRhythmIntent(templates, null, 'worked_faded_independent')).toBe('practice');
+    expect(inferDefaultRhythmIntent(templates, 'teach_companion_transfer', 'worked_faded_independent')).toBe('focus');
+    expect(inferDefaultRhythmIntent(templates, null, null)).toBe('intuition');
+    expect(resolveRhythmPresetTemplate(templates, 'practice')?.templateId).toBe('worked_faded_independent');
+    expect(resolveRhythmPresetTemplate(templates, 'practice')?.version).toBe(3);
+    expect(resolveRhythmPresetTemplate(undefined, 'focus')).toBeUndefined();
+  });
+
+  it('snaps Today budget minutes to 10 / 20 / 35 presets cleanly', () => {
+    expect(snapDurationBudget(10)).toBe('10');
+    expect(snapDurationBudget(14)).toBe('10');
+    expect(snapDurationBudget(15)).toBe('20');
+    expect(snapDurationBudget(25)).toBe('20');
+    expect(snapDurationBudget(28)).toBe('35');
+    expect(snapDurationBudget(45)).toBe('35');
+    expect(snapDurationBudget(undefined)).toBe('20');
+  });
 });

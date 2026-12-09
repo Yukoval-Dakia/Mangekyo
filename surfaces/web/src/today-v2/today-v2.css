@@ -61,10 +61,6 @@
     background: var(--surface-container-low);
   }
   .tv2-arrangement-row > span { flex: 1 1 160px; min-width: 0; font-size: var(--type-body-sm); font-weight: 600; }
-  .tv2-replace-select {
-    min-height: 36px; padding: 0 10px; border: 1px solid var(--outline); border-radius: var(--shape-full);
-    background: var(--surface-container-lowest); color: var(--on-surface); font-size: 12.5px;
-  }
 
   /* 校园共驾与离屏资料 */
   .tv2-copilot-summary {
@@ -78,7 +74,6 @@
     border-radius: var(--shape-md); background: var(--surface-container-lowest); color: var(--on-surface);
     font-size: var(--type-body-sm);
   }
-  .tv2-input--short { flex: 0 1 88px; }
   .tv2-copilot-receipt { font-size: var(--type-body-sm); }
   .tv2-hook-list li {
     display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; font-size: var(--type-body-sm); line-height: 1.55;
