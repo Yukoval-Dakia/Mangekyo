@@ -47,7 +47,11 @@ jobs:
     name: Structure and test budget
     runs-on: ubuntu-24.04
     steps:
-      - *checkout
+      - name: Check out source with full history for baseline direction
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - *pnpm
       - *node
       - *install
@@ -55,6 +59,8 @@ jobs:
         run: pnpm check:contracts
       - name: Check structure
         run: pnpm check:structure
+      - name: Check baseline direction
+        run: pnpm check:baseline-direction
       - name: Check test budget
         run: pnpm check:test-budget
 
