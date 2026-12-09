@@ -21,7 +21,7 @@ import {
 import {
   formatDayLabel, isConceptCandidate, openLink, todayParams, type ActivityRef, type ActiveRoom, type CompanionCitation, type Duration,
   type RuleAction, type ScheduledEntry, type StoredRule, type TodayCandidate,
-  type TodayMode, type TodayPlanV2, type TodaySurfaceProps,
+  type TodayFirstWeekArc, type TodayMode, type TodayPlanV2, type TodaySurfaceProps,
 } from './today-types';
 import { TodayCoPilotPanel } from './TodayCoPilotPanel';
 import {
@@ -94,6 +94,54 @@ function describeConceptIssueError(failure: unknown): string {
   if (failure.status === 409) return '题目或授权刚刚发生变化，组题未完成。请重试。';
   if (failure.status === 403 || failure.status === 404) return '这个概念或关联题目当前无法读取。若已恢复授权，可以重试。';
   return '暂时无法组题，请稍后重试。';
+}
+
+function FirstWeekArcNotes({
+  arc, locked, offline, focusCandidateId, onKeepDefaultRhythm, onNavigate,
+}: {
+  readonly arc: Extract<TodayFirstWeekArc, { state: 'active' }>;
+  readonly locked: boolean;
+  readonly offline: boolean;
+  readonly focusCandidateId?: string | undefined;
+  readonly onKeepDefaultRhythm: () => void;
+  readonly onNavigate?: ((href: string) => void) | undefined;
+}) {
+  const day2Shown = Boolean(
+    arc.day2 && focusCandidateId !== undefined &&
+    (arc.day2.targetCandidateIds.length === 0 || arc.day2.targetCandidateIds.includes(focusCandidateId)),
+  );
+  if (!day2Shown && !arc.day4 && !arc.day7) return null;
+  return (
+    <section className="tv2-first-week" aria-label="首周记忆线索">
+      {day2Shown && arc.day2 && (
+        <p className="tv2-first-week-line" data-testid="first-week-day2-reason">{arc.day2.reasonLine}</p>
+      )}
+      {arc.day4 && (
+        <p className="tv2-first-week-line" data-testid="first-week-day4-rhythm">
+          {arc.day4.summaryLine}{' '}
+          <Button variant="text" size="sm" disabled={locked || offline} onClick={onKeepDefaultRhythm}>先按常规来</Button>
+        </p>
+      )}
+      {arc.day7 && (
+        <p className="tv2-first-week-line tv2-first-week-mirror" data-testid="first-week-day7-mirror">
+          {arc.day7.lines[0]}；{arc.day7.lines[1]}
+          {arc.day7.href && (
+            <>
+              {' · '}
+              <a
+                href={arc.day7.href}
+                onClick={e => {
+                  if (!onNavigate) return;
+                  e.preventDefault();
+                  onNavigate(arc.day7!.href!);
+                }}
+              >原迹回看</a>
+            </>
+          )}
+        </p>
+      )}
+    </section>
+  );
 }
 
 function QuietStatusCard({
@@ -256,6 +304,15 @@ export function TodaySurface({
             onUndo: () => applyRule(null, created),
           });
         }
+        if (data?.kind === 'first_week_dismiss' && saved?.id && typeof saved.rev === 'number') {
+          const created: StoredRule = { id: saved.id, rev: saved.rev, data };
+          showUndoToast({
+            phase: 'success',
+            message: '好，今天就按你原来的节奏来',
+            undoLabel: '撤回',
+            onUndo: () => applyRule(null, created),
+          });
+        }
       } catch (failure) {
         if (failure instanceof ApiError && failure.status === 409 && failure.code === 'deletion_watermark_stale') {
           void synchronizeDeletion().catch(() => {});
@@ -310,6 +367,7 @@ export function TodaySurface({
   const navigateTo = (href: string) => navigateHref(href, onNavigate);
   const restToday = () => applyRule({ kind: 'rest', date: plan.day });
   const clearRule = (rule: StoredRule) => applyRule(null, rule);
+  const dismissFirstWeekRhythm = () => applyRule({ kind: 'first_week_dismiss', item: 'rhythm' } as ExtendedRulePayload);
 
   function toggleRoamMode() {
     if (!plan || locked) return;
@@ -565,6 +623,14 @@ export function TodaySurface({
           {...(plan.steadyStateNote ? { steadyStateNote: plan.steadyStateNote } : {})}
         />
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
+        {activeDay && plan.firstWeekArc?.state === 'active' && (
+          <FirstWeekArcNotes
+            arc={plan.firstWeekArc} locked={locked} offline={offline}
+            focusCandidateId={focusKind === 'task' ? openEntries[0]?.candidate.id : undefined}
+            onKeepDefaultRhythm={() => dismissFirstWeekRhythm()}
+            onNavigate={onNavigate}
+          />
+        )}
         {plan.paused ? (
           <QuietStatusCard
             ariaLabel="安心暂停中" title="现在可以放心缓一缓"
