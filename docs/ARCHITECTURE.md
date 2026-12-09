@@ -214,7 +214,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标：
+所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（唯一一次：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)，还款义务见 `MAN-167`）；任何 PR 不得夹带 `recalibrate baselines` 手改基线。下文「长期目标」为愿景值，**不是**当前上限的依据：
 
 - **默认硬顶与长期目标**：
   - `kernel/`、单个 `modules/*`、单个 `executors/*`：硬顶 15,000 行（受 `lineBudgets` 棘轮约束；`modules/content` 目标 ≤ 6,000 行）。
