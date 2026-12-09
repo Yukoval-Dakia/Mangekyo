@@ -31,8 +31,12 @@ import { buildForegroundDigest } from '../../../modules/activity/foreground-dige
 import { averageSpeed, ridingLesson } from '../../../modules/activity/starter.ts';
 import { studyRecord, studyTurn, studyTurnForRouting } from '../../../modules/activity/values.ts';
 import { readCarePause } from '../../../modules/companion/care-pause.ts';
+import {
+  companionPersonaType, effectiveCompanionPersona, isTemporaryFullSupportActive, normalizeCompanionPersona,
+} from '../../../modules/companion/persona.ts';
 import { turnClaimWitness } from '../../../modules/companion/claim.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
+import { isHypothesisBoundaryQuestion } from '../../../modules/learner/curiosity-isolation.ts';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';
@@ -50,6 +54,7 @@ import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiv
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '../core/studio-reads.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
+import { resolvePacingDecision, type DialoguePacingInput } from '../../../modules/companion/learner-context-assembler.ts';
 import {
   companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent, teachingResultAuthority,
 } from '../knowledge/source-read.ts';
@@ -62,8 +67,8 @@ import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type Studio
 import { openLearningTools } from './learning-tools.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
-import { teachingMemoryBasis } from './memory-overview.ts';
-import { caseId, clearEphemeralScratchDraft, peekEphemeralScratchDraft, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle } from './sessions.ts';
+import { openClaimFact, teachingMemoryBasis } from './memory-overview.ts';
+import { caseId, clearEphemeralScratchDraft, peekEphemeralScratchDraft, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle, type EphemeralScratchDraft } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
 
@@ -81,6 +86,7 @@ export type TeachingCraftHostInput = {
   readonly carePauseId: string; readonly classroomId: string; readonly historyLength: number;
   readonly hasCurrentObject: boolean; readonly hasContextMaterial: boolean;
   readonly hasJitRefusal: boolean; readonly hasJitEvidence: boolean;
+  readonly pacing?: DialoguePacingInput | undefined;
 };
 export type TeachingCraftHostSignals = {
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
@@ -90,6 +96,7 @@ export type TeachingCraftHostSignals = {
   readonly hasCompetingModel?: boolean | undefined; readonly conceptualSurgery?: ConceptualSurgeryInput | undefined;
   readonly hasMisconception?: boolean | undefined; readonly hasOldMistake?: boolean | undefined;
   readonly hasBridgeEvidence?: boolean | undefined; readonly wantsExamSpecIntel?: boolean | undefined;
+  readonly dialoguePacing?: 'leave_space' | 'stop_grilling_anchor' | 'gentle_probe' | 'free_coexplore' | undefined;
 };
 
 const unavailableNames = new Set(['FactNotFoundError', 'FactReadDeniedError', 'FactRevisionNotFoundError']);
@@ -240,6 +247,7 @@ export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraf
   ]);
   const coldStart =
     input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence && noHistory;
+  const pacing = input.pacing && !input.classroom ? resolvePacingDecision(input.pacing) : undefined;
   return {
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
@@ -248,11 +256,47 @@ export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraf
     coldStartEmpty: coldStart, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
     ...(studyMethodTemplate ? { studyMethodTemplate } : {}),
     ...evidence,
+    ...(pacing && pacing.mode !== 'gentle_probe' && pacing.mode !== 'leave_space' ? { dialoguePacing: pacing.mode } : {}),
   };
 }
 
 export const hasTeachingModelEffectHost = async (tx: ReadTransaction, slotKey: string) =>
   (await listEffectLabels(tx, 'session', slotKey)).has('teaching-model');
+
+const FRUSTRATION_CUES = ['算了', '好烦', '看不懂', '不想猜了', '脑子转不动了'] as const;
+/** Resolves the scalar-only pacing inputs for this turn; never reads draft text, only counts, booleans and the matched cue. */
+export function resolveTurnPacingInput(input: {
+  readonly answer: string; readonly scratch: EphemeralScratchDraft | undefined; readonly carePaused: boolean; readonly temporaryFullSupport: boolean;
+}): DialoguePacingInput {
+  const short = input.answer.replace(/\p{Cf}/gu, '').trim();
+  const scratch = input.scratch;
+  const frustrationCue = short.length <= 40 ? FRUSTRATION_CUES.find(cue => short.includes(cue)) : undefined;
+  return {
+    autonomyDecision: { safetyFallbackReason: input.carePaused ? 'care_paused' : null, overriddenByLearner: input.temporaryFullSupport },
+    microSignals: {
+      ...(scratch?.isScratching ? { isScratching: true } : {}),
+      ...(scratch?.draftRevisionCount ? { draftRevisionCount: scratch.draftRevisionCount } : {}),
+      ...(scratch?.thinkingPauseMs ? { thinkingPauseMs: scratch.thinkingPauseMs } : {}),
+      ...(frustrationCue ? { frustrationCue } : {}),
+    },
+    isCuriosityBoundary: isHypothesisBoundaryQuestion(short),
+  };
+}
+
+/** Host-side pacing for one companion turn: care-pause guard + the learner's 「今天累了」 window + scalar micro signals. */
+async function resolveCompanionPacing(tx: ReadTransaction, submission: Submission, slotKey: string, carePause?: CarePausePort): Promise<DialoguePacingInput> {
+  const [carePaused, personaFact] = await Promise.all([
+    carePause?.paused ? carePause.paused(tx) : readCarePause(storageRead(tx), factId(stableId('care-pause', studioLearner))).then(p => p.active),
+    openClaimFact(tx, factId(stableId('companion-persona', studioLearner)), 'storage').catch(() => undefined),
+  ]);
+  const persona = effectiveCompanionPersona(
+    normalizeCompanionPersona(personaFact?.type === companionPersonaType ? personaFact.value : undefined), new Date().toISOString(),
+  );
+  return resolveTurnPacingInput({
+    answer: submission.answer ?? '', scratch: peekEphemeralScratchDraft(slotKey), carePaused,
+    temporaryFullSupport: isTemporaryFullSupportActive(persona, new Date().toISOString()),
+  });
+}
 
 const failTeaching = (
   db: Db,
@@ -549,8 +593,8 @@ export async function teach(
             return learningMemory;
           },
           assembleContext: async () => {
-            const assembled = await host.snapshot(tx =>
-              createLearnerContextAssembler(tx).assemble({
+            const assembled = await host.snapshot(async tx =>
+              createLearnerContextAssembler(tx, await resolveCompanionPacing(tx, submission, slotKey, carePause)).assemble({
                 surface: submission.classroom
                   ? submission.classroom.mode === 'start' ? 'classroom_start' : submission.classroom.mode === 'adjust' ? 'classroom_adjust' : 'classroom_advance'
                   : 'copilot',
@@ -562,7 +606,7 @@ export async function teach(
               }),
             );
             const scratch = peekEphemeralScratchDraft(slotKey);
-            if (!scratch || submission.classroom) return assembled;
+            if (!scratch || scratch.strokeCount === 0 || submission.classroom) return assembled;
             const scope = [
               `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
               ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
@@ -576,12 +620,13 @@ export async function teach(
               }],
             };
           },
-          loadTeachingCraft: context =>
-            host.snapshot(tx =>
+          loadTeachingCraft: async context =>
+            host.snapshot(async tx =>
               loadTeachingCraft(tx, {
                 ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom), carePause,
                 carePauseId: factId(stableId('care-pause', studioLearner)),
                 classroomId: factId(stableId('classroom', submission.sessionId)),
+                pacing: await resolveCompanionPacing(tx, submission, slotKey, carePause),
                 referenceIds: [
                   ...new Set(
                     [

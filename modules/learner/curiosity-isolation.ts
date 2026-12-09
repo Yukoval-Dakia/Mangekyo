@@ -61,6 +61,16 @@ export function filterOutCuriosityFacts<T extends { readonly type?: string; read
   return facts.filter(fact => !isCuriosityIsolated(fact));
 }
 
+const HYPOTHESIS_PATTERNS: readonly RegExp[] = [
+  /如果.{0,24}(?:会怎样|会怎么样|会成立|还会|还成立|怎么办|会发生)/,
+  /(?:要是|假如|假设|设想|假设说).{0,24}(?:呢|会|那)/,
+  /(?:边界|极限|极端|临界|特例|反例)(?:情况|条件|的时候|时|下|处)?/,
+  /(?:会不会|是不是|能不能|可不可能|有没有可能|还(?:会|能)).{0,16}(?:推翻|矛盾|不成立|失败|反例|平衡|成立|守恒|为零|相等)/,
+  /为什么.{0,16}(?:不能|不行|必须是|非.{0,4}不可)/,
+];
+/** True when a submitted question proposes a conjecture or probes an edge case: the learner crossed into the curiosity boundary. */
+export const isHypothesisBoundaryQuestion = (question: string): boolean => HYPOTHESIS_PATTERNS.some(re => re.test(question));
+
 export function assertCuriosityWildernessPure(entry: unknown): CuriosityNote {
   const raw = record(entry);
   for (const field of FORBIDDEN_UTILITARIAN_FIELDS) {

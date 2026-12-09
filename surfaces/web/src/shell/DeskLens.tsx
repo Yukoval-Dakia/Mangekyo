@@ -21,6 +21,7 @@ import {
 import { DialogHost, EmbeddedDialogContext } from '../ui/DialogHost';
 import { materialPath, type ChatLink, type Material, type Resource } from '../workspace';
 import type { CompanionCitationPayload, ReferenceRequest } from './AppShell';
+import { deriveLocalPacing, LEAVE_SPACE_HINT, pacingWire, useLeaveSpaceGate, type PacingWire } from './dialogue-pacing';
 import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, ThreadTurn } from './CompanionThreadParts';
 import {
   clearPendingCompanionBacktrace, clearPendingScratchAsk, consumePendingCompanionBacktrace, consumePendingScratchAsk,
@@ -304,7 +305,7 @@ export function CompanionCorePane({
     const text = (value.trim() || activeScratch.userBubble).slice(0, 4000);
     setScratchUi(prev => ({ ...prev, sending: true, error: '' }));
     try {
-      const extra = { currentObject, scratchDraft: scratchDraftWire(activeScratch) };
+      const extra = { currentObject, scratchDraft: { ...scratchDraftWire(activeScratch), ...(pacingBody ?? {}) } };
       if (sessionId && session?.currentTurnId) {
         await postTurn(`${sessionPath(sessionId)}/answers`, { ...extra, parentId: session.currentTurnId, answer: text });
         chat.reload();
@@ -325,14 +326,14 @@ export function CompanionCorePane({
     const effectiveRecord = isTurnOnly ? undefined : (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     let ok = false;
     if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord);
-    else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route);
+    else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, pacingBody);
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
       const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
-      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, pacingBody);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      ok = await chat.start(composedPayload, att, permitted, route, effectiveRecord, allowBg);
+      ok = await chat.start(composedPayload, att, permitted, route, effectiveRecord, allowBg, pacingBody);
     }
     if (ok) {
       bridgeStatesRef.current = {};
@@ -363,6 +364,8 @@ export function CompanionCorePane({
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
   const activeEdit = (text: string) => (canSteer ? setSteer(prev => ({ ...prev, draft: text.slice(0, 4000) })) : editText(text));
+  const leaveSpaceSignals = useLeaveSpaceGate(activeValue, Boolean(scratchAsk));
+  const pacingBody: PacingWire | undefined = deriveLocalPacing(leaveSpaceSignals) === 'leave_space' ? pacingWire(leaveSpaceSignals) : undefined;
   const stopBtn = <Button type="button" variant="danger" size={isPage && !canSteer ? undefined : 'sm'} disabled={chat.cancelling} onClick={() => void chat.cancel()}>{chat.cancelling ? '正在停止…' : '停止生成'}</Button>;
   const steerDisabled = steer.sending || !steer.draft.trim() || steer.draft.length > 4000;
   const steerBtn = <SmBtn type="submit" v="filled" title="中途插话转向（⌘ / Ctrl + Enter）" trailingIcon={<Icon name="send" />} disabled={steerDisabled}>{steer.sending ? '发送中…' : '插话'}</SmBtn>;
@@ -479,6 +482,9 @@ export function CompanionCorePane({
         placeholder={canSteer ? '同伴正在生成中，输入补充或新方向按发送可实时转向…' : !route ? '配置模型后即可直接在这里提问'
           : pickedItems.length > 0 ? '补充你想追问的问题（可留空直接发送已选学习项）…' : teaching ? '用自己的话解释原理或方法…' : isPage ? '写给学习同伴…' : '写下卡住的那一步…'}
         onChange={e => activeEdit(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }} />
+      {pacingBody && activeValue.trim() && (
+        <p className="companion-leave-space-hint" role="status" aria-live="polite">{LEAVE_SPACE_HINT}</p>
+      )}
       <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)} disabled={inputLocked} send={sendControl} />
     </form>
   );

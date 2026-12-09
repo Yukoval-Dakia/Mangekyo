@@ -1,5 +1,8 @@
 import { commandId, factId, type Db } from '../../../kernel/src/host-api.ts';
-import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand } from '../../../modules/companion/persona.ts';
+import {
+  companionPersonaType, effectiveCompanionPersona, formatPersonaPrompt, isTemporaryFullSupportActive, normalizeCompanionPersona,
+  parseCompanionPersona, savePersonaCommand, withTemporaryFullSupport,
+} from '../../../modules/companion/persona.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
@@ -48,15 +51,25 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     const readPersona = () => studioHost(db).snapshot(async tx => {
       const fact = await openClaimFact(tx, personaId, 'storage');
       const row = fact?.type === companionPersonaType ? fact : undefined;
-      const persona = normalizeCompanionPersona(row?.value);
-      return { persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。' };
+      const persona = effectiveCompanionPersona(normalizeCompanionPersona(row?.value), new Date().toISOString());
+      return {
+        persona, revision: row?.ref.rev ?? 0, promptPreview: formatPersonaPrompt(persona), redlineNote: '仅调表达，不改防剧透与安全红线。',
+        temporaryFullSupportActive: isTemporaryFullSupportActive(persona, new Date().toISOString()),
+      };
     });
     get('/api/me/persona', readPersona);
     put('/api/me/persona', async input => {
-      let data: ReturnType<typeof parseCompanionPersona>;
-      try { data = parseCompanionPersona(input.persona ?? input); }
-      catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
       const current = await readPersona();
+      const raw = input.persona ?? input;
+      const rec = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+      let data: ReturnType<typeof parseCompanionPersona>;
+      try {
+        data = parseCompanionPersona(
+          typeof input.temporaryFullSupport === 'boolean'
+            ? withTemporaryFullSupport(current.persona, input.temporaryFullSupport, new Date().toISOString())
+            : rec,
+        );
+      } catch (err) { throw new RequestError(400, err instanceof Error ? err.message : '同伴人格格式无效。'); }
       const handle = studioHost(db).boundHandler([await studioModule('companion')], createStudioCommandHooks());
       await handle({
         purpose: 'storage', type: savePersonaCommand,

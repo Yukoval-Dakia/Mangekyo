@@ -23,17 +23,27 @@ function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
+const personaState: { persona: Record<string, unknown>; temporaryFullSupportActive: boolean; puts: Record<string, unknown>[] } = {
+  persona: { addressAs: '你' }, temporaryFullSupportActive: false, puts: [],
+};
+
 beforeAll(() => {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.includes('/api/me/persona')) {
-      return new Response(
-        JSON.stringify({
-          persona: { addressAs: '你', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' },
-          promptPreview: '称呼:你|温和/适中/引导(内部语法)',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if ((init?.method ?? 'GET') === 'PUT') {
+        const sent = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        personaState.puts.push(sent);
+        if (typeof sent.temporaryFullSupport === 'boolean') {
+          personaState.persona = { ...personaState.persona, ...(sent.temporaryFullSupport ? { temporaryFullSupportUntil: new Date(Date.now() + 86_400_000).toISOString() } : { temporaryFullSupportUntil: undefined }) };
+          personaState.temporaryFullSupportActive = sent.temporaryFullSupport;
+        } else {
+          personaState.persona = { ...personaState.persona, ...sent };
+        }
+        return json({ ok: true, persona: personaState.persona, temporaryFullSupportActive: personaState.temporaryFullSupportActive });
+      }
+      return json({ persona: personaState.persona, temporaryFullSupportActive: personaState.temporaryFullSupportActive });
     }
     return new Response(JSON.stringify({ error: 'unavailable in test' }), {
       status: 503, headers: { 'Content-Type': 'application/json' },
@@ -69,8 +79,8 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
   it('偏好与隐私：同伴风格人话化展示，无原始管道语法，研发工具与硬编码卡片默认隐藏', async () => {
     const view = await mountComponent(meSurface('privacy'));
     const text = view.container.textContent ?? '';
-    expect(text).toContain('同伴表达风格');
-    expect(text).toContain('温暖平等');
+    expect(text).toContain('同伴怎么陪你');
+    expect(text).toContain('自然拿捏');
     expect(text).not.toContain('称呼:你|');
     expect(text).not.toContain('|温和');
     expect(text).not.toContain('双模型同上下文试驾');
@@ -81,24 +91,70 @@ describe('MeSurface 三栏信息架构（MAN-80）', () => {
     await view.unmount();
   });
 
-  it('personaSummaryText 用自然中文描述，不含任何管道拼接语法', () => {
-    const summary = personaSummaryText({ addressAs: '小林', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' });
-    expect(summary).toContain('「小林」');
-    expect(summary).toContain('温暖平等');
-    expect(summary).toContain('阶梯渐进');
-    expect(summary).not.toContain('|');
+  it('MAN-146：同伴卡零 <select>、零 localStorage 键，只剩称呼与两个无表单控件', async () => {
+    window.localStorage.removeItem('mangekyo.autonomyOverride');
+    personaState.persona = { addressAs: '你' };
+    personaState.temporaryFullSupportActive = false;
+    personaState.puts = [];
+    const view = await mountComponent(meSurface('privacy'));
+    expect(view.container.querySelectorAll('select')).toHaveLength(0);
+    expect(view.container.querySelectorAll('input[type="range"]')).toHaveLength(0);
+    expect(view.container.textContent).not.toContain('语气');
+    expect(view.container.textContent).not.toContain('严格度');
+    expect(view.container.textContent).not.toContain('提示节奏');
+    expect(view.container.textContent).not.toContain('温暖平等');
+    expect(view.container.querySelectorAll('input')).toHaveLength(1);
+    expect(window.localStorage.getItem('mangekyo.autonomyOverride')).toBeNull();
+    expect(Object.keys(window.localStorage).some(key => key.includes('autonomyOverride'))).toBe(false);
+    await view.unmount();
   });
 
-  it('支持零表单即时切换「需要完整帮助 / 恢复自动放手」', async () => {
+  it('personaSummaryText 用自然中文描述，不含任何管道拼接语法', () => {
+    const summary = personaSummaryText({ addressAs: '小林' });
+    expect(summary).toContain('「小林」');
+    expect(summary).toContain('自然调节');
+    expect(summary).not.toContain('|');
+    expect(personaSummaryText({ addressAs: '小林', tone: 'warm' })).toContain('改为自己拿捏分寸');
+    expect(personaSummaryText({ addressAs: '小林', tone: 'warm' })).not.toContain('|');
+  });
+
+  it('「今天累了，多托我一点」服务端持久化，可一键回到平常节奏；零 localStorage 写入', async () => {
     window.localStorage.removeItem('mangekyo.autonomyOverride');
+    personaState.persona = { addressAs: '你' };
+    personaState.temporaryFullSupportActive = false;
+    personaState.puts = [];
     const view = await mountComponent(meSurface('privacy'));
-    const btn = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('需要完整帮助'));
-    expect(btn).toBeTruthy();
-    await clickElement(btn!);
-    expect(view.container.textContent).toContain('恢复自动放手');
-    expect(window.localStorage.getItem('mangekyo.autonomyOverride')).toBe('full_support');
+    const on = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('今天累了，多托我一点'));
+    expect(on).toBeTruthy();
+    await clickElement(on!);
+    expect(personaState.puts).toEqual([{ temporaryFullSupport: true }]);
+    expect(personaState.persona.temporaryFullSupportUntil).toBeTruthy();
+    expect(Date.parse(String(personaState.persona.temporaryFullSupportUntil)) - Date.now()).toBeGreaterThan(23 * 3600_000);
+    expect(view.container.textContent).toContain('回到平常节奏');
+    expect(view.container.textContent).toContain('24 小时');
+    expect(window.localStorage.getItem('mangekyo.autonomyOverride')).toBeNull();
+    const off = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('回到平常节奏'));
+    expect(off).toBeTruthy();
+    await clickElement(off!);
+    expect(personaState.puts).toEqual([{ temporaryFullSupport: true }, { temporaryFullSupport: false }]);
+    expect(personaState.persona.temporaryFullSupportUntil).toBeUndefined();
+    expect(view.container.textContent).toContain('今天累了，多托我一点');
     await view.unmount();
-    window.localStorage.removeItem('mangekyo.autonomyOverride');
+  });
+
+  it('旧风格字段存在时给出「不对？恢复自然基线」轻撤销，走同一服务端写入口', async () => {
+    personaState.persona = { addressAs: '小林', tone: 'warm', strictness: 'balanced', hintPacing: 'gradual' };
+    personaState.temporaryFullSupportActive = false;
+    personaState.puts = [];
+    const view = await mountComponent(meSurface('privacy'));
+    expect(view.container.querySelectorAll('select')).toHaveLength(0);
+    const restore = [...view.container.querySelectorAll('button')].find(b => b.textContent?.includes('不对？恢复自然基线'));
+    expect(restore).toBeTruthy();
+    await clickElement(restore!);
+    expect(personaState.puts).toEqual([{ addressAs: '小林' }]);
+    expect(view.container.textContent).toContain('已恢复自然基线');
+    await view.unmount();
+    personaState.persona = { addressAs: '你' };
   });
 
   it('后台整理 Disclosure 可交互展开，含保留期与频率控制', async () => {

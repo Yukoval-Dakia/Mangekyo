@@ -25,6 +25,7 @@
     "./views/workbook-appeal-grade": "./views/workbook-appeal-grade.ts",
     "./views/vocab-encounter": "./views/vocab-encounter.ts",
     "./views/model-competition-engine": "./views/model-competition-engine.ts",
-    "./views/authoring-basis": "./views/authoring-basis.ts"
+    "./views/authoring-basis": "./views/authoring-basis.ts",
+    "./views/dialogue-pacing": "./views/dialogue-pacing.ts"
   }
 }

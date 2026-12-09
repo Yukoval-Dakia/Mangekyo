@@ -8,6 +8,15 @@ import { evaluatePlaybookEffectiveness } from './playbook-effectiveness.ts';
 import type { InterventionPair } from '../../../../modules/learner/intervention-lift.ts';
 import { ref as assessmentRef } from '../../../../modules/learner/test/facts.ts';
 import { firstTurnJitMessages } from '../../first-turn-jit.ts';
+import { deriveDialoguePacingMode } from '../../../../modules/learner/autonomy-fading.ts';
+import { isHypothesisBoundaryQuestion } from '../../../../modules/learner/curiosity-isolation.ts';
+import { applySurfaceMask } from '../../../../modules/companion/learner-context-assembler.ts';
+import {
+  effectiveCompanionPersona, formatPersonaPrompt, isTemporaryFullSupportActive, parseCompanionPersona, PERSONA_REDLINE_SUFFIX,
+  withTemporaryFullSupport,
+} from '../../../../modules/companion/persona.ts';
+import { resolveTurnPacingInput } from '../../../../runtime/host/companion/teach.ts';
+import { composeCompanionDynamicPrompt, selectTeachingSkills } from '../../teaching-skills.ts';
 import type { GoldenScenario } from '../../golden-regression.ts';
 import { command, following, ref, withGoldenBus } from './bus.ts';
 import { tokenBaseline } from './token-baseline.ts';
@@ -243,4 +252,78 @@ export const scoutScenarios = [
     assert.equal(selectUndoReview([...undoTraces, ...anotherSkill], new Map([['review', now]]), now)?.skillId, 'worksheet');
   }),
   scout('only independent variant and transfer Lift verify', {}, { kind: 'noop' }, verifyLift),
+  {
+    name: 'frustrated learner stops grilling and gets an intuitive anchor',
+    group: 'scout',
+    async run() {
+      const calm = { safetyFallbackReason: null, overriddenByLearner: false };
+      const neutral = deriveDialoguePacingMode(calm, {}, false);
+      assert.equal(neutral.mode, 'gentle_probe');
+      for (const cue of ['算了', '好烦', '看不懂', '不想猜了', '脑子转不动了']) {
+        const decision = deriveDialoguePacingMode(calm, { frustrationCue: cue }, false);
+        assert.equal(decision.mode, 'stop_grilling_anchor');
+        assert.equal(decision.muteThisTurn, false);
+        assert.ok(decision.pacingDirective.includes('停追问'));
+        const selection = selectTeachingSkills({ dialoguePacing: decision.mode, question: '这题算了，太绕了' });
+        assert.equal(selection.primary?.id, 'master-teacher-craft');
+        assert.ok(selection.mode === 'balanced' || selection.mode === 'navigator');
+        const prompt = composeCompanionDynamicPrompt({ signals: { dialoguePacing: decision.mode, question: '这题算了，太绕了' } });
+        assert.ok(prompt.includes('熔断苏格拉底追问'));
+        assert.ok(prompt.includes('直观锚点'));
+        assert.ok(prompt.includes('不直接给完整解法或最终答案'));
+        assert.ok(prompt.includes('先用半句'));
+        assert.ok(!prompt.includes('第三拍 +1 邻域'));
+      }
+      const stuck = deriveDialoguePacingMode(calm, { sameProblemStuckRounds: 2 }, false);
+      assert.equal(stuck.mode, 'stop_grilling_anchor');
+      assert.equal(selectTeachingSkills({ dialoguePacing: stuck.mode }).primary?.id, 'master-teacher-craft');
+      const exam = deriveDialoguePacingMode({ safetyFallbackReason: 'pre_exam_48h', overriddenByLearner: false }, {}, false);
+      assert.equal(exam.mode, 'stop_grilling_anchor');
+      const night = deriveDialoguePacingMode({ safetyFallbackReason: 'tired_night', overriddenByLearner: false }, {}, false);
+      assert.equal(night.mode, 'stop_grilling_anchor');
+      const paused = deriveDialoguePacingMode({ safetyFallbackReason: 'care_paused', overriddenByLearner: false }, {}, false);
+      assert.equal(paused.mode, 'stop_grilling_anchor');
+      const writing = deriveDialoguePacingMode(calm, { isScratching: true }, false);
+      assert.equal(writing.mode, 'leave_space');
+      assert.equal(writing.muteThisTurn, true);
+      const curious = deriveDialoguePacingMode(calm, {}, true);
+      assert.equal(curious.mode, 'free_coexplore');
+      assert.equal(isHypothesisBoundaryQuestion('如果摩擦力不存在，这里还会平衡吗？'), true);
+      const scratch = resolveTurnPacingInput({ answer: '这题算了，太绕了', scratch: undefined, carePaused: false, temporaryFullSupport: false });
+      assert.equal(scratch.microSignals?.frustrationCue, '算了');
+      assert.equal(scratch.autonomyDecision.safetyFallbackReason, null);
+      const wired = resolveTurnPacingInput({
+        answer: '看看我写的这一段', carePaused: false, temporaryFullSupport: false,
+        scratch: { cropMode: 'ink', route: '/papers/01H7V6BFD3E5ABF8T0YV4NPRJQ', title: '草稿', strokeCount: 3, draftRevisionCount: 6, thinkingPauseMs: 4000, isScratching: true, expiresAt: Date.now() + 60_000 },
+      });
+      assert.equal(wired.microSignals?.draftRevisionCount, 6);
+      assert.equal(wired.microSignals?.thinkingPauseMs, 4000);
+      assert.equal(wired.microSignals?.isScratching, true);
+      assert.equal(deriveDialoguePacingMode(wired.autonomyDecision, wired.microSignals, wired.isCuriosityBoundary).mode, 'leave_space');
+      const tired = withTemporaryFullSupport(parseCompanionPersona({ addressAs: '你' }), true, '2026-12-09T21:00:00.000Z');
+      assert.equal(isTemporaryFullSupportActive(tired, '2026-12-10T20:59:59.999Z'), true);
+      assert.equal(isTemporaryFullSupportActive(tired, '2026-12-10T21:00:00.000Z'), false);
+      assert.deepEqual(effectiveCompanionPersona(tired, '2026-12-10T21:00:01.000Z'), { addressAs: '你' });
+      assert.equal(withTemporaryFullSupport(tired, false, '2026-12-09T21:00:00.000Z').temporaryFullSupportUntil, undefined);
+      const personaLine = formatPersonaPrompt({ addressAs: '你' });
+      const assembled = applySurfaceMask('copilot', 'standard', [{
+        blockId: 'B1', provenance: 'learner_declared', text: personaLine, sourceLabel: '同伴人格', conclusionTier: 'explicit',
+      }], { heldFactIds: new Set(), pacing: { autonomyDecision: calm, microSignals: { frustrationCue: '算了' } } });
+      const b1 = assembled.blocks.find(b => b.id === 'B1');
+      assert.ok(b1?.renderedText.includes('|节拍:停追问'));
+      assert.ok(b1?.renderedText.endsWith(PERSONA_REDLINE_SUFFIX));
+      assert.equal(assembled.omissions.some(o => o.blockId === 'B1' && o.cause === 'budget'), false);
+      const blind = applySurfaceMask('blind_rehearsal', 'standard', [{
+        blockId: 'B1', provenance: 'learner_declared', text: personaLine, sourceLabel: '同伴人格', conclusionTier: 'explicit',
+      }], { heldFactIds: new Set(), pacing: { autonomyDecision: calm, microSignals: { frustrationCue: '算了' } } });
+      assert.equal(blind.blocks.some(b => b.id === 'B1'), false);
+      return { tokens: {
+        pacing: {
+          actual: estimateScoutTokens([neutral.mode, stuck.mode, curious.mode, writing.mode, wired.microSignals, b1?.renderedText].join('|')),
+          baseline: tokenBaseline('frustrated learner stops grilling and gets an intuitive anchor'), ceiling: 1200,
+        },
+        jit: { actual: measureJit(), baseline: tokenBaseline('first-turn JIT'), ceiling: 800 },
+      } };
+    },
+  },
 ] satisfies readonly GoldenScenario[];
