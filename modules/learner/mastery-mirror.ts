@@ -1,4 +1,4 @@
-import { DAY_MS } from './views/mastery.ts';
+import { DAY_MS, sanitizeQuietTone } from './views/mastery.ts';
 
 export type MirrorPastWitness = {
   readonly workRefId: string;
@@ -33,19 +33,7 @@ export type MasteryMirrorResult =
   | { readonly status: 'cooldown'; readonly nextEligibleAt: string; readonly remainingDays: number }
   | { readonly status: 'no_eligible_pair'; readonly reason: 'missing_witness' | 'gap_too_short' | 'not_unprompted' };
 
-const HYPE_RE = /(?:太棒了|真厉害|恭喜你?|加油|绝了|太强了|了不起|冲鸭|你真棒|超级棒|awesome|congrats|congratulations|great job|amazing|keep it up|well done|you nailed it)/giu;
-const EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌🎊]/gu;
-
-function sanitizeText(input: string): string {
-  return input
-    .replace(EMOJI_RE, '')
-    .replace(HYPE_RE, '')
-    .replace(/[!！]+/g, '。')
-    .replace(/。{2,}/g, '。')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/^[\s，,。、:：]+/, '')
-    .trim();
-}
+const sanitizeText = sanitizeQuietTone;
 
 export function projectQuietMasteryMirror(input: {
   readonly pastWitnesses: readonly MirrorPastWitness[];

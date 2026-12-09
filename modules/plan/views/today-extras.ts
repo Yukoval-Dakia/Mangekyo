@@ -18,6 +18,7 @@ import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from '../t
 import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
 import { dayDistance, localDay } from '../validation.ts';
 import { parseMicroDrillStudyRecord } from './micro-drill.ts';
+import type { FirstWeekTraceEvent } from './first-week-arc.ts';
 
 export { tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
 export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
@@ -288,6 +289,75 @@ export function applyMicroFilter<
         (view.campaignState.phase !== 'decompress' || !isHeavyForDecompress(item)),
     ),
   ];
+}
+
+const asRecLoose = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const strLoose = (v: unknown, max = 240): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const t = v.replace(/\s+/g, ' ').trim();
+  return t ? t.slice(0, max) : undefined;
+};
+
+/** Collect first-week usage trace events from one already-authorized fact (pure, zero DB/LLM). */
+export function collectFirstWeekTrace(
+  target: FirstWeekTraceEvent[],
+  fact: { readonly type: string; readonly value: unknown; readonly purpose?: readonly string[] },
+): void {
+  const teachingVisible = !fact.purpose || fact.purpose.includes('teaching') || fact.purpose.includes('all');
+  const base = { teachingVisible };
+  const value = asRecLoose(fact.value);
+  if (fact.type === 'learner.cognitiveRebuttal') {
+    const kind = strLoose(value.kind, 40);
+    if (kind !== 'lucky_guess' && kind !== 'execution_slip' && kind !== 'feel_shaky' && kind !== 'feel_solid_verify') return;
+    const at = strLoose(value.declaredAt, 64);
+    if (!at) return;
+    const conceptId = strLoose(value.conceptId, 128);
+    target.push({
+      at,
+      kind: kind === 'feel_solid_verify' ? 'correct' : 'struggle',
+      ...(conceptId ? { conceptId } : {}),
+      label: strLoose(value.note, 48) ?? conceptId ?? '这个知识点',
+      durationMin: 8,
+      ...base,
+    });
+    return;
+  }
+  if (fact.type === 'activity.studyRecord') {
+    const text = strLoose(value.text, 4000) ?? '';
+    const micro = parseMicroDrillStudyRecord(text);
+    if (micro) {
+      const at = micro.recordedAt ?? strLoose(value.submittedAt, 64) ?? `${micro.day}T12:00:00.000Z`;
+      const microLabel = strLoose(value.title, 48) ?? strLoose(micro.taskId.replace(/^drip:|^personal:/, '').replace(/[:\-_]+/g, ' '), 48);
+      target.push({
+        at,
+        kind: micro.outcome === 'incorrect' ? 'struggle' : micro.outcome === 'correct' ? 'correct' : 'session',
+        ...(micro.conceptId ? { conceptId: micro.conceptId } : {}),
+        ...(microLabel ? { label: microLabel } : {}),
+        durationMin: 3,
+        href: `/materials/records/${encodeURIComponent(micro.taskId)}`,
+        ...base,
+      });
+      if (micro.kind === 'sensory_anchor') target.push({ at, kind: 'visual', durationMin: 2, ...base });
+      return;
+    }
+    const submittedAt = strLoose(value.submittedAt, 64);
+    if (submittedAt) target.push({ at: submittedAt, kind: 'session', durationMin: 10, ...base });
+    return;
+  }
+  if (fact.type === 'activity.workbookAttempt') {
+    const at = strLoose(value.submittedAt, 64);
+    if (!at) return;
+    const feedback = Array.isArray(value.feedback) ? value.feedback : [];
+    const graded = feedback.filter(f => {
+      const r = asRecLoose(f).result;
+      return r === 'correct' || r === 'incorrect' || r === 'partial';
+    });
+    const correctCount = feedback.filter(f => asRecLoose(f).result === 'correct').length;
+    const outcome = graded.length && correctCount === graded.length ? 'correct' : graded.length && correctCount === 0 ? 'struggle' : 'session';
+    const title = strLoose(asRecLoose(value.paper).title, 48);
+    target.push({ at, kind: outcome, ...(title ? { label: title } : {}), durationMin: 20, ...base });
+  }
 }
 
 export function projectPostExamLossAttribution(

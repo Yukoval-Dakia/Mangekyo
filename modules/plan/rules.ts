@@ -21,6 +21,7 @@ export type PlanRule =
   | { kind: 'campaign'; campaign: Campaign }
   | { kind: 'recipe'; recipe: SubjectTrackRecipe }
   | { kind: 'drip_revoke'; dripId: string; conceptId: string }
+  | { kind: 'first_week_dismiss'; item: 'rhythm' }
   | { kind: 'roam'; date: string }
   | { kind: 'storm'; date: string; until: string; note: string; severity: 'overload' | 'missed_class' };
 
@@ -143,6 +144,8 @@ export function planRule(input: unknown): PlanRule {
       if (dripId.length > 200 || conceptId.length > 160) throw new Error('微卡析出标识过长。');
       return { kind: r.kind, dripId, conceptId };
     }
+    case 'first_week_dismiss':
+      return { kind: r.kind, item: oneOf(r.item, ['rhythm']) };
     case 'storm': {
       const ruleDate = date(r.date);
       const until = date(r.until);
