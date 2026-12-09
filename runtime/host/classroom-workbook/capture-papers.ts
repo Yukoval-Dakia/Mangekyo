@@ -9,7 +9,7 @@ import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revali
 import * as k from '../../../kernel/src/host-api.ts';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { activityEvidenceEventRef } from '../../../modules/activity/evidence-slice.ts';
+import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
 import {
   issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,
 } from '@mangekyo/module-activity/views/retention-posttest';

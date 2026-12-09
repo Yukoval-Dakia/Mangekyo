@@ -26,7 +26,7 @@ import {
   type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '../../../modules/activity/evidence-read.ts';
-import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '../../../modules/activity/evidence-slice.ts';
+import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '@mangekyo/module-activity/views/evidence';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import {
   arithmeticPracticePaperId,

@@ -10,7 +10,7 @@ import {
 } from '../../../modules/activity/learner-radar-support.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
-import { radarInventory, radarOverview } from '../../../modules/activity/workspace-source-projection.ts';
+import { radarInventory, radarOverview } from '@mangekyo/module-activity/views/workspace';
 import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '../../../modules/learner/retention-view.ts';
 import { forecastType, reconciliationType } from '@mangekyo/module-learner/views/retention';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';

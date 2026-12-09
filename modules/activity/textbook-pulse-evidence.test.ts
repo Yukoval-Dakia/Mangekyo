@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, learnerId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
-import { projectElasticTextbook, type ElasticMasteryConceptInput } from '../content/textbook-elastic.ts';
+import { projectElasticTextbook, type ElasticMasteryConceptInput } from '@mangekyo/module-content/views/textbook-elastic';
 import { enrichTextbookPulseBlocks } from './textbook-pulse-evidence.ts';
 
 describe('MAN-55 projectTextbookPulse elastic field passthrough', () => {

@@ -23,7 +23,7 @@ import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
-import { projectOpenedLearning, type OpenedLearningRecord } from '../../../modules/activity/workspace-source-projection.ts';
+import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
 import {
   workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError,
   workspaceProofKey, type WorkspaceWitness,

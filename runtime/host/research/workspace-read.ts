@@ -32,7 +32,7 @@ import {
   type SearchQuery,
   type WorkspaceCandidateChannel,
 } from '../../../modules/activity/workspace-search.ts';
-import { workspaceReadRecord } from '../../../modules/activity/workspace-source-projection.ts';
+import { workspaceReadRecord } from '@mangekyo/module-activity/views/workspace';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   buildLearnerModelPayload,

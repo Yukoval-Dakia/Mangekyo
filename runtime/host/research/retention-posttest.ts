@@ -27,7 +27,7 @@ import { readStudioExternalSource } from '../core/external-source-host.ts';
 import { parseRequest } from '../core/identity.ts';
 import { openKnowledgeEdge, resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 
-export { retentionExposure } from '../../../modules/activity/evidence-slice.ts';
+export { retentionExposure } from '@mangekyo/module-activity/views/evidence';
 export const retentionPurpose = retentionTeachingPurpose;
 
 type Issuance = ReturnType<typeof posttestIssuance>;

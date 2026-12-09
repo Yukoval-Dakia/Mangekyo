@@ -1,7 +1,7 @@
 import { factId, learnerId, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, test } from 'vitest';
-import { activityEvidenceSlice, activityHelpProcess } from './evidence-slice.ts';
-import { HELP_SCAFFOLD_TIERS, projectHelpExposure, shouldScheduleDeferredTransfer } from './help-exposure.ts';
+import { activityEvidenceSlice, activityHelpProcess } from './views/evidence.ts';
+import { HELP_SCAFFOLD_TIERS, projectHelpExposure, shouldScheduleDeferredTransfer } from './views/help-exposure.ts';
 import { helpExposure } from './help-exposure-values.ts';
 
 const ref = (id: string) => ({ id: factId(id.padStart(26, '0')), rev: 1 as Revision });

@@ -14,7 +14,7 @@ import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
-import { intakeTextOf } from '../../../modules/activity/workspace-source-projection.ts';
+import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';

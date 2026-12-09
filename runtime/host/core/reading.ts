@@ -18,12 +18,12 @@ import {
 import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';
 import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../../modules/activity/source-values.ts';
 import { studyTurn, studyTurnForRouting, type studyAttachment } from '../../../modules/activity/values.ts';
-import { intakeTextOf, materialTextOf } from '../../../modules/activity/workspace-source-projection.ts';
+import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from './studio-reads.ts';
 
-export { intakeTextOf, materialTextOf, textSlice } from '../../../modules/activity/workspace-source-projection.ts';
+export { intakeTextOf, materialTextOf, textSlice } from '@mangekyo/module-activity/views/workspace';
 export { intakeIdFor as relatedIntakeId } from './identity.ts';
 
 async function readStudyTurn(tx: ReadTransaction, id: string, use: string, options: FactReadOptions) {
