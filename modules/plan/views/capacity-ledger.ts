@@ -1,4 +1,4 @@
-import { roundTo } from './validation.ts';
+import { roundTo } from '../validation.ts';
 
 export const subjectPostureType = 'plan.subjectPosture';
 const METHOD = 'plan/capacity-ledger@1' as const;

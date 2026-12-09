@@ -1,8 +1,8 @@
 import { defineCommand, factId, FactNotFoundError, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
-import { campaignArcType, normalizeCampaignArcPhase } from '../campaign-arc.ts';
-import { normalizeSubjectPosture, subjectPostureType } from '../capacity-ledger.ts';
-import { alignmentDecisionType, extractStrategicStateFromFacts, strategicFactSchema, StrategicInputError } from '../strategic-alignment.ts';
-import { normalizeTriageTier, triagePolicyType, upsertTriageEntry } from '../triage-policy.ts';
+import { campaignArcType, normalizeCampaignArcPhase } from '../views/campaign-arc.ts';
+import { normalizeSubjectPosture, subjectPostureType } from '../views/capacity-ledger.ts';
+import { alignmentDecisionType, extractStrategicStateFromFacts, strategicFactSchema, StrategicInputError } from '../views/strategic-alignment.ts';
+import { normalizeTriageTier, triagePolicyType, upsertTriageEntry } from '../views/triage-policy.ts';
 import { date, instant, integer, object, oneOf, text } from '../validation.ts';
 
 function validate<T>(parse: () => T): T {

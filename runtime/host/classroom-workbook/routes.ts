@@ -48,7 +48,7 @@ import {
 } from '../../../modules/learner/views/question-selection.ts';
 import {
   projectExamPacingReview, type ExamPacingResultLike, type ExamPacingReview,
-} from '../../../modules/plan/exam-pacing-and-reentry.ts';
+} from '../../../modules/plan/views/exam-pacing-and-reentry.ts';
 import {
   finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
 } from '../../../modules/plan/views/node-practice.ts';

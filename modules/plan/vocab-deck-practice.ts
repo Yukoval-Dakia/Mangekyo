@@ -3,7 +3,7 @@ import {
   isQaMemorizeCard, isVocabScheduleDue, type MemorizeCardKind, type MemorizeDeckKind,
   type MemorizeSourceContext, type MemorizeTaskMode, type SessionCard, type SessionRow,
 } from '@mangekyo/module-learner/views/vocab-encounter';
-import type { PlanCandidate } from './today.ts';
+import type { PlanCandidate } from './views/today.ts';
 export type { MemorizeCardKind, MemorizeSourceContext };
 type PracticeWord = {
   readonly key: string; readonly head: string; readonly lang: 'en' | 'zh'; readonly origin: string;

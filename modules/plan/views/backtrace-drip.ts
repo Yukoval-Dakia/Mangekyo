@@ -2,7 +2,7 @@ import {
   projectFaultMicrocardDrips,
   type FaultMicrocardDripProposal,
   type FaultWitnessInput,
-} from '../asymmetric-recipe.ts';
+} from './asymmetric-recipe.ts';
 
 type BacktraceDripSource = {
   readonly target?: {

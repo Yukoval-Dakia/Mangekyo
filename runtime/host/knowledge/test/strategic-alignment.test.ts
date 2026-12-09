@@ -4,7 +4,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { captureSourceCommand } from '../../../../modules/capture/source.ts';
 import { completeVisionExtraction, captureIntakeCommand } from '../../../../modules/capture/views/intake-document.ts';
 import { parseStructuredPaperOcr } from '../../../../modules/capture/vision-paper-ocr.ts';
-import { applySchoolPulseRelief } from '../../../../modules/plan/school-pulse.ts';
+import { applySchoolPulseRelief } from '../../../../modules/plan/views/school-pulse.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';

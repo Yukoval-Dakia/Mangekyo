@@ -1,4 +1,4 @@
-import type { PlanCandidate } from './today.ts';
+import type { PlanCandidate } from './views/today.ts';
 
 export function projectVocabRehearsal(source: { cueId: string; cueRev: number; word: string }): PlanCandidate {
   return {

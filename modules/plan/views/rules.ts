@@ -1,5 +1,5 @@
 import { ALL_CURRICULUM_TRACKS, type CurriculumTrack, type SubjectTrackRecipe, type TrackBudgetRule } from './asymmetric-recipe.ts';
-import { date, instant, integer, object, oneOf, text } from './validation.ts';
+import { date, instant, integer, object, oneOf, text } from '../validation.ts';
 
 export class TomorrowWarmupConflict extends Error {}
 export const planRuleType = 'plan.rule';

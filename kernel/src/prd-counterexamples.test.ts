@@ -7,7 +7,7 @@ import { loadStudioTestModule } from '../../runtime/host/companion/test/modules.
 import { mergeLayeredSource } from '../../modules/capture/extraction.ts';
 import { sourceEnvelope, sourceBlocks } from '../../modules/capture/source.ts';
 import { workbookAttempt } from '../../modules/activity/views/workbook-values.ts';
-import { planToday } from '../../modules/plan/today.ts';
+import { planToday } from '../../modules/plan/views/today.ts';
 import { mergePackCandidatesWithCompletion } from '../../modules/plan/organizer-slice.ts';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../test/prd-counterexamples.ts';
 it('PRD §9.1 rejects an old candidate after correction', () =>

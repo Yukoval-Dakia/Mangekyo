@@ -1,8 +1,8 @@
 import { defineCommand, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { campaignArcType } from '../campaign-arc.ts';
-import { subjectPostureType } from '../capacity-ledger.ts';
-import { alignmentDecisionType } from '../strategic-alignment.ts';
-import { triagePolicyType } from '../triage-policy.ts';
+import { campaignArcType } from '../views/campaign-arc.ts';
+import { subjectPostureType } from '../views/capacity-ledger.ts';
+import { alignmentDecisionType } from '../views/strategic-alignment.ts';
+import { triagePolicyType } from '../views/triage-policy.ts';
 import { object, target } from '../validation.ts';
 
 export default defineCommand({

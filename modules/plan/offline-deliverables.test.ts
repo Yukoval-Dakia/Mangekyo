@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
-} from './offline-deliverables.ts';
+} from './views/offline-deliverables.ts';
 
 describe('MAN-59: unified pocket cheat-sheet, [✓]/[?] reconciliation & commute exam-taper', () => {
   it('merges examTaperTopics as single source of truth with deterministic PK codes and optical [✓]/[?] HTML', () => {

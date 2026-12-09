@@ -33,7 +33,7 @@ import { arr, rec, str, ULID_RE } from '../../../modules/learner/views/mastery.t
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
 import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
 import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/views/vocab-encounter.ts';
-import { projectFaultMicrocardDrips } from '../../../modules/plan/asymmetric-recipe.ts';
+import { projectFaultMicrocardDrips } from '../../../modules/plan/views/asymmetric-recipe.ts';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
 import * as hc from '../core/index.ts';
 import { purgeTtsCache } from '../knowledge/tts-route.ts';

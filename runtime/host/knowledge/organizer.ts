@@ -44,35 +44,35 @@ import type { CognitionOutput } from '../../../modules/learner/views/retention.t
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '../../../modules/learner/vocab-rehearsal.ts';
-import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../../modules/plan/asymmetric-recipe.ts';
-import { applyCampaignPhaseGate } from '../../../modules/plan/campaign-arc.ts';
-import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '../../../modules/plan/campaign-and-micro.ts';
+import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../../modules/plan/views/asymmetric-recipe.ts';
+import { applyCampaignPhaseGate } from '../../../modules/plan/views/campaign-arc.ts';
+import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '../../../modules/plan/views/campaign-and-micro.ts';
 import saveRule from '../../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
-import todayDeriver from '../../../modules/plan/derivers/today.ts';
+import planTodayDeriver from '../../../modules/plan/derivers/today.ts';
 import { deriveExamTaper, stableExamAssetTopics } from '../../../modules/plan/exam-taper.ts';
 import type { GoalStatus } from '../../../modules/plan/goal-values.ts';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
-} from '../../../modules/plan/offline-deliverables.ts';
-import { openPack } from '../../../modules/plan/offline-pack.ts';
+} from '../../../modules/plan/views/offline-deliverables.ts';
+import { openPack } from '../../../modules/plan/views/offline-pack.ts';
 import {
   mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput,
 } from '../../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../../modules/plan/organizer-task-values.ts';
-import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../../modules/plan/rules.ts';
-import { applyRoamMode, isRoamModeActive } from '../../../modules/plan/school-copilot.ts';
-import { applySchoolPulseRelief } from '../../../modules/plan/school-pulse.ts';
-import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../../modules/plan/today-c5-signals.ts';
+import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../../modules/plan/views/rules.ts';
+import { applyRoamMode, isRoamModeActive } from '../../../modules/plan/views/school-copilot.ts';
+import { applySchoolPulseRelief } from '../../../modules/plan/views/school-pulse.ts';
+import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../../modules/plan/views/today-c5-signals.ts';
 import {
   applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '../../../modules/plan/views/today-extras.ts';
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
-} from '../../../modules/plan/today.ts';
-import { applyTriageToCandidates } from '../../../modules/plan/triage-policy.ts';
+} from '../../../modules/plan/views/today.ts';
+import { applyTriageToCandidates } from '../../../modules/plan/views/triage-policy.ts';
 import {
   countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
 } from '../../../modules/plan/views/micro-drill.ts';
@@ -251,7 +251,7 @@ export function openOrganizer(
           readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number;
           readonly activePreferenceCount: number; readonly totalEstimatedTokens: number;
         };
-        let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
+        let tomorrowCandidates: Parameters<typeof planTodayDeriver.derive>[0]['candidates'] = [];
         let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
         let stableExamTopics: readonly string[] = [];
         let steadyNoteConcepts: Parameters<typeof buildSteadyStateNote>[0]['concepts'] = [];
@@ -264,7 +264,7 @@ export function openOrganizer(
           { ...db, snapshot: (_, fn) => fn(tx) },
           { learner: studioLearner, purpose: storagePurpose },
           ctx =>
-            todayDeriver.gather(ctx, async ({ read, snapshotTick }) => {
+            planTodayDeriver.gather(ctx, async ({ read, snapshotTick }) => {
               const current = await readGoal(tx, access, read);
               if (current.state === 'set' && 'witness' in current)
                 goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
@@ -509,8 +509,8 @@ export function openOrganizer(
         );
 
         if (gathered.plan.kind !== 'input') throw new Error('今天的输入未就绪。');
-        const input = gathered.plan.data as Parameters<typeof todayDeriver.derive>[0];
-        const outcome = await todayDeriver.derive(input);
+        const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
+        const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         const taper = outcome.value.examTaper;

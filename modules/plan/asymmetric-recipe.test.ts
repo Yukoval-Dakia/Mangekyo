@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
+import { projectFaultMicrocardDrips, RECIPE_TEMPLATES, type SubjectTrackRecipe } from './views/asymmetric-recipe.ts';
 import { projectBacktraceFaultDrips } from './views/backtrace-drip.ts';
-import { planRule, revokedDripIdsFromRules } from './rules.ts';
-import { planToday, type PlanCandidate } from './today.ts';
+import { planRule, revokedDripIdsFromRules } from './views/rules.ts';
+import { planToday, type PlanCandidate } from './views/today.ts';
 import { projectTodayTrackAllocation, resolveTodayHostView } from './views/today-extras.ts';
 
 describe('Wave C-3 asymmetric track recipe & N6.2 fault microcard dripping', () => {

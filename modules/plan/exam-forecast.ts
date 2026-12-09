@@ -1,4 +1,4 @@
-import type { PlanRule } from './rules.ts';
+import type { PlanRule } from './views/rules.ts';
 import { instant } from './validation.ts';
 
 type Exam = Extract<PlanRule, { kind: 'exam' }>;

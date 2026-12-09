@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { PlanRule } from './rules.ts';
-import { planToday, type PlanCandidate } from './today.ts';
+import type { PlanRule } from './views/rules.ts';
+import { planToday, type PlanCandidate } from './views/today.ts';
 
 const aid: PlanCandidate = {
   id: 'old-aid', title: '回看漏项', topic: '物理', kind: 'review', minutes: 3, input: 'tap',

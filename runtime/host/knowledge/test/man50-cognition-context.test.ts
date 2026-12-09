@@ -8,7 +8,7 @@ import { assetType } from '../../../../modules/content/views/asset-contract.ts';
 import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
 import { questionStateId, questionStateType } from '../../../../modules/content/views/question-state.ts';
 import { forecastType } from '../../../../modules/learner/views/retention.ts';
-import { extractTodaySignalsFromC5 } from '../../../../modules/plan/today-c5-signals.ts';
+import { extractTodaySignalsFromC5 } from '../../../../modules/plan/views/today-c5-signals.ts';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openIqdb } from '../iqdb.ts';

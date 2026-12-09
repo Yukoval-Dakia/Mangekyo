@@ -1,9 +1,9 @@
 import { defineDeriver, type GatherContext } from '@mangekyo/kernel';
-import { planToday, type TodayInput } from '../today.ts';
+import { planToday, planTodayDeriver, type TodayInput } from '../views/today.ts';
 import slot from '../slots/today.ts';
 
 export default defineDeriver({
-  name: 'plan/today',
+  name: planTodayDeriver,
   version: '1',
   slot: slot.type,
   async gather(ctx, read: (ctx: GatherContext) => Promise<TodayInput>) {

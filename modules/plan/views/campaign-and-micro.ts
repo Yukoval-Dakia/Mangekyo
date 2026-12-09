@@ -1,6 +1,6 @@
-import type { GoalStatus } from './goal-values.ts';
+import type { GoalStatus } from '../goal-values.ts';
 import type { Campaign, PlanRule } from './rules.ts';
-import { dayDistance, isValidIsoDay, localDay, safeTimeZone, trimmedStr } from './validation.ts';
+import { dayDistance, isValidIsoDay, localDay, safeTimeZone, trimmedStr } from '../validation.ts';
 
 export type CampaignPhase = 'steady' | 'sprint' | 'decompress';
 export type MicroTimeBucket = '3min' | '15min' | '45min+';

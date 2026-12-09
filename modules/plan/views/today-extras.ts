@@ -1,26 +1,26 @@
-import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from '../asymmetric-recipe.ts';
+import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
 import {
   filterMicroActivities, isHeavyForDecompress, isOneHandAllowed, resolveCampaignState,
   type CampaignStateView, type MicroTimeBucket,
-} from '../campaign-and-micro.ts';
-import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from '../exam-pacing-and-reentry.ts';
+} from './campaign-and-micro.ts';
+import { buildLongBreakReentryPlan, type LongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
 import type { GoalStatus } from '../goal-values.ts';
-import { packCandidates } from '../offline-pack.ts';
-import { todayWarmupRules, type PlanRule } from '../rules.ts';
+import { packCandidates } from './offline-pack.ts';
+import { todayWarmupRules, type PlanRule } from './rules.ts';
 import {
   activeStormRule, buildDignifiedSignOff, buildPreClassHook, isRoamModeActive,
   type DignifiedSignOffCard, type PreClassHook, type RoamModeState, type StormRule,
-} from '../school-copilot.ts';
-import type { SchoolPulseResult } from '../school-pulse.ts';
-import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from '../today-c5-signals.ts';
-import type { TodayInput } from '../today.ts';
-import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
-import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
+} from './school-copilot.ts';
+import type { SchoolPulseResult } from './school-pulse.ts';
+import { summarizeTodayC5Signals, type TodayC5Signals, type TodayC5Summary } from './today-c5-signals.ts';
+import type { TodayInput } from './today.ts';
+import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
+import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
 import { dayDistance, localDay } from '../validation.ts';
 import { parseMicroDrillStudyRecord } from './micro-drill.ts';
 
-export { tomorrowWarmupDay, type TomorrowWarmup } from '../tomorrow-warmup.ts';
-export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from '../triage-policy.ts';
+export { tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
+export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
 
 type ReentryConceptSource = { readonly id: string; readonly title: string; readonly retrievability: number | null; readonly masteryLevel?: string };
 export type TodayHostInput = {

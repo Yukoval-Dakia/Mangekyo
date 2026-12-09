@@ -1,7 +1,7 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { packCandidates } from '../offline-pack.ts';
-import { planRule, planRuleType, sameWarmupOpen, TomorrowWarmupConflict } from '../rules.ts';
-import { tomorrowWarmupDay } from '../tomorrow-warmup.ts';
+import { packCandidates } from '../views/offline-pack.ts';
+import { planRule, planRuleType, sameWarmupOpen, TomorrowWarmupConflict } from '../views/rules.ts';
+import { tomorrowWarmupDay } from '../views/tomorrow-warmup.ts';
 import { object, target, text } from '../validation.ts';
 
 export default defineCommand({

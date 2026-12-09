@@ -15,15 +15,15 @@ import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '
 import { materialType } from '../../../modules/content/views/text-material.ts';
 import { assetType, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
 import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
-import { campaignArcType, normalizeCampaignArcPhase } from '../../../modules/plan/campaign-arc.ts';
-import { subjectPostureType } from '../../../modules/plan/capacity-ledger.ts';
-import { planRuleType } from '../../../modules/plan/rules.ts';
-import type { ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult } from '../../../modules/plan/school-pulse.ts';
+import { campaignArcType, normalizeCampaignArcPhase } from '../../../modules/plan/views/campaign-arc.ts';
+import { subjectPostureType } from '../../../modules/plan/views/capacity-ledger.ts';
+import { planRuleType } from '../../../modules/plan/views/rules.ts';
+import type { ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult } from '../../../modules/plan/views/school-pulse.ts';
 import {
   ALIGNMENT_UNDO_WINDOW_MS, alignmentDecisionType, extractStrategicStateFromFacts, projectStrategicAlignment,
   StrategicInputError, type RawStrategicFactRow, type StrategicAlignmentAction, type StrategicAlignmentSnapshot,
-} from '../../../modules/plan/strategic-alignment.ts';
-import { getStrategicBlankScopeIds, triagePolicyType } from '../../../modules/plan/triage-policy.ts';
+} from '../../../modules/plan/views/strategic-alignment.ts';
+import { getStrategicBlankScopeIds, triagePolicyType } from '../../../modules/plan/views/triage-policy.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

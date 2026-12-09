@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
-import type { PlanRule } from './rules.ts';
-import { filterMicroActivities, projectPostExamAutopsy, resolveCampaignState } from './campaign-and-micro.ts';
-import { planToday } from './today.ts';
+import type { PlanRule } from './views/rules.ts';
+import { filterMicroActivities, projectPostExamAutopsy, resolveCampaignState } from './views/campaign-and-micro.ts';
+import { planToday } from './views/today.ts';
 import { applyMicroFilter, resolveTodayHostView, resolveTomorrowWarmupPreview } from './views/today-extras.ts';
 const exam: PlanRule = { kind: 'exam', date: '2026-12-01', scope: ['物理'], weights: [{ topic: '物理', weight: 100 }] };
 it('resolves campaign windows and precise one-hand micro filtering', () => {
