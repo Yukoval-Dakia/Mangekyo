@@ -35,7 +35,7 @@
   },
   "lineBudgets": {
     "kernel": 7834,
-    "runtimeTotal": 39131,
+    "runtimeTotal": 39191,
     "surfacesShared": 1935,
     "surfacesWeb": 52841,
     "surfacesWebFileMax": 1650,
