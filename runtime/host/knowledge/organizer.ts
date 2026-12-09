@@ -66,9 +66,10 @@ import { applyRoamMode, isRoamModeActive } from '../../../modules/plan/school-co
 import { applySchoolPulseRelief } from '../../../modules/plan/school-pulse.ts';
 import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../../modules/plan/today-c5-signals.ts';
 import {
-  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
-  resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
+  applyMicroFilter, buildTodayContinuity, collectFirstWeekTrace, collectTrackCompletionFromFact, projectTodayCopilotExtras,
+  projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '../../../modules/plan/views/today-extras.ts';
+import { projectFirstWeekArc, type FirstWeekTraceEvent } from '../../../modules/plan/views/first-week-arc.ts';
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
 } from '../../../modules/plan/today.ts';
@@ -255,6 +256,7 @@ export function openOrganizer(
         let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
         let stableExamTopics: readonly string[] = [];
         let steadyNoteConcepts: Parameters<typeof buildSteadyStateNote>[0]['concepts'] = [];
+        const firstWeekTraces: FirstWeekTraceEvent[] = [];
         const [rules, returnReceipts, examCorrections, previousCompletions]: [
           { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
           NonNullable<PostExamAutopsyInput['corrections']>[number][], { submittedAt: string; title: string }[],
@@ -281,6 +283,7 @@ export function openOrganizer(
 
               for await (const fact of readFactCollection(tx, read, todayFactTypes, { pinTypes: [workbookPaperType] })) {
                 if (isCuriosityIsolated(fact)) continue;
+                collectFirstWeekTrace(firstWeekTraces, fact);
                 if (fact.type === planRuleType) rules.push({ id: fact.ref.id, rev: fact.ref.rev, data: planRule(fact.value) });
                 else if (fact.type === workbookPaperType) {
                   papers.push(fact);
@@ -552,6 +555,16 @@ export function openOrganizer(
               }
             : {}),
           contextMeta,
+          firstWeekArc: projectFirstWeekArc({
+            nowIso: restSettings.now,
+            timeZone: restSettings.timeZone,
+            events: firstWeekTraces,
+            candidates: [...outcome.value.protectedItems, ...outcome.value.items.map(i => i.candidate)].map(c => ({
+              id: c.id, title: c.title, topic: c.topic, minutes: c.minutes,
+              open: c.open ? { kind: c.open.kind, id: c.open.id } : null,
+            })),
+            rhythmDismissed: rules.some(r => r.data.kind === 'first_week_dismiss' && r.data.item === 'rhythm'),
+          }),
           ...(paused || c5Signals.carePaused ? { paused: true as const } : {}),
         };
       });

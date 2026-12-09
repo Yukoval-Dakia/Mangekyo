@@ -14,6 +14,15 @@ import { createTeachingModelEffect } from '../../../executors/teaching/turn-effe
 import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '../../../executors/teaching/turn-errors.ts';
 import { createTurnWitnessLedger } from '../../../executors/teaching/turn-witness.ts';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
+import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
+import { collectFirstWeekTrace } from '../../../modules/plan/views/today-extras.ts';
+import {
+  firstWeekCompanionHint, projectFirstWeekArc, type FirstWeekTraceEvent,
+} from '../../../modules/plan/views/first-week-arc.ts';
+
+const FIRST_WEEK_TRACE_FACT_TYPES = [
+  'activity.studyRecord', 'activity.workbookAttempt', 'learner.cognitiveRebuttal',
+] as const;
 import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
 import { storeSettledValue } from '../../../kernel/src/derivations/settled-value.ts';
 import {
@@ -293,6 +302,17 @@ export async function teach(
     slotType, toInput: workspaceInput, proofKey: workspaceProofKey, canonicalKey: canonicalJsonString,
   });
   const maySend: ExternalSourceRecipient = () => true;
+  const firstWeekHintForLearner = () =>
+    host.snapshot(async tx => {
+      const traces: FirstWeekTraceEvent[] = [];
+      const read = host.read(tx, purpose);
+      for await (const fact of readFactCollection(tx, read, FIRST_WEEK_TRACE_FACT_TYPES)) collectFirstWeekTrace(traces, fact);
+      return firstWeekCompanionHint(projectFirstWeekArc({
+        nowIso: new Date().toISOString(),
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+        events: traces,
+      }));
+    }).catch(() => null);
   const stale = (): never => {
     throw new ChangedEvidence();
   };
@@ -560,16 +580,30 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               }),
             );
+            let result = assembled;
+            if (!submission.classroom && !submission.turnOnly) {
+              const hint = await firstWeekHintForLearner();
+              if (hint) {
+                result = {
+                  ...result,
+                  blocks: [...result.blocks, {
+                    id: 'B4', cache: 'dynamic', provenance: 'system_inferred',
+                    renderedText: hint, estimatedTokens: 80,
+                    items: [{ text: hint, sourceLabel: '首周记忆线索', surfacesVisible: ['copilot'] }],
+                  }],
+                };
+              }
+            }
             const scratch = peekEphemeralScratchDraft(slotKey);
-            if (!scratch || submission.classroom) return assembled;
+            if (!scratch || submission.classroom) return result;
             const scope = [
               `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
               ...(scratch.questionId ? [`questionId=${scratch.questionId}`] : []), ...(scratch.blockId ? [`blockId=${scratch.blockId}`] : []),
             ].join('；');
             const renderedText = `临时手写草稿当步答疑上下文（${scope}）：仅围绕当前卡步提供非剧透启发引导，绝不给出完整解答或最终答案，不判分、不阻塞继续做题；临时草稿未沉淀入原件库。`;
             return {
-              ...assembled,
-              blocks: [...assembled.blocks, {
+              ...result,
+              blocks: [...result.blocks, {
                 id: 'B4', cache: 'dynamic', provenance: 'turn_confirmed', renderedText, estimatedTokens: 80,
                 items: [{ text: renderedText, sourceLabel: 'temporary-pen-scratch', surfacesVisible: ['copilot'] }],
               }],
