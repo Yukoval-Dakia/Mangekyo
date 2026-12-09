@@ -41,7 +41,7 @@
 :is(.page-stage > *, .page-stage > .tv2 > .tv2-body, .page-stage > .me-v2 > .me-v2-content > .me-v2-stack)
   > :is(
     .m3-card, .tv2-section, .me-v2-card, .me-v2-disclosures, .av-sheet,
-    .classroom-composer, .classroom-starters, .classroom-room-list
+    .classroom-room-list
   ):nth-child(-n + 4) {
   animation: m3-card-rise 420ms var(--motion-expressive-spatial-default) var(--m3-stagger, 0ms) both;
 }
@@ -76,7 +76,7 @@
     --motion-standard-spatial-default: linear;
   }
   .page-stage,
-  .page-stage :is(.m3-card, .tv2-section, .me-v2-card, .me-v2-disclosures, .av-sheet, .classroom-composer, .classroom-starters),
+  .page-stage :is(.m3-card, .tv2-section, .me-v2-card, .me-v2-disclosures, .av-sheet),
   .page-stage .classroom-room-list, .m3-calm-empty, .m3-breathe::after, .m3-loader-shape, .m3-job-progress-fill--indeterminate,
   .av-stream-dot, .av-graph-node.is-highlighted .av-graph-ring, .av-redpen-callout, .cmd-palette {
     animation: none !important;
@@ -86,9 +86,9 @@
   .m3-chip--interactive:is(:hover, :active), .rail-fab:is(:hover, :active), .drawer-switch:is(:hover, :active),
   .rail-nav a[aria-current="page"] .rail-nav-pill svg, .mobile-nav a[aria-current="page"] .rail-nav-pill svg,
   .list-link:is(:hover, :active), .m3-segmented-item:is(:hover, :active), .m3e-seg-item:is(:hover, :active),
-  .tb-page-card:is(:hover, :active), .me-v2-campaign-option:is(:hover, :active), .wbv2-choice:is(:hover, :active),
+  .wbv2-choice:is(:hover, :active),
   .wbv2-num:is(:hover, :active), .wbv2-arrow:is(:hover, :active), .wbv2-reading-jump:is(:hover, :active),
-  .wbv2-material-anchor:is(:hover, :active), .classroom-starter-card:is(:hover, :active),
+  .wbv2-material-anchor:is(:hover, :active),
   .classroom-choice-btn:is(:hover, :active), .av-preset-chip:is(:hover, :active), .av-pivot-chip:is(:hover, :active),
   .av-layer-chip:is(:hover, :active), .av-detent-chip:is(:hover, :active), .m3e-collapse-inner,
   dialog.settings-dialog, .m3-dialog, .m3-dialog--bottom, .m3-capture-sheet {

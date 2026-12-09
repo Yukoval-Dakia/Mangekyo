@@ -1,6 +1,6 @@
 import { apiFetch, notifyAuthRequired } from '../api';
 import {
-  bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
+  bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt,
   type LifecycleTombstone,
 } from '../deletion-watermark';
 import { isRecord, isUlid } from '../shared/safe-values';

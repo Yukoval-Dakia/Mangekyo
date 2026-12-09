@@ -88,7 +88,6 @@
   .settings-model-filter-block, .settings-selected-model-params, .settings-connector-notion {
     padding-top: 10px; border-top: 1px solid var(--outline-variant);
   }
-  .settings-connector-notion { margin-top: 18px; padding-top: 16px; }
   .settings-smart-hint {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px;
     border-radius: var(--shape-md); background: var(--tertiary-container); color: var(--on-tertiary-container);

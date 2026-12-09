@@ -11,7 +11,6 @@
   .av-nodes { display: grid; gap: 1rem; }
   .av-nodes > div { min-width: 0; }
 
-  @container (min-width: 34rem) { .av-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .av-steps { padding: 0; list-style-position: inside; display: flex; flex-wrap: wrap; gap: 0.4em 1.5em; color: var(--muted); }
   .av-figure { margin: 0; background: var(--surface-container-low); border-radius: var(--shape-lg-inc); padding: 18px 20px; }
   .av-figure figcaption, .av-sheet legend, .av-sheet label { font-weight: 620; }
@@ -31,31 +30,10 @@
   }
   .av-sheet fieldset, .artifact-controls { padding: 0; border: 0; margin: 0; min-width: 0; }
   .av-sheet legend { padding: 0; margin-bottom: 0.45rem; }
-  .av-passage, .av-beats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 0.5rem; }
-  .av-passage { font: 24px / 1.4 "Songti SC", "Noto Serif CJK SC", serif; }
-  .av-passage button, .av-beats button {
-    min-height: 44px; min-width: 44px; border-radius: 10px; color: var(--ink); background: var(--surface); cursor: pointer;
-    border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
-    transition:
-      border-radius var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast),
-      transform var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast),
-      background-color var(--dur-effects-fast) var(--motion-effects-fast), color var(--dur-effects-fast) var(--motion-effects-fast);
-  }
-  .av-passage button:hover:not(:disabled), .av-beats button:hover:not(:disabled) { background: var(--surface-container); }
-  .av-passage button:active:not(:disabled), .av-beats button:active:not(:disabled) { border-radius: 14px; transform: scale(0.96); }
-  .av-passage button span { margin-inline-start: 2px; font: 14px system-ui; color: var(--muted); }
-  .av-passage [aria-pressed="true"] span { color: inherit; }
   .av-sheet [aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
-  .av-beats button { font-variant-numeric: tabular-nums; }
-  .av-beats button:nth-child(2n):not(:last-child) { margin-inline-end: 4px; }
   .av-sheet img, .av-sheet audio { max-width: 100%; }
   .av-sheet .primary-button, .av-sheet .tonal-button { white-space: normal; }
-  .av-columns .av-figure { height: 100%; }
 
-  @container (max-width: 30rem) {
-    .av-beats { display: grid; grid-template-columns: repeat(4, minmax(44px, 1fr)); }
-    .av-beats button:nth-child(2n) { margin: 0; }
-  }
   .turn-artifact { margin-block: 6px 10px; max-width: min(100%, 46rem); min-width: 0; }
   .artifact-role-bar { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-bottom: 8px; }
   .artifact-role-hint { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
@@ -368,7 +346,6 @@
     animation: m3-loader-morph 1.8s var(--motion-expressive-spatial-default) infinite;
   }
   .av-capture-bar { margin-top: 12px; display: flex; justify-content: flex-end; }
-  .live-artifact-previews { display: grid; gap: 10px; margin-top: 8px; }
 
   @media (max-width: 839px) {
     .av-detent-chip, .av-preset-chip, .av-pivot-chip, .av-layer-chip { min-height: 36px; padding: 6px 14px; }
