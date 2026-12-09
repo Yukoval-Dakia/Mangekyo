@@ -6,7 +6,7 @@ import * as ho from '../../../modules/activity/classroom-handout.ts';
 import * as cls from '../../../modules/activity/classroom.ts';
 import { helpExposureRequest } from '../../../modules/activity/help-exposure-values.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
-import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../companion/current-learning-object.ts';
+import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { readClassroomSession } from '../companion/sessions.ts';
 import * as hc from '../core/index.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';

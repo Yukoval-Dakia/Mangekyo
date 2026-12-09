@@ -1,0 +1,52 @@
+import {
+  listFactsStatus, listLiveFactRows, type LiveFactRow, type ReadTransaction,
+} from '@mangekyo/kernel';
+import { claimType } from '../../../modules/companion/claim.ts';
+
+const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
+const claimTurn = (d: Record<string, unknown> | null): string | null => {
+  const beliefTurn = (d?.belief as { turn?: unknown } | undefined)?.turn;
+  if (typeof beliefTurn === 'string') return beliefTurn;
+  const ev0 = Array.isArray(d?.evidence_refs) ? (d.evidence_refs[0] as { id?: unknown } | undefined)?.id : undefined;
+  return typeof ev0 === 'string' ? ev0 : null;
+};
+const claimSupersedesId = (d: Record<string, unknown> | null): string | null => {
+  const direct = (d?.supersedes as { id?: unknown } | undefined)?.id;
+  if (typeof direct === 'string') return direct;
+  const beliefSup = (d?.belief as { supersedes?: { id?: unknown } } | undefined)?.supersedes?.id;
+  return typeof beliefSup === 'string' ? beliefSup : null;
+};
+
+export function collectSupersededClaimIds(
+  live: readonly LiveFactRow[],
+  options: { ownTurn?: string; ignoreEntry?: string; correctionBasisIds?: ReadonlySet<string> } = {},
+) {
+  const supersededByType = new Map<string, Set<string>>();
+  for (const row of live) {
+    if (options.ignoreEntry && row.id === options.ignoreEntry) continue;
+    const d = asRecord(row.data);
+    if (!d || (String(d.version) !== '1' && !('belief' in d))) continue;
+    if (options.correctionBasisIds?.has(row.id) && d.action === 'correct' && d.origin === 'learner') continue;
+    if (options.ownTurn !== undefined && claimTurn(d) === options.ownTurn) continue;
+    const target = claimSupersedesId(d);
+    if (!target) continue;
+    let set = supersededByType.get(row.type);
+    if (!set) supersededByType.set(row.type, (set = new Set()));
+    set.add(target);
+  }
+  return supersededByType;
+}
+
+export async function checkMemoryClaimsCurrent(
+  tx: ReadTransaction, ids: readonly string[], ownTurn?: string, ignoreEntry?: string, allowRetracted = false, type = claimType,
+) {
+  if (!ids.length) return true;
+  const [statuses, live] = await Promise.all([listFactsStatus(tx, ids, type), listLiveFactRows(tx, { types: [type] })]);
+  const valid = allowRetracted ? statuses : statuses.filter(r => r.retractedRev === null);
+  if (valid.length !== ids.length) return false;
+  const superseded = collectSupersededClaimIds(live, {
+    ...(ownTurn !== undefined ? { ownTurn } : {}),
+    ...(ignoreEntry !== undefined ? { ignoreEntry } : {}),
+  }).get(type);
+  return valid.every(r => !superseded?.has(r.id));
+}

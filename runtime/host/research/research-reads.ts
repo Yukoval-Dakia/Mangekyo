@@ -4,7 +4,6 @@ import {
   readFactCommandBirth, readFactOrigin, readFactsWithRevs, readFactWatermarkState, readSlotDerivations,
   type FactId, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
-import { memoryHoldType } from '../../../modules/companion/memory-keypoints.ts';
 
 const asObj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 const compareIdAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -112,13 +111,6 @@ export async function listScopedMemoryIds(
     return diff !== 0n ? (diff > 0n ? 1 : -1) : compareIdAsc(a.id, b.id);
   });
   return { rows: picked.map(({ id, type }) => ({ id, type })) };
-}
-
-export async function listMemoryHolds(tx: ReadTransaction): Promise<ReadonlySet<string>> {
-  return new Set(
-    (await listLiveFactRows(tx, { types: [memoryHoldType] }))
-      .flatMap(r => (asObj(r.data)?.held === true && typeof asObj(r.data)?.target === 'string' ? [asObj(r.data)!.target as string] : [])),
-  );
 }
 
 export const readMemoryChangeCounts = async (tx: ReadTransaction, factType: string, since: string) => {

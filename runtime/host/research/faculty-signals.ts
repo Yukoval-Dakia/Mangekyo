@@ -30,7 +30,7 @@ import {
   compressionCandidateAllowed, gatherCompressionCandidates, gatherReinterpretationEvidence, scanStickyFactIds,
 } from './research-maintenance.ts';
 import { isRecord, listLiveFacts, trySync } from './research-shared.ts';
-import { studioWorkbookEvidence } from './retention-posttest.ts';
+import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 
 const PURPOSE = 'background-research';
 const ERROR_STAGES = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression'] as const);

@@ -40,7 +40,7 @@ import {
 } from './research-shared.ts';
 import {
   openRetentionTarget, readItemDimensions, readPosttestIssuance, readWorkbookObservation, studioWorkbookEvidence,
-} from './retention-posttest.ts';
+} from '../knowledge/posttest-reads.ts';
 
 export const liftEvidencePurpose = 'background-research';
 export const liftV2Deriver = 'learner/intervention-lift@2';

@@ -34,7 +34,7 @@ import { planIntakeBankErasure } from '../../../modules/content/views/intake-ans
 import { memorizeErasurePlan } from '../../../modules/learner/memorize-erasure.ts';
 import { intakeIdFor, slotType, stableId, studioHost, studioLearner } from './identity.ts';
 import { completeTurnStreamState } from './stream-kit.ts';
-import { purgeTtsCache } from '../knowledge/tts-route.ts';
+import { purgeTtsCache } from './tts-cache.ts';
 
 export { digest } from '@mangekyo/executor-document-extraction/original';
 

@@ -40,11 +40,12 @@ import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTur
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
+import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
 import { listPinnedTeachingMetadata, listPriorTeachingWrites, listRecentStudyConversations } from '../core/studio-reads.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
-import { currentObjectAlias, readCurrentLearningObject } from './current-learning-object.ts';
+import { currentObjectAlias, readCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
-import { checkMemoryClaimsCurrent, recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-overview.ts';
+import { recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-overview.ts';
 import type { RecallHttp } from './recall.ts';
 import type { WorkspaceWitness } from './workspace-agent.ts';
 

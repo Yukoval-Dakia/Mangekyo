@@ -3,7 +3,7 @@ import { manifestFactInputs, readCurrentValueDerivations } from '../../../kernel
 import {
   createCommandReadContext, factId, isFactUnavailable, listFactsStatus, listLiveFactRows, parseManifest, readable,
   readAvailable, readCommandsLog, readFactCommandBirth, readFactOrigin, readFactRevHistory, readFactsWithRevs,
-  revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot, type LiveFactRow,
+  revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type Manifest, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
@@ -45,12 +45,13 @@ import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, slotType, stableId } from '../core/identity.ts';
+import { checkMemoryClaimsCurrent, collectSupersededClaimIds } from '../core/memory-claims.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { purposeAllows, trySync } from '../research/research-shared.ts';
 import { openUnderstandingCitations, readRadarTodo } from '../research/research-understanding.ts';
-import { openHypothesisObject } from './current-learning-object.ts';
+import { openHypothesisObject } from '../classroom-workbook/current-learning-object.ts';
 
 export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';
 export type ConceptBeliefProfile = {
@@ -124,32 +125,6 @@ const claimTurn = (d: Record<string, unknown> | null): string | null => {
   const ev0 = Array.isArray(d?.evidence_refs) ? (d.evidence_refs[0] as { id?: unknown } | undefined)?.id : undefined;
   return typeof ev0 === 'string' ? ev0 : null;
 };
-const claimSupersedesId = (d: Record<string, unknown> | null): string | null => {
-  const direct = (d?.supersedes as { id?: unknown } | undefined)?.id;
-  if (typeof direct === 'string') return direct;
-  const beliefSup = (d?.belief as { supersedes?: { id?: unknown } } | undefined)?.supersedes?.id;
-  return typeof beliefSup === 'string' ? beliefSup : null;
-};
-
-export function collectSupersededClaimIds(
-  live: readonly LiveFactRow[],
-  options: { ownTurn?: string; ignoreEntry?: string; correctionBasisIds?: ReadonlySet<string> } = {},
-) {
-  const supersededByType = new Map<string, Set<string>>();
-  for (const row of live) {
-    if (options.ignoreEntry && row.id === options.ignoreEntry) continue;
-    const d = asRecord(row.data);
-    if (!d || (String(d.version) !== '1' && !('belief' in d))) continue;
-    if (options.correctionBasisIds?.has(row.id) && d.action === 'correct' && d.origin === 'learner') continue;
-    if (options.ownTurn !== undefined && claimTurn(d) === options.ownTurn) continue;
-    const target = claimSupersedesId(d);
-    if (!target) continue;
-    let set = supersededByType.get(row.type);
-    if (!set) supersededByType.set(row.type, (set = new Set()));
-    set.add(target);
-  }
-  return supersededByType;
-}
 
 export async function readHiddenAssertionUndo(tx: ReadTransaction, id: string, accepts: (commandId: string) => boolean) {
   const [fact] = await readFactsWithRevs(tx, { ids: [id], types: [memoryAssertionType], limit: 1 });
@@ -188,20 +163,6 @@ export async function queryCurrentMemoryClaims(
   });
   if (learner) filtered.sort((a, b) => cmpKey(b.id, a.id));
   return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
-}
-
-export async function checkMemoryClaimsCurrent(
-  tx: ReadTransaction, ids: readonly string[], ownTurn?: string, ignoreEntry?: string, allowRetracted = false, type = claimType,
-) {
-  if (!ids.length) return true;
-  const [statuses, live] = await Promise.all([listFactsStatus(tx, ids, type), listLiveFactRows(tx, { types: [type] })]);
-  const valid = allowRetracted ? statuses : statuses.filter(r => r.retractedRev === null);
-  if (valid.length !== ids.length) return false;
-  const superseded = collectSupersededClaimIds(live, {
-    ...(ownTurn !== undefined ? { ownTurn } : {}),
-    ...(ignoreEntry !== undefined ? { ignoreEntry } : {}),
-  }).get(type);
-  return valid.every(r => !superseded?.has(r.id));
 }
 
 export function parseStoredClaim(value: unknown) {

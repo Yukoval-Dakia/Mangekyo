@@ -56,8 +56,8 @@ import {
 import { isRadarRetentionSlot, readRetentionBasis, verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
 import {
   isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
-} from '../research/workspace-read.ts';
-import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
+} from '../knowledge/workspace-read.ts';
+import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { openLearningTools } from './learning-tools.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';

@@ -36,7 +36,7 @@ import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readLearningSdk } from './learning-sdk.ts';
 import { retrieveStudioContext } from './studio-retrieval.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';

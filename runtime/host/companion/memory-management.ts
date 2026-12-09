@@ -65,12 +65,12 @@ import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact }
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { completeTurnStreamState as completeTurnStream } from '../core/stream-kit.ts';
 import { hypothesisIsHead, openObjectiveCitations } from '../core/studio-reads.ts';
+import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openUnderstandingCitations } from '../research/research-understanding.ts';
-import { openHypothesisObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
+import { openHypothesisObject, type OpenedCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
 import { readMemoryGateway } from './memory-gateway.ts';
 import {
-  checkMemoryClaimsCurrent,
   claimUndoToken,
   claimWitness,
   managedClaimEvidence,

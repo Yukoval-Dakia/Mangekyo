@@ -34,7 +34,7 @@ import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDec
 import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';
 import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
-import { readWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from '../companion/memory-network.ts';
 import { readActiveMisconceptionConceptIds, readMemoryOverview } from '../companion/memory-overview.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

@@ -19,7 +19,7 @@ import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { whenAvailable } from './research-sources.ts';
 import { readRadarTodo } from './research-understanding.ts';
 import { retentionHistoryValid } from './retention.ts';
-import { workspaceQuery } from './workspace-read.ts';
+import { workspaceQuery } from '../knowledge/workspace-read.ts';
 
 export type { Access, RadarSlot, RetentionBasis };
 export const {

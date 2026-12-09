@@ -12,16 +12,16 @@ import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
-import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { purpose, purposeReader, studioHost, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { pickPlaybookRecall } from '../../../modules/learner/playbook.ts';
 import { readPlaybookRecall } from '../knowledge/learner-context.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { studioWorkbookEvidence } from '../research/retention-posttest.ts';
-import { readCurrentLearningObject } from './current-learning-object.ts';
+import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
+import { readCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
 
 export type StudioJitCounter = FirstTurnJitRoute & {
   readonly id: string; readonly providerId: string; readonly tokenizer: FirstTurnJitTokenizer;

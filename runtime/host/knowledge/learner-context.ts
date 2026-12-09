@@ -20,7 +20,7 @@ import {
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { studioLearner, ulidExact } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { listMemoryHolds } from '../research/research-reads.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 
 const CONTEXT_FACT_TYPES = [
   'companion.carePause', 'companion.persona', 'companion.claim', 'companion.mistakeCrystal', 'companion.memoryAssertion',

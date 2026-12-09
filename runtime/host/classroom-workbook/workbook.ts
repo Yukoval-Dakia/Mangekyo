@@ -59,19 +59,19 @@ import { readCurrentQuestionVerification, workbookPartEdges } from '../knowledge
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
-} from '../research/retention-posttest.ts';
-import type { openRetention } from '../research/retention.ts';
+} from '../knowledge/posttest-reads.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
 import { externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
 import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
-  frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease, readWorkbookAssessment, type WorkbookAssessmentReadAccess,
+  frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
+import { readWorkbookAssessment, type WorkbookAssessmentReadAccess } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
 export type WorkbookQuestionWithContext = wb.WorkbookQuestionView & { readingContext?: CapsuleHandle[] };
 export type WorkbookContextAuthority = {
-  activePosttest?: ReturnType<typeof openRetention>['activePosttest'];
+  activePosttest?: (tx: k.ReadTransaction, id: k.FactId) => Promise<{ mount: cr.BoundWorkbookMount; paper: wb.WorkbookPaper }>;
   backtrace?: (
     tx: k.ReadTransaction, local: FactReader, facts: ReturnType<typeof k.snapshotFactReaders>,
   ) => (
