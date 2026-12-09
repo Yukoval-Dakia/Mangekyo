@@ -1,8 +1,8 @@
 # ADR-0018：宿主深引模块、执行器与内核内部的边界
 
-2026-12-09｜**草案（待 Owner 批准）**｜关联 `MAN-175`、`MAN-174`；受 [ADR-0013](0013-module-five-primitives-and-host-assembly.md) 与 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 约束。
+2026-12-09｜**已批准（Owner 2026-12-09 22:35「ADR 全部批准」，记录见 `MAN-174`）**｜关联 `MAN-175`、`MAN-174`；受 [ADR-0013](0013-module-five-primitives-and-host-assembly.md) 与 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 约束。
 
-> 本 ADR 是红灯裁决：批准前不构成生效规范。`hostDeepInternalImports` 棘轮先按当前实测值冻结债务，只禁止增长，不放宽任何既有约束；PR 在 Owner 批准前保持 OPEN。
+> 本 ADR 已生效。`hostDeepInternalImports` 棘轮按合入实测值冻结债务（`747 / 139 / 250`），只禁止增长，不放宽任何既有约束；分期偿还见 §5 与 `MAN-175`。
 
 ## 背景
 
