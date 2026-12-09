@@ -9,7 +9,7 @@ import {
   normalizeVisualMode,
   validateBridgeMessage,
 } from './index.ts';
-import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from './host-authority.ts';
+import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from '../../../runtime/host/classroom-workbook/host-authority.ts';
 import { parseTextbookBlockBody } from '../../../modules/content/views/asset-contract.ts';
 import { publicAnswerControls } from '../../../modules/content/views/question-controls.ts';
 import { evaluateMathExpr } from './math-expr.ts';

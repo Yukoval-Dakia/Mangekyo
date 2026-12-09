@@ -30,6 +30,7 @@
 
 3. **彻底清除 `surfaces/shared` 历史反向豁免**：
    - 将 `surfaces/shared/presentation/host-authority.ts` 中的 `projectArtifactSubmission` 改为通过参数注入领域提交构造器（由唯一调用方 `runtime/host/classroom-workbook/presentation-store.ts` 传入 `assessmentSubmission`），移除对 `modules/activity/views/assessment-values.ts` 的反向导入，并在 `scripts/check-structure.mjs` 中永久删除 `LEGACY_SHARED_IMPORTS`。
+   - **MAN-162 后续迁移**：服务端独占的 `host-authority.ts` 与 `artifact-intent.ts` 已整体迁出 `surfaces/shared/presentation/`，合并归位至 `runtime/host/classroom-workbook/host-authority.ts`（`artifact-intent.ts` 的薄包装并入其中），`surfaces/shared` 不再保留任何 re-export 空壳。
 
 4. **冻结契约精确重签**：
    - 仅对本次刻意拆分的 `packages/contracts/presentation.ts` 重新计算 SHA-256 并更新 `.swarm-contracts/FROZEN.sha256`；其余 23 份冻结契约字节不变。
