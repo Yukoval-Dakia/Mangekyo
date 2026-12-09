@@ -102,6 +102,21 @@
   .tv2-intake-sheet-host { min-width: 0; }
   .tv2-unknown-line { color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.55; padding-top: 4px; }
 
+  /* 昨晚教研轻札与 1 级绿灯墨迹（零红点、零角标） */
+  .overnight-digest-note { display: grid; gap: 8px; min-width: 0; }
+  .overnight-digest-list { display: grid; gap: 12px; list-style: none; margin: 0; padding: 4px 12px 0; }
+  .overnight-digest-item { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--surface-card-ring); }
+  .overnight-digest-item:last-child { border-bottom: 0; padding-bottom: 0; }
+  .overnight-digest-copy { display: grid; gap: 2px; font-size: var(--type-body-sm); line-height: 1.5; }
+  .overnight-digest-copy strong { font-weight: 620; }
+  .overnight-digest-copy span, .overnight-digest-item [role="alert"], .green-light-ink-badge p { color: var(--on-surface-variant); }
+  .overnight-digest-actions { display: flex; align-items: center; gap: 12px; font-size: var(--type-body-sm); }
+  .overnight-digest-pause { padding-top: 8px; border-top: 1px solid var(--surface-card-ring); }
+  .green-light-ink-badges { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; vertical-align: middle; }
+  .green-light-ink-badge { font-size: var(--type-meta); color: var(--on-surface-variant); }
+  .green-light-ink-badge summary { cursor: pointer; padding: 2px 8px; border-radius: var(--shape-full); background: var(--surface-container); }
+  .green-light-ink-overflow { color: var(--on-surface-variant); font-size: var(--type-meta); }
+
   /* 交入历史流 */
   .tv2-intake-row { display: grid; gap: 6px; }
   .tv2-intake-link {

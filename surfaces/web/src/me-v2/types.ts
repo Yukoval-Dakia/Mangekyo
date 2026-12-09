@@ -46,10 +46,6 @@ export type MeSurfaceProps = {
 };
 
 export type GoalsPanelProps = Pick<MeSurfaceProps, 'library' | 'onOpenGoalEditor'>;
-export type CampaignModeCardProps = {
-  recommendation?: CampaignRecommendation | undefined;
-  onCampaignChange?: ((mode: CampaignMode) => void) | undefined;
-};
 export type DataSovereigntyPanelProps = Pick<
   MeSurfaceProps,
   'settings' | 'onOpenSettings' | 'onNavigate' | 'renderErasure'
