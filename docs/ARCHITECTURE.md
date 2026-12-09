@@ -9,7 +9,7 @@
 ### 1.1 真实包拓扑（Strict Acyclic DAG）
 
 ```
-surfaces/{shared,web}           ← M3E 响应式 Web（5 顶级地方：今天/课堂/同伴/材料/我 + 随处交入）与 GenUI 3.6；只走 /api/*，零 DB/Node 泄漏
+surfaces/{shared,web}           ← M3E 响应式 Web（5 顶级地方：今天/课堂/同伴/材料/我 + 随处交入）与 GenUI 3.7；只走 /api/*，零 DB/Node 泄漏
         │ HTTP / SSE
         ▼
 runtime/host (@mangekyo/runtime-host) ← 统一薄宿主装配包（入口 server.ts；按 5 子目录清晰分层）
@@ -144,7 +144,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - 动态状态空间 EKF-IRT + 双轨 FSRS-6 学科幂律衰减 + 双向非对称 FIRe + 最优停时；结构能力 $\theta_c$ 与读时保持 $R_c(t)$ 按 $\theta_c^{\mathrm{eff}}(t)=\theta_c+\psi_{\mathrm{KLI}(c)}\ln R_c(t)$ 单源耦合，禁止对同一证据重复衰减。
   - **强制三态信念契约**：每个知识点仅输出 `observed`、`prior_belief` 或 `unknown`；图谱/层级/隐式 FIRe 推测只能为 `prior_belief`，严禁伪装为 `observed` 或在 V1 兼容视图中翻成 `known`。独立作答与受助作答严格分轨。
   - **进程外零拷贝协议**：行分隔 JSON `{id, deriver, input}` → `{id, value}` / `{id, error}`，输入统一为 `CanonicalEvidenceSlice@v1`（经内核总线权限投影），无工具/模型/环境变量/网络权限；永久保持纯 Python stdlib（5–30ms）。
-- **四通道利用**：通道 1（0-LLM 硬利用入排期/防剧透/路由）；通道 2（0-LLM 界面原位浮现 <150ms）；通道 3（C5 `LearnerContextAssembler` 双层装配：`B0–B5` 首轮 ≤800t 预装配 + 6 意图深度 `read_context`）；通道 4（后台直学成品 + 「今天」紧凑组合单）。
+- **四通道利用**：通道 1（0-LLM 硬利用入排期/防剧透/路由）；通道 2（0-LLM 界面原位浮现 <150ms）；通道 3（C5 `LearnerContextAssembler` 双层装配：`B0–B8` 首轮 ≤800t 预装配 + 6 意图深度 `read_context`）；通道 4（后台直学成品 + 「今天」紧凑组合单）。
 
 ### 3.3 统一三色自治政策（合并四级自治定义）
 
@@ -188,24 +188,26 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 | 平台层 | 唯一权威入口 | 核心能力（直接复用） | 严禁重复造（Anti-Duplication） |
 | :--- | :--- | :--- | :--- |
-| **1. LLM 传输与云端语音** | `executors/llm-transport/`（`stream-watchdog.ts`, `provider.ts`, `anthropic-provider.ts`, `settings.ts`, `routing-policy.ts`, `speech-synthesis.ts`, `speech-transcription.ts`） | 每轮 TTFT(90s) + Idle(60s) 看门狗、5 次退避、401/402/403 快失败、SSE 帧解析、MAN-30 五档路由、Prompt Cache 账本、统一云端语音（OpenAI + `mimo-v2.5-tts` 整段/PCM16 24kHz 真流式、`mimo-v2.5-asr` 60s 分段连续口述与全端 `SpeechControls`/`classroom-voice` 合流、AudioWorklet 瞬时打断与通勤 ≤8 MiB 离线预取） | 禁止硬墙钟超时；禁止手写 `fetch` 调 OpenAI/Anthropic/TTS/ASR；禁止浏览器 `speechSynthesis`/`SpeechRecognition` 或常开监听；禁止转写自动发送或把 `turn_only` 音频落盘/绕过 `carePause` |
+| **1. LLM 传输与云端语音** | `executors/llm-transport/`（`stream-watchdog.ts`, `provider.ts`, `anthropic-provider.ts`, `provider-settings.ts`（`./settings` 导出目标）, `routing-policy.ts`, `speech-synthesis.ts`, `speech-transcription.ts`） | 每轮 TTFT(90s) + Idle(60s) 看门狗、5 次退避、401/402/403 快失败、SSE 帧解析、MAN-30 五档路由、Prompt Cache 账本、统一云端语音（OpenAI + `mimo-v2.5-tts` 整段/PCM16 24kHz 真流式、`mimo-v2.5-asr` 60s 分段连续口述与全端 `SpeechControls`/`classroom-voice` 合流、AudioWorklet 瞬时打断与通勤 ≤8 MiB 离线预取） | 禁止硬墙钟超时；禁止手写 `fetch` 调 OpenAI/Anthropic/TTS/ASR；禁止浏览器 `speechSynthesis`/`SpeechRecognition` 或常开监听；禁止转写自动发送或把 `turn_only` 音频落盘/绕过 `carePause` |
 | **2. 通用 Agent 平台** | `packages/contracts/{skill-spec,agent-harness}.ts`, `executors/agent-platform/`（`agent-runner.ts`, `skill-registry.ts`, `prompt-composer.ts`, `structured-runner.ts`, `tool-registry.ts`, `context-manager.ts`, `subagent.ts`） | 统一工具循环与完整 `single_step` 序列化、回合内 `steer`/`followUp` 双记账、标准 `SKILL.md` 三级渐进披露（L1 `<available_skills>` + `read_skill` / `read_skill_resource` + Playbook 投影）、原生 `json_schema`/`tool_choice` 结构化输出、JSON Schema 入参校验与异常隔离、签名级 Doom-Loop 熔断、提交式上下文压缩检查点、一等 `runSubagent`、`AgentHarnessHooks` 与逐轮 `AgentRoundTelemetry`、C5 静态/动态分层与混合 BM25/语义 `find_tools` | 禁止新建单体 Agent 循环或私有烟囱；禁止把每轮变化的动态技能正文塞入 `cache: 'static'` 头部前缀；教学/教研技能统一写标准 `SKILL.md` |
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/offline/client-store.ts` | 纯事件投影 `durable_jobs`、PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`）、断流续传（`Disconnect ≠ Cancel`）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
 | **4. 外源连接器与摄入** | `executors/connectors/`, `kernel/src/external-source-guard.ts`, `modules/capture/` | AES-256-GCM 凭证库、IPv4/IPv6 SSRF 守卫 `BoundedHttp`、唯一 `McpTransport`、自动挂载已启用 MCP、内核撤权零泄漏 `ExternalSourceGuard`、统一 `capture.source` 摄入管线、`enableIntakeLearningCommand` 同事务升级并幂等排识别、离线队列按记录用途重放 | 禁止在 `kernel/modules/runtime` 写死外部厂商名（如 `notion` 须为 0）；禁止各页造私有下载器或手工 MCP 勾选器；禁止前端假改用途或把 `ephemeral_24h` 落入持久离线队列 |
-| **5. 认知大脑与记忆引擎** | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts`, `executors/python-deriver/cognition_v6.py`, `executors/memory-engine/`, `runtime/host/knowledge/learner-context.ts`, `modules/learner/{model-competition,cognitive-rebuttal-values,facts/cognitive-rebuttal,commands/declare-cognitive-rebuttal}.ts`, `modules/learner/season-molt.ts`（纯领域原语，宿主未挂载）, `modules/learner/views/authoring-basis.ts` | 唯一认知大脑 `cognition@6.1`（双向非对称 FIRe + FSRS-6 + 最优停时 + ADR-0011 三态 + 认知反驳与传递陈旧度闭环）、内核类型化查询与检索存储原语（全仓非核裸 SQL 归零 `0`）、PG18 `pgvector halfvec(512)` Filtered HNSW + 15 步认知 PPR + Staleness-Aware、**C5 唯一上下文装配器 `LearnerContextAssembler`**（`B0–B6` + `memoryHold` 零泄漏）、**统一命题依据视图与薄宿主 `loadAuthoringBasis`**（强制 `heldFactIds`、L1 显式锚点 → L2 组装见证 → L3 中文组合主题 → L4 练习兜底）、被动竞争心智模型 `learner/model-competition@1`、季节蜕皮与双层心智胶囊纯领域原语（`modules/learner/season-molt.ts`，宿主未挂载） | 禁止独立 TS FSRS 或硬编码间隔表；禁止内核外裸 `.query(...)` 或模块 `*Ports`/`*Deps` 回调袋；禁止各表面绕过 C5 私拼上下文；禁止未验证结论直写画像；禁止单次失误弹窗追问 |
+| **5. 认知大脑与记忆引擎** | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts`, `executors/python-deriver/cognition_v6.py`, `executors/memory-engine/`, `runtime/host/knowledge/learner-context.ts`, `modules/learner/{model-competition,cognitive-rebuttal-values,facts/cognitive-rebuttal,commands/declare-cognitive-rebuttal}.ts`, `modules/learner/season-molt.ts`（纯领域原语，宿主未挂载）, `modules/learner/views/authoring-basis.ts` | 唯一认知大脑 `cognition@6.1`（双向非对称 FIRe + FSRS-6 + 最优停时 + ADR-0011 三态 + 认知反驳与传递陈旧度闭环）、内核类型化查询与检索存储原语（全仓非核裸 SQL 归零 `0`）、PG18 `pgvector halfvec(512)` Filtered HNSW + 15 步认知 PPR + Staleness-Aware、**C5 唯一上下文装配器 `LearnerContextAssembler`**（`B0–B8` + `memoryHold` 零泄漏；块号以 `runtime/host/knowledge/learner-context.ts` 的 `STATIC_BLOCKS`/槽位映射为准）、**统一命题依据视图与薄宿主 `loadAuthoringBasis`**（强制 `heldFactIds`、L1 显式锚点 → L2 组装见证 → L3 中文组合主题 → L4 练习兜底）、被动竞争心智模型 `learner/model-competition@1`、季节蜕皮与双层心智胶囊纯领域原语（`modules/learner/season-molt.ts`，宿主未挂载） | 禁止独立 TS FSRS 或硬编码间隔表；禁止内核外裸 `.query(...)` 或模块 `*Ports`/`*Deps` 回调袋；禁止各表面绕过 C5 私拼上下文；禁止未验证结论直写画像；禁止单次失误弹窗追问 |
 | **6. 统一 GenUI 3.7 呈现桥** | `packages/contracts/presentation.ts`, `packages/presentation-runtime/`（`validator.ts`, `normalize.ts`, `reactive.ts`, `streaming.ts`, `interleave.ts`, `inline-citations.ts`, `micro-canvas-kit.ts`）, `surfaces/shared/presentation/`（`compiler.ts`, `page-doc-state.ts`, `math-expr.ts`, `plot-helpers.ts`）, `surfaces/web/src/presentation/`（`<ArtifactView />`, `page-doc-state.ts`）, `surfaces/web/src/math-text.tsx`, `surfaces/web/src/shell/CompanionThreadParts.tsx`（`InterleavedTurnBody`）, `runtime/host/core/http-kit.ts`（`/sandbox/micro-canvas`） | 双引擎通用反应式活页容器（Native Kit 声明式组件 + 顶层 `sectionLayout: 'stack'\|'tabs'\|'split'` + 节级 `summary/badge` + `sandbox="allow-scripts"` M3E 沙箱高上限微画布运行时：内置 `MICRO_CANVAS_KIT_CSS` `.mk-*`/`.mk-draggable` 出版级排版与直操反馈样式、零外链宿主桥接 KaTeX MathML `data-tex`/`mangekyo:math`、画布内对象直操原语 `MangekyoCanvas.drag(svgEl, opts)` 支持 1D/2D 约束轨迹、临界值磁吸 `snap`、`viewBox` 精确映射与统一 Pointer Events 鼠标/触屏/Apple Pencil、按 `scopeId` 隔离的纯视图态总线 `pageDocState` 与正文 ↔ 公式 ↔ 画布 `data-sym`/`data-sym-value` 三向 Brushing & Scrubbing（`MangekyoCanvas.highlightSym`/`syncSymValue`，零 PG 领域写入）、`MangekyoCanvas.{el,svg,tabs,stepper,carousel,toggleGroup,morph,math,hydrateAuto}`、64KB 流式预览与 6000px 自适应高度、DOM Morph 增量流式生长与单层无套娃画布壳、握手自愈重试与 SW `/sandbox/` 隔离）、跨表面正文交错穿插（`splitInterleavedTurn` + `[[artifact:<id>]]` 锚点 + 预览/落库稳定身份）、文档级 `docState`/`presets` 跨节联动、原地 `mangekyo:patch`、`@calc_*` 真数据水合、`MICRO_CANVAS_CSP`、`MangekyoBridge`（展示保态 + 题目防剧透服务端判分）、中立能力说明书 `GENUI_CAPABILITY_REFERENCE`、自动降级与 `visualMode` 开关 | 禁止各页面自造互动组件或图表协议；禁止硬编码学科模板骨架或开发者特调路由提示词；禁止堆砌 >3 个无意义滑块表单墙或给普通陈述性段落滥加 `data-sym` 装饰；禁止将视图态 `pageDocState` 写入 PG 领域事实；禁止绕过 `ArtifactView` 直接 `dangerouslySetInnerHTML` 或向前端泄露答案 |
 | **7. 全站总线、UI 原语与动效** | `runtime/host/knowledge/bus-surface.ts`, `surfaces/web/src/shell/{DeskLens,PenScratchLayer,CommandPalette,ReferenceWorkslot}.tsx`, `surfaces/web/src/ui/{UnifiedCaptureSheet,StudyObjectPicker,DialogHost,DurableJobProgressBar,StateBlock,DeepWorkKit,ErrorBoundary,UndoToast}.tsx`, `surfaces/web/src/workbook-v2/DignityPivotBar.tsx`, `surfaces/web/src/materials-v2/ConceptBundleView.tsx`, `surfaces/web/src/textbook/{ElasticTextbookWidgets,ReadingOrbitRail,StudioTextbooks,blocks}.tsx`, `surfaces/web/src/styles/motion.css` | 5 大主表面（今天/课堂/同伴/材料/我）+ 随处交入（移动端右下拇指弧线 FAB）+ **60/40 统一桌面透镜 `UnifiedDeskLens`**（iPad ≥880px 原生侧停、同伴/参考材料/双轨溯源常驻不卸载三槽位与防剧透隔离边框）、Apple Pencil `pointerType==='pen'` 草稿层、尊严安全阀与 10 秒手滑/概念偏差微探针、材料扁平概念打包视图、活教材 2.0 出版级单栏阅读（四档书本阅读模式：考前速览/脉络骨架/顺手精读/全部展开，零内部代号、原生 GenUI 3.0 互动实验、渐进不剧透分步例题、随读微检验、悬停段内 AI 共创 `POST /api/textbooks/:ulid/assist`、章节/段落与知识图谱双向绑定 `POST/DELETE /api/textbooks/:ulid/concepts` 及精装学科书架）、`/api/bus/{query,resolve,reading-aids}`、四色荧光笔、`isImeComposing` 与单层 `Esc` 出栈 | 禁止各页私造第二套同伴抽屉/采集弹窗/抽屉壳/第二出处侧栏/三层嵌套 Tab/轮询 hook/私有学习项 `<select>`；禁止在活教材 UI 暴露 Z0–Z3/rev/块数等工程代号，禁止私造正则贴牌的伪跨学科工作台壳；禁止做题页放常驻「标句」按钮；禁止漏 `isImeComposing` 或 `Esc` 连关多层；禁止阅读/补读/对读写入掌握度 |
 | **8. 教学、校园共驾与常驻维护** | `modules/content/{textbook-classroom-patch,packet-triage}.ts`, `modules/content/views/textbook-elastic.ts`, `modules/content/{slots,derivers}/source-gap-cut.ts`, `modules/content/views/{archetype-folding,critique-project,exam-spec,source-reconciler,reading-preflight,source-gap-cut}.ts`, `modules/plan/maintenance-policy.ts`, `modules/plan/views/{today-c5-signals,school-copilot,offline-deliverables,campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment,transfer-bridge}.ts`, `modules/learner/{mastery-mirror,curiosity-isolation,autonomy-fading,playbook}.ts`, `runtime/host/research/{faculty-orchestrator,faculty-artifacts,playbook-lift-runner,research-maintenance}.ts`, `executors/teaching/{teaching-skills,skills/faculty-representation-research-skill,skills/faculty-blind-rehearsal-skill}.ts` | 弹性活教材与 L1/L2 蒸馏补丁（尊重 `sticky`）、教研组教学表达形态研究（`faculty-representation-research-v1` 先诊断认知瓶颈与召回 `craft` Playbook 再规划信息层次与交互可视化）、盲审 `presentation_clarity` 视觉表达门控、真多轮四阶段费曼反驳协议（`inferFeynmanPhase`）、母题剥壳、考纲与公版原文核验、40 页大包与拍照驱动 `SchoolPulse`/纸质页码划题路线、5 期战略与零燃尽图总账、防全文代写（`≤25%` 且 `≤1` 段）精修、好奇心旷野与脱拐、「今天」C5 0-token 直读、跨场同构对照与 60 秒过渡引子纯只读投影（`modules/plan/views/transfer-bridge.ts`：提交后闸门 + ≥10 天跨场结构骨架 + 遗忘拐点 [0.45, 0.65] 且 ≥7 天未触碰才引一句 + 临考/回归三态稳盘语，零掌握度写入）、大块非题册原材料的 0-LLM 缺口咬合首切（`content/source-gap-cut`：结构切分 → cognition@6.1 薄弱点/活跃错因交叉咬合 → 硬顶 1–2 处 8–12 分钟切口，`unknown` 诚实降级为 `reading_preflight@1` 唯一主干段，尊重本人标注 `sticky`，`{storage}` 原件零抽取）、统一口袋 A4 折叠卡 `[✓]/[?]` 拍回核销与通勤书签落库、覆盖活教材与交互动作（`content.textbookPage`/`activity.artifactAction`）的 Playbook/Lift 实证闭环与教研团编排（`basisDigest` 三击熔断 + `<200ms` 抢占） | 禁止“变式题工厂”、久别强制摸底或通勤盲测；禁止用硬编码特调提示词替代教研组表达研究与 Playbook 实证；禁止在 TS 复算 Python 统计引擎；禁止盲审异常直接丢弃可读草稿；禁止多头像群聊或制造分数焦虑 |
-| **9. 学科判分、纸面闭环与考前节律** | `modules/activity/views/assessment-values.ts`, `modules/activity/{code-sandbox-assessment,workbook-assessment-values}.ts`, `modules/companion/sentence-break-assessment.ts`, `modules/capture/views/paper-process-assessment.ts`, `modules/capture/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts`, `executors/document-extraction/pdf-return-extractor*.ts`, `surfaces/web/src/workbook-v2/{ReadingWorkspace,ClassroomPdfPrint,paper-overlay,paper-overlay-review}.tsx`, `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 学科底层判分原语（有效数字分轨 + `×10^`、断句与 `maxBreaks`、`code-test-suite` + `traceFrames[]`、拓扑/电路等价、思政 `moduleScope/requiredActor`）、锚定 PDF 往返、同页跨日黑红双层墨水四层回看（`clean/ink/red/overlay`）与 `strokeTrace` 停顿/擦除热区过程诊断、校外纸卷盲投、统一考前 72h 减负与 D06 瞬时杂念卸载笺 | 禁止各题型复制数值/断句/代码判分器；禁止绕过锚定快照或授权基线解析回传 PDF；禁止在 `ExamTaperCard` 重复造独立口袋卡或私有播放器；禁止考前制造倒计时/排名/分数焦虑 |
+| **9. 学科判分、纸面闭环与考前节律** | `modules/activity/views/assessment-values.ts`, `modules/activity/{code-sandbox-assessment,workbook-assessment-values}.ts`, `modules/companion/sentence-break-assessment.ts`, `modules/capture/views/paper-process-assessment.ts`, `modules/capture/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts`, `executors/document-extraction/pdf-return-extractor*.ts`, `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review}.tsx`, `surfaces/web/src/classroom-print.tsx`, `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 学科底层判分原语（有效数字分轨 + `×10^`、断句与 `maxBreaks`、`code-test-suite` + `traceFrames[]`、拓扑/电路等价、思政 `moduleScope/requiredActor`）、锚定 PDF 往返、同页跨日黑红双层墨水四层回看（`clean/ink/red/overlay`）与 `strokeTrace` 停顿/擦除热区过程诊断、校外纸卷盲投、统一考前 72h 减负与 D06 瞬时杂念卸载笺 | 禁止各题型复制数值/断句/代码判分器；禁止绕过锚定快照或授权基线解析回传 PDF；禁止在 `ExamTaperCard` 重复造独立口袋卡或私有播放器；禁止考前制造倒计时/排名/分数焦虑 |
+
+- **宿主读取原语（待下沉）**：`runtime/host/core/studio-reads.ts`（约 350 行）集中 `openObjective*` / `list*` / `read*` 授权读取编排，当前由 `runtime/host/{core,knowledge,companion}` 多处消费；它尚未下沉为 `modules/*/views/*` 与内核类型化读取，按 [ADR-0018](adr/0018-host-deep-import-boundary.md)、`MAN-91` 与 `MAN-175` 记为**待下沉债务**，新增读取不得继续堆入该文件。
 
 ### 跨包冻结契约（`.swarm-contracts/FROZEN.sha256`）
 
 由 `pnpm check:contracts` 强制校验（24 份核心跨包协议，含 4 份 `packages/contracts/*` 真实契约源文件，自动拒绝未冻结底层目标的纯重导空壳；变更须经正式契约评审与重签）：
 - **C1 认知边界**：`cognition@6.1` 输入/输出契约与三态信念（`observed | prior_belief | unknown`）
-- **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 3.6 与 `MangekyoBridge` 载荷
+- **C2 呈现与判分桥**：`InteractiveArtifact` / GenUI 3.7 与 `MangekyoBridge` 载荷
 - **C3 耐久执行与车道调度**：`kernel/src/durable-jobs.ts`、`kernel/src/db/notifications.ts`、`executors/temporal/src/{lanes,worker-loop}.ts`
 - **C4 记忆检索与画像边界**：4 路检索、水位隔离与 `memoryHold` 守卫
-- **C5 唯一上下文装配器**：`LearnerContextAssembler`（`B0–B5` 表面预算掩码）与 `prompt-composer.ts`
+- **C5 唯一上下文装配器**：`LearnerContextAssembler`（`B0–B8` 表面预算掩码，块号以 `runtime/host/knowledge/learner-context.ts` 为准）与 `prompt-composer.ts`
 - **教研团、宿主路由与飞轮握手契约**：`kernel/src/faculty-flywheel-contracts.ts`、`runtime/host/core/{context,routes}.ts`
 
 ---
@@ -214,7 +216,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 ### 6.1 唯一行数与语义棘轮口径
 
-所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（唯一一次：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)，还款义务见 `MAN-167`）；任何 PR 不得夹带 `recalibrate baselines` 手改基线。下文「长期目标」为愿景值，**不是**当前上限的依据：
+所有目录当前行数基线与语义违例基线**唯一记录于 `scripts/ratchet-baselines.json`**（Shrink-Only 单调只降不升，重构后运行 `pnpm ratchet:down` 压低基线，严禁抬高）。文档不重复抄写会漂移的当前基线数字，只规定架构硬顶与收口目标（6.1.1 债务账本除外：它只登记未清零项的快照日期、目标与期限，数值仍以基线文件为唯一权威）。重设上限属于不可逆裁决，须经 Owner 批准并记入 ADR（唯一一次：[ADR-0017](adr/0017-shrink-only-baseline-reset-and-repayment.md)，还款义务见 `MAN-167`）；任何 PR 不得夹带 `recalibrate baselines` 手改基线；基线上调必须由本次新增/修改的 `docs/adr/*.md` 正文显式提及该桶/子键（`pnpm check:baseline-direction`，见 [ADR-0021](adr/0021-baseline-raise-requires-adr.md)）。下文「长期目标」为愿景值，**不是**当前上限的依据：
 
 - **默认硬顶与长期目标**：
   - `kernel/`、单个 `modules/*`、单个 `executors/*`：硬顶 15,000 行（受 `lineBudgets` 棘轮约束；`modules/content` 目标 ≤ 6,000 行）。
@@ -222,7 +224,8 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行，长期目标总计 ≤ 35,000 行）。
   - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比并告警 `surfaces/web` 交互测试不足，不再用机械上限抑制有效行为测试。
-- **12 项语义防作弊棘轮（除 `hostDeepInternalImports` 按 [ADR-0018](adr/0018-host-deep-import-boundary.md) 分期偿还外，目标全部清零至 `0`）**：
+- **`lineTargets` 当前未接线（待 ADR-0020 拍板）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）目前**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI。按 [ADR-0020](adr/0020-ratchet-cadence-and-line-targets.md) D3，待 Owner 在选项 A（改为「当前实际值 −20%」的 `ratchet:down` 停止线并接线）与选项 B（删除 `lineTargets`，改用 `settled` 收敛规则）之间选择；落地前上文「长期目标」只是历史愿景，既不构成门禁也不构成承诺。
+- **12 项语义防作弊棘轮（目标全部清零至 `0`；`hostDeepInternalImports`、`runtimeHostLayerViolations`、`moduleRootFiles` 仍有存量债务，见 6.1.1 账本，按票分期偿还，禁止写成已清零）**：
   1. `fakeModuleExports`：指向非真实 `facts/`、`slots/`、`views/` 文件的伪模块导出。
   2. `nonKernelRawSqlCalls`：`modules/*`、`runtime/*`、`executors/*` 内的裸 `.query(...)` 调用。
   3. `nonKernelCoreDmlWrites`：内核外对 `facts / fact_revs / derivations / slot_state / effects / work` 的直接 DML 写入。
@@ -235,11 +238,24 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
   11. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
   12. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物，目标 `0`。
+
+#### 6.1.1 未清零债务账本（禁止宣称已清零）
+
+以下三项语义棘轮仍有存量；目标与期限以基线文件实测值和 `MAN-*` 票为准，任何缩减都必须附 `pnpm check:structure` 前后子计数：
+
+| 棘轮 | 棘轮基线 / 实测（2026-12-10） | 目标 | 期限 / 票 |
+| :--- | :--- | :--- | :--- |
+| `hostDeepInternalImports` | 基线 `modules` 747 / `executors` 139 / `kernel` 250（合计 1,136）；实测 507 / 139 / 250 | P4 ≤ 224 / 41 / 75（≤ 基线 30%；子桶独立，不得跨桶调剂） | v0.18.0 前；`MAN-175`（P1–P4 见 [ADR-0018](adr/0018-host-deep-import-boundary.md) §5） |
+| `runtimeHostLayerViolations` | 基线 23；实测 23 | `0` | 2026-12-18；`MAN-91` |
+| `moduleRootFiles` | 基线 182（activity 60 / capture 36 / companion 32 / content 13 / learner 30 / plan 11）；实测 176 | `0`（`semanticTargets` 口径） | 2026-12-21；`MAN-176` |
+
+债务账本只说明「尚有存量」，不构成新增许可：三项棘轮均为 Shrink-Only，新增违例直接失败；也不得把账面数字表述为「已清零」或「已达标」。基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。
+
 - **其他结构守卫**：`approvedPackages` 白名单（禁止私建未审批包）、全层反压行检测（含 `surfaces/web`，禁止 ≥3 条可执行语句挤在同一行）、AST 级 `no-orphan-wiring`（审计命令/推导器/工具/路由可达性）。
 
 ### 6.2 必跑命令与停止信号
 
-- **提交前必跑**：`pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。
+- **提交前必跑**：`pnpm check:contracts`、`pnpm build:kernel && pnpm typecheck`、`pnpm check:structure`、`pnpm check:baseline-direction`、`pnpm check:test-budget`、`pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。
 - **遇到以下信号立即停止并按 [PRD §11](PRD.md#11-风险与推翻条件) 报告**：
   - 需求无法用 3 种领域数据 + 5 种模块构件 + `runtime/*` 薄装配表达；
   - 同一领域规则出现在两个模块，或填充任务被迫改动内核表/路由/另一模块内部；
