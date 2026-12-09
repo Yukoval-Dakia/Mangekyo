@@ -13,7 +13,14 @@
     }
   },
   "linter": {
-    "enabled": false
+    "enabled": true,
+    "includes": ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mts", "**/*.cts", "**/*.mjs", "**/*.cjs"],
+    "rules": {
+      "preset": "none",
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "warn"
+      }
+    }
   },
   "files": {
     "includes": [
