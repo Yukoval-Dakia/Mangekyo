@@ -264,7 +264,7 @@ export function legacyRubricInput(attempt: WorkbookAttempt, questionId: string) 
 export const completedLegacyRubric = (input: {
   attemptId: FactId; paperId: FactId; question: WorkbookRubricQuestion; request: WorkbookAssessmentRequest; assessedAt: string;
   route: Pick<WorkbookRubricAssessment, 'providerBaseUrl' | 'requestedModel' | 'providerProtocol' | 'providerId'>;
-  result: Pick<WorkbookRubricAssessment, 'verdict' | 'score' | 'errorStage' | 'feedback' | 'evidence' | 'trace' | 'reportedModel'>;
+  result: Pick<WorkbookRubricAssessment, 'verdict' | 'score' | 'errorStage' | 'feedback' | 'evidence' | 'trace' | 'reportedModel' | 'critique'>;
 }): WorkbookRubricAssessment => ({
   attemptId: input.attemptId, paperId: input.paperId, questionId: input.question.id,
   requestId: input.request.requestId, assessedAt: input.assessedAt, consent: input.request.consent,

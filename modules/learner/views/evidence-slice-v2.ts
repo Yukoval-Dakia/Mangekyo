@@ -26,6 +26,8 @@ export type FormalReleaseCriterionLike = {
 export type FormalCriterionOutcomeLike = Pick<FormalReleaseCriterionLike, 'criterionId' | 'kcLinks' | 'interaction'> &
   Partial<Pick<FormalReleaseCriterionLike, 'maximum' | 'evaluator' | 'inputs'>> & {
     readonly state?: string; readonly outcome?: string; readonly earned?: number | null; readonly errorStage?: string;
+    /** 主观/审美/立意维度（保持 unknown）。硬阻断：此类条目永不被投影进 cognition@6.1 掌握度折算。 */
+    readonly ungradable?: boolean;
   };
 export type FormalItemAssessmentProjection = {
   readonly criteria: readonly CriterionObservationV2[];
@@ -54,6 +56,15 @@ export function formalItemCriteriaV2(
 
   for (const entry of outcomes) {
     if (!entry.criterionId) continue;
+    // 硬守卫：ungradable 维度永不进入掌握度折算——既不投影知识点归因也不计分；
+    // 若数据声称对 ungradable 维度打了分（伪总分），直接拒绝整条投影。
+    if (entry.ungradable === true) {
+      const earnedValue = typeof entry.earned === 'number' && Number.isFinite(entry.earned) ? entry.earned : null;
+      if ((entry.state ?? entry.outcome) === 'scored' || (earnedValue !== null && earnedValue !== 0)) {
+        throw new Error(`ungradable 维度 ${entry.criterionId} 禁止携带分数进入 cognition@6.1 掌握度折算。`);
+      }
+      continue;
+    }
     const rel = byId.get(entry.criterionId);
     const maxRaw = rel?.maximum ?? entry.maximum ?? null;
     const maximum = typeof maxRaw === 'number' && Number.isFinite(maxRaw) ? maxRaw : null;

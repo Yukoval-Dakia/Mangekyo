@@ -833,11 +833,24 @@ export function openWorkbook(
       const result = await assessWithAgent({
         question: formatQuestionPromptWithSharedMaterials(selected.question),
         answer: selected.answer, rubric: String(selected.question.rubric),
+        ...(wb.workbookCritiqueDefinition(String(selected.question.rubric))
+          ? { critique: wb.workbookCritiqueDefinition(String(selected.question.rubric))! }
+          : {}),
       }, {
         provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
         allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
         ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),
-      }).then(ops.resolveWorkbookRubricResult, error => ops.classifyWorkbookRubricError(error, err => err instanceof TeachingError));
+      }).then(
+        assessed => ops.resolveWorkbookRubricResult(
+          {
+            ...assessed,
+            // 量规计分题保留原有计分路径；双轨批注只用于不打分的开放作答。
+            ...(assessed.critiqueRaw !== undefined && assessed.score === undefined ? { critique: assessed.critiqueRaw } : {}),
+          },
+          selected.answer,
+        ),
+        error => ops.classifyWorkbookRubricError(error, err => err instanceof TeachingError),
+      );
       const publication = ops.buildWorkbookRubricPublication({
         attemptId, paperId, assessmentId: selected.assessmentId, generation, question: selected.question, request, result,
         assessedAt: new Date().toISOString(), priorId: prior?.id,
@@ -849,6 +862,69 @@ export function openWorkbook(
       await host.lockedTx(async tx => {
         if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次批改依据已经变化。');
         if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) return;
+        await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, { ...publication, manifest: selected.manifest }, hooks));
+      });
+      return get(paperId);
+    },
+    async recheckCritique(paperValue: string, attemptValue: string, input: unknown): Promise<WorkbookDetailWithAssessment> {
+      const { paperId, attemptId, request } = ops.parseWorkbookCritiqueRecheckParams(paperValue, attemptValue, input);
+      const selected = await host.snapshot(async tx =>
+        ops.selectWorkbookRubricAssessment(tx, paperId, await readPaper(tx, paperId), attemptId, request.questionId),
+      );
+      const prior = selected.existing;
+      if (!prior?.critique) throw new hc.RequestError(409, '这次批改没有可复核的双轨批注，请先完成整题批改。');
+      const check = prior.critique.verifiableChecks.find(entry => entry.checkId === request.checkId);
+      if (!check) throw new hc.RequestError(404, '找不到这条可核验硬核查。');
+      const settings = await hc.loadSettings('assessment');
+      ops.validateWorkbookRubricRoute({
+        request, inputRoute: (input as Record<string, unknown>).route, settings,
+        routeMatches: route => hc.routeMatchesInput(route, settings),
+      });
+      const generation = hc.stableId('rubric-recheck', prior.id, request.requestId);
+      const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
+        const desc = ops.buildWorkbookRubricEffectInput({
+          attemptId, paperId, question: selected.question, request, baseUrl: settings.baseUrl, step, generation,
+        });
+        const authorize = async (tx: k.DbTransaction) => {
+          const current = await hc.loadSettings('assessment');
+          ops.validateWorkbookRubricPreSend({
+            sameProvider: hc.sameActiveProvider(settings, current), sameApiKey: current.apiKey === settings.apiKey,
+            isSearchStep: false, allowSearch: false, sameExaKey: true, manifestValid: await manifestValid(tx, selected.manifest),
+          });
+        };
+        const effect = await runEffect(
+          db, { learner: hc.studioLearner, ownerKind: 'session', ownerId: attemptId, ...desc },
+          (id, checkDispatch) => {
+            const dispatch: TeachingDispatch = send =>
+              hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
+            return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
+          },
+          authorize, selected.independent ? { manifest: selected.manifest } : undefined,
+        );
+        return ops.unwrapWorkbookRubricEffect(effect) as Awaited<ReturnType<typeof invoke>>;
+      };
+      const assessed = await assessWithAgent({
+        question: formatQuestionPromptWithSharedMaterials(selected.question),
+        answer: request.revisedAnswer, rubric: String(selected.question.rubric),
+        critique: { verifiableChecks: [{ checkId: check.checkId, label: check.label }], focusCheckId: check.checkId },
+      }, { provider: settings, runEffect: runAssessmentEffect, requireDispatch: true }).catch((error: unknown) => {
+        if (error instanceof TeachingError) throw new hc.RequestError(502, error.message);
+        throw error;
+      });
+      if (!assessed.critiqueRaw) throw new hc.RequestError(502, '单点复核未返回可核对的批注，原批注已保留。');
+      const assessedAt = new Date().toISOString();
+      const result = ops.mergeWorkbookCritiqueRecheck(prior, check.checkId, assessed.critiqueRaw, request.revisedAnswer, assessedAt);
+      const publication = ops.buildWorkbookRubricPublication({
+        attemptId, paperId, assessmentId: selected.assessmentId, generation, question: selected.question, request, result,
+        assessedAt, priorId: prior.id,
+        route: {
+          providerBaseUrl: settings.baseUrl, requestedModel: settings.model,
+          providerProtocol: settings.protocol, providerId: settings.activeProviderId,
+        },
+      });
+      await host.lockedTx(async tx => {
+        if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次复核依据已经变化。');
+        if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior.id) return;
         await tx.withLearnerWrite(tick => k.storeSettledValue(tx, tick, { ...publication, manifest: selected.manifest }, hooks));
       });
       return get(paperId);

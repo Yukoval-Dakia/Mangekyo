@@ -342,6 +342,8 @@ export type FocusedQuestionCardProps = {
   onSavedTakeawayChange?: ((itemId: string, next: SavedTakeawayState | null) => void) | undefined;
   attemptId?: string | undefined; attemptRev?: number | undefined; assessment?: WorkbookV2Assessment | undefined;
   assessEligible?: boolean | undefined; assessing?: boolean | undefined; onAssess?: (() => void) | undefined;
+  onRecheckCritique?: ((checkId: string, revisedAnswer: string) => void) | undefined;
+  critiqueRecheckBusy?: boolean | undefined;
   assessmentDestination?: { model: string; baseUrl: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
@@ -705,7 +707,11 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
             </section>
           )}
           {props.reviewAttachments && props.reviewAttachments.length > 0 && <ReviewAttachmentWall attachments={props.reviewAttachments} />}
-          {assessment && !currentResolution && <RubricAssessmentCard assessment={assessment} />}
+          {assessment && !currentResolution && (
+            <RubricAssessmentCard assessment={assessment}
+              draft={typeof props.submittedAnswer === 'string' ? props.submittedAnswer : answer}
+              onRecheck={props.onRecheckCritique} recheckBusy={props.critiqueRecheckBusy} />
+          )}
           {props.assessEligible && props.onAssess && props.assessmentDestination && !currentResolution && (
             <AssessTrigger key={props.assessmentDestination.baseUrl + props.assessmentDestination.model}
               destination={props.assessmentDestination} assessing={props.assessing === true} onAssess={props.onAssess} />
