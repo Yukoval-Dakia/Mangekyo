@@ -151,6 +151,7 @@ export async function fetchTodayPlanWithRecovery(
 }
 
 export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, timeZone: string, probeOptIn: boolean, reducedPressure: boolean) {
+  const normalIntensity = new URLSearchParams(location.search).get('intensity') === 'normal';
   const [plan, setPlan] = useState<TodayPlanV2 | null>(null);
   const [error, setError] = useState('');
   const [offline, setOffline] = useState(false);
@@ -221,6 +222,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     }
     if (probeOptIn) params.set('probe', '1');
     if (reducedPressure) params.set('reducedPressure', '1');
+    if (normalIntensity) params.set('intensity', 'normal');
     if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
 
     const applyOfflineCache = (cached: CachedTodayPlan | null) => {
@@ -271,7 +273,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [mode, duration, probeOptIn, reloadTick, timeZone, reducedPressure, localDay]);
+  }, [mode, duration, probeOptIn, reloadTick, timeZone, reducedPressure, localDay, normalIntensity]);
 
   return { plan, error, offline, cachedSavedAt, loading, activeRoom, reload, evening: hour >= 22 || hour < 6 };
 }

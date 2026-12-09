@@ -236,7 +236,7 @@ function deriveRuleContext(input: TodayInput, rules: readonly PlanRule[], day: s
   return { caps, preferShort, weekday, directiveResting, resting, stormActive, roamActive, windows, activeRecipe };
 }
 
-function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<typeof deriveRuleContext>) {
+function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<typeof deriveRuleContext>, compressedDay: boolean) {
   const windows = availableWindows(timing.windows, timing.weekday, minute);
   const duration = input.duration ?? (input.mode === 'one-hand' ? '3min' : undefined);
   const presetMinutes = duration === undefined ? null : durationMinutes[duration];
@@ -265,6 +265,7 @@ function deriveBudgetPlan(input: TodayInput, minute: number, timing: ReturnType<
     ...timing.caps,
     windows.reduce((a, b) => a + b, 0),
     presetCap ?? 1440,
+    compressedDay ? 30 : 1440,
   );
   return { duration, presetMinutes, windows, assumedMinutes, budgetBasis: describeBudget(), budgetMinutes };
 }
@@ -383,6 +384,7 @@ type CandidateFilters = {
   input: TodayInput; taper: ExamTaper | null; locked: ReadonlySet<string>; otherDayLocks: ReadonlySet<string>;
   isDeferred: (id: string) => boolean; activeGoal: string | null; campaign: Campaign; probing: boolean;
   checkedTopics: ReadonlySet<string>; roamActive: boolean; recipeScope: ReadonlySet<string> | null; trackBudgets: TrackBudgets | null;
+  compressedDay: boolean;
 };
 
 type ScoringContext = CandidateFilters & {
@@ -404,6 +406,9 @@ function matchesSessionMode(candidate: PlanCandidate, filters: CandidateFilters)
 function isRankable(candidate: PlanCandidate, filters: CandidateFilters) {
   const { input, taper, locked, otherDayLocks, isDeferred, activeGoal, recipeScope, trackBudgets } = filters;
   if (taper && !permitsExamTaperSuggestion(taper, candidate)) return false;
+  if (filters.compressedDay && (candidate.minutes > 15 || (candidate.kind !== 'review' && candidate.kind !== 'recovery'))) {
+    return false;
+  }
   if (!candidate.open || candidate.refused || candidate.excludedFromProbePool || !candidate.evidence.length || candidate.state)
     return false;
   if (locked.has(candidate.id) || otherDayLocks.has(candidate.id) || isDeferred(candidate.id)) return false;
@@ -551,7 +556,7 @@ function selectTodayItems(params: ScoringContext & {
   );
   let pool = prepared.length ? prepared : feasible;
   const reentryFirstDay = params.returnPlanning && !params.probing;
-  const slots = params.campaign === 'recovery' ? 1 : params.probing ? returnProbeLimit : 3;
+  const slots = params.campaign === 'recovery' ? 1 : params.probing ? returnProbeLimit : params.compressedDay ? 2 : 3;
   let limit = Math.max(0, slots - params.pendingProtectedCount);
   if (reentryFirstDay) {
     limit = 1;
@@ -620,10 +625,13 @@ export function planToday(input: TodayInput) {
   const { campaign, taper } = policy;
   const timing = deriveRuleContext(input, rules, day);
   const returning = !taper && Boolean(input.lastOpenedAt) && days(localClock(input.lastOpenedAt!, input.timeZone).day, day) >= 7;
-  const budget = deriveBudgetPlan(input, minute, timing);
+  const compressedDay = input.rollingLoad?.state === 'compressed' && !input.rollingLoad.overrideActive;
+  const budget = deriveBudgetPlan(input, minute, timing, compressedDay);
   const { upcomingSchoolwork, progress, homework, schoolMinutes } = deriveSchoolwork(rules, day, taper);
   const constraints = deriveConstraintContext(input, rules, catalog, day);
-  const probes = reentryProbes(constraints.protectedItems, day, returning && campaign !== 'recovery', input.explicitProbeOptIn);
+  const probes = reentryProbes(
+    constraints.protectedItems, day, returning && campaign !== 'recovery', input.explicitProbeOptIn && !compressedDay,
+  );
   const reservation = reserveProtectedItems(
     constraints.protectedItems,
     budget.windows,
@@ -666,6 +674,7 @@ export function planToday(input: TodayInput) {
     day,
     catalog,
     roamActive: timing.roamActive,
+    compressedDay,
     recipeScope,
     trackBudgets,
     upcomingSchoolwork,
