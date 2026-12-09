@@ -17,6 +17,7 @@
     "build:kernel": "tsrs -p kernel/tsconfig.build.json",
     "typecheck": "pnpm build:kernel && tsrs --noEmit && pnpm --filter @mangekyo/web typecheck",
     "check:structure": "node scripts/check-structure.mjs",
+    "check:baseline-direction": "node scripts/check-baseline-direction.mjs",
     "check:contracts": "node scripts/check-frozen-contracts.mjs",
     "ratchet:down": "node scripts/check-structure.mjs --update-ratchet",
     "format:check": "biome check --formatter-enabled=true --linter-enabled=false",

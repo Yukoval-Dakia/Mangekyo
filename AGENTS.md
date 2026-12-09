@@ -10,7 +10,7 @@
 
 ## 权威文档（冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
-2. **不可逆架构裁决**：`docs/adr/`（13 份现行生效 ADR；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
+2. **不可逆架构裁决**：`docs/adr/`（14 份现行生效 ADR；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
 3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
@@ -24,5 +24,6 @@
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
 - `pnpm check:structure`：导入方向、运行时全局禁令、全层反压行（含 `surfaces/web`）、12 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输与 `hostDeepInternalImports` 宿主深引边界）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，重构减重后跑 `pnpm ratchet:down`）与 AST `no-orphan-wiring` 可达性审计
+- `pnpm check:baseline-direction`：比较 merge-base 与 HEAD 的 `scripts/ratchet-baselines.json` 全部数值叶子，任一上调须由本次新增/修改的 `docs/adr/*.md` 正文提及该桶/子键，否则失败；本地无 base 时跳过并提示
 - `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，按层统计测试占比并检查 `surfaces/web` 交互测试覆盖）
 - `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）
