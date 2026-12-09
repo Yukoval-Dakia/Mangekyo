@@ -15,7 +15,7 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import { eraseOriginal } from '../../../kernel/src/lifecycle.ts';
 import { workerStorage } from '../../../kernel/src/schema.ts';
-import { todaySettings } from '../../../modules/activity/today-values.ts';
+import { factSubmittedAt, todaySettings } from '../../../modules/activity/today-values.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
 import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '../../../modules/content/views/vocab-deck.ts';
@@ -34,6 +34,10 @@ import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '../.
 import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
 import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/views/vocab-encounter.ts';
 import { projectFaultMicrocardDrips } from '../../../modules/plan/asymmetric-recipe.ts';
+import {
+  collectCompressionInputs, compressionGapDays, projectCompressionReceipt, resolveCompressionOutcome,
+} from '../../../modules/plan/fire-compression.ts';
+import { computeFireCredit } from '../../../modules/plan/fire-credit.ts';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
 import * as hc from '../core/index.ts';
 import { purgeTtsCache } from '../knowledge/tts-route.ts';
@@ -321,6 +325,49 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const value = (await memRead.readVocabEncounterSchedules(tx, { derive: deriveMemorizeCognition, asOf: encounterData.createdAt })).get(
         encounterData.key,
       );
+      let compressionReceipt: ReturnType<typeof projectCompressionReceipt> | undefined;
+      if (encounterData.conceptId && encounterData.signal.outcome === 'correct' && !encounterData.signal.hintUsed) {
+        const { snap } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }).catch(() => ({ snap: null }));
+        if (snap) {
+          const conceptLabels = new Map<string, string>();
+          let latestSubmittedAt = '';
+          for (const [fid, fact] of snap.factsById) {
+            const data = rec(fact.data);
+            const title = str(data.title) || str(data.name) || str(data.canonicalName);
+            if (title) conceptLabels.set(fid, title);
+            if (fact.type !== 'activity.workbookAttempt' && fact.type !== 'activity.studyRecord') continue;
+            const submittedAt = factSubmittedAt(fact.data);
+            if (submittedAt !== undefined && submittedAt > latestSubmittedAt) latestSubmittedAt = submittedAt;
+          }
+          const { edges } = collectCompressionInputs(
+            [...snap.factsById.values()].map(f => ({ id: f.id, type: f.type, data: f.data })),
+            [],
+          );
+          const motifConceptId = encounterData.conceptId;
+          const labels = Object.fromEntries(conceptLabels);
+          const gapMs = latestSubmittedAt ? Date.parse(encounterData.createdAt) - Date.parse(latestSubmittedAt) : 0;
+          const coveredIds = gapMs >= compressionGapDays * 86_400_000
+            ? edges
+                .filter(e =>
+                  e.verified &&
+                  ((e.kind !== 'encompasses' && e.toConceptId === motifConceptId) || (e.kind === 'encompasses' && e.fromConceptId === motifConceptId)))
+                .map(e => (e.kind === 'encompasses' ? e.toConceptId : e.fromConceptId))
+            : [];
+          if (coveredIds.length) {
+            const coveredPrereqIds = [...new Set(coveredIds)].sort();
+            const resolution = resolveCompressionOutcome({
+              selection: { motifConceptId, coveredPrereqIds, coveredCount: coveredPrereqIds.length, leverageScore: 0, badgeLabel: '', minMinutes: 3 },
+              edges, nodes: [], outcome: 'correct', helpLevel: 'independent',
+              submissionId: vocabEncounterId(encounterData.requestKey), stepIds: [encounterData.key],
+              conceptLabels: labels,
+            });
+            if (resolution.kind === 'credit') {
+              const receipt = projectCompressionReceipt(computeFireCredit(resolution.fireInput));
+              if (receipt && receipt.stabilizedCount >= 2) compressionReceipt = receipt;
+            }
+          }
+        }
+      }
       return {
         key: encounterData.key,
         level: value?.level ?? 0,
@@ -328,6 +375,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(encounterData.conceptId ? { conceptId: encounterData.conceptId } : {}),
         ...(encounterData.dripId ? { dripId: encounterData.dripId } : {}),
         ...(stabilizedCardCount !== undefined ? { stabilizedCardCount } : {}),
+        ...(compressionReceipt ? { compressionReceipt } : {}),
         ...(typeof value?.lapseStreak === 'number' ? { lapseStreak: value.lapseStreak } : {}),
         ...(typeof value?.rLong === 'number' ? { rLong: value.rLong } : {}),
         ...(typeof value?.rMrr === 'number' ? { rMrr: value.rMrr } : {}),

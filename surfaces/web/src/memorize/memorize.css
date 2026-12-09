@@ -150,3 +150,7 @@
   .vocab-import-dialog .m3-sheet-footer { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
   @media (max-width: 599px) { .recite-reveal .primary-button, .recite-play, .recite-recall-flip { width: 100%; justify-content: center; } }
 }
+
+.recite-compression-receipt { max-width: 32rem; margin: 12px auto 0; padding: 12px 16px; border-radius: 12px; background: var(--surface-container-low); font-size: var(--type-meta); color: var(--on-surface); }
+.recite-compression-receipt .recite-compression-toggle { display: block; width: 100%; text-align: start; line-height: 1.5; }
+.recite-compression-receipt ul { margin: 8px 0 0; padding-inline-start: 20px; color: var(--on-surface-variant); }

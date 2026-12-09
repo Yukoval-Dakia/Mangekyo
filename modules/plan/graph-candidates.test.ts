@@ -43,3 +43,20 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
     expect(planToday({ ...planInput, rules: [], candidates: [] })).toMatchObject({ items: [], shortlist: [] });
   });
 });
+
+import { annotateCompressionMotif } from './graph-candidates.ts';
+
+describe('annotateCompressionMotif (MAN-124)', () => {
+  it('仅给命中母题的候选挂压缩标签并压缩为短条，其余不动', () => {
+    const base = [
+      { id: 'concept:c1@1', title: '巩固薄弱概念：二次函数综合', topic: 't', kind: 'review' as const, minutes: 12, durationBasis: '', input: 'tap' as const, open: { kind: 'activity' as const, id: 'c1', rev: 1 }, reason: '', evidence: ['e'], delayImpact: '' },
+      { id: 'concept:c2@1', title: '巩固薄弱概念：其他', topic: 't2', kind: 'review' as const, minutes: 12, durationBasis: '', input: 'tap' as const, open: { kind: 'activity' as const, id: 'c2', rev: 1 }, reason: '', evidence: ['e'], delayImpact: '' },
+    ];
+    const out = annotateCompressionMotif(base, { motifConceptId: 'c1', coveredCount: 4, badgeLabel: '省力清盘 · 1 题带过 4 个旧点' });
+    expect(out[0]!.minutes).toBeLessThanOrEqual(8);
+    expect(out[0]!.title).toContain('省力清盘 · 1 题带过 4 个旧点');
+    expect(out[0]!.compression).toMatchObject({ coveredPrereqCount: 4, motifConceptId: 'c1' });
+    expect(out[1]!.compression).toBeUndefined();
+    expect(annotateCompressionMotif(base, null)).toEqual(base);
+  });
+});

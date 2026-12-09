@@ -32,6 +32,7 @@ export type PlanCandidate = {
   pendingCorrection?: PendingCorrectionSummary; freshMaterial?: FreshMaterialSummary;
   firstCut?: { readonly href: string };
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
+  compression?: { coveredPrereqCount: number; badgeLabel: string; motifConceptId: string };
   linkedQuestionCount?: number;
 };
 
@@ -461,6 +462,12 @@ export function planToday(input: TodayInput) {
       );
     if (c.highConfidenceWrong && c.kind === 'counterexample') add(45, '高信心错答后先做最小反例。');
     if (probing) add(70 * info, '长假后先摸底，再按结果重排。');
+    if (returning && c.compression) {
+      add(
+        55 + Math.min(30, c.compression.coveredPrereqCount * 6),
+        `${c.compression.badgeLabel}：断档回归先用一道综合母题带过 ${c.compression.coveredPrereqCount} 个到期旧点。`,
+      );
+    }
     const probe = probeResults?.get(c.topic);
     if (probe?.returnProbeResult === 'incorrect') add(30, `本轮摸底在「${c.topic}」答错，优先复查。`);
     else if (probe?.returnProbeResult === 'correct') add(-20, `本轮摸底已独立答对「${c.topic}」，可把时间先给其他主题。`);

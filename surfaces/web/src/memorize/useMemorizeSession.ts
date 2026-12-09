@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, submissionId } from '../api';
 import { deleteGuardedValue, readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { enqueue, pendingCount, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
-import { fetchMemorizeSession, postVocabEncounter, type MemorizeOutcome } from './api';
+import { fetchMemorizeSession, postVocabEncounter, type CompressionReceiptView, type MemorizeOutcome } from './api';
 import {
   advanceQueue, deserializeSessionSnapshot, effectiveMode, markHint, memorizeSessionSnapshotKey,
   resolveMemorizeStoppingLine, serializeSessionSnapshot, type DeserializedSession,
@@ -27,6 +27,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   const [load, setLoad] = useState<SessionLoad>({ state: 'loading' });
   const [reportError, setReportError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [compressionReceipts, setCompressionReceipts] = useState<readonly CompressionReceiptView[]>([]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const shownAt = useRef(0);
@@ -49,7 +50,11 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           return;
         }
         try {
-          await postVocabEncounter(payload, id);
+          const result = await postVocabEncounter(payload, id);
+          if (result?.compressionReceipt) {
+            const receipt = result.compressionReceipt;
+            setCompressionReceipts(prev => (prev.some(r => r.headline === receipt.headline) ? prev : [...prev, receipt]));
+          }
         } catch (f) {
           if (f instanceof ApiError && f.status >= 400 && f.status < 500) {
             setReportError(f.message || '这次作答未能记入，请核对最新记录。');
@@ -198,11 +203,12 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       source: state.source,
       reportError,
       stoppingLine,
+      compressionReceipts,
       settle,
       useHint,
       retryReports,
       reload,
     }),
-    [load, card, state, reportError, stoppingLine, settle, useHint, retryReports, reload],
+    [load, card, state, reportError, stoppingLine, compressionReceipts, settle, useHint, retryReports, reload],
   );
 }

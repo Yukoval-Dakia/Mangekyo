@@ -110,3 +110,24 @@ export function projectGraphAndBankCandidates(
     };
   });
 }
+
+/** MAN-124：若断档回归命中 FIRe 压缩母题，则给对应概念候选挂上「省力清盘」压缩标签（重命名标题为先导条）。 */
+export function annotateCompressionMotif(
+  candidates: readonly PlanCandidate[],
+  selection: { readonly motifConceptId: string; readonly coveredCount: number; readonly badgeLabel: string } | null,
+): readonly PlanCandidate[] {
+  if (!selection) return candidates;
+  return candidates.map(c => {
+    if (c.open?.kind !== 'activity' || c.open.id !== selection.motifConceptId) return c;
+    return {
+      ...c,
+      minutes: Math.min(c.minutes, 8),
+      title: `${selection.badgeLabel}：${c.title}`,
+      compression: {
+        coveredPrereqCount: selection.coveredCount,
+        badgeLabel: selection.badgeLabel,
+        motifConceptId: selection.motifConceptId,
+      },
+    };
+  });
+}

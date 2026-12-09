@@ -72,6 +72,8 @@ import {
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
 } from '../../../modules/plan/today.ts';
+import { annotateCompressionMotif } from '../../../modules/plan/graph-candidates.ts';
+import { collectCompressionInputs, selectCompressionMotif } from '../../../modules/plan/fire-compression.ts';
 import { applyTriageToCandidates } from '../../../modules/plan/triage-policy.ts';
 import {
   countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
@@ -442,7 +444,21 @@ export function openOrganizer(
                     { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
                   );
                 }
-                const graphAndBank = projectGraphAndBankCandidates(graphSources, gatheredRules);
+                const compressionSelection = restSettings.lastOpenedAt
+                  ? selectCompressionMotif({
+                      ...collectCompressionInputs(
+                        [...flowSnap.factsById.values()].map(f => ({ id: f.id, type: f.type, data: f.data })),
+                        graphSources.map(s => ({
+                          conceptId: s.id, retention: s.retrievability, mastery: s.masteryLevel,
+                          due: s.retrievability !== null ? s.retrievability < 0.7 : s.masteryLevel !== 'solid',
+                        })),
+                      ),
+                      lastOpenedAt: restSettings.lastOpenedAt,
+                      now: restSettings.now,
+                      conceptLabels: Object.fromEntries(graphSources.map(s => [s.id, s.title])),
+                    })
+                  : null;
+                const graphAndBank = [...annotateCompressionMotif(projectGraphAndBankCandidates(graphSources, gatheredRules), compressionSelection)];
                 const toPaper = (fact: FactSnapshot, done: ReadonlySet<string | null>, date: string) =>
                   todayPaper(fact, done, date, visibleIntakePapers);
                 todayCandidates = projectOrganizerCandidatesForDay(
