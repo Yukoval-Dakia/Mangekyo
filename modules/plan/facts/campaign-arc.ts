@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { campaignArcType } from '../campaign-arc.ts';
-import { strategicFactSchema } from '../strategic-alignment.ts';
+import { campaignArcType } from '../views/campaign-arc.ts';
+import { strategicFactSchema } from '../views/strategic-alignment.ts';
 
 export default defineFact({ type: campaignArcType, schema: strategicFactSchema });

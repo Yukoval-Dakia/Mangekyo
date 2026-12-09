@@ -1,8 +1,8 @@
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
-import { buildLongBreakReentryPlan } from './exam-pacing-and-reentry.ts';
-import { buildCommuteAudioBriefing, buildPocketCheatSheetData, renderPocketCheatSheetHtml, verbalizeToSpokenChinese } from './offline-deliverables.ts';
-import { planRule } from './rules.ts';
+import { buildLongBreakReentryPlan } from './views/exam-pacing-and-reentry.ts';
+import { buildCommuteAudioBriefing, buildPocketCheatSheetData, renderPocketCheatSheetHtml, verbalizeToSpokenChinese } from './views/offline-deliverables.ts';
+import { planRule } from './views/rules.ts';
 import {
   applyRoamMode,
   buildDignifiedSignOff,
@@ -10,9 +10,9 @@ import {
   buildPreClassHook,
   evaluateFrictionSignal,
   parseStormDeclaration,
-} from './school-copilot.ts';
-import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './today-c5-signals.ts';
-import { planToday, type PlanCandidate } from './today.ts';
+} from './views/school-copilot.ts';
+import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, parseRestWeekdays } from './views/today-c5-signals.ts';
+import { planToday, type PlanCandidate } from './views/today.ts';
 
 const cand = (overrides: Partial<PlanCandidate> & { id: string; title: string; topic: string }): PlanCandidate => ({
   kind: 'review', minutes: 10, durationBasis: '估算', input: 'write',

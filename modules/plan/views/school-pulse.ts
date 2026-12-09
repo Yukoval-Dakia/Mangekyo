@@ -1,4 +1,4 @@
-import { DAY_MS } from './validation.ts';
+import { DAY_MS } from '../validation.ts';
 
 const METHOD = 'plan/school-pulse@1' as const;
 

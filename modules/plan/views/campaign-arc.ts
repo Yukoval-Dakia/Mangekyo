@@ -1,5 +1,5 @@
 import type { CampaignPhase } from './campaign-and-micro.ts';
-import { dayDistance, localDay, safeTimeZone } from './validation.ts';
+import { dayDistance, localDay, safeTimeZone } from '../validation.ts';
 
 export const campaignArcType = 'plan.campaignArc';
 export type CampaignArcPhase = 'sync' | 'integrate' | 'converge' | 'shield' | 'reset';

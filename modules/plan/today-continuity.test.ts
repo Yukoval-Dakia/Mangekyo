@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { planToday, type PlanCandidate } from './today.ts';
-import { createEmptyTriagePolicy, upsertTriageEntry } from './triage-policy.ts';
+import { planToday, type PlanCandidate } from './views/today.ts';
+import { createEmptyTriagePolicy, upsertTriageEntry } from './views/triage-policy.ts';
 import { buildTodayContinuity, projectPostExamLossAttribution } from './views/today-extras.ts';
 
 const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate => ({

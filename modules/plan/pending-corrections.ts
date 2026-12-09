@@ -1,4 +1,4 @@
-import type { PlanCandidate } from './today.ts';
+import type { PlanCandidate } from './views/today.ts';
 import { instant, integer, object, oneOf, text } from './validation.ts';
 
 export type PendingCorrectionItem = {

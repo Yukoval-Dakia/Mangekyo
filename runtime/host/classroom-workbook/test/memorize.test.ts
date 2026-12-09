@@ -4,7 +4,7 @@ import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '../../../../modules/content/views/vocab-deck.ts';
 import recordVocabEncounterCmd from '../../../../modules/learner/commands/record-vocab-encounter.ts';
 import vocabEncounterFact from '../../../../modules/learner/facts/vocab-encounter.ts';
-import { projectFaultMicrocardDrips } from '../../../../modules/plan/asymmetric-recipe.ts';
+import { projectFaultMicrocardDrips } from '../../../../modules/plan/views/asymmetric-recipe.ts';
 import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from '../../../../modules/plan/views/micro-drill.ts';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { studioHost, studioLearner } from '../../core/identity.ts';

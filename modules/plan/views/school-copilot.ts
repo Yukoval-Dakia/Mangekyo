@@ -1,7 +1,7 @@
 import type { PlanRule } from './rules.ts';
 import type { SchoolPulseResult } from './school-pulse.ts';
 import type { TodayC5MistakeCrystal, TodayC5Signals } from './today-c5-signals.ts';
-import { DAY_MS } from './validation.ts';
+import { DAY_MS } from '../validation.ts';
 
 export type RoamModeState = {
   readonly active: boolean;

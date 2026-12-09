@@ -1,5 +1,5 @@
 import type { Revision } from '@mangekyo/kernel';
-import { checkPack, packCandidates } from './offline-pack.ts';
+import { checkPack, packCandidates } from './views/offline-pack.ts';
 import { organizerTaskDoneInput, organizerTaskDraft } from './organizer-task-values.ts';
 import { integer } from './validation.ts';
 

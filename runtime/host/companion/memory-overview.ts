@@ -41,7 +41,7 @@ import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } f
 import {
   projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
 } from '../../../modules/plan/metacognitive-patterns.ts';
-import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
+import { planRule, planRuleType } from '../../../modules/plan/views/rules.ts';
 import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, slotType, stableId } from '../core/identity.ts';

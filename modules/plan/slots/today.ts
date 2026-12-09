@@ -1,7 +1,7 @@
 import { defineSlot } from '@mangekyo/kernel';
 import { goalType } from '../goal-values.ts';
 import { organizerTaskType } from '../organizer-task-values.ts';
-import { planRuleType } from '../rules.ts';
+import { planRuleType } from '../views/rules.ts';
 
 export default defineSlot({
   type: 'plan.today',

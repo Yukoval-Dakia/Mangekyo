@@ -13,7 +13,7 @@ import { configureResearch, researchPurpose } from '../../../modules/companion/r
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
 import { knowledgeNameId, normalizeKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
-import { planRule } from '../../../modules/plan/rules.ts';
+import { planRule } from '../../../modules/plan/views/rules.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';

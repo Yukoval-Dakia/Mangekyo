@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyCampaignPhaseGate, isScopeDormant, normalizeCampaignArcPhase, resolveCampaignArc, toLegacyCampaignPhase } from './campaign-arc.ts';
-import { evaluateCapacityLedger } from './capacity-ledger.ts';
-import { applySchoolPulseRelief, computeSchoolPulse } from './school-pulse.ts';
-import { detectStrategicInflection, MAX_YEARLY_ALIGNMENT_CARDS, projectStrategicAlignment } from './strategic-alignment.ts';
-import { applyTriageToCandidates, attributeExamLoss, createEmptyTriagePolicy, getStrategicBlankScopeIds, proposeStopLossTriage, upsertTriageEntry } from './triage-policy.ts';
+import { applyCampaignPhaseGate, isScopeDormant, normalizeCampaignArcPhase, resolveCampaignArc, toLegacyCampaignPhase } from './views/campaign-arc.ts';
+import { evaluateCapacityLedger } from './views/capacity-ledger.ts';
+import { applySchoolPulseRelief, computeSchoolPulse } from './views/school-pulse.ts';
+import { detectStrategicInflection, MAX_YEARLY_ALIGNMENT_CARDS, projectStrategicAlignment } from './views/strategic-alignment.ts';
+import { applyTriageToCandidates, attributeExamLoss, createEmptyTriagePolicy, getStrategicBlankScopeIds, proposeStopLossTriage, upsertTriageEntry } from './views/triage-policy.ts';
 
 describe('MAN-19 Cross-Semester Strategic Director', () => {
   it('walks virtual clock sync -> integrate -> converge -> shield -> reset and gates blind spots & dormant scopes', () => {

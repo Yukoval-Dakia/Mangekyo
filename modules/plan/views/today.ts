@@ -1,20 +1,20 @@
 import type { CanonicalEvidenceSliceV1 } from '@mangekyo/kernel';
 import { ALL_CURRICULUM_TRACKS, candidateTrackFor, type CurriculumTrack, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
-import { examForecast, reviewExamScore, type ExamScoreObservation, type FrozenExamForecast } from './exam-forecast.ts';
-import { deriveExamTaper, examTaperReviewTopics, permitsExamTaperSuggestion } from './exam-taper.ts';
-import { freshMaterialSummary, freshMaterialWindowDays, type FreshMaterialSummary } from './fresh-materials.ts';
-import type { GoalStatus } from './goal-values.ts';
+import { examForecast, reviewExamScore, type ExamScoreObservation, type FrozenExamForecast } from '../exam-forecast.ts';
+import { deriveExamTaper, examTaperReviewTopics, permitsExamTaperSuggestion } from '../exam-taper.ts';
+import { freshMaterialSummary, freshMaterialWindowDays, type FreshMaterialSummary } from '../fresh-materials.ts';
+import type { GoalStatus } from '../goal-values.ts';
 import { packCandidates } from './offline-pack.ts';
-import { pendingCorrectionSummary, type PendingCorrectionSummary } from './pending-corrections.ts';
+import { pendingCorrectionSummary, type PendingCorrectionSummary } from '../pending-corrections.ts';
 import { todayWarmupRules, type Campaign, type PlanRule } from './rules.ts';
 import { activeStormRule } from './school-copilot.ts';
 import { matchesC5Refusal, type TodayC5Signals } from './today-c5-signals.ts';
-import { DAY_MS, instant, integer, oneOf } from './validation.ts';
+import { DAY_MS, instant, integer, oneOf } from '../validation.ts';
 
-export { projectFreshMaterialCandidates } from './fresh-materials.ts';
+export { projectFreshMaterialCandidates } from '../fresh-materials.ts';
 export { projectGraphAndBankCandidates } from './graph-candidates.ts';
-export { projectPendingCorrectionCandidates } from './pending-corrections.ts';
-
+export { projectPendingCorrectionCandidates } from '../pending-corrections.ts';
+export const planTodayDeriver = 'plan/today';
 type CandidateUncertainty =
   | { readonly kind: 'interval'; readonly low: number; readonly high: number }
   | { readonly kind: 'unknown'; readonly reason: string; readonly needed: string };

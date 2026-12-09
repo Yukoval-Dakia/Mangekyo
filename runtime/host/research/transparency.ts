@@ -32,7 +32,7 @@ import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../../modules/plan/knowledge-graph-motif.ts';
 import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';
-import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
+import { planRule, planRuleType } from '../../../modules/plan/views/rules.ts';
 import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
 import { readWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from '../companion/memory-network.ts';
