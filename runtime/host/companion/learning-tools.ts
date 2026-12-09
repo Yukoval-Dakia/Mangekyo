@@ -13,6 +13,7 @@ import { revalidateManifest } from '../../../kernel/src/derivations/revalidate.t
 import {
   commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
+import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
@@ -21,16 +22,21 @@ import { memoryRetrieveQuery } from '../../../modules/companion/belief.ts';
 import { ClaimInputError } from '../../../modules/companion/claim.ts';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '../../../modules/companion/recall-packet.ts';
 import saveRule from '../../../modules/plan/commands/save-rule.ts';
-import { planRule } from '../../../modules/plan/rules.ts';
+import { planRule, planRuleType } from '../../../modules/plan/rules.ts';
 import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '../../../modules/plan/school-copilot.ts';
 import { extractTodaySignalsFromC5 } from '../../../modules/plan/today-c5-signals.ts';
+import { projectRollingLoadSignal, type RollingLoadDay } from '../../../modules/plan/views/rolling-load.ts';
+import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { studyRecordType } from '../../../modules/activity/values.ts';
+import { factSubmittedAt } from '../../../modules/activity/today-values.ts';
+import { isoDayAt } from '../../../modules/plan/views/today-extras.ts';
 import {
   enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, type ExternalSourceHost } from '../core/external-source-host.ts';
-import { purpose, stableId, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
+import { purpose, stableId, storageRead, studioHost, studioLearner, studioModule, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
@@ -105,6 +111,46 @@ export function openLearningTools(options: {
     });
   }
 
+  async function evaluateCompanionRampGuard(tx: ReadTransaction, now: string, timeZone: string, proposedMinutes: number) {
+    type MutableDay = { -readonly [K in keyof RollingLoadDay]: RollingLoadDay[K] };
+    const blankDay = (key: string): MutableDay => ({
+      day: key, active: false, activeMinutes: 0, lateNight: false, emptySession: false,
+      schoolIngestWeight: 0, skippedItems: 0, totalItems: 0, helpEvents: 0,
+    });
+    const dayByKey = new Map<string, MutableDay>();
+    const read = storageRead(tx);
+    for await (const fact of readFactCollection(tx, read, [planRuleType, workbookAttemptType, studyRecordType])) {
+      if (fact.type === planRuleType) {
+        const rule = planRule(fact.value);
+        if (rule.kind !== 'schoolwork' && rule.kind !== 'session') continue;
+        const key = isoDayAt(`${rule.date}T12:00:00Z`, timeZone);
+        if (!key) continue;
+        const row = dayByKey.get(key) ?? blankDay(key);
+        row.active = true;
+        row.activeMinutes += rule.minutes;
+        dayByKey.set(key, row);
+      } else {
+        const submittedAt = factSubmittedAt(fact.value);
+        if (!submittedAt) continue;
+        const key = isoDayAt(submittedAt, timeZone);
+        if (!key) continue;
+        const row = dayByKey.get(key) ?? blankDay(key);
+        row.active = true;
+        dayByKey.set(key, row);
+      }
+    }
+    const todayKey = isoDayAt(now, timeZone);
+    const sortedKeys = [...dayByKey.keys()].filter(k => k !== todayKey).sort();
+    const latestActive = sortedKeys.at(-1);
+    const inactiveDays = latestActive && todayKey
+      ? Math.max(0, Math.round((Date.parse(`${todayKey}T00:00:00Z`) - Date.parse(`${latestActive}T00:00:00Z`)) / 86_400_000))
+      : 0;
+    const projection = projectRollingLoadSignal({
+      now, timeZone, days: [...dayByKey.values()], inactiveDays, proposedMinutesToday: proposedMinutes,
+    });
+    return projection.state === 'ramp_up_guard' ? projection.rampUp : null;
+  }
+
   async function executeSchoolCopilot(
     action: 'reconcile_schoolwork' | 'report_overload', work: Record<string, unknown>, step: number,
   ) {
@@ -134,8 +180,18 @@ export function openLearningTools(options: {
         const { topic, writeOffRule, writeOffSummary, unstuckTrigger } = buildHomeworkTriage({
           ...parsed, mistakeCrystals: extractTodaySignalsFromC5(assembled).mistakeCrystals,
         });
-        const { date, minutes } = writeOffRule;
-        return { data: writeOffRule, payload: { topic, date, minutes, writeOffSummary, unstuckTrigger } };
+        const rampGuard = await evaluateCompanionRampGuard(tx, now, timeZone, writeOffRule.minutes);
+        const finalRule = rampGuard
+          ? { ...writeOffRule, minutes: Math.min(writeOffRule.minutes, rampGuard.steps[0]!.minutesCap) }
+          : writeOffRule;
+        const { date, minutes } = finalRule;
+        return {
+          data: finalRule,
+          payload: {
+            topic, date, minutes, writeOffSummary, unstuckTrigger,
+            ...(rampGuard ? { rampUpGuard: rampGuard } : {}),
+          },
+        };
       });
     }
     const sentence = typeof work.sentence === 'string' ? work.sentence : typeof work.note === 'string' ? work.note : '';

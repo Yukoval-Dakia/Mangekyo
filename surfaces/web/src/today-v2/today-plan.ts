@@ -207,6 +207,7 @@ export function useTodayPlan(mode: TodayMode, duration: Duration | undefined, ti
     }
     if (probeOptIn) params.set('probe', '1');
     if (reducedPressure) params.set('reducedPressure', '1');
+    if (new URLSearchParams(location.search).get('intensity') === 'normal') params.set('intensity', 'normal');
     if (new URLSearchParams(location.search).get('debugPack') === '1') params.set('debugPack', '1');
 
     const applyOfflineCache = (cached: CachedTodayPlan | null) => {

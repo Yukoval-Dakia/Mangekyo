@@ -10,6 +10,7 @@ import { todayWarmupRules, type Campaign, type PlanRule } from './rules.ts';
 import { activeStormRule } from './school-copilot.ts';
 import { matchesC5Refusal, type TodayC5Signals } from './today-c5-signals.ts';
 import { DAY_MS, instant, integer, oneOf } from './validation.ts';
+import type { RollingLoadProjection } from './views/rolling-load.ts';
 
 export { projectFreshMaterialCandidates } from './fresh-materials.ts';
 export { projectGraphAndBankCandidates } from './graph-candidates.ts';
@@ -40,6 +41,7 @@ export type TodayInput = {
   now: string; timeZone: string; constraints: CanonicalEvidenceSliceV1['constraints']; candidates: readonly PlanCandidate[];
   goal?: { id: string; text: string | null; status: GoalStatus }; rules?: readonly PlanRule[];
   lastOpenedAt?: string; mode?: 'one-hand' | 'voice' | 'any'; duration?: TodayDuration; reducedPressure?: boolean;
+  rollingLoad?: RollingLoadProjection | null;
   contentOrder?: readonly string[]; includeBuiltinPacks?: boolean; frozenExamForecast?: FrozenExamForecast;
   examScore?: ExamScoreObservation; lastCompletedByTrack?: Readonly<Partial<Record<CurriculumTrack, string>>>;
   explicitProbeOptIn?: boolean; c5Signals?: TodayC5Signals; roamMode?: boolean;
@@ -334,6 +336,7 @@ export function planToday(input: TodayInput) {
         : assumedMinutes !== null
           ? `先排 ${assumedMinutes} 分钟`
           : '可用时间取本次模式、时段和本人约束。';
+  const compressedDay = input.rollingLoad?.state === 'compressed' && !input.rollingLoad.overrideActive;
   const budgetMinutes = Math.min(
     integer(input.constraints.budget_min ?? assumedMinutes ?? 1440, 0, 1440),
     ...sessions.map(s => s.minutes),
@@ -342,6 +345,7 @@ export function planToday(input: TodayInput) {
     presetCap ?? 1440,
     activeRecipe ? activeRecipe.totalBudgetMinutes : 1440,
     resting || stormActive ? 0 : 1440,
+    compressedDay ? 30 : 1440,
   );
 
   const upcomingSchoolwork = rules.filter(
@@ -451,6 +455,7 @@ export function planToday(input: TodayInput) {
   const tradeoffs: { activityId: string; reason: string }[] = [];
   const actions = ['defer', 'replace', 'rest', 'lock'] as const;
   for (const c of [...catalog.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+    if (compressedDay && (c.kind === 'exam' || c.kind === 'lesson' || c.minutes > 15)) continue;
     if (
       (taper && !permitsExamTaperSuggestion(taper, c)) ||
       !c.open ||
@@ -559,7 +564,7 @@ export function planToday(input: TodayInput) {
     p => p.candidate.open?.kind !== 'pack' || explicitPackIds.has(p.candidate.id) || preferred.has(p.candidate.id),
   );
   const reentryFirstDay = returnPlanning && !probing;
-  const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : reentryFirstDay ? 1 : 3;
+  const slots = campaign === 'recovery' ? 1 : probing ? returnProbeLimit : reentryFirstDay ? 1 : compressedDay ? 2 : 3;
   const freeSlots = Math.max(0, slots - (reentryFirstDay ? 0 : pendingProtected.length));
   const limit = probing ? Math.min(probesLeft, freeSlots) : freeSlots;
   const basePool = prepared.length ? prepared : feasible;

@@ -64,8 +64,11 @@ import { applyRoamMode, isRoamModeActive } from '../../../modules/plan/school-co
 import { applySchoolPulseRelief } from '../../../modules/plan/school-pulse.ts';
 import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../../modules/plan/today-c5-signals.ts';
 import {
-  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
-  resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
+  isLateNightInstant, projectRollingLoadSignal, type RollingLoadDay, type RollingLoadProjection,
+} from '../../../modules/plan/views/rolling-load.ts';
+import {
+  applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, isoDayAt, projectTodayCopilotExtras,
+  projectTodayTrackAllocation, resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
 } from '../../../modules/plan/views/today-extras.ts';
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
@@ -94,6 +97,34 @@ const todayFactTypes = [
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, captureSourceType,
   cognitiveRebuttalType,
 ];
+
+type RollingDayMutable = {
+  -readonly [K in keyof RollingLoadDay]: RollingLoadDay[K];
+};
+function rollingDayBlank(day: string): RollingDayMutable {
+  return {
+    day, active: false, activeMinutes: 0, lateNight: false, emptySession: false,
+    schoolIngestWeight: 0, skippedItems: 0, totalItems: 0, helpEvents: 0,
+  };
+}
+function rollingDayFor(map: Map<string, RollingDayMutable>, dayKey: string | undefined): RollingDayMutable | null {
+  if (!dayKey) return null;
+  const existing = map.get(dayKey);
+  if (existing) return existing;
+  const blank = rollingDayBlank(dayKey);
+  map.set(dayKey, blank);
+  return blank;
+}
+function observeAttemptForRolling(row: RollingDayMutable, value: unknown) {
+  const feedback = Array.isArray((value as { feedback?: unknown[] })?.feedback) ? (value as { feedback: unknown[] }).feedback : [];
+  row.totalItems += feedback.length;
+  const pacing = (value as { pacing?: { items?: unknown[] } })?.pacing;
+  if (pacing && Array.isArray(pacing.items)) {
+    row.skippedItems += pacing.items.filter(item => (item as { skipped?: unknown })?.skipped === true).length;
+  } else {
+    row.skippedItems += feedback.filter(item => (item as { result?: unknown })?.result === 'unanswered').length;
+  }
+}
 const isTeaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
 const tryOr = <T>(fn: () => T): T | undefined => {
   try {
@@ -245,6 +276,7 @@ export function openOrganizer(
         const tomorrowTarget = tryOr(() => tomorrowWarmupDay(restSettings.now, restSettings.timeZone)) ?? null;
         let goal: { id: string; rev: number; text: string | null; status: GoalStatus } | null = null;
         let hostView!: TodayHostView;
+        let rollingLoad: RollingLoadProjection | null = null;
         let c5Signals!: TodayC5Signals;
         let contextMeta!: {
           readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number;
@@ -274,6 +306,8 @@ export function openOrganizer(
               const paperById = new Map<string, FactSnapshot>();
               const attemptsById = new Map<string, FactSnapshot>();
               const lastCompletedByTrack: Partial<Record<'memory' | 'fluency' | 'construction' | 'context_input', string>> = {};
+              const rollingDays = new Map<string, RollingDayMutable>();
+              const timeZone = restSettings.timeZone;
               let latestActivityAt: string | undefined;
               let [texts, stems] = ['', ''];
 
@@ -293,6 +327,16 @@ export function openOrganizer(
                   const submittedAt = factSubmittedAt(fact.value);
                   if (submittedAt !== undefined) {
                     if (submittedAt > (latestActivityAt ?? '')) latestActivityAt = submittedAt;
+                    const rolling = rollingDayFor(rollingDays, isoDayAt(submittedAt, timeZone));
+                    if (rolling) {
+                      rolling.active = true;
+                      if (isLateNightInstant(submittedAt, timeZone)) rolling.lateNight = true;
+                      if (fact.type === workbookAttemptType) observeAttemptForRolling(rolling, fact.value);
+                      else {
+                        const text = (fact.value as { text?: unknown }).text;
+                        if (typeof text !== 'string' || !text.trim()) rolling.emptySession = true;
+                      }
+                    }
                     const title = dayOf(submittedAt) === previousDay
                       ? fact.type === workbookAttemptType
                         ? (fact.value as { paper?: { title?: unknown } }).paper?.title
@@ -313,6 +357,14 @@ export function openOrganizer(
                 } else if (fact.type === captureSourceType) {
                   const src = tryOr(() => sourceEnvelope(fact.value));
                   const returnedAt = src?.recordedAt ?? src?.occurredAt;
+                  if (returnedAt) {
+                    const rolling = rollingDayFor(rollingDays, isoDayAt(returnedAt, timeZone));
+                    if (rolling) {
+                      rolling.active = true;
+                      rolling.schoolIngestWeight += 1;
+                      if (isLateNightInstant(returnedAt, timeZone)) rolling.lateNight = true;
+                    }
+                  }
                   if (
                     src?.kind === 'paper-return' && returnedAt && src.originals.length === 1 &&
                     src.originals[0]?.blobRef === fact.ref.id
@@ -350,6 +402,29 @@ export function openOrganizer(
                 goal ? [{ id: goal.id, text: goal.text, status: goal.status }] : [],
                 graphSources,
               );
+
+              for (const rule of gatheredRules) {
+                if (rule.kind !== 'schoolwork' && rule.kind !== 'session') continue;
+                const rolling = rollingDayFor(rollingDays, isoDayAt(`${rule.date}T12:00:00Z`, timeZone));
+                if (rolling) {
+                  rolling.active = true;
+                  rolling.activeMinutes += rule.minutes;
+                }
+              }
+              const postExamReentry =
+                hostView.campaignState.daysSinceExam !== null && hostView.campaignState.daysSinceExam <= 3;
+              const proposedMinutesToday = gatheredRules
+                .filter((r): r is Extract<PlanRule, { kind: 'schoolwork' | 'session' }> =>
+                  (r.kind === 'schoolwork' || r.kind === 'session') && r.date === day)
+                .reduce((sum, r) => sum + r.minutes, 0);
+              rollingLoad = projectRollingLoadSignal({
+                now: restSettings.now, timeZone,
+                days: [...rollingDays.values()],
+                inactiveDays: paused ? 0 : hostView.inactiveDays,
+                ...(postExamReentry ? { postExamReentry } : {}),
+                ...(proposedMinutesToday > 0 ? { proposedMinutesToday } : {}),
+                intensity: params.get('intensity') === 'normal' ? 'normal' : 'auto',
+              });
 
               let todayCandidates: PlanCandidate[] = [];
               if (!paused) {
@@ -469,6 +544,7 @@ export function openOrganizer(
               return {
                 ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
                 ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
+                ...(rollingLoad && rollingLoad.state !== 'steady' ? { rollingLoad } : {}),
                 ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks, lastCompletedByTrack,
                 explicitProbeOptIn: params.get('probe') === '1' || params.get('explicitProbeOptIn') === '1',
                 reducedPressure: params.get('reducedPressure') === '1',
@@ -490,6 +566,7 @@ export function openOrganizer(
             : {}),
           alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
+          ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
           asymmetricAllocation: projectTodayTrackAllocation(
             asymmetricRecipe, [...outcome.value.protectedItems, ...outcome.value.items.map(i => i.candidate)], outcome.value.budgetMinutes,
