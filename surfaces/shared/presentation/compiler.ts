@@ -1,11 +1,10 @@
 // Forgiving GenUI 2.0 compiler, Epiphany Contract normalizer, 1-round self-heal diagnostics,
 // and unified MangekyoBridge postMessage protocol validation.
 import {
-  MICRO_CANVAS_CSP, type ArtifactVisualMode, type InteractiveArtifact, type InteractiveArtifactV2,
+  isRecord, MICRO_CANVAS_CSP, type ArtifactVisualMode, type InteractiveArtifact, type InteractiveArtifactV2,
   type InteractiveNodeV2, type InteractiveSectionV2, type PlotNodeV2, type SemanticTone,
 } from '../../../packages/contracts/presentation.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '../../../packages/presentation-runtime/normalize.ts';
-import { isRecord } from './schema.ts';
 
 export type SelfHealHint = {
   readonly code: string;

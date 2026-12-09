@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { answerControlView } from '../../../kernel/src/answer-control-view.ts';
 import { validateArtifact } from '../../shared/presentation';
-import { isRecord } from '../../shared/presentation/schema';
+import { isRecord } from '@mangekyo/contracts/presentation';
 import { Icon } from './icons.tsx';
 import MathText, { HighlightedMathText } from './math-text.tsx';
 import { ArtifactView } from './presentation/ArtifactView.tsx';

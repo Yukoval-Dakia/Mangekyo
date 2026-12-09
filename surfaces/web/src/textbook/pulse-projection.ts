@@ -1,4 +1,4 @@
-import { sourceRefV1 } from '../../../shared/source-ref.ts';
+import { sourceRefV1 } from '@mangekyo/contracts/source-ref';
 import { api } from '../api';
 import { isRecord, safeParseJson } from '../shared/safe-values.ts';
 import type { Page } from './contract';

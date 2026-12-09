@@ -622,10 +622,8 @@ function legacyWebImportAllowed(relToRoot, specifier, typeOnly) {
   if (!typeOnly) return false;
   const key = `${relToRoot}|${specifier}`;
   const typeOnlyAllowed = new Set([
-    'surfaces/web/src/memory-overview/types.ts|../../../../modules/learner/weakness-error-summary',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/assessment-values',
     'surfaces/web/src/bank-question.tsx|../../../modules/activity/views/workbook-values',
-    'surfaces/web/src/concept-reading.tsx|../../../modules/activity/source-values',
     'surfaces/web/src/retention-posttests.tsx|../../../modules/activity/views/workbook-values',
     'surfaces/web/src/retention-posttests.tsx|../../../modules/learner/views/retention',
     'surfaces/web/src/reading-drawer.tsx|../../../modules/activity/views/workbook-values',

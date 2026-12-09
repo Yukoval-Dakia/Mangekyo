@@ -1,7 +1,7 @@
 import type { AssessmentRelease } from '../../../modules/activity/views/assessment-values';
 import type { WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values';
 import { artifactNodes, compileArtifact } from '../../shared/presentation';
-import { isRecord } from '../../shared/presentation/schema';
+import { isRecord } from '@mangekyo/contracts/presentation';
 import { Message } from './message';
 import { ArtifactView } from './presentation/ArtifactView';
 

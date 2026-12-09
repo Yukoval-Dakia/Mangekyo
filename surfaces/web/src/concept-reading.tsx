@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { SourceRefV1 } from '../../../modules/activity/source-values';
+import type { SourceRefV1 } from '@mangekyo/contracts/source-ref';
 import { Message } from './message';
 import { Disclosure } from './ui/Disclosure';
 import { PageTitle, ReadState, useResource } from './workspace';

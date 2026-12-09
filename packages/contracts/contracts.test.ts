@@ -24,6 +24,7 @@ import {
   formatToolErrorMessage,
   isToolError,
 } from './tool-error.ts';
+import { isSourceFactId, sourceRefV1 } from './source-ref.ts';
 
 describe('@mangekyo/contracts/presentation pure contract invariants', () => {
   it('provides pure type guard and JSON-serializable schema/limits/CSP constants', () => {
@@ -163,5 +164,26 @@ describe('@mangekyo/contracts/skill-spec', () => {
     });
     expect(projected.frontmatter.name).toMatch(/^playbook-/);
     expect(projected.body).toContain('标出已知量');
+  });
+});
+
+describe('@mangekyo/contracts/source-ref', () => {
+  it('validates ULID fact IDs and canonical SourceRefV1 anchors', () => {
+    const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    expect(isSourceFactId(id)).toBe(true);
+    expect(isSourceFactId('not-a-ulid')).toBe(false);
+
+    const valid = sourceRefV1({
+      v: 1,
+      fact: { id, rev: 2, type: 'content.textbookPage' },
+      anchor: { kind: 'answer-slot', itemId: 'q1', slotId: 's1', path: ['a', 0] },
+    });
+    expect(valid).toEqual({
+      v: 1,
+      fact: { id, rev: 2, type: 'content.textbookPage' },
+      anchor: { kind: 'answer-slot', itemId: 'q1', slotId: 's1', path: ['a', 0] },
+    });
+    expect(sourceRefV1({ v: 2, fact: { id, rev: 1, type: 'x' }, anchor: { kind: 'whole' } })).toBeUndefined();
+    expect(sourceRefV1({ v: 1, fact: { id, rev: 0, type: 'x' }, anchor: { kind: 'whole' } })).toBeUndefined();
   });
 });

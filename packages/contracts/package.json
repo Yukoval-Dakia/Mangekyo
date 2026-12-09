@@ -14,6 +14,7 @@
     "./faculty-flywheel": "./faculty-flywheel.ts",
     "./answer-control": "./answer-control.ts",
     "./skill-spec": "./skill-spec.ts",
-    "./agent-harness": "./agent-harness.ts"
+    "./agent-harness": "./agent-harness.ts",
+    "./source-ref": "./source-ref.ts"
   }
 }
