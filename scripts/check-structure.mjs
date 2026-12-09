@@ -83,6 +83,8 @@ const RUNTIME_HOST_LAYER_RANK = {
   companion: 3,
 };
 
+const RUNTIME_HOST_PACKAGE = '@mangekyo/runtime-host';
+
 const MODULE_FIVE_CONSTRUCT_EXPORT_PREFIXES = [
   './facts/',
   './commands/',
@@ -504,6 +506,25 @@ function findWebRawFetchCalls(relToRoot, sourceFile) {
   return hits;
 }
 
+// MAN-183: runtime/host/package.json exposes its own subpaths ("./core/*" ... "./companion/*").
+// A self-package import like "@mangekyo/runtime-host/core/x" is a bare specifier but still targets
+// an internal host file, so the layer DAG must resolve it exactly like "./core/x". Exact package
+// name matching keeps external "@mangekyo/runtime-*" packages out of this DAG.
+function resolveRuntimeHostSelfSpecifier(specifier) {
+  if (specifier !== RUNTIME_HOST_PACKAGE && !specifier.startsWith(`${RUNTIME_HOST_PACKAGE}/`)) return null;
+  const subpath = specifier === RUNTIME_HOST_PACKAGE ? '' : specifier.slice(RUNTIME_HOST_PACKAGE.length + 1);
+  if (subpath === '' || subpath === 'server') return 'runtime/host/server.ts';
+  const layer = subpath.split('/')[0];
+  if (!(layer in RUNTIME_HOST_LAYER_RANK) || subpath === layer) return null;
+  const withExtension = /\.[cm]?[jt]sx?$/.test(subpath) ? subpath : `${subpath}.ts`;
+  const resolved = path.posix.normalize(`runtime/host/${withExtension}`);
+  return resolved.startsWith('runtime/host/') ? resolved : null;
+}
+
+// Scope: production source only. Test, fixture, and generated files are filtered out by
+// isSourceFile before this runs and are explicitly exempt from the layer DAG: runtime/host tests
+// legitimately import across layers to assemble scenarios, and counting them would require a
+// separate test-layer ratchet with its own baseline. See docs/ARCHITECTURE.md §6.1 item 8.
 function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers) {
   const srcParts = relToRoot.split('/');
   if (srcParts[0] !== 'runtime' || srcParts[1] !== 'host' || srcParts.length < 4) return [];
@@ -513,9 +534,15 @@ function findRuntimeHostLayerViolations(relToRoot, filePath, rootDir, specifiers
 
   const hits = [];
   for (const spec of specifiers) {
-    if (!spec.startsWith('./') && !spec.startsWith('../')) continue;
-    const resolved = path.resolve(path.dirname(filePath), spec);
-    const dstRel = normalizeRel(path.relative(rootDir, resolved));
+    const selfTarget = resolveRuntimeHostSelfSpecifier(spec);
+    let dstRel;
+    if (selfTarget !== null) {
+      dstRel = selfTarget;
+    } else if (spec.startsWith('./') || spec.startsWith('../')) {
+      dstRel = normalizeRel(path.relative(rootDir, path.resolve(path.dirname(filePath), spec)));
+    } else {
+      continue;
+    }
     const dstParts = dstRel.split('/');
     if (dstParts[0] !== 'runtime' || dstParts[1] !== 'host' || dstParts.length < 4) continue;
     const dstLayer = dstParts[2];

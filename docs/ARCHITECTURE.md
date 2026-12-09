@@ -41,7 +41,7 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
   - `kernel/` 不依赖任何 `packages/presentation-runtime`、`modules/*`、`executors/*`、`runtime/*` 或 `surfaces/*`（仅可引用 `@mangekyo/contracts`）。
   - `modules/*` 仅允许依赖 `@mangekyo/kernel`（包根）、`@mangekyo/contracts`、`@mangekyo/presentation-runtime` 及其他模块真实公开的 `./facts/*`、`./slots/*`、`./views/*` 导出；严禁触达 `Db`、SQL、网络、`process.env`、模型 SDK、Agent SDK 或跨模块内部路径。
   - `executors/*` 仅允许依赖 `@mangekyo/kernel`、`@mangekyo/contracts`、`@mangekyo/presentation-runtime` 与自身外部适配依赖，不得依赖 `modules/*`、`runtime/*` 或 `surfaces/*`。
-  - `runtime/host/`（`@mangekyo/runtime-host`）组合生产包与 `surfaces/shared`，内部按 `core → knowledge → research / classroom-workbook → companion` 清晰分层装配，严禁反向依赖 `surfaces/web`。
+  - `runtime/host/`（`@mangekyo/runtime-host`）组合生产包与 `surfaces/shared`，内部按 `core → knowledge → research / classroom-workbook → companion` 清晰分层装配，严禁反向依赖 `surfaces/web`；相对导入与 `@mangekyo/runtime-host/<layer>/*` 自包子路径导入按同一 DAG 判定，外部 `@mangekyo/runtime-*` 包不受此层规则约束。
   - `surfaces/shared/` 仅可依赖自身、`kernel` 与 `packages/{contracts,presentation-runtime}`（零 `modules/*` 反向豁免）；`surfaces/web/` 只通过 HTTP/SSE `/api/*` 与服务端通信。
 
 ### 1.2 模块五构件（ADR-0013）与单一写入权威
@@ -230,7 +230,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   5. `modulePortsBags`：模块内引入 `*Ports` / `*Deps` 多回调 DI 袋。
   6. `studioServiceLocatorCalls`：`runtime/*` 内的全局服务定位器调用。
   7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）超过 220 字符的水平压缩代码行（AST 排除注释与单段长提示词字面量）。
-  8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同层互导。
+  8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同 rank 跨层互导；相对路径与 `@mangekyo/runtime-host/<layer>/*` 自包子路径均解析回 `runtime/host/` 内部文件后按同一 rank 规则判定，外部 `@mangekyo/runtime-*` 包不误伤。测试、fixture 与生成物显式豁免（`isSourceFile` 仅审计生产源文件）：`runtime/host/**/test/**` 现有数十处跨层 import 属测试场景搭建（MAN-183 摸底 44 处），不计入本棘轮，也不另设测试层基线；若未来要纳入须新增独立 Shrink-Only 棘轮。
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
   11. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。

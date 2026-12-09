@@ -504,6 +504,44 @@ describe('check-structure Gate v2', () => {
     expect(rawWebFetch.violations.some(v => v.includes('ratchet [webRawFetchCalls]'))).toBe(true);
   });
 
+  it('keeps @mangekyo/runtime-host self-package subpaths inside the layer DAG (MAN-183)', async () => {
+    const forward = await check({
+      'runtime/host/core/id.ts': 'export const id = 1;\n',
+      'runtime/host/core/id-alias.ts': "import { id } from '@mangekyo/runtime-host/core/id';\nexport const alias = id;\n",
+      'runtime/host/knowledge/kb.ts': "import { id } from '@mangekyo/runtime-host/core/id';\nexport const kb = id;\n",
+      'runtime/host/companion/cp.ts': "import { kb } from '@mangekyo/runtime-host/knowledge/kb';\nexport const cp = kb;\n",
+    });
+    expect(forward.ok).toBe(true);
+    expect(forward.stats.semanticRatchets.runtimeHostLayerViolations).toBe(0);
+
+    const reverse = await check({
+      'runtime/host/core/a.ts': "import { c } from '@mangekyo/runtime-host/companion/c';\nexport const a = c;\n",
+      'runtime/host/companion/c.ts': 'export const c = 1;\n',
+    });
+    expect(reverse.ok).toBe(false);
+    expect(reverse.stats.semanticRatchets.runtimeHostLayerViolations).toBe(1);
+    expect(reverse.violations.some(v => v.includes('ratchet [runtimeHostLayerViolations]'))).toBe(true);
+    expect(reverse.violations.some(v => v.includes('"core" -> "companion"'))).toBe(true);
+
+    const sameRank = await check({
+      'runtime/host/research/r.ts': "import { c } from '@mangekyo/runtime-host/classroom-workbook/c';\nexport const r = c;\n",
+      'runtime/host/classroom-workbook/c.ts': 'export const c = 1;\n',
+    });
+    expect(sameRank.ok).toBe(false);
+    expect(sameRank.stats.semanticRatchets.runtimeHostLayerViolations).toBe(1);
+    expect(sameRank.violations.some(v => v.includes('"research" -> "classroom-workbook"'))).toBe(true);
+
+    const externalRuntime = await check({
+      'runtime/host/companion/c.ts': [
+        "import { x } from '@mangekyo/runtime-teaching/core/x';",
+        "import { y } from '@mangekyo/runtime-host-extra/companion/y';",
+        'export const c = x + y;',
+      ].join('\n'),
+    });
+    expect(externalRuntime.ok).toBe(true);
+    expect(externalRuntime.stats.semanticRatchets.runtimeHostLayerViolations).toBe(0);
+  });
+
   it('counts moduleRootFiles per module and only shrinks the baseline downward', async () => {
     const baseFiles = {
       'modules/demo/package.json': JSON.stringify({
