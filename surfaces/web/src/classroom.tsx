@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isCarePauseTurn, requestId, sessionPath, type Session } from './api';
 import {
   CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, rejected, rememberRoom, roomApi, roomPath, sameJson,
-  useClassroomPoll, writeRoom, type Classroom, type ClassroomWrite, type HandoutBlock,
+  writeRoom, type Classroom, type ClassroomWrite, type HandoutBlock,
 } from './classroom-contract';
 import { ReadAloud } from './classroom-voice';
 import { ClassroomCopilotPane } from './ClassroomCopilotPane';
@@ -11,7 +11,7 @@ import { ClassroomHandoutPane } from './ClassroomHandoutPane';
 import { Icon } from './icons';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { navigateSpa } from './shared/safe-navigation';
-import type { AiActivity } from './shell/aiActivity';
+import { useAiActivity } from './shell/aiActivity';
 import { CarePauseNotice } from './shell/CarePauseNotice';
 import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { setDeskLensSpoilerShield } from './shell/desk-lens-events';
@@ -24,7 +24,7 @@ type RoomIo = { readError: string; writeError: string; pending?: ClassroomWrite 
 const PREP_PHASES = ['理解你的学习目标、规划步骤', '准备讲解例题与直观图解', '整理讲义，即将呈现'] as const;
 
 function ClassroomGenerationProgress({ resetKey, onOpenAiActivity }: { resetKey: string; onOpenAiActivity?: (() => void) | undefined }) {
-  const { data: activity } = useLiveResource<AiActivity>({ path: '/ai/activity', enabled: true, pollIntervalMs: 5_000 });
+  const { activity } = useAiActivity({ pollIntervalMs: 5_000 });
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     setElapsed(0);
@@ -120,12 +120,13 @@ function ClassroomLegacySteps({
 export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiActivity?: (() => void) | undefined }) {
   const [room, setRoom] = useState<Classroom>();
   const [io, setIo] = useState<RoomIo>({ readError: '', writeError: '', busy: false, syncing: false });
-  const [reload, setReload] = useState(0);
   const focusKey = `classroom:focus:${id}`;
   const [focus, setFocus] = useState<{ blockId: string | null; prefill?: string | undefined }>(() => {
     try { return { blockId: sessionStorage.getItem(focusKey) }; } catch { return { blockId: null }; }
   });
   const sending = useRef(false);
+  const pollSeq = useRef(0);
+  const pollHalted = useRef(false);
   const roomRef = useRef(room);
   roomRef.current = room;
   const rememberedRef = useRef('');
@@ -142,36 +143,52 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     } catch { /* ignore storage restrictions */ }
   }, [focusKey, focus.blockId]);
 
-  const bumpPollSeq = useClassroomPoll<Classroom>(roomApi(id), {
-    reloadKey: reload,
-    skip: () => sending.current,
-    onSyncStart: () => patchIo({ syncing: true }),
-    onData(next) {
-      if (next.id !== id) {
-        if (next.sessionId === id) {
-          navigateSpa(roomPath(next.id));
-          return null;
+  const classroomPoll = useLiveResource<Classroom>({
+    path: roomApi(id),
+    fetcher: useCallback(async (signal: AbortSignal) => {
+      const seq = ++pollSeq.current;
+      try {
+        const next = await api<Classroom>(roomApi(id), { signal, cache: 'no-store' });
+        if (signal.aborted || seq !== pollSeq.current) return next;
+        if (next.id !== id) {
+          if (next.sessionId === id) {
+            pollHalted.current = true;
+            navigateSpa(roomPath(next.id));
+          } else {
+            throw new Error('Classroom identity mismatch');
+          }
+          return next;
         }
-        throw new Error('Classroom identity mismatch');
+        pollHalted.current = false;
+        applyRoom(next);
+        patchIo({ readError: '', syncing: false });
+        const tag = `${id}:${next.topic}`;
+        if (rememberedRef.current !== tag) {
+          rememberedRef.current = tag;
+          rememberRoom(id, next.topic);
+        }
+        return next;
+      } catch (error) {
+        if (!signal.aborted && seq === pollSeq.current) {
+          const fatal = (error instanceof ApiError && (error.status === 403 || error.status === 404)) || !roomRef.current;
+          if (fatal || !(error instanceof ApiError)) pollHalted.current = true;
+          if (fatal) setRoom(undefined);
+          patchIo({
+            syncing: false,
+            ...(fatal ? { readError: error instanceof ApiError && error.status === 404 ? '当前无法访问这节课。' : '暂时无法读取课堂。' } : {}),
+          });
+        }
+        throw error;
       }
-      applyRoom(next);
-      patchIo({ readError: '', syncing: false });
-      const tag = `${id}:${next.topic}`;
-      if (rememberedRef.current !== tag) {
-        rememberedRef.current = tag;
-        rememberRoom(id, next.topic);
-      }
-      return next;
-    },
-    onError(error) {
-      const fatal = (error instanceof ApiError && (error.status === 403 || error.status === 404)) || !roomRef.current;
-      if (fatal) setRoom(undefined);
-      patchIo({
-        syncing: false,
-        ...(fatal ? { readError: error instanceof ApiError && error.status === 404 ? '当前无法访问这节课。' : '暂时无法读取课堂。' } : {}),
-      });
-    },
+    }, [applyRoom, id, patchIo]),
+    pollIntervalMs: next => (next?.status === 'active' ? (next.generation === 'pending' ? 3_000 : 12_000) : 0),
+    pollWhen: () => !sending.current && !pollHalted.current,
+    onSyncStart: () => patchIo({ syncing: true }),
   });
+  const reloadRoom = useCallback(() => {
+    pollHalted.current = false;
+    classroomPoll.reload(false, true);
+  }, [classroomPoll.reload]);
 
   const markExplanationPresented = useCallback(async (blockId: string) => {
     const current = roomRef.current;
@@ -187,9 +204,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       if (next.id === current.id) applyRoom(next);
     } catch {
       presentSentRef.current.delete(blockId);
-      setReload(n => n + 1);
+      reloadRoom();
     }
-  }, [applyRoom]);
+  }, [applyRoom, reloadRoom]);
 
   const unpresentedExplanationKey = useMemo(
     () => room?.status === 'active'
@@ -235,7 +252,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
 
   const executeWrite = useCallback(async (op: ClassroomWrite): Promise<boolean> => {
     sending.current = true;
-    bumpPollSeq();
+    pollSeq.current += 1;
     patchIo({ busy: true, writeError: '', pending: op });
     try {
       const next = await writeRoom(op);
@@ -253,9 +270,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     } finally {
       sending.current = false;
       patchIo({ busy: false });
-      setReload(n => n + 1);
+      reloadRoom();
     }
-  }, [applyRoom, bumpPollSeq, id, patchIo]);
+  }, [applyRoom, id, patchIo, reloadRoom]);
 
   const handleAction = useCallback(async (action: Action): Promise<boolean> => {
     const current = roomRef.current;
@@ -263,7 +280,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     return executeWrite({ path: `${roomApi(id)}/${action}`, body: { requestId: requestId(), expectedRev: current.rev } });
   }, [executeWrite, id, io.pending]);
 
-  const handleHandoutUpdated = useCallback(() => setReload(n => n + 1), []);
+  const handleHandoutUpdated = useCallback(() => reloadRoom(), [reloadRoom]);
   const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
     setFocus(prev => ({ blockId: block.id, prefill: prefill ?? prev.prefill }));
     if (block.kind === 'explanation' && block.status === 'unpresented') void markExplanationPresented(block.id);
@@ -294,7 +311,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
   if (!room) {
     return io.readError ? (
       <Banner tone="danger" action={<>
-        <Button variant="tonal" size="sm" onClick={() => setReload(n => n + 1)}>重新读取</Button>
+        <Button variant="tonal" size="sm" onClick={reloadRoom}>重新读取</Button>
         <Button variant="text" size="sm" href="/classroom">返回课堂</Button>
       </>}>{io.readError}</Banner>
     ) : <LoadingIndicator label="正在进入课堂…" />;

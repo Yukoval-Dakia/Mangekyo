@@ -13,10 +13,13 @@ export function observedDeletionWatermark() {
 }
 
 export function subscribeDeletionWatermark(change: () => void) {
-  window.addEventListener('storage', change);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === latestKey || event.key === null) change();
+  };
+  window.addEventListener('storage', onStorage);
   window.addEventListener(latestKey, change);
   return () => {
-    window.removeEventListener('storage', change);
+    window.removeEventListener('storage', onStorage);
     window.removeEventListener(latestKey, change);
   };
 }

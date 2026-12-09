@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, formatLearnerError, remember, remembered } from './api';
-import { latestKey } from './deletion-watermark';
+import { subscribeDeletionWatermark } from './deletion-watermark';
 import { IssuedPaperReview, IssuedPaperView, hasPresentation, type IssuedPaper } from './issued-paper-view';
 import { PaperReturnUpload } from './issued-papers-upload';
 import { PdfExportButton, PdfExportReturnControls } from './workbook-v2/PdfExportReturnControls';
@@ -47,15 +47,7 @@ export default function IssuedPapers({ embedded = false }: { embedded?: boolean 
   });
   useEffect(() => {
     const refresh = () => refreshAfterDeletion();
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === latestKey) refresh();
-    };
-    window.addEventListener(latestKey, refresh);
-    window.addEventListener('storage', onStorage);
-    return () => {
-      window.removeEventListener(latestKey, refresh);
-      window.removeEventListener('storage', onStorage);
-    };
+    return subscribeDeletionWatermark(refresh);
   }, []);
 
   const data = catalog.error ? undefined : catalog.data;

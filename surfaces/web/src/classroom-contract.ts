@@ -1,4 +1,3 @@
-import { useEffect, useRef } from 'react';
 import { api, ApiError, remember, remembered, requestId } from './api';
 import type { MasterFirst30sWire } from './workbook-v2/MasterCraftPanel.tsx';
 
@@ -116,48 +115,3 @@ export const prepClassroom = (input: { topic: string; minutes?: number }) =>
   api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: { id: string; status: string } }>('/classrooms/prep', {
     method: 'POST', body: { requestId: requestId(), ...input },
   });
-
-export function useClassroomPoll<T>(
-  path: string,
-  opts: {
-    reloadKey?: number; skip?: () => boolean; onSyncStart?: () => void;
-    onData: (data: T) => Classroom | null; onError: (error: unknown) => void;
-  },
-) {
-  const optsRef = useRef(opts);
-  optsRef.current = opts;
-  const seqRef = useRef(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll(interactive: boolean) {
-      clearTimeout(timer);
-      const seq = ++seqRef.current;
-      if (document.hidden || optsRef.current.skip?.()) return;
-      if (interactive) optsRef.current.onSyncStart?.();
-      try {
-        const data = await api<T>(path, { signal: controller.signal, cache: 'no-store' });
-        if (controller.signal.aborted || seq !== seqRef.current) return;
-        const room = optsRef.current.onData(data);
-        if (!controller.signal.aborted && room?.status === 'active') {
-          timer = setTimeout(() => void poll(false), room.generation === 'pending' ? 3000 : 12_000);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted && seq === seqRef.current) optsRef.current.onError(error);
-      }
-    }
-    const onResume = () => { if (!document.hidden) void poll(true); };
-    void poll(false);
-    document.addEventListener('visibilitychange', onResume);
-    window.addEventListener('pageshow', onResume);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onResume);
-      window.removeEventListener('pageshow', onResume);
-    };
-  }, [path, opts.reloadKey]);
-
-  return () => { seqRef.current += 1; };
-}

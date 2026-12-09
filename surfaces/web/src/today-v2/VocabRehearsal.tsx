@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, submissionId } from '../api';
-import { latestKey, synchronizeDeletion } from '../deletion-watermark';
+import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import type { PersonalCard } from '../memorize/api';
 import { ReciteCard } from '../memorize/ReciteCard';
 import { useVisibleDocument } from '../workbook-presentation';
@@ -31,23 +31,18 @@ export function VocabRehearsal({ id, rev, mode, duration }: { id: string; rev: n
         },
       );
     };
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === latestKey) refresh();
-    };
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) refresh();
     };
-    const listeners = [
-      ['focus', refresh],
-      [latestKey, refresh],
-      ['storage', onStorage],
-      ['pageshow', onPageShow],
-    ] as const;
+    const unsubscribe = subscribeDeletionWatermark(refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', onPageShow);
     refresh();
-    for (const [type, handler] of listeners) window.addEventListener(type, handler as EventListener);
     return () => {
       request?.abort();
-      for (const [type, handler] of listeners) window.removeEventListener(type, handler as EventListener);
+      unsubscribe();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [id, rev, timeZone, foreground]);
   async function complete(day: string) {

@@ -8,6 +8,7 @@ import { ErasureRequestsList } from './erasure';
 import { syncVisualModeFromServer } from './presentation/visual-mode';
 import { isUlid } from './shared/safe-values';
 import { AppShell, destinations } from './shell/AppShell';
+import { useAiActivity, type AiActivity } from './shell/aiActivity';
 import { TodaySurface } from './today-v2';
 import type { Duration, TodayMode } from './today-v2/today-types';
 import { Button } from './ui';
@@ -57,33 +58,21 @@ const Mistakes = lazyNamed(() => import('./review'), 'Mistakes');
 const RetentionPosttests = lazyNamed(() => import('./retention-posttests'), 'RetentionPosttests');
 const VocabRehearsal = lazyNamed(() => import('./today-v2/VocabRehearsal'), 'VocabRehearsal');
 
+const isRunningAi = (activity: AiActivity | undefined) =>
+  Boolean(activity?.running.some(item => item.state === 'running' || item.state === 'queued'));
+
+const subscribeAiActivity = (reload: (force?: boolean, silent?: boolean) => void) => {
+  const onOnline = () => reload(false, true);
+  window.addEventListener('online', onOnline);
+  return () => window.removeEventListener('online', onOnline);
+};
+
 function useAiRunning(): boolean {
-  const [running, setRunning] = useState(false);
-  useEffect(() => {
-    let controller: AbortController | undefined;
-    let timer: number | undefined;
-    function refresh() {
-      if (document.hidden) return;
-      controller?.abort();
-      const { signal } = (controller = new AbortController());
-      void api<{ running?: { state?: string }[] }>('/ai/activity', { signal, cache: 'no-store' })
-        .then(a => {
-          if (!signal.aborted) setRunning((a.running ?? []).some(i => i.state === 'running' || i.state === 'queued'));
-        })
-        .catch(() => { if (!signal.aborted) setRunning(false); });
-    }
-    refresh();
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('online', refresh);
-    if (running) timer = window.setInterval(refresh, 30_000);
-    return () => {
-      controller?.abort();
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('online', refresh);
-    };
-  }, [running]);
-  return running;
+  const { activity } = useAiActivity({
+    pollIntervalMs: current => (isRunningAi(current) ? 30_000 : 0),
+    subscribe: subscribeAiActivity,
+  });
+  return isRunningAi(activity);
 }
 
 function TodayActivityRedirect({ kind, id, rev, onNavigate,

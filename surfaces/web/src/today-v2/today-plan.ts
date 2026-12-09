@@ -4,8 +4,8 @@ import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deleti
 import { fetchMemorize, type Overview } from '../memorize/api';
 import { subscribeSourceRechecks } from '../memorize/source-rechecks';
 import {
-  listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey, queueChanged,
-  readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue,
+  listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey, readGuardedValue, subscribeQueueChanged,
+  TODAY_PLAN_CACHE_KEY, writeGuardedValue,
 } from '../offline/client-store';
 import { isRecord, readNumber } from '../shared/safe-values';
 import {
@@ -89,15 +89,15 @@ export function useCachedOfflineKeys(): ReadonlySet<string> {
     };
     refresh();
     const unsub = subscribeDeletionWatermark(refresh);
+    const unsubQueue = subscribeQueueChanged(refresh);
     window.addEventListener('online', refresh);
     window.addEventListener('offline', refresh);
-    window.addEventListener(queueChanged, refresh);
     return () => {
       active = false;
       unsub();
+      unsubQueue();
       window.removeEventListener('online', refresh);
       window.removeEventListener('offline', refresh);
-      window.removeEventListener(queueChanged, refresh);
     };
   }, []);
   return keys;

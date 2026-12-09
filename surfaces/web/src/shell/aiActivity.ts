@@ -1,4 +1,6 @@
+import { useCallback } from "react";
 import { api, ApiError } from "../api";
+import { useLiveResource, type LiveResourceState } from "../ui/useLiveResource";
 
 export type AiRunningItem = {
   id: string; kind: string; title: string;
@@ -165,4 +167,38 @@ export async function readAiActivity(signal: AbortSignal, forceProbe = false) {
       conversations: Array.isArray(conversationData) ? { status: "ready", count: conversationData.length } : { status: "unavailable" },
     } satisfies ActivityFallback,
   };
+}
+
+export type AiActivityResult = Awaited<ReturnType<typeof readAiActivity>>;
+
+const directActivity = (data: AiActivityResult | undefined): AiActivity | undefined =>
+  data?.source === "direct" ? data.activity : undefined;
+
+export interface UseAiActivityOptions {
+  enabled?: boolean | undefined;
+  cacheKey?: string | undefined;
+  pollIntervalMs?: number | ((activity: AiActivity | undefined) => number) | undefined;
+  pollWhen?: ((activity: AiActivity | undefined) => boolean) | undefined;
+  subscribe?: ((reload: (force?: boolean, silent?: boolean) => void) => (() => void) | void) | undefined;
+}
+
+export interface AiActivityResource extends LiveResourceState<AiActivityResult> {
+  activity: AiActivity | undefined;
+  fallback: ActivityFallback | undefined;
+}
+
+/** 全站唯一的 AI 活动读取入口：优先直连 `/ai/activity`，旧宿主回退到四路聚合。 */
+export function useAiActivity(options: UseAiActivityOptions = {}): AiActivityResource {
+  const { pollIntervalMs = 0, pollWhen, cacheKey = "ai-activity" } = options;
+  const fetcher = useCallback((signal: AbortSignal, meta: { force: boolean }) => readAiActivity(signal, meta.force), []);
+  const state = useLiveResource<AiActivityResult>({
+    fetcher,
+    enabled: options.enabled,
+    cacheKey,
+    subscribe: options.subscribe,
+    pollIntervalMs:
+      typeof pollIntervalMs === "function" ? (data) => pollIntervalMs(directActivity(data)) : pollIntervalMs,
+    pollWhen: pollWhen ? (data) => pollWhen(directActivity(data)) : undefined,
+  });
+  return { ...state, activity: directActivity(state.data), fallback: state.data?.source === "fallback" ? state.data.fallback : undefined };
 }
