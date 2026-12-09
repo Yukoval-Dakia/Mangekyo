@@ -73,6 +73,22 @@ export type TodayPlanItem = { candidate: TodayCandidate; why: string[]; actions:
 export type TodayRoamMode = {
   readonly active: boolean; readonly source: 'rule' | 'query' | 'none'; readonly suggested: boolean; readonly badge: string | null;
 };
+export type TodayRollingLoad = {
+  readonly methodVersion: 'plan/rolling-load-signal@1';
+  readonly state: 'steady' | 'compressed' | 'ramp_up_guard';
+  readonly hits: readonly { readonly kind: string; readonly detail: string }[];
+  readonly compressed: boolean;
+  readonly overrideActive: boolean;
+  readonly headline: string;
+  readonly resumeLabel: '按正常强度来' | null;
+  readonly rampUp: {
+    readonly baselineMinutesPerDay: number;
+    readonly proposedMinutes: number;
+    readonly surgeRatio: number;
+    readonly steps: readonly { readonly dayIndex: number; readonly minutesCap: number; readonly label: string }[];
+    readonly note: string;
+  } | null;
+};
 export type TodaySchoolStorm = {
   readonly kind: 'storm'; readonly date: string; readonly until: string;
   readonly note: string; readonly severity: 'overload' | 'missed_class';
@@ -115,6 +131,7 @@ export type TodayPlanV2 = {
   paused?: boolean;
   reentryPlan?: TodayReentryPlan | null;
   roamMode?: TodayRoamMode;
+  rollingLoad?: TodayRollingLoad | null;
   examTaper?: { readonly stage: 'steady' | 'quiet' | 'exam_day'; readonly date: string; readonly title?: string | null } | null;
   schoolStorm?: TodaySchoolStorm | null;
   signOffCard?: TodaySignOffCard;

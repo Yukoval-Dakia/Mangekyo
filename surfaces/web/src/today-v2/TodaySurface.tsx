@@ -564,7 +564,28 @@ export function TodaySurface({
           onFocusToday={() => todayBodyFocus.current?.focus()}
         />
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
-        {plan.paused ? (
+        {plan.rollingLoad?.state === 'compressed' && (
+        <Banner
+          tone="sage"
+          action={
+            <Button
+              variant="text"
+              size="sm"
+              disabled={locked || offline}
+              onClick={() => {
+                const next = new URLSearchParams(location.search);
+                next.set('intensity', 'normal');
+                navigateTo(`${location.pathname}?${next.toString()}`);
+              }}
+            >
+              {plan.rollingLoad.resumeLabel ?? '按正常强度来'}
+            </Button>
+          }
+        >
+          {plan.rollingLoad.headline}
+        </Banner>
+      )}
+      {plan.paused ? (
           <QuietStatusCard
             ariaLabel="安心暂停中" title="现在可以放心缓一缓"
             chips={<><Chip tone="amber">安心暂停中</Chip><Chip tone="sage">零欠账 · 不扣进度</Chip></>}
