@@ -6,7 +6,7 @@ import {
   buildMarginAnnotation,
   projectElasticTextbook,
   type ElasticMasteryConceptInput,
-} from './textbook-elastic.ts';
+} from './views/textbook-elastic.ts';
 import {
   applyClassroomDistillPatch,
   distillClassroomBlocks,

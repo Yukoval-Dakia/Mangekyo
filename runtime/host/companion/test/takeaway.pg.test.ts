@@ -4,7 +4,7 @@ import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts'
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
 import type { ReadTransaction } from '../../../../kernel/src/db/types.ts';
 import { readActivitySubmissionBirth } from '../../../../modules/activity/evidence-read.ts';
-import { projectHelpExposure, type AdmittedHelpEvent } from '../../../../modules/activity/help-exposure.ts';
+import { projectHelpExposure, type AdmittedHelpEvent } from '@mangekyo/module-activity/views/help-exposure';
 import { helpExposure, helpExposureType, type HelpTarget } from '../../../../modules/activity/help-exposure-values.ts';
 import { storagePurpose } from '../../../../modules/activity/library-values.ts';
 import { setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';

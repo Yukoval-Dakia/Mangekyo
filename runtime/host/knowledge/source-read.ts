@@ -43,7 +43,7 @@ import { posttestSubmissionType } from '@mangekyo/module-activity/views/retentio
 import { workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
-import { projectSource as project } from '../../../modules/activity/workspace-source-projection.ts';
+import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
 import {
   verifyWorkspaceEntryBasis,
   workspaceEntry,
@@ -91,7 +91,7 @@ import {
 } from '../core/reading.ts';
 import { listKnowledgeEdgeCandidateIds } from '../core/studio-reads.ts';
 
-export { sourceQuestions, sourceSearchExcerpt, textbookText } from '../../../modules/activity/workspace-source-projection.ts';
+export { sourceQuestions, sourceSearchExcerpt, textbookText } from '@mangekyo/module-activity/views/workspace';
 
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;

@@ -4,7 +4,7 @@ import { isSourceFactId } from './source-values.ts';
 import { asReadTx, isStorable } from './validation.ts';
 import { legacyWorkspaceKinds, workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './views/workspace.ts';
 import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
-import { sourceSearchExcerpt } from './workspace-source-projection.ts';
+import { sourceSearchExcerpt } from './views/workspace.ts';
 import { workspaceEntryKinds, workspaceEntryType, workspaceShareableTypes, workspaceTagLimit, type LearningOverviewWitness } from './workspace-values.ts';
 
 export { workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './views/workspace.ts';

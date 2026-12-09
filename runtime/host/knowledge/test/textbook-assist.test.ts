@@ -8,7 +8,7 @@ import {
 import { factId, stableId } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { buildAuthoredTextbookCommands } from '../../../../modules/content/textbook-authoring.ts';
-import { projectElasticTextbook } from '../../../../modules/content/textbook-elastic.ts';
+import { projectElasticTextbook } from '@mangekyo/module-content/views/textbook-elastic';
 import { textbookShelfPage } from '@mangekyo/module-content/views/textbook-view';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';

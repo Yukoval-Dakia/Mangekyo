@@ -16,9 +16,9 @@ import { WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook
 import {
   allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
   WorkspaceCatalogInputError, workspaceRecordPage,
-} from '../../../modules/activity/workspace-catalog.ts';
-import { activityQuestions } from '../../../modules/activity/workspace-projection.ts';
-import { displayOf } from '../../../modules/activity/workspace-source-projection.ts';
+} from '@mangekyo/module-activity/views/workspace';
+import { activityQuestions } from '@mangekyo/module-activity/views/workspace';
+import { displayOf } from '@mangekyo/module-activity/views/workspace';
 import {
   setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError,
   workspaceTeachingUse,
@@ -49,7 +49,7 @@ import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../
 import { lexicalWorkspaceSql, trigramFunction, workspaceQuery } from '../research/workspace-read.ts';
 
 export { workspaceGrantRevision, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
-export { displayOf } from '../../../modules/activity/workspace-source-projection.ts';
+export { displayOf } from '@mangekyo/module-activity/views/workspace';
 export { syntheticStudyRecords } from '../core/identity.ts';
 export { externalTeachingRecipients, loadWorkspaceAccessRoutes } from '../core/settings.ts';
 

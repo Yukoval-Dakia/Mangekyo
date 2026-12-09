@@ -40,7 +40,7 @@ import {
 import {
   classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata, projectElasticTextbook,
   type ElasticMasteryConceptInput, type ElasticTextbookProjection,
-} from '../../../modules/content/textbook-elastic.ts';
+} from '@mangekyo/module-content/views/textbook-elastic';
 import { readTextbookBlockConcepts } from '../../../modules/content/views/textbook-mastery-pulse.ts';
 import {
   checkTextbookBasis, openTextbookBlock, parseTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType,

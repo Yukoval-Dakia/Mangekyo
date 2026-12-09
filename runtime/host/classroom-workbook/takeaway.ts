@@ -7,7 +7,7 @@ import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import * as k from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
-import { projectHelpExposure } from '../../../modules/activity/help-exposure.ts';
+import { projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';
 import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '../../../modules/activity/help-exposure-values.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';

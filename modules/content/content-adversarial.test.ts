@@ -47,7 +47,7 @@ import {
   projectElasticTextbook,
   resolveDerivationOrigin,
   type ElasticMasteryConceptInput,
-} from './textbook-elastic.ts';
+} from './views/textbook-elastic.ts';
 import { foldArchetypeClusters } from './views/archetype-folding.ts';
 import {
   authoringWitnessType,

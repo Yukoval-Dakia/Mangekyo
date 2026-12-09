@@ -6,7 +6,7 @@ import {createCommandReadContext} from '../../../../kernel/src/commands/reads.ts
 import {relayPending} from '../../../../kernel/src/work/index.ts';
 import {createPythonDeriverHost} from '../../../../executors/python-deriver/host.ts';
 import {pythonReads} from '../../../../executors/teaching/python-sdk.ts';
-import {activityEvidenceSlice} from '../../../../modules/activity/evidence-slice.ts';
+import {activityEvidenceSlice} from '@mangekyo/module-activity/views/evidence';
 import {workbookAssessmentConsent} from '@mangekyo/module-activity/views/workbook-values';
 import {recurringErrorCluster} from '../../../../modules/learner/recurring-error-cluster.ts';
 import {testDatabaseUrl,withLearnerDatabase} from '../../../../kernel/test/learner-database.ts';
