@@ -23,6 +23,7 @@
     "new:module": "node scripts/new-module.mjs",
     "new:deriver": "node scripts/new-deriver.mjs",
     "check:test-budget": "node scripts/check-test-budget.mjs",
+    "report:hotspots": "node scripts/hotspot-report.mjs",
     "release:bundle": "node scripts/release/build-bundle.mjs",
     "dev": "pnpm build:kernel && pnpm --filter @mangekyo/web build && pnpm --filter @mangekyo/runtime-host exec tsx server.ts",
     "studio:serve": "pnpm --filter @mangekyo/runtime-host exec tsx server.ts"
