@@ -361,7 +361,25 @@
   .wbv2-master-craft-first30s { display: grid; gap: 8px; font-size: var(--type-body-sm); line-height: 1.55; }
   .wbv2-master-craft-first30s ol { margin: 4px 0 0; padding-inline-start: 18px; display: grid; gap: 4px; }
   .wbv2-correction-row { margin-top: 12px; }
-  .wbv2-review-actions { display: grid; margin-top: 10px; }
+  .wbv2-ecf {
+    margin-top: 14px; padding: 14px 16px; border-radius: var(--shape-lg-inc); border: 1px solid var(--outline-variant);
+    background: var(--surface-container-low); display: grid; gap: 10px; min-width: 0;
+  }
+  .wbv2-ecf-title { font-size: var(--type-body-sm); font-weight: 650; color: var(--on-surface-variant); }
+  .wbv2-ecf-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .wbv2-ecf-step { display: flex; gap: 8px; align-items: flex-start; line-height: 1.6; }
+  .wbv2-ecf-mark { flex: none; font-weight: 700; }
+  .wbv2-ecf-step.is-valid .wbv2-ecf-mark { color: var(--primary); }
+  .wbv2-ecf-step.is-carried .wbv2-ecf-mark { color: #b26a00; }
+  .wbv2-ecf-step.is-unknown .wbv2-ecf-mark { color: var(--on-surface-variant); }
+  .wbv2-ecf-step.is-divergence { padding: 8px 10px; border-radius: var(--shape-md); border-inline-start: 3px solid var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+  .wbv2-ecf-step.is-divergence .wbv2-ecf-mark { color: var(--danger); }
+  .wbv2-ecf-divergence-body { display: grid; gap: 6px; min-width: 0; }
+  .wbv2-ecf-text { overflow-wrap: anywhere; }
+  .wbv2-ecf-question { margin: 0; font-size: var(--type-body-sm); font-weight: 600; }
+  .wbv2-ecf-footnote { margin: 0; font-size: var(--type-meta); color: #b26a00; }
+  .wbv2-ecf-repair { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .wbv2-ecf-repair > input { flex: 1 1 220px; min-height: 36px; padding: 0 10px; border: 1px solid var(--outline-variant); border-radius: var(--shape-sm); background: var(--surface); color: var(--on-surface); }  .wbv2-review-actions { display: grid; margin-top: 10px; }
   .wbv2-review-action { display: grid; gap: 8px; justify-items: start; width: 100%; }
   .wbv2-review-actions > .wbv2-review-action { border-top: 1px solid var(--outline-variant); padding-top: 10px; }
   .wbv2-review-action p { margin: 0; }

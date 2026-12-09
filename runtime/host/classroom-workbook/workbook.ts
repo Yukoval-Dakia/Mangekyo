@@ -25,6 +25,9 @@ import {
   bindPreSubmitRevisionWitness, busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
 } from '../../../modules/activity/pre-submit-revision.ts';
 import { formalItemErrorStage } from '../../../modules/activity/views/assessment-values.ts';
+import {
+  buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
+} from '../../../modules/activity/views/derivation-ecf.ts';
 import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
 import { scoredFormalOutcome } from '../../../modules/activity/views/workbook.ts';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '../../../modules/activity/workbook-backtrace-values.ts';
@@ -742,6 +745,52 @@ export function openWorkbook(
         }
       });
       return get(prepared.paperId);
+    },
+    /** 多步推导原位单步修补：保留父提交修订，弱证据标记（assisted_weak，PRD 承诺 #9），返回重验后的 stepVerdicts。 */
+    async repairStep(paperValue: string, attemptValue: string, input: unknown, deletionWatermark: string) {
+      const [paperId, attemptId] = [paperIdOf(paperValue), ops.workbookFactIdOf(attemptValue, '找不到这次作答。')];
+      const row = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+      const repairedStepIndex = typeof row.repairedStepIndex === 'number' && Number.isSafeInteger(row.repairedStepIndex) ? row.repairedStepIndex : -1;
+      const revisedStepText = typeof row.revisedStepText === 'string' ? row.revisedStepText : '';
+      const minimalQuestion = typeof row.minimalQuestion === 'string' ? row.minimalQuestion : undefined;
+      const result = await host.lockedTx(async tx => {
+        await assertDeletionWatermark(tx, deletionWatermark);
+        const original = await hc.storageRead(tx).fact(attemptId, { mode: 'following' });
+        if (original.type !== wb.workbookAttemptType) throw new hc.RequestError(404, '找不到这次作答。');
+        const attempt = wb.workbookAttempt(original.value);
+        const itemId = typeof row.itemId === 'string' ? row.itemId : '';
+        const answerText = typeof attempt.answers[itemId] === 'string' ? String(attempt.answers[itemId]) : '';
+        const originalSteps = answerText.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(step => ({ step }));
+        if (!itemId || originalSteps.length < 2) throw new hc.RequestError(409, '这道题没有多步推导可修补。');
+        const repair = buildStepRepairRevisionInput({
+          parentSubmissionId: attemptId, repairedStepIndex, originalSteps, revisedStepText,
+        });
+        const correction = await ops.runWorkbookCorrection(
+          tx, ops.parseWorkbookCorrectionInput(paperValue, attemptValue, {
+            attemptRev: original.ref.rev, itemId, correctedAnswer: repair.revisionText, requestId: row.requestId,
+          }),
+          attemptId,
+          async (paper, ref) => (await formalAssessment(tx, paper, ref))?.result,
+          (id, target) => boundActivity(tx)({
+            purpose: storagePurpose, deletionWatermark, id: k.commandId(id), type: recordWorkbookCorrection, input: { id, data: target },
+          }),
+        );
+        return { original, repair, correction, itemId, originalSteps };
+      });
+      const repairedValid = Boolean(result.correction.verdict === 'correct' || result.correction.verdict === 'partial');
+      // 钉死的分歧点就是本次修补的步序 k：k 之前步骤有效，k 为分歧/修补步。
+      // k 之后的下游步骤不做方法正确性的乐观猜测（承诺 #4「不知道」是合法值），留给后续重评。
+      const pinnedSteps = result.originalSteps.map((step, i) =>
+        i < result.repair.repairedStepIndex ? { ...step, valid: true } : i === result.repair.repairedStepIndex ? { ...step, valid: false } : step);
+      const base = buildDerivationEcfView({ steps: pinnedSteps, minimalQuestion, parentSubmissionId: result.original.ref.id });
+      return {
+        parentSubmissionId: String(result.original.ref.id), parentSubmissionRev: result.original.ref.rev,
+        repairedStepIndex: result.repair.repairedStepIndex, correctionId: result.correction.id,
+        revisionText: result.repair.revisionText, evidenceTrack: result.repair.evidenceTrack,
+        assistedAfterFeedback: result.repair.assistedAfterFeedback, independentStrongEvidence: result.repair.independentStrongEvidence,
+        stepVerdicts: revalidateRepairedChain(base.stepVerdicts, result.repair.repairedStepIndex, repairedValid),
+        firstDivergenceStep: base.firstDivergenceStep, minimalQuestion: base.minimalQuestion,
+      };
     },
     async assess(paperValue: string, attemptValue: string, input: unknown): Promise<WorkbookDetailWithAssessment> {
       const { paperId, attemptId, request } = ops.parseWorkbookAssessmentParams(paperValue, attemptValue, input);
