@@ -224,7 +224,6 @@ export const eraseVocabDeck = (id: string, input: { readonly expectedRev: number
     body: { requestId: submissionId(), expectedRev: input.expectedRev, confirmed: true },
   });
 
-export type StudyRegion = 'passage' | 'stem' | 'option';
 export type StudyMarkSource =
   | { readonly kind: 'material'; readonly materialId: string; readonly materialRev: number }
   | {

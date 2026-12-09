@@ -213,7 +213,9 @@ export function serve(
       research,
       retention,
       retentionComparison,
-      transparency: student.transparency ?? openTransparency(db),
+      transparency: student.transparency ?? openTransparency(db, undefined, undefined, {
+        ...(carePause ? { carePaused: carePause.paused } : {}),
+      }),
       ...opt('maintenance', maintenance),
       ...opt('playbooks', playbooks),
       ...opt('mandates', mandates),

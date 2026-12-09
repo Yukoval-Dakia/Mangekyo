@@ -6,6 +6,7 @@ import {
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { Icon } from '../icons';
 import MathText from '../math-text';
+import { GreenLightInkBadge, useOvernightDigest } from '../today-v2/OvernightDigestNote';
 import { Banner, Button, ConnectedGroup, EmptyState, SideSheet } from '../ui';
 import { ReadState, useResource } from '../workspace';
 import { link, seenKey } from './contract';
@@ -104,6 +105,7 @@ export default function StudioTextbooks({
   editor, openGoal, active = true,
 }: { editor: boolean; openAccess?: () => void; embedded?: boolean; openGoal?: () => void; active?: boolean }) {
   const index = useResource<Shelf>(editor ? '/textbooks' : '/textbooks?shelf=1');
+  const overnight = useOvernightDigest(!editor);
   const [sheet, setSheet] = useState(false);
   const [title, setTitle] = useState('');
   const [filter, setFilter] = useState('');
@@ -272,6 +274,7 @@ export default function StudioTextbooks({
         <div>
           <h1>我的活教材</h1>
           <p>{shelf?.enabled === false ? '自动整理已暂停，随时可手动新增章节' : '随你的课堂、错题与灵感持续生长的个人交互书架'}</p>
+          {overnight.data && <GreenLightInkBadge items={overnight.data.outcomes} />}
         </div>
         <button type="button" className="m3-btn m3-btn--tonal" onClick={() => { setError(null); setSheet(true); }}>
           <Icon name="plus" />新建一章
