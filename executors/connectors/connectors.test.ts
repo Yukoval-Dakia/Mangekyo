@@ -4,10 +4,11 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   assertPublicUrl,
   assertSafeEndpointUrl,
+  boundedFetch,
   callMcpTool,
   createConnectorRegistry,
   createCredentialVault,
@@ -84,6 +85,28 @@ describe('BoundedHttp', () => {
     await expect(assertPublicUrl('https://public.example/doc', async () => [{ address: '93.184.216.34' }])).resolves.toBeInstanceOf(URL);
     expect(() => assertSafeEndpointUrl('http://127.0.0.1:8080/mcp')).not.toThrow();
     expect(() => assertSafeEndpointUrl('http://remote.example/mcp')).toThrow();
+  });
+
+  it('boundedFetch pins redirect policy, applies a deadline, and enforces the public-address guard', async () => {
+    const publicLookup = async () => [{ address: '93.184.216.34' }];
+    const seen: RequestInit[] = [];
+    const response = await boundedFetch('https://public.example/doc', {
+      requirePublic: true, lookup: publicLookup,
+      fetchImpl: async (_url, init) => { seen.push(init!); return new Response('ok'); },
+    });
+    expect(await response.text()).toBe('ok');
+    expect(seen[0]!).toMatchObject({ redirect: 'error' });
+
+    const guarded = vi.fn(async () => new Response('never'));
+    await expect(boundedFetch('https://private.example/doc', {
+      requirePublic: true, lookup: async () => [{ address: '10.1.2.3' }], fetchImpl: guarded,
+    })).rejects.toMatchObject({ code: 'private_address_blocked' });
+    expect(guarded).not.toHaveBeenCalled();
+
+    const slow: typeof fetch = (_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+    });
+    await expect(boundedFetch('https://public.example/slow', { timeoutMs: 5, fetchImpl: slow })).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 

@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import {
-  assertPublicUrl as assertSafePublicUrl, cancelBody, HttpValidationError, isPrivateIp, readBoundedText,
+  assertPublicUrl as assertSafePublicUrl, boundedFetch, cancelBody, HttpValidationError, isPrivateIp, readBoundedText,
 } from '@mangekyo/executor-connectors';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
@@ -50,8 +50,9 @@ export { isPrivateIp };
 const defaultLinkTransport: PublicLinkTransport = {
   recipient: 'studio:public-link',
   async readPublicText(href) {
-    const res = await fetch(href, {
-      redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10_000), headers: { accept: 'text/html,text/plain;q=0.9' },
+    const res = await boundedFetch(href, {
+      redirect: 'manual', credentials: 'omit', requirePublic: true, timeoutMs: 10_000,
+      headers: { accept: 'text/html,text/plain;q=0.9' },
     });
     const ct = res.headers.get('content-type') ?? '';
     const blocked = (res.status >= 300 && res.status < 400) || [401, 403, 407, 429, 451].includes(res.status);

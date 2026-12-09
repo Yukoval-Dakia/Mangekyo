@@ -129,6 +129,12 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   expect(JSON.parse((await reg4.findTools('找我的笔记')).content).items[0]).toMatchObject({ name: expect.stringContaining('notes_query_db') });
 });
 
+it('bounds the Exa response body before parsing', async () => {
+  watchFetch().mockResolvedValueOnce(new Response('x'.repeat(64 * 1024 + 1), { status: 200, headers: { 'content-type': 'application/json' } }));
+  expect(await createStudyTools({ exaApiKey: 'secret-key', allowSearch: true }).execute('exa_search', { query: 'wind' }))
+    .toMatchObject({ ok: false, code: 'budget_or_limit' });
+});
+
 it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
   'runs genuine Python with the scratch workspace shared over stdin', { timeout: 15_000 }, async () => {
     const tools = createStudyTools();
