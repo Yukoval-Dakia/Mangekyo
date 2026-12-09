@@ -56,7 +56,7 @@ const sdkFields = {
   limit: { type: 'integer', minimum: 1, maximum: 30 },
 } as const;
 
-export const runCalculationDefinition = { type: 'function', function: {
+export const runCalculationDefinition = { type: 'function' as const, function: {
   name: 'run_calculation',
   description: '在隔离 Python 中统计、验算或生成图表。print 输出，绘图保存 PNG。在 reads 声明所需的 mangekyo 只读查询，代码中用相同参数。inputs 字典按本轮 @res_ 或 @calc_ 句柄取值。',
   parameters: { type: 'object', additionalProperties: false, required: ['code'], properties: {

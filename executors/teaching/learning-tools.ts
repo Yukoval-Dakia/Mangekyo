@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type JsonObject, type ToolError, type ToolErrorCode } from '@mangekyo/kernel';
 import {
-  createToolResultArchive, openToolResultSpec, safeSlice, ToolRegistry,
-  type ToolAccess, type ToolExecutionOutput, type ToolImage, type ToolResultArchive, type ToolSpec,
+  createToolResultArchive, defineToolSpec, findToolsSpec, openToolResultSpec, safeSlice, ToolRegistry, validateToolSpecArgs,
+  type ToolAccess, type ToolDefinition, type ToolExecutionOutput, type ToolImage, type ToolResultArchive, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import { pythonCodeError, runCalculation, type CalculationArtifact, type CalculationInput } from './agent-tools.ts';
 import { pythonReads, runCalculationDefinition, type PythonRead, type PythonReadValue } from './python-sdk.ts';
@@ -21,7 +21,7 @@ export type HostedWrite = (typeof hostedWrites)[number];
 export type OnDemandTool = (typeof onDemandTools)[number];
 export type HostedTool = HostedRead | HostedWrite | OnDemandTool | 'mount_artifact';
 export type ToolArgs = Record<string, unknown>;
-export type ToolDefinition = { type: string; function: { name: string; description: string; parameters: Record<string, unknown> } };
+export type { ToolDefinition };
 type Definitions<T extends string> = { [K in T]: ToolDefinition & { function: { name: K } } };
 export type LearningError = ToolError & { field?: string; valid_fields?: readonly string[]; selfHeal?: unknown };
 export type LearningResult =
@@ -80,7 +80,7 @@ const target = {
   else: { required: ['supersedes'] },
 };
 const whenAction = (val: string, required: string[]) => ({ if: { properties: { action: { const: val } } }, then: { required } });
-export const saveBeliefDefinition = {
+export const saveBeliefDefinition: ToolDefinition = {
   type: 'function',
   function: {
     name: 'save_belief',
@@ -658,9 +658,8 @@ export function buildLearningToolSpecs(
       : name === 'external_source_read'
         ? a => (a.refresh === true ? 'serial' : 'read')
         : a => host.writeKeys(name as HostedWrite, a) as ToolAccess;
-    return {
-      name, description: def.function.description, parameters: def.function.parameters, access, discoverable,
-      journaled: false, validateArgs: false, label: toolDisplayLabel(name),
+    return defineToolSpec(def, {
+      access, discoverable, journaled: false, label: toolDisplayLabel(name),
       summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
       async execute(args, ctx) {
         const refs = name === 'save_page'
@@ -687,11 +686,10 @@ export function buildLearningToolSpecs(
         emitMeta(ctx.callId, pub);
         return { ...pub, summary: `学习工具 · ${name}`, ...(image ? { image: image as ToolImage } : {}) };
       },
-    };
+    });
   };
-  const calcSpec: ToolSpec = {
-    name: runCalculationDefinition.function.name, description: runCalculationDefinition.function.description,
-    parameters: runCalculationDefinition.function.parameters, access: 'serial', journaled: false, validateArgs: false,
+  const calcSpec: ToolSpec = defineToolSpec(runCalculationDefinition, {
+    access: 'serial', journaled: false,
     label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
       if (Object.keys(args).some(k => !['code', 'inputs', 'reads'].includes(k)))
@@ -735,27 +733,20 @@ export function buildLearningToolSpecs(
       emitMeta(ctx.callId, pub);
       return { ...pub, summary: '完成 Python 计算' };
     },
-  };
+  });
   const openResultSpec: ToolSpec = {
-    name: openToolResultSpec.name,
-    description: openToolResultSpec.description,
-    access: 'read',
+    ...openToolResultSpec,
     journaled: false,
-    validateArgs: false,
-    label: openToolResultSpec.label,
-    parameters: openToolResultSpec.parameters,
     recoveryTarget: a => (typeof a.handle === 'string' ? a.handle : ''),
     async execute(args, ctx) {
-      const allowed = new Set(['handle', 'start', 'length', 'query']);
-      if (Object.keys(args).some(k => !allowed.has(k)) || typeof args.handle !== 'string')
-        return badArgs('open_tool_result', '请传本轮结果句柄及可选 start、length 或 query。');
-      const accessRes = await handlesFor(ctx.archive, [args.handle], 'open_tool_result', ctx.step);
+      const handle = args.handle as string;
+      const accessRes = await handlesFor(ctx.archive, [handle], 'open_tool_result', ctx.step);
       if (!accessRes.ok) return failOut(accessRes);
-      const entry = accessRes.handles[args.handle]!;
+      const entry = accessRes.handles[handle]!;
       if (entry.mediaType) {
         return args.start === undefined && args.length === undefined && args.query === undefined
           ? {
-              content: formatLearningResult({ ok: true, data: { handle: args.handle } }),
+              content: formatLearningResult({ ok: true, data: { handle } }),
               image: { mediaType: entry.mediaType, data: entry.value },
               summary: '读取工具结果',
             }
@@ -770,26 +761,9 @@ export function buildLearningToolSpecs(
       return { ...opened, summary: '读取工具结果' };
     },
   };
-  const findToolsMarker: ToolSpec = {
-    name: 'find_tools',
-    description:
-      '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
-    parameters: {
-      type: 'object',
-      properties: { query: { type: 'string', minLength: 1, maxLength: 500 } },
-      required: ['query'],
-      additionalProperties: false,
-    },
-    access: 'read',
-    journaled: false,
-    label: '查找可用工具',
-    async execute() {
-      return '';
-    },
-  };
   return [
     ...hostedReads.map(n => wrapHosted(defs[n], false)),
-    ...(discoverables.length ? [findToolsMarker] : []),
+    ...(discoverables.length ? [findToolsSpec] : []),
     ...residentWrites.map(n => wrapHosted(defs[n], false)),
     ...(defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : []),
     calcSpec,
@@ -802,14 +776,27 @@ export function createLearningTurnAdapter(host: LearningTools, model: string) {
   const archive = createToolResultArchive(),
     specs = buildLearningToolSpecs(host, model);
   const byName = new Map(specs.map(s => [s.name, s]));
-  const toDef = (s: ToolSpec) => ({ type: 'function', function: { name: s.name, description: s.description, parameters: s.parameters } });
+  const registry = new ToolRegistry({ specs, residentHints: residentTaskHints, maxEmptyFindTools: 2 });
+  const resident = registry.definitions();
+  const residentNames = new Set(resident.map(d => d.function.name));
+  const discoverable = registry
+    .definitions(new Set(specs.filter(s => s.discoverable).map(s => s.name)))
+    .filter(d => !residentNames.has(d.function.name));
   return {
-    registry: new ToolRegistry({ specs, residentHints: residentTaskHints, maxEmptyFindTools: 2 }),
-    resident: specs.filter(s => !s.discoverable).map(toDef),
-    discoverable: specs.filter(s => s.discoverable).map(toDef),
+    registry,
+    resident,
+    discoverable,
     async execute(name: string, args: ToolArgs, step: number, priorRead: Promise<unknown>) {
       const spec = byName.get(name);
       if (!spec) return undefined;
+      const invalid = validateToolSpecArgs(spec, args);
+      if (invalid) {
+        const error = JSON.parse(invalid.content) as { message?: string; field?: string };
+        return {
+          content: formatLearningResult(toolFailure('invalid_args', error.message ?? '工具参数无效。', learningToolFallback(name), error.field)),
+          isError: true,
+        };
+      }
       const out = await spec.execute(args, { round: 0, step, callId: `call-${step}`, priorRead, archive });
       return typeof out === 'string' ? { content: out } : out;
     },

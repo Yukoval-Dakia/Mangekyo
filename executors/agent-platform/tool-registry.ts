@@ -40,6 +40,23 @@ export type ToolDefinition = {
   readonly function: { readonly name: string; readonly description: string; readonly parameters: Record<string, unknown> };
 };
 
+/** Build a ToolSpec from its provider-facing definition so schema declarations have one owner. */
+export function defineToolSpec<TArgs = Record<string, unknown>>(
+  definition: ToolDefinition,
+  behavior: Omit<ToolSpec<TArgs>, 'name' | 'description' | 'parameters'>,
+): ToolSpec<TArgs> {
+  return {
+    name: definition.function.name, description: definition.function.description,
+    parameters: definition.function.parameters, ...behavior,
+    ...(behavior.parseArgs && behavior.validateArgs !== true ? { validateArgs: false } : {}),
+  };
+}
+
+/** Project a ToolSpec into the provider tool definition; never declares a second schema. */
+export function toolDefinition(spec: ToolSpec<any>): ToolDefinition {
+  return { type: 'function', function: { name: spec.name, description: spec.description, parameters: spec.parameters } };
+}
+
 function toolErrorOut(
   code: ToolErrorCode, message: string, options?: { readonly field?: string; readonly next?: ToolNext },
 ): ToolExecutionOutput {
@@ -160,7 +177,7 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
   return { store, handle, snapshot, publish, open };
 }
 
-export const openToolResultSpec: ToolSpec<{ handle: string; start?: number; length?: number; query?: string }> = {
+export const openToolResultSpec: ToolSpec = {
   name: 'open_tool_result',
   description: '按本轮句柄读取工具原始结果，支持 start、length（≤8000）或 query 关键词定位。',
   access: 'read', label: '展开工具结果',
@@ -178,6 +195,17 @@ export const openToolResultSpec: ToolSpec<{ handle: string; start?: number; leng
 
 export type EmbedToolTexts = (texts: readonly string[], inputType: 'query' | 'document') => Promise<readonly (readonly number[] | undefined)[] | null>;
 const maximumQuery = 500, maximumMatches = 3, minSemanticScore = 0.28, rrfK = 60, maxVectorCache = 512;
+
+export const findToolsSpec: ToolSpec = {
+  name: 'find_tools',
+  description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
+  parameters: {
+    type: 'object', required: ['query'], additionalProperties: false,
+    properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
+  },
+  access: 'read', journaled: false, label: '查找可用工具',
+  execute: async () => '',
+};
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
 const hasHan = /\p{Script=Han}/u;
@@ -371,20 +399,10 @@ export class ToolRegistry {
     for (const spec of this.specs.values()) {
       if (spec.discoverable && (this.freezeDiscoveredTools || !activatedNames.has(spec.name))) continue;
       if (spec.name === callDiscoveredToolName && (!this.freezeDiscoveredTools || !hasDiscoverable)) continue;
-      defs.push({ type: 'function', function: { name: spec.name, description: spec.description, parameters: spec.parameters } });
+      defs.push(toolDefinition(spec));
     }
     if (this.freezeDiscoveredTools && hasDiscoverable && this.includeFindTools && !this.specs.has('find_tools')) {
-      defs.push({
-        type: 'function',
-        function: {
-          name: 'find_tools',
-          description: '按任务关键词或准确名称查找本轮已授权的按需工具。匹配工具的参数定义在结果中返回，之后用 call_discovered_tool 传入工具名与参数对象调用。',
-          parameters: {
-            type: 'object', required: ['query'], additionalProperties: false,
-            properties: { query: { type: 'string', minLength: 1, maxLength: maximumQuery } },
-          },
-        },
-      });
+      defs.push(toolDefinition(findToolsSpec));
     }
     return defs;
   }

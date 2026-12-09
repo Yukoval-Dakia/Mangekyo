@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   cleanBody,
   composePromptLayers,
+  defineToolSpec,
   extractJsonObject,
   extractJsonValue,
   PromptComposer,
   repairInvalidJsonEscapes,
   salvageTruncatedArray,
   ToolRegistry,
+  validateToolSpecArgs,
 } from './index.ts';
 
 describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptComposer', () => {
@@ -125,5 +127,34 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
     expect(blind.systemPrompt).not.toContain('温暖鼓励');
     expect(blind.systemPrompt).toContain('anti_pattern: 禁用流体类比');
     expect(blind.systemPrompt).toContain('localRubricOverlay: 必须写受力分析单位');
+  });
+
+  it('defines tool specs once, validates by default, and shares the find_tools schema', () => {
+    const definition = {
+      type: 'function' as const,
+      function: {
+        name: 'lookup', description: 'Lookup',
+        parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+      },
+    };
+    const spec = defineToolSpec(definition, { access: 'read', label: '查询', execute: async () => 'ok' });
+    expect(spec.parameters).toBe(definition.function.parameters);
+    expect(validateToolSpecArgs(spec, {})).toMatchObject({ isError: true });
+    const custom = defineToolSpec(definition, {
+      access: 'read', label: '查询', parseArgs: raw => ({ id: String(raw.id).trim() }), execute: async () => 'ok',
+    });
+    expect(custom.validateArgs).toBe(false);
+
+    const discoverable = defineToolSpec(
+      { ...definition, function: { ...definition.function, name: 'deep_lookup' } },
+      { access: 'read', label: '深查', discoverable: true, execute: async () => 'ok' },
+    );
+    const registry = new ToolRegistry({ specs: [discoverable], freezeDiscoveredTools: true });
+    const findTools = registry.definitions().filter(d => d.function.name === 'find_tools');
+    expect(findTools).toHaveLength(1);
+    expect(findTools[0]?.function.parameters).toEqual({
+      type: 'object', required: ['query'], additionalProperties: false,
+      properties: { query: { type: 'string', minLength: 1, maxLength: 500 } },
+    });
   });
 });

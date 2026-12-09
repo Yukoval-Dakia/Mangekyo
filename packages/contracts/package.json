@@ -15,6 +15,7 @@
     "./answer-control": "./answer-control.ts",
     "./skill-spec": "./skill-spec.ts",
     "./agent-harness": "./agent-harness.ts",
+    "./json-repair": "./json-repair.ts",
     "./source-ref": "./source-ref.ts"
   }
 }
