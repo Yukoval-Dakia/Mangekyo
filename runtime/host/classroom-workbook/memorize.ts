@@ -479,7 +479,6 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     readMedia,
     routes(kit: hc.StudioRouteKit) {
       kit.get('/api/memorize/overview', (_p, url) => overview(url.searchParams));
-      kit.get('/api/memorize/queue', (_p, url) => queue(url.searchParams));
       kit.get('/api/memorize/card', (_p, url) => card(memorizeUlid(url.searchParams.get('id'))));
       kit.get('/api/memorize/session', (_p, url) => session(url.searchParams));
       kit.offline('/api/memorize/marks', (input, wm) => mark(input, wm), 201);

@@ -33,7 +33,8 @@
     "./views/vocab-deck": "./views/vocab-deck.ts",
     "./views/variant-pool": "./views/variant-pool.ts",
     "./views/parse": "./views/parse.ts",
-    "./views/question-writes": "./views/question-writes.ts"
+    "./views/question-writes": "./views/question-writes.ts",
+    "./views/source-gap-cut": "./views/source-gap-cut.ts"
   },
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",

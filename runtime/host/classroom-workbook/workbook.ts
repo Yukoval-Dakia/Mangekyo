@@ -778,8 +778,6 @@ export function openWorkbook(
         return { original, repair, correction, itemId, originalSteps };
       });
       const repairedValid = Boolean(result.correction.verdict === 'correct' || result.correction.verdict === 'partial');
-      // 钉死的分歧点就是本次修补的步序 k：k 之前步骤有效，k 为分歧/修补步。
-      // k 之后的下游步骤不做方法正确性的乐观猜测（承诺 #4「不知道」是合法值），留给后续重评。
       const pinnedSteps = result.originalSteps.map((step, i) =>
         i < result.repair.repairedStepIndex ? { ...step, valid: true } : i === result.repair.repairedStepIndex ? { ...step, valid: false } : step);
       const base = buildDerivationEcfView({ steps: pinnedSteps, minimalQuestion, parentSubmissionId: result.original.ref.id });

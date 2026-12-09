@@ -825,7 +825,6 @@ type SilentGardeningDeps = GardeningHostDeps & {
     readonly attempts: readonly { readonly conceptId: string; readonly occurredAt: string }[];
   }>;
 };
-/** Zero-token always-on gardening; each step runs in its own learner-locked, external-source-fenced transaction. */
 export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
   const { openRead, loadInbox, runActions } = openGardeningCore(db, deps);
   const run = async (at = new Date(), signal?: AbortSignal) => {

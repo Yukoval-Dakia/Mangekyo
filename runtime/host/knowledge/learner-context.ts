@@ -366,7 +366,6 @@ export const assembleTeachingContext = (
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
 });
 
-/** Single host-side authoring loader: authorization, memoryHold, C5 assembly, and crystals are inseparable. */
 export async function loadAuthoringBasis(
   tx: ReadTransaction, input: LoadAuthoringBasisInput, maySend: (fact: FactSnapshot) => boolean,
 ) {

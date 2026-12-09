@@ -538,7 +538,6 @@ export async function teach(
           loadPreference: async () => undefined,
           loadLearningMemory: async () => {
             const labels = await host.snapshot(tx => listEffectLabels(tx, 'session', slotKey));
-            // Skip redundant full-graph + embedding + local-read when first-turn JIT suppresses learningMemory from prompt.
             if (((jit && learningV1) || labels.has('teaching-model')) && !labels.has('local:learning-memory')) return undefined;
             memoryScene = submission.classroom?.mode === 'start' ? 'classroom_prep' : 'companion_turn';
             learningMemory = await memoryGateway({

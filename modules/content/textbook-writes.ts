@@ -1,9 +1,9 @@
 import { defineCommand, type CommandContext, type FactSnapshot, type FactWrite } from '@mangekyo/kernel';
-import { compact, fields, findFact, hasPurpose, key, list, pageId, record, revision, text } from './views/parse.ts';
+import { fields, findFact, hasPurpose, list, pageId, record, revision } from './views/parse.ts';
 import { applyTextbookRevision, parseTextbookRevision, type TextbookRevision } from './textbook-edits.ts';
 import {
-  checkTextbookBasis, mergeTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType, verifyTextbookBodyReference,
-  type TextbookBlock, type TextbookPage, type TextbookReadContext,
+  checkTextbookBasis, parseTextbookPage, textbookPageFrom, textbookPageType, verifyTextbookBodyReference,
+  type TextbookPage, type TextbookReadContext,
 } from './views/textbook-page.ts';
 
 export function parseTextbookHead(input: unknown) {
@@ -26,114 +26,6 @@ const revise = (snapshot: FactSnapshot, page: TextbookPage): FactWrite =>
 export async function archiveTextbookPage(ctx: CommandContext, input: ReturnType<typeof parseTextbookHead>) {
   const { snapshot, page } = await readTextbookHead(ctx, input);
   return [revise(snapshot, { ...page, archived: true })];
-}
-
-export function parseMergeTextbookPages(input: unknown) {
-  const value = record(input);
-  fields(value, 'target', 'sources');
-  const target = parseTextbookHead(value.target);
-  const sources = list(value.sources).map(parseTextbookHead);
-  if (!sources.length || new Set([target.id, ...sources.map(source => source.id)]).size !== sources.length + 1) {
-    throw new Error('教材合并需要至少一个不同的来源页。');
-  }
-  return { target, sources };
-}
-
-function reserveMovedBlockIds(page: TextbookPage, sourceId: string, used: Set<string>) {
-  const ids = new Map<string, string>();
-  for (const { id } of page.blocks) if (!used.has(id)) {
-    ids.set(id, id);
-    used.add(id);
-  }
-  for (const { id } of page.blocks) {
-    if (ids.has(id)) continue;
-    const prefix = `${sourceId}-${id.slice(0, 80)}`;
-    let assigned = prefix;
-    for (let suffix = 1; used.has(assigned); suffix++) assigned = `${prefix}-${suffix}`;
-    ids.set(id, assigned);
-    used.add(assigned);
-  }
-  return ids;
-}
-
-async function verifyMovedContent(ctx: CommandContext, page: TextbookPage, blocks = page.blocks) {
-  await checkTextbookBasis(ctx.read, page.basis ?? []);
-  for (const block of blocks) await verifyTextbookBodyReference(ctx, block.body);
-}
-
-export async function mergeTextbookPages(ctx: CommandContext, input: ReturnType<typeof parseMergeTextbookPages>) {
-  const target = await readTextbookHead(ctx, input.target);
-  await checkTextbookBasis(ctx.read, target.page.basis ?? []);
-  let basis = target.page.basis;
-  const tags = new Set(target.page.tags);
-  const blocks = [...target.page.blocks];
-  const used = new Set([
-    ...blocks.map(b => b.id), ...(target.page.retiredBlockIds ?? []),
-    ...(target.page.movedBlocks ?? []).map(move => move.blockId),
-  ]);
-  const writes: FactWrite[] = [];
-  for (const source of input.sources) {
-    const { snapshot, page } = await readTextbookHead(ctx, source);
-    if (snapshot.purpose.length !== target.snapshot.purpose.length ||
-        snapshot.purpose.some(purpose => !target.snapshot.purpose.includes(purpose))) {
-      throw new Error('教材合并要求来源页与目标页的用途一致。');
-    }
-    await verifyMovedContent(ctx, page);
-    if (page.basis) basis = mergeTextbookBasis(basis, page.basis);
-    for (const tag of page.tags ?? []) tags.add(tag);
-    const ids = reserveMovedBlockIds(page, source.id, used);
-    for (const block of page.blocks) {
-      blocks.push({ ...block, id: ids.get(block.id)!, parentId: block.parentId === null ? null : ids.get(block.parentId)! });
-    }
-    const movedBlocks = [...(page.movedBlocks ?? []), ...page.blocks.map(block => ({
-      blockId: block.id, pageId: input.target.id,
-      ...compact({ targetBlockId: ids.get(block.id) === block.id ? undefined : ids.get(block.id) }),
-    }))];
-    writes.push(revise(snapshot, { ...page, blocks: [], archived: true, mergedInto: input.target.id, movedBlocks }));
-  }
-  return [revise(target.snapshot, {
-    ...target.page, blocks, mergedFrom: [...(target.page.mergedFrom ?? []), ...input.sources.map(s => s.id)],
-    ...compact({ basis, tags: tags.size ? [...tags] : undefined }),
-  }), ...writes];
-}
-
-export function parseSplitTextbookPage(input: unknown) {
-  const value = record(input);
-  fields(value, 'source', 'newId', 'title', 'blockIds');
-  const source = parseTextbookHead(value.source);
-  const newId = pageId(value.newId);
-  const blockIds = list(value.blockIds).map(key);
-  if (newId === source.id || !blockIds.length || new Set(blockIds).size !== blockIds.length) {
-    throw new Error('教材拆分需要一个新页与不同的块标识。');
-  }
-  return { source, newId, title: text(value.title, '标题'), blockIds };
-}
-
-function selectSubtrees(blocks: readonly TextbookBlock[], selected: Set<string>) {
-  const byId = new Map(blocks.map(block => [block.id, block]));
-  for (const id of selected) if (!byId.has(id)) throw new Error(`教材块不存在：${id}`);
-  return blocks.filter(block => {
-    for (let id: string | null = block.id; id !== null; id = byId.get(id)!.parentId) if (selected.has(id)) return true;
-    return false;
-  });
-}
-
-export async function splitTextbookPage(ctx: CommandContext, input: ReturnType<typeof parseSplitTextbookPage>) {
-  const { snapshot, page } = await readTextbookHead(ctx, input.source);
-  const blocks = selectSubtrees(page.blocks, new Set(input.blockIds));
-  await verifyMovedContent(ctx, page, blocks);
-  const moved = new Set(blocks.map(block => block.id));
-  const child = parseTextbookPage({
-    title: input.title, parentPageId: input.source.id, ...compact({ basis: page.basis, tags: page.tags }),
-    blocks: blocks.map(block => (block.parentId !== null && !moved.has(block.parentId) ? { ...block, parentId: null } : block)),
-  });
-  return [
-    revise(snapshot, {
-      ...page, blocks: page.blocks.filter(block => !moved.has(block.id)),
-      movedBlocks: [...(page.movedBlocks ?? []), ...blocks.map(block => ({ blockId: block.id, pageId: input.newId }))],
-    }),
-    { kind: 'create', id: input.newId, factType: textbookPageType, data: child, purpose: snapshot.purpose } satisfies FactWrite,
-  ];
 }
 
 export const textbookConflictType = 'content.textbookConflict';

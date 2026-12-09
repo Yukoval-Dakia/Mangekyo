@@ -175,10 +175,6 @@ export async function createAuthSession(token: string): Promise<{ authenticated:
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(AUTH_RESTORED_EVENT));
   return response.json() as Promise<{ authenticated: boolean; required: boolean }>;
 }
-export const clearAuthSession = async (): Promise<void> => {
-  await fetch('/api/auth/session', { method: 'DELETE', credentials: 'same-origin' });
-};
-
 export type ApiFetchOptions = RequestInit & { emitAuth?: boolean };
 
 /** 统一底层 HTTP 传输入口：收口全部浏览器请求与 401 鉴权联动（保留原始 Response 供流式/二进制/自定义头使用）。 */

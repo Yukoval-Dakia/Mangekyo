@@ -288,7 +288,6 @@ export async function readTextbookLinkedConcepts(
   return [...byKey.values()];
 }
 const DAY_MS = 86_400_000;
-/** Read-only 60s transition primer: real mastery pulse + real attempt recency + indexed graph neighbors. Never writes mastery. */
 async function readTransitionPrimer(
   tx: ReadTransaction, page: { readonly id: string; readonly title: string }, masteryPulse: MasteryPulseView | undefined,
   linkedConcepts: readonly TextbookLinkedConcept[], campaignPhase: string | undefined, calmShield: boolean,
