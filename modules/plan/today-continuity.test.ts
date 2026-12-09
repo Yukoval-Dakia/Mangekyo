@@ -211,3 +211,43 @@ describe('7–14d zero-debt re-entry (MAN-34)', () => {
     expect(sat.items).toHaveLength(0);
   });
 });
+
+describe('today FIRe compression reentry priority (MAN-124)', () => {
+  it('断档回归时优先呈上带「省力清盘」压缩母题候选，而非散列的原子复习', () => {
+    const compression = mk('concept-motif', 'review', 8, {
+      compression: { coveredPrereqCount: 4, badgeLabel: '省力清盘 · 1 题带过 4 个旧点', motifConceptId: 'concept-motif' },
+    });
+    const atomic = mk('atomic-a', 'review', 5);
+    const atomicB = mk('atomic-b', 'review', 5);
+    const plan = planToday({
+      now: '2026-12-08T08:00:00.000Z',
+      timeZone: 'UTC',
+      includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      candidates: [atomic, compression, atomicB],
+      lastOpenedAt: '2026-11-20T08:00:00.000Z',
+    });
+    expect(plan.returning).toBe(true);
+    expect(plan.reentryConstraint?.active).toBe(true);
+    expect(plan.items.length).toBeGreaterThan(0);
+    expect(plan.items[0]?.candidate.id).toBe('concept-motif');
+    expect(plan.items[0]?.candidate.compression?.badgeLabel).toBe('省力清盘 · 1 题带过 4 个旧点');
+    expect(plan.items[0]?.why.some(w => w.includes('省力清盘'))).toBe(true);
+  });
+
+  it('非断档日常不触发压缩加权', () => {
+    const compression = mk('concept-motif', 'review', 8, {
+      compression: { coveredPrereqCount: 4, badgeLabel: '省力清盘 · 1 题带过 4 个旧点', motifConceptId: 'concept-motif' },
+    });
+    const plan = planToday({
+      now: '2026-12-08T08:00:00.000Z',
+      timeZone: 'UTC',
+      includeBuiltinPacks: false,
+      constraints: { budget_min: null, locks: [], deadlines: [] },
+      candidates: [compression],
+      lastOpenedAt: '2026-12-05T08:00:00.000Z',
+    });
+    expect(plan.returning).toBe(false);
+    expect(plan.items[0]?.why.some(w => w.includes('省力清盘'))).toBe(false);
+  });
+});

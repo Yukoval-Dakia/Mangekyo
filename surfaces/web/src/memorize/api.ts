@@ -30,6 +30,14 @@ export type SessionCard = {
   readonly implicitFireCount?: number;
 };
 
+export type CompressionReceiptView = {
+  readonly headline: string;
+  readonly stabilizedCount: number;
+  readonly points: readonly { readonly prereqConceptId: string; readonly label: string }[];
+  readonly priorBeliefOnly: true;
+  readonly promotesToObserved: false;
+};
+
 export type MemorizeDeckSummary = {
   readonly id: string;
   readonly title: string;
@@ -182,6 +190,7 @@ export const postVocabEncounter = (
     readonly rLong?: number;
     readonly rMrr?: number;
     readonly stabilityDays?: number;
+    readonly compressionReceipt?: CompressionReceiptView;
   }>('/memorize/encounter', input, existingRequestId);
 
 export async function previewVocabImport(file: File): Promise<ImportPreview> {
@@ -224,7 +233,6 @@ export const eraseVocabDeck = (id: string, input: { readonly expectedRev: number
     body: { requestId: submissionId(), expectedRev: input.expectedRev, confirmed: true },
   });
 
-export type StudyRegion = 'passage' | 'stem' | 'option';
 export type StudyMarkSource =
   | { readonly kind: 'material'; readonly materialId: string; readonly materialRev: number }
   | {

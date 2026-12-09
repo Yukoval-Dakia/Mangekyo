@@ -190,7 +190,7 @@ export const normalizeAnswer = (value: string) => value.trim().toLowerCase().rep
 export const clozeMatches = (card: SessionCard, input: string) => normalizeAnswer(input) === normalizeAnswer(card.cloze?.target ?? card.head);
 export const maskedRecognitionExample = (card: SessionCard) => { const { cloze: _c, ...rest } = card; return clozeSegments(rest); };
 
-export const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
+const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
 };
 export const cardKindMeta = (kind?: MemorizeCardKind) => CARD_KIND_LABEL[kind ?? 'vocab'] ?? CARD_KIND_LABEL.vocab;
