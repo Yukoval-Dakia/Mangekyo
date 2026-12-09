@@ -12,11 +12,11 @@ import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '../
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import * as tk from '../../../modules/activity/takeaway-values.ts';
-import { formalItemErrorStage } from '../../../modules/activity/views/assessment-values.ts';
-import { scoredFormalOutcome } from '../../../modules/activity/views/workbook.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
+import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { openWorkbookStudySource } from '../../../modules/activity/workbook-study-source.ts';
-import { questionMetaDraftId, questionMetaDraftType } from '../../../modules/content/views/question-state.ts';
+import { questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
 import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
 import {
   asRecord, assertDone, listCurrentFactsByRevDesc, openFact, parseRev, scanTypedFacts, verdictFromScore, type FactReader,

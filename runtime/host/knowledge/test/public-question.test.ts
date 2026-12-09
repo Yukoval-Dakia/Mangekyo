@@ -3,8 +3,8 @@ import { expect, it, vi } from 'vitest';
 import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { Db } from '../../../../kernel/src/host-api.ts';
 import { freezeWorkbookBank, readFrozenWorkbookBank } from '../../../../modules/activity/workbook-bank.ts';
-import { workbookPaper, workbookQuestionView } from '../../../../modules/activity/views/workbook-values.ts';
-import { questionStateId, questionStateType, questionVerificationMethodVersion } from '../../../../modules/content/views/question-state.ts';
+import { workbookPaper, workbookQuestionView } from '@mangekyo/module-activity/views/workbook-values';
+import { questionStateId, questionStateType, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';
 import { readQuestionImage } from '../routes.ts';
 import { projectQuestionBankStructure } from '../iqdb.ts';
 

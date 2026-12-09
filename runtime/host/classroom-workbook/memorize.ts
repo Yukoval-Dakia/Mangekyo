@@ -18,7 +18,7 @@ import { workerStorage } from '../../../kernel/src/schema.ts';
 import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
 import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '../../../modules/content/views/vocab-deck.ts';
+import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { eraseVocabDeckPlan } from '../../../modules/learner/memorize-erasure.ts';
 import * as memRead from '../../../modules/learner/memorize-read.ts';
 import type { AnswerReader } from '../../../modules/learner/study-mark-read.ts';
@@ -29,11 +29,11 @@ import {
   withdrawStudyMark,
   type StudyReaders,
 } from '../../../modules/learner/study-mark.ts';
-import { arr, rec, str, ULID_RE } from '../../../modules/learner/views/mastery.ts';
-import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
-import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
-import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '../../../modules/learner/views/vocab-encounter.ts';
-import { projectFaultMicrocardDrips } from '../../../modules/plan/views/asymmetric-recipe.ts';
+import { arr, rec, str, ULID_RE } from '@mangekyo/module-learner/views/mastery';
+import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
+import { recordVocabEncounterCommand, vocabEncounterId, vocabEncounterInput } from '@mangekyo/module-learner/views/vocab-encounter';
+import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { composeMemorizeSession } from '../../../modules/plan/vocab-deck-practice.ts';
 import * as hc from '../core/index.ts';
 import { purgeTtsCache } from '../knowledge/tts-route.ts';

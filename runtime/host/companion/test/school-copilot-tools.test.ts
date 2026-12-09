@@ -4,9 +4,9 @@ import { presentationTool } from '../../../../executors/teaching/workspace-tools
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { createCommandReadContext } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { planRule, planRuleType, type PlanRule } from '../../../../modules/plan/views/rules.ts';
-import { extractTodaySignalsFromC5 } from '../../../../modules/plan/views/today-c5-signals.ts';
-import { projectTodayCopilotExtras } from '../../../../modules/plan/views/today-extras.ts';
+import { planRule, planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
+import { projectTodayCopilotExtras } from '@mangekyo/module-plan/views/today-extras';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createLearnerContextAssembler } from '../../knowledge/learner-context.ts';
 import { openLearningTools } from '../learning-tools.ts';

@@ -3,9 +3,9 @@ import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDeriva
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
 import { gatherWeaknessOverview } from '../../research/transparency.ts';
-import { readWorkbookAppealGrade } from '../../../../modules/learner/views/workbook-appeal-grade.ts';
+import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { projectBatchConceptMastery } from '../../../../modules/learner/knowledge-mastery.ts';
-import { workbookPaperType, workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
+import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { saveLearnerSettings } from '../../core/settings.ts';

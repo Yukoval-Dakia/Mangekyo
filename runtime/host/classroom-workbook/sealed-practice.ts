@@ -10,11 +10,11 @@ import {
   arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody,
   releasePracticeFeedbackCommand, sealedPracticePurpose,
 } from '../../../modules/activity/sealed-practice.ts';
-import { saveWorkbookPaperCommand, workbookRequestId } from '../../../modules/activity/views/workbook-values.ts';
-import { arithmeticQuestionId, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '../../../modules/content/views/generated-practice.ts';
-import { saveQuestionCommand } from '../../../modules/content/views/question-writes.ts';
+import { saveWorkbookPaperCommand, workbookRequestId } from '@mangekyo/module-activity/views/workbook-values';
+import { arithmeticQuestionId, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { parsePracticeAdmission, PracticeAdmissionError, resolvePracticeAdmission } from '@mangekyo/module-content/views/generated-practice';
+import { saveQuestionCommand } from '@mangekyo/module-content/views/question-writes';
 import { parseRequest, purpose, RequestError, stableId, storageRead, studioHost, ulidExact } from '../core/index.ts';
 import { grantsPurpose, isPositiveInt } from './shared.ts';
 

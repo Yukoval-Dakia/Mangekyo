@@ -20,7 +20,7 @@ import {
   workbookFormalAssessmentType,
   workbookPaperType,
   workbookRubricAssessmentType,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import {
   parseWorkspaceSearch,
   projectWorkspaceSearchResult,
@@ -33,14 +33,14 @@ import {
   type WorkspaceCandidateChannel,
 } from '../../../modules/activity/workspace-search.ts';
 import { workspaceReadRecord } from '../../../modules/activity/workspace-source-projection.ts';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   buildLearnerModelPayload,
   extractAssessmentManifestFacts,
   findUnsupportedWorkspaceQueryFields,
   validateWorkspaceGraphParams,
 } from '../../../modules/content/workspace-slice.ts';
-import { readWorkbookAppealGrades } from '../../../modules/learner/views/workbook-appeal-grade.ts';
+import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, syntheticStudyRecords } from '../core/identity.ts';
 import {

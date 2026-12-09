@@ -21,9 +21,9 @@ import { memoryRetrieveQuery } from '../../../modules/companion/belief.ts';
 import { ClaimInputError } from '../../../modules/companion/claim.ts';
 import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '../../../modules/companion/recall-packet.ts';
 import saveRule from '../../../modules/plan/commands/save-rule.ts';
-import { planRule } from '../../../modules/plan/views/rules.ts';
-import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '../../../modules/plan/views/school-copilot.ts';
-import { extractTodaySignalsFromC5 } from '../../../modules/plan/views/today-c5-signals.ts';
+import { planRule } from '@mangekyo/module-plan/views/rules';
+import { buildHomeworkTriage, parseHomeworkTriageInput, parseStormDeclaration } from '@mangekyo/module-plan/views/school-copilot';
+import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   enrichMountArgsWithCalcBindings, persistTurnCalcArtifacts, resolveSavePageWithCalcArtifacts,
 } from '../classroom-workbook/presentation-store.ts';

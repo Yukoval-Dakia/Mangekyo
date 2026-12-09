@@ -9,31 +9,31 @@ import {
 } from '../../../modules/activity/concept-evidence.ts';
 import { projectGraphMastery, withCapturedPaperReview } from '../../../modules/activity/graph-mastery-evidence.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestIssuanceType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookMistakes } from '../../../modules/activity/workbook-assessment-values.ts';
 import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '../../../modules/activity/workbook-correction.ts';
 import { listWorkbookCorrectionIds } from '../../../modules/activity/workbook-operations.ts';
 import { readWorkbookAttempts } from '../../../modules/activity/workbook-views.ts';
-import { projectPastWorkContrastPairs } from '../../../modules/content/views/archetype-folding.ts';
+import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/archetype-folding';
 import {
   composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
-} from '../../../modules/content/views/knowledge-graph-overview.ts';
+} from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { extractProbabilisticForecastInputs } from '../../../modules/learner/diagnosis-slice.ts';
 import {
   extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary,
   type CalibrationInputRecord, type ConceptMasteryView,
 } from '../../../modules/learner/knowledge-mastery.ts';
-import { eventAttributedKcIds, eventKcPartialScore } from '../../../modules/learner/views/evidence-slice-v2.ts';
-import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
+import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/views/evidence-slice-v2';
+import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '../../../modules/learner/weakness-error-summary.ts';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
-import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../../modules/plan/views/exam-score-forecast.ts';
+import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../../modules/plan/knowledge-graph-motif.ts';
 import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';
-import { planRule, planRuleType } from '../../../modules/plan/views/rules.ts';
-import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
+import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
+import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from '../companion/memory-network.ts';
 import { readActiveMisconceptionConceptIds, readMemoryOverview } from '../companion/memory-overview.ts';

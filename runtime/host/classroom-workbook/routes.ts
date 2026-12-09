@@ -22,8 +22,8 @@ import {
 } from '../../../modules/activity/practice-values.ts';
 import {
   parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
-} from '../../../modules/activity/views/workbook-attachments.ts';
-import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-attachments';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
 } from '../../../modules/activity/workbook-presentation.ts';
@@ -31,27 +31,27 @@ import { ridingReview } from '../../../modules/activity/workbook-views.ts';
 import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
 import { blindDropAlignmentTemplatePdf } from '../../../modules/capture/blind-drop-alignment.ts';
 import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '../../../modules/capture/intake-operations.ts';
-import { intakeFactType, intakeFileLimit, materialType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFactType, intakeFileLimit, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
 } from '../../../modules/companion/fault-pattern.ts';
 import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import {
   applyAssetQuestionSolutions, parseAsset, questionPrompt, resolveQuestionSharedMaterials,
-} from '../../../modules/content/views/asset-contract.ts';
-import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../../modules/learner/diagnosis-slice.ts';
 import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
 import {
   buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan,
-} from '../../../modules/learner/views/question-selection.ts';
+} from '@mangekyo/module-learner/views/question-selection';
 import {
   projectExamPacingReview, type ExamPacingResultLike, type ExamPacingReview,
-} from '../../../modules/plan/views/exam-pacing-and-reentry.ts';
+} from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
 import {
   finalizeNodePracticeSelection, nodePracticeRequest, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
-} from '../../../modules/plan/views/node-practice.ts';
+} from '@mangekyo/module-plan/views/node-practice';
 import {
   captureBlindDrop, clientRequest, createExternalSourceReader, createStudioCommandHooks, endpointFactId, intakeIdFor,
   loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,

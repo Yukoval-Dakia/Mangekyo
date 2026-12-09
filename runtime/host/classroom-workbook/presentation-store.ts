@@ -13,17 +13,17 @@ import type { ClassroomEvidence } from '../../../modules/activity/classroom.ts';
 import * as sh from '../../../modules/activity/shadow-observation.ts';
 import artifactAssessmentSlotDef from '../../../modules/activity/slots/artifact-formal-assessment.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
-import type { AssessmentPublicationTarget } from '../../../modules/activity/views/assessment-publication.ts';
+import type { AssessmentPublicationTarget } from '@mangekyo/module-activity/views/assessment-publication';
 import {
   assessmentRelease, assessmentSubmission, formalAssessmentValue,
   type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
-} from '../../../modules/activity/views/assessment-values.ts';
+} from '@mangekyo/module-activity/views/assessment-values';
 import {
   evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness,
   type SentenceBreakPublicationEvidence,
 } from '../../../modules/companion/sentence-break-assessment.ts';
-import { artifactMount } from '../../../modules/content/views/artifact.ts';
-import * as cb from '../../../modules/content/views/calc-artifact-binding.ts';
+import { artifactMount } from '@mangekyo/module-content/views/artifact';
+import * as cb from '@mangekyo/module-content/views/calc-artifact-binding';
 import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from './host-authority.ts';

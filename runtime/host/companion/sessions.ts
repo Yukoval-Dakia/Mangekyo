@@ -21,8 +21,8 @@ import {
   isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyAttachmentRequest,
   studyCurrentObjectRequest, studyMcpGrants, studyTurn, studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,
 } from '../../../modules/activity/values.ts';
-import { intakeFactType, materialType } from '../../../modules/capture/views/intake-document.ts';
-import { RequestError } from '../../../modules/capture/views/request.ts';
+import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { RequestError } from '@mangekyo/module-capture/views/request';
 import { openClassrooms } from '../classroom-workbook/classroom.ts';
 import { mountPermissionFields, turnArtifacts } from '../classroom-workbook/presentation-store.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -151,7 +151,7 @@ export function scheduleSessionTitle(
 export { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../../executors/teaching/session-feedback.ts';
 export type { WorkspaceWriteView } from '../../../executors/teaching/workspace-tools.ts';
-export { clientRequest } from '../../../modules/capture/views/request.ts';
+export { clientRequest } from '@mangekyo/module-capture/views/request';
 export { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 export { RequestError };
 

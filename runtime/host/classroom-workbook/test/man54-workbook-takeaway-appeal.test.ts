@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { factId, type Revision, type Tick } from '../../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../../kernel/src/loader.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { workbookPaperType, workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
+import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryType } from '../../../../modules/activity/workspace-values.ts';
 import alignAppealGradeCmd from '../../../../modules/learner/commands/align-workbook-appeal-grade-purpose.ts';
 import resolveAppealCmd from '../../../../modules/learner/commands/resolve-workbook-appeal.ts';

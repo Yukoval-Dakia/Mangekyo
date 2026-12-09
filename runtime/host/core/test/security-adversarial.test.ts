@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { appendDirectFactRevision, DurableJobFailure, LifecycleError } from '../../../../kernel/src/host-api.ts';
 import { commandId, createCommandHandler, factId, type Json } from '../../../../kernel/src/index.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { knowledgeNameId } from '../../../../modules/content/views/knowledge-entity.ts';
+import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { createKnowledgeRoutePack, type KnowledgeRouteDeps } from '../../knowledge/routes.ts';
 import type { StudioRouteKit } from '../context.ts';
 import { createStudioRouteKit, isRequestError, requestError } from '../endpoint-kit.ts';

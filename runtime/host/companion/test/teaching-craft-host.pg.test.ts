@@ -3,7 +3,7 @@ import { storeSettledValue } from '../../../../kernel/src/derivations/settled-va
 import { derivationId } from '../../../../kernel/src/host-api.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import * as skills from '../../../../executors/teaching/teaching-skills.ts';
-import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '../../../../modules/content/views/study-method-template.ts';
+import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '@mangekyo/module-content/views/study-method-template';
 import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
 import { loadTeachingCraft } from '../teach.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

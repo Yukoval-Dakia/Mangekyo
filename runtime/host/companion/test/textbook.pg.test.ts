@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { commandId, factId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
-import type { TextbookBlock } from '../../../../modules/content/views/textbook-page.ts';
+import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
 import { organizerNoteType } from '../../../../modules/activity/organizer-values.ts';
 import { stableId } from '../../core/identity.ts';
 import { openTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';

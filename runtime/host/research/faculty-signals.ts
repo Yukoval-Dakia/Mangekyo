@@ -10,7 +10,7 @@ import { readActivitySubmissionBirth } from '../../../modules/activity/evidence-
 import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { busWitnessOf } from '../../../modules/activity/pre-submit-revision.ts';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '../../../modules/companion/adversarial-inputs.ts';
 import { claimType } from '../../../modules/companion/claim.ts';
 import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';

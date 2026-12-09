@@ -11,9 +11,9 @@ import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-s
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
-import { knowledgeNameId, normalizeKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
+import { knowledgeNameId, normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
-import { planRule } from '../../../modules/plan/views/rules.ts';
+import { planRule } from '@mangekyo/module-plan/views/rules';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';

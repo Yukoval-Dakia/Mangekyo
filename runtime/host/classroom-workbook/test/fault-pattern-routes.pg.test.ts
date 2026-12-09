@@ -6,7 +6,7 @@ import { openTakeaway, loadPaperHintsAndTakeaways } from '../takeaway.ts';
 import { loadFaultPatternsForLearner } from '../routes.ts';
 import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
 import { mistakeCrystalType } from '../../../../modules/companion/mistake-crystal-def.ts';
-import { workbookAttemptType, workbookPaperType } from '../../../../modules/activity/views/workbook-values.ts';
+import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 
 const id = (n: number) => factId(String(n).padStart(26, '0'));
 

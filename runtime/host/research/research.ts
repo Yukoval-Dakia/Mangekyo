@@ -23,11 +23,11 @@ import {
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '../../../modules/activity/evidence-read.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
+import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import { memoWorkbookFacts } from '../../../modules/activity/workbook-context-read.ts';
 import {
   openWorkbookCorrectionTarget, recordWorkbookCorrection, workbookCorrection, workbookCorrectionType,
@@ -47,7 +47,7 @@ import { extractorProfile } from '../../../modules/companion/understanding.ts';
 import {
   completedWorksheetEvent, planReview, readEligibleReview, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem,
 } from '../../../modules/companion/worksheet-policy.ts';
-import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '../../../modules/learner/correction-check.ts';
 import { goalType } from '../../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';

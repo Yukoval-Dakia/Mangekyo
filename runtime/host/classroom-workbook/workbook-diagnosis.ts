@@ -10,16 +10,16 @@ import { helpAppliesTo } from '../../../modules/activity/help-exposure-values.ts
 import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';
 import { sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
-import * as wb from '../../../modules/activity/views/workbook-values.ts';
+import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
 import { intakeTextOf } from '../../../modules/activity/workspace-source-projection.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   extractProbabilisticForecastInputs,
   filterValidDiagnosisSignals,
@@ -29,7 +29,7 @@ import {
   projectDiagnosisRetention,
 } from '../../../modules/learner/diagnosis-slice.ts';
 import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
-import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
+import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import { purpose, storageRead, teachingRead } from '../core/index.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { resolveSource } from '../knowledge/source-read.ts';

@@ -6,7 +6,7 @@ import { parseVocabImport, stageVocabStaging } from '@mangekyo/executor-document
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openMemorize } from '../../classroom-workbook/memorize.ts';
-import { vocabEncounterId, vocabEncounterType, vocabStudyKey } from '../../../../modules/learner/views/vocab-encounter.ts';
+import { vocabEncounterId, vocabEncounterType, vocabStudyKey } from '@mangekyo/module-learner/views/vocab-encounter';
 
 it('vocab-deck: 导入→概览含 rev→会话→encounter 升降→停用→删除级联→幂等重放', async () => {
   await withLearnerDatabase(studioLearner, async db => {

@@ -18,8 +18,8 @@ import {
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   interventionLiftType, type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
 } from '../../../modules/learner/intervention-lift.ts';
@@ -29,8 +29,8 @@ import {
 } from '../../../modules/learner/playbook.ts';
 import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
 import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
-import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
-import type { RetentionForecast, RetentionObservation, RetentionTarget } from '../../../modules/learner/views/retention.ts';
+import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
+import type { RetentionForecast, RetentionObservation, RetentionTarget } from '@mangekyo/module-learner/views/retention';
 import { endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';
 import { scanForegroundActive } from './research-maintenance.ts';

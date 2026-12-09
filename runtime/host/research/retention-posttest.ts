@@ -10,17 +10,17 @@ import { factIdParser, isStorable, openFactOrNull } from '../../../modules/activ
 import {
   closedPosttest, insideFrozenPosttestWindow, issuePosttestCommand, posttestIssuance, posttestSubmissionType,
   retentionPaper, retentionPaperType, retentionTeachingPurpose, type RetentionWindow,
-} from '../../../modules/activity/views/retention-posttest.ts';
+} from '@mangekyo/module-activity/views/retention-posttest';
 import {
   gradeWorkbook, sameWorkbookJson, saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttempt,
   workbookDraft, workbookQuestionView, workbookRequestId,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookSourceQuestionRef,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import * as wer from '../../../modules/activity/workbook-evidence-reader.ts';
 import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '../../../modules/capture/external-source.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { workspaceEntryType } from '../../../modules/content/views/knowledge-edge.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { workspaceEntryType } from '@mangekyo/module-content/views/knowledge-edge';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { readStudioExternalSource } from '../core/external-source-host.ts';

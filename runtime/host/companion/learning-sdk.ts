@@ -35,19 +35,19 @@ import {
   readPracticeCustody,
 } from '../../../modules/activity/sealed-practice.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
-import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '../../../modules/activity/views/retention-posttest.ts';
+import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   workbookAttempt,
   workbookAttemptType,
   workbookPaper,
   workbookPaperType,
   type WorkbookSourceQuestionRef,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import { currentWorkbookScore, workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
 import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
-import { openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
+import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../../modules/learner/retention-slice.ts';
 import { openWorkbookQuestionSources, readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

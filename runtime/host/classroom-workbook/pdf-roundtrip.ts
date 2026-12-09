@@ -22,7 +22,7 @@ import {
   bindPdfStrokeTrace, readStrokeTrace, summarizeStrokeHotspots, type StrokeTrace,
 } from '../../../modules/capture/anchored-pdf-strokes.ts';
 import { pdfPageMarks, type PdfAnchor } from '../../../modules/capture/anchored-pdf.ts';
-import { intakeFileLimit } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFileLimit } from '@mangekyo/module-capture/views/intake-document';
 import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
 import {
   paperBox, paperProcessQuestion, paperRedLoss, type PaperPageItem, type PaperProcessPage,

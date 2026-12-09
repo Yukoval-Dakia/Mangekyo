@@ -16,9 +16,9 @@ import { createPythonDeriverHost } from '../../../../executors/python-deriver/ho
 import { examTimeValueMethod, projectWorkbookExamTimeValue } from '../../../../modules/activity/exam-time-value.ts';
 import { helpExposureRequest } from '../../../../modules/activity/help-exposure-values.ts';
 import { storagePurpose } from '../../../../modules/activity/library-values.ts';
-import { workbookAssessmentConsent, workbookAttemptType } from '../../../../modules/activity/views/workbook-values.ts';
-import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
-import { preSubmitRevisionWitness } from '../../../../modules/learner/views/pre-submit-process.ts';
+import { workbookAssessmentConsent, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { preSubmitRevisionWitness } from '@mangekyo/module-learner/views/pre-submit-process';
 import liftDeriver from '../../../../modules/learner/derivers/intervention-lift.ts';
 import statusDeriver from '../../../../modules/learner/derivers/understanding-status.ts';
 import { interventionLiftKey } from '../../../../modules/learner/intervention-lift.ts';

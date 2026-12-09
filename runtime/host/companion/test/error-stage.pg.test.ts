@@ -7,7 +7,7 @@ import {relayPending} from '../../../../kernel/src/work/index.ts';
 import {createPythonDeriverHost} from '../../../../executors/python-deriver/host.ts';
 import {pythonReads} from '../../../../executors/teaching/python-sdk.ts';
 import {activityEvidenceSlice} from '../../../../modules/activity/evidence-slice.ts';
-import {workbookAssessmentConsent} from '../../../../modules/activity/views/workbook-values.ts';
+import {workbookAssessmentConsent} from '@mangekyo/module-activity/views/workbook-values';
 import {recurringErrorCluster} from '../../../../modules/learner/recurring-error-cluster.ts';
 import {testDatabaseUrl,withLearnerDatabase} from '../../../../kernel/test/learner-database.ts';
 import {studioLearner,stableId} from '../../core/identity.ts';
