@@ -64,6 +64,7 @@ import {
   collectMinefieldConceptIds, deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield,
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
 } from '../../../modules/plan/textbook-minefield.ts';
+import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '../../../modules/plan/views/transfer-bridge.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {
@@ -72,7 +73,7 @@ import {
 } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
 import { parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '../core/studio-reads.ts';
 import { readSavedWorkbookAssessment } from '../classroom-workbook/workbook-assessment.ts';
 import { studioWorkbookSourceResolver } from '../research/retention-posttest.ts';
@@ -286,6 +287,42 @@ export async function readTextbookLinkedConcepts(
   }
   return [...byKey.values()];
 }
+const DAY_MS = 86_400_000;
+/** Read-only 60s transition primer: real mastery pulse + real attempt recency + indexed graph neighbors. Never writes mastery. */
+async function readTransitionPrimer(
+  tx: ReadTransaction, page: { readonly id: string; readonly title: string }, masteryPulse: MasteryPulseView | undefined,
+  linkedConcepts: readonly TextbookLinkedConcept[], campaignPhase: string | undefined, calmShield: boolean,
+): Promise<TransitionPrimer | null> {
+  if (!masteryPulse || calmShield) return null;
+  const linked = new Map(linkedConcepts.map(concept => [concept.id, concept]));
+  const byId = new Map<string, TransitionPrimerConcept>();
+  for (const block of masteryPulse.blocks ?? []) {
+    for (const concept of block.concepts ?? []) {
+      const meta = linked.get(concept.conceptId);
+      if (!meta || concept.state === 'unknown') continue;
+      byId.set(concept.conceptId, {
+        conceptId: concept.conceptId, title: meta.title, state: 'observed', retrievability: concept.retrievability ?? null,
+        daysSinceLastTouch: Number.NaN, ...(meta.summary ? { summary: meta.summary } : {}),
+      });
+    }
+  }
+  if (!byId.size) return null;
+  const snap = await loadRecordFlowSnapshot(tx);
+  const concepts: TransitionPrimerConcept[] = [];
+  for (const concept of byId.values()) {
+    const neighbors = snap.neighborsById.get(concept.conceptId) ?? [];
+    const prereq = neighbors.some(neighbor =>
+      neighbor.direction === 'out' && (neighbor.relation === 'prereq_of' || neighbor.relation === 'prerequisite') && linked.has(neighbor.targetId));
+    const interleaved = neighbors.some(neighbor =>
+      isLinkEdgeKind(neighbor.relation) && neighbor.targetId !== page.id && snap.factsById.get(neighbor.targetId)?.type === textbookPageType);
+    const lastTouch = projectRecordFlow(concept.conceptId, snap)?.attempts
+      .map(attempt => attempt.occurredAt).filter((at): at is string => at !== null).sort().at(-1);
+    const days = lastTouch ? Math.floor((Date.now() - Date.parse(lastTouch)) / DAY_MS) : Number.NaN;
+    const relation = prereq ? 'prerequisite' : interleaved ? 'cross_chapter_interleaving' : null;
+    if (relation) concepts.push({ ...concept, daysSinceLastTouch: days, relation });
+  }
+  return selectTransitionPrimer({ ...(campaignPhase !== undefined ? { campaignPhase } : {}), openingTitle: page.title, concepts });
+}
 export function openTextbook(
   db: Db, contentModule: LoadedModule, hooks: CommandHooks, pulse?: TextbookPulseHost,
   issueBank?: (
@@ -452,6 +489,8 @@ export function openTextbook(
       const { view, pulseExtra } = await readPageAndPulse(tx, check, purpose, fact, input.rev === undefined);
       const mp = (pulseExtra as { masteryPulse?: MasteryPulseView } | undefined)?.masteryPulse;
       const linkedConcepts = await readTextbookLinkedConcepts(tx, check, { id: view.id, purpose }, mp);
+      const transitionPrimer = await readTransitionPrimer(tx, view, mp, linkedConcepts, alignment?.campaignArc.phase, preExamCalmShield)
+        .catch(error => { if (isFactUnavailable(error)) return null; throw error; });
       const masteryByBlock: Record<string, readonly ElasticMasteryConceptInput[]> = {};
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
       const elastic = projectElasticTextbook({
@@ -459,7 +498,7 @@ export function openTextbook(
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });
-      return { ...view, ...(pulseExtra ?? {}), elastic, preExamCalmShield, linkedConcepts };
+      return { ...view, ...(pulseExtra ?? {}), elastic, preExamCalmShield, linkedConcepts, ...(transitionPrimer ? { transitionPrimer } : {}) };
     });
   }
   async function conflict(

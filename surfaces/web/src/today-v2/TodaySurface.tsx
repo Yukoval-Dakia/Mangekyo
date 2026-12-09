@@ -562,6 +562,7 @@ export function TodaySurface({
         <ExamTaperSection
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}
           onFocusToday={() => todayBodyFocus.current?.focus()}
+          {...(plan.steadyStateNote ? { steadyStateNote: plan.steadyStateNote } : {})}
         />
         <div tabIndex={-1} ref={todayBodyFocus} className="tv2-today-focus-anchor" aria-hidden="true" />
         {plan.paused ? (
@@ -596,6 +597,7 @@ export function TodaySurface({
                 offline={offline} locked={locked} probeOptIn={probeOptIn} issuingConceptId={issue.conceptId}
                 onEnableProbe={() => setProbeOptIn(true)}
                 onIssueConcept={conceptId => issueConceptPaper(conceptId, 1)}
+                {...(plan.steadyStateNote ? { steadyStateNote: plan.steadyStateNote } : {})}
               />
             )}
             {showPostExamCard && (

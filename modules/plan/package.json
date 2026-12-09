@@ -29,7 +29,8 @@
     "./offline-deliverables": "./offline-deliverables.ts",
     "./views/node-practice": "./views/node-practice.ts",
     "./views/dual-backtrace": "./views/dual-backtrace.ts",
-    "./views/near-miss-pool": "./views/near-miss-pool.ts"
+    "./views/near-miss-pool": "./views/near-miss-pool.ts",
+    "./views/transfer-bridge": "./views/transfer-bridge.ts"
   },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*",

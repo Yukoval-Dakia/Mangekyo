@@ -9,10 +9,11 @@ import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy 
 import * as nm from '../../../modules/activity/near-miss-scan.ts';
 import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
-import { workbookAttempt, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../../modules/companion/adversarial-inputs.ts';
 import { backtrace } from '../../../modules/plan/retention-backtrace.ts';
 import { projectBacktraceFaultDrips } from '../../../modules/plan/views/backtrace-drip.ts';
+import { projectTransferBridge } from '../../../modules/plan/views/transfer-bridge.ts';
 import * as hc from '../core/index.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
 import { scopedKnowledgeEdges } from '../knowledge/source-read.ts';
@@ -288,8 +289,17 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
           ...(excludeAttemptId !== undefined ? { excludeAttemptId } : {}),
           practice: await isPracticeWorkbook(tx, paperId),
         });
+        const attemptFact = excludeAttemptId !== undefined ? snapshots.get(excludeAttemptId) : undefined;
+        const attempt = attemptFact?.type === workbookAttemptType ? workbookAttempt(attemptFact.value) : null;
+        const outcome = attempt?.paperId === paperId
+          ? snap.assessmentsByKey.get(`${excludeAttemptId}:${rawItem}`)?.verdict ?? attempt.feedback.find(row => row.questionId === rawItem)?.result
+          : undefined;
+        const transferBridge = outcome === 'correct' || outcome === 'partial' || outcome === 'incorrect'
+          ? projectTransferBridge({ submitted: true, outcome, now: new Date().toISOString(), currentMaterialId: paperId, backtrace: result })
+          : null;
+        const enriched = transferBridge ? { ...result, transferBridge } : result;
         const faultMicrocardDrips = projectBacktraceFaultDrips(result, { revokedIds: await readRevokedDripIds(tx) });
-        return faultMicrocardDrips.length ? { ...result, faultMicrocardDrips } : result;
+        return faultMicrocardDrips.length ? { ...enriched, faultMicrocardDrips } : enriched;
       }),
     );
     kit.post('/api/activities/adversarial', raw => (deps.jobs ? deps.jobs.runAndWait('adversarial_activity', raw) : adversarial.run(raw)));

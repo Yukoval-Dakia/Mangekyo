@@ -36,6 +36,8 @@
     line-height: var(--type-headline-leading); overflow-wrap: anywhere;
   }
   .tv2-focus-why { color: var(--on-surface-variant); max-width: 58ch; }
+  .tv2-steady-note { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+  .tv2-steady-note li { color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.6; overflow-wrap: anywhere; }
   .tv2-section-head, .tv2-commute-seg-head {
     display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 12px;
   }

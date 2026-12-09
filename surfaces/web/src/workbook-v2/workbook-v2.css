@@ -45,6 +45,8 @@
     display: grid; gap: 10px; min-width: 0;
   }
   .wbv2-confirm { margin-top: 0; }
+  .wbv2-bridge { border-inline-start: 4px solid var(--primary); }
+  .wbv2-bridge-lines { margin: 0; font-size: var(--type-body); line-height: 1.7; overflow-wrap: anywhere; }
   .wbv2-code-card { gap: 12px; padding: 16px 18px; }
   .wbv2-history-select {
     min-height: 36px; padding: 0 10px; border: 1px solid var(--outline-variant);

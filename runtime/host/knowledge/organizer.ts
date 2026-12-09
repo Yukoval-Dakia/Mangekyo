@@ -76,6 +76,7 @@ import {
 } from '../../../modules/plan/views/micro-drill.ts';
 import { projectVocabDeckPractice } from '../../../modules/plan/vocab-deck-practice.ts';
 import { projectVocabRehearsal } from '../../../modules/plan/vocab-rehearsal.ts';
+import { buildSteadyStateNote } from '../../../modules/plan/views/transfer-bridge.ts';
 import { retrievalContentOrder, retrieveStudioContext } from '../companion/studio-retrieval.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
@@ -253,6 +254,7 @@ export function openOrganizer(
         let tomorrowCandidates: Parameters<typeof todayDeriver.derive>[0]['candidates'] = [];
         let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
         let stableExamTopics: readonly string[] = [];
+        let steadyNoteConcepts: Parameters<typeof buildSteadyStateNote>[0]['concepts'] = [];
         const [rules, returnReceipts, examCorrections, previousCompletions]: [
           { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
           NonNullable<PostExamAutopsyInput['corrections']>[number][], { submittedAt: string; title: string }[],
@@ -338,6 +340,12 @@ export function openOrganizer(
 
               const flowSnap = await loadRecordFlowSnapshot(tx);
               const graphSources = collectGraphConceptSources(flowSnap, goal?.id);
+              steadyNoteConcepts = graphSources.map(source => ({
+                conceptId: source.id, title: source.title,
+                state: source.masteryLevel === 'unknown' ? 'unknown' : 'observed',
+                ...(source.masteryLevel === 'solid' ? { condition: 'steady' as const }
+                  : source.masteryLevel === 'fragile' ? { condition: 'shaky' as const } : {}),
+              }));
               const gatheredRules = rules.map(r => r.data);
               hostView = resolveTodayHostView(
                 {
@@ -491,6 +499,10 @@ export function openOrganizer(
           alternatives: input.candidates.filter(c => outcome.value.shortlist.includes(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
+          steadyStateNote: buildSteadyStateNote({
+            campaignPhase: alignment?.campaignArc.phase ?? campaignState.phase,
+            reentry: reentryPlan?.triggered === true, concepts: steadyNoteConcepts,
+          }),
           asymmetricAllocation: projectTodayTrackAllocation(
             asymmetricRecipe, [...outcome.value.protectedItems, ...outcome.value.items.map(i => i.candidate)], outcome.value.budgetMinutes,
           ),

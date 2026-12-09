@@ -13,6 +13,7 @@ export type ExamTaperCardData = {
   readonly stableTopics: readonly string[];
   readonly pocketTopics: readonly string[];
   readonly reviews: readonly { readonly title: string; readonly href: string }[];
+  readonly steadyStateNote?: { readonly lines: readonly [string, string, string] } | undefined;
 };
 export type PocketCardMarkPayload = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
 export type PocketReconcileReceipt = {
@@ -33,6 +34,10 @@ const REMINDERS = [
   '遇到卡题先做标记，完成手边能拿稳的题再回看。',
 ];
 const STAGES = { steady: '考前稳态收敛', quiet: '考前安静回看', exam_day: '考试日 · 平静锚点' };
+
+export function SteadyStateNoteLines({ note }: { readonly note: { readonly lines: readonly [string, string, string] } | null | undefined }) {
+  return !note ? null : <ul className="tv2-steady-note" aria-label="稳盘参考">{note.lines.map(line => <li key={line}>{line}</li>)}</ul>;
+}
 
 export function verbalizeRecapForTts(raw: string): string {
   return raw
@@ -138,6 +143,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
       <SurfaceCard as="section" tone="low" className="tv2-focus">
         <h2>{STAGES[data.stage]}</h2>
         <p className="tv2-focus-why">{formatDayLabel(data.date)}{data.title && ` · ${data.title}`}</p>
+        <SteadyStateNoteLines note={data.steadyStateNote} />
         {data.stage === 'exam_day' && <ol>{REMINDERS.map(text => <li key={text}>{text}</li>)}</ol>}
         {data.stage === 'steady' && (
           data.reviews.length

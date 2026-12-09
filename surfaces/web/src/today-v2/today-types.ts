@@ -114,6 +114,7 @@ export type TodayPlanV2 = {
   resting: boolean;
   paused?: boolean;
   reentryPlan?: TodayReentryPlan | null;
+  steadyStateNote?: { readonly lines: readonly [string, string, string] } | null;
   roamMode?: TodayRoamMode;
   examTaper?: { readonly stage: 'steady' | 'quiet' | 'exam_day'; readonly date: string; readonly title?: string | null } | null;
   schoolStorm?: TodaySchoolStorm | null;

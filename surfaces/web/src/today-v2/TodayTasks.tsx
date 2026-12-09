@@ -5,6 +5,7 @@ import { Icon } from '../icons';
 import type { TodayMemorizeSummary } from '../memorize/session-model';
 import { nextIsoDay } from '../shared/format-time';
 import { Button, CalmEmptyCard, Chip, Disclosure, SegmentedItem, SurfaceCard } from '../ui';
+import { SteadyStateNoteLines } from './ExamTaperCard';
 import { cleanHumanText } from './shared';
 import {
   actionVerb, conceptRecordHref, isConceptCandidate, kindLabel, openLink, todayParams,
@@ -343,11 +344,12 @@ export function TodayEmptyStart({
 }
 
 export function TodayReentryCard({
-  reentryPlan, maxMinutes, offline, probeOptIn, issuingConceptId, onEnableProbe, onIssueConcept,
+  reentryPlan, maxMinutes, offline, probeOptIn, issuingConceptId, onEnableProbe, onIssueConcept, steadyStateNote,
 }: {
   reentryPlan: TodayReentryPlan; maxMinutes?: number | undefined; offline: boolean; locked: boolean;
   probeOptIn: boolean; issuingConceptId: string;
   onEnableProbe: () => void; onIssueConcept: (conceptId: string) => void;
+  steadyStateNote?: { readonly lines: readonly [string, string, string] } | null | undefined;
 }) {
   const solidCount = reentryPlan.buckets.likelyStillSolid.length;
   const fadedCount = reentryPlan.buckets.likelyFaded.length;
@@ -372,6 +374,7 @@ export function TodayReentryCard({
           ? `今天只安排至多 1 件 ${maxMinutes} 分钟内的小事，其余按真实状态慢慢来；想休息时随时可停，没有任何欠账。`
           : reentryPlan.reassuranceMessage}
       </p>
+      <SteadyStateNoteLines note={steadyStateNote} />
       {reentryPlan.probeItems.length > 0 && (
         <Disclosure variant="inline" summary="想顺手轻摸底？">
           <div className="tv2-focus-actions">
