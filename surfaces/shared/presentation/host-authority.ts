@@ -13,7 +13,7 @@ import {
   type InteractiveNodeV2,
   type ViewNode,
 } from './index.ts';
-import { isRecord } from './schema.ts';
+import { isRecord } from '../../../packages/contracts/presentation.ts';
 import { exerciseView, operationLocks, type HostStateV1 } from './mount.ts';
 
 /**
