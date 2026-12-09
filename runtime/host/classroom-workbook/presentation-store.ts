@@ -26,7 +26,7 @@ import { artifactMount } from '../../../modules/content/views/artifact.ts';
 import * as cb from '../../../modules/content/views/calc-artifact-binding.ts';
 import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
-} from '../../../surfaces/shared/presentation/artifact-intent.ts';
+} from './host-authority.ts';
 import {
   compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
   type Artifact, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,

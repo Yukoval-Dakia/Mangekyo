@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalJsonString } from '../../../kernel/src/commands/canonical.ts';
-import { factId, type CommandId, type FactId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, type CommandId, type FactId, type LearnerId, type Revision } from '../../../kernel/src/declarations/ids.ts';
 import type { CommandReceipt, JsonObject } from '../../../kernel/src/declarations/types.ts';
 import {
   compileArtifact,
@@ -12,9 +12,18 @@ import {
   type InteractiveArtifact,
   type InteractiveNodeV2,
   type ViewNode,
-} from './index.ts';
-import { isRecord } from '../../../packages/contracts/presentation.ts';
-import { exerciseView, operationLocks, type HostStateV1 } from './mount.ts';
+  type HostStateV1,
+  exerciseView,
+  operationLocks,
+} from '../../../surfaces/shared/presentation/index.ts';
+import { isRecord } from '@mangekyo/contracts/presentation';
+
+const stableIntentId = (...parts: string[]) =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();
+
+export function artifactIntentCommandId(requestId: string) {
+  return commandId(stableIntentId('artifact-intent-v1', requestId));
+}
 
 /**
  * Callers load the current mount and grant from the authenticated learner's session/turn.
@@ -328,7 +337,6 @@ export async function handleArtifactIntent(
   mount: ArtifactMountV1,
   grant: ArtifactGrantV1,
   raw: unknown,
-  commandIdFor: (requestId: string) => CommandId,
   commands?: ArtifactCommandAdapterV1,
 ) {
   const projection = projectArtifactSnapshot(mount, grant);
@@ -341,7 +349,7 @@ export async function handleArtifactIntent(
 
   const key: CommandKey = {
     learnerId: mount.learnerId,
-    commandId: commandIdFor(intent.requestId),
+    commandId: artifactIntentCommandId(intent.requestId),
   };
   const scope = { sessionId: mount.sessionId, turnId: mount.turnId };
   const recorded = await commands?.readInput(key);
