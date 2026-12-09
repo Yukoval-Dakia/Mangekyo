@@ -16,21 +16,21 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../../kernel/src/work/todos.ts';
-import { workbookPaper, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts';
 import {
   consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
   type PublicLinkReadRequest, type PublicLinkTransport,
 } from '../../../modules/capture/public-link.ts';
 import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '../../../modules/capture/views/intake-document.ts';
-import { readIntakeWorkbookDiagram } from '../../../modules/capture/views/intake-question-cards.ts';
+import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
+import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';
-import { publicQuestionImage } from '../../../modules/content/views/question-public-capture.ts';
+import { publicQuestionImage } from '@mangekyo/module-content/views/question-public-capture';
 import {
   assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset,
-} from '../../../modules/content/views/asset-contract.ts';
-import { revision } from '../../../modules/content/views/parse.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { revision } from '@mangekyo/module-content/views/parse';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson, submittedWatermark } from '../core/endpoint-kit.ts';

@@ -9,12 +9,12 @@ import {
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
 import { ownWordsClaimType } from '../../../modules/activity/takeaway-values.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedNextCritiqueLayers, applyStudioProjectAction, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
   noFullRewriteGuard, parseStudioProject, recordVoiceHabit,
   type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject, type VoiceHabitRecord,
-} from '../../../modules/content/views/critique-project.ts';
+} from '@mangekyo/module-content/views/critique-project';
 import {
   buildCraftFirstHelpSlice, createSoloFlightSession, deriveAutonomyReadiness, selectSelfCheckLensItems,
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
@@ -24,7 +24,7 @@ import {
   parseOpenQuestion, selectCuriosityEcho, type CuriosityNote,
 } from '../../../modules/learner/curiosity-isolation.ts';
 import { playbookType } from '../../../modules/learner/playbook.ts';
-import { forecastType, type RetentionForecast } from '../../../modules/learner/views/retention.ts';
+import { forecastType, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError, resolveAuthorizedProvider } from '../core/endpoint-kit.ts';

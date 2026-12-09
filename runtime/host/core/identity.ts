@@ -17,7 +17,7 @@ import {
   type Tick,
 } from '../../../kernel/src/host-api.ts';
 import { loadModuleDirectory, type LoadedModule } from '../../../kernel/src/loader.ts';
-import { RequestError } from '../../../modules/capture/views/request.ts';
+import { RequestError } from '@mangekyo/module-capture/views/request';
 
 export const stableId = (...parts: string[]): string =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 26).toUpperCase();

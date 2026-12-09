@@ -17,7 +17,7 @@ import {
 import {
   buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
 } from '@mangekyo/module-learner/views/authoring-basis';
-import { witness } from '../../../modules/learner/views/memory-evidence.ts';
+import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { studioLearner, ulidExact } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from '../research/research-reads.ts';

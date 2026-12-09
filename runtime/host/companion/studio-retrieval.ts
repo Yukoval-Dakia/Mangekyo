@@ -5,7 +5,7 @@ import { matchesMemoryAssertionScope } from '../../../modules/companion/memory-s
 import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
 import { retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput } from '../../../modules/companion/study-context.ts';
 import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
-import { compressKeypointText, dedupeWitnesses, isUlidToken } from '../../../modules/companion/views/recall-budget.ts';
+import { compressKeypointText, dedupeWitnesses, isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, toWitness } from '../core/identity.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';

@@ -24,12 +24,12 @@ import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import {
   bindPreSubmitRevisionWitness, busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
 } from '../../../modules/activity/pre-submit-revision.ts';
-import { formalItemErrorStage } from '../../../modules/activity/views/assessment-values.ts';
+import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import {
   buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
-} from '../../../modules/activity/views/derivation-ecf.ts';
-import { posttestIssuanceType } from '../../../modules/activity/views/retention-posttest.ts';
-import { scoredFormalOutcome } from '../../../modules/activity/views/workbook.ts';
+} from '@mangekyo/module-activity/views/derivation-ecf';
+import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
+import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '../../../modules/activity/workbook-backtrace-values.ts';
 import { includesBankReferences } from '../../../modules/activity/workbook-bank.ts';
 import { workbookCapsuleHandles, type CapsuleHandle } from '../../../modules/activity/workbook-context-handles.ts';
@@ -39,14 +39,14 @@ import * as ops from '../../../modules/activity/workbook-operations.ts';
 import {
   recordWorkbookPresentationCommand, workbookReadingContext, workbookReadingMount,
 } from '../../../modules/activity/workbook-presentation.ts';
-import * as wb from '../../../modules/activity/views/workbook-values.ts';
+import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import {
   formatWorkbookErrorCluster, matchWorkbookMisconceptions, projectWorkbookReview, readWorkbookAttempts,
   readWorkbookSummaries, type ReviewEntry,
 } from '../../../modules/activity/workbook-views.ts';
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
-import { formatQuestionPromptWithSharedMaterials } from '../../../modules/content/views/asset-contract.ts';
+import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '../../../modules/learner/diagnosis-slice.ts';
 import {
   projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead,

@@ -14,10 +14,10 @@ import { stableMasteryConcepts } from '../../../modules/companion/retrieval-tier
 import {
   classifyGardeningError, collectSourceUses, GardeningRejection, liveEntry, mergeGardeningInbox,
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,
-} from '../../../modules/companion/views/kb-gardening-view.ts';
-import { addSetValue, purposeAllowed } from '../../../modules/content/views/content-guard.ts';
-import { normalizeKnowledgeName } from '../../../modules/content/views/knowledge-entity.ts';
-import { questionStateId } from '../../../modules/content/views/question-state.ts';
+} from '@mangekyo/module-companion/views/kb-gardening-view';
+import { addSetValue, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
+import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';

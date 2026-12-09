@@ -20,23 +20,23 @@ import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { materialType } from '../../../modules/activity/library-values.ts';
 import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
-import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { projectOpenedLearning, type OpenedLearningRecord } from '../../../modules/activity/workspace-source-projection.ts';
 import {
   workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError,
   workspaceProofKey, type WorkspaceWitness,
 } from '../../../modules/activity/workspace-values.ts';
-import { intakeFactType, type IntakeOriginal } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
 import { openedAnswerCitations } from '../../../modules/companion/belief.ts';
 import type { ActivityCitation } from '../../../modules/companion/understanding.ts';
 import { parseSaveQuestion, QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
-import { AssetBasisError, assetType } from '../../../modules/content/views/asset-contract.ts';
-import { questionMetaDraftId, questionStateId } from '../../../modules/content/views/question-state.ts';
-import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
+import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
+import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildWorkspaceQuestionCommands, pickOpenLearningBatchFailure } from '../../../modules/content/workspace-slice.ts';
-import { projectAgentRecordFlow } from '../../../modules/learner/views/record-flow.ts';
+import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-flow';
 import { goalType } from '../../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';

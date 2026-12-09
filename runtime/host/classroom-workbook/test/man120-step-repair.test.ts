@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openWorkbook } from '../workbook.ts';

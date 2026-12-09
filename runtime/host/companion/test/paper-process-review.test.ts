@@ -5,7 +5,7 @@ import { extractIntakePaperProcess } from '../../../../executors/document-extrac
 import { createCommandReadContext, factId, type FactWrite, type Revision } from '../../../../kernel/src/host-api.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { intakeFactType } from '../../../../modules/capture/views/intake-document.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { openPaperRun } from '../../../../modules/capture/paper-answers.ts';
 import { paperReturnCaptureInput, paperRunType } from '../../../../modules/capture/paper.ts';
 import { paperProcessDecoders } from '../../../../modules/capture/paper-process-decode.ts';

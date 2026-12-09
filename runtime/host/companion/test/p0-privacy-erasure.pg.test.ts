@@ -15,7 +15,7 @@ import {
 import { lockLearner } from '../../../../kernel/src/db/learner.ts';
 import { recordCompletedEffect } from '../../../../kernel/src/work/effects.ts';
 import { retrieveStudioContext } from '../studio-retrieval.ts';
-import { calcArtifactFactType } from '../../../../modules/content/views/calc-artifact-binding.ts';
+import { calcArtifactFactType } from '@mangekyo/module-content/views/calc-artifact-binding';
 import { persistTurnCalcArtifacts, readCalcArtifactById } from '../../classroom-workbook/presentation-store.ts';
 import { externalSourceRecipient, runConfirmedEndpointEffect } from '../../core/endpoint-kit.ts';
 import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';

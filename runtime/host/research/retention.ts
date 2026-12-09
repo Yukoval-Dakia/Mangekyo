@@ -20,8 +20,8 @@ import {
 import {
   matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest, retentionFreezeRequest,
   retentionTeachingPurpose as retentionPurpose,
-} from '../../../modules/activity/views/retention-posttest.ts';
-import { sameWorkbookJson, workbookGradingVersion } from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/retention-posttest';
+import { sameWorkbookJson, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
 import forecast from '../../../modules/learner/derivers/retention-forecast.ts';
 import reconciliation from '../../../modules/learner/derivers/retention-reconciliation.ts';
 import {
@@ -36,7 +36,7 @@ import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '..
 import {
   defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType,
   type RetentionForecast, type RetentionObservation, type RetentionTarget,
-} from '../../../modules/learner/views/retention.ts';
+} from '@mangekyo/module-learner/views/retention';
 import forecastSlot from '../../../modules/learner/slots/forecast.ts';
 import reconciliationSlot from '../../../modules/learner/slots/reconciliation.ts';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';

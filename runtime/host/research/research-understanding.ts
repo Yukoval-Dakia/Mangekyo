@@ -14,8 +14,8 @@ import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '../../
 import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
 import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
 import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   activityEvidenceTypes, admittedActivityFragments, bindLinkedCitationRead, citeQuestion, hasLinkedAttempt,
   questionOrigin, turnEvidenceType,
@@ -28,7 +28,7 @@ import {
   extractorProfile, extractUnderstandings, opensCitation, publishUnderstandingCommand, reviewUnderstanding,
   type ActivityCitation,
 } from '../../../modules/companion/understanding.ts';
-import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';

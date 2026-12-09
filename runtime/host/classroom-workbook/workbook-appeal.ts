@@ -8,7 +8,7 @@ import { assessWithAgent } from '../../../executors/teaching/skills/assessment-s
 import * as k from '../../../kernel/src/host-api.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
-import type { AssessmentResult } from '../../../modules/activity/views/assessment-values.ts';
+import type { AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
 import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
 import {
@@ -22,7 +22,7 @@ import { bankTextRubric } from '../../../modules/activity/workbook-grading-rules
 import {
   gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType,
   workbookPaper, workbookPaperType, workbookRubricAssessmentType, type WorkbookAssessmentVerdict,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import * as hc from '../core/index.ts';
 import {
   createWitnessTracker, loadWorkbookAttempt, manifestValid, matchesFactVersion, openUnconfirmedHost, optionalFact,

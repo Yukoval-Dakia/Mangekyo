@@ -4,8 +4,8 @@ import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts
 import { workbookCorrectionType } from '../../../../modules/activity/workbook-correction.ts';
 import { allAssessments } from '../../../../modules/activity/learning-attempt-read.ts';
 import { collectPendingCorrectionSources } from '../../../../modules/activity/today-values.ts';
-import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType, workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
-import { projectPendingCorrectionCandidates } from '../../../../modules/plan/views/pending-corrections.ts';
+import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { projectPendingCorrectionCandidates } from '@mangekyo/module-plan/views/pending-corrections';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { seedRubricAssessment } from '../../companion/test/fixtures/studio-pg.ts';

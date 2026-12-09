@@ -8,9 +8,9 @@ import {
   workbookGradingVersion,
   workbookPaper,
   workbookPaperType,
-} from '../../../../modules/activity/views/workbook-values.ts';
-import { TomorrowWarmupConflict, type PlanRule } from '../../../../modules/plan/views/rules.ts';
-import { resolveTomorrowWarmupPreview, tomorrowWarmupDay } from '../../../../modules/plan/views/today-extras.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
+import { TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import { resolveTomorrowWarmupPreview, tomorrowWarmupDay } from '@mangekyo/module-plan/views/today-extras';
 import { translateOrganizerError } from '../../knowledge/organizer.ts';
 import { RequestError } from '../sessions.ts';
 

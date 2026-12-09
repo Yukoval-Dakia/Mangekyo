@@ -9,14 +9,14 @@ import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreg
 import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
 import { readActiveExternalSelectionSummary } from '../../../modules/capture/external-source.ts';
-import { intakeDocument, intakeFactType, materialType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '../../../modules/companion/research.ts';
-import { isUlidToken } from '../../../modules/companion/views/recall-budget.ts';
+import { isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import {
   graphProposalCommands,
   openPendingTextbookProposal,
   readAuthorizedKnowledgeGraph,
-} from '../../../modules/content/views/knowledge-graph-overview.ts';
+} from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { createExternalSourceReader, savedExternalSourceWitnesses, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, slotType } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';

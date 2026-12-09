@@ -8,9 +8,9 @@ import {
 } from '../../../kernel/src/host-api.ts';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
 import { studyTurn } from '../../../modules/activity/values.ts';
-import type { StudyObjectWitness } from '../../../modules/activity/views/current-object.ts';
-import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '../../../modules/companion/belief.ts';
 import {
   ClaimInputError, claimType, claimValue, manageClaimCommand, matchesClaimEvidence, type ClaimRef,
@@ -23,14 +23,14 @@ import {
   citationExcerpt, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding,
   reviewUnderstanding, understandingPresentation, understandingProjection, type ExtractedUnderstanding,
 } from '../../../modules/companion/understanding.ts';
-import { assetType } from '../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type { CalibrationSummary } from '../../../modules/learner/knowledge-mastery.ts';
 import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '../../../modules/learner/mastery-mirror.ts';
-import type { RefusalBoundary } from '../../../modules/learner/views/cognition.ts';
-import { DAY_MS } from '../../../modules/learner/views/mastery.ts';
-import type { FlowGraphSnapshot } from '../../../modules/learner/views/record-flow.ts';
-import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '../../../modules/learner/views/retention.ts';
+import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
+import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import {
   projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
 } from '../../../modules/learner/weakness-error-summary.ts';
@@ -41,8 +41,8 @@ import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } f
 import {
   projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
 } from '../../../modules/plan/metacognitive-patterns.ts';
-import { planRule, planRuleType } from '../../../modules/plan/views/rules.ts';
-import { microDrillDayFor } from '../../../modules/plan/views/micro-drill.ts';
+import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
+import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, slotType, stableId } from '../core/identity.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';

@@ -12,7 +12,7 @@ import { sourceRefV1 } from '../../../modules/activity/source-values.ts';
 import { studyRecordType } from '../../../modules/activity/values.ts';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { workbookPresentationType } from '../../../modules/activity/workbook-presentation.ts';
-import { WorkbookSourceMismatch } from '../../../modules/activity/views/workbook-values.ts';
+import { WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
   WorkspaceCatalogInputError, workspaceRecordPage,
@@ -23,16 +23,16 @@ import {
   setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError,
   workspaceTeachingUse,
 } from '../../../modules/activity/workspace-values.ts';
-import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
-import { assetType, parseAsset } from '../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
-import { textbookPageType } from '../../../modules/content/views/textbook-page.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import {
   buildUpdatedRouteEntry, buildWorkspaceTeachingCommand, isPlainObject, lookupTeachingFailure,
   parseAdvancedWorkspaceListParams, projectWorkspacePreview, ulidFactPattern, validateRouteGrantInput,
   type TeachingFailureReason,
 } from '../../../modules/content/workspace-slice.ts';
-import { summarizeRecordFlowForList } from '../../../modules/learner/views/record-flow.ts';
+import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
 import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
 import { goalType } from '../../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';

@@ -19,7 +19,7 @@ import { materialType, storagePurpose } from '../../../modules/activity/library-
 import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../../modules/activity/source-values.ts';
 import { studyTurn, studyTurnForRouting, type studyAttachment } from '../../../modules/activity/values.ts';
 import { intakeTextOf, materialTextOf } from '../../../modules/activity/workspace-source-projection.ts';
-import { intakeDocument, intakeFactType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
 import { sourcesExistedAtTurnStart } from './studio-reads.ts';
 

@@ -23,62 +23,62 @@ import {
 import { studyRecordType, studyTurnType, submitOfflinePack } from '../../../modules/activity/values.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
 import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { intakeDocument, intakeFactType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeEvidenceType,
   KnowledgeEdgeEvidenceError, knowledgeEdgeType, knowledgeEndpointKind, knowledgeUseKey, parseEdgeClaim, parseEdgeWrite,
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
-} from '../../../modules/content/views/knowledge-edge.ts';
+} from '@mangekyo/module-content/views/knowledge-edge';
 import sourceGapCutDeriver from '../../../modules/content/derivers/source-gap-cut.ts';
-import { sourceGapCutInputForMaterial } from '../../../modules/content/views/source-gap-cut.ts';
+import { sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
 import { cognitiveRebuttalType } from '../../../modules/learner/cognitive-rebuttal-values.ts';
 import { isCuriosityIsolated } from '../../../modules/learner/curiosity-isolation.ts';
 import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../../modules/learner/memorize-read.ts';
-import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '../../../modules/learner/views/record-flow.ts';
-import type { CognitionOutput } from '../../../modules/learner/views/retention.ts';
+import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
+import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '../../../modules/learner/vocab-rehearsal.ts';
-import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '../../../modules/plan/views/asymmetric-recipe.ts';
-import { applyCampaignPhaseGate } from '../../../modules/plan/views/campaign-arc.ts';
-import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '../../../modules/plan/views/campaign-and-micro.ts';
+import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
+import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
+import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
 import saveRule from '../../../modules/plan/commands/save-rule.ts';
 import setGoalStatus from '../../../modules/plan/commands/set-goal-status.ts';
 import { conceptVisualEnhancementFor } from '../../../modules/plan/concept-visual.ts';
 import planTodayDeriver from '../../../modules/plan/derivers/today.ts';
-import { deriveExamTaper, stableExamAssetTopics } from '../../../modules/plan/views/exam-taper.ts';
+import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import type { GoalStatus } from '../../../modules/plan/goal-values.ts';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
-} from '../../../modules/plan/views/offline-deliverables.ts';
-import { openPack } from '../../../modules/plan/views/offline-pack.ts';
+} from '@mangekyo/module-plan/views/offline-deliverables';
+import { openPack } from '@mangekyo/module-plan/views/offline-pack';
 import {
   mergePackCandidatesWithCompletion, parseOfflinePackSubmit, parseOrganizerOpenRev, parseOrganizerTaskInput,
 } from '../../../modules/plan/organizer-slice.ts';
 import { createOrganizerTask, setOrganizerTaskDone } from '../../../modules/plan/organizer-task-values.ts';
-import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '../../../modules/plan/views/rules.ts';
-import { applyRoamMode, isRoamModeActive } from '../../../modules/plan/views/school-copilot.ts';
-import { applySchoolPulseRelief } from '../../../modules/plan/views/school-pulse.ts';
-import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '../../../modules/plan/views/today-c5-signals.ts';
+import { planRule, planRuleType, revokedDripIdsFromRules, TomorrowWarmupConflict, type PlanRule } from '@mangekyo/module-plan/views/rules';
+import { applyRoamMode, isRoamModeActive } from '@mangekyo/module-plan/views/school-copilot';
+import { applySchoolPulseRelief } from '@mangekyo/module-plan/views/school-pulse';
+import { extractTodaySignalsFromC5, filterCandidatesByC5Refusals, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import {
   applyMicroFilter, buildTodayContinuity, collectTrackCompletionFromFact, projectTodayCopilotExtras, projectTodayTrackAllocation,
   resolveTodayHostView, resolveTomorrowWarmupPreview, tomorrowWarmupDay, type TodayHostView,
-} from '../../../modules/plan/views/today-extras.ts';
+} from '@mangekyo/module-plan/views/today-extras';
 import {
   projectFreshMaterialCandidates, projectGraphAndBankCandidates, projectPendingCorrectionCandidates, todayDuration, type PlanCandidate,
-} from '../../../modules/plan/views/today.ts';
-import { applyTriageToCandidates } from '../../../modules/plan/views/triage-policy.ts';
+} from '@mangekyo/module-plan/views/today';
+import { applyTriageToCandidates } from '@mangekyo/module-plan/views/triage-policy';
 import {
   countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
-} from '../../../modules/plan/views/micro-drill.ts';
+} from '@mangekyo/module-plan/views/micro-drill';
 import { projectVocabDeckPractice } from '../../../modules/plan/vocab-deck-practice.ts';
-import { projectVocabRehearsal } from '../../../modules/plan/views/vocab-rehearsal.ts';
-import { buildSteadyStateNote } from '../../../modules/plan/views/transfer-bridge.ts';
+import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
+import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
 import { retrievalContentOrder, retrieveStudioContext } from '../companion/studio-retrieval.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';

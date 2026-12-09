@@ -1,8 +1,8 @@
 import { expect } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { workbookRubricVersion } from '../../../../modules/activity/views/workbook-values.ts';
-import { captureMaterial } from '../../../../modules/capture/views/intake-document.ts';
-import { materialType } from '../../../../modules/content/views/text-material.ts';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
+import { materialType } from '@mangekyo/module-content/views/text-material';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';

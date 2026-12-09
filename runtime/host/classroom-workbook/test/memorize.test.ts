@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { factId, stableId } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '../../../../modules/content/views/vocab-deck.ts';
+import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import recordVocabEncounterCmd from '../../../../modules/learner/commands/record-vocab-encounter.ts';
 import vocabEncounterFact from '../../../../modules/learner/facts/vocab-encounter.ts';
-import { projectFaultMicrocardDrips } from '../../../../modules/plan/views/asymmetric-recipe.ts';
-import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from '../../../../modules/plan/views/micro-drill.ts';
+import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
+import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from '@mangekyo/module-plan/views/micro-drill';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { studioHost, studioLearner } from '../../core/identity.ts';
 

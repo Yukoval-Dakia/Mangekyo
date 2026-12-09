@@ -4,11 +4,11 @@ import { createPythonDeriverHost, type PythonDeriverHost } from '../../../../exe
 import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
 import { deletionWatermark } from '../../../../kernel/src/lifecycle.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { assetType } from '../../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
-import { questionStateId, questionStateType } from '../../../../modules/content/views/question-state.ts';
-import { forecastType } from '../../../../modules/learner/views/retention.ts';
-import { extractTodaySignalsFromC5 } from '../../../../modules/plan/views/today-c5-signals.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { questionStateId, questionStateType } from '@mangekyo/module-content/views/question-state';
+import { forecastType } from '@mangekyo/module-learner/views/retention';
+import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openIqdb } from '../iqdb.ts';

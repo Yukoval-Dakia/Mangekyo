@@ -3,7 +3,7 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import { factId, type Revision } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { ownWordsClaimType } from '../../../../modules/activity/takeaway-values.ts';
-import { forecastType } from '../../../../modules/learner/views/retention.ts';
+import { forecastType } from '@mangekyo/module-learner/views/retention';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { createHttpRouteKit, type CompiledHttpRoute } from '../../core/http-kit.ts';

@@ -18,24 +18,24 @@ import capturedPaperGrade from '../../../modules/activity/derivers/captured-pape
 import * as intakeOps from '../../../modules/capture/intake-operations.ts';
 import {
   buildWorkbookDraftFromIntakeSelection, projectIntakeQuestionCards, type IntakeWorkbookSelection,
-} from '../../../modules/capture/views/intake-question-cards.ts';
+} from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction,
   intakeDocument, intakeDocumentPages, intakeFileLimit, intakeLearningInput, intakeMultiPageBodyLimit,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
-} from '../../../modules/capture/views/intake-document.ts';
+} from '@mangekyo/module-capture/views/intake-document';
 import type { IntakeMetadata } from '../../../modules/capture/intake-view.ts';
 import type { paperReturnSelection } from '../../../modules/capture/paper.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import {
   assetType as questionAssetType, classifyConfirmIntakeError, confirmIntakeQuestionsCommand,
   parseBankConfirmRequest, summarizeIntakeQuestionConfirmation,
-} from '../../../modules/content/views/intake-question-bank.ts';
-import { questionMetaDraftType, questionStateType } from '../../../modules/content/views/question-state.ts';
-import { materialType } from '../../../modules/content/views/text-material.ts';
+} from '@mangekyo/module-content/views/intake-question-bank';
+import { questionMetaDraftType, questionStateType } from '@mangekyo/module-content/views/question-state';
+import { materialType } from '@mangekyo/module-content/views/text-material';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import type { IntakePaperIngestor } from './context.ts';
 import { readHttpBody, sendHttpJson } from './http-kit.ts';

@@ -36,7 +36,7 @@ import {
   directiveMatchesEvent, manageStandingDirectiveCommand, parseStandingDirectiveInput, standingDirective,
   standingDirectiveType, type StandingDirective,
 } from '../../../modules/companion/standing-directive.ts';
-import { openWitness } from '../../../modules/learner/views/memory-evidence.ts';
+import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import {
   governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift,
 } from '../../../modules/learner/playbook.ts';

@@ -8,8 +8,8 @@ import {
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';
-import type { StudioMemoryScope } from '../../../modules/activity/views/current-object.ts';
-import { workbookAttempt, workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '../../../modules/companion/belief.ts';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '../../../modules/companion/memory-assertion.ts';
 import { compressKeypointText, type OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
@@ -23,7 +23,7 @@ import {
 import type { GatewayWitness } from '../../../modules/companion/study-context.ts';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '../../../modules/companion/understanding.ts';
 import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
-import { projectLearnerModelFlowSignals } from '../../../modules/learner/views/record-flow.ts';
+import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -39,7 +39,7 @@ import { retrieveStudioContext } from './studio-retrieval.ts';
 export type { GatewayWitness, MemoryIntent, RegionPage };
 export { recallPacket, recallRegions };
 export type MemoryScope = StudioMemoryScope;
-export { memoryScopeForObject } from '../../../modules/activity/views/current-object.ts';
+export { memoryScopeForObject } from '@mangekyo/module-activity/views/current-object';
 
 type CollectOptions = {
   ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;

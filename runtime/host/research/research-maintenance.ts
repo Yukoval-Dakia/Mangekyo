@@ -20,7 +20,7 @@ import {
   EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect,
 } from '../../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
-import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { researchPurpose } from '../../../modules/companion/research.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
@@ -28,12 +28,12 @@ import {
 } from '../../../modules/content/textbook-authoring.ts';
 import {
   checkQuestionTeachingSources, parseAsset, questionPrompt, questionSolutionFields,
-} from '../../../modules/content/views/asset-contract.ts';
-import { parseKnowledgeEdge, verifyKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
-} from '../../../modules/content/views/question-state.ts';
-import { textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
+} from '@mangekyo/module-content/views/question-state';
+import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
 import { goalType, studyGoal } from '../../../modules/plan/goal-values.ts';
 import {
@@ -44,7 +44,7 @@ import {
 } from '../../../modules/plan/maintenance-policy.ts';
 import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
-} from '../../../modules/plan/views/question-meta-gardening.ts';
+} from '@mangekyo/module-plan/views/question-meta-gardening';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
 import { storageRead, studioHost } from '../core/identity.ts';

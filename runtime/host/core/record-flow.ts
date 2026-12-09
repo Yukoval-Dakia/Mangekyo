@@ -9,7 +9,7 @@ import {
   checkSharedMaterialProvenance,
   textbookPageFrom,
   textbookPageType,
-} from '../../../modules/content/views/asset-contract.ts';
+} from '@mangekyo/module-content/views/asset-contract';
 import type { AuthoringWitnessInput } from '../../../modules/content/textbook-authoring.ts';
 import {
   FLOW_DERIVATION_SLOT_TYPES,
@@ -19,12 +19,12 @@ import {
   type FlowGraphSnapshot,
   type RawFlowDerivation,
   type RawFlowFact,
-} from '../../../modules/learner/views/record-flow.ts';
+} from '@mangekyo/module-learner/views/record-flow';
 import {
   readWorkbookAppealGrade,
   workbookAppealGrade,
   workbookAppealGradeType,
-} from '../../../modules/learner/views/workbook-appeal-grade.ts';
+} from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { requireExternalSourceGuardProvider, type ExternalSourceGuardPort, type ExternalSourceRecipient } from './context.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>

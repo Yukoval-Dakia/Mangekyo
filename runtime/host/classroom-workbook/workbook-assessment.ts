@@ -8,13 +8,13 @@ import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../k
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '../../../kernel/src/host-api.ts';
 import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
-import type { ReadVerifiedAssessmentPublicationEvidence } from '../../../modules/activity/views/assessment-publication.ts';
+import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
 import {
   settledAssessmentState,
   type AssessmentRelease,
   type AssessmentRevisionRef,
   type FormalAssessmentValue,
-} from '../../../modules/activity/views/assessment-values.ts';
+} from '@mangekyo/module-activity/views/assessment-values';
 import {
   evaluateCodeSandboxCriterion,
   isSandboxBankCriterion,
@@ -30,7 +30,7 @@ import * as wb from '../../../modules/activity/workbook-assessment-values.ts';
 import {
   verifyWorkbookAttachmentManifestInputs,
   type WorkbookAttachmentEvidence,
-} from '../../../modules/activity/views/workbook-attachments.ts';
+} from '@mangekyo/module-activity/views/workbook-attachments';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
 import {
   mayAssessItem,
@@ -40,7 +40,7 @@ import {
   workbookPaperType,
   WorkbookSourceMismatch,
   type WorkbookDraft,
-} from '../../../modules/activity/views/workbook-values.ts';
+} from '@mangekyo/module-activity/views/workbook-values';
 import { manifestEpochsMatch, projectFormalAssessmentFallback } from '../../../modules/learner/diagnosis-slice.ts';
 import { dispatchLockedEffect, loadSettings, RequestError, runAuthorizedModelRoute, stableId, storageRead } from '../core/index.ts';
 import { factReader, grantsPurpose, manifestValid, manifestValidFor } from './shared.ts';

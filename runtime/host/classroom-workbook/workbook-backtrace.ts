@@ -9,11 +9,11 @@ import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy 
 import * as nm from '../../../modules/activity/near-miss-scan.ts';
 import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
-import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
 import { parseAdversarialInput, prepareAdversarialInput } from '../../../modules/companion/adversarial-inputs.ts';
-import { backtrace } from '../../../modules/plan/views/retention-backtrace.ts';
-import { projectBacktraceFaultDrips } from '../../../modules/plan/views/backtrace-drip.ts';
-import { projectTransferBridge } from '../../../modules/plan/views/transfer-bridge.ts';
+import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
+import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
+import { projectTransferBridge } from '@mangekyo/module-plan/views/transfer-bridge';
 import * as hc from '../core/index.ts';
 import { inspectQuestion, loadExposedQuestionIds, type IssueBank } from '../knowledge/iqdb.ts';
 import { scopedKnowledgeEdges } from '../knowledge/source-read.ts';

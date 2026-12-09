@@ -5,25 +5,25 @@ import {
   commandId, isKernelErrorKind, listFactIds, listFactsStatus, readCurrentFactValues,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '../../../kernel/src/host-api.ts';
-import { workbookAttemptType, workbookPaperType } from '../../../modules/activity/views/workbook-values.ts';
+import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, type PaperPageRouteEntry, type SchoolChapterEntry,
 } from '../../../modules/capture/vision-paper-ocr.ts';
 import { runPacketTriage, type PacketKcMastery, type PacketQuestionItem } from '../../../modules/content/packet-triage.ts';
-import { materialType } from '../../../modules/content/views/text-material.ts';
-import { assetType, textbookPageType } from '../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType } from '../../../modules/content/views/knowledge-edge.ts';
-import { campaignArcType, normalizeCampaignArcPhase } from '../../../modules/plan/views/campaign-arc.ts';
-import { subjectPostureType } from '../../../modules/plan/views/capacity-ledger.ts';
-import { planRuleType } from '../../../modules/plan/views/rules.ts';
-import type { ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult } from '../../../modules/plan/views/school-pulse.ts';
+import { materialType } from '@mangekyo/module-content/views/text-material';
+import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { campaignArcType, normalizeCampaignArcPhase } from '@mangekyo/module-plan/views/campaign-arc';
+import { subjectPostureType } from '@mangekyo/module-plan/views/capacity-ledger';
+import { planRuleType } from '@mangekyo/module-plan/views/rules';
+import type { ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult } from '@mangekyo/module-plan/views/school-pulse';
 import {
   ALIGNMENT_UNDO_WINDOW_MS, alignmentDecisionType, extractStrategicStateFromFacts, projectStrategicAlignment,
   StrategicInputError, type RawStrategicFactRow, type StrategicAlignmentAction, type StrategicAlignmentSnapshot,
-} from '../../../modules/plan/views/strategic-alignment.ts';
-import { getStrategicBlankScopeIds, triagePolicyType } from '../../../modules/plan/views/triage-policy.ts';
+} from '@mangekyo/module-plan/views/strategic-alignment';
+import { getStrategicBlankScopeIds, triagePolicyType } from '@mangekyo/module-plan/views/triage-policy';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

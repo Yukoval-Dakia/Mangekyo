@@ -20,11 +20,11 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
 import { workspaceGrantRevision } from '../../../executors/teaching/workspace-provider-grants.ts';
-import { AssetBasisError } from '../../../modules/content/views/asset-contract.ts';
+import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../../modules/content/textbook-authoring.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
-import { clientRequest, RequestError, submittedWatermark } from '../../../modules/capture/views/request.ts';
+import { clientRequest, RequestError, submittedWatermark } from '@mangekyo/module-capture/views/request';
 import {
   createExternalSourceGuard,
   type ExternalSourceGuardPort,

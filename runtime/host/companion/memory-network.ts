@@ -15,7 +15,7 @@ import {
 } from '../../../modules/learner/preference-values.ts';
 import {
   describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot,
-} from '../../../modules/learner/views/record-flow.ts';
+} from '@mangekyo/module-learner/views/record-flow';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { stableId, studioLearner, studioModule } from '../core/identity.ts';

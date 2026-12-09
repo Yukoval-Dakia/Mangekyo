@@ -22,7 +22,7 @@ import {
   parseStudyMethodTemplate,
   StudyMethodInvariantError,
   type StudyMethodTemplate,
-} from '../../../modules/content/views/study-method-template.ts';
+} from '@mangekyo/module-content/views/study-method-template';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
 import { openStudioEndpointHost, requestError } from './endpoint-kit.ts';
 

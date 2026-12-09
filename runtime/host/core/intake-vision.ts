@@ -20,7 +20,7 @@ import { paperProcessDecoders } from '../../../modules/capture/paper-process-dec
 import {
   completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, fallbackVisionExtraction,
   intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
-} from '../../../modules/capture/views/intake-document.ts';
+} from '@mangekyo/module-capture/views/intake-document';
 import {
   buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, parseStructuredPaperOcr,
   validateStructuredPaperDrafts, visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot, visionPaperDraftsVersion,

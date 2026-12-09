@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { factId, type FactId } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
-import { intakeConceptId, intakeQuestionId } from '../../../../modules/content/views/intake-question-bank.ts';
+import { intakeConceptId, intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { stableId } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';

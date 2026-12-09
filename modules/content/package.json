@@ -7,6 +7,7 @@
     ".": "./module.ts",
     "./facts/asset": "./facts/asset.ts",
     "./facts/material": "./facts/material.ts",
+    "./views/*": "./views/*.ts",
     "./views/asset-display": "./views/asset-display.ts",
     "./views/textbook-elastic": "./views/textbook-elastic.ts",
     "./views/question-structure": "./views/question-structure.ts",

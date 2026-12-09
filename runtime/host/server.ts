@@ -24,11 +24,11 @@ import {
   acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef,
 } from '../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../kernel/src/work/todos.ts';
-import { workbookAttemptType } from '../../modules/activity/views/workbook-values.ts';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { externalBlockDeriver } from '../../modules/capture/external-block-work.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../modules/capture/source.ts';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
-import { defaultRetentionMethod } from '../../modules/learner/views/retention.ts';
+import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,

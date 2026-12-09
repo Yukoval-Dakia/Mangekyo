@@ -39,8 +39,8 @@ import {
   type SourceRefV1,
 } from '../../../modules/activity/source-values.ts';
 import type { studyTurn } from '../../../modules/activity/values.ts';
-import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttemptType, WorkbookSourceMismatch } from '../../../modules/activity/views/workbook-values.ts';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
 import { projectSource as project } from '../../../modules/activity/workspace-source-projection.ts';
@@ -52,10 +52,10 @@ import {
   workspaceShareableTypes,
 } from '../../../modules/activity/workspace-values.ts';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
-import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
-import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '../../../modules/content/views/textbook-view.ts';
-import { independentArithmeticV1, openArithmeticPractice } from '../../../modules/content/views/arithmetic-practice.ts';
-import { assetBodyReference, assetType, parseAsset, questionPrompt } from '../../../modules/content/views/asset-contract.ts';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
+import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import { assetBodyReference, assetType, parseAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
   knowledgeEdgeEvidenceType,
@@ -66,9 +66,9 @@ import {
   parseKnowledgeEdge,
   type KnowledgeEdge,
   type KnowledgeEdgeKind,
-} from '../../../modules/content/views/knowledge-edge.ts';
-import { openTextbookReference, textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
-import { traverseKnowledgeGraph, type Traversed } from '../../../modules/plan/views/knowledge-traversal.ts';
+} from '@mangekyo/module-content/views/knowledge-edge';
+import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
+import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
 import { teachingMemoryBasis } from '../companion/memory-overview.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';

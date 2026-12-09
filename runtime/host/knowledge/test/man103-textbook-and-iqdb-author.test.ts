@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type DbTransaction, type FactId, type Tick } from '../../../../kernel/src/host-api.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { assetType } from '../../../../modules/content/views/asset-contract.ts';
-import { knowledgeEdgeType } from '../../../../modules/content/views/knowledge-edge.ts';
-import type { ConceptAuthoringContext } from '../../../../modules/learner/views/authoring-basis.ts';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import type { ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
