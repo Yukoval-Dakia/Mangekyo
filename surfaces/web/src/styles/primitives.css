@@ -467,7 +467,19 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
   font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
 }
 
-/* --- 12. Shared Turn, Study, Research, Reentry & Highlight Primitives --- */
+/* --- 12. Shared Turn, Study, Research & Highlight Primitives --- */
+.purpose-capsule { position: relative; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.purpose-capsule-trigger { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 11px; border: 1px solid var(--outline-variant); border-radius: var(--shape-full); background: var(--surface-container-low); color: var(--on-surface); cursor: pointer; font: inherit; }
+.purpose-capsule-trigger strong { font-size: var(--type-body-sm); font-weight: 620; }
+.purpose-capsule-menu { position: absolute; z-index: 30; inset: calc(100% + 6px) auto auto 0; display: grid; gap: 4px; width: min(340px, calc(100vw - 32px)); padding: 8px; border: 1px solid var(--outline-variant); border-radius: var(--shape-lg); background: var(--surface-container-lowest); box-shadow: var(--elevation-3); }
+.purpose-capsule-menu button { display: grid; gap: 3px; padding: 10px 12px; border: 0; border-radius: var(--shape-md); background: transparent; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.purpose-capsule-menu button:hover, .purpose-capsule-menu button[aria-checked="true"] { background: var(--secondary-container); }
+.purpose-capsule-menu button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+.purpose-capsule-trigger > span:first-child, .purpose-capsule-menu button span, .purpose-transient-ribbon { color: var(--on-surface-variant); font-size: var(--type-meta); }
+.purpose-capsule-menu button span { line-height: 1.5; }
+.purpose-transient-ribbon { white-space: nowrap; }
+.chat-composer .purpose-capsule-menu, .companion-drawer-composer .purpose-capsule-menu { inset: auto auto calc(100% + 6px) 0; }
+.m3-capture-form[data-purpose-mode] .m3-capture-input, .chat-composer[data-purpose-mode] textarea, .companion-drawer-composer[data-purpose-mode] textarea { border: 1px dashed var(--outline); border-radius: var(--shape-md); }
 .turns { list-style: none; padding: 0; display: grid; gap: 21px; }
 .turn { display: grid; gap: 14px; }
 .learner-message {

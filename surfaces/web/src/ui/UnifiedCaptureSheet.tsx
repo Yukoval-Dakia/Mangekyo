@@ -4,9 +4,10 @@ import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
-import { purposeChoices, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
+import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
 } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
+import { PurposeCapsule } from '../purpose-capsule';
 import { Button } from './Button';
 import { Chip } from './Chip';
 import { DialogHost } from './DialogHost';
@@ -160,7 +161,7 @@ export function UnifiedCaptureSheet({
 
     try {
       if (!navigator.onLine) {
-        if (purposePreset === 'ephemeral_24h') throw new Error('不留存临时 24h 严禁写入本机持久队列，请联网后再使用。');
+        if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚用途严禁写入本机持久队列，请联网后再使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
         const pending = { id, title: finalTitle, purposePreset, extraction } as const;
         const learnerNote = note ? { learnerNote: note } : {};
@@ -225,21 +226,17 @@ export function UnifiedCaptureSheet({
   const formId = embedded ? 'unified-capture-embedded' : 'unified-capture-sheet';
   const canSubmit = !busy && (Boolean(text.trim()) || files.length > 0);
   const submitButtons = (
-    <>
-      {!sealedBox && (
-        <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit('save_only')}>仅保存</Button>
-      )}
-      <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit}>
-        {busy ? '正在交入…' : sealedBox ? '安全封存' : hasImage ? '交入并识别' : '交入并用于学习'}
-      </Button>
-    </>
+    <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit}>
+      {busy ? '正在交入…' : sealedBox ? '安全封存' : '按此用途交入'}
+    </Button>
   );
 
   const body = (
     <form
       id={formId}
       className={`m3-capture-form${dragOver ? ' is-drag-over' : ''}${sealedBox ? ' is-sealed' : ''}`}
-      onSubmit={(e: FormEvent) => { e.preventDefault(); void runSubmit(sealedBox ? 'save_only' : 'learning'); }}
+      data-purpose-mode={isTransientPurpose(effectivePurpose) ? effectivePurpose : undefined}
+      onSubmit={(e: FormEvent) => { e.preventDefault(); void runSubmit(effectivePurpose); }}
       onDragEnter={e => onDrag('enter', e)} onDragOver={e => e.preventDefault()}
       onDragLeave={e => onDrag('leave', e)} onDrop={e => onDrag('drop', e)}
     >
@@ -304,23 +301,15 @@ export function UnifiedCaptureSheet({
         </p>
       )}
       {!sealedBox && (
-        <Disclosure variant="card" summary={`本机默认 · ${purposePresets[savedPurpose].label}`}>
-          <label>
-            用途{' '}
-            <select value={effectivePurpose} disabled={busy} onChange={e => setPurposeOverride(e.target.value as IntakePurpose)}>
-              {purposeChoices.map(p => (
-                <option key={p} value={p}>{purposePresets[p].label}</option>
-              ))}
-            </select>
-          </label>
+        <>
+          <PurposeCapsule value={effectivePurpose} disabled={busy} onChange={setPurposeOverride} />
           <p className="m3-capture-privacy">{purposePresets[effectivePurpose].privacy}</p>
           <Button variant="text" type="button" disabled={busy || effectivePurpose === savedPurpose} onClick={() => {
             rememberPurpose(effectivePurpose);
             setDevicePurpose(effectivePurpose);
             onPurposeChange?.(effectivePurpose);
           }}>设为默认</Button>
-          <Button variant="tonal" type="button" disabled={!canSubmit} onClick={() => void runSubmit(effectivePurpose)}>按此用途交入</Button>
-        </Disclosure>
+        </>
       )}
       {temporaryText !== null && (
         <Disclosure defaultOpen variant="card" summary="临时原件已销毁 · 本次识别结果">

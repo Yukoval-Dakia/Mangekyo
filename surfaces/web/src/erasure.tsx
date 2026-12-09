@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { api, ApiError, requestId } from './api';
 import { bindDeletionWatermark, synchronizeDeletion, validWatermark } from './deletion-watermark';
 import { pruneStaleClientStore } from './offline/client-store';
@@ -17,6 +17,35 @@ export type ErasureRequestRecord = {
 
 const KEY_PREFIX = 'mangekyo:erase-original:';
 const storageKey = (id: string) => KEY_PREFIX + id;
+const ERASURE_CONSEQUENCES = ['彻底清除这份原件、修订、错因与检索索引，且不会借备份复活。', '不波及无关记录，也不会假称撤回已经外发给外部模型的请求。', '确认后不可撤销。'] as const;
+const RECEIPT_STEPS = ['已推进访问代次阻断读取', '已清除派生与索引载荷', '已落无正文防复活凭据'] as const;
+
+/** 长按 1.5s 才触发；指针松开/移出/取消与键盘松开、Escape 一律撤销，误触不会删除。 */
+function useHoldToConfirm(onConfirm: () => void) {
+  const [armed, setArmed] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const disarm = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setArmed(false);
+  };
+  const arm = () => {
+    if (timer.current) return;
+    setArmed(true);
+    timer.current = setTimeout(() => { timer.current = null; onConfirm(); }, 1500);
+  };
+  const onKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const down = event.type === 'keydown';
+    if (event.key !== ' ' && event.key !== 'Enter') { if (down && event.key === 'Escape') disarm(); return; }
+    event.preventDefault();
+    down ? arm() : disarm();
+  };
+  const buttonProps = {
+    onPointerDown: arm, onPointerUp: disarm, onPointerLeave: disarm, onPointerCancel: disarm,
+    onKeyDown: onKey, onKeyUp: onKey, onContextMenu: (event: MouseEvent) => event.preventDefault(),
+  };
+  return { armed, disarm, buttonProps };
+}
 
 function validReceipt(data: Receipt | undefined, id: string): data is Receipt {
   return data?.blocked === true && data.id === id && typeof data.generation === 'string' &&
@@ -105,22 +134,23 @@ export function ErasureRequestsList({ onNavigate }: { onNavigate?: ((href: strin
 export function EraseOriginal({ id, revision, onConfirmed }: { id: string; revision: number; onConfirmed: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');
-  function confirm() {
+  const hold = useHoldToConfirm(() => {
     try {
       if (!readErasure(id)) localStorage.setItem(storageKey(id), JSON.stringify({ requestId: requestId(), expectedRev: revision }));
       onConfirmed();
     } catch { setError('无法保存删除请求标识，操作尚未开始。'); }
-  }
+  });
   return (
     <>
       <button type="button" className="text-button danger erasure-trigger" onClick={() => dialog.current?.showModal()}>永久删除原件</button>
-      <dialog ref={dialog} className="settings-dialog" aria-label="确认永久删除原件">
+      <dialog ref={dialog} className="settings-dialog" aria-label="确认永久删除原件" onClose={hold.disarm}>
         <h2>永久删除这份原件？</h2>
-        <p>将删除此材料、交入记录、关联命令和已归属的本机原件。此操作无法撤回。</p>
-        <p>其他产物、第三方副本、离线设备与备份的清除状态均未核实。</p>
+        <ul className="erasure-consequences">{ERASURE_CONSEQUENCES.map(line => <li key={line}>{line}</li>)}</ul>
         {error && <p role="alert">{error}</p>}
         <button type="button" className="tonal-button" autoFocus onClick={() => dialog.current?.close()}>取消</button>
-        <button type="button" className="text-button danger" onClick={confirm}>确认永久删除</button>
+        <button type="button" className="tonal-button erasure-hold-button" data-armed={hold.armed || undefined} aria-label="长按确认永久删除（约 1.5 秒）" {...hold.buttonProps}>
+          {hold.armed ? '继续按住…' : '长按 1.5 秒确认删除'}
+        </button>
       </dialog>
     </>
   );
@@ -163,19 +193,22 @@ export function ErasureProgress({ id, initial, start, onReset }: { id: string; i
   }, [start]);
 
   const receipt = intent.receipt;
-  const onlinePurged = receipt?.stages?.onlinePurged ?? receipt?.original === 'removed';
+  // 内核在同一事务推进代次、清除派生/索引载荷并落墓碑，回执返回即三步落库；仅原件 blob 物理删除可能 pending，此时 ② 绝不伪造完成。
+  const onlinePurged = receipt?.stages?.onlinePurged ?? receipt?.original === 'removed'; const stepDone = [Boolean(receipt), onlinePurged, Boolean(receipt)];
   return (
     <section className="goal-panel">
       <h1>原件删除进度</h1>
-      <ol aria-label="永久删除三个阶段" aria-live="polite">
-        <li aria-current={receipt && !onlinePurged ? 'step' : undefined}>{receipt ? '在线访问已立即停止并锁定删除状态' : '等待确认停止在线访问'}</li>
-        <li>{onlinePurged ? '在线学习记录与本机原件均已清除' : receipt ? '在线记录已清除，本机原件待重试清理' : '等待在线清除确认'}</li>
-        <li aria-current={onlinePurged ? 'step' : undefined}>离线备份、其他未同步设备与外部副本无法远端核实；设备重连时会自动同步删除记录，拦截旧数据回流。</li>
+      <ol className="erasure-receipt" aria-label="永久删除三个阶段" aria-live="polite">
+        {RECEIPT_STEPS.map((step, index) => {
+          const state = stepDone[index] ? 'done' : receipt ? 'pending' : 'waiting';
+          return <li key={step} data-state={state} aria-current={state === 'done' ? undefined : 'step'}>{state === 'done' ? '✓' : state === 'waiting' ? '…' : '○'} {index + 1}. {step}</li>;
+        })}
       </ol>
       {error && <p role="alert">{error}</p>}
       {receipt?.original !== 'removed' && (
         <button className="tonal-button" disabled={busy} onClick={() => void send()}>{busy ? '正在核对…' : '以原请求继续核对'}</button>
       )}
+      {receipt && <p>离线备份、其他设备与外部副本无法远端核实；设备重连会自动同步删除记录。</p>}
       {rejected && !receipt && (
         <button className="text-button" onClick={() => {
           localStorage.removeItem(storageKey(id));
