@@ -463,22 +463,23 @@ export function projectArtifactSubmission<TRelease extends ReleaseLike, TSubmiss
   );
 }
 
+function parseBridgePayload(value: unknown): Record<string, unknown> | undefined {
+  if (!isSafeBridgePayload(value)) return undefined;
+  try {
+    const serialized = canonicalJsonString(value);
+    if (new TextEncoder().encode(serialized).byteLength > 16_384) return undefined;
+    return JSON.parse(serialized) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
 export function verifyBridgeStatePatch(
   view: InteractiveArtifact,
   patch: unknown,
 ): { ok: true; state: ArtifactBridgeState } | { ok: false; code: 'invalid-bridge-state' } {
-  if (!isSafeBridgePayload(patch)) return { ok: false, code: 'invalid-bridge-state' };
-  let serialized: string;
-  let parsed: Record<string, unknown>;
-  try {
-    serialized = canonicalJsonString(patch);
-    if (new TextEncoder().encode(serialized).byteLength > 16_384) {
-      return { ok: false, code: 'invalid-bridge-state' };
-    }
-    parsed = JSON.parse(serialized) as Record<string, unknown>;
-  } catch {
-    return { ok: false, code: 'invalid-bridge-state' };
-  }
+  const parsed = parseBridgePayload(patch);
+  if (!parsed) return { ok: false, code: 'invalid-bridge-state' };
   return {
     ok: true,
     state: {
@@ -494,18 +495,8 @@ export function verifyBridgeSubmitPayload(
   view: InteractiveArtifact,
   capturePayload: unknown,
 ): { ok: true; submit: ArtifactBridgeSubmit } | { ok: false; code: 'invalid-bridge-submit' } {
-  if (!isSafeBridgePayload(capturePayload)) return { ok: false, code: 'invalid-bridge-submit' };
-  let serialized: string;
-  let parsed: Record<string, unknown>;
-  try {
-    serialized = canonicalJsonString(capturePayload);
-    if (new TextEncoder().encode(serialized).byteLength > 16_384) {
-      return { ok: false, code: 'invalid-bridge-submit' };
-    }
-    parsed = JSON.parse(serialized) as Record<string, unknown>;
-  } catch {
-    return { ok: false, code: 'invalid-bridge-submit' };
-  }
+  const parsed = parseBridgePayload(capturePayload);
+  if (!parsed) return { ok: false, code: 'invalid-bridge-submit' };
   if (view.version === 2 && view.capture) {
     for (const slot of view.capture.slots) {
       if (slot.required && (!Object.hasOwn(parsed, slot.id) || parsed[slot.id] === undefined || parsed[slot.id] === null || parsed[slot.id] === '')) {

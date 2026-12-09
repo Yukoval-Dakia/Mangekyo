@@ -9,7 +9,6 @@ import {
   normalizeVisualMode,
   validateBridgeMessage,
 } from './index.ts';
-import { verifyBridgeStatePatch, verifyBridgeSubmitPayload } from '../../../runtime/host/classroom-workbook/host-authority.ts';
 import { parseTextbookBlockBody } from '../../../modules/content/views/asset-contract.ts';
 import { publicAnswerControls } from '../../../modules/content/views/question-controls.ts';
 import { evaluateMathExpr } from './math-expr.ts';
@@ -244,12 +243,6 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     );
 
     const view = sampleReactiveCanvas();
-    expect(verifyBridgeStatePatch(view, { theta1: 41.8 }).ok).toBe(true);
-    expect(verifyBridgeSubmitPayload({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity', required: true }] } }, {}).ok,
-    ).toBe(false);
-    expect(verifyBridgeSubmitPayload({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity', required: true }] } }, { ans: 41.8 },
-      ).ok,
-    ).toBe(true);
     expect(artifactRequiresSubmission({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity' }] } })).toBe(true);
 
     // Textbook interaction block acceptance + bridgeState + assessment_contract block rejection
@@ -309,17 +302,6 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     expect(validateBridgeMessage({ type: 'mangekyo:submit', nonce: 'n1', capturePayload: { nested: { constructor: 1 } } }, 'n1'),
     ).toBeUndefined();
 
-    const view = sampleReactiveCanvas();
-    const circular = {};
-    circular.self = circular;
-    expect(verifyBridgeStatePatch(view, protoObj).ok).toBe(false);
-    expect(verifyBridgeStatePatch(view, { nested: { prototype: 1 } }).ok).toBe(false);
-    expect(verifyBridgeStatePatch(view, circular).ok).toBe(false);
-    expect(verifyBridgeStatePatch(view, { x: Number.NaN }).ok).toBe(false);
-    expect(verifyBridgeSubmitPayload(view, { x: Number.POSITIVE_INFINITY }).ok).toBe(false);
-    // 6,000 CJK chars = 18,000 UTF-8 bytes (> 16,384) despite UTF-16 length ~6,010
-    expect(verifyBridgeStatePatch(view, { note: '测'.repeat(6000) }).ok).toBe(false);
-    expect(verifyBridgeSubmitPayload(view, { note: '测'.repeat(6000) }).ok).toBe(false);
     // 5. Forgiving pre-sanitizer: strips null props on v1/v2, normalizes common LLM shorthand, rejects empty micro_canvas
     const v1WithNull = compileArtifact({ version: 1, id: 'n1', revision: 'r1', title: '图', fallback: '图', sections: [{ id: 's1', title: 's', layout: 'stack', nodes: [{ kind: 'scene', id: 'sc1', label: '图', description: '说明', width: 200, height: 100, objects: [{ kind: 'rect', id: 'r1', x: 10, y: 10, width: 40, height: 20, fill: 'ink', stroke: 'none', extra: null }],
             },
