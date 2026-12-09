@@ -9,6 +9,10 @@ import {
 } from '../validation.ts';
 
 export {
+  buildDerivationEcfView, buildStepRepairRevisionInput, type DerivationStepInput, type StepVerdict,
+} from './derivation-ecf.ts';
+
+export {
   assessmentPublicationInput, assessmentRelease,
   type AssessmentAnswerValue, type AssessmentCriterion, type AssessmentEvaluatorRef,
   type AssessmentInputAddress, type AssessmentRelease, type AssessmentRevisionRef,

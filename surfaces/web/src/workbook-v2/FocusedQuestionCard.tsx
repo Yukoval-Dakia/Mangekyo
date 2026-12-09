@@ -13,6 +13,7 @@ import { PEN_SCRATCH_STATE_EVENT, setDeskLensSpoilerShield, togglePenScratchLaye
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
+import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
 import { DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
 import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
@@ -353,6 +354,8 @@ export type FocusedQuestionCardProps = {
   materialFocus?: { readonly excerpt: string; readonly nonce: number } | null | undefined;
   onDefer?: (() => void) | undefined; timeValueState?: ExamTimeValueState | undefined;
   tenSecondCheck?: string | undefined;
+  stepVerdicts?: readonly StepVerdictWire[] | undefined; repairBusy?: boolean | undefined;
+  onRepairStep?: ((repairedStepIndex: number, revisedStepText: string) => void) | undefined;
 };
 
 export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
@@ -662,6 +665,9 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
                   masterFirst30s={masterFirst30s ?? null} heading="解析与审题视角" />
               )}
             </section>
+          )}
+          {props.stepVerdicts && props.stepVerdicts.length >= 2 && (
+            <DerivationEcfPanel stepVerdicts={props.stepVerdicts} busy={props.repairBusy === true} onRepairStep={props.onRepairStep} />
           )}
           {showMicroProbe && (
             <SlipMisconceptionMicroProbe itemId={question.id} conceptId={feedback?.dualBacktrace?.target?.conceptIds?.[0]} title={qLabel}

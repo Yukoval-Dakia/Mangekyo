@@ -495,11 +495,6 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 .research-sheet blockquote {
   margin: 8px 0; padding-inline-start: 14px; border-left: 3px solid var(--outline-variant); overflow-wrap: anywhere;
 }
-.activity-reentry {
-  display: flex; align-items: center; gap: 0.25rem 0.7rem; padding: 0.45rem 0.7rem; border-inline-start: 3px solid currentColor;
-}
-.activity-reentry > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-reentry > button { flex: none; }
 .study-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
 .study-actions a { color: var(--primary); font-weight: 600; }
 .study-actions a.primary-button {
@@ -546,6 +541,4 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
   .m3-dialog--bottom[open] { transform: translateY(0); }
   .settings-dialog { border-radius: 24px; padding: 20px; }
   .m3e-disclosure-body { padding: 4px 14px 16px; }
-  .activity-reentry { gap: 0.25rem; padding-inline: 0.4rem; }
-  .activity-reentry > button { padding-inline: 0.2rem; }
 }

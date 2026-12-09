@@ -1,0 +1,66 @@
+import { useState, type FormEvent } from 'react';
+import { Button } from '../ui';
+
+export type StepVerdictWire = {
+  readonly stepIndex: number; readonly stepText: string;
+  readonly status: 'valid' | 'first_divergence' | 'carried_forward_valid' | 'unknown';
+  readonly minimalQuestion?: string | undefined; readonly affectedByStep?: number | undefined;
+};
+
+const carriedNote = (k: number) => `此步推演手法正确，仅受第 ${k + 1} 步牵连（顺错续推，不重复扣过程分）`;
+
+/**
+ * 多步推导 ECF 复盘面板：首断点钉死 × 顺错续推免冤 × 原位单步修补重验。
+ * 只钉一个分歧步；不顺带整面判错；不输出整段标准解答（零剧透）。
+ */
+export function DerivationEcfPanel({ stepVerdicts, busy = false, onRepairStep }: {
+  readonly stepVerdicts: readonly StepVerdictWire[]; readonly busy?: boolean | undefined;
+  readonly onRepairStep?: ((repairedStepIndex: number, revisedStepText: string) => void) | undefined;
+}) {
+  const divergence = stepVerdicts.find(v => v.status === 'first_divergence');
+  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState(false);
+  if (!divergence || stepVerdicts.length < 2) return null;
+  const k = divergence.stepIndex;
+  const canRepair = Boolean(onRepairStep) && !busy;
+  function submitRepair(event: FormEvent) {
+    event.preventDefault();
+    if (!draft.trim() || !onRepairStep || busy) return;
+    onRepairStep(k, draft.trim());
+    setEditing(false);
+  }
+  return (
+    <section className="wbv2-ecf" aria-label="分步推导复盘">
+      <span className="wbv2-ecf-title">分步推导复盘 · 只钉首个分歧步</span>
+      <ol className="wbv2-ecf-steps">
+        {stepVerdicts.map(v => {
+          const tone = v.status === 'valid' ? 'is-valid' : v.status === 'carried_forward_valid' ? 'is-carried' : v.status === 'unknown' ? 'is-unknown' : 'is-divergence';
+          const mark = v.status === 'valid' || v.status === 'carried_forward_valid' ? '✓' : v.status === 'unknown' ? '·' : '!';
+          if (v.status !== 'first_divergence' && v.status !== 'carried_forward_valid') {
+            return <li key={v.stepIndex} className={`wbv2-ecf-step ${tone}`}><span className="wbv2-ecf-mark" aria-hidden="true">{mark}</span><span className="wbv2-ecf-text">{v.stepText}</span></li>;
+          }
+          return (
+            <li key={v.stepIndex} className={`wbv2-ecf-step ${tone}`}>
+              <span className="wbv2-ecf-mark" aria-hidden="true">{mark}</span>
+              <div className="wbv2-ecf-divergence-body">
+                <span className="wbv2-ecf-text">{v.stepText}</span>
+                {v.status === 'carried_forward_valid' && <p className="wbv2-ecf-footnote">{carriedNote(v.affectedByStep ?? k)}</p>}
+                {v.status === 'first_divergence' && (
+                  <>
+                    {v.minimalQuestion && <p className="wbv2-ecf-question">{v.minimalQuestion}</p>}
+                    {editing ? (
+                      <form className="wbv2-ecf-repair" onSubmit={submitRepair}>
+                        <input type="text" value={draft} aria-label={`修补第 ${k + 1} 步`} onChange={e => setDraft(e.currentTarget.value)} />
+                        <Button variant="tonal" size="sm" type="submit" disabled={!draft.trim() || busy}>只重验这一步</Button>
+                      </form>
+                    ) : <Button variant="tonal" size="sm" disabled={!canRepair} onClick={() => { setDraft(v.stepText); setEditing(true); }}>只重验这一步</Button>}
+                  </>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

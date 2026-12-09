@@ -20,6 +20,7 @@
     "./views/workbook-values": "./views/workbook-values.ts",
     "./views/workbook-attachments": "./views/workbook-attachments.ts",
     "./views/assessment-values": "./views/assessment-values.ts",
+    "./views/derivation-ecf": "./views/derivation-ecf.ts",
     "./views/assessment-publication": "./views/assessment-publication.ts"
   }
 }
