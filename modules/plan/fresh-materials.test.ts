@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FirstCutProjection, FirstCutSlice } from '@mangekyo/module-content/views/source-gap-cut';
-import { projectFreshMaterialCandidates, type FreshMaterialSource } from './fresh-materials.ts';
+import { projectFreshMaterialCandidates, type FreshMaterialSource } from './views/fresh-materials.ts';
 
 const now = '2026-12-09T08:00:00.000Z';
 const slice = (overrides: Partial<FirstCutSlice> = {}): FirstCutSlice => ({

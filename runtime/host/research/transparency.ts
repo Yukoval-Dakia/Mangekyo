@@ -28,7 +28,7 @@ import { eventAttributedKcIds, eventKcPartialScore } from '../../../modules/lear
 import { widenedRevOr } from '../../../modules/learner/views/widened-rev.ts';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '../../../modules/learner/weakness-error-summary.ts';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
-import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../../modules/plan/exam-score-forecast.ts';
+import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '../../../modules/plan/views/exam-score-forecast.ts';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '../../../modules/plan/knowledge-graph-motif.ts';
 import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitive-patterns.ts';

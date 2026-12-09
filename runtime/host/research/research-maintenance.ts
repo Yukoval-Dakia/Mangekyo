@@ -44,7 +44,7 @@ import {
 } from '../../../modules/plan/maintenance-policy.ts';
 import {
   buildQuestionMetaGardeningProposal, selectQuestionsForMetaGardening, type QuestionGardeningCandidate,
-} from '../../../modules/plan/question-meta-gardening.ts';
+} from '../../../modules/plan/views/question-meta-gardening.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
 import { storageRead, studioHost } from '../core/identity.ts';

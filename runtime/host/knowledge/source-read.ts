@@ -68,7 +68,7 @@ import {
   type KnowledgeEdgeKind,
 } from '../../../modules/content/views/knowledge-edge.ts';
 import { openTextbookReference, textbookPageFrom, textbookPageType } from '../../../modules/content/views/textbook-page.ts';
-import { traverseKnowledgeGraph, type Traversed } from '../../../modules/plan/knowledge-traversal.ts';
+import { traverseKnowledgeGraph, type Traversed } from '../../../modules/plan/views/knowledge-traversal.ts';
 import { openWorkbookQuestionSources } from '../classroom-workbook/workbook-diagnosis.ts';
 import { teachingMemoryBasis } from '../companion/memory-overview.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';

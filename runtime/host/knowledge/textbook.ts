@@ -63,7 +63,7 @@ import type { TextbookMasteryScope } from '../../../modules/learner/views/textbo
 import {
   collectMinefieldConceptIds, deterministicMinefieldCreatedAt, pickMinefieldText, projectTextbookMinefield,
   type MinefieldThoughtPin, type TextbookMinefieldPayload,
-} from '../../../modules/plan/textbook-minefield.ts';
+} from '../../../modules/plan/views/textbook-minefield.ts';
 import { selectTransitionPrimer, type TransitionPrimer, type TransitionPrimerConcept } from '../../../modules/plan/views/transfer-bridge.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';

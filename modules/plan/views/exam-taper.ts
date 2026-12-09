@@ -1,5 +1,5 @@
-import type { PlanRule } from './views/rules.ts';
-import type { PlanCandidate } from './views/today.ts';
+import type { PlanRule } from './rules.ts';
+import type { PlanCandidate } from './today.ts';
 
 const stages = {
   steady: { stage: 'steady', newQuestions: 0, practice: 'old-gaps' },
