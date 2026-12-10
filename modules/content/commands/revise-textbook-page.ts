@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { parseTextbookRevision } from '../views/textbook-edits.ts';
-import { writeTextbookRevision } from './textbook/writes.ts';
+import { writeTextbookRevision } from '../views/textbook-writes.ts';
 
 export default defineCommand({
   type: 'content.reviseTextbookPage',

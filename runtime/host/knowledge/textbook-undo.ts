@@ -1,5 +1,5 @@
 import { commandId, isJson, type CommandId, type CommandReceipt, type FactId, type Json, type LearnerId, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/commands/textbook/undo-journal';
+import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/views/textbook-undo-journal';
 import { isPlainObject, jsonDeepEqual } from '@mangekyo/module-content/views/parse';
 import { changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision } from '@mangekyo/module-content/views/textbook-edits';
 import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-content/views/textbook-page';
