@@ -42,7 +42,7 @@ import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
-import { checkMemoryClaimsCurrent, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { checkMemoryClaimsCurrentBatch, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
@@ -518,7 +518,6 @@ export async function readMemoryOverview(
     const validUntil = parsed.version === 0 ? null : parsed.valid_until;
     const expired = validUntil !== null && Number.isFinite(now) && Date.parse(validUntil) <= now;
     const birthCommand = fact.ref.rev === 1 ? birthCommands.get(fact.ref.id) : undefined;
-    const undoToken = birthCommand ? claimUndoToken(birthCommand, fact.ref.id) : undefined;
     const item: MemoryOverviewItem = {
       ...claimWitness(fact), factType: claimType, category,
       text: parsed.version === 0 ? parsed.quote : parsed.text,
@@ -538,7 +537,7 @@ export async function readMemoryOverview(
       recordedTick: tick, basis,
       actions: {
         ...claimBaseActions(fact.ref.id, fact.ref.rev, fact.accessEpoch),
-        ...(undoToken ? { undo: claimUndoAction(fact.ref.id, undoToken) } : {}),
+        ...(birthCommand ? { undo: claimUndoAction(fact.ref.id, claimUndoToken(birthCommand, fact.ref.id)) } : {}),
         ...(revokeSources.length ? { revokeSources } : {}),
       },
     };
@@ -564,13 +563,14 @@ export async function readMemoryOverview(
   }
 
   const hypotheses: MemoryHypothesisItem[] = [];
+  const currentAssertions = await checkMemoryClaimsCurrentBatch(tx, assertionRows.map(r => r.id), undefined, undefined, true, memoryAssertionType);
   for (const row of assertionRows) {
     const fact = await openFactWith(readStorage, row.id);
     if (!fact || fact.type !== memoryAssertionType) continue;
     if (isExtractedUnderstanding(fact.value)) {
       const data = trySync(() => extractedUnderstanding(fact.value));
       if (!data || data.belief?.forgotten) continue;
-      if (data.belief && !(await checkMemoryClaimsCurrent(tx, [row.id], undefined, undefined, true, memoryAssertionType))) continue;
+      if (data.belief && !currentAssertions.has(row.id)) continue;
       const evidence = await openUnderstandingEvidence(tx, data, check);
       if (!evidence) continue;
       const { objectBasis, sources } = evidence;
@@ -699,11 +699,11 @@ export async function readActiveMisconceptionConceptIds(
       return Boolean(d && String(d.version) === '2' && d.kind === 'misconception' && 'belief' in d);
     })
     .slice(0, 64);
-  for (const row of rows) {
+  const current = await checkMemoryClaimsCurrentBatch(tx, rows.map(r => r.id), undefined, undefined, true, memoryAssertionType);
+  for (const row of rows.filter(r => current.has(r.id))) {
     const fact = await openFactWith(readStorage, row.id);
     const data = fact ? trySync(() => extractedUnderstanding(fact.value)) : undefined;
     if (!fact || !data || !data.belief || data.belief.forgotten || data.scope.kind !== 'object') continue;
-    if (!(await checkMemoryClaimsCurrent(tx, [row.id], undefined, undefined, true, memoryAssertionType))) continue;
     if (hypothesisStatus(data) === 'disputed') continue;
     const evidence = await openUnderstandingEvidence(tx, data, check);
     if (!evidence) continue;
