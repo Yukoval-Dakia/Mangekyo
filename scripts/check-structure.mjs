@@ -51,6 +51,7 @@ const SEMANTIC_RATCHET_KEYS = [
   'moduleRootSubpathExports',
   'moduleRootFiles',
   'webRawFetchCalls',
+  'webAltTransportCalls',
   'hostDeepInternalImports',
 ];
 
@@ -590,27 +591,102 @@ async function scanModuleRootFiles(moduleDirs) {
   return filesByModule;
 }
 
-function findWebRawFetchCalls(relToRoot, sourceFile) {
-  if (!relToRoot.startsWith('surfaces/web/src/') || relToRoot === 'surfaces/web/src/api.ts') return [];
-  const hits = [];
-  const visit = node => {
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      const isDirect = ts.isIdentifier(callee) && callee.text === 'fetch';
-      const isGlobalProp =
-        (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
-        ['globalThis', 'window', 'self', 'global'].includes(callee.expression.getText()) &&
-        (ts.isPropertyAccessExpression(callee)
-          ? callee.name.text === 'fetch'
-          : literalText(callee.argumentExpression) === 'fetch');
-      if (isDirect || isGlobalProp) {
-        hits.push(`${relToRoot}:${lineOf(sourceFile, node)}: direct fetch() outside surfaces/web/src/api.ts`);
-      }
+const WEB_TRANSPORT_API = 'surfaces/web/src/api.ts';
+const WEB_TRANSPORT_GLOBALS = new Set(['globalThis', 'window', 'self', 'global']);
+const WEB_TRANSPORT_NAMES = new Set(['fetch', 'XMLHttpRequest', 'EventSource', 'sendBeacon', 'WebSocket']);
+// Each approved source line can be used once. See ADR-0034.
+const WEB_TRANSPORT_ALLOWED_LINES = [
+  'const response = await fetch(input, init);',
+  'return new EventSource(mountQuery(`/api${sessionPath(id)}/events${q}`, known));',
+  'const xhr = new XMLHttpRequest();',
+];
+
+function unwrapWebTransportExpression(node) {
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)
+    || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) {
+    node = node.expression;
+  }
+  return node;
+}
+
+function webTransportMember(node) {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return literalText(node.argumentExpression);
+  return null;
+}
+
+function isWebTransportGlobal(node) {
+  const receiver = unwrapWebTransportExpression(node);
+  return ts.isIdentifier(receiver) && WEB_TRANSPORT_GLOBALS.has(receiver.text);
+}
+
+function isWebNavigator(node) {
+  const receiver = unwrapWebTransportExpression(node);
+  if (ts.isIdentifier(receiver)) return receiver.text === 'navigator';
+  return (ts.isPropertyAccessExpression(receiver) || ts.isElementAccessExpression(receiver))
+    && webTransportMember(receiver) === 'navigator' && isWebTransportGlobal(receiver.expression);
+}
+
+function webTransportName(expression) {
+  const node = unwrapWebTransportExpression(expression);
+  if (ts.isIdentifier(node)) return WEB_TRANSPORT_NAMES.has(node.text) ? node.text : null;
+  if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node)) return null;
+  const member = webTransportMember(node);
+  if (member === 'call' || member === 'apply' || member === 'bind') return webTransportName(node.expression);
+  if (member === 'sendBeacon' && isWebNavigator(node.expression)) return member;
+  return WEB_TRANSPORT_NAMES.has(member) && isWebTransportGlobal(node.expression) ? member : null;
+}
+
+function reportWebTransportBinding(node, report) {
+  const transport = webTransportName(node.initializer);
+  if (transport) report(node, transport, true);
+  if (!ts.isObjectBindingPattern(node.name)) return;
+  const fromGlobal = isWebTransportGlobal(node.initializer);
+  const fromNavigator = isWebNavigator(node.initializer);
+  for (const element of node.name.elements) {
+    const property = element.propertyName ?? element.name;
+    const member = ts.isIdentifier(property) ? property.text : literalText(property);
+    if ((fromGlobal && WEB_TRANSPORT_NAMES.has(member)) || (fromNavigator && member === 'sendBeacon')) {
+      report(element, member, true);
     }
+  }
+}
+
+function findWebTransportCalls(relToRoot, sourceFile) {
+  const rawFetch = [];
+  const alternatives = [];
+  if (!relToRoot.startsWith('surfaces/web/src/')) return { rawFetch, alternatives };
+  const allowed = new Set(relToRoot === WEB_TRANSPORT_API ? WEB_TRANSPORT_ALLOWED_LINES : []);
+  const lines = allowed.size > 0 ? sourceFile.text.split(/\r?\n/) : [];
+
+  const report = (node, transport, alias = false) => {
+    const line = lineOf(sourceFile, node);
+    if (!alias && allowed.delete(lines[line - 1]?.trim())) return;
+    const hits = transport === 'fetch' && !alias ? rawFetch : alternatives;
+    const use = alias ? `alias for ${transport}` : `direct ${transport}()`;
+    hits.push(`${relToRoot}:${line}: ${use}; use an approved transport in ${WEB_TRANSPORT_API}`);
+  };
+  const inspect = node => {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const transport = webTransportName(node.expression);
+      if (transport) report(node, transport);
+      return;
+    }
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      reportWebTransportBinding(node, report);
+      return;
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const transport = webTransportName(node.right);
+      if (transport) report(node, transport, true);
+    }
+  };
+  const visit = node => {
+    inspect(node);
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return hits;
+  return { rawFetch, alternatives };
 }
 
 // MAN-183: runtime/host/package.json exposes its own subpaths ("./core/*" ... "./companion/*").
@@ -1029,6 +1105,7 @@ export async function checkStructure(root) {
       moduleRootSubpathExports: 0,
       moduleRootFiles: {},
       webRawFetchCalls: 0,
+      webAltTransportCalls: 0,
       hostDeepInternalImports: emptyHostDeepImportCounts(),
     },
     auditedCommands: 0,
@@ -1148,6 +1225,7 @@ export async function checkStructure(root) {
     moduleRootSubpathExports: await scanModuleRootSubpathExports(moduleDirs),
     moduleRootFiles: await scanModuleRootFiles(moduleDirs),
     webRawFetchCalls: [],
+    webAltTransportCalls: [],
     hostDeepInternalImports: emptyHostDeepImportHits(),
   };
 
@@ -1303,7 +1381,9 @@ export async function checkStructure(root) {
         violations.push(v);
       }
       semanticHits.nonKernelCoreDmlWrites.push(...findCoreDmlWrites(relToRoot, sourceFile));
-      semanticHits.webRawFetchCalls.push(...findWebRawFetchCalls(relToRoot, sourceFile));
+      const webTransport = findWebTransportCalls(relToRoot, sourceFile);
+      semanticHits.webRawFetchCalls.push(...webTransport.rawFetch);
+      semanticHits.webAltTransportCalls.push(...webTransport.alternatives);
     }
   }
   if (stats.webLines > webLimit) {
@@ -1775,7 +1855,8 @@ async function main() {
       `smuggledHost=${r.smuggledHostFiles}, portsBags=${r.modulePortsBags}, serviceLocator=${r.studioServiceLocatorCalls}, ` +
       `overlong=${r.overlongCodeLines}, hostLayers=${r.runtimeHostLayerViolations}, rootExports=${r.moduleRootSubpathExports}, ` +
       `rootFiles=${Object.values(r.moduleRootFiles).reduce((sum, count) => sum + count, 0)}, ` +
-      `webRawFetch=${r.webRawFetchCalls}, hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
+      `webRawFetch=${r.webRawFetchCalls}, webAltTransportCalls=${r.webAltTransportCalls}, ` +
+      `hostDeep(m/e/k)=${r.hostDeepInternalImports.modules}/` +
       `${r.hostDeepInternalImports.executors}/${r.hostDeepInternalImports.kernel}, ` +
       `testLayers=${result.stats.testLayerInversions}/${result.stats.testFilesAudited}; ` +
       `no-orphan-wiring: ${result.stats.auditedCommands} cmds, ${result.stats.auditedDerivers} derivers, ` +

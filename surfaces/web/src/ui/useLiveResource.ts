@@ -15,7 +15,6 @@ export interface UseLiveResourceOptions<T> {
   pollIntervalMs?: PollInterval<T> | undefined;
   pollWhen?: PollPredicate<T> | undefined;
   onSyncStart?: (() => void) | undefined;
-  ssePath?: string | undefined;
   refreshOnFocus?: boolean | undefined;
   watchDeletionWatermark?: boolean | undefined;
   broadcastChannel?: string | undefined;
@@ -41,7 +40,6 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     pollIntervalMs = 0,
     pollWhen,
     onSyncStart,
-    ssePath,
     refreshOnFocus = false,
     watchDeletionWatermark = false,
     broadcastChannel,
@@ -110,11 +108,6 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     run(false, cached !== undefined);
 
     const cleanups: (() => void)[] = [() => refs.current.ctrl?.abort()];
-    if (ssePath && typeof EventSource !== 'undefined') {
-      const es = new EventSource(ssePath);
-      es.onmessage = () => run(false, true);
-      cleanups.push(() => es.close());
-    }
     if (refreshOnFocus || pollingConfigured) {
       const onVis = () => {
         if (document.hidden) return;
@@ -159,7 +152,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [active, path, cacheKey, ssePath, refreshOnFocus, pollingConfigured, broadcastChannel, watchDeletionWatermark, subscribe, run]);
+  }, [active, path, cacheKey, refreshOnFocus, pollingConfigured, broadcastChannel, watchDeletionWatermark, subscribe, run]);
 
   useEffect(() => {
     if (!active || interval <= 0) return;

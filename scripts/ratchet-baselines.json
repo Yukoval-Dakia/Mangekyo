@@ -81,6 +81,7 @@
       "plan": 1
     },
     "webRawFetchCalls": 0,
+    "webAltTransportCalls": 0,
     "hostDeepInternalImports": {
       "modules": 74,
       "executors": 0,

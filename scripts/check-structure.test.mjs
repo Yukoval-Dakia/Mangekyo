@@ -662,10 +662,23 @@ describe('check-structure Gate v2', () => {
     expect(rootExports.violations.some(v => v.includes('ratchet [moduleRootSubpathExports]'))).toBe(true);
 
     const allowedWebApi = await check({
-      'surfaces/web/src/api.ts': "export const go = () => fetch('/api/ping');\n",
+      'surfaces/web/src/api.ts': [
+        'export async function apiFetch(input, init) {',
+        '  const response = await fetch(input, init);',
+        '  return response;',
+        '}',
+        'export function sessionEvents(id, known, q) {',
+        '  return new EventSource(mountQuery(`/api${sessionPath(id)}/events${q}`, known));',
+        '}',
+        'export function apiUpload() {',
+        '  const xhr = new XMLHttpRequest();',
+        '  return xhr;',
+        '}',
+      ].join('\n'),
     });
     expect(allowedWebApi.ok).toBe(true);
     expect(allowedWebApi.stats.semanticRatchets.webRawFetchCalls).toBe(0);
+    expect(allowedWebApi.stats.semanticRatchets.webAltTransportCalls).toBe(0);
 
     const rawWebFetch = await check({
       'surfaces/web/src/widget.tsx': "export const go = () => fetch('/api/ping');\nexport const g2 = () => window.fetch('/api/pong');\n",
@@ -673,6 +686,42 @@ describe('check-structure Gate v2', () => {
     expect(rawWebFetch.ok).toBe(false);
     expect(rawWebFetch.stats.semanticRatchets.webRawFetchCalls).toBe(2);
     expect(rawWebFetch.violations.some(v => v.includes('ratchet [webRawFetchCalls]'))).toBe(true);
+  });
+
+  it('counts alternate Web transports and fetch aliases and limits each approved line to one use (MAN-174)', async () => {
+    const result = await check({
+      'surfaces/web/src/api.ts': [
+        "export const ping = () => fetch('/api/ping');",
+        "export const socket = () => new WebSocket('/socket');",
+        'export function upload() {',
+        '  const xhr = new XMLHttpRequest();',
+        '  return xhr;',
+        '}',
+        'export function otherUpload() {',
+        '  const xhr = new XMLHttpRequest();',
+        '  return xhr;',
+        '}',
+      ].join('\n'),
+      'surfaces/web/src/widget.ts': [
+        "export const source = new globalThis['EventSource']('/api/events');",
+        "export const report = () => window.navigator.sendBeacon('/api/report');",
+        'export const f = fetch;',
+        "export const g = self['fetch'];",
+        'export const { fetch: h } = window;',
+        'export const connected = (stream: EventSource) => stream.readyState === EventSource.OPEN;',
+      ].join('\n'),
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.stats.semanticRatchets.webRawFetchCalls).toBe(1);
+    expect(result.stats.semanticRatchets.webAltTransportCalls).toBe(7);
+    expect(result.violations).toEqual(expect.arrayContaining([
+      expect.stringContaining('surfaces/web/src/api.ts:1: direct fetch()'),
+      expect.stringContaining('ratchet [webAltTransportCalls]'),
+    ]));
+    for (const use of ['api.ts:2: direct WebSocket()', 'api.ts:8: direct XMLHttpRequest()', 'widget.ts:3: alias for fetch']) {
+      expect(result.violations.join('\n')).toContain(use);
+    }
   });
 
   it('keeps @mangekyo/runtime-host self-package subpaths inside the layer DAG (MAN-183)', async () => {
