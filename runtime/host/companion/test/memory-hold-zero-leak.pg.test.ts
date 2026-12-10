@@ -1,0 +1,161 @@
+import { expect } from 'vitest';
+import { factId } from '../../../../kernel/src/declarations/ids.ts';
+import { structuredClaim } from '@mangekyo/module-companion/views/claim';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { stableId, studioLearner } from '../../core/identity.ts';
+import { readMemoryGateway, type MemoryIntent, type RegionPage } from '../memory-gateway.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+
+type Bundle = {
+  data: Record<string, unknown[]>;
+  omitted: { region: string; reason: string; cause?: string; count?: number; expand?: RegionPage }[];
+};
+
+type GatewayExtra = { expand?: RegionPage; beliefTools?: boolean };
+
+studioPgTest('memory gateway memoryHold zero-leak covers management, history, planning, and tutoring expand on PG18', async db => {
+  const modules = await loadStudioTestModules('activity', 'companion', 'content', 'learner', 'plan');
+  const { send } = studioTestCommands(db, modules, 'mh', 'teaching');
+  const id = (key: string) => factId(stableId('memory-hold-zero-leak', key));
+
+  const paperId = id('paper'), attemptId = id('attempt');
+  await send('activity.saveWorkbookPaper', 'paper', {
+    id: paperId,
+    data: {
+      title: '零泄漏小测', materialId: null, savedAt: '2026-12-11T00:00:00.000Z',
+      questions: [{ id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, tolerance: 0, unit: null, explanation: null }],
+    },
+  }, 'storage');
+  await send('activity.setWorkspaceTeaching', 'paper-use', { id: paperId, expectedRev: 1, enabled: true }, 'storage');
+  await send('activity.submitWorkbookAttempt', 'attempt', {
+    id: attemptId,
+    data: { paperId, requestId: 'mh-attempt-1', submittedAt: '2026-12-11T00:01:00.000Z', answers: { q1: '2' } },
+  }, 'storage');
+  await send('activity.setWorkspaceTeaching', 'attempt-use', { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
+
+  const turnId = id('turn');
+  const heldHypothesis = '被冻结的假设文本不应泄漏';
+  const openHypothesis = '可回忆的假设文本可以出现';
+  const heldMemory = '被冻结的旧记忆断言不应泄漏';
+  const openMemory = '可回忆的旧记忆断言可以出现';
+  const heldLearnerPref = '被冻结的偏好声明不应泄漏';
+  const openLearnerPref = '可回忆的偏好声明可以出现';
+  const heldPrefClaim = '被冻结的偏好规则不应泄漏';
+  const openPrefClaim = '可回忆的偏好规则可以出现';
+  const heldClaim = '被冻结的主权断言不应泄漏';
+  const openClaim = '可回忆的主权断言可以出现';
+  const turnAnswer = [heldPrefClaim, openPrefClaim, heldClaim, openClaim].join('；');
+  const heldIds = {
+    hypothesis: id('hypothesis-held'), memory: id('memory-held'), learnerPref: id('learner-pref-held'),
+    prefClaim: id('pref-claim-held'), claim: id('claim-held'),
+  };
+
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, turnId, 'activity.studyTurn', {
+      sessionId: turnId, caseId: 'companion', parentId: null, answer: turnAnswer, memoryVersion: 1,
+      workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
+    }, ['storage', 'teaching']);
+    const turnEvidence = (text: string) => ({
+      id: turnId, rev: 1, accessEpoch: '0', start: turnAnswer.indexOf(text), excerpt: text,
+    });
+    const directive = (held: boolean, key: string, category: 'preference' | 'claim', text: string) =>
+      seedStudioFact(tx, tick, id(key), 'companion.claim', structuredClaim({
+        action: 'remember', category, origin: 'turn', authority: 'directive', text,
+        scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnEvidence(text)],
+      }), ['storage', 'teaching']);
+    await directive(false, 'pref-claim-open', 'preference', openPrefClaim);
+    await directive(true, 'pref-claim-held', 'preference', heldPrefClaim);
+    await directive(false, 'claim-open', 'claim', openClaim);
+    await directive(true, 'claim-held', 'claim', heldClaim);
+    await seedStudioFact(tx, tick, id('learner-pref-open'), 'learner.preference',
+      { text: openLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, heldIds.learnerPref, 'learner.preference',
+      { text: heldLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
+
+    const attemptEvidence = { id: attemptId, rev: 2, accessEpoch: '1', itemId: 'q1', direction: 'support' as const };
+    const assertion = (key: string, text: string) => seedStudioFact(tx, tick, id(key), 'companion.memoryAssertion', {
+      text, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
+    }, ['storage', 'teaching']);
+    await assertion('memory-open', openMemory);
+    await seedStudioFact(tx, tick, heldIds.memory, 'companion.memoryAssertion', {
+      text: heldMemory, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
+    }, ['storage', 'teaching']);
+
+    const hypothesis = (key: string, text: string) => seedStudioFact(tx, tick, id(key), 'companion.memoryAssertion', {
+      version: 2, kind: 'observation', text, scope: { kind: 'general' }, ttl: null, sticky: false,
+      undo_token: id(`${key}-undo`),
+      evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', excerpt: '2', direction: 'support' }],
+      belief: { turn: turnId, supersedes: null, forgotten: false },
+    }, ['storage', 'teaching']);
+    await hypothesis('hypothesis-open', openHypothesis);
+    await seedStudioFact(tx, tick, heldIds.hypothesis, 'companion.memoryAssertion', {
+      version: 2, kind: 'observation', text: heldHypothesis, scope: { kind: 'general' }, ttl: null, sticky: false,
+      undo_token: id('hypothesis-held-undo'),
+      evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', excerpt: '2', direction: 'support' }],
+      belief: { turn: turnId, supersedes: null, forgotten: false },
+    }, ['storage', 'teaching']);
+
+    for (const [key, target] of Object.entries(heldIds))
+      await seedStudioFact(tx, tick, id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
+  }));
+
+  let sequence = 0;
+  const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => readMemoryGateway({
+    db, owner: { kind: 'session', id: stableId('mh-session', `${intent}:${sequence++}`), step: 'memory' },
+    scope: { preference: { subject: '物理' }, links: [], attempt: { id: attemptId, itemId: 'q1' } },
+    intent, maxBytes: 8192, maySend: () => true, authorize: async () => {}, ...extra,
+  });
+  const bundleOf = (packet: Awaited<ReturnType<typeof readMemoryGateway>>) => {
+    expect(packet).toBeDefined();
+    return packet!.bundle as Bundle;
+  };
+  const heldOmission = (bundle: Bundle) => expect(bundle.omitted).toContainEqual(expect.objectContaining({ cause: 'held' }));
+  const regionText = (bundle: Bundle, region: string) => JSON.stringify(bundle.data[region] ?? []);
+  const noHeldText = (bundle: Bundle, ...texts: string[]) => {
+    const all = JSON.stringify(bundle.data);
+    for (const text of texts) expect(all).not.toContain(text);
+  };
+
+  const management = bundleOf(await gateway('management', { beliefTools: true }));
+  expect(regionText(management, 'claims')).toContain(openHypothesis);
+  expect(regionText(management, 'claims')).not.toContain(heldHypothesis);
+  noHeldText(management, heldHypothesis);
+  heldOmission(management);
+
+  const history = bundleOf(await gateway('history'));
+  expect(regionText(history, 'memory')).toContain(openMemory);
+  expect(regionText(history, 'memory')).not.toContain(heldMemory);
+  noHeldText(history, heldMemory);
+  heldOmission(history);
+
+  const planning = bundleOf(await gateway('planning'));
+  expect(regionText(planning, 'preferences')).toContain(openLearnerPref);
+  expect(regionText(planning, 'preferences')).toContain(openPrefClaim);
+  expect(regionText(planning, 'preferences')).not.toContain(heldLearnerPref);
+  expect(regionText(planning, 'preferences')).not.toContain(heldPrefClaim);
+  expect(regionText(planning, 'claims')).toContain(openClaim);
+  expect(regionText(planning, 'claims')).not.toContain(heldClaim);
+  noHeldText(planning, heldLearnerPref, heldPrefClaim, heldClaim);
+  heldOmission(planning);
+
+  const tutoring = bundleOf(await gateway('tutoring'));
+  const pageFor = (region: string) => {
+    const found = tutoring.omitted.find(item => item.region === region && item.expand);
+    expect(found).toBeDefined();
+    return found!.expand!;
+  };
+  const preferencesExpanded = bundleOf(await gateway('tutoring', { expand: pageFor('preferences') }));
+  expect(regionText(preferencesExpanded, 'preferences')).toContain(openLearnerPref);
+  expect(regionText(preferencesExpanded, 'preferences')).toContain(openPrefClaim);
+  expect(regionText(preferencesExpanded, 'preferences')).not.toContain(heldLearnerPref);
+  expect(regionText(preferencesExpanded, 'preferences')).not.toContain(heldPrefClaim);
+  noHeldText(preferencesExpanded, heldLearnerPref, heldPrefClaim);
+  heldOmission(preferencesExpanded);
+
+  const memoryExpanded = bundleOf(await gateway('tutoring', { expand: pageFor('memory') }));
+  expect(regionText(memoryExpanded, 'memory')).toContain(openMemory);
+  expect(regionText(memoryExpanded, 'memory')).not.toContain(heldMemory);
+  noHeldText(memoryExpanded, heldMemory);
+  heldOmission(memoryExpanded);
+});

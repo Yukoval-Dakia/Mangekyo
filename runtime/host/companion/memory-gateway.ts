@@ -51,6 +51,7 @@ async function collectRecall(
   tx: ReadTransaction, scope: StudioMemoryScope, at: string, requested: readonly MemoryRegion[],
   maySend: WorkspaceSourceRecipient, options: CollectOptions, automatic: boolean,
 ) {
+  const held = await listMemoryHolds(tx);
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => {
     const list = results.get(region) ?? [];
@@ -70,6 +71,7 @@ async function collectRecall(
   const dropKeypoint = (cause: OmissionCause) => {
     if (wantsKeypoints) drop(cause);
   };
+  const heldBlocked = (self: string, refs: readonly string[] = []) => held.has(self) || refs.some(id => held.has(id));
   const keypointWitnesses = new Map<string, SentWitness<GatewayWitness>>();
   const supportingWitnesses = new Map<string, readonly GatewayWitness[]>();
   const expirations = new Map<string, string>();
@@ -122,8 +124,8 @@ async function collectRecall(
   }
 
   async function finalize() {
-    if (!wantsKeypoints) return { results, omissions: [] };
-    const held = await listMemoryHolds(tx);
+    const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
+    if (!wantsKeypoints) return { results, omissions };
     const hard = hardKeypointCandidates(hardInputs).flatMap(point => {
       const ref = point.factRef!;
       const w = keypointWitnesses.get(`${ref.id}:${ref.rev}`);
@@ -146,7 +148,6 @@ async function collectRecall(
       },
       hard, new Date(at), held,
     );
-    const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
     omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
     const hardCount = keypoints.filter(p => p.lane === 'hard').length;
     add('keypoints', {
@@ -206,6 +207,10 @@ async function collectRecall(
         scopeBasis.push(...(objects as GatewayWitness[]));
       }
       scopeBasis.push(...predecessors.map(witness));
+      if (heldBlocked(fact.ref.id, [source.ref.id, ...scopeBasis.map(item => item.id)])) {
+        drop('held');
+        continue;
+      }
       if (wantsKeypoints && !legacy && claim.action !== 'forget' && claim.text) {
         if (claim.category === 'refusal' || (claim.category === 'preference' && (claim.sticky || claim.authority === 'directive'))) {
           const reopenAt = claim.refusal?.reopen_condition.kind === 'at' ? claim.refusal.reopen_condition.at : undefined;
@@ -243,12 +248,17 @@ async function collectRecall(
       const data = extractedUnderstanding(fact.value);
       const sources = await openObjectiveCitations(tx, data.evidence_refs, purpose, maySend);
       const objectBasis = sources.length === data.evidence_refs.length ? await openHypothesisObject(tx, data, maySend) : undefined;
-      if (objectBasis)
+      if (objectBasis) {
+        if (heldBlocked(fact.ref.id, [...data.evidence_refs.map(ref => ref.id), ...objectBasis.map(item => item.id)])) {
+          drop('held');
+          continue;
+        }
         add('claims', {
           value: buildHypothesisRecallValue(fact, data, sources, purpose),
           sent: [witness(fact), ...sources.map(s => witness(s.fact))],
           basis: objectBasis,
         });
+      }
     }
   }
 
@@ -269,6 +279,13 @@ async function collectRecall(
       const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, maySend);
       const spec = sources.length === value.evidence_refs.length ? buildUnderstandingRecallSpec(fact, value, sources, requested) : null;
       if (!spec) dropKeypoint(sources.length === value.evidence_refs.length ? 'basis_stale' : 'revoked');
+      if (spec && heldBlocked(fact.ref.id, [
+        ...(value.scope.kind === 'object' ? [value.scope.object] : []),
+        ...sources.flatMap(source => source.basis.map(item => item.id)),
+      ])) {
+        drop('held');
+        continue;
+      }
       if (wantsKeypoints && spec && value.kind === 'preference' && value.sticky && value.text) {
         recordHard(fact, 'preference', value.text, { support: sources.flatMap(s => s.basis), expiresAt: value.ttl });
       }
@@ -362,6 +379,10 @@ async function collectRecall(
     if (type === learnerPreferenceType) {
       const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
       if (text !== null) {
+        if (heldBlocked(fact.ref.id, evidence_refs.map(ref => ref.id))) {
+          drop('held');
+          continue;
+        }
         if (wantsKeypoints) recordHard(fact, 'preference', text, { declared: true });
         add('preferences', {
           value: { id, rev: fact.ref.rev, text: textSlice(text, 0, 600).content, scope: s, kind, ttl, sticky, evidence_refs },
@@ -376,6 +397,14 @@ async function collectRecall(
       ? memory.links.map(l => matched.get(`${l.kind}:${l.id}`)).find(Boolean)
       : undefined;
     if (!link) continue;
+    if (heldBlocked(fact.ref.id, [
+      ...memory.links.map(item => item.id),
+      ...memory.evidence.map(item => item.id),
+      ...link.basis.map(item => item.id),
+    ])) {
+      drop('held');
+      continue;
+    }
     const opened = await Promise.all(memory.evidence.map(item => openAnswer(item)));
     if (
       !opened.every(
