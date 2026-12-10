@@ -8,7 +8,7 @@ import {createPythonDeriverHost} from '../../../../executors/python-deriver/host
 import {pythonReads} from '../../../../executors/teaching/python-sdk.ts';
 import {activityEvidenceSlice} from '@mangekyo/module-activity/views/evidence';
 import {workbookAssessmentConsent} from '@mangekyo/module-activity/views/workbook-values';
-import {recurringErrorCluster} from '../../../../modules/learner/recurring-error-cluster.ts';
+import {recurringErrorCluster} from '@mangekyo/module-learner/views/recurring-error-cluster';
 import {testDatabaseUrl,withLearnerDatabase} from '../../../../kernel/test/learner-database.ts';
 import {studioLearner,stableId} from '../../core/identity.ts';
 import {openLearningTools} from '../learning-tools.ts';

@@ -1,6 +1,6 @@
 import type { BusWitness, FactSnapshot, Tick } from '@mangekyo/kernel';
 import { sameWitness } from './belief-primitives.ts';
-import { allows, instant, type Witness } from './views/memory-evidence.ts';
+import { allows, instant, type Witness } from './memory-evidence.ts';
 
 export const correctionCheckSuggestedMs = 30_000;
 const dayMs = 86_400_000;

@@ -19,14 +19,14 @@ import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/arc
 import {
   composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { extractProbabilisticForecastInputs } from '../../../modules/learner/diagnosis-slice.ts';
+import { extractProbabilisticForecastInputs } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {
   extractConceptForecastSignals, projectBatchConceptMastery, projectCalibrationSummary,
   type CalibrationInputRecord, type ConceptMasteryView,
-} from '../../../modules/learner/knowledge-mastery.ts';
+} from '@mangekyo/module-learner/views/knowledge-mastery';
 import { eventAttributedKcIds, eventKcPartialScore } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
-import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '../../../modules/learner/weakness-error-summary.ts';
+import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '../../../modules/plan/archetype-folding-input.ts';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '../../../modules/plan/fire-credit.ts';

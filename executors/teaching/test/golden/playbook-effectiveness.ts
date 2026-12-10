@@ -4,7 +4,7 @@ import {
   type InterventionLift,
   type LiftInput,
   type VerificationRef,
-} from '../../../../modules/learner/intervention-lift.ts';
+} from '../../../../modules/learner/views/intervention-lift.ts';
 
 type EntryInput = {
   readonly playbookId: FactId;

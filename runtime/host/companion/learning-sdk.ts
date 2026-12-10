@@ -48,7 +48,7 @@ import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/wo
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '../../../modules/learner/retention-slice.ts';
+import { buildPythonAttemptsResult, checkPythonAttemptMeta, projectPythonAttemptRow } from '@mangekyo/module-learner/views/retention-slice';
 import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { readReleasedAssessment } from '../classroom-workbook/workbook-diagnosis.ts';
 import { RequestError } from '../core/endpoint-kit.ts';

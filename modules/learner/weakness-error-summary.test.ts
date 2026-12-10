@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectWeaknessAndErrorSummary, type WeaknessErrorSample } from './weakness-error-summary.ts';
+import { projectWeaknessAndErrorSummary, type WeaknessErrorSample } from './views/weakness-error-summary.ts';
 
 const asOf = '2026-11-22T06:00:00.000Z';
 const sample = (id: string, errorStage: WeaknessErrorSample['errorStage'], overrides: Partial<WeaknessErrorSample> = {}): WeaknessErrorSample => ({

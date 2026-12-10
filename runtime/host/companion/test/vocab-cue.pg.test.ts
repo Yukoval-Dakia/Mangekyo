@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { commandId, factId, revalidateManifest, parseManifest, type CommandReceipt } from '../../../../kernel/src/index.ts';
-import { vocabCueFactId, vocabCueSlotType, vocabCueType } from '../../../../modules/learner/vocab-cue.ts';
+import { vocabCueFactId, vocabCueSlotType, vocabCueType } from '@mangekyo/module-learner/views/vocab-cue-values';
 import { gatherSnapshot } from '../../../../kernel/src/derivations/gather.ts';
 import { openVocabCueHost } from '../../classroom-workbook/library.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';

@@ -1,5 +1,5 @@
 import type { FactId, Revision, Tick } from '@mangekyo/kernel';
-import { learnerPreference, type PreferenceScope } from '../preference-values.ts';
+import { learnerPreference, type PreferenceScope } from './preference-values.ts';
 
 export type UnderstandingKind = 'preference' | 'claim' | 'state' | 'observation' | 'misconception' | 'playbook';
 export type UnderstandingRef = { id: FactId; rev: Revision; accessEpoch: Tick };

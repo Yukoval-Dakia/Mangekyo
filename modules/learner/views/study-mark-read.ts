@@ -1,6 +1,7 @@
 import { factId, listFactIds, readable, type ReadTransaction } from '@mangekyo/kernel';
 
-import { readStudySource, studyMark, studyMarkType, studySentence, studySlice, type StudyMark, type StudyReaders } from './study-mark.ts';
+import { studyMark, studyMarkType, type StudyMark } from './study-mark-values.ts';
+import { readStudySource, studySentence, studySlice, type StudyReaders } from './study-mark.ts';
 
 /** 一处仍可读的出处。原句、题面与作答都在读取时从绑定版本取，不落进标词事实。 */
 export type StudyOccurrence = {

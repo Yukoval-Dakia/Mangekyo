@@ -5,7 +5,7 @@ import {
   type LiftPairAssembly,
 } from '../playbook-lift-runner.ts';
 import { reopenLiftPairs, selectCognitionPrior, type LiftEvidenceReader, type LiftForecastRow } from '../playbook-lift-runner.ts';
-import type { ExplicitPairInput } from '../../../../modules/learner/intervention-lift.ts';
+import type { ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
 

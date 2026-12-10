@@ -31,7 +31,7 @@ import { RequestError } from '../../../modules/capture/views/request.ts';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import { calcArtifactFactType } from '../../../modules/content/views/calc-artifact-binding.ts';
 import { planIntakeBankErasure } from '../../../modules/content/views/intake-answer-reference.ts';
-import { memorizeErasurePlan } from '../../../modules/learner/memorize-erasure.ts';
+import { memorizeErasurePlan } from '@mangekyo/module-learner/views/memorize-erasure';
 import { intakeIdFor, slotType, stableId, studioHost, studioLearner } from './identity.ts';
 import { completeTurnStreamState } from './stream-kit.ts';
 import { purgeTtsCache } from './tts-cache.ts';

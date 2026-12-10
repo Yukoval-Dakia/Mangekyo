@@ -21,9 +21,9 @@ import {
   filterOutCuriosityFacts,
   formatRealityLens,
   isCuriosityIsolated,
-  openQuestionType,
   selectCuriosityEcho,
-} from '../learner/curiosity-isolation.ts';
+} from '../learner/views/curiosity-isolation.ts';
+import { openQuestionType } from '../learner/views/open-question-values.ts';
 import openQuestionFact from '../learner/facts/open-question.ts';
 import manageOpenQuestionCmd from '../learner/commands/manage-open-question.ts';
 import {
@@ -32,7 +32,7 @@ import {
   createSoloFlightSession,
   deriveAutonomyReadiness,
   selectSelfCheckLensItems,
-} from '../learner/autonomy-fading.ts';
+} from '../learner/views/autonomy-fading.ts';
 import { buildStudioCritiquePrompt, runStudioCritiqueSkill } from '../../executors/teaching/skills/studio-critique-skill.ts';
 import { createStudioCritiqueRoutePack } from '../../runtime/host/knowledge/studio-critique-routes.ts';
 

@@ -8,7 +8,7 @@ import { studioHost } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { eraseOriginal } from '../../../../kernel/src/lifecycle.ts';
 import { openMemorize } from '../../classroom-workbook/memorize.ts';
-import { readDeckCards } from '../../../../modules/learner/memorize-read.ts';
+import { readDeckCards } from '@mangekyo/module-learner/views/memorize-read';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { openIntake } from '../../core/intake.ts';

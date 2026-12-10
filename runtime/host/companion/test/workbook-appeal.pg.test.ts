@@ -4,7 +4,7 @@ import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
 import { gatherWeaknessOverview } from '../../research/transparency.ts';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { projectBatchConceptMastery } from '../../../../modules/learner/knowledge-mastery.ts';
+import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../../core/record-flow.ts';

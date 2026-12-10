@@ -3,7 +3,7 @@
 // no weekly expiry. Lazy policy: only recompute when a reader follows it —
 // cadence ownership belongs to the flywheel.
 import { defineSlot } from '@mangekyo/kernel';
-import { liftType, playbookType, understandingStatusType } from '../playbook.ts';
+import { liftType, playbookType, understandingStatusType } from '../views/playbook.ts';
 
 export default defineSlot({
   type: understandingStatusType, key: (key: {playbookId: string}) => key.playbookId,

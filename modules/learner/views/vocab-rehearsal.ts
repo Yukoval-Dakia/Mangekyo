@@ -1,5 +1,6 @@
 import { factId, listFactIds, readable, stableId, type ReadContext, type ReadTransaction, type Revision } from '@mangekyo/kernel';
-import { materialText, sentenceWithWordAt, textMaterialType, vocabCue, vocabCuePurpose, vocabCueType } from './vocab-cue.ts';
+import { materialText, textMaterialType, vocabCue, vocabCuePurpose, vocabCueType } from './vocab-cue-values.ts';
+import { sentenceWithWordAt } from './vocab-cue.ts';
 
 export const vocabRehearsalType = 'learner.vocabRehearsal';
 export const completeVocabRehearsal = 'learner.completeVocabRehearsal';

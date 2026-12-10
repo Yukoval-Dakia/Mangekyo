@@ -1,6 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { wordAt } from '../vocab-cue.ts';
-import { markStudyText, openStudyMarkForWrite, readStudySource, studyMark, studyMarkId, studyMarkPurpose, studyMarkType, studySlice, StudyMarkUnavailable } from '../study-mark.ts';
+import { wordAt } from '../views/vocab-cue.ts';
+import { markStudyText, openStudyMarkForWrite, studyMark, studyMarkId, studyMarkPurpose, studyMarkType } from '../views/study-mark-values.ts';
+import { readStudySource, studySlice, StudyMarkUnavailable } from '../views/study-mark.ts';
 
 export default defineCommand({
   type: markStudyText,

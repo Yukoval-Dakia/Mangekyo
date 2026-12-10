@@ -1,8 +1,8 @@
-import { reviewRevision } from '../workbook-review-values.ts';
+import { reviewRevision } from '../views/workbook-review-values.ts';
 import { defineCommand, factId } from '@mangekyo/kernel';
-import { vocabCuePurpose } from '../vocab-cue.ts';
-import { vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../vocab-rehearsal.ts';
-import { studyMarkType } from '../study-mark.ts';
+import { vocabCuePurpose } from '../views/vocab-cue-values.ts';
+import { vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../views/vocab-rehearsal.ts';
+import { studyMarkType } from '../views/study-mark-values.ts';
 
 /** 个人复习推进：按 study-mark 出处校验来源仍可读，再写当日回看回执；不代表掌握。 */
 export default defineCommand({

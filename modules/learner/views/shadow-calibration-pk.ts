@@ -1,5 +1,5 @@
 import type { MasteryBeliefV2, ShadowCalibrationPkWire } from '@mangekyo/kernel';
-import type { CognitionOutput, retentionSlice } from './views/retention.ts';
+import type { CognitionOutput, retentionSlice } from './retention.ts';
 import { summarizeRetentionReplay } from './retention-replay.ts';
 
 export type RetentionReplaySummary = ReturnType<typeof summarizeRetentionReplay>;

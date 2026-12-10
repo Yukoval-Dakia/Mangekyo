@@ -9,7 +9,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import * as wb from '../../../modules/activity/workbook-assessment-values.ts';
 import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
-import { manifestEpochsMatch, projectFormalAssessmentFallback } from '../../../modules/learner/diagnosis-slice.ts';
+import { manifestEpochsMatch, projectFormalAssessmentFallback } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { stableId } from './identity.ts';
 import { grantsPurpose, manifestValidFor } from './read-support.ts';
 

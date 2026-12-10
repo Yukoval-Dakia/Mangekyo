@@ -4,7 +4,7 @@ import { derivationId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import * as skills from '../../../../executors/teaching/teaching-skills.ts';
 import { builtInStudyMethodTemplateById as t, instantiateStudyMethodPlan } from '@mangekyo/module-content/views/study-method-template';
-import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
+import { modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { loadTeachingCraft } from '../teach.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 

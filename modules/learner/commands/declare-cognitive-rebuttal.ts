@@ -4,7 +4,7 @@ import {
   cognitiveRebuttalStoragePurpose,
   cognitiveRebuttalType,
   declareCognitiveRebuttalCommand,
-} from '../cognitive-rebuttal-values.ts';
+} from '../views/cognitive-rebuttal-values.ts';
 
 export default defineCommand({
   type: declareCognitiveRebuttalCommand,

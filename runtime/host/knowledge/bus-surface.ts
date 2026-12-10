@@ -21,7 +21,7 @@ import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint,
 } from '../../../modules/content/views/knowledge-edge.ts';
 import type { QuestionConceptLink } from '../../../modules/content/views/knowledge-graph-overview.ts';
-import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';

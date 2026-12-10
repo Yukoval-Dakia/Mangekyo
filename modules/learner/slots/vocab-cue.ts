@@ -1,5 +1,5 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { textMaterialType, vocabCueSlotKey, vocabCueSlotType, vocabCueType } from '../vocab-cue.ts';
+import { textMaterialType, vocabCueSlotKey, vocabCueSlotType, vocabCueType } from '../views/vocab-cue-values.ts';
 
 /** 按材料版本键入；读取方在材料或任一词汇声明变化后重新收集。 */
 export default defineSlot({

@@ -3,7 +3,7 @@ import { eventKcOutcome, eventSourceKey, type KcOutcome } from './evidence-refs.
 import {
   independentRetentionEvidence, retentionBucketId,
   type reconcileRetention, type RetentionEstimate, type RetentionForecast, type RetentionObservation,
-} from './views/retention.ts';
+} from './retention.ts';
 
 type ReconciliationStatus = ReturnType<typeof reconcileRetention>['status'];
 type Score = { probability: number | null; expected?: 'correct' | 'incorrect' };

@@ -22,8 +22,8 @@ import {
   projectDiagnosisConceptHistory,
   projectDiagnosisMastery,
   projectDiagnosisRetention,
-} from '../../../modules/learner/diagnosis-slice.ts';
-import { extractConceptForecastSignals, projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
+} from '@mangekyo/module-learner/views/diagnosis-slice';
+import { extractConceptForecastSignals, projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import { purpose, teachingRead } from '../core/index.ts';
 import { createKnowledgeGraphAccess, openWorkbookQuestionSources } from '../knowledge/source-read.ts';

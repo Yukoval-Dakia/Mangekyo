@@ -3,7 +3,7 @@ import { integer, openWitness, record, text, witnessList } from '../views/memory
 import {
   applyLiftTransition, applyPlaybookLiftCommand, parseLiftVerdict, playbook, playbookType,
   playbookValidUntil, readPlaybookLift,
-} from '../playbook.ts';
+} from '../views/playbook.ts';
 
 export default defineCommand({
   type: applyPlaybookLiftCommand,

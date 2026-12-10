@@ -5,7 +5,7 @@ import {
   openQuestionType,
   parseManageOpenQuestionInput,
   parseOpenQuestion,
-} from '../curiosity-isolation.ts';
+} from '../views/open-question-values.ts';
 
 export default defineCommand({
   type: manageOpenQuestionCommand,

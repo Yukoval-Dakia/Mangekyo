@@ -2,7 +2,7 @@ import { type CanonicalEvidenceSliceV1, type EvidenceEventV1, type FactId, type 
 import {
   eventAttributedKcIds, eventHasScoredKcOutcome, eventIsOmitted, eventRefCandidates, parseEventRefKey,
   type SliceOmission,
-} from '../evidence-refs.ts';
+} from './evidence-refs.ts';
 import { adaptV1SliceToV2 } from './evidence-slice-v2.ts';
 import { buildFallbackCriterion, extractEventCoordinates, extractPriorBeliefMeta } from './mastery.ts';
 

@@ -13,7 +13,7 @@ import { formatPersonaPrompt } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity,
-} from '../../../modules/learner/playbook.ts';
+} from '@mangekyo/module-learner/views/playbook';
 import {
   buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
 } from '@mangekyo/module-learner/views/authoring-basis';

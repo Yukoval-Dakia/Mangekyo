@@ -9,7 +9,7 @@ import { workbookAttemptType, workbookGradingVersion } from '@mangekyo/module-ac
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { isModelCompetitionOutput, modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { prepareClassroomHandout } from '../classroom-prep.ts';

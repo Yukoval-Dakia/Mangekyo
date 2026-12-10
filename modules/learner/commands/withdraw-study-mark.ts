@@ -1,5 +1,6 @@
 import { defineCommand, readable, type FactWrite } from '@mangekyo/kernel';
-import { studyMark, studyMarkType, StudyMarkUnavailable, withdrawStudyMark, withdrawStudyMarkInput } from '../study-mark.ts';
+import { studyMark, studyMarkType, withdrawStudyMark, withdrawStudyMarkInput } from '../views/study-mark-values.ts';
+import { StudyMarkUnavailable } from '../views/study-mark.ts';
 
 export default defineCommand({
   type: withdrawStudyMark,

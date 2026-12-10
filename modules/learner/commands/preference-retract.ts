@@ -3,7 +3,7 @@ import {
   learnerPreferenceType,
   preferenceRetractInput,
   retractPreferenceCommand,
-} from '../preference-values.ts';
+} from '../views/preference-values.ts';
 
 export default defineCommand({
   type: retractPreferenceCommand,

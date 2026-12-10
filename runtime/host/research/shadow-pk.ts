@@ -1,5 +1,5 @@
 import { listWorkRows, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { summarizeRetentionReplay } from '../../../modules/learner/retention-replay.ts';
+import { summarizeRetentionReplay } from '@mangekyo/module-learner/views/retention-replay';
 import {
   evaluateShadowCalibrationPk,
   evaluateShadowCalibrationPkFromCases,
@@ -7,7 +7,7 @@ import {
   type RetentionReplaySummary,
   type ShadowCalibrationPkReport,
   type ShadowHardGates,
-} from '../../../modules/learner/shadow-calibration-pk.ts';
+} from '@mangekyo/module-learner/views/shadow-calibration-pk';
 import { isRecord, trySync } from './research-shared.ts';
 
 export type ShadowComparisonGet = (key: string) => Promise<{ readonly state: string; readonly value?: unknown }>;

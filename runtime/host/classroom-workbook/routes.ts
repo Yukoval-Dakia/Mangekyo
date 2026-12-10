@@ -40,9 +40,9 @@ import {
   applyAssetQuestionSolutions, parseAsset, questionPrompt, resolveQuestionSharedMaterials,
 } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '../../../modules/learner/diagnosis-slice.ts';
-import { projectBatchConceptMastery } from '../../../modules/learner/knowledge-mastery.ts';
-import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
+import { mapDisplayedQuestionNumbers, ulidCursorPattern } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import {
   buildUnifiedExposureLocks, finalizeQuestionSelection, recallSelectionCandidates, type QuestionSelectionPlan,
 } from '@mangekyo/module-learner/views/question-selection';

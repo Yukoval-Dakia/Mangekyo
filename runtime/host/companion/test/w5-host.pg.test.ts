@@ -9,7 +9,7 @@ import { requestWork } from '../../../../kernel/src/work/index.ts';
 import { factId, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import { presentationTool } from '../../../../executors/teaching/workspace-tools.ts';
 import { builtInStudyMethodTemplateById, instantiateStudyMethodPlan, parseStudyMethodPlanInstance, parseStudyMethodTemplate } from '@mangekyo/module-content/views/study-method-template';
-import { summarizeRetentionReplay } from '../../../../modules/learner/retention-replay.ts';
+import { summarizeRetentionReplay } from '@mangekyo/module-learner/views/retention-replay';
 import { listSatisfiedShadowComparisonKeys, readShadowCalibrationPkFromKeys } from '../../research/shadow-pk.ts';
 import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { calcOutputDigest, freezeCalcBindingsForMount } from '../../classroom-workbook/presentation-store.ts';

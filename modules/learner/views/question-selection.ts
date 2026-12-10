@@ -1,6 +1,6 @@
 import type { CanonicalEvidenceSliceV1, CriterionObservationV2, EvidenceEventV1, EvidenceEventV2 } from '@mangekyo/kernel';
 import { crisisScopeFromSnap, FLOW_FACT_TYPES, type FlowGraphSnapshot } from './record-flow.ts';
-import type { SliceOmission } from '../evidence-refs.ts';
+import type { SliceOmission } from './evidence-refs.ts';
 import {
   cognitiveRebuttal, cognitiveRebuttalType, eventAttributionStatus, formalItemCriteriaV2,
   projectCognitiveRebuttalsIntoEvents, type CognitiveRebuttalRecord,

@@ -19,16 +19,15 @@ import { todaySettings } from '../../../modules/activity/today-values.ts';
 import { readFrozenQuestionText, readSubmittedFeedback } from '../../../modules/activity/workbook-study-source.ts';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
-import { eraseVocabDeckPlan } from '../../../modules/learner/memorize-erasure.ts';
-import * as memRead from '../../../modules/learner/memorize-read.ts';
-import type { AnswerReader } from '../../../modules/learner/study-mark-read.ts';
+import { eraseVocabDeckPlan } from '@mangekyo/module-learner/views/memorize-erasure';
+import * as memRead from '@mangekyo/module-learner/views/memorize-read';
+import type { AnswerReader } from '@mangekyo/module-learner/views/study-mark-read';
 import {
   markStudyText,
   openStudyMarkForWrite,
-  StudyMarkUnavailable,
   withdrawStudyMark,
-  type StudyReaders,
-} from '../../../modules/learner/study-mark.ts';
+} from '@mangekyo/module-learner/views/study-mark-values';
+import { StudyMarkUnavailable, type StudyReaders } from '@mangekyo/module-learner/views/study-mark';
 import { arr, rec, str, ULID_RE } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';

@@ -36,14 +36,14 @@ import {
 import sourceGapCutDeriver from '../../../modules/content/derivers/source-gap-cut.ts';
 import { sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '../../../modules/content/workspace-slice.ts';
-import { cognitiveRebuttalType } from '../../../modules/learner/cognitive-rebuttal-values.ts';
-import { isCuriosityIsolated } from '../../../modules/learner/curiosity-isolation.ts';
-import { readVocabPracticeWords, type MemorizeCognitionDerive } from '../../../modules/learner/memorize-read.ts';
+import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { readVocabPracticeWords, type MemorizeCognitionDerive } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
-} from '../../../modules/learner/vocab-rehearsal.ts';
+} from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import { applyCampaignPhaseGate } from '@mangekyo/module-plan/views/campaign-arc';
 import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';

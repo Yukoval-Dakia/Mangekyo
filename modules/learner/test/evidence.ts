@@ -1,7 +1,7 @@
 import type { CriterionObservationV2, DerivationId, FactId, Revision, Tick } from '@mangekyo/kernel';
 import type { WireEvent, WireSlice } from '../../../executors/python-deriver/schema.ts';
 import type { RawFlowFact } from '../views/record-flow.ts';
-import type { RetentionReplayCases } from '../shadow-calibration-pk.ts';
+import type { RetentionReplayCases } from '../views/shadow-calibration-pk.ts';
 
 export const BASE_T = Date.parse('2026-06-01T00:00:00.000Z');
 export const atDay = (day: number) => new Date(BASE_T + day * 86_400_000).toISOString();

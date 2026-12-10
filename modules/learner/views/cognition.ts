@@ -5,4 +5,4 @@ export {
   refusalBoundary,
   selectUndoReview,
   type RefusalBoundary,
-} from '../belief-primitives.ts';
+} from './belief-primitives.ts';

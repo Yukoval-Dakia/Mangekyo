@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { guardedPath } from '../deletion-watermark';
-import { vocabRehearsalId } from '../../../../modules/learner/vocab-rehearsal.ts';
-import { studyKey, studyMark, studySentence } from '../../../../modules/learner/study-mark.ts';
+import { vocabRehearsalId } from '../../../../modules/learner/views/vocab-rehearsal.ts';
+import { studyKey, studyMark } from '../../../../modules/learner/views/study-mark-values.ts';
+import { studySentence } from '../../../../modules/learner/views/study-mark.ts';
 import { answerLabel, sourceLabel } from './answer-label';
 
 it('P0-1/P1-2/D2: 水印守卫覆盖 memorize 写入口，回执键含修订号，归并与高亮按每处偏移', () => {

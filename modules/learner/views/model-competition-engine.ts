@@ -4,7 +4,7 @@ import {
   type DbTransaction, type DerivationId, type EvidenceFactRefV2, type FactId, type Manifest,
   type ManifestInput, type ModelCompetitionOutputV1, type Revision, type Tick,
 } from '@mangekyo/kernel';
-import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '../model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from './model-competition.ts';
 
 export { modelCompetitionDeriver, modelCompetitionType };
 export const MODEL_COMPETITION_LN3 = Math.log(3);

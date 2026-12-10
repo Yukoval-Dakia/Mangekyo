@@ -1,6 +1,6 @@
 import { defineCommand, derivationId, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { integer, openWitness, record, text } from '../views/memory-evidence.ts';
-import { openReflection, playbook, playbookType, readPlaybookLift, retirePlaybookCommand, verifiedStatus } from '../playbook.ts';
+import { openReflection, playbook, playbookType, readPlaybookLift, retirePlaybookCommand, verifiedStatus } from '../views/playbook.ts';
 
 // 「教研团经验本」一键删除。撤回本身是命令、保留历史；destructive 标记让
 // AI 发起的删除自动降为提案等本人确认，本人发起则立即生效于下一轮召回。

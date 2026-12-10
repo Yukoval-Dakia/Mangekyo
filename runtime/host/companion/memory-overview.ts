@@ -25,15 +25,15 @@ import {
 } from '@mangekyo/module-companion/views/understanding';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
-import type { CalibrationSummary } from '../../../modules/learner/knowledge-mastery.ts';
-import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '../../../modules/learner/mastery-mirror.ts';
+import type { CalibrationSummary } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness } from '@mangekyo/module-learner/views/mastery-mirror';
 import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import {
   projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
-} from '../../../modules/learner/weakness-error-summary.ts';
+} from '@mangekyo/module-learner/views/weakness-error-summary';
 import {
   computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge,
 } from '../../../modules/plan/fire-credit.ts';
