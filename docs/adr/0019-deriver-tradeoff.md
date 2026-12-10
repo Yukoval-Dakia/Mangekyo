@@ -1,8 +1,8 @@
 # ADR-0019：推导器取舍——稳定状态物化，请求形状读时投影
 
-2026-12-09｜草案（Proposed，待 Owner 拍板）｜关联 `MAN-177`
+2026-12-09｜**已接受（Accepted，选 C：按领域分区，默认读时）**｜2026-12-10 生效｜关联 `MAN-177`、`MAN-174`
 
-> 本 ADR 只做取舍与第一批清单，不改代码、不改门禁、不改 `AGENTS.md`。未拍板前，不得据本文新增槽位、改内核传播或迁移读路径。
+> 本 ADR 只做取舍与第一批清单，不改代码、不改门禁、不改 `AGENTS.md`。接受后仍不得据本文直接新增槽位：A 的稳定子集（A2 `learner.conceptMastery`）必须先完成第一批第 1 项的 p50/p95 测量；C 的读时投影与死声明清理可直接按小 PR 落地。
 >
 > **2026-12-10 数字勘误（结论不变，仍待 Owner 拍板）**：原表的「11 推导器 / 18 槽位」用非泛型正则计数，漏掉了 `defineDeriver<...>(` 与 `defineSlot<...>(`；按 `defineDeriver[<(]` / `defineSlot[<(]` 重测为 **15 推导器 / 19 槽位**。同一原因，`defineFact<...>(` 也漏计 3 个，事实数为 **73**（原 70）；`defineCommand` 无泛型写法，当前 main 为 **140**（原 137，含 `MAN-189` 新增命令）。本勘误只修正计数并补一张槽位读者/写者矩阵，不改变 A/B/C 取舍与「待 Owner 拍板」状态。
 
@@ -165,7 +165,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 | A1 `plan.today` | 修 gather：把 `loadRecordFlowSnapshot`、`allAssessments`、C5、检索、Python 认知全部改为 `ctx.read`；用 `range` 记录候选集合 watermark；把 `now`/`mode`/`duration` 编进 key；补 `todayFactTypes` 全部 triggers；host 改为读槽位 | 同一分钟、同一模式下命中可复用；可被 today / exam-taper / pocket / commute 共享 | 请求上下文每分钟变化 → key 爆炸或旧值错误；候选事实每次写入都要传播；`plan.today` 触发面从 3 类扩到 10+ 类，写入路径每次都要 catalog/失效；收益上限只有 1 毫秒级 |
 | A2 `learner.conceptMastery` | 新增按 concept 的槽位，从 `predict.forecast` + 选定作答证据派生；`present(value, at)` 在读取时算保持率；triggers 覆盖 attempt/correction/posttest | 可能消除 `readConceptAttemptEvidence` 的 256+256 次点查；graph/memory 直接 range 读 | 每次作答写触发该概念及前置概念的失效；需要完整的 purpose/access/证据 manifest；错误传播会放大到图谱 |
 | A3 `companion.memoryBrief` | 按 learner 物化 claim/assertion 当前态 | 省掉 overview 的 50×3 点查 | key 只能到 learner；但 recall 依赖 intent/query/scope，仍要读时装配；收益有限 |
-| A4 `content.sourceGapCut` / `learner.vocabCue` | 用既有 `createSettledDerivation`（`kernel/src/derivations/settled-value.ts:49`）把 lazy 槽位真正读通，替代 host 直接 `derive` | 材料跨天复用时省重复 derive；已有槽位与 key，不需要新表 | 每次读取仍需 `revalidateManifest`；材料/词汇变更时按既有 triggers 失效 |
+| A4 `content.sourceGapCut`（**仅此一项**） | 用既有 `createSettledDerivation`（`kernel/src/derivations/settled-value.ts:49`）把 lazy 槽位真正读通，替代 host 直接 `derive` | 材料跨天复用时省重复 derive；已有槽位与 key，不需要新表 | 每次读取仍需 `revalidateManifest`；材料变更时按既有 triggers 失效 |
 | A5 C5 上下文 | 按 surface/query/privacy 物化 | 省 160 行装配 | surface/query/privacy 都是请求形状，key 不可稳定；不可行 |
 
 ### 预期收益与代价
@@ -214,7 +214,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 | 概念级掌握证据 | 无槽位，`learner.cognition` 是幽灵读取 | **候选 A2，先测量**；若 graph/memory p95 被证据扫描主导，再新增 `learner.conceptMastery` | 满足稳定 key、可记录、昂贵、证据责任四条；但需新 ADR/迁移评审 |
 | Companion 记忆概览/recall | 读时装配，N+1 | **读时投影**；批量化 fact open，保持 0 槽位 | intent/query/scope 是请求形状；claim 数量小；物化收益低 |
 | 正式评估/抽题/校验/抽取 | 已有槽位 | **保持物化** | 稳定 key、昂贵、证据责任明确；是内核传播机制的正当用武之地 |
-| `content.sourceGapCut` / `learner.vocabCue` | 有 lazy 槽位，host 直接 derive | **用 `createSettledDerivation` 读通**（A4） | key 稳定、材料跨天复用；不需要新表 |
+| `content.sourceGapCut`（`learner.vocabCue` 不在此列） | 有 lazy 槽位，host 直接 derive；`learner.vocabCue` 已正常读槽 | **用 `createSettledDerivation` 读通**（A4） | key 稳定、材料跨天复用；不需要新表 |
 | C5 上下文 | 每次装配 | **读时投影**；按请求 memo | surface/query/privacy 不可稳定 |
 
 ### 与 `ARCHITECTURE.md` 的一致性
@@ -230,7 +230,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 
 代价与约束：
 
-- **一次性清理**：删除 `plan.today` 槽位；处理 `learner.cognition` 幽灵读取（补生产者或删分支）；把 `sourceGapCut`/`vocabCue` 用既有 `createSettledDerivation` 读通。预计 < 200 行，需独立小 PR。
+- **一次性清理**：删除 `plan.today` 槽位；处理 `learner.cognition` 幽灵读取（补生产者或删分支）；把 `sourceGapCut` 用既有 `createSettledDerivation` 读通。预计 < 200 行，需独立小 PR。
 - **读路径改造**：`loadAuthorizedRecordFlowSnapshot` 改批量复验或按需复验；`readMemoryOverview`/`readGlassBoxOverview` 批量化 fact open；`readMasterySnapshot` 去掉 M1 的双重 `readConceptAttemptEvidence`。这些是真正的延迟收益来源。
 - **测量门槛**：没有生产 p50/p95 之前，不批准 A2 新槽位。先用第一批第 1 项建立基线。
 - **不承诺**：`planToday` 的复杂度已由 `MAN-167` 从 234 拆到 13；本 ADR 不再把“计划复杂度”作为物化理由。计划侧剩下的是宿主重复执行（P1–P4），由第一批第 2 项处理。
@@ -249,5 +249,23 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 
 - **正面**：给出可执行的准入规则，避免“为了用推导器而造槽位”；把注意力从“给计划造槽位”移到真正贵的读路径 N+1；计划的 234 cc 已由 `MAN-167` 拆解，不再是本 ADR 的论据。不新增门禁、不新增表、不破坏现有 §5 原语。
 - **负面/风险**：读时结果不可回放；必须在纯函数内保持确定性（只经 `present(value, at)` 读时间）。如果未来需要跨设备/离线共享“同一份计划生效值”，需要重新评估 A1。
-- **未决**：生产 p50/p95 尚未测量；A2 `learner.conceptMastery` 是否值得新建，取决于第一批第 1 项的基线。`AGENTS.md` 仍写“13 份现行 ADR”，但当前 `docs/adr/` 已含 0018/0020，本 ADR 生效后应为 16 份；按本任务约束本次不改 `AGENTS.md`，留给后续维护同步。
-- **状态**：ADR 待 Owner 拍板；未拍板前不实施任何代码、门禁或 `AGENTS.md` 变更。
+- **未决**：生产 p50/p95 尚未测量；A2 `learner.conceptMastery` 是否值得新建，取决于第一批第 1 项的基线。`AGENTS.md` 的 ADR 计数已由文档对齐批次统一为 28 份（2026-12-10），不再由本 ADR 维护。
+- **状态**：2026-12-10 已接受，选 C；A2 仍受“先测量”门槛约束。
+
+## 2026-12-10 裁决记录与勘误
+
+Owner 授权主协调按“架构优先、不惧风险”直接裁决，不再逐项选择题；本节记录生效口径与复审修正。
+
+### 裁决
+
+- **选 C（按领域分区，默认读时，稳定子集才物化）**，ADR 状态由 Proposed 改为 Accepted。
+- **立即执行（不改内核、不加槽位）**：第一批第 1–5 项按小 PR 顺序落地；`plan.today` 槽位优先删除，保留 `planToday` 纯函数与 deriver 测试；`learner.cognition` 先核历史存量，再删四处读取分支并改用 `predict.forecast`。
+- **需要单独批准**：C5 B0–B9 同回合单装配与契约重签，按 ADR-0024 R3 单独走；本 ADR 不覆盖。
+- **暂不批准**：A2 `learner.conceptMastery` 与新槽位，须先有 `/api/today`、`/api/memory/overview`、`/api/knowledge/graph`、伴学回合的 SQL 次数与 p50/p95 实测。
+
+### 勘误（复审证据）
+
+- **A4 仅适用 `content.sourceGapCut`**：`learner.vocab_cue` 已有 `readSlotStatus` + `readEffectiveDerivation`（`runtime/host/classroom-workbook/library.ts:77-93`）并经 `createSettledDerivation` 落值，属正常槽位；原文把两者并列是误记。
+- **四个死槽位结论维持**：`capture.extraction`（deriver 随模块加载但无生产触发，OCR 另有 worker 路径）、`overlay.question_meta`（草稿读 fact，不读槽位）、`content.sourceGapCut` 与 `plan.today`（宿主在 Today 直接 `derive()`，槽位零读写）。
+- **`planToday` 复杂度不再是物化理由**：`cc=234` 是旧基线，当前 `cc=13`（`modules/plan/views/today.ts`）；计划侧的重复在宿主编排（`/api/today` 两次 `planToday`、`exam-taper` 再跑完整 today），按第一批第 2 项处理。
+- **宿主变薄基线**：ADR-0031 的 `39,763 → 39,601` 为历史基线；`#527` 合并前后同口径为 `40,068 → 39,669`（−399L），层违规 8→0。
