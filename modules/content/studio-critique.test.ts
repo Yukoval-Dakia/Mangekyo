@@ -34,7 +34,6 @@ import {
   selectSelfCheckLensItems,
 } from '../learner/views/autonomy-fading.ts';
 import { buildStudioCritiquePrompt, runStudioCritiqueSkill } from '../../executors/teaching/skills/studio-critique-skill.ts';
-import { createStudioCritiqueRoutePack } from '../../runtime/host/knowledge/studio-critique-routes.ts';
 
 const T0 = '2026-11-01T10:00:00.000Z';
 const T1 = '2026-11-15T10:00:00.000Z';
@@ -150,6 +149,5 @@ describe('MAN-20 Studio Critique + Curiosity Wilderness + Autonomy Fading', () =
       },
     );
     expect(out.annotations).toHaveLength(1);
-    expect(typeof createStudioCritiqueRoutePack).toBe('function');
   });
 });

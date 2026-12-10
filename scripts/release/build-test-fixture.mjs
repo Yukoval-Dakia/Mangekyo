@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateReleaseKeyPair } from '../../ops/release-updater/bundle.ts';
 import { buildBundle } from './build-bundle.mjs';
+import { kernelMigrationCount } from './migration-count.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name, fallback) => { const index = args.indexOf(name); return index < 0 ? fallback : args[index + 1]; };
@@ -47,16 +48,7 @@ await removeAppleDouble(sourceCopy);
 // cannot resolve workspace deps from this dependency-free copy, so pin the current schema bound explicitly.
 // The source of truth is the migration array: count inline async migrations plus one-line migrate* entries.
 const schemaSource = await fs.readFile(path.join(sourceCopy, 'kernel/src/schema.ts'), 'utf8');
-const arrayStart = schemaSource.indexOf('const migrations = [');
-const arrayEnd = schemaSource.indexOf('\n] as const;', arrayStart);
-if (arrayStart < 0 || arrayEnd < 0) throw new Error('cannot locate kernel migration array');
-const migrationBody = schemaSource.slice(arrayStart, arrayEnd);
-const migrationCount = migrationBody.split('\n').reduce((count, line) => {
-  const trimmed = line.trim();
-  if (trimmed.startsWith('async (')) return count + 1;
-  if (/^migrate[A-Za-z0-9_]+,?$/.test(trimmed)) return count + 1;
-  return count;
-}, 0);
+const migrationCount = kernelMigrationCount(schemaSource);
 const metaFile = path.join(sourceCopy, 'release-meta.json');
 const meta = JSON.parse(await fs.readFile(metaFile, 'utf8'));
 if (!migrationCount) throw new Error('cannot infer migration count from kernel/src/schema.ts');

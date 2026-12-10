@@ -1,22 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { testDatabaseUrl, withLearnerDatabase } from '../test/learner-database.ts';
-import { createCommandHandler } from './commands/handle.ts';
-import { FactReadDeniedError } from './commands/reads.ts';
-import { applyFactWrites } from './commands/writes.ts';
-import { commandId, factId, type Revision, type Tick } from './declarations/ids.ts';
-import type { Json } from './declarations/types.ts';
+import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
+import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
+import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
+import { commandId, factId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
+import type { Json } from '../../../../kernel/src/declarations/types.ts';
 import {
   blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, openDurableJobs,
   patchEffectResult, recordCompletedEffect, upsertCompletedEffect,
-} from './host-api.ts';
-import { requestWork } from './work/index.ts';
-import { manageMemoryAssertionCommand, memoryAssertionType } from '../../modules/companion/views/memory-assertion.ts';
-import { externalSelectionFactId } from '../../modules/capture/views/external-selection.ts';
-import { createStudioCommandHooks } from '../../runtime/host/core/command-hooks.ts';
-import { openStudioExternalSourceHost } from '../../runtime/host/core/external-source-host.ts';
-import { researchSettingsId, stableId, studioLearner } from '../../runtime/host/core/identity.ts';
-import { openOnboarding } from '../../runtime/host/core/onboarding.ts';
-import { loadStudioTestModules } from '../../runtime/host/companion/test/modules.ts';
+} from '../../../../kernel/src/host-api.ts';
+import { requestWork } from '../../../../kernel/src/work/index.ts';
+import { manageMemoryAssertionCommand, memoryAssertionType } from '../../../../modules/companion/views/memory-assertion.ts';
+import { externalSelectionFactId } from '../../../../modules/capture/views/external-selection.ts';
+import { createStudioCommandHooks } from '../command-hooks.ts';
+import { openStudioExternalSourceHost } from '../external-source-host.ts';
+import { researchSettingsId, stableId, studioLearner } from '../identity.ts';
+import { openOnboarding } from '../onboarding.ts';
+import { loadStudioTestModules } from '../../companion/test/modules.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
 

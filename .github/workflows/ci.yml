@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main, "feat/**"]
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -117,3 +120,19 @@ jobs:
       - *install
       - name: Check the packed package in an isolated consumer
         run: pnpm test:boundary
+
+  acceptance:
+    name: v0.15 acceptance (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - name: Install Playwright and Chromium
+        run: npx --yes playwright@1.65.2 install --with-deps chromium
+      - name: Run v0.15 journeys and red-team gates
+        env:
+          MANGEKYO_ACCEPTANCE_BROWSER: '1'
+        run: pnpm verify:acceptance

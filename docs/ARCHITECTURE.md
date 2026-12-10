@@ -223,7 +223,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   - `runtime/*`：**全部子包合并总计**受 `lineBudgets.runtimeTotal` 统一封顶（消除拆子包绕过漏洞）。
   - `packages/contracts/`：≤ 4,000 行（零外部依赖）；`packages/presentation-runtime/`：≤ 2,000 行（零外部第三方依赖，仅可依赖 `@mangekyo/contracts`）。
   - `surfaces/shared/`：≤ 2,000 行；`surfaces/web/`（含 TS/JS 与 CSS）：受 `lineBudgets.surfacesWeb` 统一封顶（单文件 ≤ 1,650 行）。
-  - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比并告警 `surfaces/web` 交互测试不足，不再用机械上限抑制有效行为测试。
+  - 跨语言测试健康度：由 `pnpm check:test-budget`（`test-health-report` 模式）按层统计 TS/JS 与 Python 非空测试占比；`modules`/`surfaces/web` 设诚实下限（见 [ADR-0029](adr/0029-test-architecture-gates.md)），warning 与下限不足均为非零失败，不再用机械上限抑制有效行为测试。
 - **`lineTargets` 已废弃（ADR-0020 D3 选项 B / ADR-0023）**：`scripts/ratchet-baselines.json` 的 `lineTargets`（`12,000` / `6,000` / `35,000`）无依据、**没有任何脚本读取**，不参与 `check:structure`、`ratchet:down` 或 CI；已决定删除，由 R1 工具从基线文件删键。文档、PR 说明与验收**不得**再把这三个数当成目标、承诺或门禁；行数的唯一执行门禁是 `lineBudgets`（Shrink-Only）+ 单文件上限。
 - **复杂度信号仅手动参照**：`pnpm lint:complexity`（Biome cognitive complexity，告警后仍退出 0）与 `node scripts/hotspot-report.mjs`（own McCabe + 30 天变更）**不接 CI、不进 `release:prepare`、不构成门禁或验收**；只用于重构排序，基线快照见 `docs/planning/2026-12-09-complexity-baseline.md`。
 - **12 项语义防作弊棘轮（前 11 项目标清零至 `0`；`moduleRootFiles` 为 v0.18.0 前聚合 `≤100`、发布后愿景 `0`；`hostDeepInternalImports`、`runtimeHostLayerViolations`、`moduleRootFiles` 仍有存量债务，见 6.1.1 账本，按票分期偿还，禁止写成已清零）**：
@@ -234,11 +234,13 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   5. `modulePortsBags`：模块内引入 `*Ports` / `*Deps` 多回调 DI 袋。
   6. `studioServiceLocatorCalls`：`runtime/*` 内的全局服务定位器调用。
   7. `overlongCodeLines`：全层生产代码（含 `surfaces/web`）超过 220 字符的水平压缩代码行（AST 排除注释与单段长提示词字面量）。
-  8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同 rank 跨层互导；相对路径与 `@mangekyo/runtime-host/<layer>/*` 自包子路径均解析回 `runtime/host/` 内部文件后按同一 rank 规则判定，外部 `@mangekyo/runtime-*` 包不误伤。测试、fixture 与生成物显式豁免（`isSourceFile` 仅审计生产源文件）：`runtime/host/**/test/**` 现有数十处跨层 import 属测试场景搭建（MAN-183 摸底 44 处），不计入本棘轮，也不另设测试层基线；若未来要纳入须新增独立 Shrink-Only 棘轮。
+  8. `runtimeHostLayerViolations`：`runtime/host/{core,knowledge,research,classroom-workbook,companion}` 内部违反 `core → knowledge → research / classroom-workbook → companion` 拓扑的反向或同 rank 跨层互导；相对路径与 `@mangekyo/runtime-host/<layer>/*` 自包子路径均解析回 `runtime/host/` 内部文件后按同一 rank 规则判定，外部 `@mangekyo/runtime-*` 包不误伤。测试、fixture 与生成物对该生产棘轮显式豁免（`isSourceFile` 仅审计生产源文件）：`runtime/host/**/test/**` 的跨层 import 属测试场景搭建，不计入本棘轮；跨层测试依赖改由独立零容忍 `testLayerInversions` 门禁审计（见 [ADR-0029](adr/0029-test-architecture-gates.md)），不在本棘轮计分。
   9. `moduleRootSubpathExports`：`modules/*/package.json` 暴露在五构件（`./facts/*`、`./commands/*`、`./slots/*`、`./derivers/*`、`./views/*`、`./blocks/*`）及包根 `.` 之外的非规范 subpath 导出。
   10. `webRawFetchCalls`：`surfaces/web/src/` 中绕过唯一传输层 `surfaces/web/src/api.ts` 的散落裸 `fetch()` 调用。
   11. `hostDeepInternalImports`：`runtime/host/` 生产 `.ts` 中以相对路径深引 `modules/`、`executors/`、`kernel/` 内部文件的 import/export（含 type-only；分 `modules`、`executors`、`kernel` 三个独立 Shrink-Only 子计数，合法宿主引用面与分期目标见 [ADR-0018](adr/0018-host-deep-import-boundary.md)）。
   12. `moduleRootFiles`：`modules/*` 根级（深度 1）仍停留在五构件目录之外的生产源文件数，按模块独立 Shrink-Only；排除包入口（`module.ts`/`index.*` 及 `package.json` `exports["."]` 目标）、测试、fixtures 与生成物。聚合目标：**v0.18.0 前 ≤100**（`check:structure` 输出的 `rootFiles=` 之和，`MAN-174` P4），**发布后愿景 0**（`MAN-176`）；即时强制仍是逐模块 Shrink-Only，**禁止**写成「目标 6」或宣称已达标。
+
+**独立零容忍测试层门禁（不属于上述 12 项 Shrink-Only 棘轮，无 baseline）**：`testLayerInversions` 审计仓库内测试/fixture 文件的静态与字面量动态导入，允许向下依赖真实实现（`kernel ← executors ← modules ← runtime ← surfaces`），禁止 `kernel -> modules`、`kernel -> runtime`、`modules -> runtime`、`shared -> modules`；目标命中 `tests?/__tests__/fixtures/samples` 或 `.test/.spec/.contract` 的辅助文件视为测试脚手架白名单。违规直接失败，靠测试归位/拆分修复，见 [ADR-0029](adr/0029-test-architecture-gates.md)。`scripts/acceptance/**` 的 v0.15 journey/red-team 套件为可选 nightly 车道，不进入普通 PR 门禁；kernel 迁移由 `schema-migrations.pg.test.ts` 守卫 v1→latest schema 等价与版本连续。
 
 #### 6.1.1 未清零债务账本（禁止宣称已清零）
 
