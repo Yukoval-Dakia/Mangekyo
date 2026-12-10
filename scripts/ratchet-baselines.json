@@ -76,16 +76,16 @@
       "activity": 0,
       "capture": 0,
       "companion": 0,
-      "content": 12,
+      "content": 0,
       "learner": 0,
-      "plan": 1
+      "plan": 0
     },
     "webRawFetchCalls": 0,
     "webAltTransportCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 74,
+      "modules": 29,
       "executors": 0,
-      "kernel": 35
+      "kernel": 4
     }
   }
 }
