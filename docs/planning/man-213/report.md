@@ -27,8 +27,8 @@
 
 | 项 | ID | 来源 | 能打开吗 | 受第 3 题影响 | 归因字段 |
 | --- | --- | --- | --- | --- | --- |
-| 旧项（计划器选入明日） | `captured-review:<material>@2`；`open {kind:'material',id:<material>,rev:2}`；3 分钟 | `capturedPaperPlanning` 从 intake rev 2 的核验判错生成（[today-values.ts:198](../../../modules/activity/views/today-values.ts)） | **不能**。唯一明日入口只接受 `activity`/`pack` 且 ≤3 分钟（[tomorrow-warmup.ts:30](../../../modules/plan/views/tomorrow-warmup.ts)、`:59`） | 是：更正后核验为 correct，候选消失 | 自身 reason 可读；**替换原因不存在** |
-| 对照项（与本题无关） | `<paperId>@1`，`open {kind:'activity',id:<paperId>,rev:1}`，3 分钟 | 由该卡另建的单题练习卷（control） | 是，`/today` 显示“明早 3 分钟开场” | 否：更正前后完全一样 | 无“因为…”字段 |
+| 旧项（计划器选入明日） | `captured-review:558D6DEC11309054DE38A438CE@2`；`open {kind:'material',id:558D6DEC11309054DE38A438CE,rev:2}`；3 分钟 | `capturedPaperPlanning` 从 intake rev 2 的核验判错生成（[today-values.ts:198](../../../modules/activity/views/today-values.ts)） | **不能**。唯一明日入口只接受 `activity`/`pack` 且 ≤3 分钟（[tomorrow-warmup.ts:30](../../../modules/plan/views/tomorrow-warmup.ts)、`:59`） | 是：更正后核验为 correct，候选消失 | 自身 reason 可读；**替换原因不存在** |
+| 对照项（与本题无关） | `2782873A51095D78768FD0D4E4@1`，`open {kind:'activity',id:2782873A51095D78768FD0D4E4,rev:1}`，3 分钟 | 由该卡另建的单题练习卷（control） | 是，`/today` 显示“明早 3 分钟开场” | 否：更正前后完全一样 | 无“因为…”字段 |
 
 计划器层面已把旧项选进明日 `items`（用同一候选对象调用 `planToday`，返回 `[captured-review:…]`），但 `planTomorrowWarmup` 把它丢掉并返回 `empty`；把同一对象的 `open.kind` 改成 `activity` 就返回 `suggested`。所以缺的不是“候选”，是**能展示 material 类候选的明日界面**。
 
@@ -38,8 +38,8 @@ host 以 `MANGEKYO_PROCESS=web` 起在隔离 schema 上，SPA 由 host 自己提
 
 | 页面 | 更正前 | 更正后 | 对照（单题卷） |
 | --- | --- | --- | --- |
-| `/materials/saved/<id>` | “黑笔作答 D / 按识别原答 · 核验错误” | 保存后“黑笔作答 B / 本人已更正 · 核验正确”；刷新并展开后仍为 B | — |
-| `/today` | 有“回练《man213-dom》的 1 道核验错题 / 第 3 题核验判错。/ 打开原件”；**无**“明早 3 分钟开场” | 该回练消失；**仍无**“明早 3 分钟开场” | 出现“明早 3 分钟开场 / man213-dom（错题复盘）/ 约 3 分钟” |
+| `/materials/saved/F54EA1DFDD405B51911926B1C1` | “黑笔作答 D / 按识别原答 · 核验错误” | 保存后“黑笔作答 B / 本人已更正 · 核验正确”；刷新并展开后仍为 B | — |
+| `/today`（同一学习者） | 有“回练《man213-dom》的 1 道核验错题 / 第 3 题核验判错。/ 打开原件”；**无**“明早 3 分钟开场” | 该回练消失；**仍无**“明早 3 分钟开场” | 出现“明早 3 分钟开场 / man213-dom（错题复盘）/ 约 3 分钟”；试卷 `49E2551F37886B9C3E1643E92B@1` |
 
 DOM 文本与截图在 [evidence/dom](evidence/dom/)。没有“明天的安排”页面可驱动，也没有替换说明可读；这不是快照缺失，是界面缺失（[TodayTasks.tsx:397](../../../surfaces/web/src/today-v2/TodayTasks.tsx) 只有 3 分钟热身卡）。
 
