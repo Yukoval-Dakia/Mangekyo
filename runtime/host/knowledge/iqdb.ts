@@ -23,40 +23,40 @@ import {
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
-import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/views/exam-spec.ts';
+import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
 } from '../../../modules/content/intake-question-graph.ts';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
   bindQuestionExecution, independentQuestionExecutions, matchesQuestionExecution, verificationSteps,
-} from '../../../modules/content/views/question-effects.ts';
-import { readQuestionPartMaterial } from '../../../modules/content/views/question-part-material.ts';
+} from '@mangekyo/module-content/views/question-effects';
+import { readQuestionPartMaterial } from '@mangekyo/module-content/views/question-part-material';
 import {
   backgroundSummary, buildQuestionStructure, groupQuestionBank, partOrderFromScope,
   type QuestionStructure, type StructureBankRow,
-} from '../../../modules/content/views/question-structure.ts';
+} from '@mangekyo/module-content/views/question-structure';
 import {
   gather as gatherQuestionVerification, projectQuestionBlocks, questionVerificationEffectResult,
   questionVerificationKey, questionVerificationType, settle as settleQuestionVerification,
   type QuestionVerificationEffectReceipt,
 } from '../../../modules/content/question-verification.ts';
-import { verifyVerbatimGrounding } from '../../../modules/content/views/reading-preflight.ts';
-import { foldArchetypeClusters } from '../../../modules/content/views/archetype-folding.ts';
+import { verifyVerbatimGrounding } from '@mangekyo/module-content/views/reading-preflight';
+import { foldArchetypeClusters } from '@mangekyo/module-content/views/archetype-folding';
 import {
   assetType, freezeQuestionAssessment, parseAsset, publicQuestionBlocks, questionPrompt, questionSolutionFields,
   resolveQuestionSharedMaterials, type QuestionAsset,
-} from '../../../modules/content/views/asset-contract.ts';
-import { resolveKnowledgeEntity, type ResolvableEntityInput } from '../../../modules/content/views/entity-resolver.ts';
+} from '@mangekyo/module-content/views/asset-contract';
+import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver';
 import {
   intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand,
-} from '../../../modules/content/views/intake-question-bank.ts';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '../../../modules/content/views/knowledge-edge.ts';
+} from '@mangekyo/module-content/views/intake-question-bank';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   classifySetQuestionTeachingError, parseQuestionMetaDraft, parseQuestionVerificationKey,
   parseSetQuestionTeachingInput, questionMetaDraftId, readQuestionState,
-} from '../../../modules/content/views/question-state.ts';
-import { findUnexposedVariantInPool } from '../../../modules/content/views/variant-pool.ts';
+} from '@mangekyo/module-content/views/question-state';
+import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import {
   assignSelectionEventNovelty, buildSelectionEvidenceSlice, buildUnifiedExposureLocks, finalizeQuestionSelection,
   recallSelectionCandidates, sanitizeSelectionPlan,

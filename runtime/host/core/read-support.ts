@@ -4,6 +4,8 @@ export type FactReader = { fact(id: k.FactId, options: k.FactReadOptions): Promi
 
 export const grantsPurpose = (purposes: readonly string[], use: string) => purposes.includes(use) || purposes.includes('all');
 
+export const purposeAllows = grantsPurpose;
+
 export const factReader = (tx: k.ReadTransaction, use: string, maySend?: (fact: k.FactSnapshot) => boolean): FactReader =>
   maySend ? k.createAuthorizedFactReader(tx, use, maySend) : k.createCommandReadContext(tx, use);
 

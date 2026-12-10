@@ -10,11 +10,11 @@ import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } 
 import { forecastType, reconciliationType } from '@mangekyo/module-learner/views/retention';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';
-import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { whenAvailable } from './research-sources.ts';
-import { readRadarTodo } from './research-understanding.ts';
-import { retentionHistoryValid } from './retention.ts';
-import { workspaceQuery } from '../knowledge/workspace-read.ts';
+import type { WorkspaceSourceRecipient } from './source-read.ts';
+import { whenAvailable } from './research-settings.ts';
+import { readRadarTodo } from './understanding-read.ts';
+import { retentionHistoryValid } from './retention-history.ts';
+import { workspaceQuery } from './workspace-read.ts';
 
 export type { Access, RadarSlot, RetentionBasis };
 export const {

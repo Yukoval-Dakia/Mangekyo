@@ -22,7 +22,7 @@ import modelCompetitionDeriverImpl, {
 import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import modelCompetitionSlot from '../../../modules/learner/slots/model-competition.ts';
-import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../classroom-workbook/workbook.ts';
+import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../knowledge/workbook-pre-submit.ts';
 import { stableId, studioHost, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';

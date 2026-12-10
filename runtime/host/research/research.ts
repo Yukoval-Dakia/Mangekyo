@@ -54,17 +54,20 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
-import { readMissedPosttest, readRetentionRadar } from './learner-radar.ts';
+import { readMissedPosttest, readRetentionRadar } from '../knowledge/learner-radar.ts';
+import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { factExists, listLiveFacts, purposeAllows } from './research-shared.ts';
 import {
-  activeRetentionReview, currentResearchSettings as settings, initialResearchSettings, readWorksheet, readWorksheetById,
-  researchReader, retentionReviewAnchor, retentionReviewPermissionId, reviewAccess, reviewMaterialAvailable,
-  settingsId, whenAvailable, workbookSource, worksheetPublication,
+  activeRetentionReview, readWorksheet, readWorksheetById, retentionReviewAnchor, retentionReviewPermissionId,
+  reviewAccess, reviewMaterialAvailable, workbookSource, worksheetPublication,
 } from './research-sources.ts';
 import {
-  discoverUnderstandingTodos, eligibleExtraction, newResearchWatermark, openUnderstandingExtraction,
+  currentResearchSettings as settings, initialResearchSettings, researchReader, settingsId, whenAvailable,
+} from '../knowledge/research-settings.ts';
+import {
+  discoverUnderstandingTodos, newResearchWatermark, openUnderstandingExtraction,
   readResearchForeground, type UnderstandingTransport,
 } from './research-understanding.ts';
 

@@ -21,10 +21,11 @@ import { createExternalSourceReader, savedExternalSourceWitnesses, verifyExterna
 import { purpose as teachingPurpose, slotType } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
-import { readAuthorizedRetention } from './learner-radar.ts';
+import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { listAiActivityEffects, listAiActivityFeedback, listAiActivityWork } from './research-reads.ts';
 import { isRecord, trySync } from './research-shared.ts';
-import { readWorksheetById, researchReader } from './research-sources.ts';
+import { readWorksheetById } from './research-sources.ts';
+import { researchReader } from '../knowledge/research-settings.ts';
 
 type AiProposalAction = { readonly method: 'POST'; readonly path: string; readonly body?: Record<string, unknown> };
 type AiProposalActions = {

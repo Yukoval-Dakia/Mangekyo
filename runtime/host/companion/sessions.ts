@@ -4,14 +4,14 @@ import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
-import { projectTeachingFeedback, unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
+import { projectTeachingFeedback, unavailableReply } from '@mangekyo/teaching/session-feedback';
 import {
   projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNeedsCurrentFact,
   type WorkspaceWriteReceipt, type WorkspaceWriteView,
 } from '@mangekyo/teaching/workspace-tools';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import {
-  ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable, readSlotStatus,
+  ensureLearnerRow, factId, listFactsStatus, readAvailable,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -31,7 +31,7 @@ import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import {
   mcpRevision, requiresAccountConfirmation, resolveMcpGrants, routeMatchesInput, sameRoute,
-  workspaceGrantChecker, workspaceRouteRevision,
+  workspaceRouteRevision,
 } from '../core/harness.ts';
 import {
   confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
@@ -43,12 +43,14 @@ import { checkProviderAccount, loadSettings, providerAccount } from '../core/set
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
 import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
 import { listPinnedTeachingMetadata, listPriorTeachingWrites, listRecentStudyConversations } from '../core/studio-reads.ts';
-import { teachingResultAuthority } from '../knowledge/source-read.ts';
-import { currentObjectAlias, readCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
+import {
+  readSessionHistory,
+  type DisplayTurn, type SessionTurnView,
+} from '../knowledge/session-history.ts';
+import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
-import { recoverTurnMemoryReceipts, teachingMemoryBasis } from './memory-overview.ts';
+import { recoverTurnMemoryReceipts } from '../research/memory-overview.ts';
 import type { RecallHttp } from './recall.ts';
-import type { WorkspaceWitness } from './workspace-agent.ts';
 
 export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
 export const SESSION_TITLE_LABEL = 'companion:session-title';
@@ -181,89 +183,6 @@ export type CaseId = (typeof cases)[number]['id'] | 'companion' | 'riding';
 export function caseId(value: unknown): CaseId {
   if (!isStudyCaseId(value)) throw new RequestError(400, '对话类型无效。');
   return value;
-}
-
-export type DisplayTurn = TeachingFeedback & {
-  writes?: WorkspaceWriteReceipt[];
-  workspaceBasis?: (WorkspaceWitness & { readonly title?: string; readonly kind?: string })[];
-  learningMemoryDigest?: string;
-  memoryManagement?: true;
-  foregroundDigest?: ForegroundDigest;
-  answer?: string;
-};
-export type SessionTurnStatus = 'pending' | 'ready' | 'failed' | 'unknown';
-export type SessionTurnView = {
-  id: string;
-  submission: ReturnType<typeof studyTurn>;
-  backgroundUnderstanding?: ReturnType<typeof turnResearchAccess>;
-  feedback: DisplayTurn | null;
-  derivationId: string | null;
-  status: SessionTurnStatus;
-  error?: string;
-};
-
-export async function resolveTurnAuthority(
-  tx: ReadTransaction,
-  turnId: string,
-  submission: ReturnType<typeof studyTurn>,
-  manifest: unknown,
-  allowed: boolean,
-  grantCurrent: ReturnType<typeof workspaceGrantChecker>,
-  check?: ExternalSourceCheck,
-  use: 'publish' | 'history' = 'history',
-): Promise<'authorized' | 'unconfirmed' | 'withdrawn'> {
-  if (!allowed) return 'withdrawn';
-  if (!manifest) return 'authorized';
-  if (check) return (await teachingResultAuthority(tx, turnId, submission, manifest, grantCurrent, check, undefined, use)).state;
-  return (await teachingMemoryBasis(tx, parseManifest(manifest), turnId)) ? 'authorized' : 'withdrawn';
-}
-
-export async function requireSessionTurn(tx: ReadTransaction, id: string) {
-  try {
-    return await readOwnStudyTurn(tx, id);
-  } catch (error) {
-    if (isFactUnavailable(error)) throw new RequestError(409, '本次教学引用的依据已经变更。请重新开始一轮。');
-    throw error;
-  }
-}
-
-async function readSessionHistory(tx: ReadTransaction, session: string, check?: ExternalSourceCheck): Promise<SessionTurnView[]> {
-  const rows = await listCurrentSlotFacts(tx, {
-    factType: 'activity.studyTurn',
-    slotType,
-    keyField: 'sessionId',
-    keyValue: session,
-    limit: 1000,
-  });
-  const result: SessionTurnView[] = [];
-  const grantCurrent = workspaceGrantChecker(tx);
-  const attachmentAllowed = async (t: ReturnType<typeof studyTurn>) => (await attachmentCurrent(tx, t)) && (await grantCurrent(t));
-  let materialAvailable = true;
-  for (const row of rows) {
-    const snapshot = await requireSessionTurn(tx, row.id);
-    const stored = studyTurn(snapshot.value);
-    if (!stored.parentId && stored.attachment && !stored.turnOnly) materialAvailable = await attachmentAllowed(stored);
-    const allowed = stored.turnOnly ? await attachmentAllowed(stored) : materialAvailable;
-    const { attachment: _attachment, ...withoutAttachment } = stored;
-    const submission = stored.classroom ? { ...withoutAttachment, answer: null } : allowed ? stored : withoutAttachment;
-    const authority = row.value ? await resolveTurnAuthority(tx, row.id, stored, row.manifest, allowed, grantCurrent, check) : 'withdrawn';
-    let feedback = authority === 'authorized' ? (row.value as DisplayTurn | null) : null;
-    if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
-    const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
-    const isPreparedSeed =
-      stored.classroom?.mode === 'prepared' ||
-      (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));
-    result.push({
-      id: row.id,
-      submission,
-      feedback,
-      derivationId: row.derivationId,
-      status: row.error?.status ?? (feedback || isPreparedSeed ? 'ready' : 'pending'),
-      ...(submission.caseId === 'companion' && !isCrisis ? { backgroundUnderstanding: turnResearchAccess(snapshot) } : {}),
-      ...(row.error ? { error: row.error.message } : {}),
-    });
-  }
-  return result;
 }
 
 async function readRecentConversations(tx: ReadTransaction) {

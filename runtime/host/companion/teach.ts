@@ -52,16 +52,16 @@ import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import {
   companionReplyStartedLabel, companionReplyTrackingLabel, questionReceiptsCurrent, teachingResultAuthority,
 } from '../knowledge/source-read.ts';
-import { isRadarRetentionSlot, readRetentionBasis, verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
+import { isRadarRetentionSlot, readRetentionBasis, verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import {
   isWorkspaceAssessmentSlot, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from '../knowledge/workspace-read.ts';
-import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
+import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter, type StudioJitCounter } from './first-turn-jit.ts';
 import { openLearningTools } from './learning-tools.ts';
 import { memoryScopeForObject, readMemoryGateway } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
-import { teachingMemoryBasis } from './memory-overview.ts';
+import { teachingMemoryBasis } from '../knowledge/teaching-memory-basis.ts';
 import { caseId, clearEphemeralScratchDraft, peekEphemeralScratchDraft, readOwnStudyTurn, readTeachingTurn, scheduleSessionTitle } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';

@@ -5,7 +5,7 @@ import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/pytho
 import type { TeachingDispatch } from '@mangekyo/teaching';
 import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import { readFactType as factType } from '../../../kernel/src/commands/fact-collection.ts';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import * as k from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDeletionWatermark } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -263,24 +263,9 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
   };
 }
 
-type PitfallRule = PreSubmitPitfallInput['rules'][number];
-export type PreSubmitPitfallRuleCandidate = (
-  | Omit<Extract<PitfallRule, { readonly kind: 'sticky' }>, 'ref' | 'basis'>
-  | Omit<Exclude<PitfallRule, { readonly kind: 'sticky' }>, 'ref' | 'basis'>
-) & { readonly id: k.FactId; readonly extraBasis?: readonly k.BusWitness[] };
-export type WorkbookPreSubmitAuthority = {
-  readonly purpose?: string; readonly recipient?: string; readonly maySend?: WorkspaceSourceRecipient;
-  readonly loadRules?: (
-    tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], paperId: k.FactId,
-  ) => Promise<readonly PreSubmitPitfallRuleCandidate[]>;
-  readonly loadHistory?: (
-    tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], paperId: k.FactId,
-  ) => Promise<readonly RecurringErrorItemRef[]>;
-  readonly openItem?: PreSubmitPitfallRead['openItem']; readonly observeDiscipline?: PreSubmitPitfallRead['observeDiscipline'];
-};
-export type WorkbookPreSubmitReadOptions = WorkbookPreSubmitAuthority & {
-  readonly asOfAt?: string; readonly rules?: readonly PreSubmitPitfallRuleCandidate[]; readonly history?: readonly RecurringErrorItemRef[];
-};
+import {
+  type PitfallRule, type PreSubmitPitfallRuleCandidate, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
+} from '../knowledge/workbook-pre-submit.ts';
 
 export async function buildPreSubmitPitfallRule(
   tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], maySend: WorkspaceSourceRecipient, candidate: PreSubmitPitfallRuleCandidate,

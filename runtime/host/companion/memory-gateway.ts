@@ -31,11 +31,11 @@ import { openObjectiveCitations } from '../core/studio-reads.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
-import { openUnderstandingCitations } from '../research/research-understanding.ts';
-import { openHypothesisObject } from '../classroom-workbook/current-learning-object.ts';
-import { hardKeypointCandidates, type HardMemoryInput } from './memory-network.ts';
-import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from './memory-overview.ts';
-import { retrieveStudioContext } from './studio-retrieval.ts';
+import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
+import { openHypothesisObject } from '../knowledge/current-learning-object.ts';
+import { hardKeypointCandidates, type HardMemoryInput } from '../research/memory-network.ts';
+import { openClaimEvidence, parseStoredClaim, queryCurrentMemoryClaims, readMemoryClaimOrigin } from '../research/memory-overview.ts';
+import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 
 export type { GatewayWitness, MemoryIntent, RegionPage };
 export { recallPacket, recallRegions };

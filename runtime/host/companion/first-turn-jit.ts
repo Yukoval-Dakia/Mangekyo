@@ -21,7 +21,7 @@ import { pickPlaybookRecall } from '@mangekyo/module-learner/views/playbook';
 import { readPlaybookRecall } from '../knowledge/learner-context.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
-import { readCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
+import { readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 
 export type StudioJitCounter = FirstTurnJitRoute & {
   readonly id: string; readonly providerId: string; readonly tokenizer: FirstTurnJitTokenizer;

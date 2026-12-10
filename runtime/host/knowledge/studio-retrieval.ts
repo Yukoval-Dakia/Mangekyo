@@ -8,10 +8,10 @@ import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation
 import { compressKeypointText, dedupeWitnesses, isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, toWitness } from '../core/identity.ts';
-import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { openUnderstandingCitations } from '../research/research-understanding.ts';
-import { openHypothesisObject } from '../classroom-workbook/current-learning-object.ts';
+import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { openUnderstandingCitations } from './understanding-read.ts';
+import { openHypothesisObject } from './current-learning-object.ts';
 
 type RetrievalAccessOverride = {
   readonly reader: { fact(id: ReturnType<typeof factId>, mode: { mode: 'following' }): Promise<FactSnapshot> };

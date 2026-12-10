@@ -54,7 +54,7 @@ import { scanForegroundActive } from './research-maintenance.ts';
 import {
   facultyModelBudget, listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync,
 } from './research-shared.ts';
-import { currentResearchSettings } from './research-sources.ts';
+import { currentResearchSettings } from '../knowledge/research-settings.ts';
 
 export function resolveCruiseBudgetUsd(raw: string | undefined): number {
   if (!raw?.trim()) return 0;

@@ -3,7 +3,7 @@ import { commandId, openDurableJobs, stableId } from '@mangekyo/kernel/host-api'
 import { configureResearch, researchPurpose } from '@mangekyo/module-companion/views/research';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openOnboarding } from '../../core/onboarding.ts';
-import { settingsId as researchSettingsId } from '../../research/research-sources.ts';
+import { settingsId as researchSettingsId } from '../../knowledge/research-settings.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';

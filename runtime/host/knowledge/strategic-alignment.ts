@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
+import { readRecordedCommand } from '@mangekyo/kernel/host-api';
 import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import {
   commandId, isKernelErrorKind, listFactIds, listFactsStatus, readCurrentFactValues,

@@ -1,38 +1,16 @@
-import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
+import { commandId, factId, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
 import { isWorkbookMaterialAvailable, workbookAttempt, workbookAttemptType, type workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
-import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '@mangekyo/module-companion/views/research';
+import { researchPurpose, retentionReviewPermission, retentionReviewPermissionType } from '@mangekyo/module-companion/views/research';
 import { projectWorksheet, type ReviewAccess } from '@mangekyo/module-companion/views/worksheet-policy';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { researchSettingsId, stableId, storageRead } from '../core/identity.ts';
-import { readMissedPosttest } from './learner-radar.ts';
+import { stableId, storageRead } from '../core/identity.ts';
+import { readMissedPosttest } from '../knowledge/learner-radar.ts';
+import { researchReader, whenAvailable } from '../knowledge/research-settings.ts';
 
 export { reviewEvidence, retentionReviewAnchor, type ReviewEvidence } from '@mangekyo/module-companion/views/worksheet-policy';
 
-export function researchReader(tx: ReadTransaction) {
-  return createCommandReadContext(tx, researchPurpose);
-}
-export const settingsId = researchSettingsId;
 export const retentionReviewPermissionId = (key: string) => factId(stableId('retention-review-permission', key));
-
-export function initialResearchSettings() {
-  const retention = process.env.MANGEKYO_RESEARCH_RETENTION_DAYS?.trim();
-  return {
-    retentionDays: retention && [0, 7, 30, 90].includes(Number(retention)) ? Number(retention) : 30,
-    jitPrep: process.env.MANGEKYO_STUDIO_ENABLE_JIT !== '0',
-  };
-}
-
-export async function whenAvailable<T>(read: () => Promise<T>): Promise<T | null> {
-  return (await readAvailable(read).catch(error => (error instanceof ResearchBasisChanged ? undefined : Promise.reject(error)))) ?? null;
-}
-
-export function currentResearchSettings(tx: ReadTransaction) {
-  return whenAvailable(async () => {
-    const { ref, accessEpoch, value } = await researchReader(tx).fact(settingsId, { mode: 'following' });
-    return { ...researchSettings(value, initialResearchSettings()), revision: ref.rev, accessEpoch };
-  });
-}
 
 export const worksheetPublication = (tx: ReadTransaction, attemptId: FactId, revision: number, epoch: string) =>
   resolveWorkPublication(

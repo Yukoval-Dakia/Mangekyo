@@ -35,8 +35,8 @@ import { projectMetacognitivePatterns } from '../../../modules/plan/metacognitiv
 import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
-import { openMemoryNetwork, type MemoryNetworkView } from '../companion/memory-network.ts';
-import { readActiveMisconceptionConceptIds, readMemoryOverview } from '../companion/memory-overview.ts';
+import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
+import { readActiveMisconceptionConceptIds, readMemoryOverview } from './memory-overview.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
@@ -46,7 +46,7 @@ import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
 import type { TextbookPulseHost } from '../knowledge/textbook.ts';
 import { readAiActivity } from './ai-activity.ts';
-import { readAuthorizedRetention } from './learner-radar.ts';
+import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);

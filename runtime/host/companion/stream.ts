@@ -23,12 +23,11 @@ import {
 import { RecallRequestError, type RecallHttp } from './recall.ts';
 import {
   RequestError,
-  requireSessionTurn,
-  resolveTurnAuthority,
   sessionMountPermissions,
   unavailableReplyMessage,
   unconfirmedReplyMessage,
 } from './sessions.ts';
+import { requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
 
 export { completeTurnStream, listenForSessionEvents, prepareSessionEvents };
 

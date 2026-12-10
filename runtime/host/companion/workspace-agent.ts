@@ -49,9 +49,9 @@ import { openObjectiveActivity } from '../core/studio-reads.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
-import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
+import { readLearnerRadar, verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { workspaceAssessmentBasis, workspaceRead, workspaceSearch, type WorkspaceAssessmentBasis } from '../knowledge/workspace-read.ts';
-import type { OpenedCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
+import type { OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { readPythonAttempts } from './learning-sdk.ts';
 
 export type DraftWitness = { id: FactId; rev: number; epoch: Tick };

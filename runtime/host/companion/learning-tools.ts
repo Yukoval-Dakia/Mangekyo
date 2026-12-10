@@ -33,10 +33,10 @@ import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { verifyRetentionBases, type RetentionBasis } from '../research/learner-radar.ts';
+import { verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readLearningSdk } from './learning-sdk.ts';
-import { retrieveStudioContext } from './studio-retrieval.ts';
+import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];

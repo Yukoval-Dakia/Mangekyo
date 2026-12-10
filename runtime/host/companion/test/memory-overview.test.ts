@@ -4,7 +4,7 @@ import {
   type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { stableId } from '../../core/identity.ts';
-import { readMemoryOverview } from '../memory-overview.ts';
+import { readMemoryOverview } from '../../research/memory-overview.ts';
 
 type SeedFact = {
   readonly id: FactId;

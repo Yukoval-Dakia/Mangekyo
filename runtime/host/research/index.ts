@@ -1,7 +1,6 @@
 export * from './classroom-prep.ts';
 export { openPlaybookEffectiveness, openStandingMandates, resolveCruiseBudgetUsd } from './faculty-orchestrator.ts';
 export * from './faculty-signals.ts';
-export * from './learner-radar.ts';
 export * from './playbook-lift-runner.ts';
 export * from './research-maintenance.ts';
 export * from './research-sources.ts';

@@ -1,0 +1,68 @@
+import { isDeepStrictEqual } from 'node:util';
+import {
+  createCommandReadContext, listFactsStatus, listLiveFactRows, readAvailable, revalidateManifest,
+  type Manifest, type ReadTransaction, type Revision,
+} from '@mangekyo/kernel';
+import { manifestFactInputs } from '../../../kernel/src/derivations/revalidate.ts';
+import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
+import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
+import { claimType } from '@mangekyo/module-companion/views/claim';
+import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
+import { collectSupersededClaimIds } from '../core/memory-claims.ts';
+import { slotType } from '../core/identity.ts';
+import { openHypothesisObject } from './current-learning-object.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { readRadarTodo } from './understanding-read.ts';
+import type { WorkspaceSourceRecipient } from './source-read.ts';
+
+const asRecord = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+
+export async function teachingMemoryBasis(
+  tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true,
+) {
+  if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
+  const turns = new Set([turn]);
+  const facts = await manifestFactInputs(tx, manifest.inputs, (type, key) => {
+    if (type === slotType) turns.add(key);
+  });
+  const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
+  const held = auto.some(Array.isArray) && (await listMemoryHolds(tx));
+  if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
+  type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
+  const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
+  for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
+
+  const uniquePairs = [...new Map(facts.map(f => [`${f.id}:${f.rev}`, f])).values()];
+  const uniqueIds = [...new Set(uniquePairs.map(f => f.id))];
+  const [statuses, live] = await Promise.all([
+    listFactsStatus(tx, uniqueIds),
+    listLiveFactRows(tx, { types: [claimType, memoryAssertionType] }),
+  ]);
+  const statusById = new Map(statuses.filter(s => s.type === claimType || s.type === memoryAssertionType).map(s => [s.id, s]));
+  const liveById = new Map(live.map(row => [row.id, row]));
+  const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: new Set(uniqueIds) });
+  const storage = createCommandReadContext(tx, 'storage');
+
+  const ids = new Set<string>();
+  const objects: StudyObjectWitness[] = [];
+  for (const input of uniquePairs) {
+    const status = statusById.get(input.id);
+    if (!status) continue;
+    if (supersededByType.get(status.type)?.has(input.id)) return;
+    ids.add(input.id);
+    const liveRow = liveById.get(input.id);
+    const data =
+      liveRow && liveRow.currentRev === input.rev
+        ? liveRow.data
+        : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
+    const obj = asRecord(data);
+    if (obj && 'belief' in obj && (obj.scope as { kind?: unknown } | undefined)?.kind === 'object') {
+      const basis = await openHypothesisObject(tx, extractedUnderstanding(data), maySend);
+      if (!basis) return;
+      objects.push(...basis);
+    }
+  }
+  return { ids, objects, usesRadarTodo: receipts.length > 0 };
+}
