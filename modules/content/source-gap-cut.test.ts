@@ -75,4 +75,21 @@ describe('MAN-144 gap-anchored first cut', () => {
     expect(result.slices).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('虚位移');
   });
+
+  it('host direct call keeps the retired lazy deriver value and attachment contract', () => {
+    const material = {
+      materialId: 'm2', materialRev: 4, title: '分析力学第 2 章', purpose: ['teaching'],
+      text: chapter, questionCount: 0, questionChars: 0,
+    };
+    const project = (source: typeof material) => projectFirstCut(sourceGapCutInputForMaterial(source, [weak]));
+    const retiredOutcome = (source: typeof material) => ({ kind: 'value' as const, value: project(source) });
+    const attachRetired = (source: typeof material, outcome: ReturnType<typeof retiredOutcome>) =>
+      outcome.value.status === 'not_applicable' ? source : { ...source, firstCut: outcome.value };
+    const attachDirect = (source: typeof material, value: ReturnType<typeof project>) =>
+      value.status === 'not_applicable' ? source : { ...source, firstCut: value };
+    const storageOnly = { ...material, purpose: ['storage'] };
+
+    expect(attachDirect(material, project(material))).toEqual(attachRetired(material, retiredOutcome(material)));
+    expect(attachDirect(storageOnly, project(storageOnly))).toEqual(storageOnly);
+  });
 });

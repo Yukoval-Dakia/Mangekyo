@@ -271,3 +271,12 @@ Owner 授权主协调按“架构优先、不惧风险”直接裁决，不再�
 - **四个死槽位结论维持**：`capture.extraction`（deriver 随模块加载但无生产触发，OCR 另有 worker 路径）、`overlay.question_meta`（草稿读 fact，不读槽位）、`content.sourceGapCut` 与 `plan.today`（宿主在 Today 直接 `derive()`，槽位零读写）。
 - **`planToday` 复杂度不再是物化理由**：`cc=234` 是旧基线，当前 `cc=13`（`modules/plan/views/today.ts`）；计划侧的重复在宿主编排（`/api/today` 两次 `planToday`、`exam-taper` 再跑完整 today），按第一批第 2 项处理。
 - **宿主变薄基线**：ADR-0031 的 `39,763 → 39,601` 为历史基线；`#527` 合并前后同口径为 `40,068 → 39,669`（−399L），层违规 8→0。
+
+## 2026-12-11 第一批死声明清理（MAN-177）
+
+- **已删除 `content.sourceGapCut` 槽位与 `content/source-gap-cut` deriver 包装**：`runtime/host/knowledge/organizer.ts` 改为直接调用 `projectFirstCut(sourceGapCutInputForMaterial(...))`。原 deriver 的 gather 是恒等传递、derive 仅包一层 `{ kind: 'value', value }`，因此宿主分支与原 `outcome.value` 语义等价。`modules/content` 现为 2 个 deriver / 2 个槽位。
+- **`plan.today` 暂不删除**：内核加载器要求每个 deriver 的 `slot` 必须在本模块声明（`kernel/src/loader.ts:52-53`），而宿主仍直接调用 `planTodayDeriver.gather/derive`。删除槽位或 deriver 会让 `modules/plan` 加载失败；本批只把“零读者、不写槽位”的事实写入 `modules/plan/INTEGRATION.md` 与槽位声明注释。计划侧重复执行仍按第一批第 2 项处理。
+- **未动** `learner.understandingStatus`、`overlay.question_meta`、`capture.extraction`（S14 标为中风险/需裁决）。
+- **计数**：本批后 `defineDeriver` / `defineSlot` 为 **14 / 18**（仅 `modules/content` 各减 1）。
+- **Manifest / statusId 影响**：两个 deriver 从未经内核 `gather → derive → accept` 持久化；宿主都直接调用 `derive()`，不写 `derivations` / `slot_state`。因此没有历史 manifest、derivation 或 statusId 需要迁移或失效；删除声明只影响模块加载时的声明集合。
+- **验证**：`modules/content/source-gap-cut.test.ts` 覆盖新旧宿主分支等价；`runtime/host/knowledge/test/today-first-cut.test.ts` 用真实 `/api/today` 装配比对 `projectFirstCut` 的切片 id、估时与标题。本批不上调任何 ratchet 基线。
