@@ -7,8 +7,8 @@ import { loadStudioTestModule } from '../../../runtime/host/companion/test/modul
 import {
   clarificationRegions, gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot,
   mergeLayeredSource, settleLayeredExtraction,
-} from '../extraction.ts';
-import { sourceBlocks } from '../source.ts';
+} from '../views/extraction.ts';
+import { sourceBlocks } from '../views/source.ts';
 import exerciseLayeredPaper from './layered-paper-assessment.test.mjs';
 import exerciseTextbook from '../../content/samples/textbook-acceptance.test.mjs';
 import { numericQuestion } from '../../content/samples/fixtures/question.ts';
@@ -114,8 +114,8 @@ await withLearnerDatabase(learner, async db => {
 
 async function run({ send, read, current, gatherValue, extract, ingestVisual, proposeExtraction, confirmExtraction }) {
   const {bindPaperCommandRead, defaultPaperRunId, projectIssuedPaper, projectNewPaper, paperIssuance,
-    paperRun, paperReturnCoverage} = await load('modules/capture/paper.ts');
-  const {openPaperRun} = await load('modules/capture/paper-answers.ts');
+    paperRun, paperReturnCoverage} = await load('modules/capture/views/paper.ts');
+  const {openPaperRun} = await load('modules/capture/views/paper-answers.ts');
   const firstPage = hex => jpeg('page.jpg', 'accept:' + hex, hex);
   const originals = [firstPage('f')];
   const base = stableId('capture-pg-fixture');

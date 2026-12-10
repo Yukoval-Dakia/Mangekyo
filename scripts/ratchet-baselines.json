@@ -51,7 +51,7 @@
       "plan": 8425
     },
     "executors": {
-      "agent-platform": 2641,
+      "agent-platform": 2627,
       "code-sandbox": 1001,
       "connectors": 2006,
       "document-extraction": 3485,
@@ -74,15 +74,15 @@
     "moduleRootSubpathExports": 0,
     "moduleRootFiles": {
       "activity": 0,
-      "capture": 16,
+      "capture": 0,
       "companion": 0,
       "content": 12,
       "learner": 0,
-      "plan": 11
+      "plan": 1
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 114,
+      "modules": 74,
       "executors": 0,
       "kernel": 35
     }

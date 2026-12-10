@@ -16,27 +16,27 @@ import {
 import { printedWorkbookPresentation } from '@mangekyo/module-activity/views/workbook-presentation';
 import { recordWorkbookPresentationCommand, WorkbookPresentationError } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { bindCleanPdf, freezeAnchoredPdf } from '../../../modules/capture/anchored-pdf-archive.ts';
-import { AnchoredPdfError, type PdfCropRef } from '../../../modules/capture/anchored-pdf.ts';
-import { classroomPdfContent } from '../../../modules/capture/classroom-pdf-content.ts';
-import { layeredExtractionDeriver, layeredExtractionSlot, type LayeredExtractionValue } from '../../../modules/capture/extraction.ts';
+import { bindCleanPdf, freezeAnchoredPdf } from '@mangekyo/module-capture/views/anchored-pdf-archive';
+import { AnchoredPdfError, type PdfCropRef } from '@mangekyo/module-capture/views/anchored-pdf';
+import { classroomPdfContent } from '@mangekyo/module-capture/views/classroom-pdf-content';
+import { layeredExtractionDeriver, layeredExtractionSlot, type LayeredExtractionValue } from '@mangekyo/module-capture/views/extraction';
 import {
   intakeDocument, intakeFactType, materialType, maxIntakePhotoPages, type IntakeOriginal,
 } from '@mangekyo/module-capture/views/intake-document';
-import { readPaperProcessRun } from '../../../modules/capture/paper-answers.ts';
-import { resolvePdfQuestionImage } from '../../../modules/capture/paper-pdf-content.ts';
-import { projectPaperProcessReview } from '../../../modules/capture/paper-process-assessment-view.ts';
+import { readPaperProcessRun } from '@mangekyo/module-capture/views/paper-answers';
+import { resolvePdfQuestionImage } from '@mangekyo/module-capture/views/paper-pdf-content';
+import { projectPaperProcessReview } from '@mangekyo/module-capture/views/paper-process-assessment-view';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from '@mangekyo/module-capture/views/paper-process-assessment';
-import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
-import { capturedPaperProcessRun } from '../../../modules/capture/paper-process-intake.ts';
+import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
+import { capturedPaperProcessRun } from '@mangekyo/module-capture/views/paper-process-intake';
 import {
   intakePaperReviewInput, paperProcessReviewInput, recordIntakePaperReview, recordPaperProcessReview,
-} from '../../../modules/capture/paper-process-review.ts';
-import { paperStepId, type EvidenceCropRef, type PaperProcessPage } from '../../../modules/capture/paper-process.ts';
-import * as paperOps from '../../../modules/capture/paper.ts';
-import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '../../../modules/capture/pdf-diagnostic-target.ts';
-import { recordPdfProcessDiagnostic } from '../../../modules/capture/pdf-process-diagnostic.ts';
-import { appendPaperRevisionCommand, captureSourceCommand, captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+} from '@mangekyo/module-capture/views/paper-process-review';
+import { paperStepId, type EvidenceCropRef, type PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
+import * as paperOps from '@mangekyo/module-capture/views/paper';
+import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '@mangekyo/module-capture/views/pdf-diagnostic-target';
+import { recordPdfProcessDiagnostic } from '@mangekyo/module-capture/views/pdf-process-diagnostic';
+import { appendPaperRevisionCommand, captureSourceCommand, captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { AssetBasisError, assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import {
   matchesQuestionVerificationSlot, questionVerificationType, type QuestionVerificationBasis,
