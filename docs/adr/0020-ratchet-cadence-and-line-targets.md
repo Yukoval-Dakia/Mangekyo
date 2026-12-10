@@ -1,8 +1,8 @@
 # ADR-0020：棘轮节奏、余量与 `lineTargets`——发版时收紧，行数降为护栏
 
-2026-12-09｜**提案（待 Owner 拍板）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
+2026-12-09｜**已采用（Accepted，2026-12-10 Owner 定稿，选 B）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
 
-> **状态说明**：本 ADR 是草案，未获 Owner 批准前不改变任何门禁行为。本文只新增文档，不改脚本、不改 `scripts/ratchet-baselines.json`、不改 `AGENTS.md`/`docs/ARCHITECTURE.md`；第 5 节给出 P2 实施时的脚本与文档草案。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
+> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。实施残余四项——`--release` 硬守卫、`settled` 收敛、`release:prepare` 流水线、非 release PR 基线冻结——见 `MAN-217`。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
 >
 > **2026-12-10 Owner 定稿（收敛本文未决项）**：
 > 1. **D3 选 B：删除 `lineTargets`**。不再把 `12,000` / `6,000` / `35,000` 的任何形式当作目标、承诺或验收；由 R1 工具从 `scripts/ratchet-baselines.json` 删键。下文选项 A 仅保留为历史记录，被否决。
