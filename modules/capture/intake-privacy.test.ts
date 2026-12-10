@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId, stableId } from '@mangekyo/kernel';
-import { parseIntakePrivacy } from './intake-operations.ts';
+import { parseIntakePrivacy } from './views/intake-operations.ts';
 import captureIntake from './commands/intake.ts';
 import enableIntakeLearning from './commands/enable-intake-learning.ts';
 import { intakeLearningInput, intakePurposes, IntakeLearningConflict, materialType, intakeFactType, retainedWithoutExtraction } from './views/intake-document.ts';

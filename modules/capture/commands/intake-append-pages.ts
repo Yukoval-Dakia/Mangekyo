@@ -1,12 +1,12 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { compact } from '../parse.ts';
+import { compact } from '../views/parse.ts';
 import {
   appendIntakePagesCommand, appendIntakePagesInput, IntakeAppendPagesConflict,
   intakeDocumentPages, intakeUpdateWrites, maxIntakePhotoPages, pendingPageExtraction,
   pendingVisionExtraction, preserveReadyDrafts, readEditableIntake,
   type IntakeDocument, type IntakePageExtraction, type IntakePageOriginal,
 } from '../views/intake-document.ts';
-import { visionOcrSupports } from '../vision-paper-ocr.ts';
+import { visionOcrSupports } from '../views/vision-paper-ocr.ts';
 
 function existingPageExtractions(archived: IntakeDocument): readonly IntakePageExtraction[] {
   const pages = intakeDocumentPages(archived);

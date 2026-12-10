@@ -1,6 +1,6 @@
 import { defineDeriver, type EffectReceipt } from '@mangekyo/kernel';
 import { gatherPublicLink, publicLinkDeriver, publicLinkSlot, publicLinkVersion, settlePublicLink,
-  type PublicLinkReadRequest, type PublicLinkValue } from '../public-link.ts';
+  type PublicLinkReadRequest, type PublicLinkValue } from '../views/public-link.ts';
 
 type Input = PublicLinkReadRequest & { readonly receipts?: readonly EffectReceipt[] };
 

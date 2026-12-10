@@ -1,8 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { readPaperProcessRun } from '../paper-answers.ts';
-import { checkPaperReview, paperProcessReviewInput, paperRunReview, recordPaperProcessReview } from '../paper-process-review.ts';
-import { paperRun, paperRunType } from '../paper.ts';
-import { captureInt, captureObject } from '../parse.ts';
+import { readPaperProcessRun } from '../views/paper-answers.ts';
+import { checkPaperReview, paperProcessReviewInput, paperRunReview, recordPaperProcessReview } from '../views/paper-process-review.ts';
+import { paperRun, paperRunType } from '../views/paper.ts';
+import { captureInt, captureObject } from '../views/parse.ts';
 
 export default defineCommand({
   type: recordPaperProcessReview,

@@ -6,7 +6,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { readRetrievalTierCounts } from '@mangekyo/kernel';
-import { captureSourceType } from '../../../modules/capture/source.ts';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
   buildKbGardeningPlan, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,
 } from '@mangekyo/module-companion/views/kb-gardening';

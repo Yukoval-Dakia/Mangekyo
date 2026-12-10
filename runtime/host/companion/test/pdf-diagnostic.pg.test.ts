@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import type { Db } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import type { PaperBox } from '../../../../modules/capture/paper-process.ts';
+import type { PaperBox } from '@mangekyo/module-capture/views/paper-process';
 import { openActivityCaptureStudio } from './support/studio-harness.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules } from './modules.ts';

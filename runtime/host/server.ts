@@ -25,8 +25,8 @@ import {
 } from '../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../kernel/src/work/todos.ts';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { externalBlockDeriver } from '../../modules/capture/external-block-work.ts';
-import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../modules/capture/source.ts';
+import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { questionVerificationType } from '../../modules/content/question-verification.ts';
 import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention';
 import {

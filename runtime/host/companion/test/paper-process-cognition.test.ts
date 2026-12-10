@@ -6,9 +6,9 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { closedPosttest, issuePosttestCommand } from '@mangekyo/module-activity/views/retention-posttest';
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { correctIntakeCommand } from '@mangekyo/module-capture/views/intake-document';
-import { paperReturnCaptureInput } from '../../../../modules/capture/paper.ts';
-import type { PaperProcessPage, PaperProcessStep } from '../../../../modules/capture/paper-process.ts';
-import { parseStructuredPaperOcr, structuredPaperToDrafts } from '../../../../modules/capture/vision-paper-ocr.ts';
+import { paperReturnCaptureInput } from '@mangekyo/module-capture/views/paper';
+import type { PaperProcessPage, PaperProcessStep } from '@mangekyo/module-capture/views/paper-process';
+import { parseStructuredPaperOcr, structuredPaperToDrafts } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { createHostCoreHttp } from '../../companion/http.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';

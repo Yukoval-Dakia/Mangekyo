@@ -29,8 +29,8 @@ import {
 } from '../../../modules/activity/workbook-presentation.ts';
 import { ridingReview } from '../../../modules/activity/workbook-views.ts';
 import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
-import { blindDropAlignmentTemplatePdf } from '../../../modules/capture/blind-drop-alignment.ts';
-import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '../../../modules/capture/intake-operations.ts';
+import { blindDropAlignmentTemplatePdf } from '@mangekyo/module-capture/views/blind-drop-alignment';
+import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '@mangekyo/module-capture/views/intake-operations';
 import { intakeFactType, intakeFileLimit, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,

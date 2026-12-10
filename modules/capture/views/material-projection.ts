@@ -1,7 +1,7 @@
 import type { FactId, Outcome } from '@mangekyo/kernel';
-import type { ExtractionMode, ExtractionValue } from '../extraction-pipeline.ts';
-import { compact } from '../parse.ts';
-import type { SourceEnvelope } from '../source.ts';
+import type { ExtractionMode, ExtractionValue } from './extraction-pipeline.ts';
+import { compact } from './parse.ts';
+import type { SourceEnvelope } from './source.ts';
 
 export interface ProjectedMaterial {
   readonly sourceId: FactId; readonly title: string; readonly kind: SourceEnvelope['kind']; readonly text: string;

@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { confirmSourceCommand, sourceInputWrite } from '../source.ts';
+import { confirmSourceCommand, sourceInputWrite } from '../views/source.ts';
 
 export default defineCommand({
   type: confirmSourceCommand,

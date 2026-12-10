@@ -6,10 +6,10 @@ import { createCommandReadContext, factId, type FactWrite, type Revision } from 
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { openPaperRun } from '../../../../modules/capture/paper-answers.ts';
-import { paperReturnCaptureInput, paperRunType } from '../../../../modules/capture/paper.ts';
-import { paperProcessDecoders } from '../../../../modules/capture/paper-process-decode.ts';
-import type { PaperProcessPage } from '../../../../modules/capture/paper-process.ts';
+import { openPaperRun } from '@mangekyo/module-capture/views/paper-answers';
+import { paperReturnCaptureInput, paperRunType } from '@mangekyo/module-capture/views/paper';
+import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
+import type { PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';

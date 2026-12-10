@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { cropKey, extractionAnchor, extractionBlockTarget, mayExtract } from '../extraction.ts';
-import { captureSourceType, sourceEnvelope, type Block } from '../source.ts';
+import { cropKey, extractionAnchor, extractionBlockTarget, mayExtract } from '../views/extraction.ts';
+import { captureSourceType, sourceEnvelope, type Block } from '../views/source.ts';
 
 export default defineCommand({
   type: 'capture.clarifyExtraction',

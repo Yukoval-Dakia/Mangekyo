@@ -26,7 +26,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
 import { workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
-import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   createKnowledgeEdgeCommand, createVerifiedKnowledgeEdgeCommand, KnowledgeEdgeBasisError, knowledgeEdgeEvidenceType,

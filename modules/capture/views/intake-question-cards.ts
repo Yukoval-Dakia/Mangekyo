@@ -1,11 +1,11 @@
 import { isRecord, parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type JsonObject, type ReadContext } from '@mangekyo/kernel';
-import { parseDiagramCropRef, type DiagramCropRef } from '../diagram-crop.ts';
+import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
 import { intakeDocument, intakeFactType, materialType, type IntakeDocument } from './intake-document.ts';
-import { assertUnique, captureRecord, compact, onlyKeys, opt } from '../parse.ts';
+import { assertUnique, captureRecord, compact, onlyKeys, opt } from './parse.ts';
 import type {
   StructuredPaperComplexity, StructuredPaperOption, StructuredPaperQuestionType,
   StructuredPaperRedInk, StructuredPaperStudentAnswer,
-} from '../vision-paper-ocr.ts';
+} from './vision-paper-ocr.ts';
 
 export type IntakeQuestionCard = StructuredPaperComplexity & {
   readonly draftId: string; readonly index: number; readonly number: string;

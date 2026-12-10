@@ -2,7 +2,7 @@ import { defineDeriver, type EffectReceipt } from '@mangekyo/kernel';
 import {
   gatherLayeredExtraction, layeredExtractionDeriver, layeredExtractionSlot, settleLayeredExtraction,
   visualExtractionVersion, type LayeredExtractionKey, type LayeredExtractionValue,
-} from '../extraction.ts';
+} from '../views/extraction.ts';
 
 type Input = Awaited<ReturnType<typeof gatherLayeredExtraction>>['data'] & { readonly receipts?: readonly EffectReceipt[] };
 

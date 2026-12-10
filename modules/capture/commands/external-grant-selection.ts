@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { changeExternalSelection, grantExternalSelectionCommand, selectionGrant } from '../external-selection.ts';
+import { changeExternalSelection, grantExternalSelectionCommand, selectionGrant } from '../views/external-selection.ts';
 
 export default defineCommand({
   type: grantExternalSelectionCommand, destructive: true, schema: { parse: selectionGrant },

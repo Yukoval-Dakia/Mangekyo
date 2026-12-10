@@ -21,8 +21,8 @@ import publicLinkDeriver from '../../../modules/capture/derivers/public-link.ts'
 import {
   consumePublicLink, openPublicLink, publicLinkTextLimit, publicLinkWorkKey,
   type PublicLinkReadRequest, type PublicLinkTransport,
-} from '../../../modules/capture/public-link.ts';
-import { captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+} from '@mangekyo/module-capture/views/public-link';
+import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeDocumentPages, maxIntakePhotoPages } from '@mangekyo/module-capture/views/intake-document';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import type { PacketTriageInput } from '../../../modules/content/packet-triage.ts';

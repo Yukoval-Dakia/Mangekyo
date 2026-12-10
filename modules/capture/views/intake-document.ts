@@ -1,21 +1,21 @@
 import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
-import { assertUnique, captureChoice, captureInt, captureObject as object, captureRecord, captureRev, compact, opt, sanitizeText, sha256 } from '../parse.ts';
-import { sourceEnvelope, type SourceEnvelope } from '../source.ts';
-import { paperProcessPages, type PaperProcessPage } from '../paper-process.ts';
-import { paperRunReview } from '../paper-process-review.ts';
+import { assertUnique, captureChoice, captureInt, captureObject as object, captureRecord, captureRev, compact, opt, sanitizeText, sha256 } from './parse.ts';
+import { sourceEnvelope, type SourceEnvelope } from './source.ts';
+import { paperProcessPages, type PaperProcessPage } from './paper-process.ts';
+import { paperRunReview } from './paper-process-review.ts';
 import {
   renderStructuredPaperMarkdown, structuredPaperToDrafts, validateStructuredPaperDrafts,
   visionOcrSupports, visionPaperDraftsVersion,
   type StructuredPaperDraftQuestion, type StructuredPaperDrafts, type StructuredPaperOcr,
-} from '../vision-paper-ocr.ts';
+} from './vision-paper-ocr.ts';
 
-export { completeVisionIntakeCommand } from '../vision-paper-ocr.ts';
+export { completeVisionIntakeCommand } from './vision-paper-ocr.ts';
 export {
   executionSlipTypes, neutralPaperChoices, paperLossKinds, paperStepId,
   type EvidenceCropRef, type ExecutionSlipType, type PaperChoice, type PaperLossKind, type PaperProcessPage, type PaperProcessStep,
-} from '../paper-process.ts';
-export type { paperRunReview } from '../paper-process-review.ts';
+} from './paper-process.ts';
+export type { paperRunReview } from './paper-process-review.ts';
 
 export const intakePurpose = 'storage';
 export const intakeResearchPurpose = 'background-research';

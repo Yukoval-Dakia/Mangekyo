@@ -3,8 +3,8 @@ import {
   type IntakeDocument, type IntakeExtraction, type IntakeExtractionStage,
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
 } from './intake-document.ts';
-import { compact } from '../parse.ts';
-import { visionOcrSupports, type StructuredPaperDrafts } from '../vision-paper-ocr.ts';
+import { compact } from './parse.ts';
+import { visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-ocr.ts';
 
 export type IntakeMetadata = {
   readonly id: string; readonly purposePreset?: IntakeDocument['purposePreset']; readonly title: string;

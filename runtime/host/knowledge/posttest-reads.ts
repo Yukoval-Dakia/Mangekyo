@@ -11,8 +11,8 @@ import {
 } from '@mangekyo/module-activity/views/retention-posttest';
 import type { WorkbookAttempt, WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
 import * as wer from '../../../modules/activity/workbook-evidence-reader.ts';
-import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '../../../modules/capture/external-source.ts';
-import { captureSourceType, isExternalSourceData, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '@mangekyo/module-capture/views/external-source';
+import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { workspaceEntryType } from '@mangekyo/module-content/views/knowledge-edge';
 import { RequestError } from '../core/endpoint-kit.ts';

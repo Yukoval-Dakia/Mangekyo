@@ -21,20 +21,20 @@ import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '../.
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import {
   bindPdfStrokeTrace, readStrokeTrace, summarizeStrokeHotspots, type StrokeTrace,
-} from '../../../modules/capture/anchored-pdf-strokes.ts';
-import { pdfPageMarks, type PdfAnchor } from '../../../modules/capture/anchored-pdf.ts';
+} from '@mangekyo/module-capture/views/anchored-pdf-strokes';
+import { pdfPageMarks, type PdfAnchor } from '@mangekyo/module-capture/views/anchored-pdf';
 import { intakeFileLimit } from '@mangekyo/module-capture/views/intake-document';
-import { paperProcessDecoders } from '../../../modules/capture/paper-process-decode.ts';
+import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
 import {
   paperBox, paperProcessQuestion, paperRedLoss, type PaperPageItem, type PaperProcessPage,
-} from '../../../modules/capture/paper-process.ts';
+} from '@mangekyo/module-capture/views/paper-process';
 import {
   defaultPaperRunId, paperReturnCaptureInput, type collectPaperInput, type paperCollectionReceipt,
-} from '../../../modules/capture/paper.ts';
-import { captureObject, captureRef } from '../../../modules/capture/parse.ts';
-import type { readPdfDiagnosticPage } from '../../../modules/capture/pdf-diagnostic-target.ts';
-import { anchoredPdfLayout as pdf, pdfReturnProtocol as protocol } from '../../../modules/capture/pdf-return-protocol.ts';
-import { captureSourceCommand, captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+} from '@mangekyo/module-capture/views/paper';
+import { captureObject, captureRef } from '@mangekyo/module-capture/views/parse';
+import type { readPdfDiagnosticPage } from '@mangekyo/module-capture/views/pdf-diagnostic-target';
+import { anchoredPdfLayout as pdf, pdfReturnProtocol as protocol } from '@mangekyo/module-capture/views/pdf-return-protocol';
+import { captureSourceCommand, captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import * as hc from '../core/index.ts';
 import type { openCapturePapers, PaperStudioCommand } from './capture-papers.ts';
 import { openFact, sendPrivateBinary } from './shared.ts';

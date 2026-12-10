@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { summarizeStrokeHotspots, type StrokeTrace } from './anchored-pdf-strokes.ts';
-import type { PaperProcessPage, PaperProcessStep } from './paper-process.ts';
+import { summarizeStrokeHotspots, type StrokeTrace } from './views/anchored-pdf-strokes.ts';
+import type { PaperProcessPage, PaperProcessStep } from './views/paper-process.ts';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from './views/paper-process-assessment.ts';
 
 const sha256 = 'a'.repeat(64);

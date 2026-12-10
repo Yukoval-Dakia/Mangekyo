@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { paperAnswerInput, paperAnswerWrites } from '../paper-answers.ts';
-import { captureObject, captureText } from '../parse.ts';
+import { paperAnswerInput, paperAnswerWrites } from '../views/paper-answers.ts';
+import { captureObject, captureText } from '../views/parse.ts';
 
 export default defineCommand({
   type: 'capture.correctPaperAnswer',

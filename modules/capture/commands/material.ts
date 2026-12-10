@@ -1,7 +1,7 @@
 import { defineCommand, factId } from '@mangekyo/kernel';
 import material from '@mangekyo/module-content/facts/material';
 import { captureMaterial, intakePurpose } from '../views/intake-document.ts';
-import { captureRecord } from '../parse.ts';
+import { captureRecord } from '../views/parse.ts';
 
 export default defineCommand({
   type: captureMaterial,

@@ -1,6 +1,6 @@
 import { defineCommand, type Json } from '@mangekyo/kernel';
-import { captureId, captureObject, captureRev } from '../parse.ts';
-import { appendPaperRevisionCommand } from '../source.ts';
+import { captureId, captureObject, captureRev } from '../views/parse.ts';
+import { appendPaperRevisionCommand } from '../views/source.ts';
 export default defineCommand({
   type: appendPaperRevisionCommand,
   destructive: false,

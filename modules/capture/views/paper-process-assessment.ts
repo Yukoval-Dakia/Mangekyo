@@ -1,8 +1,8 @@
 import type { FactRef } from '@mangekyo/kernel';
-import type { StrokeHotspot } from '../anchored-pdf-strokes.ts';
+import type { StrokeHotspot } from './anchored-pdf-strokes.ts';
 import { executionSlipTypes, neutralPaperChoices, paperStepId,
-  type ExecutionSlipType, type PaperChoice, type PaperProcessPage, type PaperProcessStep } from '../paper-process.ts';
-import { compact } from '../parse.ts';
+  type ExecutionSlipType, type PaperChoice, type PaperProcessPage, type PaperProcessStep } from './paper-process.ts';
+import { compact } from './parse.ts';
 
 export type ControlledPaperCompetence = {
   readonly itemId: string; readonly question: number; readonly eventRef: string;

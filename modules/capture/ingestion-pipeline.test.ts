@@ -4,8 +4,8 @@ import {
   adaptAnkiSource, adaptLocalSource, adaptPublicLinkSource, adaptVisualSource,
   extractionEffectRequest, extractionModes, extractionWorkKey, gatherExtraction, parseExtractionWorkKey,
   settleExtraction,
-} from './extraction-pipeline.ts';
-import { sourceEnvelope, captureSourceType } from './source.ts';
+} from './views/extraction-pipeline.ts';
+import { sourceEnvelope, captureSourceType } from './views/source.ts';
 import { projectMaterialFromSource } from './views/material-projection.ts';
 import { projectVocabDeckFromSource } from './views/vocab-deck-projection.ts';
 

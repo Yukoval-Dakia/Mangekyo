@@ -4,7 +4,7 @@ import {
   detectMagicDocument, estimatePdfPageCount, isWebpMagicBytes, MAX_LONG_PDF_PAGES, PDF_PAGE_BATCH_SIZE,
   planPdfPageBatches, prepareIntakeAppendPages, prepareIntakeCapture, prepareIntakeMultiPageCapture,
   processPdfPageBatches,
-} from './intake-operations.ts';
+} from './views/intake-operations.ts';
 
 const sha = 'b'.repeat(64);
 const hash = () => sha;

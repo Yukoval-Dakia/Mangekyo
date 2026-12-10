@@ -23,14 +23,14 @@ import {
   resolveCaptureExtraction,
   isBlindDropMedia,
   isBlindDropUpload,
-} from './intake-operations.ts';
+} from './views/intake-operations.ts';
 import { RequestError } from './views/request.ts';
 import { retainedWithoutExtraction, type IntakeExtraction } from './views/intake-document.ts';
-import { alignBlindDropRegion } from './blind-drop-alignment.ts';
-import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './blind-drop.ts';
-import { examPostmortem } from './exam-postmortem.ts';
-import type { PaperProcessPage, PaperProcessStep } from './paper-process.ts';
-import { paperBox, paperPageItems, paperProcessPages, paperRedLoss } from './paper-process.ts';
+import { alignBlindDropRegion } from './views/blind-drop-alignment.ts';
+import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './views/blind-drop.ts';
+import { examPostmortem } from './views/exam-postmortem.ts';
+import type { PaperProcessPage, PaperProcessStep } from './views/paper-process.ts';
+import { paperBox, paperPageItems, paperProcessPages, paperRedLoss } from './views/paper-process.ts';
 import {
   inferSchoolPulseMetadataFromText,
   normalizeSchoolPulseMeta,
@@ -38,7 +38,7 @@ import {
   renderStructuredPaperMarkdown,
   structuredPaperToDrafts,
   validateStructuredPaperDrafts,
-} from './vision-paper-ocr.ts';
+} from './views/vision-paper-ocr.ts';
 import {
   extractionWorkKey,
   parseExtractionKey,
@@ -48,9 +48,9 @@ import {
   adaptLocalSource,
   adaptPublicLinkSource,
   adaptVisualSource,
-} from './extraction-pipeline.ts';
+} from './views/extraction-pipeline.ts';
 import type { Revision } from '@mangekyo/kernel';
-import { resolvePaperReturnSelection } from './intake-operations.ts';
+import { resolvePaperReturnSelection } from './views/intake-operations.ts';
 import { assessPaperProcess, executionFingerprint, wisePaperFeedback } from './views/paper-process-assessment.ts';
 
 const SHA = 'a'.repeat(64);

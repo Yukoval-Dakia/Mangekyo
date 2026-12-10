@@ -1,6 +1,6 @@
 import { defineSlot, factId } from '@mangekyo/kernel';
-import { layeredExtractionSlot } from '../extraction.ts';
-import { captureSourceType } from '../source.ts';
+import { layeredExtractionSlot } from '../views/extraction.ts';
+import { captureSourceType } from '../views/source.ts';
 
 export default defineSlot({
   type: layeredExtractionSlot,

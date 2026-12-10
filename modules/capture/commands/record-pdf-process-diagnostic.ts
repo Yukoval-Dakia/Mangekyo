@@ -1,8 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '../pdf-diagnostic-target.ts';
-import { pdfProcessDiagnostic, recordPdfProcessDiagnostic } from '../pdf-process-diagnostic.ts';
-import { paperPageItems } from '../paper-process.ts';
-import { captureInt, captureObject, captureText } from '../parse.ts';
+import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '../views/pdf-diagnostic-target.ts';
+import { pdfProcessDiagnostic, recordPdfProcessDiagnostic } from '../views/pdf-process-diagnostic.ts';
+import { paperPageItems } from '../views/paper-process.ts';
+import { captureInt, captureObject, captureText } from '../views/parse.ts';
 
 export default defineCommand({
   type: recordPdfProcessDiagnostic,

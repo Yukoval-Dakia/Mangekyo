@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { extractionAnchor, extractionBlockTarget } from '../extraction.ts';
-import { captureText, compact } from '../parse.ts';
-import { captureSourceType, isExternalSourceData, sourceEnvelope, type Block } from '../source.ts';
+import { extractionAnchor, extractionBlockTarget } from '../views/extraction.ts';
+import { captureText, compact } from '../views/parse.ts';
+import { captureSourceType, isExternalSourceData, sourceEnvelope, type Block } from '../views/source.ts';
 
 export default defineCommand({
   type: 'capture.correctExtraction',
