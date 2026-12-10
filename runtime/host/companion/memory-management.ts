@@ -68,8 +68,8 @@ import { completeTurnStreamState as completeTurnStream } from '../core/stream-ki
 import { hypothesisIsHead, openObjectiveCitations } from '../core/studio-reads.ts';
 import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { openUnderstandingCitations } from '../research/research-understanding.ts';
-import { openHypothesisObject, type OpenedCurrentLearningObject } from '../classroom-workbook/current-learning-object.ts';
+import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
+import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { readMemoryGateway } from './memory-gateway.ts';
 import {
   claimUndoToken,
@@ -81,7 +81,7 @@ import {
   queryCurrentMemoryClaims,
   readHiddenAssertionUndo,
   turnMemoryKey,
-} from './memory-overview.ts';
+} from '../research/memory-overview.ts';
 
 export function openMemoryManagement(db: Db, activity: LoadedModule, companion: LoadedModule) {
   const host = openStudioEndpointHost(db);

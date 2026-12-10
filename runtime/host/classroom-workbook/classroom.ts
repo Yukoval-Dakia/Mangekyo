@@ -7,12 +7,12 @@ import * as cls from '@mangekyo/module-activity/views/classroom-values';
 import * as clsView from '@mangekyo/module-activity/views/classroom';
 import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
-import { readClassroomSession } from '../companion/sessions.ts';
+import { readCurrentLearningObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import * as hc from '../core/index.ts';
+import { readSessionHistory } from '../knowledge/session-history.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
-import { classroomMountEvidence } from './presentation-store.ts';
+import { classroomMountEvidence, turnArtifacts } from './presentation-store.ts';
 import { hasUnansweredClassroomQuestion } from './sealed-practice.ts';
 import { asRecord, externalScope, manifestValid } from './shared.ts';
 
@@ -229,7 +229,32 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
   });
   const printInSnapshot = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
     const classroom = await view(tx, id, check);
-    return { classroom, session: await readClassroomSession(tx, classroom.sessionId, check) };
+    const timeline = await readSessionHistory(tx, classroom.sessionId, check);
+    const last = timeline.at(-1);
+    if (!last) throw new hc.RequestError(404, '这次学习会话不存在。');
+    const visible = timeline.filter(row => row.feedback || (row === last && row.status === 'pending'));
+    const mounts = new Map(
+      await Promise.all(visible.map(async row => [row.id, await turnArtifacts(tx, classroom.sessionId, row.id, check)] as const)),
+    );
+    const session = {
+      id: last.submission.sessionId,
+      status: last.status,
+      currentTurnId: last.id,
+      artifacts: mounts.get(last.id)?.snapshots ?? [],
+      turns: timeline.flatMap(row => {
+        const artifacts = mounts.get(row.id)?.snapshots;
+        const carePause = (row.feedback as { carePause?: unknown } | null)?.carePause;
+        return row.feedback || artifacts
+          ? [{
+              turnId: row.id,
+              ...(row.feedback?.message ? { message: row.feedback.message } : {}),
+              artifacts: artifacts ?? [],
+              ...(carePause ? { carePause } : {}),
+            }]
+          : [];
+      }),
+    };
+    return { classroom, session };
   };
 
   const scanClassrooms = <Item>(

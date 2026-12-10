@@ -73,7 +73,7 @@ import {
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { openTextbookReference, textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { traverseKnowledgeGraph, type Traversed } from '@mangekyo/module-plan/views/knowledge-traversal';
-import { teachingMemoryBasis } from '../companion/memory-overview.ts';
+import { teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { externalSourceRecipient } from '../core/endpoint-kit.ts';
 import {
   checkStudioExternalFact,

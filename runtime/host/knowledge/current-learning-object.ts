@@ -13,10 +13,10 @@ import { claimRef } from '@mangekyo/module-companion/views/claim';
 import type { ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { hasAttemptAnswerContent, sortStudyObjectBasis } from '../../../modules/content/workspace-slice.ts';
-import { openWorkbookDiagnosisSource } from './workbook-diagnosis.ts';
+import { openWorkbookDiagnosisSource } from './workbook-diagnosis-source.ts';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, teachingRead } from '../core/identity.ts';
-import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export async function openHypothesisObject(
   tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient, checkSelf?: ExternalSourceCheck,

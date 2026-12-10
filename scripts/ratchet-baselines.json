@@ -68,7 +68,7 @@
     "modulePortsBags": 0,
     "studioServiceLocatorCalls": 0,
     "overlongCodeLines": 0,
-    "runtimeHostLayerViolations": 8,
+    "runtimeHostLayerViolations": 0,
     "moduleRootSubpathExports": 0,
     "moduleRootFiles": {
       "activity": 0,
@@ -80,9 +80,9 @@
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 125,
+      "modules": 114,
       "executors": 0,
-      "kernel": 148
+      "kernel": 147
     }
   }
 }

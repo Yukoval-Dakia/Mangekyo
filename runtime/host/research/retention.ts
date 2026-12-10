@@ -13,15 +13,15 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '@mangekyo/module-activity/views/evidence-read';
 import {
-  findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots, recordedWorkbookForecast, validWorkbookMethod,
-  verifiesOriginalSitting, verifyFrozenWorkbookClaims, workbookEvidenceWatermark as evidenceWatermark,
+  findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots,
+  workbookEvidenceWatermark as evidenceWatermark,
   type PosttestListItem, type SlotRow,
 } from '@mangekyo/module-activity/views/retention-history';
 import {
   matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest, retentionFreezeRequest,
   retentionTeachingPurpose as retentionPurpose,
 } from '@mangekyo/module-activity/views/retention-posttest';
-import { sameWorkbookJson, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
 import forecast from '../../../modules/learner/derivers/retention-forecast.ts';
 import reconciliation from '../../../modules/learner/derivers/retention-reconciliation.ts';
 import {
@@ -41,6 +41,7 @@ import forecastSlot from '../../../modules/learner/slots/forecast.ts';
 import reconciliationSlot from '../../../modules/learner/slots/reconciliation.ts';
 import { clientRequest, RequestError } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
+import { retentionHistoryValid } from '../knowledge/retention-history.ts';
 import { isResearchUnavailable } from './research-shared.ts';
 import {
   afterFreeze, openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
@@ -70,9 +71,6 @@ const reconciliationPolicy: CandidatePolicy = {
 const propagation = createPropagationHooks([]);
 const forecastUnavailable = '预测的冻结依据已变化或不可读取。';
 const legacyRetentionMethod = 'last-independent-result@1';
-const retiredHistoricalMethod = ['cognition', '4'].join('@');
-const readHistoricalRetentionMethod = (ref: string) =>
-  readAnyRetentionMethod(ref) ?? (ref === retiredHistoricalMethod ? { deriver: true } : undefined);
 let defaultHost: PythonDeriverHost | undefined;
 
 function fail(status: number, message: string): never {
@@ -101,68 +99,6 @@ async function requestSlotWork(tx: DbTransaction, policy: CandidatePolicy, key: 
     }),
   );
   return { key, state: 'pending' as const };
-}
-
-export async function retentionHistoryValid(tx: ReadTransaction, id: DerivationId, observation?: RetentionObservation): Promise<boolean> {
-  const row = await recordedWorkbookForecast(tx, forecastSlot.type, id);
-  if (!row || !validWorkbookMethod(row.forecast, readHistoricalRetentionMethod)) return false;
-  const { input } = row.forecast;
-  if (
-    !(await validatesWorkbookHistory(
-      tx,
-      input.target,
-      observation?.admittedAt ?? row.effective_tick,
-      posttestIdFor(id),
-      observation?.exposure.kind === 'independent',
-    ))
-  )
-    return false;
-  const read = createCommandReadContext(tx, retentionPurpose);
-  if (observation?.exposure.kind === 'exposed') {
-    try {
-      const actual = await readWorkbookObservation(
-        tx,
-        read,
-        await openRetentionTarget(tx, read, input.target.paper.id, input.target.itemId),
-        observation.submission.id,
-        id,
-      );
-      if (
-        actual.submission.rev !== observation.submission.rev ||
-        actual.admittedAt !== observation.admittedAt ||
-        actual.exposure.kind !== 'exposed' ||
-        !sameWorkbookJson(actual.exposure.refs, observation.exposure.refs)
-      )
-        return false;
-    } catch (error) {
-      if (isResearchUnavailable(error)) return false;
-      throw error;
-    }
-  }
-  return verifyFrozenWorkbookClaims(
-    tx,
-    row,
-    read,
-    parseManifest(row.manifest).inputs,
-    async (readInner, cutoff) => {
-      const target = await openRetentionTarget(tx, readInner, input.target.paper.id, input.target.itemId);
-      if (target.target.paper.rev !== input.target.paper.rev || target.target.gradingVersion !== input.target.gradingVersion) return;
-      return async (attemptId: FactId) => {
-        const found = await readComparableWorkbookEvidence(tx, readInner, target, attemptId, cutoff);
-        return (await verifiesOriginalSitting(
-          tx,
-          forecastSlot.type,
-          found.evidence,
-          readHistoricalRetentionMethod,
-          posttestIdFor,
-          posttestAttemptFor,
-        ))
-          ? found
-          : undefined;
-      };
-    },
-    isResearchUnavailable,
-  );
 }
 
 export const isRetentionSlot = (type: string) => type === forecastSlot.type || type === reconciliationSlot.type;

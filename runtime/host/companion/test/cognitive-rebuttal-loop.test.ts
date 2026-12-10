@@ -5,7 +5,7 @@ import { factId, readRecordedCommand, revalidateManifest } from '@mangekyo/kerne
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { studioLearner } from '../../core/identity.ts';
-import { openMemoryNetwork } from '../memory-network.ts';
+import { openMemoryNetwork } from '../../research/memory-network.ts';
 
 describe('MAN-123 cognitive rebuttal kernel write, transitive staleness & cross-restart undoCommand', () => {
   it('writes sticky non-destructive rebuttal, triggers automatic transitive staleness, and rolls back atomically across restart', async () => {

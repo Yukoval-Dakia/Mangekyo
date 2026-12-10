@@ -54,7 +54,7 @@ import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { factExists, isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
-import { currentResearchSettings, initialResearchSettings } from './research-sources.ts';
+import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
 export const MAINTENANCE_LABEL = 'knowledge-maintenance-v1';
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';

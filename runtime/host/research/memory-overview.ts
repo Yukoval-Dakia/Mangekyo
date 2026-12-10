@@ -1,14 +1,11 @@
-import { isDeepStrictEqual } from 'node:util';
-import { manifestFactInputs, readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
+import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import {
-  createCommandReadContext, factId, isFactUnavailable, listFactsStatus, listLiveFactRows, parseManifest, readable,
+  createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
   readAvailable, readCommandsLog, readFactCommandBirth, readFactOrigin, readFactRevHistory, readFactsWithRevs,
   revalidateManifest, type ConclusionTier, type ExternalSourceCheck, type FactId, type FactSnapshot,
-  type Manifest, type ReadContext, type ReadTransaction, type Revision, type Tick,
+  type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '@mangekyo/module-companion/views/belief';
@@ -44,14 +41,13 @@ import {
 import { planRule, planRuleType } from '@mangekyo/module-plan/views/rules';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { hasRemoteExternalSource, verifyExternalSourceFact } from '../core/external-source-host.ts';
-import { claimUndoToken, purpose as teachingPurpose, slotType, stableId } from '../core/identity.ts';
+import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
 import { checkMemoryClaimsCurrent, collectSupersededClaimIds } from '../core/memory-claims.ts';
 import { openObjectiveCitations } from '../core/studio-reads.ts';
-import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { purposeAllows, trySync } from '../research/research-shared.ts';
-import { openUnderstandingCitations, readRadarTodo } from '../research/research-understanding.ts';
-import { openHypothesisObject } from '../classroom-workbook/current-learning-object.ts';
+import { purposeAllows, trySync } from '../core/read-support.ts';
+import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
+import { openHypothesisObject } from '../knowledge/current-learning-object.ts';
 
 export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';
 export type ConceptBeliefProfile = {
@@ -733,54 +729,6 @@ export async function managedClaimEvidence(tx: ReadTransaction, claim: ReturnTyp
   }
   for (const ref of claim.evidence_refs) if (!(await openClaimEvidence(tx, ref, ref.excerpt, ref.start))) return 'unavailable';
   return claim.evidence_refs.length ? 'current' : 'unknown';
-}
-
-export async function teachingMemoryBasis(
-  tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true,
-) {
-  if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
-  const turns = new Set([turn]);
-  const facts = await manifestFactInputs(tx, manifest.inputs, (type, key) => {
-    if (type === slotType) turns.add(key);
-  });
-  const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
-  const held = auto.some(Array.isArray) && (await listMemoryHolds(tx));
-  if (held && auto.flatMap(refs => refs ?? []).some(({ id }) => held.has(id))) return;
-  type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
-  const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
-  for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
-
-  const uniquePairs = [...new Map(facts.map(f => [`${f.id}:${f.rev}`, f])).values()];
-  const uniqueIds = [...new Set(uniquePairs.map(f => f.id))];
-  const [statuses, live] = await Promise.all([
-    listFactsStatus(tx, uniqueIds),
-    listLiveFactRows(tx, { types: [claimType, memoryAssertionType] }),
-  ]);
-  const statusById = new Map(statuses.filter(s => s.type === claimType || s.type === memoryAssertionType).map(s => [s.id, s]));
-  const liveById = new Map(live.map(row => [row.id, row]));
-  const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: new Set(uniqueIds) });
-  const storage = createCommandReadContext(tx, 'storage');
-
-  const ids = new Set<string>();
-  const objects: StudyObjectWitness[] = [];
-  for (const input of uniquePairs) {
-    const status = statusById.get(input.id);
-    if (!status) continue;
-    if (supersededByType.get(status.type)?.has(input.id)) return;
-    ids.add(input.id);
-    const liveRow = liveById.get(input.id);
-    const data =
-      liveRow && liveRow.currentRev === input.rev
-        ? liveRow.data
-        : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
-    const obj = asRecord(data);
-    if (obj && 'belief' in obj && (obj.scope as { kind?: unknown } | undefined)?.kind === 'object') {
-      const basis = await openHypothesisObject(tx, extractedUnderstanding(data), maySend);
-      if (!basis) return;
-      objects.push(...basis);
-    }
-  }
-  return { ids, objects, usesRadarTodo: receipts.length > 0 };
 }
 
 export async function recoverTurnMemoryReceipts(tx: ReadTransaction, turns: string[]) {

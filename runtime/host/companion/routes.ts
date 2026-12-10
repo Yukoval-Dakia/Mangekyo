@@ -3,9 +3,9 @@ import { companionPersonaType, formatPersonaPrompt, normalizeCompanionPersona, p
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
-import { openClaimFact } from './memory-overview.ts';
+import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
-import { openMemoryNetwork } from './memory-network.ts';
+import { openMemoryNetwork } from '../research/memory-network.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
 import { caseId, cases, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { serveSessionEvents } from './stream.ts';

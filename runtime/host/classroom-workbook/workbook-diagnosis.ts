@@ -26,9 +26,9 @@ import {
 import { extractConceptForecastSignals, projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import { purpose, teachingRead } from '../core/index.ts';
-import { createKnowledgeGraphAccess, openWorkbookQuestionSources } from '../knowledge/source-read.ts';
+import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
-import { readAuthorizedRetention } from '../research/learner-radar.ts';
+import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { readWorkspaceAttemptAssessments } from '../knowledge/workspace-read.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
@@ -195,23 +195,7 @@ export async function readReleasedAssessment(
   });
 }
 
-export async function openWorkbookDiagnosisSource(tx: k.ReadTransaction, reference: string | SourceRefV1, access: StudioDiagnosisAccess) {
-  if (typeof reference !== 'string' && (reference.fact.type !== wb.workbookAttemptType || reference.anchor.kind !== 'whole')) return;
-  const id = typeof reference === 'string' ? reference : reference.fact.id;
-  let submission: k.FactSnapshot | undefined;
-  const source = await resolveSource(tx, reference, {
-    recipient: 'workspace',
-    rootType: wb.workbookAttemptType,
-    maySend: access.maySend,
-    track(fact: k.FactSnapshot, mode?: 'pinned' | 'following') {
-      if (fact.ref.id === id && fact.type === wb.workbookAttemptType) submission = fact;
-      access.track(fact, mode);
-    },
-  });
-  if (!source || !submission) return;
-  const opened = await openWorkbookQuestionSources(tx, submission, access);
-  return opened && { source, submission, ...opened };
-}
+import { openWorkbookDiagnosisSource } from '../knowledge/workbook-diagnosis-source.ts';
 
 export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: string | SourceRefV1, access: StudioDiagnosisAccess) {
   const opened = await openWorkbookDiagnosisSource(tx, reference, access);

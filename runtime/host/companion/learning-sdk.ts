@@ -58,7 +58,7 @@ import {
   type SourceTrack,
   type WorkspaceSourceRecipient,
 } from '../knowledge/source-read.ts';
-import { readForgettingRisks, type RetentionBasis } from '../research/learner-radar.ts';
+import { readForgettingRisks, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { isResearchUnavailable, trySync } from '../research/research-shared.ts';
 import { openControlledSubmission, studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
 import { readWorkspaceAppealGrades } from '../knowledge/workspace-read.ts';

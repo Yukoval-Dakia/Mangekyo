@@ -51,12 +51,13 @@ import {
   executeQuestionVerification, gardeningRoutePack, openIqdb, openLocalQuestionEffects, openOrganizer,
   openRelationReview, openSilentGardening, openTextbook, type TextbookPulseHost,
 } from './knowledge/index.ts';
+import { currentResearchSettings, initialResearchSettings } from './knowledge/research-settings.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
 import { openFacultyArtifacts } from './research/faculty-artifacts.ts';
 import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrator } from './research/faculty-orchestrator.ts';
 import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
-  createModelCompetitionScheduler, createStudioPreSubmitAuthority, currentResearchSettings, initialResearchSettings,
+  createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
   openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout, resolveCruiseBudgetUsd,
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,

@@ -80,7 +80,7 @@ import {
 import { projectVocabDeckPractice } from '../../../modules/plan/vocab-deck-practice.ts';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import { buildSteadyStateNote } from '@mangekyo/module-plan/views/transfer-bridge';
-import { retrievalContentOrder, retrieveStudioContext } from '../companion/studio-retrieval.ts';
+import { retrievalContentOrder, retrieveStudioContext } from './studio-retrieval.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import {

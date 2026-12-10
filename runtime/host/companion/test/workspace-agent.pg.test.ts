@@ -18,7 +18,7 @@ import {learningOverviewPurpose, readLearningOverview} from '@mangekyo/module-ac
 import type { LearningOverviewFact } from '@mangekyo/module-activity/views/workspace-values';
 import {workspaceQuery} from '../../knowledge/workspace-read.ts';
 import {openTextbook} from '../../knowledge/textbook.ts';
-import {readCurrentLearningObject} from '../../classroom-workbook/current-learning-object.ts';
+import {readCurrentLearningObject} from '../../knowledge/current-learning-object.ts';
 import {openResearch} from '../../research/research.ts';
 import { openRelationReview } from '../../knowledge/organizer.ts';
 import {factWriter} from '../../../../kernel/test/fact-writer.ts';
