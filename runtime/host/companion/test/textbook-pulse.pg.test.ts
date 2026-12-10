@@ -6,7 +6,7 @@ import type { DbTransaction } from '../../../../kernel/src/db/types.ts';
 import { commandId, derivationId, factId, type FactId, type FactSnapshot, type JsonObject, type Revision } from '../../../../kernel/src/declarations/index.ts';
 import { closedPosttest, issuePosttestCommand } from '@mangekyo/module-activity/views/retention-posttest';
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { saveWorkspaceEntryCommand, setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
+import { saveWorkspaceEntryCommand, setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { seedCorrectionMicroVariant, correctionMicroVariantFixture as fixture } from './fixtures/correction-micro-variant.ts';
 import { localVerificationExecution } from '../../../../modules/content/samples/fixtures/question.ts';

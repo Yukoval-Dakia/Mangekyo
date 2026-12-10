@@ -1,6 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import annotation from '../facts/passage-annotation.ts';
-import { positiveRevision, recordParser } from '../validation.ts';
+import { positiveRevision, recordParser } from '../views/validation.ts';
 
 const invalid = () => new Error('批注版本或请求标识无效。');
 

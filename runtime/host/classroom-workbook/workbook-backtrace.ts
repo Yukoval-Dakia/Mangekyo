@@ -4,11 +4,11 @@ import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@m
 import type { BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '@mangekyo/teaching/skills/adversarial-skill';
 import * as k from '@mangekyo/kernel/host-api';
-import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../../modules/activity/backtrace-evidence.ts';
-import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
-import * as nm from '../../../modules/activity/near-miss-scan.ts';
-import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
-import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
+import { excludeAttemptIdOf, loadPaperItemBacktrace } from '@mangekyo/module-activity/views/backtrace-evidence';
+import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
+import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
+import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
+import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
 import { parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';

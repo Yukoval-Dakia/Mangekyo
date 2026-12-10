@@ -1,9 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import {
-  saveWorkspaceEntryCommand, saveWorkspaceEntryInput, verifyWorkspaceEntry,
-  workspaceEntry, workspaceEntryType, WorkspaceInputError, type WorkspaceEntry,
-} from '../workspace-values.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { saveWorkspaceEntryCommand, saveWorkspaceEntryInput, workspaceEntry, workspaceEntryType, WorkspaceInputError, type WorkspaceEntry } from '../views/workspace-entry-values.ts';
+import { verifyWorkspaceEntry } from '../views/workspace-values.ts';
 
 export default defineCommand({
   type: saveWorkspaceEntryCommand, destructive: false, schema: { parse: saveWorkspaceEntryInput },

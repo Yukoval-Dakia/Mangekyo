@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { isPositiveRevision } from '../validation.ts';
+import { isPositiveRevision } from '../views/validation.ts';
 import { setWorkbookResearchUse, workbookAttempt, workbookResearchPurpose } from '../views/workbook-values.ts';
 
 export default defineCommand({

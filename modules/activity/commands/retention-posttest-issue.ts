@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
+import { storagePurpose } from '../views/library-values.ts';
 import { issuedPosttestPaper, issuePosttestCommand, posttestIssuance, posttestIssuanceType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
-import { creation } from '../values.ts';
+import { creation } from '../views/study-values.ts';
 
 export default defineCommand({
   type: issuePosttestCommand, destructive: false, schema: creation(posttestIssuance),

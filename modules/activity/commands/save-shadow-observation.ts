@@ -1,9 +1,10 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
+import { findAudioAsset } from '../views/shadow-observation.ts';
 import {
-  findAudioAsset, mountedArtifactType, saveShadowObservationCommand, shadowObservation, shadowObservationFactId,
-  shadowObservationInput, shadowObservationPurpose, shadowObservationType,
-} from '../shadow-observation.ts';
-import { openFactOrNull, optionalRecord } from '../validation.ts';
+  mountedArtifactType, saveShadowObservationCommand, shadowObservation, shadowObservationFactId, shadowObservationInput,
+  shadowObservationPurpose, shadowObservationType,
+} from '../views/shadow-observation-values.ts';
+import { openFactOrNull, optionalRecord } from '../views/validation.ts';
 
 export default defineCommand({
   type: saveShadowObservationCommand, destructive: true, requiredPurpose: shadowObservationPurpose,

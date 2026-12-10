@@ -8,17 +8,13 @@ import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import { failWork, readReadyWork, readWork, requestCatalogedWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module-activity/views/assessment-publication';
-import {
-  evaluateCodeSandboxCriterion,
-  isSandboxBankCriterion,
-  type CodeSandboxRunner,
-} from '../../../modules/activity/code-sandbox-assessment.ts';
+import { evaluateCodeSandboxCriterion, isSandboxBankCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
 import {
   evaluateBankCriterion,
   frozenWorkbookSubmission,
   isLocalQuestionCriterion,
-} from '../../../modules/activity/question-assessment.ts';
-import * as wb from '../../../modules/activity/workbook-assessment-values.ts';
+} from '@mangekyo/module-activity/views/question-assessment';
+import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import type { WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
   mayAssessItem,

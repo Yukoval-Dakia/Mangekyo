@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { commandId, derivationId, factId, isFactUnavailable, readEffectiveDerivation, storeSettledValue, type Revision, type Tick } from '../../../../kernel/src/index.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
-import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
+import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { gatherWeaknessOverview } from '../../research/transparency.ts';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';

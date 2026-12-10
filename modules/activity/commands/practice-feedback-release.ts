@@ -1,9 +1,10 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { helpRef } from '../help-exposure-values.ts';
-import { storagePurpose } from '../library-values.ts';
-import { openSealedPractice, releasePracticeFeedbackCommand } from '../sealed-practice.ts';
-import { sameRevisionRef } from '../validation.ts';
-import { object } from '../values.ts';
+import { helpRef } from '../views/help-exposure-values.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { openSealedPractice } from '../views/sealed-practice.ts';
+import { releasePracticeFeedbackCommand } from '../views/practice-custody-values.ts';
+import { sameRevisionRef } from '../views/validation.ts';
+import { object } from '../views/study-values.ts';
 import { workbookPaperType } from '../views/workbook-values.ts';
 
 export default defineCommand({

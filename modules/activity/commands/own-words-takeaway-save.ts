@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
-import { storagePurpose } from '../library-values.ts';
-import { ownWordsClaim, ownWordsClaimType, saveOwnWordsTakeawayCommand, saveOwnWordsTakeawayInput } from '../takeaway-values.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { ownWordsClaim, ownWordsClaimType, saveOwnWordsTakeawayCommand, saveOwnWordsTakeawayInput } from '../views/takeaway-values.ts';
 import { sameWorkbookJson, workbookAttempt, workbookPaper, workbookPaperType } from '../views/workbook-values.ts';
 
 export default defineCommand({

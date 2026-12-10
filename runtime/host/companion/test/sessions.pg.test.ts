@@ -9,7 +9,7 @@ import { registerActiveTurn, releaseActiveTurn } from '../../core/session-effect
 import type { WorkRef } from '../../../../kernel/src/work/index.ts';
 import { intakeWriteTargets } from '../../core/intake.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
-import { studyTurn } from '../../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { attachmentCurrent } from '../../core/reading.ts';
 import { getSession, openStudio, readOwnStudyTurn } from '../sessions.ts';
 import { loadStudioTestModules, studioFactEpoch, studioTestCommands } from './modules.ts';

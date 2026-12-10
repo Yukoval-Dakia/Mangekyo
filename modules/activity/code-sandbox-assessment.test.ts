@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Json, type Revision } from '@mangekyo/kernel';
 import { assessmentRelease, assessmentSubmission } from './views/assessment-values.ts';
-import { evaluateCodeSandboxCriterion, selectMinimalFailingCounterexample } from './code-sandbox-assessment.ts';
+import { evaluateCodeSandboxCriterion, selectMinimalFailingCounterexample } from './views/code-sandbox-assessment.ts';
 
 const ref = (suffix: number) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: 1 as Revision });
 const releaseRef = ref(40);

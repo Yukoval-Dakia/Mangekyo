@@ -25,16 +25,12 @@ import {
   type Revision,
   type Tick,
 } from '@mangekyo/kernel/host-api';
-import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '../../../modules/activity/evidence-read.ts';
+import { licensedQuestionCopy, workbookAnswerDisplayCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { activityEvidenceSlice, workbookExamPacingEvent, workbookExamPacingItems } from '@mangekyo/module-activity/views/evidence';
-import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import {
-  arithmeticPracticePaperId,
-  practiceCustodyId,
-  practiceCustodyType,
-  readPracticeCustody,
-} from '../../../modules/activity/sealed-practice.ts';
-import { isSourceFactId } from '../../../modules/activity/source-values.ts';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { arithmeticPracticePaperId, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
+import { practiceCustodyType } from '@mangekyo/module-activity/views/practice-custody-values';
+import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { posttestIssuanceType, posttestSubmissionType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   workbookAttempt,
@@ -43,8 +39,8 @@ import {
   workbookPaperType,
   type WorkbookSourceQuestionRef,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { currentWorkbookScore, workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
-import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { currentWorkbookScore, workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';

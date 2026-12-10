@@ -16,11 +16,12 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect, requestWork } from '../../../kernel/src/work/index.ts';
-import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
+import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import {
-  isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyAttachmentRequest,
-  studyCurrentObjectRequest, studyMcpGrants, studyTurn, studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,
-} from '../../../modules/activity/values.ts';
+  isStudyCaseId, matchesStudyTurnReplay, requestedStudyBackgroundUnderstanding, studyCurrentObjectRequest,
+  studyTurnForRouting, turnResearchAccess, type StudyTurnReplay,
+} from '@mangekyo/module-activity/views/study-values';
+import { studyAttachmentRequest, studyMcpGrants, studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { RequestError } from '@mangekyo/module-capture/views/request';
 import { openClassrooms } from '../classroom-workbook/classroom.ts';

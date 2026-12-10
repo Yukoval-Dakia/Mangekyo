@@ -5,9 +5,9 @@ import {
   readRecordedCommand, snapshotFactReaders,
   type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
-import annotationFact from '../../../modules/activity/facts/passage-annotation.ts';
-import { sourceReference } from '../../../modules/activity/source-values.ts';
+import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import annotationFact from '@mangekyo/module-activity/facts/passage-annotation';
+import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '../../../modules/capture/views/intake-document.ts';
 import { selectReadingPrerequisites, type ReadingPrerequisite } from '../../../modules/content/views/reading-preflight.ts';

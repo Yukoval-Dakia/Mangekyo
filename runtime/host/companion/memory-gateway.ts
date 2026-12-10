@@ -6,8 +6,8 @@ import {
   type Db, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
-import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';
+import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
+import { isSourceFactId, sourceReference } from '@mangekyo/module-activity/views/source-values';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '@mangekyo/module-companion/views/belief';

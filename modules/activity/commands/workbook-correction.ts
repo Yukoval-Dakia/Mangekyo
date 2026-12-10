@@ -1,10 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { creation } from '../values.ts';
-import {
-  gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget, recordWorkbookCorrection,
-  workbookCorrectionTarget, workbookCorrectionType,
-} from '../workbook-correction.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { creation } from '../views/study-values.ts';
+import { gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget } from '../views/workbook-correction.ts';
+import { recordWorkbookCorrection, workbookCorrectionTarget, workbookCorrectionType } from '../views/workbook-correction-values.ts';
 
 export default defineCommand({
   type: recordWorkbookCorrection, destructive: false, schema: creation(workbookCorrectionTarget),

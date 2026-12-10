@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { commandId, factId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
-import { organizerNoteType } from '../../../../modules/activity/organizer-values.ts';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
 import { stableId } from '../../core/identity.ts';
 import { openTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';

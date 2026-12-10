@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { classifyMutationToolError, createToolError } from '../../../../kernel/src/bus.ts';
 import type { BusHandleId, BusRef, ToolError, ToolErrorCode } from '../../../../kernel/src/pipeline-contracts.ts';
 import { factId, type JsonObject, type Revision } from '../../../../kernel/src/declarations/index.ts';
-import { parseLearningReference } from '../../../../modules/activity/source-values.ts';
+import { parseLearningReference } from '../../../../modules/activity/views/source-values.ts';
 import { pickOpenLearningBatchFailure, findUnopenedTextbookLink } from '../../../../modules/content/workspace-slice.ts';
 import { estimateScoutTokens } from '../../../../modules/companion/views/research-triage-policy.ts';
 import { runAgent, ToolRegistry, type AgentSpec, type ToolSpec } from '@mangekyo/executor-agent-platform';

@@ -11,12 +11,12 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, finishWork, readWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '../../../modules/activity/evidence-read.ts';
+import { throughTick, validatesWorkbookHistory, workbookReadAtWatermark } from '@mangekyo/module-activity/views/evidence-read';
 import {
   findWorkbookRetentionSlot as findSlot, listWorkbookPosttestSlots, recordedWorkbookForecast, validWorkbookMethod,
   verifiesOriginalSitting, verifyFrozenWorkbookClaims, workbookEvidenceWatermark as evidenceWatermark,
   type PosttestListItem, type SlotRow,
-} from '../../../modules/activity/retention-history.ts';
+} from '@mangekyo/module-activity/views/retention-history';
 import {
   matchesCurrentPosttest, posttestOpensAt, posttestSubmissionType, retentionFollowupRequest, retentionFreezeRequest,
   retentionTeachingPurpose as retentionPurpose,

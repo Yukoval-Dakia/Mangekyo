@@ -1,14 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as k from '@mangekyo/kernel';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { isLocalQuestionCriterion } from '../../../modules/activity/question-assessment.ts';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { isLocalQuestionCriterion } from '@mangekyo/module-activity/views/question-assessment';
 import { settledAssessmentState, type AssessmentRelease, type AssessmentRevisionRef, type FormalAssessmentValue } from '@mangekyo/module-activity/views/assessment-values';
 import { verifyWorkbookAttachmentManifestInputs } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
   workbookAttemptType, workbookFormalAssessmentType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
-import * as wb from '../../../modules/activity/workbook-assessment-values.ts';
-import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
+import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { manifestEpochsMatch, projectFormalAssessmentFallback } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { stableId } from './identity.ts';
 import { grantsPurpose, manifestValidFor } from './read-support.ts';

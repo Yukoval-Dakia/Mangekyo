@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { recallIssuance, recallIssuanceType, recallSubmission, recallSubmissionType, submitRecallCommand } from '../recall-values.ts';
-import { creation } from '../values.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { recallIssuance, recallIssuanceType, recallSubmission, recallSubmissionType, submitRecallCommand } from '../views/recall-values.ts';
+import { creation } from '../views/study-values.ts';
 
 export default defineCommand({
   type: submitRecallCommand, destructive: false, schema: creation(recallSubmission),

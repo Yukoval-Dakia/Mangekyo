@@ -6,15 +6,15 @@ import {
 } from '@mangekyo/kernel/host-api';
 import {
   countPaperConceptQuestions, mapConceptForecastInputs, readConceptAttemptEvidence, type ConceptEvidenceRow,
-} from '../../../modules/activity/concept-evidence.ts';
-import { projectGraphMastery, withCapturedPaperReview } from '../../../modules/activity/graph-mastery-evidence.ts';
-import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
+} from '@mangekyo/module-activity/views/concept-evidence';
+import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
+import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { workbookMistakes } from '../../../modules/activity/workbook-assessment-values.ts';
-import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '../../../modules/activity/workbook-correction.ts';
-import { listWorkbookCorrectionIds } from '../../../modules/activity/workbook-operations.ts';
-import { readWorkbookAttempts } from '../../../modules/activity/workbook-views.ts';
+import { workbookMistakes } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '@mangekyo/module-activity/views/workbook-correction';
+import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
+import { readWorkbookAttempts } from '@mangekyo/module-activity/views/workbook-views';
 import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/archetype-folding';
 import {
   composeKnowledgeGraphResponse, readAuthorizedKnowledgeGraph, type KnowledgeGraphNodeDraft, type QuestionConceptLink,

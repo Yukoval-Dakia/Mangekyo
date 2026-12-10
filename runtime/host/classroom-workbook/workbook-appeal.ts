@@ -10,16 +10,14 @@ import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
 import type { AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
-import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
-import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
+import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
+import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion,
-} from '../../../modules/activity/question-assessment.ts';
-import {
-  matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints,
-} from '../../../modules/activity/workbook-assessment-values.ts';
-import { readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
-import { bankTextRubric } from '../../../modules/activity/workbook-grading-rules.ts';
+} from '@mangekyo/module-activity/views/question-assessment';
+import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { bankTextRubric } from '@mangekyo/module-activity/views/workbook-grading-rules';
 import {
   gradeWorkbook, mayAssessItem, sharedMaterialWitnesses, workbookAssessmentPurpose, workbookFormalAssessmentType,
   workbookPaper, workbookPaperType, workbookRubricAssessmentType, type WorkbookAssessmentVerdict,

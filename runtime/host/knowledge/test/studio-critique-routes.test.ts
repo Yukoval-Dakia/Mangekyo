@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { ownWordsClaimType } from '../../../../modules/activity/takeaway-values.ts';
+import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { forecastType } from '@mangekyo/module-learner/views/retention';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';

@@ -352,6 +352,12 @@ describe('check-structure Gate v2', () => {
     expect(orphanDeriver.ok).toBe(false);
     expect(orphanDeriver.violations.some(v => v.includes('demo.ghostDeriver'))).toBe(true);
 
+    const wiredDeriverImport = await check({
+      'modules/demo/derivers/imported.ts': "import { defineDeriver } from '@mangekyo/kernel';\nexport default defineDeriver({ name: 'demo.importedDeriver', slot: 'demo.importedSlot' });",
+      'modules/demo/views/reader.ts': "import deriver from '../derivers/imported.ts';\nexport const mounted = deriver;",
+    });
+    expect(wiredDeriverImport.ok).toBe(true);
+
     const orphanTool = await check({
       'executors/teaching/learning-tools.ts': "export const onDemandTools = ['ghost_unwired_tool'] as const;",
     });

@@ -1,7 +1,7 @@
 import { derivationId, factId, type DerivationId, type FactSnapshot, type ReadContext, type Tick } from '@mangekyo/kernel';
-import { helpRef } from '../help-exposure-values.ts';
-import { isTick, ITEM_ID_PATTERN, parseUniqueList, sameRevisionRef, utcTimestamp } from '../validation.ts';
-import { object } from '../values.ts';
+import { helpRef } from './help-exposure-values.ts';
+import { isTick, ITEM_ID_PATTERN, parseUniqueList, sameRevisionRef, utcTimestamp } from './validation.ts';
+import { object } from './study-values.ts';
 import {
   sameWorkbookJson, workbookGradingVersion, workbookPaper, workbookRequestId, workbookRubricGradingVersion,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookSourceQuestionRef,

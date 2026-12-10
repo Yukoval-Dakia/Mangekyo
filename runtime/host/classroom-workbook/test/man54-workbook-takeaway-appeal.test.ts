@@ -3,7 +3,7 @@ import { factId, type Revision, type Tick } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../../kernel/src/loader.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { workspaceEntryType } from '../../../../modules/activity/workspace-values.ts';
+import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import alignAppealGradeCmd from '../../../../modules/learner/commands/align-workbook-appeal-grade-purpose.ts';
 import resolveAppealCmd from '../../../../modules/learner/commands/resolve-workbook-appeal.ts';
 import submitAppealCmd from '../../../../modules/learner/commands/submit-workbook-appeal.ts';

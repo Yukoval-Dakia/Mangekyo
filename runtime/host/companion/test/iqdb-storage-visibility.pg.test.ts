@@ -2,7 +2,7 @@ import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
 import { commandId, factId, type FactId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
 import { intakeConceptId, intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
-import { buildNodePracticeInput } from '../../../../modules/activity/node-practice-candidates.ts';
+import { buildNodePracticeInput } from '@mangekyo/module-activity/views/node-practice-candidates';
 import { checkQuestionTeachingSources, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { selectQuestionsForConceptNode } from '@mangekyo/module-plan/views/node-practice';

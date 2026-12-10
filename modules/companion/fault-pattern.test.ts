@@ -2,7 +2,7 @@ import { factId, learnerId, type Revision, type Tick } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
 import { formatInhibitionAnchor, INHIBITION_ANCHOR_MAX_CHARS, projectFaultPatterns } from './views/fault-pattern.ts';
 import { isLateralIntuitionKind, projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';
-import { helpExposure } from '../activity/help-exposure-values.ts';
+import { helpExposure } from '../activity/views/help-exposure-values.ts';
 import { buildFallbackMasterFirst30s, composeConceptualSurgeryPrompt, composeLateralIntuitionPrompt, parseMasterFirst30s, selectTeachingSkills, shouldActivateConceptualSurgery } from '../../executors/teaching/teaching-skills.ts';
 
 const ref = (n: string) => ({ id: factId(n.padStart(26, '0')), rev: 1 as Revision });

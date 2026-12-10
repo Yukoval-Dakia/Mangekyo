@@ -2,7 +2,7 @@ import { readRecordedCommand, undoCommand } from '../../../kernel/src/commands/h
 import {
   commandId, factId, type CommandReceipt, type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { readGoal } from '../../../modules/activity/learning-overview.ts';
+import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import {
   assembleKeypointBrief, softKeypointsFromSignals,

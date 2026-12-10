@@ -130,6 +130,37 @@ function collectImports(sf) {
   return imports;
 }
 
+// Resolve literal relative import/export/dynamic-import specifiers to known production files.
+// Used to prove default-imported derivers are wired even when no name/slot literal appears.
+function collectLocalImportTargets(filePath, sf, prodFiles) {
+  const targets = new Set();
+  const record = spec => {
+    if (!spec.startsWith('./') && !spec.startsWith('../')) return;
+    const base = path.resolve(path.dirname(filePath), spec);
+    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.cts`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+      if (prodFiles.has(cand)) {
+        targets.add(cand);
+        return;
+      }
+    }
+  };
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) {
+      const spec = stringLiteralText(stmt.moduleSpecifier);
+      if (spec) record(spec);
+    }
+  }
+  const visit = node => {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const spec = stringLiteralText(node.arguments[0]);
+      if (spec) record(spec);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return targets;
+}
+
 async function resolveImportedStringConst(filePath, imports, localName, cache) {
   const imp = imports.get(localName);
   if (!imp || !imp.specifier.startsWith('.')) return null;
@@ -363,6 +394,7 @@ export async function checkNoOrphanWiring(rootDir) {
 
   const allProdFiles = [...moduleFiles, ...executorFiles, ...opsFiles, ...runtimeFiles, ...webFiles, ...sharedFiles];
   if (allProdFiles.length === 0) return { violations, stats };
+  const prodFileSet = new Set(allProdFiles);
 
   const contentByFile = new Map();
   await Promise.all(
@@ -430,6 +462,11 @@ export async function checkNoOrphanWiring(rootDir) {
       return !/^modules\/[^/]+\/(?:derivers|slots)\//.test(rel);
     });
     const callerCorpus = callerFiles.map(f => contentByFile.get(f) ?? '').join('\n');
+    const callerImportTargets = new Set();
+    for (const callerFile of callerFiles) {
+      const callerSf = ts.createSourceFile(callerFile, contentByFile.get(callerFile) ?? '', ts.ScriptTarget.Latest, false, scriptKindFor(callerFile));
+      for (const target of collectLocalImportTargets(callerFile, callerSf, prodFileSet)) callerImportTargets.add(target);
+    }
     for (const file of deriverFiles) {
       const rel = path.relative(rootDir, file).split(path.sep).join('/');
       const src = contentByFile.get(file) ?? '';
@@ -460,7 +497,10 @@ export async function checkNoOrphanWiring(rootDir) {
           (nameRes.literal && hasLiteralRef(callerCorpus, nameRes.literal)) ||
           (nameRes.ident && hasWordRef(callerCorpus, nameRes.ident)) ||
           (slotRes.literal && hasLiteralRef(callerCorpus, slotRes.literal)) ||
-          (slotRes.ident && hasWordRef(callerCorpus, slotRes.ident));
+          (slotRes.ident && hasWordRef(callerCorpus, slotRes.ident)) ||
+          // Default-imported derivers are wired by module reference rather than by
+          // name/slot literal; an import that resolves to this exact file is a caller.
+          callerImportTargets.has(file);
         if (!referenced) {
           violations.push(`no-orphan-wiring [deriver]: ${rel} defines deriver "${key}" (slot "${slotRes.literal ?? slotRes.ident ?? '?'}") with 0 non-test production callers`);
         }

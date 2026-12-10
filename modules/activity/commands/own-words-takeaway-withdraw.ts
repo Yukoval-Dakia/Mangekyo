@@ -1,7 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import {
-  isOwnWordsClaim, ownWordsClaimType, withdrawOwnWordsTakeawayCommand, withdrawOwnWordsTakeawayInput,
-} from '../takeaway-values.ts';
+import { isOwnWordsClaim, ownWordsClaimType, withdrawOwnWordsTakeawayCommand, withdrawOwnWordsTakeawayInput } from '../views/takeaway-values.ts';
 
 export default defineCommand({
   type: withdrawOwnWordsTakeawayCommand, destructive: true, schema: {parse: withdrawOwnWordsTakeawayInput},

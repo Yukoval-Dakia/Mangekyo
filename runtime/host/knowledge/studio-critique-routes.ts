@@ -8,7 +8,7 @@ import {
   commandId, factId, listActiveFactsByTypes, listEffectReceipts, parseManifest, readCurrentFactValues, recordCompletedEffect,
   type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { ownWordsClaimType } from '../../../modules/activity/takeaway-values.ts';
+import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedNextCritiqueLayers, applyStudioProjectAction, buildStudioSummaryMarkdown, computeDraftRevisionDiff,

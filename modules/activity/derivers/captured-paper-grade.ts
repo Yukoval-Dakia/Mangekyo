@@ -1,5 +1,5 @@
 import { defineDeriver, type FactId } from '@mangekyo/kernel';
-import { deriveCapturedPaperGrade, gatherCapturedPaperGrades } from '../captured-paper-grade.ts';
+import { deriveCapturedPaperGrade, gatherCapturedPaperGrades } from '../views/captured-paper-grade.ts';
 import slot from '../slots/captured-paper-grade.ts';
 
 export default defineDeriver({

@@ -6,12 +6,12 @@ import {
   type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { carryRubricAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { materialType } from '../../../modules/activity/library-values.ts';
-import { sourceRefV1 } from '../../../modules/activity/source-values.ts';
-import { studyRecordType } from '../../../modules/activity/values.ts';
-import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
-import { workbookPresentationType } from '../../../modules/activity/workbook-presentation.ts';
+import { carryRubricAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { materialType } from '@mangekyo/module-activity/views/library-values';
+import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
+import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedTypes, categories, encodeCursor, itemOf, purposesOf, workspaceCatalogPage, workspaceCatalogQuery,
@@ -19,10 +19,7 @@ import {
 } from '@mangekyo/module-activity/views/workspace';
 import { activityQuestions } from '@mangekyo/module-activity/views/workspace';
 import { displayOf } from '@mangekyo/module-activity/views/workspace';
-import {
-  setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError,
-  workspaceTeachingUse,
-} from '../../../modules/activity/workspace-values.ts';
+import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';

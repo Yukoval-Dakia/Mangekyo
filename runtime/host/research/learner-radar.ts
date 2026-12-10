@@ -2,14 +2,9 @@ import { radarArguments } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import { guardAccess, parseManifest, revalidateManifest, type ReadTransaction } from '@mangekyo/kernel';
-import {
-  createLearnerRadarSupport,
-  type Access,
-  type RadarSlot,
-  type RetentionBasis,
-} from '../../../modules/activity/learner-radar-support.ts';
-import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
-import { isSourceFactId } from '../../../modules/activity/source-values.ts';
+import { createLearnerRadarSupport, type Access, type RadarSlot, type RetentionBasis } from '@mangekyo/module-activity/views/learner-radar-support';
+import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
+import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { radarInventory, radarOverview } from '@mangekyo/module-activity/views/workspace';
 import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '@mangekyo/module-learner/views/retention-view';
 import { forecastType, reconciliationType } from '@mangekyo/module-learner/views/retention';

@@ -6,16 +6,16 @@ import {
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
+import { readActivityHelpEvents, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';
-import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '../../../modules/activity/help-exposure-values.ts';
-import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import * as tk from '../../../modules/activity/takeaway-values.ts';
+import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '@mangekyo/module-activity/views/help-exposure-values';
+import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import * as tk from '@mangekyo/module-activity/views/takeaway-values';
 import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { openWorkbookStudySource } from '../../../modules/activity/workbook-study-source.ts';
+import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
 import { questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
 import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
 import {

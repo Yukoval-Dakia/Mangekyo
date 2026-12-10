@@ -1,5 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { creation, object, offlinePackRecord, studyRecord, studyRecordType, submitOfflinePack } from '../values.ts';
+import { creation, object } from '../views/study-values.ts';
+import { offlinePackRecord, studyRecord, studyRecordType, submitOfflinePack } from '../views/turn-values.ts';
 
 export default defineCommand({
   type: submitOfflinePack, destructive: true,

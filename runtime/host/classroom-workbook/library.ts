@@ -1,7 +1,7 @@
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
 import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';

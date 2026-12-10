@@ -22,37 +22,20 @@ import {
   type Revision,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '../../../modules/activity/help-exposure-values.ts';
-import { readActivityHelpEvents, readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
+import { helpExposure, helpExposureRequest, helpExposureType, sameHelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
+import { readActivityHelpEvents, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
-  displaySigner,
-  parseDisplayBody,
-  readMount,
-  readRequestId,
-  RecallRequestError,
-  verifyDisplayReceipt,
-} from '../../../modules/activity/recall-http-support.ts';
+  displaySigner, parseDisplayBody, readMount, readRequestId, RecallRequestError, verifyDisplayReceipt,
+} from '@mangekyo/module-activity/views/recall-http-support';
 import {
-  issueRecallCommand,
-  parseRecallMount,
-  recallDisplayEvent,
-  recallIssuance,
-  recallIssuanceType,
-  recallItemView,
-  recallMountedItem,
-  recallResponseId,
-  recallResultView,
-  recallRevealInput,
-  recallRevealView,
-  recallSubmission,
-  recallSubmissionType,
-  recallSubmitInput,
-  recallTarget,
-  submitRecallCommand,
-  type RecallMount,
-} from '../../../modules/activity/recall-values.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
+  issueRecallCommand, recallIssuance, recallIssuanceType, recallResponseId, recallSubmission, recallSubmissionType, submitRecallCommand,
+} from '@mangekyo/module-activity/views/recall-values';
+import {
+  parseRecallMount, recallDisplayEvent, recallItemView, recallMountedItem, recallResultView, recallRevealInput, recallRevealView,
+  recallSubmitInput, recallTarget, type RecallMount,
+} from '@mangekyo/module-activity/views/recall';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
@@ -61,7 +44,7 @@ import { attachmentSources, teachingOrigin } from '../core/reading.ts';
 import { findLatestRecallSubmission } from '../core/studio-reads.ts';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 
-export { RecallRequestError, recallDisplayToken } from '../../../modules/activity/recall-http-support.ts';
+export { RecallRequestError, recallDisplayToken } from '@mangekyo/module-activity/views/recall-http-support';
 
 const firstRev = 1 as Revision;
 export const recallItemId = (turnId: string, version: string, position: number): FactId =>

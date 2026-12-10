@@ -3,11 +3,11 @@ import { commandId, factId, type Revision, type Tick } from '../../../../kernel/
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
 import type { ReadTransaction } from '../../../../kernel/src/db/types.ts';
-import { readActivitySubmissionBirth } from '../../../../modules/activity/evidence-read.ts';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { projectHelpExposure, type AdmittedHelpEvent } from '@mangekyo/module-activity/views/help-exposure';
-import { helpExposure, helpExposureType, type HelpTarget } from '../../../../modules/activity/help-exposure-values.ts';
-import { storagePurpose } from '../../../../modules/activity/library-values.ts';
-import { setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
+import { helpExposure, helpExposureType, type HelpTarget } from '@mangekyo/module-activity/views/help-exposure-values';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { stableId, studioLearner as learner } from '../../core/identity.ts';
 import { loadStudioTestModule } from './modules.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';

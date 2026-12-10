@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import saveTakeawayCmd from './commands/own-words-takeaway-save.ts';
-import { isOwnWordsClaim, ownWordsClaim, ownWordsClaimType } from './takeaway-values.ts';
+import { isOwnWordsClaim, ownWordsClaim, ownWordsClaimType } from './views/takeaway-values.ts';
 import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
 
 const PAPER_ID = factId('01J00000000000000000000010');

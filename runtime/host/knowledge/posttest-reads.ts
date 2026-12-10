@@ -3,14 +3,15 @@ import {
   type DerivationId, type ExternalSourceCheck, type FactId, type FactRef, type FactSnapshot, type ReadContext, type ReadTransaction,
   type Tick,
 } from '@mangekyo/kernel';
-import { readPosttestIssuanceBirth } from '../../../modules/activity/evidence-read.ts';
-import { reopenControlledHelpBasis, type HelpRef } from '../../../modules/activity/help-exposure-values.ts';
-import type { SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { readPosttestIssuanceBirth } from '@mangekyo/module-activity/views/evidence-read';
+import type { HelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
+import { reopenControlledHelpBasis } from '@mangekyo/module-activity/views/help-exposure-basis';
+import type { SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import {
   insideFrozenPosttestWindow, retentionTeachingPurpose, type RetentionWindow,
 } from '@mangekyo/module-activity/views/retention-posttest';
 import type { WorkbookAttempt, WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
-import * as wer from '../../../modules/activity/workbook-evidence-reader.ts';
+import * as wer from '@mangekyo/module-activity/views/workbook-evidence-reader';
 import { ExternalSelectionUnavailable, type SelectedExternalAccess } from '@mangekyo/module-capture/views/external-source';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';

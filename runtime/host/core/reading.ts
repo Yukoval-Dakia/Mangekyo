@@ -15,9 +15,10 @@ import {
   type ReadTransaction,
   type Revision,
 } from '@mangekyo/kernel/host-api';
-import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';
-import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '../../../modules/activity/source-values.ts';
-import { studyTurn, studyTurnForRouting, type studyAttachment } from '../../../modules/activity/values.ts';
+import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { isSourceFactId, sourceReference, type SourceAnchorV1 } from '@mangekyo/module-activity/views/source-values';
+import { studyTurn, type studyAttachment } from '@mangekyo/module-activity/views/turn-values';
+import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';

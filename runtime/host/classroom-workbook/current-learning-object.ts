@@ -1,13 +1,13 @@
 import { createAuthorizedFactReader, factId, readable, type ExternalSourceCheck, type FactSnapshot, type ReadTransaction, type Revision } from '@mangekyo/kernel';
 import { studyObjectBasisDigest, type StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
-import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';
-import { sourceReference } from '../../../modules/activity/source-values.ts';
-import type { StudioDiagnosisAccess } from '../../../modules/activity/diagnosis-contracts.ts';
-import type { StudyCurrentObjectSelection } from '../../../modules/activity/values.ts';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
+import { sourceReference } from '@mangekyo/module-activity/views/source-values';
+import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
+import type { StudyCurrentObjectSelection } from '@mangekyo/module-activity/views/turn-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAnswerText } from '@mangekyo/module-activity/views/workspace';
 import { textSlice } from '@mangekyo/module-activity/views/workspace';
-import { workspaceEntry, workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { originalHypothesisObject } from '@mangekyo/module-companion/views/belief';
 import { claimRef } from '@mangekyo/module-companion/views/claim';
 import type { ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';

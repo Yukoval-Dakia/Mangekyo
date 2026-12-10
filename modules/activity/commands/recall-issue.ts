@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { issueRecallCommand, recallIssuance, recallIssuanceType } from '../recall-values.ts';
-import { creation } from '../values.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { issueRecallCommand, recallIssuance, recallIssuanceType } from '../views/recall-values.ts';
+import { creation } from '../views/study-values.ts';
 
 // The Studio host resolves and seals the successful derivation in the write transaction.
 export default defineCommand({

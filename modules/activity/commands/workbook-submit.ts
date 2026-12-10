@@ -1,14 +1,14 @@
 import { defineCommand, factId, type Revision } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { resolveWorkbookPreSubmitRevised } from '../pre-submit-revision.ts';
-import { frozenWorkbookSubmission } from '../question-assessment.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { resolveWorkbookPreSubmitRevised } from '../views/pre-submit-revision.ts';
+import { frozenWorkbookSubmission } from '../views/question-assessment.ts';
 import {
   closedPosttest, issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType, retentionTeachingPurpose,
 } from '../views/retention-posttest.ts';
-import { practiceCustodyId, readPracticeCustody } from '../sealed-practice.ts';
-import { creation, object } from '../values.ts';
+import { practiceCustodyId, readPracticeCustody } from '../views/sealed-practice.ts';
+import { creation, object } from '../views/study-values.ts';
 import { authorizeWorkbookSubmissionAttachments } from '../views/workbook-attachments.ts';
-import { readFrozenWorkbookBank } from '../workbook-bank.ts';
+import { readFrozenWorkbookBank } from '../views/workbook-bank.ts';
 import {
   checkWorkbookPacingItems, gradeWorkbook, sameWorkbookJson, submitWorkbookAttemptCommand,
   workbookAssessmentPurpose, workbookAttemptRequest, workbookAttemptType, workbookGradingVersion,

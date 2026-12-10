@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { FactSnapshot } from '../../../../kernel/src/index.ts';
-import { todayCompletion, todayPaper, todaySettings } from '../../../../modules/activity/today-values.ts';
+import { todayCompletion, todayPaper, todaySettings } from '@mangekyo/module-activity/views/today-values';
 import { projectOrganizerCandidatesForDay } from '../../knowledge/organizer.ts';
 import {
   gradeWorkbook,

@@ -6,19 +6,18 @@ import {
 } from '@mangekyo/module-content/views/textbook-page';
 import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
-import { materialType, textMaterial } from '../library-values.ts';
-import { organizerNote, organizerNoteType } from '../organizer-values.ts';
-import { practiceSubmission, ridingPracticeType } from '../practice-values.ts';
+import { materialType, textMaterial } from './library-values.ts';
+import { organizerNote, organizerNoteType } from './organizer-values.ts';
+import { practiceSubmission, ridingPracticeType } from './practice-values.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
-import { isSourceFactId, sourceReference, type SourceAnchorV1, type SourceRefV1 } from '../source-values.ts';
-import { isOwnWordsClaim, ownWordsClaimType } from '../takeaway-values.ts';
-import { allowsPurpose, factRefMeta, isTick, optionalRecord, tryOr } from '../validation.ts';
-import { studyRecord, studyRecordType } from '../values.ts';
+import { isSourceFactId, sourceReference, type SourceAnchorV1, type SourceRefV1 } from './source-values.ts';
+import { isOwnWordsClaim, ownWordsClaimType } from './takeaway-values.ts';
+import { allowsPurpose, factRefMeta, isTick, optionalRecord, tryOr } from './validation.ts';
+import { studyRecord, studyRecordType } from './turn-values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
-import {
-  workspaceAttemptTypes, workspaceEntry, workspaceEntryKinds, workspaceEntryType, type LearningOverview,
-} from '../workspace-values.ts';
-import { feedbackOf } from '../workbook-read-helpers.ts';
+import { workspaceAttemptTypes, workspaceEntry, workspaceEntryKinds, workspaceEntryType } from './workspace-entry-values.ts';
+import { type LearningOverview } from './workspace-values.ts';
+import { feedbackOf } from './workbook-read-helpers.ts';
 import { formatWorkbookExpected } from './workbook.ts';
 
 export const legacyWorkspaceKinds: Readonly<Record<string, readonly string[]>> = {

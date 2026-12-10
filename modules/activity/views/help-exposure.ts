@@ -1,8 +1,5 @@
 import type { FactRef, Tick } from '@mangekyo/kernel';
-import {
-  helpAppliesTo, sameHelpRef, sameHelpTarget,
-  type HelpExposureEvent, type HelpPresentation, type HelpTarget,
-} from '../help-exposure-values.ts';
+import { helpAppliesTo, sameHelpRef, sameHelpTarget, type HelpExposureEvent, type HelpPresentation, type HelpTarget } from './help-exposure-values.ts';
 
 export const HELP_SCAFFOLD_TIERS = ['socratic_nudge', 'faded_step_relay', 'full_reveal_deferred'] as const;
 export type HelpScaffoldTier = (typeof HELP_SCAFFOLD_TIERS)[number];

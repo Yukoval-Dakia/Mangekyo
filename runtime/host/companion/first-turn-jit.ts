@@ -9,9 +9,9 @@ import {
   type Db, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import type { studyTurn } from '../../../modules/activity/values.ts';
+import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import type { WorkspaceWitness } from '../core/context.ts';

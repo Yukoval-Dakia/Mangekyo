@@ -1,5 +1,6 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { organizerNote, organizerNoteRestoreInput, restoreOrganizerNote, verifiedSource } from '../organizer-values.ts';
+import { organizerNote, organizerNoteRestoreInput, restoreOrganizerNote } from '../views/organizer-values.ts';
+import { verifiedSource } from '../views/organizer-note.ts';
 
 export default defineCommand({
   type: restoreOrganizerNote, destructive: true, schema: { parse: organizerNoteRestoreInput },

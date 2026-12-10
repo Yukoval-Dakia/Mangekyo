@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import { evaluateBankCriterion, frozenWorkbookSubmission } from './question-assessment.ts';
+import { evaluateBankCriterion, frozenWorkbookSubmission } from './views/question-assessment.ts';
 import { detectWorkbookAttachmentMimeType, WorkbookAttachmentMediaError } from './views/workbook-attachments.ts';
 import { gradeWorkbook, workbookAttempt, workbookAttemptRequest, workbookDraft, workbookPaper, workbookQuestionsView, workbookRubricGradingVersion } from './views/workbook-values.ts';
 

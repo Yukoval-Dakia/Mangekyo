@@ -1,5 +1,5 @@
 import { defineFact, parseFactRevisionBasis, type JsonObject } from '@mangekyo/kernel';
-import { factIdParser, positiveRevision, recordParser, textValue, utcTimestamp } from '../validation.ts';
+import { factIdParser, positiveRevision, recordParser, textValue, utcTimestamp } from '../views/validation.ts';
 
 const invalid = () => new Error('标注内容或依据无效。');
 const object = recordParser(invalid);

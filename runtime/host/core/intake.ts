@@ -13,7 +13,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { gradeIntakeView } from '../../../modules/activity/captured-paper-grade-view.ts';
+import { gradeIntakeView } from '@mangekyo/module-activity/views/captured-paper-grade-view';
 import capturedPaperGrade from '../../../modules/activity/derivers/captured-paper-grade.ts';
 import * as intakeOps from '@mangekyo/module-capture/views/intake-operations';
 import {

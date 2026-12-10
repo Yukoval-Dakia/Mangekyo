@@ -4,8 +4,8 @@ import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question
 import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-release';
 import { questionStateId, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { expect, it } from 'vitest';
-import { readCapturedPaperGrades } from './captured-paper-grade.ts';
-import { capturedPaperPlanning } from './today-values.ts';
+import { readCapturedPaperGrades } from './views/captured-paper-grade.ts';
+import { capturedPaperPlanning } from './views/today-values.ts';
 
 async function capturedPaperFixture() {
   const learner = learnerId(stableId('paper-unit-learner')), materialId = factId(stableId('paper-unit-material'));

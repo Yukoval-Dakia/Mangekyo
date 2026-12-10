@@ -1,7 +1,8 @@
 import { defineCommand, factId, stableId, turnOnlyPurpose, type FactWrite } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { materialType, storagePurpose } from '../library-values.ts';
-import { creation, studyTurn, turnResearchPurpose } from '../values.ts';
+import { materialType, storagePurpose } from '../views/library-values.ts';
+import { creation } from '../views/study-values.ts';
+import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
 
 export default defineCommand({
   type: 'activity.submitTurn', destructive: true, schema: creation(studyTurn),

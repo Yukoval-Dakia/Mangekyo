@@ -2,10 +2,10 @@ import { createRequire } from 'node:module'; import { factId } from '@mangekyo/k
 import { expect, it, vi } from 'vitest';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts'; import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
 import { compareReadingPassages } from '@mangekyo/module-content/views/source-reconciler'; import { selectReadingPrerequisites } from '@mangekyo/module-content/views/reading-preflight';
-import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '../../../../modules/activity/concept-evidence.ts';
+import { readConceptAttemptEvidence, type ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { createBusSurfaceRoutePack, decodePassageRef } from '../bus-surface.ts';
 import { createStudioRouteKit } from '../../core/endpoint-kit.ts'; import { stableId, studioLearner } from '../../core/identity.ts';
-vi.mock('../../../../modules/activity/concept-evidence.ts', { spy: true });
+vi.mock('@mangekyo/module-activity/views/concept-evidence', { spy: true });
 const claim = (value: string, scope = '考纲=A', symbol = 'v') => `范围：${scope}；条件：忽略阻力；速度(${symbol})=${value}`;
 it('requires explicit incompatible outcomes and suppresses notation, units and unobserved patches', () => {
   const compare = (quote: string) => compareReadingPassages({ conceptId: 'speed', quote: claim('10 m/s') }, { conceptId: 'speed', quote });

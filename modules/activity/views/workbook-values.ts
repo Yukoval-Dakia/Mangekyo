@@ -8,17 +8,17 @@ import { absRational, compareRationals, numericAnswerRational, subtractRationals
 import type { QuestionTopologyInput } from '@mangekyo/module-content/views/question-release';
 import { assessmentRelease, isAssessmentErrorStage, type AssessmentErrorStage, type AssessmentRelease } from './assessment-values.ts';
 import {
-  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isDurationMs, isInt32Revision, isStorable, isTick, isValidScore,
-  openFactOrNull, optionalRecord, parseEnum, parseFinite, parseUniqueList, patternParser, recordParser,
-  sameJsonValue, textValue, tryFactId, tryOr, utcTimestamp,
-} from '../validation.ts';
+  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isDurationMs, isInt32Revision, isStorable, isTick, isValidScore, openFactOrNull,
+  optionalRecord, parseEnum, parseFinite, parseUniqueList, patternParser, recordParser, sameJsonValue, textValue, tryFactId,
+  tryOr, utcTimestamp,
+} from './validation.ts';
 import {
   checkWorkbookAttachmentsBasis, checkWorkbookQuestionAttachments, parseWorkbookAttemptBasis,
   parseWorkbookQuestionAttachments, type WorkbookQuestionAttachments, type WorkbookQuestionAttachmentViews,
 } from './workbook-attachments.ts';
 
 export { workbookCorrectCount, workbookQuestionsView, workbookQuestionView } from './workbook.ts';
-export { sameJsonValue as sameWorkbookJson } from '../validation.ts';
+export { sameJsonValue as sameWorkbookJson } from './validation.ts';
 
 const rubricVersionPattern = /^rubric-v[1-9][0-9]{0,3}$/;
 const maxQuestions = 100;
