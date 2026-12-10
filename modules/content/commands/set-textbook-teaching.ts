@@ -1,3 +1,9 @@
-import { textbookPurposeCommand } from '../views/textbook-writes.ts';
+import { defineCommand } from '@mangekyo/kernel';
+import { parseTextbookPurpose, writeTextbookPurpose } from '../views/textbook-writes.ts';
 
-export default textbookPurposeCommand('content.setTextbookTeaching', 'teaching');
+export default defineCommand({
+  type: 'content.setTextbookTeaching',
+  destructive: true,
+  schema: { parse: parseTextbookPurpose },
+  write: (ctx, input) => writeTextbookPurpose(ctx, input, 'teaching'),
+});
