@@ -4,7 +4,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
 import { openTakeaway, loadPaperHintsAndTakeaways } from '../takeaway.ts';
 import { loadFaultPatternsForLearner } from '../routes.ts';
-import { modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
+import { modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 

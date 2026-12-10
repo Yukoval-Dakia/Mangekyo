@@ -9,10 +9,10 @@ import {
   type KeypointBrief, type KeypointCandidate, type NetworkSignal, type OmissionCause,
 } from '@mangekyo/module-companion/views/memory-keypoints';
 import { memoryPreferenceWriteError, validateMemoryPreference } from '@mangekyo/module-companion/views/memory-preference-write';
-import { cognitiveRebuttal, declareCognitiveRebuttalCommand } from '../../../modules/learner/cognitive-rebuttal-values.ts';
+import { cognitiveRebuttal, declareCognitiveRebuttalCommand } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import {
   declarePreferenceCommand, retractPreferenceCommand, revisePreferenceCommand, setPreferencePurposesCommand,
-} from '../../../modules/learner/preference-values.ts';
+} from '@mangekyo/module-learner/views/preference-values';
 import {
   describeBasisFact, projectLearnerModelFlowSignals, recordFlowStudyMarks, type FlowGraphSnapshot,
 } from '@mangekyo/module-learner/views/record-flow';

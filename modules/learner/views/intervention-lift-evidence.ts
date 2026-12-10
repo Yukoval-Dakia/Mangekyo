@@ -1,7 +1,7 @@
 import type { DerivationId, GatherContext } from '@mangekyo/kernel';
 import type { LiftAssessment, VerificationRef } from './intervention-lift.ts';
-import { instant, openWitness } from './views/memory-evidence.ts';
-import { reconciliationType, type RetentionObservation, type reconcileRetention } from './views/retention.ts';
+import { instant, openWitness } from './memory-evidence.ts';
+import { reconciliationType, type RetentionObservation, type reconcileRetention } from './retention.ts';
 
 // Keep the formal activity judgment: a displayed hint is exposed and an opened
 // but unconfirmed hint is unknown. Only explicitly independent results score.

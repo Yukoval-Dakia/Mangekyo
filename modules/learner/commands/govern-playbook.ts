@@ -1,6 +1,6 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
 import { integer, record, text } from '../views/memory-evidence.ts';
-import { applyGovernance, playbook, playbookType, playbookValidUntil, type PlaybookGovernanceAction } from '../playbook.ts';
+import { applyGovernance, playbook, playbookType, playbookValidUntil, type PlaybookGovernanceAction } from '../views/playbook.ts';
 
 function parseAction(value: unknown): PlaybookGovernanceAction {
   const input = record(value);

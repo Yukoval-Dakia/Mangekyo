@@ -10,7 +10,7 @@ import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
 import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
-import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
+import { declarePreferenceCommand } from '@mangekyo/module-learner/views/preference-values';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
 import { planRule, undoOnboardingCommand } from '@mangekyo/module-plan/views/rules';

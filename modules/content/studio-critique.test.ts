@@ -21,9 +21,9 @@ import {
   filterOutCuriosityFacts,
   formatRealityLens,
   isCuriosityIsolated,
-  openQuestionType,
   selectCuriosityEcho,
-} from '../learner/curiosity-isolation.ts';
+} from '../learner/views/curiosity-isolation.ts';
+import { openQuestionType } from '../learner/views/open-question-values.ts';
 import openQuestionFact from '../learner/facts/open-question.ts';
 import manageOpenQuestionCmd from '../learner/commands/manage-open-question.ts';
 import {

@@ -5,7 +5,7 @@ import { estimateScoutTokens, noop, paidScoutInput, researchDecision, response, 
 import { decideScoutWork, type ScoutWork } from '../../../../modules/plan/views/scout-work.ts';
 import { refusalBoundary, selectUndoReview } from '../../../../modules/learner/views/cognition.ts';
 import { evaluatePlaybookEffectiveness } from './playbook-effectiveness.ts';
-import type { InterventionPair } from '../../../../modules/learner/intervention-lift.ts';
+import type { InterventionPair } from '../../../../modules/learner/views/intervention-lift.ts';
 import { ref as assessmentRef } from '../../../../modules/learner/test/facts.ts';
 import { firstTurnJitMessages } from '../../first-turn-jit.ts';
 import type { GoldenScenario } from '../../golden-regression.ts';

@@ -4,7 +4,7 @@ import {
   learnerPreferenceType,
   preferenceDeclareInput,
   storagePurpose,
-} from '../preference-values.ts';
+} from '../views/preference-values.ts';
 
 export default defineCommand({
   type: declarePreferenceCommand,

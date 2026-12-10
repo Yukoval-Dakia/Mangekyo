@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { playbook, playbookType, playbookValidUntil } from '../playbook.ts';
+import { playbook, playbookType, playbookValidUntil } from '../views/playbook-values.ts';
 
 export default defineFact({
   type: playbookType,

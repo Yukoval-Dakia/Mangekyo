@@ -1,8 +1,9 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
 import {
-  declareVocabCueCommand, materialText, textMaterialType, vocabCue, vocabCueDeclareInput, wordAt,
+  declareVocabCueCommand, materialText, textMaterialType, vocabCue, vocabCueDeclareInput,
   vocabCueFactId, vocabCuePurpose, vocabCueType,
-} from '../vocab-cue.ts';
+} from '../views/vocab-cue-values.ts';
+import { wordAt } from '../views/vocab-cue.ts';
 
 export default defineCommand({
   type: declareVocabCueCommand,

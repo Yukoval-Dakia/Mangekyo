@@ -39,7 +39,7 @@ import {
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import {
   governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift,
-} from '../../../modules/learner/playbook.ts';
+} from '@mangekyo/module-learner/views/playbook';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { createExternalSourceGuard, type ExternalSourceRecipient } from '../core/context.ts';
 import {

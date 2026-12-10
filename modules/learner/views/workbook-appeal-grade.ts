@@ -1,5 +1,6 @@
 import { factId, isFactUnavailable, parseManifest, stableId, type FactId, type FactSnapshot, type Manifest, type ReadContext, type Revision } from '@mangekyo/kernel';
-import { reviewObject, reviewRevision, workbookAppealScoring, workbookReviewTarget, type WorkbookReviewTarget } from '../workbook-review-values.ts';
+import { reviewObject, reviewRevision, workbookReviewTarget, type WorkbookReviewTarget } from './workbook-review-values.ts';
+import { workbookAppealScoring } from './workbook-appeal-evaluation.ts';
 
 export const alignWorkbookAppealGradePurpose = 'learner.alignWorkbookAppealGradePurpose';
 export const workbookAppealGradePurposes = (basis: Manifest) => basis.purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'];

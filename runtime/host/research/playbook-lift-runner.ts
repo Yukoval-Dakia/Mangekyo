@@ -22,11 +22,11 @@ import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   interventionLiftType, type ExplicitPairInput, type InterventionLiftV2Input, type LiftExposureInput, type WitnessRef,
-} from '../../../modules/learner/intervention-lift.ts';
+} from '@mangekyo/module-learner/views/intervention-lift';
 import {
   decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftSlotKey,
   playbookType, playbookValidUntil, proposePlaybookCommand, protectedPlaybook,
-} from '../../../modules/learner/playbook.ts';
+} from '@mangekyo/module-learner/views/playbook';
 import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-view';
 import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';

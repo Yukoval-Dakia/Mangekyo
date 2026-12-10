@@ -5,18 +5,19 @@ import {
 } from '@mangekyo/kernel';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { vocabDeck, vocabDeckChunkId, vocabDeckType, type VocabDeck, type VocabDeckEntry } from '@mangekyo/module-content/views/vocab-deck';
-import { buildCanonicalEvidenceSliceV2 } from './views/evidence-slice-v2.ts';
-import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './views/retention.ts';
+import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
+import type { CognitionBeliefSummary, CognitionOutput, CognitionStoppingSignal } from './retention.ts';
 import {
   addDays, classifyMemorizeCardKind, classifyMemorizeDeck, isVocabScheduleDue, vocabEncounterType, vocabStudyKey,
   type MemorizeCardKind, type MemorizeDeckKind, type MemorizeSourceContext, type SessionRow, type VocabEncounter, type VocabEncounterSchedule,
-} from './views/vocab-encounter.ts';
+} from './vocab-encounter.ts';
 import { readStudyEntries, readStudyOccurrence, type AnswerReader, type StudyEntry } from './study-mark-read.ts';
-import { markStudyText, studyMark, studyMarkId, studyMarkType, withdrawStudyMark, type StudyReaders } from './study-mark.ts';
+import { markStudyText, studyMark, studyMarkId, studyMarkType, withdrawStudyMark } from './study-mark-values.ts';
+import type { StudyReaders } from './study-mark.ts';
 import { vocabRehearsed } from './vocab-rehearsal.ts';
-import { arr, indexBeliefsByKc, rec, str } from './views/mastery.ts';
+import { arr, indexBeliefsByKc, rec, str } from './mastery.ts';
 
-export type { MemorizeCardKind, MemorizeSourceContext } from './views/vocab-encounter.ts';
+export type { MemorizeCardKind, MemorizeSourceContext } from './vocab-encounter.ts';
 
 export type DeckCard = StudyEntry & { readonly kind: 'personal'; readonly title: string; readonly definition?: string };
 export type MemorizeSessionRow = SessionRow & {

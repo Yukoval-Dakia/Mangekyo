@@ -3,7 +3,8 @@ import { parseCodeTestSuiteRule } from '@mangekyo/module-content/views/code-sand
 import {
   alignWorkbookAppealGradePurpose, readWorkbookAppealGrade, workbookAppealGradeId, workbookAppealGradePurposes,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import * as rev from '../../../modules/learner/workbook-review-values.ts';
+import * as rev from '@mangekyo/module-learner/views/workbook-review-values';
+import * as revEval from '@mangekyo/module-learner/views/workbook-appeal-evaluation';
 import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
@@ -30,13 +31,13 @@ import {
 } from './shared.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
-export const resolveAppealEvaluation = rev.resolveAppealEvaluation;
+export const resolveAppealEvaluation = revEval.resolveAppealEvaluation;
 const teachingPending = '试卷、作答或复核依据的教学用途授权未能核实，申诉待复核。';
 const revisionPending = '作答版本已变化，原申诉待复核。';
 const unavailableMessage = '作答或原题当前不可读取。';
 type TeachingBasis = { facts: k.FactSnapshot[]; manifest: k.Manifest; verify: (tx: k.ReadTransaction) => Promise<void> };
 type Evaluation = { verdict: WorkbookAssessmentVerdict; score?: { earned: number; maximum: number }; feedback: string; model: string };
-type Appeal = ReturnType<typeof rev.workbookGradeAppeal>;
+type Appeal = ReturnType<typeof revEval.workbookGradeAppeal>;
 
 const evidenceText = (outcomes: AssessmentResult['outcomes']) =>
   outcomes
@@ -81,7 +82,7 @@ export function openWorkbookAppealHost(
   async function requireAppeal(read: FactReader, id: k.FactId) {
     const fact = await optionalFact(read, id);
     if (!fact || fact.type !== rev.workbookGradeAppealType) return fail(404, '找不到该题的申诉。');
-    return { fact, appeal: rev.workbookGradeAppeal(fact.value) };
+    return { fact, appeal: revEval.workbookGradeAppeal(fact.value) };
   }
 
   async function loadItem(read: FactReader, target: rev.WorkbookReviewTarget) {
@@ -96,7 +97,7 @@ export function openWorkbookAppealHost(
     tx: k.ReadTransaction,
     maySend: (fact: k.FactSnapshot) => boolean,
     target: rev.WorkbookReviewTarget,
-    prior: rev.PriorWorkbookAssessment,
+    prior: revEval.PriorWorkbookAssessment,
     renewed: boolean,
     consentedBankReview: boolean,
   ): Promise<TeachingBasis> {
@@ -187,7 +188,7 @@ export function openWorkbookAppealHost(
     tx: k.ReadTransaction,
     input: rev.WorkbookReviewTarget,
     { attempt, question, attemptRef, feedback }: Awaited<ReturnType<typeof loadItem>>,
-  ): Promise<rev.PriorWorkbookAssessment> {
+  ): Promise<revEval.PriorWorkbookAssessment> {
     const release = attempt.paper.assessmentRelease;
     if (release) {
       const formal = await readWorkbookAssessment(tx, release, attemptRef);
@@ -272,7 +273,7 @@ export function openWorkbookAppealHost(
   async function evaluateAppeal(
     id: k.FactId,
     revision: number,
-    input: { question: string; rubric: string; answer: string; appeal: { reason: string; prior: rev.PriorWorkbookAssessment } },
+    input: { question: string; rubric: string; answer: string; appeal: { reason: string; prior: revEval.PriorWorkbookAssessment } },
     openTeaching: (tx: k.ReadTransaction, maySend: (fact: k.FactSnapshot) => boolean) => Promise<TeachingBasis | { pending: string }>,
     local?: Evaluation,
   ): Promise<(Evaluation & { verify?: TeachingBasis['verify']; basis?: k.Manifest }) | { pending: string }> {
@@ -451,7 +452,7 @@ export function openWorkbookAppealHost(
           ? localBasis.manifest
           : { ...manifest, inputs: manifest.inputs.filter(inp => inp.kind !== 'fact' || inp.id !== id) });
       const now = new Date().toISOString();
-      const resolution = rev.resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
+      const resolution = revEval.resolveAppealEvaluation(appeal.priorAssessmentSnapshot, { ...result, verdict }, now);
 
       const commitCmd = (type: string, cmdInput: k.HostCommandInput['input'], includeBasis: boolean) =>
         runReviewCommand(
@@ -478,7 +479,7 @@ export function openWorkbookAppealHost(
         appeal.priorAssessmentSnapshot.assessmentId,
       );
       const resolved = await read.fact(id, { mode: 'following' });
-      return appealView(resolved, rev.workbookGradeAppeal(resolved.value), item.attemptRef.rev);
+      return appealView(resolved, revEval.workbookGradeAppeal(resolved.value), item.attemptRef.rev);
     });
   }
   return {
@@ -495,7 +496,7 @@ export function openWorkbookAppealHost(
           if (self?.type === rev.workbookSelfEvaluationType) selfEvaluations.push([question.id, rev.workbookSelfEvaluation(self.value)]);
           const fact = await optionalFact(read, rev.workbookReviewId(rev.workbookGradeAppealType, target));
           if (fact?.type === rev.workbookGradeAppealType) {
-            const appeal = rev.workbookGradeAppeal(fact.value);
+            const appeal = revEval.workbookGradeAppeal(fact.value);
             appeals.push([
               question.id,
               appealView(fact, appeal, attemptRef.rev, undefined, await appealApplies(read, appeal, target, attemptRef)),
@@ -533,7 +534,7 @@ export function openWorkbookAppealHost(
         }
         const fact = await read.fact(id, { mode: 'following' });
         if (action === 'self') return rev.workbookSelfEvaluation(fact.value);
-        const appeal = rev.workbookGradeAppeal(fact.value);
+        const appeal = revEval.workbookGradeAppeal(fact.value);
         if ('reason' in input && appeal.reason !== input.reason) return fail(409, '这题的申诉理由已留档。');
         return appealView(fact, appeal, item.attemptRef.rev, undefined, await appealApplies(read, appeal, input, item.attemptRef));
       });

@@ -1,6 +1,6 @@
 import { defineSlot } from '@mangekyo/kernel';
-import { interventionLiftType } from '../intervention-lift.ts';
-import { playbookLiftSlotKey } from '../playbook.ts';
+import { interventionLiftType } from '../views/intervention-lift.ts';
+import { playbookLiftSlotKey } from '../views/playbook.ts';
 
 // lazy + eventless on purpose: the evidence inventory is stream-fed and the
 // recompute cadence is owned by the flywheel orchestrator probing

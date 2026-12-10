@@ -5,7 +5,8 @@ import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType, textMaterial } from '@mangekyo/module-content/views/text-material';
 import vocabCueDeriver from '../../../modules/learner/derivers/vocab-cue.ts';
-import * as vc from '../../../modules/learner/vocab-cue.ts';
+import * as vc from '@mangekyo/module-learner/views/vocab-cue';
+import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
 import { goalType, setStudyGoal, studyGoal } from '../../../modules/plan/goal-values.ts';
 import * as hc from '../core/index.ts';
 import { grantsPurpose, manifestValid, openFact, scanTypedFacts } from './shared.ts';
@@ -21,8 +22,8 @@ type Refreshed = {
 const allowedMarkFields = new Set(['requestId', 'deletionWatermark', 'word', 'state', 'materialId', 'materialRev', 'offset']);
 const sameIds = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((id, index) => id === right[index]);
-const cueSignature = ({ ref, value }: vc.VocabCueEvidence) =>
-  `${ref.id}@${ref.rev}:${vc.vocabCue(value).materialId}@${vc.vocabCue(value).materialRev}`;
+const cueSignature = ({ ref, value }: vcv.VocabCueEvidence) =>
+  `${ref.id}@${ref.rev}:${vcv.vocabCue(value).materialId}@${vcv.vocabCue(value).materialRev}`;
 
 export function openVocabCueHost(
   db: k.Db,
@@ -43,17 +44,17 @@ export function openVocabCueHost(
         if (k.isFactReadDenied(error)) return null;
         throw error;
       });
-    if (fact === undefined || (fact !== null && fact.type !== vc.textMaterialType)) return { kind: 'missing' };
+    if (fact === undefined || (fact !== null && fact.type !== vcv.textMaterialType)) return { kind: 'missing' };
     if (fact === null) return { kind: 'denied' };
-    return { kind: 'open', material: { id: fact.ref.id, rev: fact.ref.rev, ...vc.materialText(fact.value) } };
+    return { kind: 'open', material: { id: fact.ref.id, rev: fact.ref.rev, ...vcv.materialText(fact.value) } };
   }
-  async function readableCues(tx: k.ReadTransaction): Promise<vc.VocabCueEvidence[]> {
+  async function readableCues(tx: k.ReadTransaction): Promise<vcv.VocabCueEvidence[]> {
     const read = readFor(tx);
-    const cues: vc.VocabCueEvidence[] = [];
-    for await (const cue of scanTypedFacts(tx, read, vc.vocabCueType)) {
-      const value = vc.vocabCue(cue.value);
+    const cues: vcv.VocabCueEvidence[] = [];
+    for await (const cue of scanTypedFacts(tx, read, vcv.vocabCueType)) {
+      const value = vcv.vocabCue(cue.value);
       const source = await openFact(read, k.factId(value.materialId), { mode: 'pinned', rev: value.materialRev });
-      if (source?.type === vc.textMaterialType) cues.push({ ref: cue.ref, value });
+      if (source?.type === vcv.textMaterialType) cues.push({ ref: cue.ref, value });
     }
     return cues;
   }
@@ -65,7 +66,7 @@ export function openVocabCueHost(
       words: await Promise.all(
         value.words.map(async word => {
           const source = await openFact(read, k.factId(word.materialId), { mode: 'pinned', rev: word.materialRev });
-          const { title, text } = source?.type === vc.textMaterialType ? vc.materialText(source.value) : { title: '', text: '' };
+          const { title, text } = source?.type === vcv.textMaterialType ? vcv.materialText(source.value) : { title: '', text: '' };
           return { ...word, sentence: vc.sentenceAt(text, word.word, word.offset), title };
         }),
       ),
@@ -73,9 +74,9 @@ export function openVocabCueHost(
   }
   async function refresh(tx: k.ReadTransaction, material: Material): Promise<Refreshed> {
     const cueIds = (await readableCues(tx)).map(cueSignature).sort();
-    const key = vc.vocabCueSlotKey(material.id, material.rev);
-    const last = (await k.readSlotStatus(tx, vc.vocabCueSlotType, key))?.lastId;
-    const row = last ? await k.readEffectiveDerivation(tx, { slotType: vc.vocabCueSlotType, slotKey: key, id: last }) : undefined;
+    const key = vcv.vocabCueSlotKey(material.id, material.rev);
+    const last = (await k.readSlotStatus(tx, vcv.vocabCueSlotType, key))?.lastId;
+    const row = last ? await k.readEffectiveDerivation(tx, { slotType: vcv.vocabCueSlotType, slotKey: key, id: last }) : undefined;
     if (row && vc.isVocabCueReading(row.value)) {
       const manifest = k.parseManifest(row.manifest);
       if (
@@ -92,7 +93,7 @@ export function openVocabCueHost(
       ctx => vocabCueDeriver.gather(ctx, { materialId: material.id, materialRev: material.rev, cueIds }),
     );
     if (plan.kind !== 'input') return invalid(503, '词汇证据暂时无法读取，请稍后重试。');
-    const outcome = await vocabCueDeriver.derive(plan.data as vc.VocabCueGatherData);
+    const outcome = await vocabCueDeriver.derive(plan.data as vcv.VocabCueGatherData);
     if (outcome.kind !== 'value') return invalid(503, '选读统计暂时无法计算。');
     return { value: outcome.value, view: await present(tx, outcome.value), manifest, material };
   }
@@ -107,16 +108,16 @@ export function openVocabCueHost(
           await options?.beforePublish?.();
           return tx.withLearnerWrite(async tick => {
             if (!(await manifestValid(tx, manifest, hc.purpose))) return false;
-            const key = vc.vocabCueSlotKey(material.id, material.rev);
-            const last = (await k.readSlotStatus(tx, vc.vocabCueSlotType, key))?.lastId;
+            const key = vcv.vocabCueSlotKey(material.id, material.rev);
+            const last = (await k.readSlotStatus(tx, vcv.vocabCueSlotType, key))?.lastId;
             await k.storeSettledValue(
               tx,
               tick,
               {
-                slotType: vc.vocabCueSlotType,
+                slotType: vcv.vocabCueSlotType,
                 key,
                 id: k.derivationId(hc.stableId('vocab-cue', material.id, String(material.rev), tick)),
-                deriver: vc.vocabCueDeriver,
+                deriver: vcv.vocabCueDeriver,
                 scope: { materialId: material.id, materialRev: material.rev },
                 value,
                 manifest,
@@ -158,7 +159,7 @@ export function openVocabCueHost(
           hooks,
         )({
           purpose: hc.purpose,
-          type: vc.declareVocabCueCommand,
+          type: vcv.declareVocabCueCommand,
           id: k.commandId(hc.stableId('vocab-cue-command', input.requestId)),
           input: commandInput as k.Json,
           ...(typeof input.deletionWatermark === 'string' ? { deletionWatermark: input.deletionWatermark } : {}),
@@ -173,7 +174,7 @@ export function openVocabCueHost(
       const written = receipt.wrote[0];
       const { cue, material } = await host.snapshot(async tx => {
         const current = written ? await openFact(readFor(tx), written.id) : undefined;
-        const value = current?.type === vc.vocabCueType ? vc.vocabCue(current.value) : undefined;
+        const value = current?.type === vcv.vocabCueType ? vcv.vocabCue(current.value) : undefined;
         const opened = value ? await openMaterial(tx, k.factId(value.materialId)) : { kind: 'missing' as const };
         return {
           cue: value && current ? { word: value.word, state: value.state, rev: current.ref.rev } : null,

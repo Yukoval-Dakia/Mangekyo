@@ -30,7 +30,7 @@ import { averageSpeed, ridingLesson } from '../../../modules/activity/starter.ts
 import { studyRecord, studyTurn, studyTurnForRouting } from '../../../modules/activity/values.ts';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { turnClaimWitness } from '@mangekyo/module-companion/views/claim';
-import { isModelCompetitionOutput, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';

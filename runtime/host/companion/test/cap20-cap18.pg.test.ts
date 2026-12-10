@@ -21,8 +21,8 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { preSubmitRevisionWitness } from '@mangekyo/module-learner/views/pre-submit-process';
 import liftDeriver from '../../../../modules/learner/derivers/intervention-lift.ts';
 import statusDeriver from '../../../../modules/learner/derivers/understanding-status.ts';
-import { interventionLiftKey } from '../../../../modules/learner/intervention-lift.ts';
-import { playbook, playbookType, readVerifiedPlaybook } from '../../../../modules/learner/playbook.ts';
+import { interventionLiftKey } from '@mangekyo/module-learner/views/intervention-lift';
+import { playbook, playbookType, readVerifiedPlaybook } from '@mangekyo/module-learner/views/playbook';
 import { readMemoryGateway } from '../memory-gateway.ts';
 import { purpose as teachingPurpose, stableId, studioLearner as learner } from '../../core/identity.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';

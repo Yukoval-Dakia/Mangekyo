@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { vocabCuePurpose } from '../vocab-cue.ts';
-import { completeVocabRehearsal, readVocabRehearsal, vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../vocab-rehearsal.ts';
+import { vocabCuePurpose } from '../views/vocab-cue-values.ts';
+import { completeVocabRehearsal, readVocabRehearsal, vocabRehearsal, vocabRehearsalId, vocabRehearsalType, vocabRehearsed } from '../views/vocab-rehearsal.ts';
 
 export default defineCommand({
   type: completeVocabRehearsal,

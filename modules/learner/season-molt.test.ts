@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDualLayerMindCapsule, canonicalCapsuleDigestPayload, MIND_CAPSULE_SCHEMA_VERSION,
   planSeasonMolt, verifyMindCapsuleReplay, type DualLayerMindCapsule,
-} from './season-molt.ts';
+} from './views/season-molt.ts';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 

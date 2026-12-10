@@ -39,6 +39,27 @@
     "./views/weakness-error-summary": "./views/weakness-error-summary.ts",
     "./views/knowledge-mastery": "./views/knowledge-mastery.ts",
     "./views/pre-submit-pitfalls": "./views/pre-submit-pitfalls.ts",
-    "./views/recurring-error-cluster": "./views/recurring-error-cluster.ts"
+    "./views/recurring-error-cluster": "./views/recurring-error-cluster.ts",
+    "./views/authoring-context": "./views/authoring-context.ts",
+    "./views/cognitive-rebuttal-values": "./views/cognitive-rebuttal-values.ts",
+    "./views/curiosity-isolation": "./views/curiosity-isolation.ts",
+    "./views/open-question-values": "./views/open-question-values.ts",
+    "./views/intervention-lift-evidence": "./views/intervention-lift-evidence.ts",
+    "./views/intervention-lift": "./views/intervention-lift.ts",
+    "./views/memorize-erasure": "./views/memorize-erasure.ts",
+    "./views/memorize-read": "./views/memorize-read.ts",
+    "./views/model-competition": "./views/model-competition.ts",
+    "./views/playbook": "./views/playbook.ts",
+    "./views/playbook-values": "./views/playbook-values.ts",
+    "./views/preference-values": "./views/preference-values.ts",
+    "./views/season-molt": "./views/season-molt.ts",
+    "./views/study-mark-read": "./views/study-mark-read.ts",
+    "./views/study-mark-values": "./views/study-mark-values.ts",
+    "./views/study-mark": "./views/study-mark.ts",
+    "./views/vocab-cue": "./views/vocab-cue.ts",
+    "./views/vocab-cue-values": "./views/vocab-cue-values.ts",
+    "./views/vocab-rehearsal": "./views/vocab-rehearsal.ts",
+    "./views/workbook-review-values": "./views/workbook-review-values.ts",
+    "./views/workbook-appeal-evaluation": "./views/workbook-appeal-evaluation.ts"
   }
 }

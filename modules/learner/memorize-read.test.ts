@@ -7,7 +7,7 @@ import {
   mergeMistakeMicrocardRows,
   projectMemorizeEvidenceForCognition,
   readVocabPracticeWords,
-} from './memorize-read.ts';
+} from './views/memorize-read.ts';
 import {
   classifyMemorizeCardKind, classifyMemorizeDeck, isQaMemorizeCard, isVocabScheduleDue, vocabEncounter, type VocabEncounter,
 } from './views/vocab-encounter.ts';

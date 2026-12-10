@@ -3,7 +3,7 @@ import {
 } from '@mangekyo/kernel';
 import { describe, expect, it } from 'vitest';
 import { withLearnerDatabase } from '../../kernel/test/learner-database.ts';
-import { isModelCompetitionOutput, modelCompetitionType } from './model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionType } from './views/model-competition.ts';
 import modelCompetitionDeriver from './derivers/model-competition.ts';
 import {
   computeModelCompetition, deriveModelCompetitionSlot, MODEL_COMPETITION_LN3,

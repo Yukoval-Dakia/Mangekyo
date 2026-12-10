@@ -4,7 +4,7 @@ import {
   preferencePurposesInput,
   setPreferencePurposesCommand,
   storagePurpose,
-} from '../preference-values.ts';
+} from '../views/preference-values.ts';
 
 export default defineCommand({
   type: setPreferencePurposesCommand,

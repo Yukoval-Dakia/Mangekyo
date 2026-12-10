@@ -1,8 +1,9 @@
 import { defineDeriver, factId, readable, type GatherContext, type Revision } from '@mangekyo/kernel';
 import {
-  materialText, projectVocabCueReading, textMaterialType, vocabCue, vocabCueDeriver, vocabCueSlotType, vocabCueType,
-  type VocabCue, type VocabCueEvidence, type VocabCueGatherData, type VocabCueReading, type VocabCueSlotKey,
-} from '../vocab-cue.ts';
+  materialText, textMaterialType, vocabCue, vocabCueDeriver, vocabCueSlotType, vocabCueType,
+  type VocabCue, type VocabCueEvidence, type VocabCueGatherData, type VocabCueSlotKey,
+} from '../views/vocab-cue-values.ts';
+import { projectVocabCueReading, type VocabCueReading } from '../views/vocab-cue.ts';
 
 /**
  * 槽位按材料版本键入。材料按固定版本读取，词汇声明按当前版本读取，二者都记入清单；

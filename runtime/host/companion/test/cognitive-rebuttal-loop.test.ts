@@ -3,7 +3,7 @@ import { readFactCollection } from '../../../../kernel/src/commands/fact-collect
 import { gatherSnapshot } from '../../../../kernel/src/derivations/gather.ts';
 import { factId, readRecordedCommand, revalidateManifest } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { cognitiveRebuttalType } from '../../../../modules/learner/cognitive-rebuttal-values.ts';
+import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { studioLearner } from '../../core/identity.ts';
 import { openMemoryNetwork } from '../memory-network.ts';
 

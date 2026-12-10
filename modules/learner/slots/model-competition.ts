@@ -3,9 +3,9 @@ import {
   isModelCompetitionOutput,
   modelCompetitionType,
   type ModelCompetitionKeyInput,
-} from '../model-competition.ts';
+} from '../views/model-competition.ts';
 
-export type { ModelCompetitionKeyInput, ModelCompetitionValue } from '../model-competition.ts';
+export type { ModelCompetitionKeyInput, ModelCompetitionValue } from '../views/model-competition.ts';
 
 export default defineSlot({
   type: modelCompetitionType,

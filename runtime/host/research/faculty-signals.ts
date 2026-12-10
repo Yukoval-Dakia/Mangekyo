@@ -19,7 +19,7 @@ import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-c
 import modelCompetitionDeriverImpl, {
   type ModelCompetitionAttemptRef, type ModelCompetitionGatherData,
 } from '../../../modules/learner/derivers/model-competition.ts';
-import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '../../../modules/learner/model-competition.ts';
+import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import type { RecurringErrorEvidence, RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import modelCompetitionSlot from '../../../modules/learner/slots/model-competition.ts';
 import type { PreSubmitPitfallRuleCandidate, WorkbookPreSubmitAuthority } from '../classroom-workbook/workbook.ts';

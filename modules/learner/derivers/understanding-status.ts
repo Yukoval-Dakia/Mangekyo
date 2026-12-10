@@ -5,7 +5,7 @@
 import { defineDeriver, factId } from '@mangekyo/kernel';
 import { openWitness } from '../views/memory-evidence.ts';
 import { openReflection, playbook, playbookGardeningProposal, playbookType, readPlaybookLift,
-  understandingStatusType, verifiedStatus } from '../playbook.ts';
+  understandingStatusType, verifiedStatus } from '../views/playbook.ts';
 
 export default defineDeriver({
   name: 'learner/understanding-status', version: '2', slot: understandingStatusType,

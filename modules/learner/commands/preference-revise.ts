@@ -4,7 +4,7 @@ import {
   learnerPreferenceType,
   preferenceReviseInput,
   revisePreferenceCommand,
-} from '../preference-values.ts';
+} from '../views/preference-values.ts';
 
 export default defineCommand({
   type: revisePreferenceCommand,

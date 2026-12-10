@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { FactId, Revision } from '@mangekyo/kernel';
 import {
-  normalizeWord, projectVocabCueReading, sentenceAt, uniqueEnglishWords, vocabCue, vocabCueDeclareInput, vocabCueFactId, vocabCueSlotKey, wordAt,
+  normalizeWord, vocabCue, vocabCueDeclareInput, vocabCueFactId, vocabCueSlotKey,
   type VocabCueEvidence,
-} from './vocab-cue.ts';
+} from './views/vocab-cue-values.ts';
+import { projectVocabCueReading, sentenceAt, uniqueEnglishWords, wordAt } from './views/vocab-cue.ts';
 
 const material = { id: 'MATERIAL-A', rev: 1 as Revision, title: '河边', text: 'The river carries cold water past the old mill. Heron waits.' };
 const offsetOf = (word: string) => material.text.toLowerCase().indexOf(word.toLowerCase());

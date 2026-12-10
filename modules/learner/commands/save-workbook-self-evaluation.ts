@@ -1,5 +1,5 @@
 import { defineCommand, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
-import { saveWorkbookSelfEvaluation, selfEvaluationInput, workbookReviewId, workbookReviewWitness, workbookSelfEvaluationType } from '../workbook-review-values.ts';
+import { saveWorkbookSelfEvaluation, selfEvaluationInput, workbookReviewId, workbookReviewWitness, workbookSelfEvaluationType } from '../views/workbook-review-values.ts';
 
 export default defineCommand({
   type: saveWorkbookSelfEvaluation,

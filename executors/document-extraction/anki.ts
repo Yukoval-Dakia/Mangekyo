@@ -69,7 +69,7 @@ const extensionOf = (name: string) => {
 };
 const sanitizeMediaKey = (name: string) =>
   (name.split(/[\\/]/).pop() ?? name).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 96);
-/** 与 modules/learner/study-mark.ts 的 studyKey 语义一致；executor 自带实现、不跨包引用。 */
+/** 与 modules/learner/views/study-mark.ts 的 studyKey 语义一致；executor 自带实现、不跨包引用。 */
 const studyKey = (lang: 'en' | 'zh', text: string) =>
   (lang === 'en' ? text.toLowerCase() : text).replace(/[\s\p{P}\p{S}]/gu, '');
 

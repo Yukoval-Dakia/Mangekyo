@@ -1,7 +1,7 @@
 import {
   defineDeriver, factId, readable, type GatherContext, type ModelCompetitionOutputV1,
 } from '@mangekyo/kernel';
-import { modelCompetitionType } from '../model-competition.ts';
+import { modelCompetitionType } from '../views/model-competition.ts';
 import {
   computeModelCompetition, extractModelCompetitionSamples,
   type ModelCompetitionAttemptRef, type ModelCompetitionAttemptSample,

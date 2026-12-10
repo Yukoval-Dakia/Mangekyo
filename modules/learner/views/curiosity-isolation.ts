@@ -1,10 +1,7 @@
-import { factId, type FactId, type Revision } from '@mangekyo/kernel';
-import { evidenceTime, instant, integer, record, text } from './views/memory-evidence.ts';
-import { DAY_MS } from './views/mastery.ts';
-
-export const CURIOSITY_PURPOSE = 'curiosity' as const;
-export const openQuestionType = 'learner.openQuestion' as const;
-export const manageOpenQuestionCommand = 'learner.manageOpenQuestion' as const;
+import { evidenceTime, instant, record, text } from './memory-evidence.ts';
+import { DAY_MS } from './mastery.ts';
+import { CURIOSITY_PURPOSE, openQuestionType } from './open-question-values.ts';
+export { CURIOSITY_PURPOSE, openQuestionType } from './open-question-values.ts';
 
 const FORBIDDEN_UTILITARIAN_FIELDS = ['score', 'grade', 'mastery', 'dueAt', 'overdue', 'drill', 'quiz', 'retentionScore'] as const;
 const REALITY_LENS_FORBIDDEN_WORDS = ['打卡', '截止', 'DDL', 'ddl', '限时', '必做', '提交作业'] as const;
@@ -31,20 +28,6 @@ export type RealityObservationLens = {
   readonly hasDeadline: false;
   readonly hasCheckIn: false;
 };
-export type OpenQuestionStatus = 'active' | 'archived';
-export type OpenQuestion = {
-  readonly question: string;
-  readonly domain?: string;
-  readonly notes?: string;
-  readonly status: OpenQuestionStatus;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-};
-export type ManageOpenQuestionInput =
-  | { readonly action: 'add'; readonly id: FactId; readonly question: string; readonly domain?: string; readonly notes?: string; readonly now: string }
-  | { readonly action: 'update'; readonly id: FactId; readonly expectedRev: Revision; readonly question?: string; readonly domain?: string; readonly notes?: string; readonly now: string }
-  | { readonly action: 'archive'; readonly id: FactId; readonly expectedRev: Revision; readonly now: string };
-
 /** Kernel-boundary defense-in-depth predicate isolating curiosity wilderness facts. */
 export function isCuriosityIsolated(fact: { readonly type?: string; readonly purpose?: readonly string[]; readonly value?: unknown }): boolean {
   if (fact.type === openQuestionType) return true;
@@ -134,39 +117,4 @@ export function formatRealityLens(input: { readonly concept: string; readonly ev
   };
 }
 
-function optionalQuestionMeta(raw: Record<string, unknown>) {
-  const domain = raw.domain === undefined ? undefined : text(raw.domain, 80).trim();
-  const notes = raw.notes === undefined ? undefined : text(raw.notes, 600).trim();
-  return { ...(domain ? { domain } : {}), ...(notes ? { notes } : {}) };
-}
 
-export function parseOpenQuestion(value: unknown): OpenQuestion {
-  const raw = record(value);
-  const status = raw.status === 'active' || raw.status === 'archived' ? raw.status : undefined;
-  if (!status) throw new Error('常伴问题状态必须是 active 或 archived。');
-  return {
-    question: text(raw.question, 240).trim(),
-    ...optionalQuestionMeta(raw),
-    status,
-    createdAt: instant(raw.createdAt),
-    updatedAt: instant(raw.updatedAt),
-  };
-}
-
-export function parseManageOpenQuestionInput(value: unknown): ManageOpenQuestionInput {
-  const raw = record(value);
-  const id = factId(text(raw.id, 26));
-  const now = instant(raw.now);
-  if (raw.action === 'add') {
-    return { action: 'add', id, question: text(raw.question, 240).trim(), ...optionalQuestionMeta(raw), now };
-  }
-  const expectedRev = integer(raw.expectedRev, 1) as Revision;
-  if (raw.action === 'archive') return { action: 'archive', id, expectedRev, now };
-  if (raw.action === 'update') {
-    const question = raw.question === undefined ? undefined : text(raw.question, 240).trim();
-    const meta = optionalQuestionMeta(raw);
-    if (!question && !meta.domain && !meta.notes) throw new Error('更新常伴问题至少需要一个变更字段。');
-    return { action: 'update', id, expectedRev, ...(question ? { question } : {}), ...meta, now };
-  }
-  throw new Error('常伴问题操作必须是 add、update 或 archive。');
-}

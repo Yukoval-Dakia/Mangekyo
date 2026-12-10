@@ -22,7 +22,7 @@ import {
 } from '@mangekyo/module-companion/views/recall-packet';
 import type { GatewayWitness } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
-import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
+import { learnerPreferenceType } from '@mangekyo/module-learner/views/preference-values';
 import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';

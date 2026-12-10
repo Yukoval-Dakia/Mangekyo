@@ -20,10 +20,12 @@ import {
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
 } from '@mangekyo/module-learner/views/autonomy-fading';
 import {
-  assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, manageOpenQuestionCommand, openQuestionType,
-  parseOpenQuestion, selectCuriosityEcho, type CuriosityNote,
-} from '../../../modules/learner/curiosity-isolation.ts';
-import { playbookType } from '../../../modules/learner/playbook.ts';
+  assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, selectCuriosityEcho, type CuriosityNote,
+} from '@mangekyo/module-learner/views/curiosity-isolation';
+import {
+  manageOpenQuestionCommand, openQuestionType, parseOpenQuestion,
+} from '@mangekyo/module-learner/views/open-question-values';
+import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { forecastType, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';

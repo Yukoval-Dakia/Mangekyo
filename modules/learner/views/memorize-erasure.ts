@@ -1,10 +1,10 @@
 import { createCommandReadContext, factId, isFactNotFound, LifecycleError, listFactIds, readCurrentFactValues, stableId, type FactId, type ReadTransaction } from '@mangekyo/kernel';
 import { frozenBankQuestionBasis } from '@mangekyo/module-content/views/asset-contract';
 import { eraseVocabDeckCommand, importVocabDeckCommand, updateVocabDeckCommand, vocabDeckChunkCount, vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
-import { declareVocabCueCommand, vocabCueType } from './vocab-cue.ts';
-import { vocabEncounterType } from './views/vocab-encounter.ts';
+import { declareVocabCueCommand, vocabCueType } from './vocab-cue-values.ts';
+import { vocabEncounterType } from './vocab-encounter.ts';
 import { completeVocabRehearsal, vocabRehearsalType } from './vocab-rehearsal.ts';
-import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark.ts';
+import { markStudyText, studyMarkType, withdrawStudyMark } from './study-mark-values.ts';
 
 type Source = { readonly id: string };
 type Question = { readonly kind?: string; readonly sourceQuestionRef?: Source; readonly sourceBasis?: readonly Source[] };
