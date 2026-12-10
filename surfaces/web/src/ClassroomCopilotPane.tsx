@@ -12,6 +12,7 @@ import {
   type DeltaState, type LiveToolStep,
 } from './stream-delta';
 import { Banner, Button, Chip, isImeComposing, SurfaceCard } from './ui';
+import { createSessionStream } from './ui/session-stream';
 
 const QUICK_ASKS = ['换一个更直观的例子再讲一遍', '后面已经懂了，帮我跳过已会块', '在这里补一小段反例或易错点'] as const;
 const PHASE_LABELS: Record<NonNullable<SessionEvent['phase']>, string> = {
@@ -100,99 +101,72 @@ export function ClassroomCopilotPane({
     const controller = new AbortController();
     void loadTurns(controller.signal);
     if (archived) return () => controller.abort();
-    let source: EventSource | undefined;
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let deltaState: DeltaState | undefined;
-    let terminal = false;
-    const retiredTurns = new Set<string>();
-    const disconnect = () => {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = undefined;
-      source?.close();
-      source = undefined;
-    };
-    const connect = () => {
-      disconnect();
-      if (controller.signal.aborted || terminal || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
-      const stream = sessionEvents(room.sessionId, [], { includeMounts: true });
-      source = stream;
-      const on = (type: string, fn: (ev: MessageEvent<string>) => void) => stream.addEventListener(type, ev => {
-        if (source === stream && !controller.signal.aborted && !terminal) fn(ev as MessageEvent<string>);
-      });
-      const readTurnUpdate = (raw: string) => {
-        const update = parseCopilotSessionEvent(raw, room.sessionId);
-        const turnId = update?.session.currentTurnId;
-        return update && turnId && !retiredTurns.has(turnId) ? { update, turnId } : undefined;
-      };
-      on('progress', ev => {
-        const hit = readTurnUpdate(ev.data);
-        if (!hit || hit.update.session.status !== 'pending') return;
-        const { update, turnId } = hit;
-        const reset = activeTurnRef.current !== turnId;
-        if (reset) {
-          activeTurnRef.current = turnId;
-          deltaState = progressDeltaState(turnId, update.message);
-        } else if (update.message !== undefined) {
-          const reconciled = reconcileProgressText(deltaState, update.message);
-          deltaState = reconciled === undefined ? deltaState : { turnId, lastSeq: deltaState?.lastSeq ?? -1, text: reconciled };
-        }
-        setLive(prev => ({
-          ...prev, ...(reset ? { steps: [] } : {}), ...(deltaState?.text ? { text: deltaState.text } : {}),
-          ...(update.phase ? { notice: PHASE_LABELS[update.phase] } : {}),
-        }));
-      });
-      on('delta', ev => {
-        const chunk = parseDeltaEvent(ev.data);
-        if (!chunk || retiredTurns.has(chunk.turnId)) return;
-        if (!activeTurnRef.current) activeTurnRef.current = chunk.turnId;
-        const next = applyDeltaChunk(deltaState, chunk, activeTurnRef.current);
-        if (!next || next === deltaState) return;
-        deltaState = next;
-        setLive(prev => ({ ...prev, text: next.text }));
-      });
-      on('activity', ev => {
-        const result = processCopilotActivityEvent(ev.data, activeTurnRef.current, liveStepsRef.current);
-        if (!result.handled) return;
-        setLive(prev => ({ ...prev, steps: result.steps, ...(result.notice ? { notice: result.notice } : {}) }));
-        if (result.handoutMutated) onHandoutUpdated();
-      });
-      on('complete', ev => {
-        const hit = readTurnUpdate(ev.data);
-        if (!hit) return;
-        const wasActive = activeTurnRef.current === hit.turnId;
-        retiredTurns.add(hit.turnId);
-        if (wasActive) activeTurnRef.current = undefined;
-        deltaState = undefined;
-        setLive(EMPTY_LIVE);
-        if (wasActive || hit.turnId !== latestLoadedTurnRef.current) {
-          void loadTurns();
-          onHandoutUpdated();
-        }
-      });
-      on('session-error', () => {
-        terminal = true;
-        deltaState = undefined;
-        setLive(prev => ({ ...prev, text: '', notice: '', steps: [] }));
-        disconnect();
-      });
-      stream.onerror = () => {
-        if (source !== stream || controller.signal.aborted || terminal) return;
-        disconnect();
-        reconnectTimer = setTimeout(connect, 2000);
-      };
-    };
-    const onVis = () => (document.visibilityState === 'visible' ? connect() : disconnect());
-    connect();
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('pagehide', disconnect);
-    window.addEventListener('pageshow', connect);
+    const lifecycle = createSessionStream({
+      open: () => sessionEvents(room.sessionId, [], { includeMounts: true }),
+      reconnectDelayMs: 2000,
+      attach(_stream, listen) {
+        const readTurnUpdate = (raw: string) => {
+          const update = parseCopilotSessionEvent(raw, room.sessionId);
+          const turnId = update?.session.currentTurnId;
+          return update && turnId && !lifecycle.isRetired(turnId) ? { update, turnId } : undefined;
+        };
+        listen('progress', ev => {
+          const hit = readTurnUpdate(ev.data);
+          if (!hit || hit.update.session.status !== 'pending') return;
+          const { update, turnId } = hit;
+          const reset = activeTurnRef.current !== turnId;
+          if (reset) {
+            activeTurnRef.current = turnId;
+            deltaState = progressDeltaState(turnId, update.message);
+          } else if (update.message !== undefined) {
+            const reconciled = reconcileProgressText(deltaState, update.message);
+            deltaState = reconciled === undefined ? deltaState : { turnId, lastSeq: deltaState?.lastSeq ?? -1, text: reconciled };
+          }
+          setLive(prev => ({
+            ...prev, ...(reset ? { steps: [] } : {}), ...(deltaState?.text ? { text: deltaState.text } : {}),
+            ...(update.phase ? { notice: PHASE_LABELS[update.phase] } : {}),
+          }));
+        });
+        listen('delta', ev => {
+          const chunk = parseDeltaEvent(ev.data);
+          if (!chunk || lifecycle.isRetired(chunk.turnId)) return;
+          if (!activeTurnRef.current) activeTurnRef.current = chunk.turnId;
+          const next = applyDeltaChunk(deltaState, chunk, activeTurnRef.current);
+          if (!next || next === deltaState) return;
+          deltaState = next;
+          setLive(prev => ({ ...prev, text: next.text }));
+        });
+        listen('activity', ev => {
+          const result = processCopilotActivityEvent(ev.data, activeTurnRef.current, liveStepsRef.current);
+          if (!result.handled) return;
+          setLive(prev => ({ ...prev, steps: result.steps, ...(result.notice ? { notice: result.notice } : {}) }));
+          if (result.handoutMutated) onHandoutUpdated();
+        });
+        listen('complete', ev => {
+          const hit = readTurnUpdate(ev.data);
+          if (!hit) return;
+          const wasActive = activeTurnRef.current === hit.turnId;
+          lifecycle.retire(hit.turnId);
+          if (wasActive) activeTurnRef.current = undefined;
+          deltaState = undefined;
+          setLive(EMPTY_LIVE);
+          if (wasActive || hit.turnId !== latestLoadedTurnRef.current) {
+            void loadTurns();
+            onHandoutUpdated();
+          }
+        });
+        listen('session-error', () => {
+          lifecycle.terminate();
+          deltaState = undefined;
+          setLive(prev => ({ ...prev, text: '', notice: '', steps: [] }));
+        });
+      },
+    });
+    lifecycle.start();
     return () => {
-      terminal = true;
+      lifecycle.dispose();
       controller.abort();
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('pagehide', disconnect);
-      window.removeEventListener('pageshow', connect);
-      disconnect();
     };
   }, [archived, loadTurns, onHandoutUpdated, room.sessionId]);
 
