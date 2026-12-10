@@ -24,6 +24,6 @@
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
 - `pnpm check:structure`：运行时全局禁令、全层反压行（含 `surfaces/web`）、13 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输与 `hostDeepInternalImports` 宿主深引边界）、独立零容忍 `testLayerInversions`（测试禁止 `kernel -> modules/runtime`、`modules -> runtime`、`shared -> modules`，fixture 辅助文件白名单，见 ADR-0029）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，只在发版准备时跑 `pnpm ratchet:down`（`--release`），普通 PR 不改基线）与 AST `no-orphan-wiring` 可达性审计
-- `pnpm check:baseline-direction`：比较 merge-base 与 HEAD 的 `scripts/ratchet-baselines.json` 全部数值叶子，任一上调须由本次新增/修改的 `docs/adr/*.md` 正文提及该桶/子键，否则失败；本地无 base 时跳过并提示
+- `pnpm check:baseline-direction`：普通 PR 的基线变更须由本次新增或修改的 `docs/adr/*.md` 正文覆盖对应桶或子键，发版流程为该检查设置 `MANGEKYO_RATCHET_RELEASE=1`。只收紧语义项可显式运行 `node scripts/check-structure.mjs --update-ratchet --semantic-only`。本地无 base 时跳过方向检查并提示。
 - `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，`modules`/`surfaces/web` 诚实下限，warning 即非零失败，见 ADR-0029）
 - `pnpm test:boundary && pnpm test`（涉及锁/并发/迁移改动加跑真实 PostgreSQL `pnpm test:pg`）。`pnpm test:boundary` 通过 `kernel/test/package-boundary/check.mjs` 校验内核包公开导入边界。`pnpm verify:acceptance` 为可选/nightly v0.15 acceptance 车道，不阻塞普通 PR

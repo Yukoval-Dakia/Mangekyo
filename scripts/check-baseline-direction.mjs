@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 export const BASELINE_REL_PATH = 'scripts/ratchet-baselines.json';
 export const ADR_DIR = 'docs/adr';
@@ -35,23 +36,25 @@ function tryGit(root, args) {
   }
 }
 
-export function flattenNumericLeaves(value, prefix = '', leaves = new Map()) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    leaves.set(prefix, value);
-    return leaves;
-  }
-  if (Array.isArray(value)) {
-    value.forEach((item, index) => {
-      flattenNumericLeaves(item, prefix ? `${prefix}[${index}]` : `[${index}]`, leaves);
-    });
-    return leaves;
-  }
-  if (value !== null && typeof value === 'object') {
+function flattenLeaves(value, prefix = '', leaves = new Map()) {
+  if (Array.isArray(value) && value.length > 0) {
+    value.forEach((item, index) => flattenLeaves(item, `${prefix}[${index}]`, leaves));
+  } else if (value !== null && typeof value === 'object' && Object.keys(value).length > 0) {
     for (const [key, child] of Object.entries(value)) {
-      flattenNumericLeaves(child, prefix ? `${prefix}.${key}` : key, leaves);
+      flattenLeaves(child, prefix ? `${prefix}.${key}` : key, leaves);
     }
+  } else if (prefix !== '' || typeof value === 'number') {
+    leaves.set(prefix, value);
   }
   return leaves;
+}
+
+function numericLeaves(leaves) {
+  return new Map([...leaves].filter(([, value]) => typeof value === 'number' && Number.isFinite(value)));
+}
+
+export function flattenNumericLeaves(value) {
+  return numericLeaves(flattenLeaves(value));
 }
 
 export function diffNumericLeaves(baseLeaves, headLeaves) {
@@ -74,12 +77,13 @@ export function diffNumericLeaves(baseLeaves, headLeaves) {
   return { raised, lowered, added, removed };
 }
 
-// A raise, addition, or removal may cite the full dotted path, the path below its
-// top-level section, or the deepest bucket/sub-key name. The check is intentionally a
-// friction gate, not a hard security boundary.
+// ADR coverage may cite the full dotted path, the path below its top-level
+// section, or the deepest bucket/sub-key name.
 export function bucketMentionTokens(key) {
   const tokens = new Set([key]);
-  const segments = key.split('.');
+  const bucket = key.replace(/\[\d+\]/g, '');
+  tokens.add(bucket);
+  const segments = bucket.split('.');
   if (segments.length > 2) tokens.add(segments.slice(1).join('.'));
   if (segments.length > 1) tokens.add(segments[segments.length - 1]);
   return [...tokens];
@@ -102,20 +106,41 @@ function evaluateEntries(entries, adrDocuments) {
   return { covered, uncovered };
 }
 
-export function evaluateBaselineDirection({ base, head, adrDocuments = [] }) {
-  const diff = diffNumericLeaves(flattenNumericLeaves(base ?? {}), flattenNumericLeaves(head ?? {}));
+export function evaluateBaselineDirection({ base, head, adrDocuments = [], release = false }) {
+  const baseLeaves = flattenLeaves(base ?? {});
+  const headLeaves = flattenLeaves(head ?? {});
+  const baseNumeric = numericLeaves(baseLeaves);
+  const headNumeric = numericLeaves(headLeaves);
+  const diff = diffNumericLeaves(baseNumeric, headNumeric);
+
+  const otherChanges = [];
+  for (const key of new Set([...baseLeaves.keys(), ...headLeaves.keys()])) {
+    if (baseNumeric.has(key) || headNumeric.has(key)) continue;
+    if (!isDeepStrictEqual(baseLeaves.get(key), headLeaves.get(key))) otherChanges.push({ key });
+  }
+
   const raised = evaluateEntries(diff.raised, adrDocuments);
+  const lowered = evaluateEntries(diff.lowered, adrDocuments);
   const added = evaluateEntries(diff.added, adrDocuments);
   const removed = evaluateEntries(diff.removed, adrDocuments);
+  const other = evaluateEntries(otherChanges, adrDocuments);
+  const uncoveredCount = [raised, lowered, added, removed, other]
+    .reduce((count, group) => count + group.uncovered.length, 0);
   return {
-    ok: raised.uncovered.length === 0 && added.uncovered.length === 0 && removed.uncovered.length === 0,
+    ok: release || uncoveredCount === 0,
     ...diff,
     covered: raised.covered,
     uncovered: raised.uncovered,
+    coveredLowered: lowered.covered,
+    uncoveredLowered: lowered.uncovered,
     coveredAdded: added.covered,
     uncoveredAdded: added.uncovered,
     coveredRemoved: removed.covered,
     uncoveredRemoved: removed.uncovered,
+    coveredOther: other.covered,
+    uncoveredOther: other.uncovered,
+    release,
+    uncoveredCount,
   };
 }
 
@@ -237,6 +262,16 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     };
   }
 
+  const release = env.MANGEKYO_RATCHET_RELEASE === '1';
+  if (!release && baseShown.ok && baseShown.output !== headShown.output && isDeepStrictEqual(baseParse.data, headParse.data)) {
+    return {
+      ok: false,
+      skipped: false,
+      base: resolved.commit,
+      violations: [`formatting-only change to ${BASELINE_REL_PATH} has no bucket for ADR coverage`],
+    };
+  }
+
   const adr = changedAdrDocuments(root, resolved.commit, headRef);
   if (!adr.ok) {
     return { ok: false, skipped: false, base: resolved.commit, violations: [adr.failure] };
@@ -246,6 +281,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     base: baseParse.data,
     head: headParse.data,
     adrDocuments: adr.documents,
+    release,
   });
   return {
     ...result,
@@ -281,6 +317,12 @@ function printFailure(result) {
         `mentioning one of: ${raise.tokens.join(', ')}`,
     );
   }
+  for (const lower of result.uncoveredLowered ?? []) {
+    console.error(
+      `  lowered ${lower.key}: ${lower.from} -> ${lower.to} requires a new or modified docs/adr/*.md ` +
+        `mentioning one of: ${lower.tokens.join(', ')}`,
+    );
+  }
   for (const addition of result.uncoveredAdded ?? []) {
     console.error(
       `  added ${addition.key}: ${addition.value} requires a new or modified docs/adr/*.md ` +
@@ -293,28 +335,32 @@ function printFailure(result) {
         `mentioning one of: ${removal.tokens.join(', ')}`,
     );
   }
+  for (const change of result.uncoveredOther ?? []) {
+    console.error(
+      `  changed ${change.key} requires a new or modified docs/adr/*.md mentioning one of: ${change.tokens.join(', ')}`,
+    );
+  }
 }
 
 function printSuccess(result) {
-  const added = result.added ?? [];
-  const removed = result.removed ?? [];
-  const coveredAdded = result.coveredAdded ?? [];
-  const coveredRemoved = result.coveredRemoved ?? [];
   const base = result.base ?? 'n/a';
   const source = result.baseSource ? ` via ${result.baseSource}` : '';
+  const release = result.release ? `; MANGEKYO_RATCHET_RELEASE=1 permits ${result.uncoveredCount} without ADR coverage` : '';
   console.log(
     `check-baseline-direction: OK (base ${base}${source}; ` +
-      `${result.covered.length} raise(s), ${coveredAdded.length} addition(s), ` +
-      `${coveredRemoved.length} removal(s) covered by ADR; ` +
-      `${result.lowered.length} lower)`,
+      `${result.covered.length} raise(s), ${result.coveredLowered.length} lower(s), ` +
+      `${result.coveredAdded.length} addition(s), ${result.coveredRemoved.length} removal(s), ` +
+      `${result.coveredOther.length} other change(s) covered by ADR${release})`,
   );
   for (const raise of result.covered) console.log(`  covered ${raise.key}: ${raise.from} -> ${raise.to} (${raise.adr})`);
-  for (const addition of coveredAdded) console.log(`  covered added ${addition.key}: ${addition.value} (${addition.adr})`);
-  for (const removal of coveredRemoved) {
+  for (const lower of result.coveredLowered) {
+    console.log(`  covered lowered ${lower.key}: ${lower.from} -> ${lower.to} (${lower.adr})`);
+  }
+  for (const addition of result.coveredAdded) console.log(`  covered added ${addition.key}: ${addition.value} (${addition.adr})`);
+  for (const removal of result.coveredRemoved) {
     console.log(`  covered removed ${removal.key}: was ${removal.value} (${removal.adr})`);
   }
-  if (added.length === 0 && removed.length === 0) return;
-  console.log(`  compared ${added.length} added and ${removed.length} removed numeric leaf/leaves`);
+  for (const change of result.coveredOther) console.log(`  covered ${change.key} (${change.adr})`);
 }
 
 function printSkip(result) {

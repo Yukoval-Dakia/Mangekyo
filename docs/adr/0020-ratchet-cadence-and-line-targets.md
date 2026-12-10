@@ -2,7 +2,7 @@
 
 2026-12-09｜**已采用（Accepted，2026-12-10 Owner 定稿，选 B）**（关联 `MAN-180`；承接 `MAN-167`、`MAN-174`，部分修订 [ADR-0017](0017-shrink-only-baseline-reset-and-repayment.md) 的节奏与 `lineTargets` 部分）。
 
-> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。实施残余四项——`--release` 硬守卫、`settled` 收敛、`release:prepare` 流水线、非 release PR 基线冻结——见 `MAN-217`。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
+> **状态说明**：本 ADR 已于 2026-12-10 由 Owner 定稿并采用（选 B）。D2 的 `max(50, ceil(actual×5%))` 余量与 release-only 收紧已在 `scripts/check-structure.mjs` 落地，`lineTargets` 已从基线删除。`MAN-217` 已落地显式更新模式与基线冻结。余下工作为 `settled` 收敛与 `release:prepare` 流水线。ADR-0017 记录的一次性重设与 `MAN-167` 继续有效；其中 `3,093L` 机械还款义务已由 [ADR-0023](0023-man-167-repayment-demoted-to-guardrail.md) 降级为护栏。
 >
 > **2026-12-10 Owner 定稿（收敛本文未决项）**：
 > 1. **D3 选 B：删除 `lineTargets`**。不再把 `12,000` / `6,000` / `35,000` 的任何形式当作目标、承诺或验收；由 R1 工具从 `scripts/ratchet-baselines.json` 删键。下文选项 A 仅保留为历史记录，被否决。
@@ -71,10 +71,10 @@ ADR-0017 用一次性重设把余量补了回来，但没有修掉**节奏**这�
 
 ### D1：`ratchet:down` 只在发版准备时跑，PR 之间保留余量
 
-1. **PR 内只跑 `pnpm check:structure`，不更新基线。** 任何普通 PR 都不得修改 `scripts/ratchet-baselines.json` 的行数或语义上限；需要减重时，删代码即可，上限留给发版时统一收紧。
-2. **发版准备时固定跑一次 `pnpm ratchet:down`。** 由发版负责人在 release 分支上运行 `pnpm release:prepare`（见 §5.2），检查 diff、提交基线、再打 tag。两次发版之间，上限保持不变，天然形成「预算窗口」。
-3. **`ratchet:down` 增加 `--release` 守卫。** 直接运行 `node scripts/check-structure.mjs --update-ratchet` 会被拒绝；`package.json` 的 `ratchet:down` 显式携带 `--release`。这是防误触，不是安全边界；真正的边界是「PR 不跑、发版才跑」的纪律，以及后续的基线单调性检查。
-4. **基线只允许下降。** 发版收紧 PR 的 diff 必须逐桶单调不增；任何抬高都需要新 ADR，并重走 ADR-0017 的举证标准。P2 可加一条 CI 检查：非 release PR 修改基线即失败；同一 PR 内出现数值上调即失败（见 §5.5）。
+1. **普通 PR 冻结基线。** `pnpm check:baseline-direction` 默认拒绝基线改动（含下调），逐项接受同一 PR 新增或修改的 `docs/adr/*.md` 正文对该桶或子键的覆盖。需要减重时，上限留给发版统一收紧。
+2. **发版准备时固定跑一次 `pnpm ratchet:down`。** 发版 PR 按 §5.2 显式设置 `MANGEKYO_RATCHET_RELEASE=1`，两次发版之间保留预算余量。
+3. **更新必须选显式模式。** 直接运行 `node scripts/check-structure.mjs --update-ratchet` 会被拒绝。`pnpm ratchet:down` 携带 `--release`，手动指定 `--semantic-only` 时只收紧 `semanticRatchets`。
+4. **发版收紧逐桶单调不增。** 上调须有 ADR 覆盖并按 ADR-0017 给出举证。
 
 **为什么是发版而不是每个 PR**：镜像棘轮的成因是「每一行新增都立刻被上一次收紧的上限审判」。把收紧放到发版，等于把「预算评估」从逐事件改为窗口制：窗口内允许在既有余量里正常开发，窗口结束时一次性把真实减重沉淀为新的上限。这与 SRE 错误预算的窗口思路同构，但只是类比，不是已被验证的行业实践；本 ADR 不声称它是行业标准。
 
@@ -92,6 +92,8 @@ nextCeiling      = min(currentCeiling, max(targetFloor, actual + headroom(actual
 - **不少于 50L**：小桶（如 `executors.python-deriver` 968L）的 5% 只有 49L，向上取整后仍可能被一次小改动击穿；50L 是下限。
 - **行数桶有 5% 余量，语义棘轮没有。** `semanticRatchets` 是缺陷计数，不是正常开发会增长的预算；它们仍按 `min(ceiling, max(target, actual))` 收紧，零目标桶必须保持 0。
 - **首次发版预计 0 改动。** 按 2026-12-09 数据，三个主要桶的当前余量（1.2%–1.4%）都小于 5%，`actual + 5%` 高于当前上限，公式取 `min(current, ...)` 后不改变任何上限。这不是失效，而是先保留 ADR-0017 已留出的余量；等 `actual + headroom` 低于当前上限（三个主要桶约需再降 3.4%–3.7%）后，下一次发版才会真正收紧。
+
+`surfacesWeb` 恢复 **53364**。#481 将上限错误收紧至 **52765**，其中只有 **15L** 是净删，**584L** 是原有余量。以实测 **52765L** 代入 `min(53364, 52765 + max(50, ceil(52765 × 5%)))`，上限应保持 **53364**，余量为 **599L**。
 
 **5% 是可复审常数，不是手改对象。** 连续两个发版后，如果出现「正常 PR 频繁击穿余量」或「上限长期不降」，应新开 ADR 调整比例；不允许在 PR 里手改基线来绕过。
 
@@ -190,14 +192,7 @@ const shrinkScalar = (field, actual) => {
 // next = Math.min(ceiling, Math.max(semanticTargets[key] ?? 0, actual))
 ```
 
-配套的入口守卫（3 行）：
-
-```js
-if (updateRatchet && !args.includes('--release')) {
-  console.error('ratchet:down 只允许在发版准备时运行（缺少 --release）');
-  process.exit(1);
-}
-```
+入口要求 `--update-ratchet` 同时指定 `--release` 或 `--semantic-only`，两者互斥。
 
 `package.json`：
 
@@ -226,7 +221,7 @@ if (updateRatchet && !args.includes('--release')) {
    - 每个数值只能下降；
    - **本次被收紧的**行数桶，收紧后 `ceiling - actual` 不小于 `max(50, 5%)`，除非已触及 `lineTargets` 停止线；未收紧的桶保留原上限（当前 ADR-0017 余量可能低于 5%，这是允许的）；
    - 没有非本 ADR 允许的字段变动。
-4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。
+4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。普通 PR 的 CI job 不设置 release 环境变量，基线默认冻结。release PR 提交收紧后的基线时，发版流程必须为运行 `pnpm check:baseline-direction` 的进程设置 `MANGEKYO_RATCHET_RELEASE=1`，使该检查接受发版基线变更。
 5. 在发版说明中附一行棘轮摘要：各桶 `旧上限 → 新上限`、`actual`、余量、四项主信号当前值。
 
 **当前仓库没有自动发版流水线**，所以「自动」的准确含义是：发版准备阶段一条命令固定执行，而不是靠每个 PR 作者自觉；不是指 tag 时由 CI 回写（tag 是不可变提交，回写会造成 tag 与基线不一致）。如果后续引入 release workflow，应把 `release:prepare` 作为 workflow 的固定 step，而不是在 PR CI 里跑。

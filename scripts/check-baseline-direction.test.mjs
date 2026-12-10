@@ -83,7 +83,7 @@ describe('check-baseline-direction', () => {
     expect(noAdr.ok).toBe(false);
     expect(noAdr.uncoveredRemoved.map(change => change.key)).toEqual(['lineBudgets.modules.plan']);
 
-    const withAdr = evaluate(base, head, ['Delete `lineBudgets.modules.plan` with the retired module.']);
+    const withAdr = evaluate(base, head, ['Delete `lineBudgets.modules.plan` and lower `lineBudgets.kernel`.']);
     expect(withAdr.ok).toBe(true);
     expect(withAdr.coveredRemoved).toHaveLength(1);
   });
@@ -151,6 +151,47 @@ describe('check-baseline-direction', () => {
     const result = evaluate({}, { lineBudgets: { modules: { web: 15000 } } });
     expect(result.ok).toBe(false);
     expect(result.uncoveredAdded.map(change => change.key)).toEqual(['lineBudgets.modules.web']);
+  });
+
+  it('requires a changed ADR or the explicit release env to lower a baseline', async () => {
+    await withTempGitRepo(async root => {
+      const adr = 'docs/adr/0020-test.md';
+      await writeBaseline(root, { lineBudgets: { kernel: 100 } });
+      await writeFile(root, adr, '# ADR\n\nExisting guidance for `lineBudgets.kernel`.\n');
+      commitAll(root, 'base with existing ADR');
+      git(root, ['checkout', '-q', '-b', 'release/v1']);
+      await writeBaseline(root, { lineBudgets: { kernel: 90 } });
+      commitAll(root, 'lower without ADR');
+
+      const script = fileURLToPath(new URL('./check-baseline-direction.mjs', import.meta.url));
+      const run = release => spawnSync(process.execPath, [script, root, '--base', 'main'], {
+        encoding: 'utf8',
+        env: { ...process.env, MANGEKYO_RATCHET_RELEASE: release },
+      });
+
+      const noExemption = run('');
+      expect(noExemption.status).toBe(1);
+      expect(noExemption.stderr).toContain('lowered lineBudgets.kernel: 100 -> 90');
+      expect(run('true').status).toBe(1);
+
+      const release = run('1');
+      expect(release.status).toBe(0);
+      expect(release.stdout).toContain('MANGEKYO_RATCHET_RELEASE=1');
+
+      await writeFile(root, adr, '# ADR\n\nLower `lineBudgets.kernel` to 90.\n');
+      commitAll(root, 'document the lower');
+      const covered = run('');
+      expect(covered.status).toBe(0);
+      expect(covered.stdout).toContain('covered lowered lineBudgets.kernel: 100 -> 90 (docs/adr/0020-test.md)');
+    });
+  });
+
+  it('freezes approved package changes and accepts ADR coverage for the category', () => {
+    const base = { approvedPackages: { modules: ['plan', 'content'] } };
+    const head = { approvedPackages: { modules: ['plan'] } };
+
+    expect(evaluate(base, head).ok).toBe(false);
+    expect(evaluate(base, head, ['Remove content from `approvedPackages.modules`.']).ok).toBe(true);
   });
 
   it('reads the base from git and accepts a raise with a same-branch ADR', async () => {

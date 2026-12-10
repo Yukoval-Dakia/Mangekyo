@@ -1648,7 +1648,7 @@ function checkImport({
 // ADR-0020 (MAN-180) split:
 // - default (`release: false`): only `semanticRatchets` may shrink; `lineBudgets` and
 //   `approvedPackages` stay untouched, so a default run can never recreate the mirror ratchet.
-// - `release: true` (CLI `--release` or MANGEKYO_RATCHET_RELEASE): additionally shrink
+// - `release: true` (CLI `--release`): additionally shrink
 //   `approvedPackages` and `lineBudgets`, keeping max(50, ceil(actual * 5%)) headroom per
 //   line bucket so ceilings never mirror actuals. Release preparation only.
 export async function updateRatchetBaselines(root, { release = false } = {}) {
@@ -1807,21 +1807,30 @@ export async function updateRatchetBaselines(root, { release = false } = {}) {
   return { ok: true, changed: changes.length > 0, changes, baselines: current, violations: [] };
 }
 
-function envFlagEnabled(value) {
-  return typeof value === 'string' && /^(?:1|true|yes|on)$/i.test(value.trim());
-}
+const USAGE = 'Usage: node scripts/check-structure.mjs [root]\n' +
+  '       node scripts/check-structure.mjs [root] --update-ratchet (--release | --semantic-only)';
 
 async function main() {
   const args = process.argv.slice(2);
   const updateRatchet = args.includes('--update-ratchet');
-  const release = args.includes('--release') || envFlagEnabled(process.env.MANGEKYO_RATCHET_RELEASE);
+  const release = args.includes('--release');
+  const semanticOnly = args.includes('--semantic-only');
+  if (args.includes('--help')) {
+    console.log(USAGE);
+    return;
+  }
+  if (updateRatchet && release === semanticOnly) {
+    console.error('check-structure: --update-ratchet requires exactly one of --release or --semantic-only');
+    console.error(USAGE);
+    process.exit(1);
+  }
   const positional = args.filter(arg => !arg.startsWith('--'));
   const root = positional[0]
     ? path.resolve(positional[0])
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
   if (updateRatchet) {
-    const mode = release ? '--update-ratchet --release' : '--update-ratchet (semantic-only)';
+    const mode = release ? '--update-ratchet --release' : '--update-ratchet --semantic-only';
     const updated = await updateRatchetBaselines(root, { release });
     if (!updated.ok) {
       console.error(`check-structure ${mode}: FAIL`);
@@ -1835,7 +1844,7 @@ async function main() {
       console.log(`check-structure ${mode}: OK (already at current floor)`);
     }
     if (!release) {
-      console.log('  lineBudgets untouched; pass --release (or MANGEKYO_RATCHET_RELEASE=1) at release prep to tighten them');
+      console.log('  lineBudgets untouched; pass --release at release prep to tighten them');
     }
     process.exit(0);
   }
