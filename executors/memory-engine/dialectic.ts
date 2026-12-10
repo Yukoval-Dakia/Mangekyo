@@ -1,6 +1,7 @@
 import { readReasoningChainBatch } from '@mangekyo/kernel';
-import { embedTextLocal } from './embedding-client.ts';
-import { recallStudyCandidates, type RetrievalPorts } from './retrieve.ts';
+import type { RecallPacket } from '@mangekyo/contracts/recall';
+import { recallStudy } from './facade.ts';
+import type { RetrievalPorts } from './retrieve.ts';
 import {
   asReadTx, type CognitiveState, type ConclusionTier, type RetrievalTransaction, type StalenessWatermark, type Witness,
 } from './types.ts';
@@ -21,6 +22,7 @@ export type ReasoningChainNode = {
 export type DialecticQueryResult = {
   readonly question: string;
   readonly depth: DialecticDepth;
+  readonly recall: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'>;
   readonly hnswUsed: boolean;
   readonly staleFallbackUsed: boolean;
   readonly watermark: readonly StalenessWatermark[];
@@ -170,18 +172,12 @@ export async function queryLearnerModel(
 ): Promise<DialecticQueryResult> {
   const question = input.question.trim().slice(0, 400);
   const depth: DialecticDepth = input.depth === 'deep' || input.depth === 'dialectic' ? 'deep' : 'quick';
-  const embedding = ports.embedding ?? (question ? await embedTextLocal(question, { inputType: 'query', task: 'dialectic' }) : undefined);
-
-  const recalled = await recallStudyCandidates(
-    tx,
-    {
-      query: question,
-      anchors: input.anchors ?? [],
-      maxSoft: depth === 'deep' ? 8 : 6,
-      ...(input.tokenBudget ? { tokenBudget: input.tokenBudget } : {}),
-    },
-    embedding ? { ...ports, embedding } : ports,
-  );
+  const recalled = await recallStudy(tx, {
+    scene: 'dialectic', query: question, anchors: input.anchors ?? [], maxBytes: 4096,
+    ...(input.tokenBudget !== undefined ? { tokenBudget: input.tokenBudget } : {}),
+  }, ports);
+  const { receipt, degraded, omissions } = recalled.packet;
+  const recall = { receipt, degraded, omissions };
 
   const witnessMap = new Map<string, Witness>();
   const addWitness = (w: Witness) => witnessMap.set(`${w.id}:${w.rev}:${w.epoch}`, w);
@@ -198,7 +194,7 @@ export async function queryLearnerModel(
 
   if (depth === 'quick') {
     return {
-      question, depth, items,
+      question, depth, items, recall,
       hnswUsed: recalled.hnswUsed, staleFallbackUsed: recalled.staleFallbackUsed,
       watermark: recalled.watermark, witnesses: [...witnessMap.values()],
     };
@@ -244,6 +240,7 @@ export async function queryLearnerModel(
   return {
     question,
     depth,
+    recall,
     hnswUsed: recalled.hnswUsed,
     staleFallbackUsed: recalled.staleFallbackUsed,
     watermark: recalled.watermark,

@@ -1,4 +1,7 @@
+import { rrfFuse } from '@mangekyo/kernel';
 import type { ConclusionTier, RetrievalChannel } from './types.ts';
+
+export { cosineSimilarity } from '@mangekyo/kernel';
 
 export type Tier = 'hot' | 'warm' | 'cold';
 export type RankingCandidate = {
@@ -18,7 +21,6 @@ export type RankingCandidate = {
   readonly conclusionTier?: ConclusionTier;
   readonly stale?: boolean;
   readonly pprScore?: number;
-  readonly estimatedTokens?: number;
 };
 
 export function ngrams(text: string) {
@@ -38,19 +40,6 @@ export function dice(left: ReadonlySet<string>, right: ReadonlySet<string>) {
 
 export const lexicalNgramDice = (left: string, right: string) => dice(ngrams(left), ngrams(right));
 
-export function cosineSimilarity(left: readonly number[], right: readonly number[]) {
-  if (!left.length || left.length !== right.length) return 0;
-  let dot = 0, normLeft = 0, normRight = 0;
-  for (const [index, value] of left.entries()) {
-    const other = right[index]!;
-    dot += value * other;
-    normLeft += value * value;
-    normRight += other * other;
-  }
-  const score = dot / (Math.sqrt(normLeft) * Math.sqrt(normRight));
-  return Number.isFinite(score) ? Math.max(-1, Math.min(1, score)) : 0;
-}
-
 export function utilizationPrior(hits: number, misses: number, missStreak: number) {
   return ((hits + 1) / (hits + misses + 2)) * (missStreak >= 5 ? 0.5 : 1);
 }
@@ -62,16 +51,7 @@ export function coldPoolPunctureThreshold(topActiveCosines: readonly number[]): 
   return cosTop3 === undefined ? 0.65 : Math.max(0.65, cosTop3 - 0.03);
 }
 
-export function estimateSummaryTokens(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-  let score = 0;
-  for (const ch of trimmed) score += ch.charCodeAt(0) > 0x7f ? 1.5 : 0.35;
-  return Math.max(1, Math.ceil(score));
-}
-
 const day = 86_400_000;
-const RRF_K = 12;
 const tierBoost: Readonly<Record<Tier, number>> = { hot: 1, warm: 0.55, cold: 0.1 };
 const conclusionTierBonus: Readonly<Record<ConclusionTier, number>> = {
   explicit: 0.04,
@@ -105,40 +85,32 @@ export function halfLifeDays(memoryType?: string): number {
   }
 }
 
-type SoftQuotaBucket = 'pitfall' | 'playbook' | 'concept';
-function quotaBucketFor(memoryType?: string): SoftQuotaBucket {
-  if (memoryType === 'learner.playbook') return 'playbook';
-  if (memoryType === 'companion.mistakeCrystal' || memoryType === 'misconception' || memoryType === 'companion.memoryAssertion') return 'pitfall';
-  return 'concept';
-}
-
 export function rankRetrieval<Candidate extends RankingCandidate>(
   lanes: Readonly<Record<RetrievalChannel, readonly Candidate[]>>,
   anchored: boolean,
   now: number,
   limit = 6,
-  options?: {
-    readonly singleConceptFocus?: boolean;
-    readonly tokenBudget?: number;
-    readonly enforceSoftQuotas?: boolean;
-  },
+  options?: { readonly singleConceptFocus?: boolean },
 ) {
   const weights = anchored ? { R1: 1.3, R2: 1, R3: 1.1, R4: 0.9 } : { R1: 1, R2: 1.3, R3: 1.25, R4: 0.9 };
   const joined = new Map<string, { candidate: Candidate; rrf: number; hits: { channel: RetrievalChannel; contribution: number }[] }>();
   for (const channel of channels) {
-    const seen = new Set<string>();
-    for (const [index, candidate] of lanes[channel].entries()) {
-      if (seen.has(candidate.id)) continue;
-      seen.add(candidate.id);
-      const entry = joined.get(candidate.id) ?? { candidate, rrf: 0, hits: [] };
-      const contribution = weights[channel] / (RRF_K + index);
+    const unique = new Map<string, Candidate>();
+    for (const candidate of lanes[channel]) {
+      if (!unique.has(candidate.id)) unique.set(candidate.id, candidate);
+    }
+    for (const [id, score] of rrfFuse([[...unique.keys()]])) {
+      const candidate = unique.get(id)!;
+      const entry = joined.get(id) ?? { candidate, rrf: 0, hits: [] };
+      const contribution = weights[channel] * score;
       entry.rrf += contribution;
       entry.hits.push({ channel, contribution });
       joined.set(candidate.id, entry);
     }
   }
   const fused = [...joined.values()].sort((left, right) => right.rrf - left.rrf || left.candidate.id.localeCompare(right.candidate.id)).slice(0, 40);
-  const maximum = Object.values(weights).reduce((sum, weight) => sum + weight / RRF_K, 0);
+  const bestRank = rrfFuse([['first']]).get('first')!;
+  const maximum = Object.values(weights).reduce((sum, weight) => sum + weight * bestRank, 0);
   const available = fused.map(({ candidate, rrf, hits }) => {
     const baseDecay = 2 ** (-Math.max(0, now - candidate.occurredAt) / (halfLifeDays(candidate.memoryType) * day));
     const actr = candidate.lastUsedAt != null && Number.isFinite(candidate.lastUsedAt)
@@ -151,9 +123,8 @@ export function rankRetrieval<Candidate extends RankingCandidate>(
     const score = 0.45 * rrf / maximum + 0.20 * candidate.pedagogicalValue + 0.15 * recency +
       0.10 * utilizationPrior(candidate.hits, candidate.misses, candidate.missStreak) +
       0.10 * tierBoost[candidate.tier] + tierBonus + pprBoost - stalePenalty;
-    const tokens = candidate.estimatedTokens ?? estimateSummaryTokens(candidate.summary);
     return {
-      candidate, rrf, score, tokens, grams: ngrams(candidate.summary),
+      candidate, rrf, score, grams: ngrams(candidate.summary),
       channels: hits.sort((left, right) => right.contribution - left.contribution).map(hit => hit.channel),
     };
   });
@@ -162,21 +133,14 @@ export function rankRetrieval<Candidate extends RankingCandidate>(
   const conceptCap = singleFocus ? 4 : 2;
   const sameConceptPenalty = singleFocus ? 0.35 : 0.9;
   const sameClusterPenalty = singleFocus ? 0.35 : 0.85;
-  const maxItems = options?.tokenBudget ? Math.max(limit, 12) : Math.min(6, limit);
-  const tokenBudget = options?.tokenBudget;
-  const enforceQuotas = options?.enforceSoftQuotas === true;
-  const quotaCounts: Record<SoftQuotaBucket, number> = { pitfall: 0, playbook: 0, concept: 0 };
 
   const picked: typeof available = [];
   const counts = new Map<string, number>();
-  let usedTokens = 0;
 
-  while (picked.length < maxItems && available.length) {
+  while (picked.length < limit && available.length) {
     let index = -1, best = -Infinity;
     for (const [at, entry] of available.entries()) {
       if (entry.candidate.concepts.some(id => (counts.get(id) ?? 0) >= conceptCap)) continue;
-      if (enforceQuotas && quotaCounts[quotaBucketFor(entry.candidate.memoryType)] >= 2) continue;
-      if (tokenBudget !== undefined && picked.length > 0 && usedTokens + entry.tokens > tokenBudget) continue;
       const similarity = Math.max(0, ...picked.map(previous => Math.max(
         entry.candidate.concepts.some(id => previous.candidate.concepts.includes(id)) ? sameConceptPenalty : 0,
         entry.candidate.cluster && entry.candidate.cluster === previous.candidate.cluster ? sameClusterPenalty : 0,
@@ -191,8 +155,6 @@ export function rankRetrieval<Candidate extends RankingCandidate>(
     if (index < 0) break;
     const [selected] = available.splice(index, 1);
     for (const id of new Set(selected!.candidate.concepts)) counts.set(id, (counts.get(id) ?? 0) + 1);
-    if (enforceQuotas) quotaCounts[quotaBucketFor(selected!.candidate.memoryType)] += 1;
-    usedTokens += selected!.tokens;
     picked.push(selected!);
   }
   return picked.map(({ grams: _grams, ...entry }) => entry);

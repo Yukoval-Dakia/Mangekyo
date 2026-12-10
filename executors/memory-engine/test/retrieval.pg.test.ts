@@ -190,7 +190,7 @@ it.skipIf(!testDatabaseUrl)('uses pgvector halfvec(512) HNSW index, splits postt
       // Verify native Filtered HNSW + 15-step row-stochastic PPR + Staleness-Aware + zero ghost pitfalls + Link-Before-Create + Dialectic query
       const recalled = await recallStudyCandidates(
         tx,
-        { query: '链式法则 内层导数', anchors: [], maxSoft: 6 },
+        { query: '链式法则 内层导数', anchors: [] },
         { ...retrievalFixture(vec512), held: new Set() },
       );
       expect(recalled.hnswUsed).toBe(true);

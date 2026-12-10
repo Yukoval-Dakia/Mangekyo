@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { withOptionalQueryEmbedding } from '@mangekyo/executor-memory-engine/embedding-client';
-import { recallStudyCandidates } from '@mangekyo/executor-memory-engine/retrieve';
+import type { RecallPacket } from '@mangekyo/contracts/recall';
+import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import {
   factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus,
   type Db, type FactId, type FactSnapshot, type ReadTransaction,
@@ -52,7 +52,6 @@ async function collectRecall(
   maySend: WorkspaceSourceRecipient, options: CollectOptions, automatic: boolean,
 ) {
   const results: RecallRegions<GatewayWitness> = new Map();
-  let briefOmissions: { cause: string; count: number }[] = [];
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => {
     const list = results.get(region) ?? [];
     list.push(entry);
@@ -123,7 +122,7 @@ async function collectRecall(
   }
 
   async function finalize() {
-    if (!wantsKeypoints) return { results, omissions: briefOmissions };
+    if (!wantsKeypoints) return { results, omissions: [] };
     const held = await listMemoryHolds(tx);
     const hard = hardKeypointCandidates(hardInputs).flatMap(point => {
       const ref = point.factRef!;
@@ -131,24 +130,30 @@ async function collectRecall(
       const expiresAt = expirations.get(ref.id);
       return w ? [{ point, witnesses: [w, ...(supportingWitnesses.get(ref.id) ?? [])], ...(expiresAt ? { expiresAt } : {}) }] : [];
     });
-    for (const entry of hard) if (entry.witnesses.some(ref => held.has(ref.id))) drop('held');
     const anchors = [...new Set([
       ...(scope.attempt ? [scope.attempt.id] : []), ...scope.links.map(l => String(l.id)),
       ...(scope.preference.context ? [scope.preference.context] : []), ...(options.retrievalAnchors ?? []),
     ])];
-    const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt, skipped } = await retrieveStudioContext(
+    let packet: RecallPacket | undefined;
+    const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt } = await retrieveStudioContext(
       tx,
       { scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '', anchors, maxBytes: 2130 },
-      maySend, withOptionalQueryEmbedding(recallStudyCandidates), hard, new Date(at), held,
+      maySend,
+      async (inner, request, ports) => {
+        const result = await recallStudy(inner, request, ports);
+        packet = result.packet;
+        return result;
+      },
+      hard, new Date(at), held,
     );
-    if (skipped) drop('budget', skipped);
-    briefOmissions = [...dropped].map(([cause, count]) => ({ cause, count }));
+    const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
+    omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
     const hardCount = keypoints.filter(p => p.lane === 'hard').length;
     add('keypoints', {
       value: { keypoints, graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes } },
       sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
     });
-    return { results, omissions: briefOmissions };
+    return { results, omissions, packet };
   }
 
   if (wants('experience') && isSourceFactId(scope.experienceTurn)) {
@@ -421,10 +426,14 @@ export async function readMemoryGateway(options: {
       },
       automatic,
     );
-    return recallPacket(
+    const assembled = recallPacket(
       intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
       text => createHash('sha256').update(text).digest('hex'), expand, collected.omissions, automatic,
     );
+    const packet = collected.packet;
+    if (!packet) return assembled;
+    const recall = { receipt: packet.receipt, degraded: packet.degraded, omissions: packet.omissions };
+    return { ...assembled, receipt: { ...assembled.receipt, recall }, audit: { ...assembled.audit, recall } };
   };
   let recall: Awaited<ReturnType<typeof collect>> | undefined;
   const receipt = await recordLocalRead(

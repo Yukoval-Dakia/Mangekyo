@@ -1,4 +1,5 @@
-import { recallStudyCandidates } from '@mangekyo/executor-memory-engine/retrieve';
+import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
+import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
@@ -98,6 +99,10 @@ const todayFactTypes = [
   cognitiveRebuttalType,
 ];
 const isTeaching = (fact: FactSnapshot) => fact.purpose.includes('teaching') || fact.purpose.includes('all');
+const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
+  review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
+  exam: '试卷复盘', recovery: '薄弱点补救', lesson: '新课预习',
+};
 const tryOr = <T>(fn: () => T): T | undefined => {
   try {
     return fn();
@@ -252,6 +257,7 @@ export function openOrganizer(
           readonly digest: string; readonly omissions: readonly unknown[]; readonly activeRefusalCount: number;
           readonly activePreferenceCount: number; readonly totalEstimatedTokens: number;
         };
+        let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
         let tomorrowCandidates: Parameters<typeof planTodayDeriver.derive>[0]['candidates'] = [];
         let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
         let stableExamTopics: readonly string[] = [];
@@ -489,15 +495,23 @@ export function openOrganizer(
                   alignment.schoolPulse,
                 ).kept.map(i => i.candidate);
               }
-              const contentOrder = !paused
-                ? retrievalContentOrder(
-                    candidates,
-                    await retrieveStudioContext(
-                      tx, { scene: 'today_plan', query: '', anchors: candidates.map(c => c.open?.id ?? c.id), maxHard: 0 },
-                      'learner', recallStudyCandidates, undefined, new Date(restSettings.now),
-                    ),
-                  )
-                : undefined;
+              const retrieval = paused ? undefined : await retrieveStudioContext(
+                tx, {
+                  scene: 'today_plan',
+                  // The planner may see storage-only titles. Embed activity categories and keep fact IDs local.
+                  query: [...new Set(candidates.map(candidate => recallTopic[candidate.kind]))].join(' '),
+                  anchors: candidates.map(candidate => candidate.open?.id ?? candidate.id),
+                },
+                'learner',
+                async (inner, request, ports) => {
+                  const result = await recallStudy(inner, { ...request, recipient: 'learner' }, ports);
+                  const { receipt, degraded, omissions } = result.packet;
+                  recallMeta = { receipt, degraded, omissions };
+                  return result;
+                },
+                undefined, new Date(restSettings.now),
+              );
+              const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
               return {
                 ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
                 ...(goal ? { goal } : {}), rules: gatheredRules, candidates,
@@ -552,7 +566,7 @@ export function openOrganizer(
                 stopLossOrder: alignment.capacityLedger.stopLossOrder, alignmentBrief: alignment.alignmentBrief,
               }
             : {}),
-          contextMeta,
+          contextMeta: { ...contextMeta, ...(recallMeta ? { recall: recallMeta } : {}) },
           ...(paused || c5Signals.carePaused ? { paused: true as const } : {}),
         };
       });
