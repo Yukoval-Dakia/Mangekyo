@@ -221,7 +221,7 @@ const shrinkScalar = (field, actual) => {
    - 每个数值只能下降；
    - **本次被收紧的**行数桶，收紧后 `ceiling - actual` 不小于 `max(50, 5%)`，除非已触及 `lineTargets` 停止线；未收紧的桶保留原上限（当前 ADR-0017 余量可能低于 5%，这是允许的）；
    - 没有非本 ADR 允许的字段变动。
-4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。普通 PR 的 CI job 不设置 release 环境变量，基线默认冻结。release PR 提交收紧后的基线时，发版流程必须为运行 `pnpm check:baseline-direction` 的进程设置 `MANGEKYO_RATCHET_RELEASE=1`，使该检查接受发版基线变更。
+4. 提交 `chore(ratchet): release vX.Y.Z`，开 release PR，过 CI 后合并、打 tag。普通 PR 的 CI job 不设置 release 环境变量，基线默认冻结。release PR 提交收紧后的基线时，发版流程必须为运行 `pnpm check:baseline-direction` 的进程设置 `MANGEKYO_RATCHET_RELEASE=1`，只有全部变更叶子都是数值下调时才适用该豁免。若 diff 含上调、新增、删除或其他变更，则各项变更仍须由同一 PR 新增或修改的 ADR 正文覆盖。
 5. 在发版说明中附一行棘轮摘要：各桶 `旧上限 → 新上限`、`actual`、余量、四项主信号当前值。
 
 **当前仓库没有自动发版流水线**，所以「自动」的准确含义是：发版准备阶段一条命令固定执行，而不是靠每个 PR 作者自觉；不是指 tag 时由 CI 回写（tag 是不可变提交，回写会造成 tag 与基线不一致）。如果后续引入 release workflow，应把 `release:prepare` 作为 workflow 的固定 step，而不是在 PR CI 里跑。

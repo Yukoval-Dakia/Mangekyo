@@ -126,8 +126,11 @@ export function evaluateBaselineDirection({ base, head, adrDocuments = [], relea
   const other = evaluateEntries(otherChanges, adrDocuments);
   const uncoveredCount = [raised, lowered, added, removed, other]
     .reduce((count, group) => count + group.uncovered.length, 0);
+  const releaseOnlyLowered = release && [diff.raised, diff.added, diff.removed, otherChanges]
+    .every(entries => entries.length === 0);
+  const releaseExemptLowered = releaseOnlyLowered ? lowered.uncovered.length : 0;
   return {
-    ok: release || uncoveredCount === 0,
+    ok: uncoveredCount === releaseExemptLowered,
     ...diff,
     covered: raised.covered,
     uncovered: raised.uncovered,
@@ -139,8 +142,7 @@ export function evaluateBaselineDirection({ base, head, adrDocuments = [], relea
     uncoveredRemoved: removed.uncovered,
     coveredOther: other.covered,
     uncoveredOther: other.uncovered,
-    release,
-    uncoveredCount,
+    releaseExemptLowered,
   };
 }
 
@@ -262,8 +264,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     };
   }
 
-  const release = env.MANGEKYO_RATCHET_RELEASE === '1';
-  if (!release && baseShown.ok && baseShown.output !== headShown.output && isDeepStrictEqual(baseParse.data, headParse.data)) {
+  if (baseShown.ok && baseShown.output !== headShown.output && isDeepStrictEqual(baseParse.data, headParse.data)) {
     return {
       ok: false,
       skipped: false,
@@ -281,7 +282,7 @@ export async function checkBaselineDirection({ root = process.cwd(), baseRef, he
     base: baseParse.data,
     head: headParse.data,
     adrDocuments: adr.documents,
-    release,
+    release: env.MANGEKYO_RATCHET_RELEASE === '1',
   });
   return {
     ...result,
@@ -345,7 +346,9 @@ function printFailure(result) {
 function printSuccess(result) {
   const base = result.base ?? 'n/a';
   const source = result.baseSource ? ` via ${result.baseSource}` : '';
-  const release = result.release ? `; MANGEKYO_RATCHET_RELEASE=1 permits ${result.uncoveredCount} without ADR coverage` : '';
+  const release = result.releaseExemptLowered > 0
+    ? `; MANGEKYO_RATCHET_RELEASE=1 covers ${result.releaseExemptLowered} lower(s)`
+    : '';
   console.log(
     `check-baseline-direction: OK (base ${base}${source}; ` +
       `${result.covered.length} raise(s), ${result.coveredLowered.length} lower(s), ` +

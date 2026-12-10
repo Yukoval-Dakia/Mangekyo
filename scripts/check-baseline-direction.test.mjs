@@ -176,7 +176,7 @@ describe('check-baseline-direction', () => {
 
       const release = run('1');
       expect(release.status).toBe(0);
-      expect(release.stdout).toContain('MANGEKYO_RATCHET_RELEASE=1');
+      expect(release.stdout).toContain('MANGEKYO_RATCHET_RELEASE=1 covers 1 lower(s)');
 
       await writeFile(root, adr, '# ADR\n\nLower `lineBudgets.kernel` to 90.\n');
       commitAll(root, 'document the lower');
@@ -194,7 +194,7 @@ describe('check-baseline-direction', () => {
     expect(evaluate(base, head, ['Remove content from `approvedPackages.modules`.']).ok).toBe(true);
   });
 
-  it('reads the base from git and accepts a raise with a same-branch ADR', async () => {
+  it.each(['', '1'])('accepts a raise covered by a same-branch ADR with release env %j', async release => {
     await withTempGitRepo(async root => {
       await writeBaseline(root, { lineBudgets: { kernel: 100 } });
       commitAll(root, 'base');
@@ -203,14 +203,15 @@ describe('check-baseline-direction', () => {
       await writeFile(root, 'docs/adr/0021-test.md', '# ADR\n\nRaise `lineBudgets.kernel` to 120.\n');
       commitAll(root, 'raise with ADR');
 
-      const result = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      const env = { MANGEKYO_RATCHET_RELEASE: release };
+      const result = await checkBaselineDirection({ root, baseRef: 'main', env });
       expect(result.ok).toBe(true);
       expect(result.skipped).toBe(false);
       expect(result.covered).toHaveLength(1);
     });
   });
 
-  it('reads the base from git and fails a raise without a same-branch ADR', async () => {
+  it.each(['', '1'])('fails a raise without a same-branch ADR with release env %j', async release => {
     await withTempGitRepo(async root => {
       await writeBaseline(root, { lineBudgets: { kernel: 100 } });
       commitAll(root, 'base');
@@ -218,10 +219,39 @@ describe('check-baseline-direction', () => {
       await writeBaseline(root, { lineBudgets: { kernel: 120 } });
       commitAll(root, 'raise without ADR');
 
-      const result = await checkBaselineDirection({ root, baseRef: 'main', env: {} });
+      const env = { MANGEKYO_RATCHET_RELEASE: release };
+      const result = await checkBaselineDirection({ root, baseRef: 'main', env });
       expect(result.ok).toBe(false);
       expect(result.skipped).toBe(false);
       expect(result.uncovered[0]).toMatchObject({ key: 'lineBudgets.kernel', from: 100, to: 120 });
+    });
+  });
+
+  it.each([
+    ['addition', { lineBudgets: { kernel: 90, runtimeTotal: 100, surfacesWeb: 200 } }, []],
+    ['removal', { lineBudgets: { kernel: 90 } }, []],
+    ['package change', { lineBudgets: { kernel: 90, runtimeTotal: 100 }, approvedPackages: { modules: ['plan'] } }, []],
+    ['ADR-covered raise alongside an uncovered lower', { lineBudgets: { kernel: 90, runtimeTotal: 120 } }, [
+      { path: 'docs/adr/0020-test.md', text: 'Raise `lineBudgets.runtimeTotal`.' },
+    ]],
+  ])('does not apply the release exemption to a diff with %s', (_label, head, adrDocuments) => {
+    const base = { lineBudgets: { kernel: 100, runtimeTotal: 100 } };
+    const result = evaluateBaselineDirection({ base, head, adrDocuments, release: true });
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects a formatting-only diff even in release mode', async () => {
+    await withTempGitRepo(async root => {
+      const baseline = { lineBudgets: { kernel: 100 } };
+      await writeBaseline(root, baseline);
+      commitAll(root, 'base');
+      git(root, ['checkout', '-q', '-b', 'release/v1']);
+      await writeFile(root, 'scripts/ratchet-baselines.json', JSON.stringify(baseline));
+      commitAll(root, 'reformat');
+
+      const result = await checkBaselineDirection({ root, baseRef: 'main', env: { MANGEKYO_RATCHET_RELEASE: '1' } });
+      expect(result.ok).toBe(false);
+      expect(result.violations[0]).toContain('formatting-only change');
     });
   });
 
