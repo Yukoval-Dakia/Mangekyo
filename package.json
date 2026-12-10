@@ -21,6 +21,7 @@
     "check:baseline-direction": "node scripts/check-baseline-direction.mjs",
     "check:contracts": "node scripts/check-frozen-contracts.mjs",
     "ratchet:down": "node scripts/check-structure.mjs --update-ratchet --release",
+    "release:prepare": "pnpm check:contracts && pnpm build:kernel && pnpm typecheck && pnpm check:structure && pnpm check:test-budget && pnpm test:boundary && pnpm test && pnpm ratchet:down",
     "format:check": "biome check --formatter-enabled=true --linter-enabled=false",
     "lint:complexity": "biome lint --only=complexity/noExcessiveCognitiveComplexity --max-diagnostics=none .",
     "new:module": "node scripts/new-module.mjs",

@@ -75,6 +75,16 @@ jobs:
       - name: Check structure
         run: pnpm check:structure
       - name: Check baseline direction
+        env:
+          # Release PRs only (ADR-0020 §5.2: the branch is cut from origin/main and
+          # named release/vX.Y.Z). `pnpm release:prepare` tightened the baselines, so
+          # the environment lets check-baseline-direction exempt numeric-only lowerings.
+          # Normal PRs keep the baseline frozen: the value stays empty and any change fails.
+          MANGEKYO_RATCHET_RELEASE: "${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/') && '1' || '' }}"
+          # After the release PR merges, the main push re-checks the same diff against
+          # github.event.before. This signal also exempts numeric-only lowerings and
+          # nothing else: a raise, addition, removal or other change still needs an ADR.
+          MANGEKYO_RATCHET_POST_MERGE: "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}"
         run: pnpm check:baseline-direction
       - name: Check test budget
         run: pnpm check:test-budget
