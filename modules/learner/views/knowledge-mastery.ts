@@ -3,9 +3,9 @@ import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScor
 import {
   classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, summarizeCorrectionMastery, toConceptMasteryStatus,
   type ConceptMasteryStatus,
-} from './views/mastery.ts';
+} from './mastery.ts';
 
-export type { ConceptMasteryStatus } from './views/mastery.ts';
+export type { ConceptMasteryStatus } from './mastery.ts';
 
 export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 

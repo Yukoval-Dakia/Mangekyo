@@ -4,7 +4,7 @@ import { isAttemptEvidenceType } from './memory-evidence.ts';
 import {
   eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
   omissionMatchesEvent, parseEventRefKey, type SliceOmission,
-} from '../evidence-refs.ts';
+} from './evidence-refs.ts';
 import {
   defaultRetentionMethod, readPythonRetentionMethod, type CognitionControlState, type CognitionEnvPolicy,
   type CognitionOutput, type CognitionPriorBeliefMeta, type PythonRetentionMethod,

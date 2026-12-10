@@ -1,4 +1,4 @@
-import { DAY_MS } from './views/mastery.ts';
+import { DAY_MS } from './mastery.ts';
 
 export type MirrorPastWitness = {
   readonly workRefId: string;

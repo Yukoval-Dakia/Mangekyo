@@ -18,7 +18,7 @@ import {
 import {
   buildCraftFirstHelpSlice, createSoloFlightSession, deriveAutonomyReadiness, selectSelfCheckLensItems,
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
-} from '../../../modules/learner/autonomy-fading.ts';
+} from '@mangekyo/module-learner/views/autonomy-fading';
 import {
   assertCuriosityWildernessPure, CURIOSITY_PURPOSE, formatRealityLens, manageOpenQuestionCommand, openQuestionType,
   parseOpenQuestion, selectCuriosityEcho, type CuriosityNote,

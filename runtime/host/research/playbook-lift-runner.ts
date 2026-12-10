@@ -27,7 +27,7 @@ import {
   decideLinkBeforeCreate, linkPlaybookCommand, openReflection, playbook as parsePlaybook, playbookLiftSlotKey,
   playbookType, playbookValidUntil, proposePlaybookCommand, protectedPlaybook,
 } from '../../../modules/learner/playbook.ts';
-import { againstFrozenTarget } from '../../../modules/learner/retention-view.ts';
+import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-view';
 import liftSlot from '../../../modules/learner/slots/intervention-lift.ts';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import type { RetentionForecast, RetentionObservation, RetentionTarget } from '@mangekyo/module-learner/views/retention';

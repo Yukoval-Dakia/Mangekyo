@@ -32,7 +32,7 @@ import {
   createSoloFlightSession,
   deriveAutonomyReadiness,
   selectSelfCheckLensItems,
-} from '../learner/autonomy-fading.ts';
+} from '../learner/views/autonomy-fading.ts';
 import { buildStudioCritiquePrompt, runStudioCritiqueSkill } from '../../executors/teaching/skills/studio-critique-skill.ts';
 import { createStudioCritiqueRoutePack } from '../../runtime/host/knowledge/studio-critique-routes.ts';
 

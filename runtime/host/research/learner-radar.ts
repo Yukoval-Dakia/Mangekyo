@@ -11,7 +11,7 @@ import {
 import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
 import { isSourceFactId } from '../../../modules/activity/source-values.ts';
 import { radarInventory, radarOverview } from '@mangekyo/module-activity/views/workspace';
-import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '../../../modules/learner/retention-view.ts';
+import { classifyFrozenCrossing, projectForgettingRisks, projectRetentionRead } from '@mangekyo/module-learner/views/retention-view';
 import { forecastType, reconciliationType } from '@mangekyo/module-learner/views/retention';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose } from '../core/identity.ts';

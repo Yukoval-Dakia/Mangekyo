@@ -1,7 +1,7 @@
 import type { FactId, Manifest, Revision } from '@mangekyo/kernel';
 import type { ConceptForecastSignal } from './knowledge-mastery.ts';
 import type { PreSubmitPitfall, PreSubmitPitfallInput } from './pre-submit-pitfalls.ts';
-import { ULID_RE } from './views/mastery.ts';
+import { ULID_RE } from './mastery.ts';
 
 export const ulidCursorPattern = ULID_RE;
 

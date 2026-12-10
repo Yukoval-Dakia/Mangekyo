@@ -3,8 +3,8 @@ import type { Tick } from '@mangekyo/kernel';
 import { createPythonDeriverHost, type PythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import type { WireSlice } from '../../executors/python-deriver/schema.ts';
 import { defaultRetentionMethod, freezeCognition, type CognitionOutput, type RetentionInput } from './views/retention.ts';
-import { buildRetentionForecastPayload } from './retention-slice.ts';
-import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './shadow-calibration-pk.ts';
+import { buildRetentionForecastPayload } from './views/retention-slice.ts';
+import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './views/shadow-calibration-pk.ts';
 import { atDay, fid, mkEv, mkSlice, rev } from './test/evidence.ts';
 
 type V6Out = CognitionOutput & CognitionHardGateResult;

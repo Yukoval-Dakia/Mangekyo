@@ -47,13 +47,13 @@ import {
 import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
 import { captureSourceCommand } from '../../../modules/capture/source.ts';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
-import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '../../../modules/learner/diagnosis-slice.ts';
+import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
 import {
   projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallInput, type PreSubmitPitfallRead,
-} from '../../../modules/learner/pre-submit-pitfalls.ts';
+} from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import {
   recurringErrorCluster, type RecurringErrorEvidence, type RecurringErrorItemRef, type RecurringErrorRead,
-} from '../../../modules/learner/recurring-error-cluster.ts';
+} from '@mangekyo/module-learner/views/recurring-error-cluster';
 import * as hc from '../core/index.ts';
 import { readCurrentQuestionVerification, workbookPartEdges } from '../knowledge/iqdb.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';

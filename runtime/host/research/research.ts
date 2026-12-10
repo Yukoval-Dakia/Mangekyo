@@ -48,7 +48,7 @@ import {
   completedWorksheetEvent, planReview, readEligibleReview, reviewDedupKey, summarizeReviewAttempt, worksheetInventoryItem,
 } from '@mangekyo/module-companion/views/worksheet-policy';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '../../../modules/learner/correction-check.ts';
+import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '@mangekyo/module-learner/views/correction-check';
 import { goalType } from '../../../modules/plan/goal-values.ts';
 import { organizerTaskType } from '../../../modules/plan/organizer-task-values.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';

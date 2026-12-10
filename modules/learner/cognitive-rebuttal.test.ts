@@ -11,7 +11,7 @@ import {
 import { buildSelectionEvidenceSlice } from './views/question-selection.ts';
 import { indexRecordFlowSnapshot } from './views/record-flow.ts';
 import type { CognitionOutput } from './views/retention.ts';
-import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './shadow-calibration-pk.ts';
+import { assertCognitionTristateInvariant, type CognitionHardGateResult } from './views/shadow-calibration-pk.ts';
 import { atDay, mkEv, mkSlice } from './test/evidence.ts';
 
 type V6Out = CognitionOutput & CognitionHardGateResult;

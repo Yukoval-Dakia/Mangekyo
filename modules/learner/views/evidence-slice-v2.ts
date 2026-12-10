@@ -6,10 +6,10 @@ import type {
 import {
   cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
 } from '../cognitive-rebuttal-values.ts';
-import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from '../evidence-refs.ts';
+import { eventAttributedKcIds, eventSourceKey, parseEventRefKey, type SliceOmission } from './evidence-refs.ts';
 import { compareId, ERROR_STAGE_ORDER } from './mastery.ts';
 
-export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from '../evidence-refs.ts';
+export { eventAttributedKcIds, eventKcOutcome, eventKcPartialScore, type SliceOmission } from './evidence-refs.ts';
 export {
   cognitiveRebuttal, cognitiveRebuttalType, type CognitiveRebuttal, type CognitiveRebuttalKind, type CognitiveRebuttalRecord,
 } from '../cognitive-rebuttal-values.ts';

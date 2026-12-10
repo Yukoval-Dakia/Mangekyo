@@ -1,5 +1,5 @@
 import type { CriterionObservationV2, EvidenceEventV1 } from '@mangekyo/kernel';
-import { parseEventRefKey } from '../evidence-refs.ts';
+import { parseEventRefKey } from './evidence-refs.ts';
 import type { FormalReleaseCriterionLike } from './evidence-slice-v2.ts';
 import type { CrisisScope, FlowGraphSnapshot } from './record-flow.ts';
 import type { CognitionBeliefSummary, CognitionEnvPolicy, CognitionOutput, CognitionPriorBeliefMeta } from './retention.ts';

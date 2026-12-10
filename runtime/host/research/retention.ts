@@ -28,11 +28,11 @@ import {
   buildRetentionForecastPayload, checkRetentionFreezeEligibility, matchesRetentionComparisonPlan,
   matchesRetentionFreezeScope, parseRetentionComparisonStart, projectRetentionComparisonState,
   unwrapPythonRetentionOutcome,
-} from '../../../modules/learner/retention-slice.ts';
+} from '@mangekyo/module-learner/views/retention-slice';
 import {
   againstFrozenTarget, retentionComparisonCase, retentionComparisonReport, type RetentionReconciliation,
-} from '../../../modules/learner/retention-view.ts';
-import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '../../../modules/learner/shadow-calibration-pk.ts';
+} from '@mangekyo/module-learner/views/retention-view';
+import { createCognitionHardGateAuditor, type CognitionHardGateDerive } from '@mangekyo/module-learner/views/shadow-calibration-pk';
 import {
   defaultRetentionMethod, evaluateFrozenRetention, forecastType, readAnyRetentionMethod, reconciliationType,
   type RetentionForecast, type RetentionObservation, type RetentionTarget,

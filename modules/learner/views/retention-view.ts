@@ -1,9 +1,9 @@
 import type { EvidenceEventV1, FactSnapshot, Outcome, Tick } from '@mangekyo/kernel';
-import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './views/retention.ts';
+import { reconcileRetention, type RetentionForecast, type RetentionInput, type RetentionObservation, type RetentionTarget } from './retention.ts';
 import { compareRetentionObservations, retentionBaseline, summarizeRetentionReplay } from './retention-replay.ts';
-import { nearFlashCrossing } from './views/mastery.ts';
+import { nearFlashCrossing } from './mastery.ts';
 
-export { nearFlashCrossing } from './views/mastery.ts';
+export { nearFlashCrossing } from './mastery.ts';
 export type FlashCheckPriority = 'high-confidence-error' | 'lucky-guess-check' | 'threshold-crossing';
 export type RetentionReconciliation = ReturnType<typeof reconcileRetention> & { forecastId: string; observedThrough: Tick };
 

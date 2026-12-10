@@ -25,6 +25,20 @@
     "./views/workbook-appeal-grade": "./views/workbook-appeal-grade.ts",
     "./views/vocab-encounter": "./views/vocab-encounter.ts",
     "./views/model-competition-engine": "./views/model-competition-engine.ts",
-    "./views/authoring-basis": "./views/authoring-basis.ts"
+    "./views/authoring-basis": "./views/authoring-basis.ts",
+    "./views/evidence-refs": "./views/evidence-refs.ts",
+    "./views/belief-primitives": "./views/belief-primitives.ts",
+    "./views/diagnosis-slice": "./views/diagnosis-slice.ts",
+    "./views/mastery-mirror": "./views/mastery-mirror.ts",
+    "./views/correction-check": "./views/correction-check.ts",
+    "./views/autonomy-fading": "./views/autonomy-fading.ts",
+    "./views/retention-replay": "./views/retention-replay.ts",
+    "./views/retention-slice": "./views/retention-slice.ts",
+    "./views/retention-view": "./views/retention-view.ts",
+    "./views/shadow-calibration-pk": "./views/shadow-calibration-pk.ts",
+    "./views/weakness-error-summary": "./views/weakness-error-summary.ts",
+    "./views/knowledge-mastery": "./views/knowledge-mastery.ts",
+    "./views/pre-submit-pitfalls": "./views/pre-submit-pitfalls.ts",
+    "./views/recurring-error-cluster": "./views/recurring-error-cluster.ts"
   }
 }

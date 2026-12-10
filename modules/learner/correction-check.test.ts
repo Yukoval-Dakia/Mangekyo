@@ -10,7 +10,7 @@ import {
   planCorrectionCheck,
   type CorrectionReopen,
   type CorrectionVariant,
-} from './correction-check.ts';
+} from './views/correction-check.ts';
 import { learner, seed, snapshot, use as ref } from './test/facts.ts';
 
 const day = 86_400_000;

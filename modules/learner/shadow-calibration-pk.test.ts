@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases } from './shadow-calibration-pk.ts';
-import { summarizeRetentionReplay } from './retention-replay.ts';
+import { evaluateShadowCalibrationPk, evaluateShadowCalibrationPkFromCases } from './views/shadow-calibration-pk.ts';
+import { summarizeRetentionReplay } from './views/retention-replay.ts';
 import { readShadowCalibrationPkFromKeys } from '../../runtime/host/research/shadow-pk.ts';
 import { pkRow as row } from './test/evidence.ts';
 

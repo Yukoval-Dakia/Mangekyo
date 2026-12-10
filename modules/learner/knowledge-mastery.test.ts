@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import {
   projectBatchConceptMastery, projectCalibrationSummary, type CalibrationInputRecord, type ConceptAttemptEvidence,
-} from './knowledge-mastery.ts';
+} from './views/knowledge-mastery.ts';
 import { correctionRetentionObservation, evaluateRetention, reconcileRetention } from './views/retention.ts';
 
 const id = (n: number) => factId(String(n).padStart(26, '0'));

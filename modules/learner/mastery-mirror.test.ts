@@ -3,7 +3,7 @@ import {
   projectQuietMasteryMirror,
   type MirrorPastWitness,
   type MirrorPresentWitness,
-} from './mastery-mirror.ts';
+} from './views/mastery-mirror.ts';
 
 const past = (overrides: Partial<MirrorPastWitness> = {}): MirrorPastWitness => ({
   workRefId: 'past-1',
