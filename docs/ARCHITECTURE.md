@@ -249,7 +249,7 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
 
 | 棘轮 | 棘轮基线 / 实测（2026-12-11） | 目标 | 期限 / 票 |
 | :--- | :--- | :--- | :--- |
-| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 4；实测同（合计 4） | 维持 ≤0/0/4，不得上调；P4 目标 ≤224/41/75 已达成；相对深引已清零（#542/#544） | 仅余 `kernel` 4 条；`MAN-175`、`MAN-210`、`MAN-192` |
+| `hostDeepInternalImports` | 基线 `modules` 0 / `executors` 0 / `kernel` 4；实测 `0/0/4`（`modules` 由 #547 清零） | 维持 ≤0/0/4，不得上调；P4 目标 ≤224/41/75 已达成；相对深引已清零（#542/#544） | 仅余 `kernel` 4 条；`MAN-175`、`MAN-210`、`MAN-192` |
 | `moduleRootFiles` | 基线 0；实测 0（六模块全部 0） | v0.18.0 前聚合 **≤100**（已提前达成 0）；发布后愿景 `0` | 已达成；`MAN-174`、`MAN-176` |
 
 账本不构成新增许可：所列棘轮均为 Shrink-Only，新增违例直接失败；已清零项不得回涨，仅剩的 `hostDeepInternalImports.kernel` 4 条也不得表述为「已清零」。基线未随实测下调前仍是上限，后续按 `pnpm ratchet:down` 正常收紧。

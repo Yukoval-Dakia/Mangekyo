@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { checkStructure, updateRatchetBaselines } from './check-structure.mjs';
 
@@ -462,6 +464,49 @@ describe('check-structure Gate v2', () => {
         expect(persisted.semanticRatchets.nonKernelRawSqlCalls).toBe(0);
       },
     );
+  });
+
+  it('requires an explicit ratchet mode and isolates semantic-only writes', async () => {
+    const baselinePath = 'scripts/ratchet-baselines.json';
+    const baseline = {
+      version: 2,
+      lineBudgets: {
+        kernel: 500,
+        packagesContracts: 500,
+        packagesPresentationRuntime: 500,
+        runtimeTotal: 500,
+        surfacesShared: 500,
+        surfacesWeb: 500,
+      },
+      semanticRatchets: { fakeModuleExports: 1 },
+    };
+    const original = JSON.stringify(baseline, null, 2);
+    await withTempRepo({ [baselinePath]: original }, async root => {
+      const script = fileURLToPath(new URL('./check-structure.mjs', import.meta.url));
+      const persisted = () => fs.readFile(path.join(root, baselinePath), 'utf8');
+      const run = (...flags) => spawnSync(process.execPath, [script, root, '--update-ratchet', ...flags], {
+        encoding: 'utf8',
+        env: { ...process.env, MANGEKYO_RATCHET_RELEASE: '1' },
+      });
+
+      for (const flags of [[], ['--semantic-only', '--release']]) {
+        const result = run(...flags);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('--update-ratchet (--release | --semantic-only)');
+        expect(await persisted()).toBe(original);
+      }
+
+      const semantic = run('--semantic-only');
+      expect(semantic.status).toBe(0);
+      expect(JSON.parse(await persisted())).toEqual({
+        ...baseline,
+        semanticRatchets: { fakeModuleExports: 0 },
+      });
+
+      const release = run('--release');
+      expect(release.status).toBe(0);
+      expect(JSON.parse(await persisted()).lineBudgets.surfacesWeb).toBe(50);
+    });
   });
 
   it('--release tightens lineBudgets with max(50, 5%) headroom, never raises, and is idempotent', async () => {
