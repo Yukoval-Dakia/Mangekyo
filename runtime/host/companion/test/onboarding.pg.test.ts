@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { commandId, openDurableJobs, stableId } from '@mangekyo/kernel/host-api';
-import { configureResearch, researchPurpose } from '../../../../modules/companion/research.ts';
+import { configureResearch, researchPurpose } from '@mangekyo/module-companion/views/research';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openOnboarding } from '../../core/onboarding.ts';
 import { settingsId as researchSettingsId } from '../../research/research-sources.ts';

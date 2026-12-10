@@ -7,10 +7,10 @@ import {
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { applySurfaceMask, type ContextCandidateItem } from '../../../modules/companion/learner-context-assembler.ts';
-import { readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
-import { formatPersonaPrompt } from '../../../modules/companion/persona.ts';
-import { inferConclusionTier } from '../../../modules/companion/understanding.ts';
+import { applySurfaceMask, type ContextCandidateItem } from '@mangekyo/module-companion/views/learner-context-assembler';
+import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
+import { formatPersonaPrompt } from '@mangekyo/module-companion/views/persona';
+import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift, type PlaybookPolarity,
 } from '../../../modules/learner/playbook.ts';

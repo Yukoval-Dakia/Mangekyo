@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactWrite, type Revision } from '@mangekyo/kernel';
-import { companionPersonaType, parseCompanionPersona, savePersonaCommand } from '../persona.ts';
+import { companionPersonaType, parseCompanionPersona, savePersonaCommand } from '../views/persona.ts';
 
 export default defineCommand({
   type: savePersonaCommand,

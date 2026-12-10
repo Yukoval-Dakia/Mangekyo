@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
-import { findDuplicateEntityCandidates, followEntityRedirect, lexicalNgramDice, resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver'; import { buildKbGardeningPlan } from './kb-gardening.ts'; import { retrieveStudioContext } from '../../runtime/host/companion/studio-retrieval.ts'; import { classifyEvidenceNovelty } from '../../runtime/host/companion/learning-sdk.ts'; import { mistakeCrystalType } from './mistake-crystal-def.ts';
+import { findDuplicateEntityCandidates, followEntityRedirect, lexicalNgramDice, resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/module-content/views/entity-resolver'; import { buildKbGardeningPlan } from './views/kb-gardening.ts'; import { retrieveStudioContext } from '../../runtime/host/companion/studio-retrieval.ts'; import { classifyEvidenceNovelty } from '../../runtime/host/companion/learning-sdk.ts'; import { mistakeCrystalType } from './views/mistake-crystal-def.ts';
 describe('Wave Feature-4 W4-Content: entity resolver & kb gardening', () => {
   const id = (tail: string): FactId => factId(`01KFS4W4C000000000000000${tail}`);
   it('resolves exact/redirect/cycle/semantic/disambiguation/create_new and scans cross-source duplicates', () => {

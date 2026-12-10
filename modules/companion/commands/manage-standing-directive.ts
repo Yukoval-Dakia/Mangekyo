@@ -1,8 +1,8 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite } from '@mangekyo/kernel';
 import {
   manageStandingDirectiveCommand, parseStandingDirectiveInput, serializeStandingDirective, standingDirective, standingDirectiveType,
-} from '../standing-directive.ts';
-import { researchPurpose } from '../research.ts';
+} from '../views/standing-directive.ts';
+import { researchPurpose } from '../views/research.ts';
 
 class DirectiveInputError extends Error {}
 

@@ -1,6 +1,6 @@
 import { isJson } from '@mangekyo/kernel';
 import type { TriageAllowedIds } from './research-triage-policy.ts';
-import { isUlidToken } from './views/recall-budget.ts';
+import { isUlidToken } from './recall-budget.ts';
 
 export type TriageTier = 1 | 2 | 3 | 4;
 export type TriageTodoTemplate = {

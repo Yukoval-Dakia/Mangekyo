@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { zeroEffectCircuitState, type ZeroEffectOutcome } from '../../../../modules/companion/data-entropy.ts';
-import { beatBudgetSplit } from '../../../../modules/companion/faculty-overview.ts';
-import { directiveMatchesEvent, standingDirective } from '../../../../modules/companion/standing-directive.ts';
+import { zeroEffectCircuitState, type ZeroEffectOutcome } from '@mangekyo/module-companion/views/data-entropy';
+import { beatBudgetSplit } from '@mangekyo/module-companion/views/faculty-overview';
+import { directiveMatchesEvent, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
 import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
 import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
 import { facultyRepresentationResearchSkill } from '../../../../executors/teaching/skills/faculty-representation-research-skill.ts';
@@ -12,7 +12,7 @@ import {
 import {
   classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
 } from '../faculty-orchestrator.ts';
-import { appendDreamingOutcome, dreamingOutcomeState, MAX_DREAMING_OUTCOME_WINDOW } from '../../../../modules/companion/dreaming-outcome.ts';
+import { appendDreamingOutcome, dreamingOutcomeState, MAX_DREAMING_OUTCOME_WINDOW } from '@mangekyo/module-companion/views/dreaming-outcome';
 
 function zeroEffects(count: number, atMs: number): ZeroEffectOutcome[] {
   return Array.from({ length: count }, (_, index) => ({ atMs: atMs - index * 1000, wroteFactCount: 0 }));

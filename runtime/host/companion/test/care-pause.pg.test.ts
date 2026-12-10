@@ -5,7 +5,7 @@ import { factId, openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { loadHistory, recentConversations } from '../sessions.ts';
 import { openTransparency } from '../../research/transparency.ts';
-import { carePauseScope, carePauseTtlMs } from '../../../../modules/companion/care-pause.ts';
+import { carePauseScope, carePauseTtlMs } from '@mangekyo/module-companion/views/care-pause';
 import { loadStudioTestModule } from './modules.ts';
 import { seedStudioFact as seedFact, seedStudioTurn as seedTurn, studioPgTest } from './fixtures/studio-pg.ts';
 

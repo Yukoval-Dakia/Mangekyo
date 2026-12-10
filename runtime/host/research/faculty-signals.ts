@@ -11,11 +11,11 @@ import { helpExposureType } from '../../../modules/activity/help-exposure-values
 import { storagePurpose } from '../../../modules/activity/library-values.ts';
 import { busWitnessOf } from '../../../modules/activity/pre-submit-revision.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
-import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '../../../modules/companion/adversarial-inputs.ts';
-import { claimType } from '../../../modules/companion/claim.ts';
-import { memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
-import { mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
-import { blackboardEntryType, recordBlackboardCommand } from '../../../modules/companion/research-blackboard.ts';
+import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '@mangekyo/module-companion/views/adversarial-inputs';
+import { claimType } from '@mangekyo/module-companion/views/claim';
+import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import modelCompetitionDeriverImpl, {
   type ModelCompetitionAttemptRef, type ModelCompetitionGatherData,
 } from '../../../modules/learner/derivers/model-competition.ts';

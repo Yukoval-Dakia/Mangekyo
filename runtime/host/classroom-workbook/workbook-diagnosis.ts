@@ -13,7 +13,7 @@ import { workbookAttemptView } from '../../../modules/activity/workbook-assessme
 import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
-import { diagnosisCrystals, readMistakeCrystals } from '../../../modules/companion/mistake-crystal-read.ts';
+import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   extractProbabilisticForecastInputs,

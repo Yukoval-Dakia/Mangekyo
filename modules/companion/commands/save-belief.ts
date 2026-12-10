@@ -1,9 +1,9 @@
 import {studyObjectBasisDigest} from '@mangekyo/module-activity/views/current-object';
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { beliefInput, originalHypothesisObject, matchesBeliefEvidence, saveBeliefCommand } from '../belief.ts';
-import { claimRef, ClaimInputError, matchesClaimEvidence, writeTurnClaims } from '../claim.ts';
-import { memoryAssertionType } from '../memory-assertion.ts';
-import { extractedUnderstanding, sameUnderstanding } from '../understanding.ts';
+import { beliefInput, originalHypothesisObject, matchesBeliefEvidence, saveBeliefCommand } from '../views/belief.ts';
+import { claimRef, ClaimInputError, matchesClaimEvidence, writeTurnClaims } from '../views/claim.ts';
+import { memoryAssertionType } from '../views/memory-assertion.ts';
+import { extractedUnderstanding, sameUnderstanding } from '../views/understanding.ts';
 
 export default defineCommand({
   type: saveBeliefCommand,

@@ -10,7 +10,7 @@ import * as nm from '../../../modules/activity/near-miss-scan.ts';
 import * as bt from '../../../modules/activity/workbook-backtrace-values.ts';
 import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
 import { workbookAttempt, workbookAttemptType, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
-import { parseAdversarialInput, prepareAdversarialInput } from '../../../modules/companion/adversarial-inputs.ts';
+import { parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
 import { projectTransferBridge } from '@mangekyo/module-plan/views/transfer-bridge';

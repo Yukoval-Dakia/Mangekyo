@@ -1,7 +1,7 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import {
   orchestratorWatch, orchestratorWatchType, parseResolveOrchestratorWatchInput, resolveOrchestratorWatchCommand, serializeOrchestratorWatch,
-} from '../orchestrator-watch.ts';
+} from '../views/orchestrator-watch.ts';
 
 class WatchResolveError extends Error {}
 

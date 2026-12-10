@@ -1,5 +1,5 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { readClaimPredecessor, claimId, claimRecord, claimType, claimValue, ClaimInputError, manageClaimCommand, structuredClaim } from '../claim.ts';
+import { readClaimPredecessor, claimId, claimRecord, claimType, claimValue, ClaimInputError, manageClaimCommand, structuredClaim } from '../views/claim.ts';
 
 export default defineCommand({
   type: manageClaimCommand,

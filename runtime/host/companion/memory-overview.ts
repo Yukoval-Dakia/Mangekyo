@@ -11,18 +11,18 @@ import { studyTurn } from '../../../modules/activity/values.ts';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '../../../modules/companion/belief.ts';
+import { hypothesisStatus, managedUnderstanding, saveBeliefCommand, type memoryReceipt } from '@mangekyo/module-companion/views/belief';
 import {
   ClaimInputError, claimType, claimValue, manageClaimCommand, matchesClaimEvidence, type ClaimRef,
-} from '../../../modules/companion/claim.ts';
+} from '@mangekyo/module-companion/views/claim';
 import {
   hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType,
-} from '../../../modules/companion/memory-assertion.ts';
-import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '../../../modules/companion/memory-slice.ts';
+} from '@mangekyo/module-companion/views/memory-assertion';
+import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '@mangekyo/module-companion/views/memory-slice';
 import {
   citationExcerpt, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding,
   reviewUnderstanding, understandingPresentation, understandingProjection, type ExtractedUnderstanding,
-} from '../../../modules/companion/understanding.ts';
+} from '@mangekyo/module-companion/views/understanding';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type { CalibrationSummary } from '../../../modules/learner/knowledge-mastery.ts';

@@ -37,7 +37,7 @@ import {
   turnMemoryAction,
   undoHypothesisCommand,
   validateDirectiveScope,
-} from '../../../modules/companion/belief.ts';
+} from '@mangekyo/module-companion/views/belief';
 import {
   claimEvidence,
   claimId,
@@ -48,17 +48,17 @@ import {
   manageClaimCommand,
   structuredClaim,
   undoClaimCommand,
-} from '../../../modules/companion/claim.ts';
-import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
-import { setMemoryHoldCommand } from '../../../modules/companion/memory-keypoints.ts';
+} from '@mangekyo/module-companion/views/claim';
+import { hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import { setMemoryHoldCommand } from '@mangekyo/module-companion/views/memory-keypoints';
 import {
   buildManageExtractedInput,
   extractDeliveredClaimRefs,
   isUndoToken,
   mergeDeliveredRanges,
   parseRevokeSourceInput,
-} from '../../../modules/companion/memory-slice.ts';
-import { extractedUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
+} from '@mangekyo/module-companion/views/memory-slice';
+import { extractedUnderstanding, type ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';

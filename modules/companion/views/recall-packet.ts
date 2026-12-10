@@ -1,5 +1,5 @@
 import type { Json } from '@mangekyo/kernel';
-import { dedupeWitnesses } from './views/recall-budget.ts';
+import { dedupeWitnesses } from './recall-budget.ts';
 
 export type MemoryIntent = 'tutoring' | 'planning' | 'execution' | 'history' | 'management' | 'conversation' | 'reflection';
 const REGIONS_BY_INTENT = {

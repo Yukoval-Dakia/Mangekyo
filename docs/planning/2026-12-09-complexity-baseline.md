@@ -32,7 +32,7 @@ pnpm lint:complexity
 | 110 | `executors/agent-platform/agent-runner.ts:275` | `runAgentStep` |
 | 109 | `modules/activity/concept-evidence.ts:59` | `readConceptAttemptEvidence` |
 | 108 | `surfaces/web/src/intake.tsx:107` | `OriginalDetails` |
-| 106 | `modules/companion/kb-gardening.ts:349` | `buildKbGardeningPlan` |
+| 106 | `modules/companion/views/kb-gardening.ts:349` | `buildKbGardeningPlan` |
 | 99 | `executors/teaching/skills/companion-skill.ts:305` | `executeCompanionTurn` |
 | 99 | `runtime/host/companion/memory-overview.ts:481` | `readMemoryOverview` |
 | 92 | `executors/teaching/skills/assessment-skill.ts:67` | `parseAssessmentOutput` |

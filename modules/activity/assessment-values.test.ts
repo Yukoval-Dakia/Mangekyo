@@ -6,7 +6,7 @@ import {
 } from './views/assessment-values.ts';
 import { evaluateBankCriterion, validateBankItem } from './question-assessment.ts';
 import { evaluateCodeSandboxCriterion } from './code-sandbox-assessment.ts';
-import { evaluateSentenceBreaks, sentenceBreakRelease } from '../companion/sentence-break-assessment.ts';
+import { evaluateSentenceBreaks, sentenceBreakRelease } from '../companion/views/sentence-break-assessment.ts';
 import { runCodeSandbox } from '../../executors/code-sandbox/index.ts';
 import type { CodeSandboxProjection } from '../content/views/code-sandbox-contract.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/views/question-evaluators.ts';

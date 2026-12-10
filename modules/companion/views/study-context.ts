@@ -1,6 +1,6 @@
 import type { ReadTransaction } from '@mangekyo/kernel';
 import { HARD_CHARS, HARD_LIMIT, SOFT_CHARS, SOFT_LIMIT, type KeypointCandidate, type MemoryKeypoint } from './memory-keypoints.ts';
-import { cappedInt, compressKeypointText, dedupeWitnesses } from './views/recall-budget.ts';
+import { cappedInt, compressKeypointText, dedupeWitnesses } from './recall-budget.ts';
 
 export type GatewayWitness = {
   readonly id: string; readonly rev: number; readonly epoch: string; readonly type: string; readonly mode?: 'pinned' | 'following';

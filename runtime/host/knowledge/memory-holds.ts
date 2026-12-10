@@ -1,5 +1,5 @@
 import { listLiveFactRows, type ReadTransaction } from '@mangekyo/kernel';
-import { memoryHoldType } from '../../../modules/companion/memory-keypoints.ts';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 
 const asObject = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;

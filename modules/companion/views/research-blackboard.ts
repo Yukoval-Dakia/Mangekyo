@@ -1,6 +1,6 @@
 import type { Json, Revision } from '@mangekyo/kernel';
 import { isNonEmptyStr, isPosInt, optionalRev, requireObj, toJson } from './faculty-parse.ts';
-import { isUlidToken } from './views/recall-budget.ts';
+import { isUlidToken } from './recall-budget.ts';
 
 export const blackboardEntryType = 'companion.blackboardEntry';
 export const recordBlackboardCommand = 'companion.recordBlackboard';

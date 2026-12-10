@@ -21,7 +21,7 @@ import {
 } from '../../../kernel/src/work/effects.ts';
 import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { researchPurpose } from '../../../modules/companion/research.ts';
+import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';
 import {
   buildAuthoredTextbookCommands, buildCompanionTextbookRevisionProposal, type AuthoringWitnessInput,

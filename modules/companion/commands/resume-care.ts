@@ -1,5 +1,5 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { resumeCare, resumeCareInput, resumeCareWrite, carePauseValue } from '../care-pause.ts';
+import { resumeCare, resumeCareInput, resumeCareWrite, carePauseValue } from '../views/care-pause.ts';
 
 export default defineCommand({
   type: resumeCare,

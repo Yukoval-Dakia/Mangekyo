@@ -1,5 +1,5 @@
 import { factId, type CommandContext, type ConclusionTier, type FactId, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
-import { isUlidToken } from './views/recall-budget.ts';
+import { isUlidToken } from './recall-budget.ts';
 
 export const claimType = 'companion.claim';
 export const manageClaimCommand = 'companion.manageMemory';

@@ -10,18 +10,18 @@ import { readLearningOverview } from '../../../modules/activity/learning-overvie
 import { isSourceFactId, sourceReference } from '../../../modules/activity/source-values.ts';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '../../../modules/companion/belief.ts';
-import { memoryAssertion, memoryAssertionType, type MemoryLink } from '../../../modules/companion/memory-assertion.ts';
-import { compressKeypointText, type OmissionCause } from '../../../modules/companion/memory-keypoints.ts';
+import { claimRecallValue, recallClaimEvidence, workbookRecallValue } from '@mangekyo/module-companion/views/belief';
+import { memoryAssertion, memoryAssertionType, type MemoryLink } from '@mangekyo/module-companion/views/memory-assertion';
+import { compressKeypointText, type OmissionCause } from '@mangekyo/module-companion/views/memory-keypoints';
 import {
   buildHypothesisRecallValue, buildUnderstandingRecallSpec, matchesMemoryAssertionScope, resolveClaimRecallRegion,
-} from '../../../modules/companion/memory-slice.ts';
+} from '@mangekyo/module-companion/views/memory-slice';
 import {
   recallPacket, recallRegions, type MemoryIntent, type MemoryRegion, type RecallItem, type RecallRegions,
   type RegionPage, type SentWitness,
-} from '../../../modules/companion/recall-packet.ts';
-import type { GatewayWitness } from '../../../modules/companion/study-context.ts';
-import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '../../../modules/companion/understanding.ts';
+} from '@mangekyo/module-companion/views/recall-packet';
+import type { GatewayWitness } from '@mangekyo/module-companion/views/study-context';
+import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
 import { learnerPreferenceType } from '../../../modules/learner/preference-values.ts';
 import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, purposeReader, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';

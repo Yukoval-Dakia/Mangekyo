@@ -29,8 +29,8 @@ import {
   workspaceProofKey, type WorkspaceWitness,
 } from '../../../modules/activity/workspace-values.ts';
 import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
-import { openedAnswerCitations } from '../../../modules/companion/belief.ts';
-import type { ActivityCitation } from '../../../modules/companion/understanding.ts';
+import { openedAnswerCitations } from '@mangekyo/module-companion/views/belief';
+import type { ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 import { parseSaveQuestion, QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
 import { AssetBasisError, assetType } from '@mangekyo/module-content/views/asset-contract';
 import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';

@@ -1,13 +1,13 @@
 import { commandId, createCommandReadContext, factId, readAvailable, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel';
 import { resolveWorkPublication } from '../../../kernel/src/work/payload.ts';
 import { isWorkbookMaterialAvailable, workbookAttempt, workbookAttemptType, type workbookPaper } from '@mangekyo/module-activity/views/workbook-values';
-import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '../../../modules/companion/research.ts';
-import { projectWorksheet, type ReviewAccess } from '../../../modules/companion/worksheet-policy.ts';
+import { ResearchBasisChanged, researchPurpose, researchSettings, retentionReviewPermission, retentionReviewPermissionType } from '@mangekyo/module-companion/views/research';
+import { projectWorksheet, type ReviewAccess } from '@mangekyo/module-companion/views/worksheet-policy';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { researchSettingsId, stableId, storageRead } from '../core/identity.ts';
 import { readMissedPosttest } from './learner-radar.ts';
 
-export { reviewEvidence, retentionReviewAnchor, type ReviewEvidence } from '../../../modules/companion/worksheet-policy.ts';
+export { reviewEvidence, retentionReviewAnchor, type ReviewEvidence } from '@mangekyo/module-companion/views/worksheet-policy';
 
 export function researchReader(tx: ReadTransaction) {
   return createCommandReadContext(tx, researchPurpose);

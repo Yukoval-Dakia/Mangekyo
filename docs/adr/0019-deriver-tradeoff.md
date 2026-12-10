@@ -80,7 +80,7 @@
 | `collectRecall` | `runtime/host/companion/memory-gateway.ts:49` | **142** | — | 伴学每回合的记忆装配 |
 | `TodaySurface` | `surfaces/web/src/today-v2/TodaySurface.tsx:112` | **141** | 48 | 前端今日页主组件，交叉确认 |
 | `readConceptAttemptEvidence` | `modules/activity/concept-evidence.ts:59` | **109** | — | 掌握度证据扫描，最多 256 份提交 + 256 份订正 |
-| `buildKbGardeningPlan` | `modules/companion/kb-gardening.ts:349` | **106** | — | `companion` 模块内较高的复杂推导式逻辑，但不是槽位 |
+| `buildKbGardeningPlan` | `modules/companion/views/kb-gardening.ts:349` | **106** | — | `companion` 模块内较高的复杂推导式逻辑，但不是槽位 |
 | `readMemoryOverview` | `runtime/host/companion/memory-overview.ts:481` | **99** | 7 | 记忆页主装配 |
 | `readGlassBoxOverview` | `runtime/host/companion/memory-overview.ts:257` | **86** | 7 | 记忆页第二段装配 |
 | `organizer.today` gather 回调 | `runtime/host/knowledge/organizer.ts:267` | **86** | — | 今日计划的宿主装配匿名函数 |
@@ -140,7 +140,7 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 | C2 | `readGlassBoxOverview` | `listLiveFactRows` 取回 5 类事实后，**逐行**再 `openFactWith`；随后对最多 64 条 forecast 逐条 `revalidateManifest` 并再开 fact 输入 | `runtime/host/companion/memory-overview.ts:257`–`340`、`:727` |
 | C3 | 伴学回合 | 学习记忆固定一次 `memoryGateway`；`read_context`/`expand`/`retrieve` 按工具调用再触发，同一回合可出现 1–4 次，每次重新跑 `collectRecall` 的 region 装配与 `recallPacket` 哈希 | `runtime/host/companion/teach.ts:543`、`:596`、`:635`、`:663`、`runtime/host/companion/memory-gateway.ts:49`、`:410` |
 | C4 | C5 装配 | `LearnerContextAssembler` 每次拉取 160 行上下文、对 B6 的每条 cognition/forecast 重新 `revalidateManifest` 并重开 fact 输入；today、伴学回合、学习工具、后台维护各调用一次 | `runtime/host/knowledge/learner-context.ts:195`–`200`、`:502`–`:538`；调用点 `runtime/host/knowledge/organizer.ts:464`、`runtime/host/companion/teach.ts:552`、`runtime/host/companion/learning-tools.ts:130`、`runtime/host/research/research-maintenance.ts:471` |
-| C5 | `modules/companion` | 0 推导器 / 0 槽位；`kb-gardening` 的 106 cc 是纯函数式计划，不写槽位 | `modules/companion/kb-gardening.ts:349`；模块统计见上表 |
+| C5 | `modules/companion` | 0 推导器 / 0 槽位；`kb-gardening` 的 106 cc 是纯函数式计划，不写槽位 | `modules/companion/views/kb-gardening.ts:349`；模块统计见上表 |
 
 `companion` 0 推导器不是缺陷：它的状态全部来自事实（claim、assertion、preference、turn），读时装配是合理的。问题在于装配实现是 N+1 点查，而不是它“缺少推导器”。
 

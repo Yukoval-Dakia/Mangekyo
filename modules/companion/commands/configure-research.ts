@@ -1,6 +1,6 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import { configureResearch, researchEnabled, researchPace, researchPurpose, researchRetentionDays, researchRevision,
-  researchSettings, researchSettingsType } from '../research.ts';
+  researchSettings, researchSettingsType } from '../views/research.ts';
 
 export default defineCommand({
   type: configureResearch,

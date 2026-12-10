@@ -1,6 +1,6 @@
 import { isJson, type Json } from '@mangekyo/kernel';
-import { parseTriageResponse, triageSkillTemplates, type TriageResponse, type TriageSnapshot } from '../research-triage-policy.ts';
-import type { TriageSkillId } from '../research-triage-response.ts';
+import { parseTriageResponse, triageSkillTemplates, type TriageResponse, type TriageSnapshot } from '../views/research-triage-policy.ts';
+import type { TriageSkillId } from '../views/research-triage-response.ts';
 import { isUlidToken } from '../views/recall-budget.ts';
 
 const REVISION = /^[1-9][0-9]*$/;

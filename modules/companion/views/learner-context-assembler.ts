@@ -4,7 +4,7 @@ import {
   type ContextBlockProvenance, type ContextSurface, type ContextWitness, type OmissionCause,
   type OmissionLedgerEntry, type PrivacyProfile, type StalenessWatermarkCheck,
 } from '@mangekyo/kernel';
-import { computeFnv1aDigest, dedupeByKey, estimateBlockTokens } from './views/recall-budget.ts';
+import { computeFnv1aDigest, dedupeByKey, estimateBlockTokens } from './recall-budget.ts';
 
 export { estimateBlockTokens, computeFnv1aDigest as computeContextDigest };
 

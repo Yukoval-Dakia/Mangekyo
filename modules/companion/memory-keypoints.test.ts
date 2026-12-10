@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { assembleKeypointBrief, compressKeypointText, walkMemoryGraph, type KeypointCandidate } from './memory-keypoints.ts';
-import { recallPacket, recallRegions } from './recall-packet.ts';
+import { assembleKeypointBrief, compressKeypointText, walkMemoryGraph, type KeypointCandidate } from './views/memory-keypoints.ts';
+import { recallPacket, recallRegions } from './views/recall-packet.ts';
 
 it('keeps whole phrases and enforces independent lane budgets', () => {
   expect(compressKeypointText('先画图。' + '无标点'.repeat(50), 60).text).toBe('先画图。');

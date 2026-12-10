@@ -1,5 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
-import { companionPersonaSchema, companionPersonaType } from '../persona.ts';
+import { companionPersonaSchema, companionPersonaType } from '../views/persona.ts';
 
 export default defineFact({
   type: companionPersonaType,

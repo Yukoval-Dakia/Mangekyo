@@ -1,8 +1,8 @@
 import { defineCommand, factId, isFactNotFound, type FactWrite, type Revision } from '@mangekyo/kernel';
 import {
   orchestratorWatchType, parseUpsertOrchestratorWatchInput, serializeOrchestratorWatch, upsertOrchestratorWatchCommand,
-} from '../orchestrator-watch.ts';
-import { researchPurpose } from '../research.ts';
+} from '../views/orchestrator-watch.ts';
+import { researchPurpose } from '../views/research.ts';
 
 class WatchInputError extends Error {}
 

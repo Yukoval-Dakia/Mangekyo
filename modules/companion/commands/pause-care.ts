@@ -1,5 +1,5 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
-import { pauseCare, pauseCareInput, pauseCareWrite, carePauseValue } from '../care-pause.ts';
+import { pauseCare, pauseCareInput, pauseCareWrite, carePauseValue } from '../views/care-pause.ts';
 
 export default defineCommand({
   type: pauseCare,

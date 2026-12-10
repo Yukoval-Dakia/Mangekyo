@@ -6,7 +6,7 @@ import { claimRef, claimText, claimType, ClaimInputError } from './claim.ts';
 import { memoryAssertion, memoryAssertionType } from './memory-assertion.ts';
 import type { MemoryRegion } from './recall-packet.ts';
 import { reviewUnderstanding, teachingCitation, understandingPresentation, type ExtractedUnderstanding } from './understanding.ts';
-import { dedupeByKey, isUlidToken } from './views/recall-budget.ts';
+import { dedupeByKey, isUlidToken } from './recall-budget.ts';
 
 export const isUndoToken = isUlidToken;
 

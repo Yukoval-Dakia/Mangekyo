@@ -9,8 +9,8 @@ import { readRetrievalTierCounts } from '@mangekyo/kernel';
 import { captureSourceType } from '../../../modules/capture/source.ts';
 import {
   buildKbGardeningPlan, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,
-} from '../../../modules/companion/kb-gardening.ts';
-import { stableMasteryConcepts } from '../../../modules/companion/retrieval-tiers.ts';
+} from '@mangekyo/module-companion/views/kb-gardening';
+import { stableMasteryConcepts } from '@mangekyo/module-companion/views/retrieval-tiers';
 import {
   classifyGardeningError, collectSourceUses, GardeningRejection, liveEntry, mergeGardeningInbox,
   type GardeningDecisionRow, type GardeningGreenRow, type HostContentRow, type HostSourceUse,

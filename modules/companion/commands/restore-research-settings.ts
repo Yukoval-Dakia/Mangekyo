@@ -1,5 +1,5 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { researchPurpose, researchSettings, researchSettingsType, restoreResearchSettingsCommand } from '../research.ts';
+import { researchPurpose, researchSettings, researchSettingsType, restoreResearchSettingsCommand } from '../views/research.ts';
 
 export default defineCommand({
   type: restoreResearchSettingsCommand,

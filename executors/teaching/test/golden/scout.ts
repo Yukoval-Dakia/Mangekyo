@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Revision } from '../../../../kernel/src/declarations/index.ts';
 import type { Directive } from '../../../../kernel/src/pipeline-contracts.ts';
-import { estimateScoutTokens, noop, paidScoutInput, researchDecision, response, reviewAction, scoutTokenCeiling } from '../../../../modules/companion/research-triage-policy.ts';
+import { estimateScoutTokens, noop, paidScoutInput, researchDecision, response, reviewAction, scoutTokenCeiling } from '../../../../modules/companion/views/research-triage-policy.ts';
 import { decideScoutWork, type ScoutWork } from '../../../../modules/plan/views/scout-work.ts';
 import { refusalBoundary, selectUndoReview } from '../../../../modules/learner/views/cognition.ts';
 import { evaluatePlaybookEffectiveness } from './playbook-effectiveness.ts';

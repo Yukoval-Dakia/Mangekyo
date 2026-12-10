@@ -6,8 +6,8 @@ import {
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { workbookAttemptType, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { mistakeCrystalType } from '../../../../modules/companion/mistake-crystal-def.ts';
-import { blackboardEntryType } from '../../../../modules/companion/research-blackboard.ts';
+import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { blackboardEntryType } from '@mangekyo/module-companion/views/research-blackboard';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { isModelCompetitionOutput, modelCompetitionType } from '../../../../modules/learner/model-competition.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';

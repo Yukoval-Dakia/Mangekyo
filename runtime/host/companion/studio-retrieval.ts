@@ -1,10 +1,10 @@
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { memoryAssertion, memoryAssertionType } from '../../../modules/companion/memory-assertion.ts';
-import type { KeypointCandidate } from '../../../modules/companion/memory-keypoints.ts';
-import { matchesMemoryAssertionScope } from '../../../modules/companion/memory-slice.ts';
-import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '../../../modules/companion/mistake-crystal-def.ts';
-import { retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput } from '../../../modules/companion/study-context.ts';
-import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation } from '../../../modules/companion/understanding.ts';
+import { memoryAssertion, memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
+import type { KeypointCandidate } from '@mangekyo/module-companion/views/memory-keypoints';
+import { matchesMemoryAssertionScope } from '@mangekyo/module-companion/views/memory-slice';
+import { CRYSTAL_MIN_SOURCES, CRYSTAL_RULE_CHARS, mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { retrieveStudyContext, type GatewayWitness, type HardStudyPoint, type RankedPoint, type RetrievalInput } from '@mangekyo/module-companion/views/study-context';
+import { extractedUnderstanding, isExtractedUnderstanding, type ActivityCitation } from '@mangekyo/module-companion/views/understanding';
 import { compressKeypointText, dedupeWitnesses, isUlidToken } from '@mangekyo/module-companion/views/recall-budget';
 import { checkStudioExternalFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, toWitness } from '../core/identity.ts';
