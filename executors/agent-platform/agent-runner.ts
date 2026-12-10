@@ -8,11 +8,12 @@ import {
 import { createToolError } from '@mangekyo/contracts/tool-error';
 import {
   checkProviderOutcome, inferModelCapabilities, invokeWatchedCompletion, LlmTransportError, profileFor, providerEndpoint, providerIdentifier,
-  providerProtocol, resolveModelMaxOutputTokens, sanitizeProtocolMarkup, verifyTeachingModel,
+  providerProtocol, sanitizeProtocolMarkup, verifyTeachingModel,
   type ChatContentPart, type Completion, type CompletionTransport, type FunctionCall, type ProviderHooks,
   type ProviderTurn, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import { manageCommittedContextWindow, type ContextCompactor } from './context-manager.ts';
+import { assembleCompletionRequest } from './completion-request.ts';
 import {
   AgentError, definedProps, isRecord, mapTransportErrorToAgentError, normalizeRequestId,
   safeSlice, sha256Hex, UsageAggregator, type AgentUsage,
@@ -398,13 +399,12 @@ export async function runAgentStep<TInput, TOutput>(
     const wrapUpReason = !allowTools && state.usedTools ? (state.wrapUpReason ?? 'final_round') : undefined;
     const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason);
     const explicitCap = spec.resolveMaxTokens?.(state, input) ?? options.maxTokens ?? spec.maxTokens;
-    const body = JSON.stringify({
-      model: profile.model, stream: true, messages: wireMessages,
-      max_tokens: resolveModelMaxOutputTokens(options.provider, { ...definedProps({ explicitCap }), messages: wireMessages }),
-      ...(protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
-      ...(profile.reasoningEffort !== 'default' ? { reasoning_effort: profile.reasoningEffort } : {}),
-      ...(spec.cacheTtl ? { cache_ttl: spec.cacheTtl } : {}),
-      ...(allowTools ? { tools: definitions, ...definedProps({ parallel_tool_calls: spec.parallelToolCalls }) } : {}),
+    const body = assembleCompletionRequest({
+      provider: options.provider, messages: wireMessages,
+      ...(explicitCap !== undefined ? { explicitMaxTokens: explicitCap } : {}),
+      ...(profile.reasoningEffort !== 'default' ? { reasoningEffort: profile.reasoningEffort } : {}),
+      ...(spec.cacheTtl ? { cacheTtl: spec.cacheTtl } : {}),
+      ...(allowTools ? { tools: definitions, parallelToolCalls: spec.parallelToolCalls } : {}),
     });
 
     const executeInvoke = async (clientRequestId: string, dispatch?: <T>(send: () => Promise<T>) => Promise<T>): Promise<string> => {

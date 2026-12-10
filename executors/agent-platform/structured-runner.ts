@@ -1,10 +1,10 @@
 import type { ResponseFormatSpec } from '@mangekyo/contracts/agent-harness';
 import {
-  checkProviderOutcome, invokeWatchedCompletion, profileFor, providerEndpoint, providerProtocol,
-  publicAssistantContent, resolveModelMaxOutputTokens,
-  type Completion, type CompletionTransport, type ProviderHooks, type TeachingProvider,
+  capEffortToCeiling, checkProviderOutcome, profileFor, providerEndpoint, providerProtocol,
+  publicAssistantContent, resolveModelMaxOutputTokens, type CompletionTransport, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import type { AgentTurnMessage, EffectLedgerPort } from './agent-runner.ts';
+import { assembleCompletionRequest, runTextCompletion } from './completion-request.ts';
 import { extractJsonObject } from './json-repair.ts';
 import {
   AgentError, definedProps, EmptyStructuredResponseError, mapTransportErrorToAgentError,
@@ -39,9 +39,6 @@ export type StructuredRunResult<TOutput> = {
   readonly output: TOutput; readonly rawText: string; readonly truncated: boolean; readonly salvaged: boolean; readonly usage: AgentUsage;
 };
 
-const cappedBackgroundEffort = (effort: string) => (effort === 'default' || effort === 'low' ? effort : 'low');
-export const capEffortToHigh = (effort: string) => (effort === 'xhigh' || effort === 'max' ? 'high' : effort);
-
 function defaultRepairPrompt(rawText: string, reason: string): string {
   const snippet = safeSlice(rawText, 12_000);
   return [
@@ -57,8 +54,8 @@ export async function runStructuredSkill<TInput, TOutput>(
   const now = options.now ?? (() => Date.now()), startedAtMs = now();
   const profile = profileFor(options.provider), protocol = providerProtocol(options.provider), endpoint = providerEndpoint(options.provider);
   const lane = skill.mode === 'background' || skill.mode === 'background_light' ? 'background_light' : skill.mode;
-  const reasoningEffort = lane === 'background_light' ? cappedBackgroundEffort(profile.reasoningEffort)
-    : lane === 'background_deep' ? capEffortToHigh(profile.reasoningEffort) : profile.reasoningEffort;
+  const reasoningEffort = lane === 'background_light' ? capEffortToCeiling(profile.reasoningEffort, 'low')
+    : lane === 'background_deep' ? capEffortToCeiling(profile.reasoningEffort, 'high') : profile.reasoningEffort;
 
   const baseRequestId = normalizeRequestId(options.requestId, skill.id);
   const explicitMax = options.maxTokens ?? skill.maxTokens;
@@ -87,40 +84,36 @@ export async function runStructuredSkill<TInput, TOutput>(
 
     const sendPayload = async (withSchema: boolean, tag: string) => {
       const idx = stepCounter++, anthropicForced = withSchema && useAnthropicTool && skill.jsonSchema;
-      const body = JSON.stringify({
-        model: profile.model, stream, messages: wire,
-        max_tokens: resolveModelMaxOutputTokens(options.provider, { explicitCap: maxTokens, messages: wire }),
-        ...(stream && protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(reasoningEffort !== 'default' ? { reasoning_effort: reasoningEffort } : {}),
-        ...(skill.cacheTtl ? { cache_ttl: skill.cacheTtl } : {}),
-        ...(withSchema && openAiFormat ? { response_format: openAiFormat } : {}),
+      const body = assembleCompletionRequest({
+        provider: options.provider, stream, messages: wire, explicitMaxTokens: maxTokens,
+        ...(temperature !== undefined ? { temperature } : {}), reasoningEffort,
+        ...(skill.cacheTtl ? { cacheTtl: skill.cacheTtl } : {}),
+        ...(withSchema && openAiFormat ? { responseFormat: openAiFormat } : {}),
         ...(anthropicForced ? {
-          tools: [{ type: 'function', function: { name: anthropicForced.name, description: anthropicForced.description ?? `Return structured ${anthropicForced.name} JSON`, parameters: anthropicForced.schema } }],
-          tool_choice: { type: 'function', function: { name: anthropicForced.name } },
+          tools: [{ type: 'function', function: {
+            name: anthropicForced.name, description: anthropicForced.description ?? `Return structured ${anthropicForced.name} JSON`,
+            parameters: anthropicForced.schema,
+          } }],
+          toolChoice: { type: 'function', function: { name: anthropicForced.name } },
         } : {}),
       });
       const ttftMs = options.ttftMs ?? (remainingBudgetMs ?? options.timeoutMs);
       const idleMs = options.idleMs ?? (remainingBudgetMs ?? options.timeoutMs);
-      const runCall = async (clientRequestId: string): Promise<string> => {
-        const hooks: ProviderHooks = { allowTools: Boolean(anthropicForced), ...definedProps({ ttftMs, idleMs, fetch: options.fetch, maxRetries: options.maxRetries }) };
-        const raw = await invokeWatchedCompletion(endpoint, body, options.provider, clientRequestId, hooks, options.transport, options.signal, skill.id);
-        if ('rejectedHttpStatus' in raw) return JSON.stringify(raw);
-        const completion = raw as Completion;
-        const toolArgs = 'toolCalls' in completion && completion.toolCalls?.[0]?.function.arguments;
-        const content = typeof toolArgs === 'string' && toolArgs.trim() ? toolArgs
-          : 'content' in completion && typeof completion.content === 'string' ? publicAssistantContent(completion.content) : '';
-        return JSON.stringify({
-          truncated: 'truncated' in completion && completion.truncated === true, content,
-          ...definedProps({ model: completion.model, usage: completion.usage }),
-        });
-      };
-      const rawJson = options.effectLedger
-        ? await options.effectLedger.runEffect({ index: idx, provider: endpoint, model: profile.model, requestDigest: sha256Hex(JSON.stringify({ endpoint, body })) }, runCall)
-        : await runCall(`${baseRequestId}-${tag}`);
-      return JSON.parse(rawJson) as {
-        rejectedHttpStatus?: number; rejectedReason?: string; truncated?: boolean; content?: string; model?: unknown; usage?: Completion['usage'];
-      };
+      return runTextCompletion({
+        provider: options.provider, body, requestId: `${baseRequestId}-${tag}`,
+        hooks: {
+          allowTools: Boolean(anthropicForced),
+          ...definedProps({ ttftMs, idleMs, fetch: options.fetch, maxRetries: options.maxRetries }),
+        },
+        ...(options.transport ? { transport: options.transport } : {}),
+        ...(options.signal ? { signal: options.signal } : {}), subject: skill.id,
+        ...(options.effectLedger ? {
+          effect: {
+            ledger: options.effectLedger, index: idx,
+            requestDigest: sha256Hex(JSON.stringify({ endpoint, body })),
+          },
+        } : {}),
+      });
     };
 
     try {
@@ -131,7 +124,8 @@ export async function runStructuredSkill<TInput, TOutput>(
       }
       if (parsed.rejectedHttpStatus !== undefined) checkProviderOutcome(parsed);
       usage.add({ model: parsed.model, ...(parsed.usage ? { usage: parsed.usage } : {}) });
-      return { text: parsed.content ?? '', truncated: parsed.truncated === true };
+      const text = parsed.toolArguments ?? (parsed.content ? publicAssistantContent(parsed.content) : '');
+      return { text, truncated: parsed.truncated };
     } catch (error) {
       throw mapTransportErrorToAgentError(error);
     }

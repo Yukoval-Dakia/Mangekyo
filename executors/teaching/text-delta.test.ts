@@ -68,7 +68,7 @@ it('suppresses tool-call round text, signals tool progress, and streams thinking
 });
 
 it('exposes mount_artifact as resident and suppresses prepare/guarded companion deltas', async () => {
-  const artifact = { type: 'function', function: { name: 'mount_artifact', description: 'mount', parameters: { type: 'object', properties: {} } },
+  const artifact = { type: 'function' as const, function: { name: 'mount_artifact', description: 'mount', parameters: { type: 'object', properties: {} } },
   };
   const turn = createLearningTurn({
     definitions: learningHostDefinitions(false, ['tutoring'], artifact), execute: async () => ({ ok: true, data: {} }),

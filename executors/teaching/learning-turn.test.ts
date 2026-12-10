@@ -42,9 +42,9 @@ it.each([
   ['read_context', 'basis_stale', { intent: 'tutoring', expand: { region: 'recent', start: 0, basisDigest: '0'.repeat(64) } }, { intent: 'tutoring' }],
   ['save_page', 'version_conflict', { ref: 'page', expected_rev: 1 }, { ref: 'page', expected_rev: 2 }],
   ['save_question', 'invalid_args', { title: '分数', prompt: '' }, { title: '分数', prompt: '比较两种方法' }],
-  ['save_belief', 'evidence_not_opened', { ...hypothesis, evidence_refs: [] }, hypothesis],
-  ['save_edge', 'invalid_args', { from: 'a', to: 'a' }, { from: 'a', to: 'b' }],
-  ['manage_activity', 'limit_exceeded', { items: ['a', 'b', 'c'] }, { items: ['a'] }],
+  ['save_belief', 'evidence_not_opened', hypothesis, { ...hypothesis, scope: 'current_object' }],
+  ['save_edge', 'invalid_args', { kind: 'prereq_of', from: 'a', to: 'a', scope: '测试' }, { kind: 'prereq_of', from: 'a', to: 'b', scope: '测试' }],
+  ['manage_activity', 'limit_exceeded', { action: 'reconcile_schoolwork', topic: '校内作业' }, { action: 'reconcile_schoolwork', topic: '校内作业二' }],
 ] as const)('golden %s repairs %s in one model decision', async (name, code, first, retry) => {
   let executions = 0;
   const host = binding(async (_, args) => {
@@ -92,8 +92,8 @@ it('runs up to four reads, serializes shared-ref writes, and stops second recove
     return { ok: true, data: args };
   });
   provider((body, round) => round === 2
-    ? (expect(body.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).data.ref)).toEqual(['a', 'b', 'c', 'd', 'page@1', 'page@2', 'other']), undefined)
-    : round ? [['save_page', { ref: 'page@1' }], ['save_page', { ref: 'page@2' }], ['save_page', { ref: 'other' }]] : ['a', 'b', 'c', 'd'].map(ref => ['open_learning', { ref }]));
+    ? (expect(body.messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content).data.refs ?? JSON.parse(m.content).data.ref)).toEqual(['a', 'b', 'c', 'd', 'page@1', 'page@2', 'other']), undefined)
+    : round ? [['save_page', { ref: 'page@1' }], ['save_page', { ref: 'page@2' }], ['save_page', { ref: 'other' }]] : ['a', 'b', 'c', 'd'].map(ref => ['open_learning', { refs: ref }]));
   await turn(host);
   expect([peakReads, peakWrites]).toEqual([4, 2]);
 
@@ -165,7 +165,7 @@ it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a 
       expect.soft(chartHandle).toMatch(/^@calc_/);
       if (typeof chartHandle !== 'string') return undefined;
       handle = chartHandle;
-      return [['save_page', { ref: 'page', patch: [{ op: 'insert_after', target: 'intro', artifact: handle }] }]];
+      return [['save_page', { ref: 'page', expected_rev: 1, insert_artifacts: [handle], patch: [{ op: 'insert_after', target: 'intro' }] }]];
     }
     if (round === 2) return [['read_context', { intent: 'radar' }]];
     const res = JSON.parse(body.messages.at(-1)!.content);
@@ -243,7 +243,7 @@ it('injects school-copilot natural-intent guidance and supports manage_activity 
   expect(toolCallSummary('manage_activity', { action: 'report_overload', sentence: '发烧缺课两天' })).toBe('发烧缺课两天');
 
   const artifact = {
-    type: 'function',
+    type: 'function' as const,
     function: { name: 'mount_artifact', description: 'mount', parameters: { type: 'object', properties: {} } },
   };
   const discoverableTurn = createLearningTurnAdapter(

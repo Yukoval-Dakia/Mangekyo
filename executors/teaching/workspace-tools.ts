@@ -10,7 +10,7 @@ const text = textSchema, strings = stringListSchema, integer = posIntSchema;
 
 export function toolDef<K extends string>(name: K, description: string, properties: Record<string, unknown>, required: string[] = []) {
   return {
-    type: 'function',
+    type: 'function' as const,
     function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
   };
 }

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isRecord, type AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  createMcpToolSpecs, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
-  type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolSpec,
+  createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
+  type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
   profileFor, providerEndpoint, publicAssistantContent, requestCompletion, TeachingError, verifyTeachingModel, type CompletionUsage,
@@ -407,13 +407,11 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   }));
 
   const specFromDef = (
-    d: { function: { name: string; description: string; parameters: Record<string, unknown> } },
+    d: ToolDefinition,
     extra: Partial<Omit<ToolSpec, 'name' | 'description' | 'parameters' | 'execute'>>,
     execute: ToolSpec['execute'],
-  ): ToolSpec => ({
-    name: d.function.name, description: d.function.description, parameters: d.function.parameters,
-    access: 'serial', journaled: false, validateArgs: false, label: toolDisplayLabel(d.function.name),
-    ...extra, execute,
+  ): ToolSpec => defineToolSpec(d, {
+    access: 'serial', journaled: false, label: toolDisplayLabel(d.function.name), ...extra, execute,
   });
   const handoutSpec: ToolSpec[] = cfg.editHandoutBlocks
     ? [

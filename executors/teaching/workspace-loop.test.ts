@@ -5,7 +5,7 @@ import {deps, mockChat, toolCall} from './test/chat.ts';
 it.each(['continue', 'stop', 'empty'])('passes the tool error back and honors the next model decision: %s', async decision => {
   const continues = decision === 'continue';
   const errors = ['保存方法笔记请给出 title 和 content。', '请在 content 填写正文。'];
-  const args = [{kind:'note',title:'方法'}, {title:'方法'}, {title:'方法',content:'先画时间线。'}];
+  const args = [{title:'方法'}, {title:'方法',content:''}, {title:'方法',content:'先画时间线。'}];
   const final = decision === 'empty' ? '' : continues ? '方法笔记已保存。' : '笔记未保存。';
   const calls = continues ? args.length : 1;
   const send = mockChat(({messages, tools}, index) => {

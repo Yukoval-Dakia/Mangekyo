@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isLocalServiceHost } from '@mangekyo/executor-connectors/http';
 import {
-  checkProviderOutcome, invokeWatchedCompletion, profileFor, providerEndpoint, providerIdentifier,
-  providerProtocol, requestCompletion, resolveModelMaxOutputTokens, TeachingError,
-  type Completion, type CompletionTransport, type CompletionUsage, type ProviderHooks, type TeachingProvider,
+  checkProviderOutcome, profileFor, providerEndpoint, providerIdentifier,
+  providerProtocol, TeachingError,
+  type CompletionTransport, type CompletionUsage, type TeachingProvider,
 } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { AgentError, cleanText, runStructuredSkill, safeSlice, type AgentUsage, type EffectLedgerPort, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import {
+  AgentError, assembleCompletionRequest, cleanText, runStructuredSkill, runTextCompletion, safeSlice,
+  type AgentUsage, type EffectLedgerPort, type StructuredSkillSpec,
+} from '@mangekyo/executor-agent-platform';
 import type { TeachingDependencies } from './index.ts';
 
 export type BackgroundLlmProvider = TeachingProvider | ProviderSettings;
@@ -131,23 +134,24 @@ export async function invokeBackgroundCompletion(
 ) {
   const { provider, endpoint, profile, reasoningEffort } = resolveBackgroundProvider(rawProvider);
   const explicitCap = positiveInt(options.maxTokens);
-  const maxTokens = resolveModelMaxOutputTokens(provider, { ...(explicitCap !== undefined ? { explicitCap } : {}), messages });
   const timeoutMs = positiveFinite(options.timeoutMs);
   const clientRequestId = options.requestId?.replace(/[^\x21-\x7e]/g, '').slice(0, 512) || `${options.requestPrefix}-${randomUUID()}`;
-  const body = JSON.stringify({
-    model: profile.model, max_tokens: maxTokens, stream: true, stream_options: { include_usage: true },
-    ...(reasoningEffort !== 'default' ? { reasoning_effort: reasoningEffort } : {}), messages,
+  const body = assembleCompletionRequest({
+    provider, messages,
+    ...(explicitCap !== undefined ? { explicitMaxTokens: explicitCap } : {}),
+    ...(reasoningEffort !== 'default' ? { reasoningEffort } : {}),
   });
-  const hooks: ProviderHooks = { ...(timeoutMs !== undefined ? { ttftMs: timeoutMs, idleMs: timeoutMs } : {}) };
-  const result = options.transport
-    ? await invokeWatchedCompletion(endpoint, body, provider, clientRequestId, hooks, options.transport, options.signal, '后台模型')
-    : await requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, options.signal);
+  const result = await runTextCompletion({
+    provider, endpoint, body, requestId: clientRequestId, subject: '后台模型',
+    ...(timeoutMs !== undefined ? { hooks: { ttftMs: timeoutMs, idleMs: timeoutMs } } : {}),
+    ...(options.transport ? { transport: options.transport } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   checkProviderOutcome(result);
-  const completion = result as Completion;
-  const content = 'content' in completion && typeof completion.content === 'string' ? completion.content.trim() : '';
+  const content = result.content.trim();
   if (!content) throw new TeachingError('provider_response', '后台模型未返回有效文本内容。');
-  const reportedModel = providerIdentifier(completion.model, provider.apiKey);
-  const u = completion.usage;
+  const reportedModel = providerIdentifier(result.model, provider.apiKey);
+  const u = result.usage;
   return {
     content, model: profile.model,
     ...(reportedModel ? { reportedModel } : {}),
