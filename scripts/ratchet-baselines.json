@@ -71,7 +71,7 @@
     "runtimeHostLayerViolations": 8,
     "moduleRootSubpathExports": 0,
     "moduleRootFiles": {
-      "activity": 55,
+      "activity": 0,
       "capture": 16,
       "companion": 0,
       "content": 12,
@@ -80,7 +80,7 @@
     },
     "webRawFetchCalls": 0,
     "hostDeepInternalImports": {
-      "modules": 327,
+      "modules": 125,
       "executors": 0,
       "kernel": 148
     }
