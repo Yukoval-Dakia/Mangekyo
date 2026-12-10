@@ -111,12 +111,11 @@ export function projectExamDayDecay(
       const denom = -Math.log(threshold / rNow);
       if (deltaDays > 0 && denom > 0) stabilityDays = deltaDays / denom;
     }
-    stabilityDays ??= node.status === 'steady' ? 21 : node.status === 'fading' ? 7 : 3;
-    const projected = daysToTarget === 0
-      ? roundTo(rNow, 4)
-      : roundTo(clamp(rNow * Math.exp(-daysToTarget / Math.max(0.25, stabilityDays)), 0, 1), 4);
-    const projectedStatus: GraphMasteryStatus = projected >= 0.8 ? 'steady' : projected >= 0.55 ? 'fading' : 'fragile';
-    const willCrossBeforeTarget = crossingMs !== null ? crossingMs <= targetMs : projected < threshold;
+    const projected = stabilityDays === null ? null
+      : daysToTarget === 0 ? roundTo(rNow, 4)
+        : roundTo(clamp(rNow * Math.exp(-daysToTarget / Math.max(0.25, stabilityDays)), 0, 1), 4);
+    const projectedStatus: GraphMasteryStatus = projected === null ? 'unknown' : projected >= 0.8 ? 'steady' : projected >= 0.55 ? 'fading' : 'fragile';
+    const willCrossBeforeTarget = projected !== null && (crossingMs !== null ? crossingMs <= targetMs : projected < threshold);
     if (willCrossBeforeTarget && !strategicBlank) crossingBeforeTargetCount += 1;
     return { ...base, currentRetrievability: roundTo(rNow, 4), projectedRetrievability: projected, projectedStatus, willCrossBeforeTarget };
   });

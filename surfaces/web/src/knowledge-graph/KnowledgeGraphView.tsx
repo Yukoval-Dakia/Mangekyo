@@ -205,8 +205,8 @@ export function KnowledgeGraphView(props: KnowledgeGraphViewProps) {
   const crossingCount = useMemo(
     () => nodes.filter(n => {
       if (dimmedIds.has(n.id) || n.mastery.retrievability === null) return false;
-      const s = extras.meta.get(n.id)?.stabilityDays ?? (n.mastery.status === 'steady' ? 21 : n.mastery.status === 'fading' ? 7 : 3);
-      return n.mastery.retrievability * Math.exp(-dayOffset / s) < 0.7;
+      const s = extras.meta.get(n.id)?.stabilityDays;
+      return s != null && n.mastery.retrievability * Math.exp(-dayOffset / s) < 0.7;
     }).length,
     [dayOffset, dimmedIds, extras.meta, nodes],
   );

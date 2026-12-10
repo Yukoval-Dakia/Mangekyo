@@ -284,4 +284,76 @@ describe('readMemoryOverview glass-box pass-through', () => {
     expect(result.fireEdges).toEqual([]);
     expect(result.quietMasteryMirror).toEqual({ status: 'no_eligible_pair', reason: 'missing_witness' });
   });
+
+  it('MAN-171 reports honest null projection when cognition@6.1 gives neither stabilityDays nor crossingAt', async () => {
+    const cBare = factId(stableId('mo', 'c-bare'));
+    const qBare = factId(stableId('mo', 'q-bare'));
+    const paperBare = factId(stableId('mo', 'paper-bare'));
+    const attBare = factId(stableId('mo', 'att-bare'));
+    const asOf = '2026-11-20T08:00:00.000Z';
+    const use = (id: FactId) => ({ id, rev: 1, accessEpoch: '0' });
+    const facts: SeedFact[] = [
+      { id: cBare, type: 'content.asset', data: { kind: 'concept', canonicalName: '无真值概念', aliases: [], merged_into: null } },
+      {
+        id: factId(stableId('mo', 'e-bare')),
+        type: 'content.knowledgeEdge',
+        data: {
+          kind: 'targets_concept', scope: 'calculus',
+          from: { kind: 'question', sourceUse: use(qBare) },
+          to: { kind: 'concept', sourceUse: use(cBare) },
+          sourceUses: [use(qBare), use(cBare)],
+        },
+      },
+      {
+        id: attBare,
+        type: 'activity.workbookAttempt',
+        data: {
+          paperId: paperBare, requestId: 'req-bare-1', submittedAt: '2026-11-18T09:00:00.000Z', gradingVersion: 'workbook-v1',
+          paper: {
+            title: '无真值初测', materialId: null, savedAt: '2026-11-18T08:00:00.000Z',
+            questions: [{ id: 'i1', kind: 'numeric', prompt: '求 x^2 的导数', answer: 2, tolerance: 0, unit: null, explanation: null, sourceQuestionRef: { id: qBare, rev: 1 } }],
+          },
+          answers: { i1: 2 },
+          feedback: [{ questionId: 'i1', result: 'correct', answer: 2, expected: { kind: 'numeric', value: 2, tolerance: 0, unit: null }, explanation: null }],
+        },
+      },
+    ];
+    const learner = learnerId(stableId('test-learner', 'overview'));
+    const derivations: SeedDerivation[] = [{
+      id: stableId('mo', 'fc-bare'), slot_type: 'predict.forecast', slot_key: stableId('mo', 'k-bare'),
+      deriver: 'learner/retention-forecast@1', effective_tick: '25',
+      manifest: {
+        version: 1, learner, purpose: 'teaching', gatherTick: '20',
+        inputs: [{ kind: 'fact', id: attBare, rev: 1, accessEpoch: '0', mode: 'following' }],
+      },
+      value: {
+        kind: 'value',
+        value: {
+          method: { id: 'cognition', version: '6.1' },
+          estimate: {
+            kind: 'probabilistic', probability: 0.86, interval: [0.76, 0.93], uncertainty: 0.12, effectiveEvidence: 3,
+            bucket: { kcId: cBare, representation: 'symbolic', context: 'practice', method: 'direct' }, basis: null,
+          },
+          input: {
+            target: { activity: 'frozen-workbook-item', paper: { id: paperBare, rev: 1 }, itemId: 'i1', condition: 'same-item', gradingVersion: 'workbook-v1', dimensions: { kcId: cBare } },
+            window: { requestedAt: '2026-11-18T09:05:00.000Z', through: '2026-11-25T09:05:00.000Z' },
+            observedThrough: '20', observations: [],
+          },
+        },
+      },
+    }];
+
+    const env = createFakeOverviewDb({ facts, derivations });
+    const result = await readMemoryOverview(env.tx, asOf, {
+      readStorage: env.readStorage, readTeaching: env.readTeaching, check: env.check,
+      calibration: { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: [] },
+    });
+
+    const profile = result.conceptProfiles.find(p => p.conceptId === cBare);
+    expect(profile).toMatchObject({ stabilityDays: null, crossingAt: null, examProjectedRetrievability: null });
+    expect(result.stabilityDays).toEqual({});
+    const decayNode = result.examDecay.nodes.find(n => n.id === cBare);
+    expect(decayNode).toMatchObject({ projectedRetrievability: null, projectedStatus: 'unknown', willCrossBeforeTarget: false });
+    expect(result.examDecay.crossingBeforeTargetCount).toBe(0);
+  });
 });

@@ -26,7 +26,7 @@ export type ConceptAttemptEvidence = {
 
 export type ConceptForecastSignal = {
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
-  readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
+  readonly probability: number; readonly crossingAt?: string; readonly stabilityDays?: number; readonly basisRefs: readonly ConceptMasteryBasisRef[];
 };
 
 export type BatchConceptMasteryInput = {
@@ -192,7 +192,7 @@ export function projectCalibrationSummary(reconciliations: readonly CalibrationI
 export function extractConceptForecastSignals(
   forecasts: readonly {
     readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
-    readonly crossingAt?: string; readonly kcId?: string;
+    readonly crossingAt?: string; readonly stabilityDays?: number; readonly kcId?: string;
     readonly paperQuestionIds: readonly string[]; readonly basisRefs: readonly ConceptMasteryBasisRef[];
   }[],
   conceptIdSet: ReadonlySet<string>,
@@ -206,7 +206,8 @@ export function extractConceptForecastSignals(
     for (const conceptId of targets) {
       signals.push({
         conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
-        probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
+        probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}),
+        ...(typeof row.stabilityDays === 'number' ? { stabilityDays: row.stabilityDays } : {}), basisRefs: row.basisRefs,
       });
     }
   }

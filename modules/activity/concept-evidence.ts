@@ -318,7 +318,7 @@ export async function countPaperConceptQuestions(
 export function mapConceptForecastInputs(
   forecasts: readonly {
     readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
-    readonly crossingAt?: string; readonly kcId?: string; readonly paperId: FactId;
+    readonly crossingAt?: string; readonly stabilityDays?: number; readonly kcId?: string; readonly paperId: FactId;
     readonly itemId: string; readonly facts: readonly { readonly fact: FactSnapshot }[];
   }[],
   links: readonly QuestionConceptLink[],
@@ -332,7 +332,9 @@ export function mapConceptForecastInputs(
       const question = paperFact ? workbookPaper(paperFact.value).questions.find(q => q.id === entry.itemId) : undefined;
       return {
         effectiveTick: entry.effectiveTick, observedThrough: entry.observedThrough, probability: entry.probability,
-        ...(entry.crossingAt ? { crossingAt: entry.crossingAt } : {}), ...(entry.kcId ? { kcId: entry.kcId } : {}),
+        ...(entry.crossingAt ? { crossingAt: entry.crossingAt } : {}),
+        ...(typeof entry.stabilityDays === 'number' ? { stabilityDays: entry.stabilityDays } : {}),
+        ...(entry.kcId ? { kcId: entry.kcId } : {}),
         paperQuestionIds: question?.sourceQuestionRef ? [`${question.sourceQuestionRef.id}:${question.sourceQuestionRef.rev}`] : [],
         basisRefs: entry.facts.map(({ fact }) => factRefMeta(fact)),
       };

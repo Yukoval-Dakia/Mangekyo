@@ -504,16 +504,14 @@ export function openTransparency(
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
         const crossing = new Map<FactId, string>();
-        for (const sig of conceptForecastSignals(
-          retention.forecasts,
-          graph.questionConceptLinks,
-          graph.nodes.map(n => n.id),
-        )) {
+        const stability = new Map<FactId, number>();
+        for (const sig of conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, graph.nodes.map(n => n.id))) {
           if (sig.crossingAt && (!crossing.has(sig.conceptId) || sig.crossingAt < crossing.get(sig.conceptId)!))
             crossing.set(sig.conceptId, sig.crossingAt);
+          if (sig.stabilityDays !== undefined && sig.stabilityDays > 0) stability.set(sig.conceptId, sig.stabilityDays);
         }
         const dimmedNodes = applyStrategicBlankDimming(
-          base.nodes.map(n => ({ ...n, crossingAt: crossing.get(n.id) ?? null, stabilityDays: null as number | null })),
+          base.nodes.map(n => ({ ...n, crossingAt: crossing.get(n.id) ?? null, stabilityDays: stability.get(n.id) ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
         );
         const targetExam = await readExamForecastTarget(tx, microDrillDayFor(asOf));

@@ -38,4 +38,35 @@ describe('MAN-11 plan: preserved passthrough, FIRe encompasses, motif hub & exam
     const dimmed = applyStrategicBlankDimming([{ id: 'n3' }, { id: 'n1' }], [{ scopeId: 'n3', tier: 'capped' }]);
     expect(dimmed).toMatchObject([{ visualRole: 'strategic_blank', dimmed: true, strategicLabel: '战略留白' }, { visualRole: 'active', dimmed: false }]);
   });
+  it('MAN-171 refuses to invent stabilityDays: missing真值 yields honest null projection, never 21/7/3 pseudo-precision', () => {
+    const honest = projectExamDayDecay(
+      [
+        { id: 'steady', title: '已稳但无真值', status: 'steady', retrievability: 0.9 },
+        { id: 'fading', title: '回落但无真值', status: 'fading', retrievability: 0.75 },
+        { id: 'fragile', title: '薄弱但无真值', status: 'fragile', retrievability: 0.5 },
+      ],
+      '2026-12-15T00:00:00Z', '2026-12-05T00:00:00Z',
+    );
+    expect(honest.nodes.map(n => [n.id, n.projectedRetrievability, n.projectedStatus, n.willCrossBeforeTarget])).toEqual([
+      ['steady', null, 'unknown', false], ['fading', null, 'unknown', false], ['fragile', null, 'unknown', false],
+    ]);
+    expect([honest.crossingBeforeTargetCount, honest.alertTone]).toEqual([0, 'calm']);
+  });
+  it('MAN-171 keeps the honest crossingAt back-derivation and explicit stabilityDays passthrough untouched', () => {
+    const derived = projectExamDayDecay(
+      [{ id: 'n1', title: '导数', status: 'steady', retrievability: 0.9, crossingAt: '2026-12-10T00:00:00Z' }],
+      '2026-12-15T00:00:00Z', '2026-12-05T00:00:00Z',
+    );
+    expect([derived.nodes[0]?.projectedRetrievability, derived.nodes[0]?.projectedStatus]).toEqual([0.5, 'fragile']);
+    const explicit = projectExamDayDecay(
+      [{ id: 'n1', title: '导数', status: 'steady', retrievability: 0.9, crossingAt: '2026-12-10T00:00:00Z', stabilityDays: 40 }],
+      '2026-12-15T00:00:00Z', '2026-12-05T00:00:00Z',
+    );
+    expect([explicit.nodes[0]?.projectedRetrievability, explicit.nodes[0]?.projectedStatus]).toEqual([0.75, 'fading']);
+    const subThreshold = projectExamDayDecay(
+      [{ id: 'n1', title: '导数', status: 'steady', retrievability: 0.6, crossingAt: '2026-12-10T00:00:00Z' }],
+      '2026-12-15T00:00:00Z', '2026-12-05T00:00:00Z',
+    );
+    expect(subThreshold.nodes[0]?.projectedRetrievability).toBeNull();
+  });
 });

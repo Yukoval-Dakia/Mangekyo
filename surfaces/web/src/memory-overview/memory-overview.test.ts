@@ -248,6 +248,33 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(calls[5]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'feel_solid_verify', conceptId: cid } });
   });
 
+  it('MAN-171: renders no exam percentage at all when stabilityDays and crossingAt are both unknown', () => {
+    const overview: MemoryOverviewResponse = normalizeOverview({
+      ...SAMPLE_OVERVIEW_RAW,
+      conceptProfiles: SAMPLE_OVERVIEW_RAW.conceptProfiles.map(p =>
+        p.conceptId === '01J00000000000000000000001'
+          ? { ...p, stabilityDays: null, crossingAt: null, examProjectedRetrievability: null, examWillCrossBeforeTarget: false }
+          : p,
+      ),
+      stabilityDays: {},
+      examDecay: {
+        ...SAMPLE_OVERVIEW_RAW.examDecay,
+        alertTone: 'calm', crossingBeforeTargetCount: 0,
+        nodes: SAMPLE_OVERVIEW_RAW.examDecay.nodes.map(n =>
+          n.id === '01J00000000000000000000001'
+            ? { ...n, projectedRetrievability: null, projectedStatus: 'unknown', crossingAt: null, willCrossBeforeTarget: false }
+            : n,
+        ),
+      },
+    });
+    const html = renderToStaticMarkup(
+      createElement(MemoryOverviewPanel, { initialOverview: overview, initialComparisons: null }),
+    );
+    expect(html).not.toContain('考前预计回落至');
+    expect(html).not.toContain('考前预计保持');
+    expect(html).not.toContain('记忆稳态约');
+  });
+
   it('MAN-130: uses updated 目标与教研团 label and keeps closed StatusDrawer hidden & non-focusable', () => {
     const overview: MemoryOverviewResponse = normalizeOverview({
       ...SAMPLE_OVERVIEW_RAW,

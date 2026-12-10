@@ -112,7 +112,7 @@ export function extractProbabilisticForecastInputs<TFact, TTick extends string =
   entries: readonly {
     readonly view: { readonly kind: string; readonly effectiveTick?: TTick };
     readonly forecast: {
-      readonly estimate: { readonly kind: string; readonly probability?: number; readonly crossingAt?: string; readonly bucket?: { readonly kcId?: string } };
+      readonly estimate: { readonly kind: string; readonly probability?: number; readonly crossingAt?: string; readonly stabilityDays?: number; readonly bucket?: { readonly kcId?: string } };
       readonly input: { readonly observedThrough: TTick; readonly target: { readonly paper: { readonly id: TPaper }; readonly itemId: string } };
     };
     readonly facts: TFact;
@@ -122,6 +122,7 @@ export function extractProbabilisticForecastInputs<TFact, TTick extends string =
     view.kind === 'forecast' && forecast.estimate.kind === 'probabilistic' ? [{
       effectiveTick: view.effectiveTick!, observedThrough: forecast.input.observedThrough, probability: forecast.estimate.probability!,
       ...(forecast.estimate.crossingAt ? { crossingAt: forecast.estimate.crossingAt } : {}),
+      ...(typeof forecast.estimate.stabilityDays === 'number' ? { stabilityDays: forecast.estimate.stabilityDays } : {}),
       ...(forecast.estimate.bucket?.kcId ? { kcId: forecast.estimate.bucket.kcId } : {}),
       paperId: forecast.input.target.paper.id, itemId: forecast.input.target.itemId, facts,
     }] : []);
