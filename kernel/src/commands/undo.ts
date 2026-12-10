@@ -1,13 +1,13 @@
 import { queryOne, queryRows } from '../db/insert.ts';
 import { lockLearner } from '../db/learner.ts';
 import type { Db } from '../db/types.ts';
-import { commandId, learnerId, type CommandId, type FactId, type LearnerId } from '../declarations/ids.ts';
+import { commandId, learnerId, type CommandId, type FactId, type LearnerId, type Revision } from '../declarations/ids.ts';
 import { stableId } from '../declarations/random.ts';
 import type { CommandReceipt, Json, JsonObject } from '../declarations/types.ts';
 import { assertDeletionWatermark, assertUnburned } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
 import type { Actor, CommandHooks, FactChange } from './contracts.ts';
-import { appendDirectFactRevision } from './writes.ts';
+import { applyFactWrites } from './writes.ts';
 
 export const UNDO_COMMAND_TYPE = 'kernel.undoCommand';
 export type UndoCommandInput = Readonly<{
@@ -102,13 +102,16 @@ export async function undoCommand(db: Db, input: UndoCommandInput): Promise<Undo
     });
     return tx.withLearnerWrite(async tick => {
       const changes: FactChange[] = [];
+      const target = (type: string) => ({ type, schema: { parse: (value: unknown) => value } });
       for (const plan of plans) {
-        const rev = await appendDirectFactRevision(tx, tick, {
-          id: plan.id, expectedRev: plan.expectedRev, kind: plan.kind, data: plan.data,
-          purpose: plan.purpose, sticky: plan.sticky, commandId: undoId, author: input.actor,
-        });
-        if (rev === null) throw new Error(`Fact revision conflict: ${plan.id}`);
-        changes.push({ ref: { learner, id: plan.id, rev }, factType: plan.factType, kind: plan.changeKind });
+        const write = plan.kind === 'retraction'
+          ? { kind: 'retract' as const, id: plan.id, expectedRev: plan.expectedRev as Revision }
+          : { kind: 'restore' as const, id: plan.id, expectedRev: plan.expectedRev as Revision, data: plan.data, purpose: plan.purpose, sticky: plan.sticky };
+        const [change] = await applyFactWrites(tx, tick, [write], {
+          actor: input.actor, purpose: plan.purpose[0] ?? 'storage', commandId: undoId,
+        }, target);
+        if (!change) throw new Error(`Fact revision conflict: ${plan.id}`);
+        changes.push({ ...change, kind: plan.changeKind });
       }
       const receipt: CommandReceipt = {
         commandId: undoId, state: 'done', wrote: changes.map(c => c.ref), proposals: [],

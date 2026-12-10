@@ -96,6 +96,12 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
       );
       expect(afterVision.ref.rev).toBe(2);
       expect(sourceEnvelope(afterVision.value).paperProcess?.[0]?.state).toBe('ready');
+      const revisionCommand = (await db.query<{ type: string }>(
+        `SELECT c.type FROM fact_revs r JOIN commands c ON (c.learner_id,c.id)=(r.learner_id,r.command_id)
+         WHERE r.learner_id=$1 AND r.fact_id=$2 AND r.rev=2`,
+        [studioLearner, sourceId],
+      )).rows[0];
+      expect(revisionCommand?.type).toBe('capture.appendPaperRevision');
 
       const review = await papers.review({ issuanceId, runId: receipt.runId });
       expect(review.pages).toMatchObject([{ state: 'ready' }]);

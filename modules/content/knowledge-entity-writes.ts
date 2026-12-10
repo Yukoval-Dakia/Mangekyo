@@ -9,7 +9,7 @@ import { choice, compact, fields, hasPurpose, list, pageId, record, revision, te
 
 export function parseCreateKnowledgeEntity(input: unknown) {
   const value = record(input);
-  fields(value, 'id', 'entity', 'purpose', 'resolution', 'summary');
+  fields(value, 'id', 'entity', 'purpose', 'resolution', 'summary', 'restore', 'assetExists', 'nameSticky');
   const entity = parseKnowledgeEntity(value.entity);
   if (entity.merged_into !== null) throw new Error('请通过合并命令建立实体重定向。');
   const purpose = choice(value.purpose ?? 'storage', ['storage', 'teaching'] as const, '规范实体用途');
@@ -21,15 +21,20 @@ export function parseCreateKnowledgeEntity(input: unknown) {
   if (candidates.length > 32 || !sources.length || sources.length > 32) throw new Error('规范实体需要已打开的来源和有界的候选集合。');
   const summary = value.summary == null ? undefined : text(value.summary, '概念摘要', true).trim();
   if (summary && summary.length > 600) throw new Error('概念摘要超过 600 字。');
-  return { id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'), ...compact({ summary: summary || undefined }) };
+  return {
+    id: pageId(value.id), entity, purpose, candidates, sources, reason: text(resolution.reason, '无匹配依据'),
+    ...compact({ summary: summary || undefined }), restore: value.restore === true,
+    assetExists: value.assetExists === true, nameSticky: value.nameSticky === true,
+  };
 }
 
 export async function createKnowledgeEntity(
-  ctx: CommandContext, { id, entity, purpose, candidates, sources, summary }: ReturnType<typeof parseCreateKnowledgeEntity>,
+  ctx: CommandContext,
+  { id, entity, purpose, candidates, sources, summary, restore, assetExists, nameSticky }: ReturnType<typeof parseCreateKnowledgeEntity>,
 ): Promise<readonly FactWrite[]> {
   const uses = await Promise.all(sources.map(use => readKnowledgeUse(ctx, use)));
   const names = [entity.canonicalName, ...entity.aliases].map(normalizeKnowledgeName);
-  for (const name of names) {
+  if (!restore) for (const name of names) {
     if (await openKnowledgeName(ctx.read, entity.kind, name)) throw new Error('已有同名实体，请使用现有身份。');
   }
   for (const candidate of candidates) {
@@ -52,11 +57,14 @@ export async function createKnowledgeEntity(
   const claims = await Promise.all(names.map(async normalized => ({
     kind: 'create' as const, id: await knowledgeNameId(entity.kind, normalized),
     factType: knowledgeNameType, data: { kind: entity.kind, normalized, entityId: id }, purpose: allowed,
+    ...(restore ? { recreateIfRetracted: true as const } : {}),
+    ...(restore && nameSticky ? { sticky: true as const } : {}),
   })));
   const { canonicalName: title, ...canonical } = entity;
   const basis = uses.map(fact => ({ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }));
   const blocks = summary ? [{ id: 'summary', parentId: null, body: { kind: 'text' as const, text: summary } }] : [];
-  return [{ kind: 'create', id, factType: assetType, data: { ...canonical, title, blocks, basis }, purpose: allowed }, ...claims];
+  const asset = { kind: 'create' as const, id, factType: assetType, data: { ...canonical, title, blocks, basis }, purpose: allowed };
+  return [...(restore && assetExists ? [] : [asset]), ...claims];
 }
 
 export function parseMergeKnowledgeEntity(input: unknown) {

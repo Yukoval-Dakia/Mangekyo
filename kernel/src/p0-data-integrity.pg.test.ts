@@ -6,7 +6,7 @@ import { applyFactWrites } from './commands/writes.ts';
 import { commandId, factId, type Revision, type Tick } from './declarations/ids.ts';
 import type { Json } from './declarations/types.ts';
 import {
-  appendDirectFactRevision, blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, openDurableJobs,
+  blockWorkForSlot, deleteSessionEffects, ensureSlotStateRow, openDurableJobs,
   patchEffectResult, recordCompletedEffect, upsertCompletedEffect,
 } from './host-api.ts';
 import { requestWork } from './work/index.ts';
@@ -585,7 +585,7 @@ suite('P0 data integrity regressions (PG18)', () => {
     }, { postgres: true });
   });
 
-  it('exercises host write primitives (effects, slot_state/work, appendDirectFactRevision) safely on PG18', async () => {
+  it('exercises host write primitives (effects, slot_state/work, restore write) safely on PG18', async () => {
     const [learner] = await loadStudioTestModules('learner');
     await withLearnerDatabase(studioLearner, async db => {
       const targetId = factId(stableId('host-prim', 'pref'));
@@ -610,14 +610,19 @@ suite('P0 data integrity regressions (PG18)', () => {
         const w = (await tx.query<{ state: string }>("SELECT state FROM work WHERE learner_id=$1 AND slot_type='test.slot' AND slot_key='k1'", [studioLearner])).rows[0];
         expect(w?.state).toBe('blocked');
 
-        expect(await appendDirectFactRevision(tx, tick, {
-          id: targetId, expectedRev: 99, kind: 'value', data: { text: 'stale', tags: [], scope: {} },
-          purpose: ['storage'], sticky: true, commandId: commandId(stableId('host-prim', 'cmd-stale')),
-        })).toBeNull();
-        expect(await appendDirectFactRevision(tx, tick, {
-          id: targetId, expectedRev: 1, kind: 'value', data: { text: 'restored', tags: [], scope: {} },
-          purpose: ['storage'], sticky: true, commandId: commandId(stableId('host-prim', 'cmd-2')),
-        })).toBe(2);
+        const writeTarget = (type: string) => learner.facts.get(type);
+        await expect(applyFactWrites(tx, tick, [{
+          kind: 'restore', id: targetId, expectedRev: 99 as Revision, data: { text: 'stale', tags: [], scope: {} },
+          purpose: ['storage'], sticky: true,
+        }], { actor: 'learner', purpose: 'storage', commandId: commandId(stableId('host-prim', 'cmd-stale')) }, writeTarget))
+          .rejects.toThrow('Fact revision conflict');
+        const restored = await applyFactWrites(tx, tick, [{
+          kind: 'restore', id: targetId, expectedRev: 1 as Revision, data: { text: 'restored', tags: [], scope: {} },
+          purpose: ['storage'], sticky: true,
+        }], { actor: 'learner', purpose: 'storage', commandId: commandId(stableId('host-prim', 'cmd-2')) }, writeTarget);
+        expect(restored).toEqual([{
+          ref: { learner: studioLearner, id: targetId, rev: 2 }, factType: 'learner.preference', kind: 'restore',
+        }]);
       }));
     }, { postgres: true });
   });

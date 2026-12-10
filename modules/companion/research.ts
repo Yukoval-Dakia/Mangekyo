@@ -7,6 +7,7 @@ export const researchWorksheetType = 'companion.researchWorksheet';
 export const retentionReviewPermissionType = 'companion.retentionReviewPermission';
 export const allowRetentionReview = 'companion.allowRetentionReview';
 export const configureResearch = 'companion.configureResearch';
+export const restoreResearchSettingsCommand = 'companion.restoreResearchSettings';
 export const publishWorksheet = 'companion.publishWorksheet';
 
 export const researchPaces = ['gentle', 'standard', 'active'] as const;

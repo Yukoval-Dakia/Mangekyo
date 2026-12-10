@@ -3,6 +3,7 @@ import { date, instant, integer, object, oneOf, text } from '../validation.ts';
 
 export class TomorrowWarmupConflict extends Error {}
 export const planRuleType = 'plan.rule';
+export const undoOnboardingCommand = 'plan.undoOnboardingWorkspace';
 export type WarmupOpen = { kind: 'activity' | 'pack'; id: string; rev: number };
 type WarmupLock = { timeZone: string; open: WarmupOpen };
 export type Campaign = 'steady' | 'sprint' | 'recovery';

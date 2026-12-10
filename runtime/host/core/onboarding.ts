@@ -1,19 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import {
-  appendDirectFactRevision, commandId, factId, listFactIds, listFactsStatus, patchEffectResult, readCurrentFactValues,
+  commandId, factId, listFactIds, listFactsStatus, patchEffectResult, readCurrentFactValues,
   readEffectReceipt, readFactRevHistory, readFactsWithRevs, recordCompletedEffect, stableId,
-  type CommandHooks, type Db, type DbTransaction, type DirectFactRevisionSpec, type DurableJobHandler,
-  type FactChange, type FactId, type Json, type ReadTransaction, type Revision, type Tick,
+  type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
+  type FactId, type Json, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
 import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
 import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
-import { configureResearch, researchPurpose } from '../../../modules/companion/research.ts';
+import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '../../../modules/companion/research.ts';
 import { declarePreferenceCommand } from '../../../modules/learner/preference-values.ts';
-import { knowledgeNameId, normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
+import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';
 import { setStudyGoal } from '../../../modules/plan/goal-values.ts';
-import { planRule } from '@mangekyo/module-plan/views/rules';
+import { planRule, undoOnboardingCommand } from '@mangekyo/module-plan/views/rules';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { clientRequest, RequestError } from './endpoint-kit.ts';
 import { parseRequest, purpose, researchSettingsId, studioHost } from './identity.ts';
@@ -79,7 +79,13 @@ export function openOnboarding(
 ) {
   const host = studioHost(db);
   const hooks = options.hooks ?? createStudioCommandHooks();
-  const send = host.boundHandler([modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])], hooks);
+  const moduleList = [modules.plan, modules.content, modules.companion, ...(modules.learner ? [modules.learner] : [])];
+  const send = host.boundHandler(moduleList, hooks);
+  const onboardingUndoFacts = [
+    'content.asset', 'content.knowledgeName', 'content.knowledgeEdge', 'content.disciplineContext',
+    'content.questionMetaDraft', 'content.questionState', 'learner.preference', 'companion.researchSettings',
+  ];
+  const onboardingUndoWrites = { [undoOnboardingCommand]: { retract: onboardingUndoFacts, restore: onboardingUndoFacts } };
   const loadProvider = options.loadProvider ?? (() => loadSettings('onboarding'));
   const now = options.now ?? (() => new Date());
   const authorize =
@@ -102,22 +108,6 @@ export function openOnboarding(
     if (input.mode !== 'offline_manual' && !hasConfiguredModel(provider))
       throw new RequestError(503, '尚未配置可用的 AI 模型，请先前往设置配置模型或使用离线手动配置。', 'model_unavailable');
     return { input, provider, requestId: raw.requestId === undefined ? `onboard-${randomUUID()}` : clientRequest(raw.requestId) };
-  };
-
-  const restoreWithHook = async (
-    tx: DbTransaction,
-    tick: Tick,
-    write: DirectFactRevisionSpec,
-    factType: string,
-    extra: readonly FactChange[] = [],
-  ) => {
-    const nextRev = await appendDirectFactRevision(tx, tick, write);
-    if (nextRev === null) throw new Error('Fact update conflict');
-    await hooks.onFactsChanged(tx, tick, [
-      ...extra,
-      { ref: { learner: tx.learner, id: write.id, rev: nextRev }, factType, kind: 'correct' },
-    ]);
-    return nextRev;
   };
 
   return {
@@ -302,44 +292,29 @@ export function openOnboarding(
           const src = discs.get(c.subject) ?? discs.values().next().value!;
           if (lookup.kind === 'retracted') {
             const summary = (c.summary || c.subject).trim();
-            const restored = await host.lockedTx(tx =>
-              tx.withLearnerWrite(async tick => {
-                const [existing] = await listFactsStatus(tx, [id]);
-                if (existing) return { rev: existing.currentRev as Revision, epoch: existing.accessEpoch, namePriorRev: lookup.nameRev };
-                const nameRow = await readFactState(tx, nameId);
-                if (!nameRow || nameRow.retracted_rev === null) return null;
-                const allowedPurpose = ['storage', 'teaching'];
-                const cmdId = commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`));
-                await tx.insert('facts', {
-                  learner_id: tx.learner, id, type: 'content.asset', current_rev: 1, access_epoch: 0,
-                  purpose: allowedPurpose, sticky: false, retracted_rev: null, created_tick: tick, changed_tick: tick,
-                });
-                await tx.insert('fact_revs', {
-                  learner_id: tx.learner, fact_id: id, rev: 1, purpose: allowedPurpose, sticky: false,
-                  source_derivation_id: null, kind: 'value', author: 'learner', command_id: cmdId, tick, corrects_rev: null,
-                  data: JSON.stringify({
-                    kind: 'concept', title: c.title, aliases: [], merged_into: null,
-                    blocks: summary ? [{ id: 'summary', parentId: null, body: { kind: 'text', text: summary } }] : [],
-                    basis: [{ id: src.id, rev: src.rev, epoch: src.accessEpoch, type: 'content.asset' }],
-                  }),
-                });
-                await restoreWithHook(
-                  tx, tick,
-                  {
-                    id: nameId, expectedRev: nameRow.current_rev, kind: 'value',
-                    data: { kind: 'concept', normalized: normalizeKnowledgeName(c.title), entityId: id },
-                    purpose: allowedPurpose, sticky: nameRow.sticky, commandId: cmdId,
-                  },
-                  'content.knowledgeName',
-                  [{ ref: { learner: tx.learner, id, rev: 1 as Revision }, factType: 'content.asset', kind: 'create' }],
-                );
-                return { rev: 1 as Revision, epoch: '0', namePriorRev: nameRow.current_rev };
-              }),
-            );
+            const restored = await host.lockedTx(async tx => {
+              const [existing] = await listFactsStatus(tx, [id]);
+              const nameRow = await readFactState(tx, nameId);
+              if (!nameRow || nameRow.retracted_rev === null) return null;
+              const handle = host.commandHandler([modules.content], hooks, tx);
+              const receipt = await host.runCommand(handle, {
+                purpose, type: 'content.createKnowledgeEntity',
+                id: commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`)),
+                input: {
+                  id, purpose, summary, entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
+                  resolution: { decision: 'no-match', reason: '冷启动恢复', candidates: [], sourceUses: [src] },
+                  restore: true, assetExists: Boolean(existing), nameSticky: nameRow.sticky,
+                },
+              });
+              return receipt.state === 'done' ? { existing, receipt, namePriorRev: nameRow.current_rev } : null;
+            });
             if (restored) {
               track({ factId: id, type: 'content.knowledgeEntity', priorRev: 0 });
               track({ factId: nameId, type: 'content.knowledgeName', priorRev: restored.namePriorRev, priorRetracted: true });
-              concepts.set(c.key, { id, rev: restored.rev, accessEpoch: restored.epoch });
+              const created = restored.receipt.wrote.find(entry => entry.id === id);
+              concepts.set(c.key, restored.existing
+                ? { id, rev: restored.existing.currentRev as Revision, accessEpoch: restored.existing.accessEpoch }
+                : use(id, created?.rev));
             }
             continue;
           }
@@ -436,31 +411,20 @@ export function openOnboarding(
             researchPurpose,
           ).catch(() => {});
         } else if (researchStatus.retractedRev !== null) {
-          const priorRev = await host.lockedTx(tx =>
-            tx.withLearnerWrite(async tick => {
-              const cur = await readFactState(tx, researchSettingsId);
-              if (!cur || cur.retracted_rev === null) return null;
-              const data: Json =
-                cur.rev_data && typeof cur.rev_data === 'object' && !Array.isArray(cur.rev_data)
-                  ? { ...(cur.rev_data as Record<string, Json>), enabled: true }
-                  : { enabled: true, coordinatorRef: randomUUID() };
-              await restoreWithHook(
-                tx,
-                tick,
-                {
-                  id: researchSettingsId,
-                  expectedRev: cur.current_rev,
-                  kind: 'value',
-                  data,
-                  purpose: cur.rev_purpose?.length ? cur.rev_purpose : cur.purpose.length ? cur.purpose : [researchPurpose],
-                  sticky: cur.rev_sticky ?? cur.sticky,
-                  commandId: commandId(stableId('ob-restore-research', requestId)),
-                },
-                'companion.researchSettings',
-              );
-              return cur.current_rev;
-            }),
-          );
+          const priorRev = await host.lockedTx(async tx => {
+            const cur = await readFactState(tx, researchSettingsId);
+            if (!cur || cur.retracted_rev === null) return null;
+            const data: Json =
+              cur.rev_data && typeof cur.rev_data === 'object' && !Array.isArray(cur.rev_data)
+                ? { ...(cur.rev_data as Record<string, Json>), enabled: true }
+                : { enabled: true, coordinatorRef: randomUUID() };
+            const handle = host.commandHandler([modules.companion], hooks, tx);
+            await host.runCommand(handle, {
+              purpose: researchPurpose, type: restoreResearchSettingsCommand,
+              id: commandId(stableId('ob-restore-research', requestId)), input: { id: researchSettingsId, data },
+            });
+            return cur.current_rev;
+          });
           if (priorRev !== null) track({ factId: researchSettingsId, type: 'companion.researchSettings', priorRev, priorRetracted: true });
         }
         await reportStage('authorizing_model', '正在同步模型授权并准备首日计划');
@@ -506,41 +470,37 @@ export function openOnboarding(
       const undoToken = typeof raw.undoToken === 'string' ? raw.undoToken.trim() : '';
       if (!undoToken) throw new RequestError(400, '缺少撤回凭据。');
       const ownerId = `onboarding:${undoToken}`;
-      return host.lockedTx(tx =>
-        tx.withLearnerWrite(async tick => {
-          const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo', label: 'onboarding-undo' });
-          const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
-          if (!result) throw new RequestError(404, '未找到可撤回的初始化记录。');
-          if (result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
-          if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs))
-            throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
-          const undoCmdId = commandId(stableId('ob-undo', undoToken));
-          const changes: FactChange[] = [];
-          for (const item of [...result.manifest].reverse()) {
-            const retract = item.priorRev === 0 || item.priorRetracted;
-            const current = await readFactState(tx, item.factId, retract ? undefined : item.priorRev);
-            if (!current) continue;
-            const targetId = factId(item.factId);
-            const spec = retract
-              ? current.retracted_rev === null
-                ? { kind: 'retraction' as const, data: null as Json, purpose: current.purpose, sticky: current.sticky, changeKind: 'retract' as const }
-                : null
-              : current.rev_purpose !== null && current.rev_sticky !== null
-                ? { kind: 'value' as const, data: current.rev_data as Json, purpose: current.rev_purpose, sticky: current.rev_sticky, changeKind: 'correct' as const }
-                : null;
-            if (!spec) continue;
-            const nextRev = await appendDirectFactRevision(tx, tick, {
-              id: targetId, expectedRev: current.current_rev, kind: spec.kind, data: spec.data,
-              purpose: spec.purpose, sticky: spec.sticky, commandId: undoCmdId,
+      return host.lockedTx(async tx => {
+        const row = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo', label: 'onboarding-undo' });
+        const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
+        if (!result) throw new RequestError(404, '未找到可撤回的初始化记录。');
+        if (result.undoneAtMs !== null) return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
+        if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs))
+          throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
+        const undoCmdId = commandId(stableId('ob-undo', undoToken));
+        const items: { id: FactId; expectedRev: number; data?: Json; purpose?: readonly string[]; sticky?: boolean }[] = [];
+        for (const item of [...result.manifest].reverse()) {
+          const retract = item.priorRev === 0 || item.priorRetracted;
+          const current = await readFactState(tx, item.factId, retract ? undefined : item.priorRev);
+          if (!current) continue;
+          if (retract) {
+            if (current.retracted_rev === null) items.push({ id: factId(item.factId), expectedRev: current.current_rev });
+          } else if (current.rev_purpose !== null && current.rev_sticky !== null) {
+            items.push({
+              id: factId(item.factId), expectedRev: current.current_rev, data: current.rev_data as Json,
+              purpose: current.rev_purpose, sticky: current.rev_sticky,
             });
-            if (nextRev !== null)
-              changes.push({ ref: { learner: tx.learner, id: targetId, rev: nextRev }, factType: current.type, kind: spec.changeKind });
           }
-          if (changes.length) await hooks.onFactsChanged(tx, tick, changes);
-          await patchEffectResult(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo' }, { undoneAtMs: now().getTime() });
-          return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
-        }),
-      );
+        }
+        if (items.length) {
+          const handle = host.commandHandler(moduleList, hooks, tx, { crossModuleWrites: onboardingUndoWrites });
+          await host.runCommand(handle, {
+            actor: 'learner', purpose: 'storage', type: undoOnboardingCommand, id: undoCmdId, input: { items },
+          });
+        }
+        await patchEffectResult(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo' }, { undoneAtMs: now().getTime() });
+        return { ok: true as const, status: 'undone' as const, revertedCount: result.manifest.length };
+      });
     },
   };
 }

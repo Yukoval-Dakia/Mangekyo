@@ -13,6 +13,7 @@ export type FactWrite =
     purpose?: readonly string[]; sticky?: true; recreateIfRetracted?: true;
   }>
   | Readonly<{ kind: 'correct'; id: FactId; expectedRev: Revision; data: Json; sticky?: boolean }>
+  | Readonly<{ kind: 'restore'; id: FactId; expectedRev: Revision; data: Json; purpose: readonly string[]; sticky: boolean }>
   | Readonly<{ kind: 'revise'; id: FactId; expectedRev: Revision; data: Json }>
   | Readonly<{ kind: 'retract'; id: FactId; expectedRev: Revision }>
   | Readonly<{ kind: 'set_purpose'; id: FactId; expectedRev: Revision; purpose: readonly string[]; scopedPurpose?: string }>;

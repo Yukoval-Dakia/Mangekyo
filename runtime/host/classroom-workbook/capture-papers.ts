@@ -37,7 +37,7 @@ import { paperStepId, type EvidenceCropRef, type PaperProcessPage } from '../../
 import * as paperOps from '../../../modules/capture/paper.ts';
 import { pdfDiagnosticRequest, readPdfDiagnosticPage } from '../../../modules/capture/pdf-diagnostic-target.ts';
 import { recordPdfProcessDiagnostic } from '../../../modules/capture/pdf-process-diagnostic.ts';
-import { captureSourceCommand, captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
+import { appendPaperRevisionCommand, captureSourceCommand, captureSourceType, sourceEnvelope } from '../../../modules/capture/source.ts';
 import { AssetBasisError, assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import {
   matchesQuestionVerificationSlot, questionVerificationType, type QuestionVerificationBasis,
@@ -112,18 +112,16 @@ export function openCapturePapers(
           const env = sourceEnvelope(live.value);
           if (opts.skipIfPresent && env.paperProcess?.length) return;
           const nextEnv = sourceEnvelope({ ...env, paperProcess: [process] });
-          await tx.withLearnerWrite(async tick => {
-            const nextRev = await k.appendDirectFactRevision(tx, tick, {
-              id, expectedRev: live.ref.rev, kind: 'value', data: nextEnv as unknown as k.Json,
-              purpose: live.purpose, sticky: false,
-              commandId: k.commandId(hc.stableId(cmdTag, id, String(live.ref.rev))),
-              author: 'companion',
+          const handle = host.commandHandler([capture], hooks, tx);
+          try {
+            await host.runCommand(handle, {
+              actor: 'companion', purpose: 'storage', type: appendPaperRevisionCommand,
+              id: k.commandId(hc.stableId(cmdTag, id, String(live.ref.rev))),
+              input: { id, expectedRev: live.ref.rev, data: nextEnv as unknown as k.Json, purpose: live.purpose, sticky: false },
             });
-            if (nextRev !== null) {
-              const change = { ref: { learner: tx.learner, id, rev: nextRev }, factType: captureSourceType, kind: 'correct' as const };
-              await hooks.onFactsChanged(tx, tick, [change]);
-            }
-          });
+          } catch (error) {
+            if (!(error instanceof Error && error.message.startsWith('Fact revision conflict'))) throw error;
+          }
         });
         visionState.set(id, 'ready');
       } catch {
@@ -352,19 +350,16 @@ export function openCapturePapers(
       write(
         async (read, command, tx) => {
           await assertDeletionWatermark(tx, watermark);
-          const revise = (prior: k.FactSnapshot, data: k.Json, cmdId: k.CommandId) => tx.withLearnerWrite(async tick => {
-            const nextRev = await k.appendDirectFactRevision(tx, tick, {
-              id: prior.ref.id, expectedRev: prior.ref.rev, kind: 'value', data, purpose: prior.purpose,
-              sticky: false, commandId: cmdId, author: 'learner',
+          const handle = host.commandHandler([capture], hooks, tx);
+          const revise = async (prior: k.FactSnapshot, data: k.Json, cmdId: k.CommandId) => {
+            const receipt = await host.runCommand(handle, {
+              actor: 'learner', purpose: 'storage', type: appendPaperRevisionCommand, id: cmdId,
+              input: { id: prior.ref.id, expectedRev: prior.ref.rev, data, purpose: prior.purpose, sticky: false },
             });
-            if (nextRev === null) throw stale();
-            const change = {
-              ref: { learner: tx.learner, id: prior.ref.id, rev: nextRev },
-              factType: captureSourceType, kind: 'correct' as const,
-            };
-            await hooks.onFactsChanged(tx, tick, [change]);
-            return nextRev;
-          });
+            const ref = receipt.wrote.find(entry => entry.id === prior.ref.id);
+            if (!ref) throw stale();
+            return ref.rev;
+          };
           const collectPage = (d: ReturnType<typeof paperOps.collectPaperInput>) => collect(read, command, d);
           const receipts = [];
           for (const page of pages) {

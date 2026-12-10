@@ -11,15 +11,10 @@ type FactRow = { readonly type: string; readonly current_rev: number; readonly p
 type PreparedWrite =
   | { readonly kind: 'create'; readonly id: FactId; readonly factType: string; data: Json; readonly purpose: readonly string[]; readonly sticky: boolean; readonly recreateIfRetracted: boolean }
   | { readonly kind: 'correct'; readonly id: FactId; readonly expectedRev: Revision; data: Json; readonly sticky?: boolean }
+  | { readonly kind: 'restore'; readonly id: FactId; readonly expectedRev: Revision; data: Json; readonly purpose: readonly string[]; readonly sticky: boolean }
   | { readonly kind: 'revise'; readonly id: FactId; readonly expectedRev: Revision; data: Json }
   | { readonly kind: 'retract'; readonly id: FactId; readonly expectedRev: Revision; data: null }
   | { readonly kind: 'set_purpose'; readonly id: FactId; readonly expectedRev: Revision; readonly purpose: readonly string[]; readonly scopedPurpose?: string; data: Json };
-
-export type DirectFactRevisionSpec = {
-  readonly id: FactId; readonly expectedRev: number; readonly kind: 'value' | 'retraction';
-  readonly data: Json; readonly purpose: readonly string[]; readonly sticky: boolean;
-  readonly commandId: CommandId; readonly author?: Actor;
-};
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isFactSchema = (v: unknown): v is FactSchema => isRecord(v) && typeof v.parse === 'function';
@@ -36,6 +31,7 @@ function validatePurpose(value: unknown, label: string): readonly string[] {
   if (new Set(purpose).size !== purpose.length) failWrite(`${label} entries must be unique`);
   return purpose;
 }
+const samePurposes = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(use => b.includes(use));
 function validateJson(value: unknown, label: string): Json {
   canonicalJsonString(value);
   return isJson(value) ? value : failWrite(`${label} must be JSON`);
@@ -101,6 +97,14 @@ function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: 
       ...(write.sticky === undefined ? {} : { sticky: write.sticky }),
     };
   }
+  if (write.kind === 'restore') {
+    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data', 'purpose', 'sticky']);
+    if (typeof write.sticky !== 'boolean') throw new Error('Restore write sticky flag must be a boolean');
+    return {
+      kind: 'restore', ...base(), data: validateJson(write.data, 'Restore write data'),
+      purpose: validatePurpose(write.purpose, 'Restore write purpose'), sticky: write.sticky,
+    };
+  }
   if (write.kind === 'revise') {
     assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data']);
     if (options.actor !== 'companion') throw new Error('Only a companion may revise its own draft');
@@ -160,17 +164,6 @@ function validateOptions(options: WriteOptions): CommandId {
   if (typeof options.purpose !== 'string' || !options.purpose.length) throw new Error('Write purpose must be a non-empty string');
   return commandId(options.commandId);
 }
-export function appendDirectFactRevision(tx: DbTransaction, tick: Tick, spec: DirectFactRevisionSpec): Promise<Revision | null> {
-  const author = spec.author ?? 'learner';
-  if (author !== 'learner' && author !== 'companion') throw new Error('Direct revision author is invalid');
-  return advanceFactRevision(tx, {
-    id: factId(spec.id), expectedRev: validatedRevision(spec.expectedRev),
-    purpose: validatePurpose(spec.purpose, 'Direct revision purpose'), sticky: spec.sticky,
-    kind: spec.kind, data: spec.kind === 'retraction' ? null : validateJson(spec.data, 'Direct revision data'),
-    author, commandId: commandId(spec.commandId), tick, bumpEpoch: true,
-  });
-}
-
 export async function applyFactWrites(
   tx: DbTransaction, tick: Tick, writes: readonly FactWrite[], options: WriteOptions, writeTarget: FactWriteTarget,
 ): Promise<readonly FactChange[]> {
@@ -197,11 +190,15 @@ export async function applyFactWrites(
     if (row === null) throw new Error(`Fact does not exist: ${write.id}`);
     const declaration = writeTarget(row!.type, write.kind);
     if (!declaration) failWrite(`Fact type is not registry-owned: ${row!.type}`);
-    if (row!.retracted_rev !== null) failWrite(`Fact is retracted: ${write.id}`);
+    if (row!.retracted_rev !== null && write.kind !== 'restore') failWrite(`Fact is retracted: ${write.id}`);
     if (row!.current_rev !== write.expectedRev) failWrite(`Fact revision conflict: ${write.id}`);
     const learnerManagement = options.actor === 'learner' && (write.kind === 'set_purpose' || write.kind === 'retract');
-    if (!learnerManagement && !row!.purpose.includes('all') && !row!.purpose.includes(options.purpose)) {
+    if (write.kind !== 'restore' && !learnerManagement && !row!.purpose.includes('all') && !row!.purpose.includes(options.purpose)) {
       failWrite(`Fact purpose does not allow this write: ${write.id}`);
+    }
+    if (write.kind === 'restore' && options.actor === 'companion' &&
+        (!samePurposes(row!.purpose, write.purpose) || write.sticky !== row!.sticky)) {
+      failWrite(`Companion restore must preserve purpose and sticky: ${write.id}`);
     }
     if (write.kind === 'set_purpose') {
       const { scopedPurpose } = write;
@@ -220,7 +217,7 @@ export async function applyFactWrites(
     if (write.kind === 'revise' && !(await isUneditedCompanionDraft(tx, write.id, row!.sticky))) {
       failWrite('Only an unedited companion draft can be revised');
     }
-    if (write.kind === 'correct' || write.kind === 'revise') {
+    if (write.kind === 'correct' || write.kind === 'restore' || write.kind === 'revise') {
       write.data = parseFactData(declaration!, row!.type, write.data, 'Correct write data');
     }
     rows.set(write.id, row!);
@@ -252,12 +249,14 @@ export async function applyFactWrites(
     }
     const row = rows.get(write.id);
     if (row === undefined) throw new Error(`Fact does not exist: ${write.id}`);
-    const purpose = write.kind === 'set_purpose' ? write.purpose : row.purpose;
-    const sticky = write.kind === 'correct' && options.actor === 'learner' && write.sticky === false ? false : write.kind === 'correct' || row.sticky;
+    const purpose = write.kind === 'set_purpose' || write.kind === 'restore' ? write.purpose : row.purpose;
+    const sticky = write.kind === 'restore' ? write.sticky
+      : write.kind === 'correct' && options.actor === 'learner' && write.sticky === false ? false : write.kind === 'correct' || row.sticky;
     const rev = await advanceFactRevision(tx, {
       id: write.id, expectedRev: row.current_rev, purpose, sticky,
       kind: write.kind === 'retract' ? 'retraction' : 'value', data: write.data,
-      author: options.actor, commandId: auditedCommandId, tick, bumpEpoch: write.kind === 'retract' || write.kind === 'set_purpose',
+      author: options.actor, commandId: auditedCommandId, tick,
+      bumpEpoch: write.kind === 'retract' || write.kind === 'set_purpose' || write.kind === 'restore',
     });
     if (rev === null) throw new Error('Fact update conflict');
     changes.push({
