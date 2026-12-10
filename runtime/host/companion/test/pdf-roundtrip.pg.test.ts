@@ -29,7 +29,12 @@ studioPgTest('MAN-25 an authorized inline diagram survives save, export and zero
   const token = 'man25-local-test-token';
   let modelCalls = 0;
   const model = await startMockServer((_req, res) => { modelCalls++; res.writeHead(503).end(); });
-  const config=openStudioTestConfig('man25-return-',{MANGEKYO_ACCESS_TOKEN:token,MANGEKYO_VISION_OCR_MODEL:'test-vision',MANGEKYO_VISION_OCR_BASE_URL:model.origin,},{intake:true});
+  const vision = { id: 'vision', label: '测试视觉', baseUrl: model.origin, protocol: 'openai' as const, model: 'test-vision',
+    reasoningEffort: 'default', apiKey: 'test-key', credentialRevision: 'vhqjn-zhrw-3' };
+  const config=openStudioTestConfig('man25-return-',{MANGEKYO_ACCESS_TOKEN:token},{intake:true});
+  config.writeSettings({ version: 2, activeProviderId: vision.id, mcpServers: [], allowSearch: false, providers: [vision], routes: { vision: vision.id } });
+  config.writeAccess({ version: 1, routes: { [vision.id]: { enabled: true, baseUrl: vision.baseUrl, protocol: vision.protocol,
+    revision: 'vision-grant-3', credentialRevision: vision.credentialRevision } } });
   const { papers, studio, workbook } = await openActivityCaptureStudio(db);
   const auth = { Authorization: `Bearer ${token}` };
   const postJson = (path: string, input: unknown) => fetch(studio.origin + path, {

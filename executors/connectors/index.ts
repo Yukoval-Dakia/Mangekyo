@@ -44,6 +44,8 @@ function createApiKeyConnector(
 
 export function registerBuiltinConnectors(registry: ConnectorRegistry, vault: CredentialVault = createCredentialVault()): void {
   registry.register(createNotionConnector(vault));
+  // 只注册有运行时解析点的凭据：mineru → host/core/intake.ts:mineruToken，exa → host/core/settings.ts:environmentExaApiKey。
+  // 语音转写与视觉 OCR 凭据已收口到各自设置解析，不得在此重新引入无人解析的 connector 命名空间。
   const specs: [ConnectorDescriptor, readonly string[]][] = [
     [{
       id: 'mineru', kind: 'ocr', label: 'MinerU 云端解析', description: '复杂 PDF / 扫描件云端版面解析与公式识别。',
@@ -58,14 +60,6 @@ export function registerBuiltinConnectors(registry: ConnectorRegistry, vault: Cr
       authModes: ['api_key', 'none'],
       configSchema: [{ key: 'apiKey', label: 'Exa API Key', type: 'secret', required: false, placeholder: '输入 Exa API Key' }],
     }, ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']],
-    [{
-      id: 'speech', kind: 'ocr', label: '语音转写', description: '课堂口述与语音回答转写服务。', authModes: ['api_key'],
-      configSchema: [{ key: 'apiKey', label: 'Speech API Key', type: 'secret', required: false }],
-    }, ['MANGEKYO_SPEECH_API_KEY']],
-    [{
-      id: 'vision-ocr', kind: 'ocr', label: '视觉 OCR', description: '手写拍照与图片题目视觉识别模型。', authModes: ['api_key'],
-      configSchema: [{ key: 'apiKey', label: 'Vision OCR API Key', type: 'secret', required: false }],
-    }, ['MANGEKYO_VISION_OCR_API_KEY']],
   ];
   for (const [desc, env] of specs) registry.register(createApiKeyConnector(desc, vault, `connector:${desc.id}`, env));
 }

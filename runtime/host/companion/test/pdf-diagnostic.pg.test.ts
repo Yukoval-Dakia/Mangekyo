@@ -56,7 +56,12 @@ async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
       content: options.emptyFine && sent.length === 3 ? '' : JSON.stringify(output),
     } }], usage: { prompt_tokens: 20, completion_tokens: 10 } }));
   });
-  const config=openStudioTestConfig('man25-diagnostic-',{MANGEKYO_ACCESS_TOKEN:token,MANGEKYO_VISION_OCR_BASE_URL:model.origin,MANGEKYO_VISION_OCR_MODEL:'test-vision',},{intake:true});
+  const vision = { id: 'vision', label: '测试视觉', baseUrl: model.origin, protocol: 'openai' as const, model: 'test-vision',
+    reasoningEffort: 'default', apiKey: 'test-key', credentialRevision: 'dhfpo-gkvw-2' };
+  const config=openStudioTestConfig('man25-diagnostic-',{MANGEKYO_ACCESS_TOKEN:token},{intake:true});
+  config.writeSettings({ version: 2, activeProviderId: vision.id, mcpServers: [], allowSearch: false, providers: [vision], routes: { vision: vision.id } });
+  config.writeAccess({ version: 1, routes: { [vision.id]: { enabled: true, baseUrl: vision.baseUrl, protocol: vision.protocol,
+    revision: 'vision-grant-2', credentialRevision: vision.credentialRevision } } });
   const { papers, studio, workbook } = await openActivityCaptureStudio(db);
   const { origin } = studio;
   try {

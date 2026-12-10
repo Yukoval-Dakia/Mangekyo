@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import {
-  extractPhotoWithVisionOrFallback, readPreparedVisionImage, readVisionLlmConfigFromEnv,
+  extractPhotoWithVisionOrFallback, readPreparedVisionImage,
   type PhotoVisionExtractionInput, type VisionLlmConfig,
 } from './vision-ocr.ts';
 
@@ -18,10 +18,7 @@ const base = async (visionConfig: VisionLlmConfig = { baseUrl: 'https://v.test',
 });
 const tokens = (call: unknown[]) => JSON.parse(String((call[1] as RequestInit).body)).max_tokens as number;
 
-it('clamps env timeout, rejects weak vision models, and falls back on small budget', async () => {
-  expect(readVisionLlmConfigFromEnv({ MANGEKYO_VISION_OCR_BASE_URL: 'https://v.test', MANGEKYO_VISION_OCR_MODEL: 'm', MANGEKYO_VISION_OCR_TIMEOUT_MS: '999999' })?.timeoutMs).toBe(600_000);
-  expect(readVisionLlmConfigFromEnv({ MANGEKYO_VISION_OCR_BASE_URL: 'https://v.test', MANGEKYO_VISION_OCR_MODEL: 'm', MANGEKYO_VISION_OCR_TIMEOUT_MS: 'bad' })?.timeoutMs).toBeUndefined();
-
+it('rejects weak vision models and falls back on small budget', async () => {
   const weakFetch = vi.fn();
   const weak = await extractPhotoWithVisionOrFallback({ ...(await base({ baseUrl: 'https://v.test', model: 'gpt-4o-mini' })), fetch: weakFetch });
   expect(weak.kind).toBe('vision_fallback');
