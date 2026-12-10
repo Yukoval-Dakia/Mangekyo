@@ -6,12 +6,15 @@ import {
 import { activityHelpProcess, controlledWorkbookHelp, projectMountedHelpProcess } from './evidence.ts';
 import type { AdmittedHelpEvent } from './help-exposure.ts';
 import { helpAppliesTo, helpExposure, helpExposureType, recordHelpExposureCommand, type HelpPresentation, type HelpRef, type HelpTarget } from './help-exposure-values.ts';
-import { recallSubmissionType, submitRecallCommand } from './recall-values.ts';
-import { closedPosttest, issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
+import { issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './practice-custody-values.ts';
 import { allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, openFactOrNull, optionalRecord, pushToMap, recordAt, sameJsonValue, tryFactId } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation-values.ts';
 import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './workbook-values.ts';
+import { readRevisionData } from './revision-data.ts';
+
+export { readActivitySubmissionBirth } from './submission-birth.ts';
+export { readRevisionData } from './revision-data.ts';
 
 export type ActivityEvidenceReadScope = {
   learner: LearnerId;
@@ -25,11 +28,6 @@ export type Rev1FactRow = {
   readonly data: unknown; readonly currentData: unknown; readonly currentRev: number;
 };
 
-const submissionCommands = {
-  [workbookAttemptType]: submitWorkbookAttemptCommand,
-  [posttestSubmissionType]: submitWorkbookAttemptCommand,
-  [recallSubmissionType]: submitRecallCommand,
-} as const;
 const rev1 = 1 as Revision;
 const hasItem = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
 const hasFeedbackFor = (data: Record<string, unknown>, itemId: string) =>
@@ -42,16 +40,6 @@ export function jsonContains(target: unknown, needle: unknown): boolean {
   if (Array.isArray(needle)) return Array.isArray(target) && needle.every(item => target.some(t => jsonContains(t, item)));
   if (target === null || typeof target !== 'object' || Array.isArray(target)) return false;
   return Object.entries(needle).every(([k, v]) => Object.hasOwn(target, k) && jsonContains((target as Record<string, unknown>)[k], v));
-}
-
-export async function readRevisionData(
-  tx: ReadTransaction, id: FactId, rev: Revision, currentRev: number, retractedRev: number | null, currentData?: unknown,
-): Promise<unknown> {
-  const current = async () => (currentData !== undefined ? currentData : (await readCurrentFactValues(tx, [id]))[0]?.value);
-  if (rev === currentRev) return current();
-  const fromCmd = (await readFactCommandBirth(tx, id, { rev }))?.data;
-  if (fromCmd !== undefined) return fromCmd;
-  return retractedRev === null && await revisionsOnlyChangeGrants(tx, id, rev, currentRev as Revision) ? current() : undefined;
 }
 
 export async function readRev1Facts(tx: ActivityEvidenceReadScope, types: readonly string[]): Promise<Rev1FactRow[]> {
@@ -107,26 +95,6 @@ export async function frozenWorkbookRevision(tx: ActivityEvidenceReadScope, id: 
     if (rev === 1 || await readRevisionData(readTx, id, r, status.currentRev, status.retractedRev) != null) return { rev: r };
   }
   return undefined;
-}
-
-export async function readActivitySubmissionBirth(tx: ActivityEvidenceReadScope, ref: FactRef, type: keyof typeof submissionCommands) {
-  if (ref.learner !== tx.learner) return;
-  const readTx = asReadTx(tx);
-  const birth = await birthOf(readTx, ref.id, type, [submissionCommands[type]], 'learner');
-  const cmdInput = recordAt(birth?.commandInput, 'input');
-  if (!birth || birth.data === null || asText(cmdInput?.condition) !== (type === posttestSubmissionType ? closedPosttest : null)) return;
-  const [[status], birthOrigin] = await Promise.all([listFactsStatus(readTx, [ref.id], type), readFactOrigin(readTx, ref.id, rev1)]);
-  if (!status || !birthOrigin) return;
-  let recordedAt = birthOrigin.tick;
-  let unchanged = true;
-  if (ref.rev !== 1) {
-    const selectedOrigin = await readFactOrigin(readTx, ref.id, ref.rev);
-    const selectedData = selectedOrigin ? await readRevisionData(readTx, ref.id, ref.rev, status.currentRev, status.retractedRev) : undefined;
-    if (!selectedOrigin || selectedData == null) return;
-    recordedAt = selectedOrigin.tick;
-    unchanged = sameJsonValue(selectedData, birth.data);
-  }
-  return { tick: birthOrigin.tick, recordedAt, unchanged, submittedAt: asText(recordAt(cmdInput, 'data')?.submittedAt) };
 }
 
 export async function readActivityHelpEvents(

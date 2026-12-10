@@ -22,7 +22,7 @@ import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-value
 import { intakeTextOf, materialTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeIdFor, purpose, storageRead } from './identity.ts';
-import { sourcesExistedAtTurnStart } from './studio-reads.ts';
+import { sourcesExistedAtTurnStart } from '@mangekyo/module-activity/views/sources-existed';
 
 export { intakeTextOf, materialTextOf, textSlice } from '@mangekyo/module-activity/views/workspace';
 export { intakeIdFor as relatedIntakeId } from './identity.ts';

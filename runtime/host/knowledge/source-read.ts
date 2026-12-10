@@ -92,7 +92,7 @@ import {
   teachingTurnAllowed,
   textSlice,
 } from '../core/reading.ts';
-import { listKnowledgeEdgeCandidateIds } from '../core/studio-reads.ts';
+import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
 
 export { sourceQuestions, sourceSearchExcerpt, textbookText } from '@mangekyo/module-activity/views/workspace';
 

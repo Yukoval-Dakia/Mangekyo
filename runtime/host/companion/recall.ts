@@ -41,7 +41,7 @@ import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import { purpose, slotType, storageRead, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
 import { attachmentSources, teachingOrigin } from '../core/reading.ts';
-import { findLatestRecallSubmission } from '../core/studio-reads.ts';
+import { findLatestRecallSubmission } from '@mangekyo/module-activity/views/recall-submission';
 import { teachingResultAuthority } from '../knowledge/source-read.ts';
 
 export { RecallRequestError, recallDisplayToken } from '@mangekyo/module-activity/views/recall-http-support';

@@ -46,7 +46,7 @@ import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitne
 import { openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { intakeTextOf } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { openObjectiveActivity } from '../core/studio-reads.ts';
+import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';

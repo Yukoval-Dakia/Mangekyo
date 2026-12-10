@@ -65,8 +65,8 @@ import { clientRequest, openStudioEndpointHost, RequestError } from '../core/end
 import { purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 import { completeTurnStreamState as completeTurnStream } from '../core/stream-kit.ts';
-import { hypothesisIsHead, openObjectiveCitations } from '../core/studio-reads.ts';
-import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
+import { hypothesisIsHead, checkMemoryClaimsCurrent } from '@mangekyo/module-companion/views/memory-claims';
+import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';

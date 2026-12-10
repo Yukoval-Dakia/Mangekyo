@@ -2,6 +2,7 @@ import {
   listFactsStatus, listLiveFactRows, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { claimType } from '@mangekyo/module-companion/views/claim';
+import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const claimTurn = (d: Record<string, unknown> | null): string | null => {
@@ -38,7 +39,12 @@ export function collectSupersededClaimIds(
 }
 
 export async function checkMemoryClaimsCurrent(
-  tx: ReadTransaction, ids: readonly string[], ownTurn?: string, ignoreEntry?: string, allowRetracted = false, type = claimType,
+  tx: ReadTransaction,
+  ids: readonly string[],
+  ownTurn?: string,
+  ignoreEntry?: string,
+  allowRetracted = false,
+  type = claimType,
 ) {
   if (!ids.length) return true;
   const [statuses, live] = await Promise.all([listFactsStatus(tx, ids, type), listLiveFactRows(tx, { types: [type] })]);
@@ -50,3 +56,6 @@ export async function checkMemoryClaimsCurrent(
   }).get(type);
   return valid.every(r => !superseded?.has(r.id));
 }
+
+export const hypothesisIsHead = (tx: ReadTransaction, id: string, ownTurn?: string, except?: string) =>
+  checkMemoryClaimsCurrent(tx, [id], ownTurn, except, true, memoryAssertionType);

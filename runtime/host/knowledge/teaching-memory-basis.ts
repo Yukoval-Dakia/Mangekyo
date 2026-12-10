@@ -9,7 +9,7 @@ import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
-import { collectSupersededClaimIds } from '../core/memory-claims.ts';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { slotType } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';

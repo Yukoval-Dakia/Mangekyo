@@ -22,7 +22,8 @@ import {
 } from './workbook-values.ts';
 
 export type { AuthorizedExamTimeValueBundle } from './exam-time-value.ts';
-export { readActivityHelpEvents, readActivitySubmissionBirth } from './evidence-read.ts';
+export { readActivityHelpEvents } from './evidence-read.ts';
+export { readActivitySubmissionBirth } from './submission-birth.ts';
 
 const teachingPurpose = 'teaching';
 const rubricPropagation = createPropagationHooks([]);

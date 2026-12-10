@@ -41,8 +41,10 @@ import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTur
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings, providerAccount } from '../core/settings.ts';
 import { publishTurnStreamActivity } from '../core/stream-kit.ts';
-import { checkMemoryClaimsCurrent } from '../core/memory-claims.ts';
-import { listPinnedTeachingMetadata, listPriorTeachingWrites, listRecentStudyConversations } from '../core/studio-reads.ts';
+import { checkMemoryClaimsCurrent } from '@mangekyo/module-companion/views/memory-claims';
+import { listRecentStudyConversations } from '@mangekyo/module-activity/views/study-conversations';
+import { listPriorTeachingWrites } from '@mangekyo/module-companion/views/teaching-writes';
+import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
 import {
   readSessionHistory,
   type DisplayTurn, type SessionTurnView,
