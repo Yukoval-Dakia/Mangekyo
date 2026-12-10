@@ -15,7 +15,9 @@ import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_BASE_MS,
   DEFAULT_TTFT_MS,
+  invokeWatchedCompletion,
   LlmTransportError,
+  type CompletionTransport,
   parseDiscoveredModel,
   postWatchedCompletion,
   profileFor,
@@ -390,6 +392,47 @@ describe('@mangekyo/executor-llm-transport', () => {
       endpoint, body, undefined, 'req-abort', { maxRetries: 0, fetch: cancelled as typeof fetch }, provider, controller.signal,
     )).rejects.toMatchObject({ code: 'provider_timeout' });
     expect(cancelled).not.toHaveBeenCalled();
+  });
+
+  it('skips the outer watchdog for transports that own retries and keeps it for the rest (MAN-209)', async () => {
+    const endpoint = 'https://open.test/v1/chat/completions';
+    const body = JSON.stringify({ model: 'group/flash', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] });
+    const provider = { baseUrl: 'https://open.test', model: 'group/flash', protocol: 'openai' } as const;
+
+    let attempts = 0;
+    const flaky = vi.fn(async () => {
+      attempts += 1;
+      return attempts < 3
+        ? new Response('upstream down', { status: 503 })
+        : Response.json({ model: 'group/flash', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] });
+    });
+    const retrying: CompletionTransport = (ep, wire, key, requestId, hooks, prov, signal) =>
+      requestCompletion(ep, wire, key, requestId, { ...hooks, fetch: flaky as typeof fetch }, prov, signal);
+    const owned = Object.assign(retrying, { ownsWatchdog: true });
+
+    await expect(invokeWatchedCompletion(endpoint, body, provider, 'req-owned', {
+      ttftMs: 20, idleMs: 20, retryBaseDelayMs: 40, maxRetries: 2,
+    }, owned)).resolves.toMatchObject({ content: 'ok' });
+    expect(flaky).toHaveBeenCalledTimes(3);
+
+    const stalled: CompletionTransport = () => new Promise<never>(() => {});
+    await expect(invokeWatchedCompletion(endpoint, body, provider, 'req-unmarked', { ttftMs: 15 }, stalled))
+      .rejects.toMatchObject({ code: 'provider_timeout' });
+
+    const controller = new AbortController();
+    const seen: (AbortSignal | undefined)[] = [];
+    const cancellable: CompletionTransport = (_ep, _wire, _key, _requestId, _hooks, _prov, signal) => {
+      seen.push(signal);
+      return new Promise<never>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new TeachingError('provider_timeout', 'cancelled')), { once: true });
+      });
+    };
+    const pending = invokeWatchedCompletion(
+      endpoint, body, provider, 'req-cancel', {}, Object.assign(cancellable, { ownsWatchdog: true }), controller.signal,
+    );
+    expect(seen[0]).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'provider_timeout' });
   });
 
   it('sanitizes full-width DSML, tool_call_begin, and namespaced function_calls in both streaming and final text (MAN-102)', () => {

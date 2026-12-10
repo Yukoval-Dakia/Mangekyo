@@ -1,4 +1,6 @@
-import { requestCompletion, TeachingError, type CompletionTransport } from '@mangekyo/executor-llm-transport';
+import {
+  requestCompletion, TeachingError, type CompletionTransport, type ProviderHooks, type TeachingProvider,
+} from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   createAuthorizedFactReader,
@@ -22,8 +24,11 @@ import { resolveSource } from '../knowledge/source-read.ts';
 
 export function facultyModelBudget(usd: number) {
   let remaining = Math.floor(usd * 1_000_000);
-  return (routeId: string, authorize: () => Promise<void>): CompletionTransport =>
-    async (endpoint, body, key, requestId, hooks, provider, signal) => {
+  return (routeId: string, authorize: () => Promise<void>): CompletionTransport => {
+    const transport: CompletionTransport = async (
+      endpoint: string, body: string, key: string | undefined, requestId: string,
+      hooks: ProviderHooks, provider: TeachingProvider, signal?: AbortSignal,
+    ) => {
       const rates = JSON.parse(process.env.MANGEKYO_FACULTY_MODEL_RATES ?? '{}') as Record<
         string,
         { model: string; inputPerMillion: number; outputPerMillion: number }
@@ -72,6 +77,9 @@ export function facultyModelBudget(usd: number) {
       }
       return response;
     };
+    // requestCompletion already watches each attempt; retries sleep between those attempts.
+    return Object.assign(transport, { ownsWatchdog: true });
+  };
 }
 
 export const MS_PER_DAY = 86_400_000;

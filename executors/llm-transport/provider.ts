@@ -34,10 +34,10 @@ export type TeachingProvider = {
 export type TeachingProfile = { model: string; reasoningEffort: string; reasoningDroppedReason?: ReasoningDroppedReason };
 export type ModelAliasMap = ReadonlyMap<string, ReadonlySet<string>>;
 
-export type CompletionTransport = (
+export type CompletionTransport = ((
   endpoint: string, body: string, apiKey: string | undefined, clientRequestId: string,
   hooks: ProviderHooks, provider: TeachingProvider, signal?: AbortSignal,
-) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>;
+) => Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }>) & { readonly ownsWatchdog?: boolean };
 
 export type LlmTransportErrorCode =
   | 'provider_configuration' | 'provider_unavailable' | 'provider_timeout' | 'provider_response' | 'provider_incomplete'
@@ -429,10 +429,10 @@ export async function invokeWatchedCompletion(
   endpoint: string, body: string, provider: TeachingProvider, clientRequestId: string,
   hooks: ProviderHooks = {}, transport?: CompletionTransport, externalSignal?: AbortSignal, subject = '模型',
 ): Promise<Completion | { rejectedHttpStatus: number; rejectedReason?: string }> {
-  if (!transport) {
-    return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
-  }
+  if (!transport) return requestCompletion(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   checkCompletionRequest(provider, body);
+  // Own-watchdog transports bound every attempt already; an outer idle timer would abort retry backoff.
+  if (transport.ownsWatchdog) return transport(endpoint, body, provider.apiKey, clientRequestId, hooks, provider, externalSignal);
   const watchdog = createStreamWatchdog({ ttftMs: hooks.ttftMs, idleMs: hooks.idleMs, signal: externalSignal });
   return runWithWatchdog(
     transport(endpoint, body, provider.apiKey, clientRequestId, buildTrackedHooks(hooks, watchdog, false), provider, watchdog.signal),

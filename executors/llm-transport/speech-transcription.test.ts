@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { boundedFetch } from '@mangekyo/executor-connectors/http';
 import {
   configureSpeechPause, MAX_SPEECH_DURATION_SECONDS, SPEECH_CHUNK_SECONDS, transcribeSpeech,
 } from './speech-transcription.ts';
+
+vi.mock('@mangekyo/executor-connectors/http', async importOriginal => {
+  const actual = await importOriginal<typeof import('@mangekyo/executor-connectors/http')>();
+  return { ...actual, boundedFetch: vi.fn(actual.boundedFetch) };
+});
 
 const fail = (_status: number, _message: string, code: string) => new Error(code);
 
@@ -10,6 +16,7 @@ describe('MAN-59: unified 60s chunk-safe cloud speech transcription & carePause 
     configureSpeechPause(async () => false);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.mocked(boundedFetch).mockClear();
     vi.useRealTimers();
   });
 
@@ -43,6 +50,30 @@ describe('MAN-59: unified 60s chunk-safe cloud speech transcription & carePause 
     await expect(
       transcribeSpeech({ audio: 'AQI=', mimeType: 'audio/wav', purpose: 'storage' }, new AbortController().signal, fail),
     ).rejects.toThrow('speech_purpose_denied');
+  });
+
+  it('routes transcription through boundedFetch and fails closed on oversized or 5xx responses', async () => {
+    vi.stubEnv('MANGEKYO_SPEECH_BASE_URL', 'http://127.0.0.1:9000/v1');
+    vi.stubEnv('MANGEKYO_SPEECH_MODEL', 'whisper-1');
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: ' 口述 ' })));
+
+    await expect(transcribeSpeech({ audio: 'AQI=', mimeType: 'audio/wav' }, new AbortController().signal, fail))
+      .resolves.toEqual({ text: '口述' });
+    const bounded = vi.mocked(boundedFetch);
+    expect(bounded).toHaveBeenCalledTimes(1);
+    const [url, options] = bounded.mock.calls[0]!;
+    expect(String(url)).toBe('http://127.0.0.1:9000/v1/audio/transcriptions');
+    expect(options).toMatchObject({ method: 'POST', redirect: 'error', timeoutMs: 30_000 });
+    expect(options?.signal).toBeInstanceOf(AbortSignal);
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ text: 'x'.repeat(256 * 1024) })));
+    await expect(transcribeSpeech({ audio: 'AQI=', mimeType: 'audio/wav' }, new AbortController().signal, fail))
+      .rejects.toThrow('speech_failed');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })));
+    await expect(transcribeSpeech({ audio: 'AQI=', mimeType: 'audio/wav' }, new AbortController().signal, fail))
+      .rejects.toThrow('speech_failed');
+    expect(bounded).toHaveBeenCalledTimes(3);
   });
 
   it('hard-aborts before fetch and mid-flight when carePause turns active', async () => {
