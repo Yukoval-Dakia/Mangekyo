@@ -1,6 +1,6 @@
 import type { ConnectorRegistry, ConnectorRoot, SourceConnector } from '@mangekyo/executor-connectors';
-import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '../../../executors/teaching/external-source-read-tool.ts';
-import type { WorkFailureCause } from '../../../executors/temporal/src/work-failure.ts';
+import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '@mangekyo/teaching/external-source-read-tool';
+import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
 import { sealCandidate, submitCandidate } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { manifestFactInputs } from '@mangekyo/kernel';

@@ -295,6 +295,9 @@ importers:
       '@mangekyo/executor-llm-transport':
         specifier: workspace:*
         version: link:../../executors/llm-transport
+      '@mangekyo/executor-memory-engine':
+        specifier: workspace:*
+        version: link:../../executors/memory-engine
       '@mangekyo/kernel':
         specifier: workspace:*
         version: link:../../kernel

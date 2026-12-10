@@ -1,4 +1,4 @@
-import { evaluateCrisisSupport } from '../../../executors/teaching/crisis-support.ts';
+import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { bindClassroomPreparation } from '../../../modules/activity/classroom-command-read.ts';

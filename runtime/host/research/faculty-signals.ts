@@ -1,5 +1,5 @@
-import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '../../../executors/teaching/skills/conceptual-surgery.ts';
-import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '../../../executors/temporal/src/index.ts';
+import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/skills/conceptual-surgery';
+import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, listFactIds, readAvailable,

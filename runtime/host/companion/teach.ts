@@ -2,17 +2,17 @@ import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
-import { embedTextsLocal } from '../../../executors/memory-engine/embedding-client.ts';
-import { recordMemoryUtilization, recordTeachingMemoryUse } from '../../../executors/memory-engine/utilization.ts';
-import { executeCompanionTurn } from '../../../executors/teaching/skills/companion-skill.ts';
-import { runIntroTeachingTurn } from '../../../executors/teaching/skills/intro-diagnostic-skill.ts';
-import { shouldActivateConceptualSurgery, type ConceptualSurgeryInput } from '../../../executors/teaching/teaching-skills.ts';
+import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
+import { recordMemoryUtilization, recordTeachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
+import { executeCompanionTurn } from '@mangekyo/teaching/skills/companion-skill';
+import { runIntroTeachingTurn } from '@mangekyo/teaching/skills/intro-diagnostic-skill';
+import { shouldActivateConceptualSurgery, type ConceptualSurgeryInput } from '@mangekyo/teaching/teaching-skills';
 import {
   companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, type HistoryReply,
-} from '../../../executors/teaching/turn-context.ts';
-import { createTeachingModelEffect } from '../../../executors/teaching/turn-effect.ts';
-import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '../../../executors/teaching/turn-errors.ts';
-import { createTurnWitnessLedger } from '../../../executors/teaching/turn-witness.ts';
+} from '@mangekyo/teaching/turn-context';
+import { createTeachingModelEffect } from '@mangekyo/teaching/turn-effect';
+import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '@mangekyo/teaching/turn-errors';
+import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   derivationId, factId, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError, listEffectLabels, listFactIds,

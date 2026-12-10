@@ -2,16 +2,16 @@ import type { IncomingMessage } from 'node:http';
 import { boundedFetch } from '@mangekyo/executor-connectors/http';
 import {
   pagePixelBox, paperImageIsBlurry, resolvePaperCrop, type PaperImage, type PixelBox,
-} from '../../../executors/document-extraction/paper-extraction.ts';
-import { readPdfProcessVision } from '../../../executors/document-extraction/paper-process-vision.ts';
-import { renderAnchoredExamPdf } from '../../../executors/document-extraction/pdf-return-extractor-export.ts';
+} from '@mangekyo/executor-document-extraction/paper-extraction';
+import { readPdfProcessVision } from '@mangekyo/executor-document-extraction/paper-process-vision';
+import { renderAnchoredExamPdf } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
 import {
   enclosePdfBoxes, pdfDiagnosticRasters, pdfMarkOwner, pdfPaperProcess, pdfStepHasInk, type PdfDiagnosticSlot,
-} from '../../../executors/document-extraction/pdf-return-extractor-process.ts';
-import { pdfRasterPng } from '../../../executors/document-extraction/pdf-return-extractor-raster.ts';
+} from '@mangekyo/executor-document-extraction/pdf-return-extractor-process';
+import { pdfRasterPng } from '@mangekyo/executor-document-extraction/pdf-return-extractor-raster';
 import {
   extractReturnedPdf, readPdfReturnRasters, readPdfReturnSlot, type ExtractedPdfPage,
-} from '../../../executors/document-extraction/pdf-return-extractor.ts';
+} from '@mangekyo/executor-document-extraction/pdf-return-extractor';
 import { listEffectLabels } from '@mangekyo/kernel';
 import {
   canonicalJsonString, commandId, factId,

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { providerIdentifier, providerViews, type StoredRoute } from '../../../executors/teaching/workspace-provider-grants.ts';
+import { providerIdentifier, providerViews, type StoredRoute } from '@mangekyo/teaching/workspace-provider-grants';
 import {
   commandId, createCommandReadContext, factId, isFactNotFound, isFactReadDenied, isFactUnavailable, mapKernelError,
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
@@ -48,7 +48,7 @@ import { bindWorkspaceAccessCatalog, readWorkspaceAccessRow, type WorkspaceAcces
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
 import { lexicalWorkspaceSql, trigramFunction, workspaceQuery } from '../knowledge/workspace-read.ts';
 
-export { workspaceGrantRevision, type WorkspaceProviderView } from '../../../executors/teaching/workspace-provider-grants.ts';
+export { workspaceGrantRevision, type WorkspaceProviderView } from '@mangekyo/teaching/workspace-provider-grants';
 export { displayOf } from '@mangekyo/module-activity/views/workspace';
 export { syntheticStudyRecords } from '../core/identity.ts';
 export { externalTeachingRecipients, loadWorkspaceAccessRoutes } from '../core/settings.ts';

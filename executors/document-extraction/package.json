@@ -8,7 +8,13 @@
     "./anki": "./anki.ts",
     "./mineru": "./mineru.ts",
     "./image": "./image.ts",
-    "./vision-ocr": "./vision-ocr.ts"
+    "./vision-ocr": "./vision-ocr.ts",
+    "./paper-extraction": "./paper-extraction.ts",
+    "./paper-process-vision": "./paper-process-vision.ts",
+    "./pdf-return-extractor": "./pdf-return-extractor.ts",
+    "./pdf-return-extractor-export": "./pdf-return-extractor-export.ts",
+    "./pdf-return-extractor-process": "./pdf-return-extractor-process.ts",
+    "./pdf-return-extractor-raster": "./pdf-return-extractor-raster.ts"
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans-sc": "0.4.4",

@@ -3,15 +3,15 @@ import pg from 'pg';
 import { Client, Connection } from '@temporalio/client';
 import { runCodeSandbox } from '@mangekyo/executor-code-sandbox';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
-import { createEmbeddingSyncScheduler } from '../../executors/memory-engine/embedding-backfill.ts';
-import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
-import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '../../executors/teaching/authoring-shared.ts';
+import { createEmbeddingSyncScheduler } from '@mangekyo/executor-memory-engine/embedding-backfill';
+import { createPythonDeriverHost } from '@mangekyo/python-deriver';
+import { createSettingsUnderstandingTransport, isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   capabilityTaskQueue, createLanePreemptionController, laneTaskQueue,
   startOrWakeFacultyOrchestrator, withActivityProgressPulse,
-} from '../../executors/temporal/src/index.ts';
-import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '../../executors/temporal/src/worker-loop.ts';
-import { workCancellationSignal, type WorkFailureCause } from '../../executors/temporal/src/worker.ts';
+} from '@mangekyo/temporal';
+import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '@mangekyo/temporal/worker-loop';
+import { workCancellationSignal, type WorkFailureCause } from '@mangekyo/temporal/worker';
 import { createPgDb } from '../../kernel/src/db/pg.ts';
 import {
   attachPgNotificationListener, createAuthorizedFactReader, ensureDatabaseSchema, ExternalSourceTemporaryError, factId,

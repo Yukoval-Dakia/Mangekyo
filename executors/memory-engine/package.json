@@ -3,6 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./dialectic": "./dialectic.ts",
+    "./embedding-backfill": "./embedding-backfill.ts",
+    "./embedding-client": "./embedding-client.ts",
+    "./link-before-create": "./link-before-create.ts",
+    "./retrieve": "./retrieve.ts",
+    "./utilization": "./utilization.ts"
+  },
   "dependencies": {
     "@mangekyo/kernel": "workspace:*"
   }

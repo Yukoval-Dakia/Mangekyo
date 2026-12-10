@@ -1,7 +1,7 @@
-import { recallStudyCandidates } from '../../../executors/memory-engine/retrieve.ts';
-import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
-import { openLearningLimit, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
+import { recallStudyCandidates } from '@mangekyo/executor-memory-engine/retrieve';
+import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
+import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { readFactCollection, readValueRevisions } from '../../../kernel/src/commands/fact-collection.ts';
 import { readCommandProposals, readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';

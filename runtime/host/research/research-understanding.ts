@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, factId, isFactUnavailable, listLiveFactRows, listWorkRows, parseManifest,
   readCommandsLog, readFactRevHistory, readFactsWithRevs, revalidateManifest, stableId, type Db, type FactSnapshot,

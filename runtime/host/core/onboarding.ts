@@ -7,8 +7,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { effortForTask } from '@mangekyo/executor-llm-transport/routing';
-import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
-import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '../../../executors/teaching/skills/onboarding-skill.ts';
+import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
+import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from '@mangekyo/teaching/skills/onboarding-skill';
 import { configureResearch, researchPurpose, restoreResearchSettingsCommand } from '@mangekyo/module-companion/views/research';
 import { declarePreferenceCommand } from '@mangekyo/module-learner/views/preference-values';
 import { knowledgeNameId } from '@mangekyo/module-content/views/knowledge-entity';

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import {
   firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
-} from '../../../executors/teaching/first-turn-jit.ts';
+} from '@mangekyo/teaching/first-turn-jit';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import {
   factId, listFactIds, listFactsStatus, listRevisionProvenance, readAvailable, readFactOrigin,

@@ -1,9 +1,9 @@
 import type { ServerResponse } from 'node:http';
 import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local';
 import type { OriginalWitness } from '@mangekyo/executor-document-extraction/original';
-import { resolvePaperCrop } from '../../../executors/document-extraction/paper-extraction.ts';
-import { extractIntakePaperProcess } from '../../../executors/document-extraction/paper-process-vision.ts';
-import { readPdfCrop } from '../../../executors/document-extraction/pdf-return-extractor-export.ts';
+import { resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
+import { extractIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
+import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
 import * as k from '@mangekyo/kernel/host-api';

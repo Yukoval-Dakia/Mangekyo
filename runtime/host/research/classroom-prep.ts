@@ -1,7 +1,7 @@
 import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { listFactIds, type Db } from '@mangekyo/kernel/host-api';
 import { normalizeHandoutBlockDraft } from '../../../modules/activity/classroom-handout.ts';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';

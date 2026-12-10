@@ -1,4 +1,4 @@
-import { projectArtifactMountTrace } from '../../../executors/teaching/artifact-trace.ts';
+import { projectArtifactMountTrace } from '@mangekyo/teaching/artifact-trace';
 import {
   createCommandReadContext, FactNotFoundError, factId, isFactUnavailable, listFactIds, listLiveFactRows, listPendingProposals,
   listWorkByFamily, manifestFactInputs, parseManifest, readable, revalidateManifest, snapshotFactReaders, stableId,

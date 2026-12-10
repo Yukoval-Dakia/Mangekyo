@@ -1,4 +1,4 @@
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
   createBusScope,
   isFactUnavailable,

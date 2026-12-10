@@ -1,6 +1,6 @@
-import { invokeBackgroundCompletion } from '../../../executors/teaching/authoring-shared.ts';
-import { generateResearchDraft } from '../../../executors/teaching/skills/research-draft-skill.ts';
-import { startOrWakeCoordinator, withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+import { invokeBackgroundCompletion } from '@mangekyo/teaching/authoring-shared';
+import { generateResearchDraft } from '@mangekyo/teaching/skills/research-draft-skill';
+import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {

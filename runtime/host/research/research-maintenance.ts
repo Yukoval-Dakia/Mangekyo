@@ -3,12 +3,12 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import {
   compressChapterEmergencyCard, runRetroactiveReinterpretation,
   type ChapterEmergencyCardInput, type RetroactiveReinterpretationInput,
-} from '../../../executors/teaching/skills/living-mine-skill.ts';
-import { proposeKnowledgeMaintenanceWithAgent } from '../../../executors/teaching/skills/maintenance-skill.ts';
-import { gardenQuestionMetadataWithModel } from '../../../executors/teaching/skills/question-meta-garden-skill.ts';
-import { verifyAuthoredQuestionDraft } from '../../../executors/teaching/skills/question-verifier-skill.ts';
-import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+} from '@mangekyo/teaching/skills/living-mine-skill';
+import { proposeKnowledgeMaintenanceWithAgent } from '@mangekyo/teaching/skills/maintenance-skill';
+import { gardenQuestionMetadataWithModel } from '@mangekyo/teaching/skills/question-meta-garden-skill';
+import { verifyAuthoredQuestionDraft } from '@mangekyo/teaching/skills/question-verifier-skill';
+import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { applyFactWrites, isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {
   commandId, createAuthorizedFactReader, factId, isFactNotFound, listEffectRows, listFactIds, listLiveFactRows,

@@ -19,6 +19,7 @@
     "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-document-extraction": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
+    "@mangekyo/executor-memory-engine": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "@mangekyo/module-activity": "workspace:*",
     "@mangekyo/module-capture": "workspace:*",

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
-import { learningPythonReadLabel } from '../../../executors/teaching/question-read-receipts.ts';
+import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
 import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
 import {
   commandId, createCommandReadContext, deleteSessionEffects, factId, hasTurnStreamTable, isFactUnavailable, learnerId,

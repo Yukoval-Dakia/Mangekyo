@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import { describeBasisFact } from '@mangekyo/module-learner/views/record-flow';
-import { evaluateCrisisSupport } from '../../../executors/teaching/crisis-support.ts';
-import { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
-import { projectTeachingFeedback, unavailableReply, type TeachingFeedback } from '../../../executors/teaching/session-feedback.ts';
+import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
+import { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
+import { projectTeachingFeedback, unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
 import {
   projectStaleWorkspaceWrite, revokedReplyWriteReceipts, workspaceWriteNeedsCurrentFact,
   type WorkspaceWriteReceipt, type WorkspaceWriteView,
-} from '../../../executors/teaching/workspace-tools.ts';
+} from '@mangekyo/teaching/workspace-tools';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import {
   ensureLearnerRow, factId, isFactUnavailable, listCurrentSlotFacts, listFactsStatus, parseManifest, readAvailable, readSlotStatus,
@@ -149,9 +149,9 @@ export function scheduleSessionTitle(
     .finally(() => { titleInFlight.delete(input.sessionId); });
 }
 
-export { introductoryStudyCases as cases } from '../../../executors/teaching/examples.ts';
-export { unconfirmedReplyMessage, unavailableReplyMessage } from '../../../executors/teaching/session-feedback.ts';
-export type { WorkspaceWriteView } from '../../../executors/teaching/workspace-tools.ts';
+export { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
+export { unconfirmedReplyMessage, unavailableReplyMessage } from '@mangekyo/teaching/session-feedback';
+export type { WorkspaceWriteView } from '@mangekyo/teaching/workspace-tools';
 export { clientRequest } from '@mangekyo/module-capture/views/request';
 export { readOwnStudyTurn, readTeachingTurn } from '../core/reading.ts';
 export { RequestError };

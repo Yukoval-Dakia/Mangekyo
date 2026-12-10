@@ -1,13 +1,13 @@
-import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared.ts';
+import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import {
   facultyBlindRehearsalSkill, type BlindRehearsalVerdict,
-} from '../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
+} from '@mangekyo/teaching/skills/faculty-blind-rehearsal-skill';
 import {
   researchRepresentationWithModel, type RepresentationResearchPlan,
-} from '../../../executors/teaching/skills/faculty-representation-research-skill.ts';
-import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '../../../executors/teaching/skills/living-mine-skill.ts';
-import { authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+} from '@mangekyo/teaching/skills/faculty-representation-research-skill';
+import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '@mangekyo/teaching/skills/living-mine-skill';
+import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, createAuthorizedFactReader, factId, listFactIds, readAvailable,
   type CommandHooks, type Db, type DurableJobManager, type FactSnapshot, type Json, type ReadTransaction,

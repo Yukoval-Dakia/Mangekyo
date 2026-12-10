@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
-import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
   commandId,
   factId,
