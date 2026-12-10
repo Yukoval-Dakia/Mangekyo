@@ -1,8 +1,8 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
-import type { BackgroundLlmTransport } from '../../../executors/teaching/authoring-shared.ts';
-import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '../../../executors/teaching/skills/adversarial-skill.ts';
+import type { BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
+import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '@mangekyo/teaching/skills/adversarial-skill';
 import * as k from '@mangekyo/kernel/host-api';
 import { excludeAttemptIdOf, loadPaperItemBacktrace } from '../../../modules/activity/backtrace-evidence.ts';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';

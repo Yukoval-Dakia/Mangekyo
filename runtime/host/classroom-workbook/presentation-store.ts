@@ -1,7 +1,7 @@
-import type { CalculationArtifact } from '../../../executors/teaching/agent-tools.ts';
-import { classifyArtifact, type StoredCalcArtifact } from '../../../executors/teaching/calc-artifacts.ts';
-import type { PersistedCalcArtifact } from '../../../executors/teaching/learning-tools.ts';
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
+import type { CalculationArtifact } from '@mangekyo/teaching/agent-tools';
+import { classifyArtifact, type StoredCalcArtifact } from '@mangekyo/teaching/calc-artifacts';
+import type { PersistedCalcArtifact } from '@mangekyo/teaching/learning-tools';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
 import { applyFactWrites } from '../../../kernel/src/commands/writes.ts';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
@@ -42,7 +42,7 @@ import {
 } from '../core/workbook-assessment-read.ts';
 import { registerFormalAssessment } from './workbook-assessment.ts';
 
-export { resolveSavePageWithCalcArtifacts } from '../../../executors/teaching/calc-artifacts.ts';
+export { resolveSavePageWithCalcArtifacts } from '@mangekyo/teaching/calc-artifacts';
 export { mountPermissionFields } from '../../../modules/activity/artifact-action.ts';
 export const calcArtifactFactType = cb.calcArtifactFactType;
 export class CalcBindingUnavailableError extends Error {

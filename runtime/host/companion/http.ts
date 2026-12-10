@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { Db, DeclarationSurface, DurableJobManager } from '@mangekyo/kernel/host-api';
 import {
   createClassroomWorkbookRoutePack,

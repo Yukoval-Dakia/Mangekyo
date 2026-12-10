@@ -1,8 +1,8 @@
-import { embedTextLocal } from '../../../executors/memory-engine/embedding-client.ts';
-import { evaluateLinkBeforeCreate } from '../../../executors/memory-engine/link-before-create.ts';
-import type { DeliveredToolRange } from '../../../executors/teaching/learning-tools.ts';
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
-import type { WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
+import { embedTextLocal } from '@mangekyo/executor-memory-engine/embedding-client';
+import { evaluateLinkBeforeCreate } from '@mangekyo/executor-memory-engine/link-before-create';
+import type { DeliveredToolRange } from '@mangekyo/teaching/learning-tools';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
+import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import {
   commandId,
   factId,

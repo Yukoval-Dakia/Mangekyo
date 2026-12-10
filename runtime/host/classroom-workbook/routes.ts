@@ -1,4 +1,4 @@
-import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { readFactCollection } from '../../../kernel/src/commands/fact-collection.ts';
 import {
   canonicalJsonString, commandId, createCommandReadContext, factId, isFactUnavailable, LifecycleError,

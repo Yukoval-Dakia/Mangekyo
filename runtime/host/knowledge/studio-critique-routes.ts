@@ -2,7 +2,7 @@ import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
   runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
-} from '../../../executors/teaching/skills/studio-critique-skill.ts';
+} from '@mangekyo/teaching/skills/studio-critique-skill';
 import { readCurrentValueDerivations, revalidateManifest } from '../../../kernel/src/derivations/revalidate.ts';
 import {
   commandId, factId, listActiveFactsByTypes, listEffectReceipts, parseManifest, readCurrentFactValues, recordCompletedEffect,

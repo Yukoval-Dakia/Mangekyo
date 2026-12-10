@@ -1,10 +1,10 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import { pythonAttemptsLimit } from '../../../executors/teaching/agent-tools.ts';
-import { researchRepresentationWithModel } from '../../../executors/teaching/skills/faculty-representation-research-skill.ts';
-import { assistTextbookBlockWithModel, authorTextbookWithModel } from '../../../executors/teaching/skills/textbook-author-skill.ts';
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
-import { openLearningLimit, type WorkspaceWriteReceipt } from '../../../executors/teaching/workspace-tools.ts';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
+import { pythonAttemptsLimit } from '@mangekyo/teaching/agent-tools';
+import { researchRepresentationWithModel } from '@mangekyo/teaching/skills/faculty-representation-research-skill';
+import { assistTextbookBlockWithModel, authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
+import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { readCommandProposals, readRecordedCommand, undoCommand } from '../../../kernel/src/commands/handle.ts';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';

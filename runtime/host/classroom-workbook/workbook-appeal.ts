@@ -5,7 +5,7 @@ import {
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import * as rev from '@mangekyo/module-learner/views/workbook-review-values';
 import * as revEval from '@mangekyo/module-learner/views/workbook-appeal-evaluation';
-import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
+import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';

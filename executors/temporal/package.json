@@ -6,7 +6,8 @@
     ".": "./src/index.ts",
     "./lanes": "./src/lanes.ts",
     "./worker": "./src/worker.ts",
-    "./worker-loop": "./src/worker-loop.ts"
+    "./worker-loop": "./src/worker-loop.ts",
+    "./work-failure": "./src/work-failure.ts"
   },
   "scripts": {
     "worker": "node src/run-worker.ts",

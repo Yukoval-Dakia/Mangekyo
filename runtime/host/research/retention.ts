@@ -1,5 +1,5 @@
-import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';

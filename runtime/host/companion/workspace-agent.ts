@@ -1,13 +1,13 @@
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
-import { toolFailure } from '../../../executors/teaching/learning-tools.ts';
-import type { PreparedPythonAttempts } from '../../../executors/teaching/skills/companion-skill.ts';
-import { learningToolError } from '../../../executors/teaching/tool-error.ts';
+import { toolFailure } from '@mangekyo/teaching/learning-tools';
+import type { PreparedPythonAttempts } from '@mangekyo/teaching/skills/companion-skill';
+import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
   observationToolInput, openLearningSearchNext, parseOpenLearningArgs, presentationTool, validateWorkspaceToolArgs,
   workspaceStoredReceipt, workspaceWriteResult, type ImageCrop, type OpenLearningArgs, type ReceiveStudyImage,
   type StudyImage, type WorkspaceWriteReceipt,
-} from '../../../executors/teaching/workspace-tools.ts';
+} from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import {

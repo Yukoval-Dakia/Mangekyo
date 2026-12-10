@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
-import { studyKit } from '../../../executors/teaching/study-kit.ts';
+import { studyKit } from '@mangekyo/teaching/study-kit';
 import {
   commandId,
   factId,

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { withOptionalQueryEmbedding } from '../../../executors/memory-engine/embedding-client.ts';
-import { recallStudyCandidates } from '../../../executors/memory-engine/retrieve.ts';
+import { withOptionalQueryEmbedding } from '@mangekyo/executor-memory-engine/embedding-client';
+import { recallStudyCandidates } from '@mangekyo/executor-memory-engine/retrieve';
 import {
   factId, isFactReadDenied, listRevisionProvenance, readAvailable, readFactOrigin, readSlotStatus,
   type Db, type FactId, type FactSnapshot, type ReadTransaction,

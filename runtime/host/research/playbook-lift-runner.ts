@@ -1,9 +1,9 @@
-import { cleanText } from '../../../executors/agent-platform/sanitize-kit.ts';
-import type { StructuredSkillSpec } from '../../../executors/agent-platform/structured-runner.ts';
-import { embedTextsLocal } from '../../../executors/memory-engine/embedding-client.ts';
-import { readLinkCandidates } from '../../../executors/memory-engine/link-before-create.ts';
-import { runBackgroundSkill } from '../../../executors/teaching/authoring-shared.ts';
-import { withActivityProgressPulse } from '../../../executors/temporal/src/index.ts';
+import { cleanText } from '@mangekyo/executor-agent-platform';
+import type { StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
+import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before-create';
+import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
+import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { isUneditedCompanionDraft } from '../../../kernel/src/commands/writes.ts';
 import { sealCandidate, submitCandidate, type CandidateHooks, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot, MissingSlotInputs } from '../../../kernel/src/derivations/gather.ts';

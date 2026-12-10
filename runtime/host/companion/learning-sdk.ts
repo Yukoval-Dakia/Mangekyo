@@ -1,13 +1,13 @@
-import { pythonAttemptsLimit, type PythonAttemptRow, type PythonAttemptsRead } from '../../../executors/teaching/agent-tools.ts';
-import { toolFailure, type LearningError } from '../../../executors/teaching/learning-tools.ts';
-import { parsePythonAttemptSelection } from '../../../executors/teaching/python-attempt-selection.ts';
+import { pythonAttemptsLimit, type PythonAttemptRow, type PythonAttemptsRead } from '@mangekyo/teaching/agent-tools';
+import { toolFailure, type LearningError } from '@mangekyo/teaching/learning-tools';
+import { parsePythonAttemptSelection } from '@mangekyo/teaching/python-attempt-selection';
 import {
   pythonPrerequisiteKinds,
   pythonPrerequisites,
   type PythonRead,
   type PythonReadValue,
-} from '../../../executors/teaching/python-sdk.ts';
-import { questionScope } from '../../../executors/teaching/question-read-receipts.ts';
+} from '@mangekyo/teaching/python-sdk';
+import { questionScope } from '@mangekyo/teaching/question-read-receipts';
 import {
   createAuthorizedFactReader,
   createCommandReadContext,

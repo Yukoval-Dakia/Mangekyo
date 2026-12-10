@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
-import { createPythonDeriverHost, type PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import type { TeachingDispatch } from '../../../executors/teaching/index.ts';
-import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
+import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
+import type { TeachingDispatch } from '@mangekyo/teaching';
+import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import { readFactType as factType } from '../../../kernel/src/commands/fact-collection.ts';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import * as k from '@mangekyo/kernel/host-api';

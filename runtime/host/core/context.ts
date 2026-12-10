@@ -1,5 +1,5 @@
 import type { ConnectorRegistry } from '@mangekyo/executor-connectors';
-import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import type {
   CommandHooks,
   CommandId,

@@ -27,7 +27,7 @@ import {
   workspaceGrantRevision,
   type StoredRoute,
   type WorkspaceProviderView,
-} from '../../../executors/teaching/workspace-provider-grants.ts';
+} from '@mangekyo/teaching/workspace-provider-grants';
 import { modelRecipientId, studioHost } from './identity.ts';
 
 export { providerAccount, publicSettings } from '@mangekyo/executor-llm-transport/settings';

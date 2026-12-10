@@ -1,7 +1,7 @@
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import type { PythonDeriverHost } from '../../../executors/python-deriver/host.ts';
-import { openLocalQuestionVerifiers } from '../../../executors/teaching/iqdb-local-effect.ts';
-import { authorQuestionsWithModel, type PythonCheckVerifier } from '../../../executors/teaching/skills/question-author-skill.ts';
+import type { PythonDeriverHost } from '@mangekyo/python-deriver';
+import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect';
+import { authorQuestionsWithModel, type PythonCheckVerifier } from '@mangekyo/teaching/skills/question-author-skill';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import { readCurrentSlotOutcome } from '../../../kernel/src/derivations/revalidate.ts';

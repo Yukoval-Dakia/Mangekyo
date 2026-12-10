@@ -14,12 +14,12 @@ import {
   type Json,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { AuthoringError } from '../../../executors/teaching/authoring-shared.ts';
+import { AuthoringError } from '@mangekyo/teaching/authoring-shared';
 import type { ModelTask } from '@mangekyo/executor-llm-transport/routes';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { effortForTask, runWithRouteFallback, type ServedModelAudit } from '@mangekyo/executor-llm-transport/routing';
-import { workspaceGrantRevision } from '../../../executors/teaching/workspace-provider-grants.ts';
+import { workspaceGrantRevision } from '@mangekyo/teaching/workspace-provider-grants';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { QuestionAuthoringError } from '../../../modules/content/question-authoring.ts';
 import { TextbookAuthoringNotFoundError, TextbookAuthoringValidationError } from '../../../modules/content/textbook-authoring.ts';

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
-import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
-import { assessWithAgent } from '../../../executors/teaching/skills/assessment-skill.ts';
+import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
+import { assessWithAgent } from '@mangekyo/teaching/skills/assessment-skill';
 import { sealCandidate, submitCandidate, type CandidatePolicy } from '../../../kernel/src/derivations/candidate.ts';
 import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '@mangekyo/kernel/host-api';

@@ -5,8 +5,8 @@ import {
   prepareVisionPdfPages, readVisionLlmConfigFromEnv, visionOcrEffectRecords,
   type LocalExtractionResult, type VisionLlmConfig, type VisionOcrCallTelemetry,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
-import { pagePixelBox } from '../../../executors/document-extraction/paper-extraction.ts';
-import { paperPageProcessInstructions, refineIntakePaperProcess } from '../../../executors/document-extraction/paper-process-vision.ts';
+import { pagePixelBox } from '@mangekyo/executor-document-extraction/paper-extraction';
+import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
 import type { CrossModuleWrites } from '../../../kernel/src/commands/contracts.ts';
 import {
   recordCompletedEffect, type CommandHooks, type Db, type DbTransaction, type ReadTransaction, type Tick,

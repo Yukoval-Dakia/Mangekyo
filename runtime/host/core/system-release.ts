@@ -1,5 +1,5 @@
 import { readLatestSchemaMigration, type Db } from '@mangekyo/kernel/host-api';
-import { readEmbeddingCoverage } from '../../../executors/memory-engine/embedding-backfill.ts';
+import { readEmbeddingCoverage } from '@mangekyo/executor-memory-engine/embedding-backfill';
 import { openSystemRelease } from '../../../ops/release-updater/runtime.ts';
 import type { RoutePack } from './context.ts';
 import { requestError } from './endpoint-kit.ts';

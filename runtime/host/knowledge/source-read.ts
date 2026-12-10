@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { learningPythonReadLabel, questionNegativeRefs } from '../../../executors/teaching/question-read-receipts.ts';
+import { learningPythonReadLabel, questionNegativeRefs } from '@mangekyo/teaching/question-read-receipts';
 import {
   createAuthorizedFactReader,
   factId,

@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
 import { ProviderTransportFailure } from '@mangekyo/executor-llm-transport';
-import { AgentError } from '../../../executors/agent-platform/sanitize-kit.ts';
-import { isLocalZeroCostProvider, runBackgroundSkill } from '../../../executors/teaching/authoring-shared.ts';
+import { AgentError } from '@mangekyo/executor-agent-platform';
+import { isLocalZeroCostProvider, runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import {
   facultyCruiseSkill, type FacultyCruiseInput, type FacultyCruiseOutput, type FacultyDecisionOutput,
-} from '../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
+} from '@mangekyo/teaching/skills/faculty-orchestrator-skill';
 import {
   reportActivityProgress, startOrWakeFacultyOrchestrator, withActivityProgressPulse,
   type FacultyOrchestratorRequest, type FacultyWakeEventKind,
-} from '../../../executors/temporal/src/index.ts';
+} from '@mangekyo/temporal';
 import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
 } from '@mangekyo/kernel';

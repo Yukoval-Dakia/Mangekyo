@@ -1,4 +1,4 @@
-import { radarArguments } from '../../../executors/teaching/workspace-tools.ts';
+import { radarArguments } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import { readCurrentValueDerivations } from '../../../kernel/src/derivations/revalidate.ts';
 import { guardAccess, parseManifest, revalidateManifest, type ReadTransaction } from '@mangekyo/kernel';

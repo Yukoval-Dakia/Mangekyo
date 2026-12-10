@@ -1,5 +1,5 @@
 import { requestCompletion, TeachingError, type CompletionTransport } from '@mangekyo/executor-llm-transport';
-import { isLocalZeroCostProvider } from '../../../executors/teaching/authoring-shared.ts';
+import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import {
   createAuthorizedFactReader,
   isFactUnavailable,

@@ -1,12 +1,12 @@
-import { queryLearnerModel } from '../../../executors/memory-engine/dialectic.ts';
+import { queryLearnerModel } from '@mangekyo/executor-memory-engine/dialectic';
 import {
   executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys,
-} from '../../../executors/teaching/external-source-read-tool.ts';
+} from '@mangekyo/teaching/external-source-read-tool';
 import {
   adaptWorkspaceResult, learningHostDefinitions, learningToolFallback, toolFailure, workspaceToolAliases,
   type LearningTools, type PersistedCalcArtifact,
-} from '../../../executors/teaching/learning-tools.ts';
-import { learningPythonReadLabel, questionExposureReceiptVersion } from '../../../executors/teaching/question-read-receipts.ts';
+} from '@mangekyo/teaching/learning-tools';
+import { learningPythonReadLabel, questionExposureReceiptVersion } from '@mangekyo/teaching/question-read-receipts';
 import { canonicalJsonString, parseManifest, revalidateManifest } from '@mangekyo/kernel';
 import {
   commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,

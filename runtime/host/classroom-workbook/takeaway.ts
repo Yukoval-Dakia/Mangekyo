@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   buildFallbackMasterFirst30s, parseMasterFirst30s, type MasterFirst30sCard,
-} from '../../../executors/teaching/skills/master-teacher-craft.ts';
+} from '@mangekyo/teaching/skills/master-teacher-craft';
 import { readRecordedCommand } from '../../../kernel/src/commands/handle.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';

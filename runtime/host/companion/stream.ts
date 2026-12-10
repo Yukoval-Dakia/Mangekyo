@@ -1,5 +1,5 @@
 import type { ServerResponse } from 'node:http';
-import type { TeachingProgress } from '../../../executors/teaching/index.ts';
+import type { TeachingProgress } from '@mangekyo/teaching';
 import {
   listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
