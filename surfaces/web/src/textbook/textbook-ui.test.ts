@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import katex from 'katex';
 import type { TextbookLinkedConcept } from '../api';
 import {
   BlockTree,
@@ -396,5 +397,42 @@ describe('MAN-62 Bidirectional Living Textbook <-> Knowledge Graph Concept Linki
     expect(html).not.toContain(ulidA);
     expect(html).not.toContain(ulidB);
     expect(html).not.toMatch(FORBIDDEN_JARGON_RE);
+  });
+});
+
+describe('MAN-174 Top10#7: textbook formulas render through the single MathText/KaTeX path', () => {
+  const formulas = [
+    "p_1 + p_2 = p_1' + p_2'",
+    'r=\\frac{mv}{|q|B}',
+    '\\text{当 } a < b \\text{ 且 } b > c',
+    '\\begin{aligned} a &= b + c \\\\ d &= e \\end{aligned}',
+    '\\rule{20em}{1em}',
+  ];
+  const normalizedKatex = (latex: string, display: boolean) =>
+    katex.renderToString(latex, { displayMode: display, trust: false, throwOnError: false, maxSize: 10 })
+      .replace(/;"/g, '"');
+
+  it('renders formula blocks with the former display KaTeX markup and no raw HTML injection', () => {
+    for (const latex of formulas) {
+      const html = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'formula', latex } }));
+      expect(html, latex).toBe(`<div class="tb-formula">${normalizedKatex(latex, true)}</div>`);
+      expect(html, latex).not.toContain('$$');
+    }
+  });
+
+  it('renders TOC formula titles with the former inline KaTeX markup inside the shared paragraph shell', () => {
+    for (const latex of formulas) {
+      const html = renderToStaticMarkup(
+        createElement(ReadingTocRail, {
+          items: [{ id: 'tb-b1', title: latex, isFormula: true }],
+          fontSize: 'md',
+          narrow: false,
+          onFontSize: () => undefined,
+          onNarrowChange: () => undefined,
+        }),
+      );
+      expect(html, latex).toContain(`<div class="ro-toc-title"><p>${normalizedKatex(latex, false)}</p></div>`);
+      expect(html, latex).not.toContain('katex-display');
+    }
   });
 });

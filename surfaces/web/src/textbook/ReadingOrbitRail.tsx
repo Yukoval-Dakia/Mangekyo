@@ -1,6 +1,4 @@
 import { useEffect, useState, type RefObject } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import { readReadingAids, type ReadingAidAddress, type ReadingAidLinks, type ReadingAidSelection } from '../api';
 import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
@@ -99,11 +97,7 @@ export function ReadingTocRail({ items, activeId, fontSize, narrow, onFontSize, 
           <a href={`#${encodeURIComponent(item.id)}`} aria-current={activeId === item.id ? 'location' : undefined}
             onClick={() => document.getElementById(item.id)?.focus()}>
             <i className={`ro-dot is-${pulseTone(item.retention)}`} aria-hidden="true" />
-            {item.isFormula ? (
-              <div className="ro-toc-title" dangerouslySetInnerHTML={{
-                __html: katex.renderToString(item.title, { displayMode: false, trust: false, throwOnError: false, maxSize: 10 }),
-              }} />
-            ) : <div className="ro-toc-title"><MathText text={item.title} /></div>}
+            <div className="ro-toc-title"><MathText text={item.isFormula ? `$${item.title}$` : item.title} /></div>
           </a>
         </li>
       ))}</ol>
