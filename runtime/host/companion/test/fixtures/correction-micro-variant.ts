@@ -2,7 +2,7 @@ import { commandId, factId, learnerId, type FactId, type JsonObject, type Revisi
 import { createCommandHandler } from '../../../../../kernel/src/commands/handle.ts';
 import type { Db } from '../../../../../kernel/src/db/types.ts';
 import { loadStudioTestModule } from '../modules.ts';
-import { helpExposureRequest, type HelpTarget } from '../../../../../modules/activity/help-exposure-values.ts';
+import { helpExposureRequest, type HelpTarget } from '@mangekyo/module-activity/views/help-exposure-values';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { verificationSteps } from '@mangekyo/module-content/views/question-effects';
 import { evaluateQuestionVerification, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';

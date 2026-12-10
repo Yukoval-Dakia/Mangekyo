@@ -1,17 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
-import {
-  applyHandoutPatch,
-  buildClassroomAttemptFact,
-  buildClassroomHelpExposure,
-  buildHandoutFromDrafts,
-  classroomPaperId,
-  composeClassroomChatPrompt,
-  markHandoutQuestionHelpExposed,
-  presentHandoutBlock,
-  recordHandoutQuestionAnswer,
-  unansweredHandoutQuestions,
-} from './classroom-handout.ts';
+import { applyHandoutPatch, buildClassroomAttemptFact, buildClassroomHelpExposure, buildHandoutFromDrafts, classroomPaperId, composeClassroomChatPrompt, markHandoutQuestionHelpExposed, presentHandoutBlock, recordHandoutQuestionAnswer, unansweredHandoutQuestions } from './views/classroom-handout.ts';
 
 describe('classroom-handout P0 guards', () => {
   it('advances unpresented explanation blocks via present op and freezes them', () => {

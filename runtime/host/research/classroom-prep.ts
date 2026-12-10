@@ -3,7 +3,7 @@ import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executo
 import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import { listFactIds, type Db } from '@mangekyo/kernel/host-api';
-import { normalizeHandoutBlockDraft } from '../../../modules/activity/classroom-handout.ts';
+import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';
 import { facultyModelBudget } from './research-shared.ts';

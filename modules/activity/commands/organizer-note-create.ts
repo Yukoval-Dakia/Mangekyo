@@ -1,7 +1,8 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { createOrganizerNote, organizerNoteDraft, organizerNoteType, verifiedSource } from '../organizer-values.ts';
-import { optionalRecord } from '../validation.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { createOrganizerNote, organizerNoteDraft, organizerNoteType } from '../views/organizer-values.ts';
+import { verifiedSource } from '../views/organizer-note.ts';
+import { optionalRecord } from '../views/validation.ts';
 
 export default defineCommand({
   type: createOrganizerNote, destructive: false,

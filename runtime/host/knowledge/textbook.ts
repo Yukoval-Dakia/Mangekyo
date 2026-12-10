@@ -16,12 +16,13 @@ import {
   type FactId, type FactSnapshot, type Json, type LearnerId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { organizerNote, organizerNoteType, projectLegacyTextbookNote as legacyView } from '../../../modules/activity/organizer-values.ts';
-import { parseLearningReference, sourceReference } from '../../../modules/activity/source-values.ts';
+import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
+import { projectLegacyTextbookNote as legacyView } from '@mangekyo/module-activity/views/organizer-note';
+import { parseLearningReference, sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   bindPulseReader, isTextbookPulseUnavailable, parseTextbookPulseClaim, projectTextbookPulse, reopenPulseWitnesses,
   textbookPulseClaimMatches, textbookPulseKnowledgeEdges,
-} from '../../../modules/activity/textbook-pulse-evidence.ts';
+} from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { assetType } from '../../../modules/content/views/asset-contract.ts';
 import {

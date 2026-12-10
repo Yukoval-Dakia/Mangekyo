@@ -1,10 +1,7 @@
 import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
 import sourceFact from '@mangekyo/module-capture/facts/source';
-import { storagePurpose } from '../library-values.ts';
-import {
-  QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, allowsPurpose, isInt32Revision, memoAsync,
-  openAttachmentReader, openFactOrNull, optionalRecord, parseUniqueList, tryFactId, tryOr,
-} from '../validation.ts';
+import { storagePurpose } from './library-values.ts';
+import { QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, allowsPurpose, isInt32Revision, memoAsync, openAttachmentReader, openFactOrNull, optionalRecord, parseUniqueList, tryFactId, tryOr } from './validation.ts';
 
 const workbookAttachmentScopes = ['inherit', 'once'] as const;
 export type WorkbookAttachmentScope = (typeof workbookAttachmentScopes)[number];

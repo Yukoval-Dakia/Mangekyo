@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { relayPending } from '../../../../kernel/src/work/index.ts';
-import { workbookTextEvaluator } from '../../../../modules/activity/workbook-assessment-values.ts';
+import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookAssessmentPurpose, workbookDraft, workbookPaperType, workbookRubricAssessmentType } from '@mangekyo/module-activity/views/workbook-values';
 import { createDefaultWorkbookAssessmentHost } from '../../classroom-workbook/workbook-assessment.ts';
 import {

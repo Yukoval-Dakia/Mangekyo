@@ -29,10 +29,10 @@ import {
   type Revision,
   type Tick,
 } from '@mangekyo/kernel/host-api';
-import { preservesUnexposedPractice } from '../../../modules/activity/arithmetic-practice-history.ts';
-import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
-import { materialType, storagePurpose } from '../../../modules/activity/library-values.ts';
-import { readIndependentSealedPractice } from '../../../modules/activity/sealed-practice.ts';
+import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arithmetic-practice-history';
+import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '../../../modules/activity/slots/feedback.ts';
 import {
   isSourceFactId,
@@ -40,26 +40,21 @@ import {
   sourceRefV1,
   type SourceAnchorV1,
   type SourceRefV1,
-} from '../../../modules/activity/source-values.ts';
-import type { studyTurn } from '../../../modules/activity/values.ts';
+} from '@mangekyo/module-activity/views/source-values';
+import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookAttempt,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { readFrozenWorkbookRecord, readFrozenWorkbookBank } from '../../../modules/activity/workbook-bank.ts';
-import { frozenWorkbookRevision, licensedQuestionCopy } from '../../../modules/activity/evidence-read.ts';
-import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import type { StudioDiagnosisAccess } from '../../../modules/activity/diagnosis-contracts.ts';
-import { memoWorkbookRead } from '../../../modules/activity/workbook-context-read.ts';
+import { readFrozenWorkbookRecord, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { frozenWorkbookRevision, licensedQuestionCopy } from '@mangekyo/module-activity/views/evidence-read';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
+import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
+import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
-import {
-  verifyWorkspaceEntryBasis,
-  workspaceEntry,
-  workspaceEntryType,
-  WorkspaceInputError,
-  workspaceShareableTypes,
-} from '../../../modules/activity/workspace-values.ts';
+import { workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/workspace-values';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';

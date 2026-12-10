@@ -10,9 +10,9 @@ import {
   formalItemErrorStage,
   type AssessmentResult, type AssessmentRevisionRef, type FormalAssessmentValue,
 } from './assessment-values.ts';
-import { helpAppliesTo, type HelpTarget } from '../help-exposure-values.ts';
-import { isDurationMs, isValidScore, optionalRecord } from '../validation.ts';
-import { itemFormalScore, releaseItemOf } from '../workbook-read-helpers.ts';
+import { helpAppliesTo, type HelpTarget } from './help-exposure-values.ts';
+import { isDurationMs, isValidScore, optionalRecord } from './validation.ts';
+import { itemFormalScore, releaseItemOf } from './workbook-read-helpers.ts';
 import type { WorkbookAttempt } from './workbook-values.ts';
 import { projectHelpExposure, type AdmittedHelpEvent, type HelpExposureEvidence } from './help-exposure.ts';
 import { currentWorkbookScore } from './workbook.ts';

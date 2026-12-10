@@ -19,7 +19,7 @@ import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import {
   EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordCompletedEffect, runEffect,
 } from '../../../kernel/src/work/effects.ts';
-import { turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
+import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { buildAuthoredQuestionCommands } from '../../../modules/content/question-authoring.ts';

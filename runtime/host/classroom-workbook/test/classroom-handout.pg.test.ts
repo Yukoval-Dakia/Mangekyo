@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { classroomPaperId } from '../../../../modules/activity/classroom-handout.ts';
-import { helpExposureType } from '../../../../modules/activity/help-exposure-values.ts';
+import { classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
+import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';

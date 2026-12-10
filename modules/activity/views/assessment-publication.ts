@@ -4,7 +4,7 @@ import {
   type AssessmentCriterion, type AssessmentCriterionOutcome, type AssessmentEvaluatorRef,
   type AssessmentRelease, type AssessmentResult, type AssessmentRevisionRef, type AssessmentSubmission,
 } from './assessment-values.ts';
-import { isPositiveRevision, optionalRecord, sameJsonValue } from '../validation.ts';
+import { isPositiveRevision, optionalRecord, sameJsonValue } from './validation.ts';
 
 type AssessmentItem = AssessmentRelease['items'][number];
 const REQUIRED_COVERAGE_KINDS = ['normal', 'negative', 'alternative', 'partial'] as const;

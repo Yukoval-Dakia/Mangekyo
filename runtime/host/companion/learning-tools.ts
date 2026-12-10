@@ -12,8 +12,8 @@ import {
   commandId, factId, isFactUnavailable, readLearnerClock, type Db, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import { todaySettings } from '../../../modules/activity/today-values.ts';
-import { workspaceInput } from '../../../modules/activity/workspace-values.ts';
+import { todaySettings } from '@mangekyo/module-activity/views/today-values';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';

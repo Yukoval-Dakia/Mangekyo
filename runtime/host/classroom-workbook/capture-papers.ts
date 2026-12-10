@@ -13,9 +13,8 @@ import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/eviden
 import {
   issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,
 } from '@mangekyo/module-activity/views/retention-posttest';
-import {
-  printedWorkbookPresentation, recordWorkbookPresentationCommand, WorkbookPresentationError,
-} from '../../../modules/activity/workbook-presentation.ts';
+import { printedWorkbookPresentation } from '@mangekyo/module-activity/views/workbook-presentation';
+import { recordWorkbookPresentationCommand, WorkbookPresentationError } from '@mangekyo/module-activity/views/workbook-presentation-values';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { bindCleanPdf, freezeAnchoredPdf } from '../../../modules/capture/anchored-pdf-archive.ts';
 import { AnchoredPdfError, type PdfCropRef } from '../../../modules/capture/anchored-pdf.ts';

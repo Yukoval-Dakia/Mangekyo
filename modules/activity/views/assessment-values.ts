@@ -3,10 +3,7 @@ import type {
   AssessmentAnswerValue, AssessmentCriterion, AssessmentInputAddress, AssessmentRelease, AssessmentRevisionRef,
 } from '@mangekyo/module-content/views/assessment';
 import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
-import {
-  isPlainObject as plainObject, isPositiveRevision, isStorable as storable, parseEnum,
-  parseFinite, parseUniqueList, sameRevisionRef, scoreReleaseItem, textValue,
-} from '../validation.ts';
+import { isPlainObject as plainObject, isPositiveRevision, isStorable as storable, parseEnum, parseFinite, parseUniqueList, sameRevisionRef, scoreReleaseItem, textValue } from './validation.ts';
 
 export {
   buildDerivationEcfView, buildStepRepairRevisionInput, type DerivationStepInput, type StepVerdict,

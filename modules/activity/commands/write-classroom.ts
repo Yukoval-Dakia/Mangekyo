@@ -1,7 +1,7 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { classroomCommand, classroomType } from '../classroom.ts';
-import { prepareClassroom } from '../classroom-command-read.ts';
-import { object } from '../values.ts';
+import { classroomCommand, classroomType } from '../views/classroom-values.ts';
+import { prepareClassroom } from '../views/classroom-command-read.ts';
+import { object } from '../views/study-values.ts';
 import { workbookAttemptType } from '../views/workbook-values.ts';
 
 export default defineCommand({

@@ -11,21 +11,22 @@ import {
   type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { allAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { readGoal, readTasks } from '../../../modules/activity/learning-overview.ts';
-import { materialType, storagePurpose, textMaterial } from '../../../modules/activity/library-values.ts';
-import { organizerNoteType, organizerNoteView, prepareOrganizerNote } from '../../../modules/activity/organizer-values.ts';
-import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { readGoal, readTasks } from '@mangekyo/module-activity/views/learning-overview';
+import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
+import { organizerNoteType, prepareOrganizerNote } from '@mangekyo/module-activity/views/organizer-values';
+import { organizerNoteView } from '@mangekyo/module-activity/views/organizer-note';
+import { isSourceFactId, parseLearningReference, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import {
   capturedPaperPlanning, collectPendingCorrectionSources, factSubmittedAt, todayCompletion, todayPaper, todaySettings,
   visibleIntakeRepractice,
-} from '../../../modules/activity/today-values.ts';
-import { studyRecordType, studyTurnType, submitOfflinePack } from '../../../modules/activity/values.ts';
+} from '@mangekyo/module-activity/views/today-values';
+import { studyRecordType, studyTurnType, submitOfflinePack } from '@mangekyo/module-activity/views/turn-values';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessmentType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
-import { workbookCorrectionType } from '../../../modules/activity/workbook-correction.ts';
+import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {

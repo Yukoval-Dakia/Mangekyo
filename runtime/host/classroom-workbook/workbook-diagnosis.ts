@@ -3,14 +3,14 @@ import {
   mapConceptForecastInputs,
   readConceptAttemptEvidence,
   type ConceptEvidenceRow,
-} from '../../../modules/activity/concept-evidence.ts';
-import type { StudioDiagnosisAccess } from '../../../modules/activity/diagnosis-contracts.ts';
-import { helpAppliesTo } from '../../../modules/activity/help-exposure-values.ts';
-import { readActivityHelpEvents } from '../../../modules/activity/learning-attempt-read.ts';
-import { sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+} from '@mangekyo/module-activity/views/concept-evidence';
+import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
+import { helpAppliesTo } from '@mangekyo/module-activity/views/help-exposure-values';
+import { readActivityHelpEvents } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
-import { workbookAttemptView } from '../../../modules/activity/workbook-assessment-values.ts';
-import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '../../../modules/activity/workbook-views.ts';
+import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '@mangekyo/module-activity/views/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';

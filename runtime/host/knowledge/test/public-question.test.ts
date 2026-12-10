@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
 import type { Db } from '@mangekyo/kernel/host-api';
-import { freezeWorkbookBank, readFrozenWorkbookBank } from '../../../../modules/activity/workbook-bank.ts';
+import { freezeWorkbookBank, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookPaper, workbookQuestionView } from '@mangekyo/module-activity/views/workbook-values';
 import { questionStateId, questionStateType, questionVerificationMethodVersion } from '@mangekyo/module-content/views/question-state';
 import { readQuestionImage } from '../routes.ts';

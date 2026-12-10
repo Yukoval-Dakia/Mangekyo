@@ -8,27 +8,28 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { assertDeletionWatermark, assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import type { ClassroomOperation } from '../../../modules/activity/classroom.ts';
-import type { CodeSandboxRunner } from '../../../modules/activity/code-sandbox-assessment.ts';
-import { readConceptAttemptEvidence } from '../../../modules/activity/concept-evidence.ts';
-import { gatherExamPacingSlice, verifyExamPacingSlice } from '../../../modules/activity/exam-pacing-slice.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
+import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
+import type { CodeSandboxRunner } from '@mangekyo/module-activity/views/code-sandbox-assessment';
+import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
-} from '../../../modules/activity/node-practice-candidates.ts';
+} from '@mangekyo/module-activity/views/node-practice-candidates';
 import {
   practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,
-  type PracticeAttempt, type PracticeInput, type PracticeView,
-} from '../../../modules/activity/practice-values.ts';
+  type PracticeInput,
+} from '@mangekyo/module-activity/views/practice-values';
+import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
 import {
   parseWorkbookAttachmentMultipart, workbookAttachmentErrorStatus, workbookAttachmentFileLimit,
 } from '@mangekyo/module-activity/views/workbook-attachments';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
-} from '../../../modules/activity/workbook-presentation.ts';
-import { ridingReview } from '../../../modules/activity/workbook-views.ts';
-import { workspaceEntry } from '../../../modules/activity/workspace-values.ts';
+} from '@mangekyo/module-activity/views/workbook-presentation-values';
+import { ridingReview } from '@mangekyo/module-activity/views/workbook-views';
+import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { blindDropAlignmentTemplatePdf } from '@mangekyo/module-capture/views/blind-drop-alignment';
 import { buildHeaderIntakeInput, parseMultipartIntakeForm, requireHeaderRequestId } from '@mangekyo/module-capture/views/intake-operations';
 import { intakeFactType, intakeFileLimit, materialType } from '@mangekyo/module-capture/views/intake-document';

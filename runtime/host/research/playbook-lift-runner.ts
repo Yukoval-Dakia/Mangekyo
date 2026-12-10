@@ -17,7 +17,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { cancelWork, requestCatalogedWork, requestWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {

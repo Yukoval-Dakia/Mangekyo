@@ -20,19 +20,18 @@ import {
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
   type TodoDeferral, type TodoSpec,
 } from '../../../kernel/src/work/todos.ts';
-import { readActivitySubmissionBirth, workbookLinkCandidates } from '../../../modules/activity/evidence-read.ts';
-import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
+import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
+import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
   workbookPaper, workbookPaperType, WorkbookSourceMismatch,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { memoWorkbookFacts } from '../../../modules/activity/workbook-context-read.ts';
-import {
-  openWorkbookCorrectionTarget, recordWorkbookCorrection, workbookCorrection, workbookCorrectionType,
-} from '../../../modules/activity/workbook-correction.ts';
-import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+import { memoWorkbookFacts } from '@mangekyo/module-activity/views/workbook-context-read';
+import { openWorkbookCorrectionTarget } from '@mangekyo/module-activity/views/workbook-correction';
+import { recordWorkbookCorrection, workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { activityEvidenceTypes, turnEvidenceType } from '@mangekyo/module-companion/views/activity-evidence';
 import {
   coverage, projectResearchOverview, projectReviewTodo, researchDecision, researchTriageRequest,

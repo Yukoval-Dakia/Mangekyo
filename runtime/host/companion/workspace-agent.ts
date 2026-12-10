@@ -17,17 +17,14 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
-import { materialType } from '../../../modules/activity/library-values.ts';
-import { organizerNoteType } from '../../../modules/activity/organizer-values.ts';
-import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { materialType } from '@mangekyo/module-activity/views/library-values';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-values';
+import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType, workbookPaperType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
-import { readFrozenWorkbookRecord } from '../../../modules/activity/workbook-bank.ts';
+import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
-import {
-  workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError,
-  workspaceProofKey, type WorkspaceWitness,
-} from '../../../modules/activity/workspace-values.ts';
+import { workspaceAttemptTypes, workspaceEntry, workspaceEntryType, workspaceInput, WorkspaceInputError, workspaceProofKey, type WorkspaceWitness } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, type IntakeOriginal } from '@mangekyo/module-capture/views/intake-document';
 import { openedAnswerCitations } from '@mangekyo/module-companion/views/belief';
 import type { ActivityCitation } from '@mangekyo/module-companion/views/understanding';

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import { freezeQuestionAssessment, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { projectQuestionPrompt } from '@mangekyo/module-content/views/question-release';
-import { evaluateBankCriterion, frozenWorkbookSubmission } from './question-assessment.ts';
+import { evaluateBankCriterion, frozenWorkbookSubmission } from './views/question-assessment.ts';
 import { gradeWorkbook, workbookAttemptRequest, workbookQuestionView, type WorkbookBankQuestion } from './views/workbook-values.ts';
 
 const ref = { id: factId('01KFS4AAA00000000000000020'), rev: 1 as Revision };

@@ -5,9 +5,9 @@ import {
   type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { effectBudgetUsage } from '../../../kernel/src/work/effects.ts';
-import { readAuthorizedForegroundDigests } from '../../../modules/activity/foreground-digest.ts';
-import { inspectBankQuestion } from '../../../modules/activity/iqdb-selection.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
+import { readAuthorizedForegroundDigests } from '@mangekyo/module-activity/views/foreground-digest';
+import { inspectBankQuestion } from '@mangekyo/module-activity/views/iqdb-selection';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { readActiveExternalSelectionSummary } from '@mangekyo/module-capture/views/external-source';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { researchPurpose, researchSettings } from '@mangekyo/module-companion/views/research';

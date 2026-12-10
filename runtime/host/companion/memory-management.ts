@@ -17,8 +17,9 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { recordCompletedEffect } from '../../../kernel/src/work/index.ts';
-import { studyTurn, turnResearchAccess, turnResearchPurpose } from '../../../modules/activity/values.ts';
-import { setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
+import { studyTurn, turnResearchPurpose } from '@mangekyo/module-activity/views/turn-values';
+import { turnResearchAccess } from '@mangekyo/module-activity/views/study-values';
+import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import {
   beliefInput,
   beliefReceiptAction,

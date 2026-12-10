@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { todaySettings } from './today-values.ts';
+import { todaySettings } from './views/today-values.ts';
 
 const clockIn = (timeZone: string, at: string) =>
   new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' }).format(new Date(at));

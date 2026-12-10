@@ -79,12 +79,12 @@
 | `indexRecordFlowSnapshot` | `modules/learner/views/record-flow.ts:488` | **165** | 4 | 纯函数，遍历全部流动事实与推导 |
 | `collectRecall` | `runtime/host/companion/memory-gateway.ts:49` | **142** | — | 伴学每回合的记忆装配 |
 | `TodaySurface` | `surfaces/web/src/today-v2/TodaySurface.tsx:112` | **141** | 48 | 前端今日页主组件，交叉确认 |
-| `readConceptAttemptEvidence` | `modules/activity/concept-evidence.ts:59` | **109** | — | 掌握度证据扫描，最多 256 份提交 + 256 份订正 |
+| `readConceptAttemptEvidence` | `modules/activity/views/concept-evidence.ts:59` | **109** | — | 掌握度证据扫描，最多 256 份提交 + 256 份订正 |
 | `buildKbGardeningPlan` | `modules/companion/views/kb-gardening.ts:349` | **106** | — | `companion` 模块内较高的复杂推导式逻辑，但不是槽位 |
 | `readMemoryOverview` | `runtime/host/companion/memory-overview.ts:481` | **99** | 7 | 记忆页主装配 |
 | `readGlassBoxOverview` | `runtime/host/companion/memory-overview.ts:257` | **86** | 7 | 记忆页第二段装配 |
 | `organizer.today` gather 回调 | `runtime/host/knowledge/organizer.ts:267` | **86** | — | 今日计划的宿主装配匿名函数 |
-| `workbookItemHistory` | `modules/activity/evidence-read.ts:260` | **62** | — | 逐题历史，被掌握度证据链复用 |
+| `workbookItemHistory` | `modules/activity/views/evidence-read.ts:260` | **62** | — | 逐题历史，被掌握度证据链复用 |
 | `planToday`（历史） | `modules/plan/views/today.ts:735` | **234 → 13** | 36 | `1a65b35d` 时为 234；`16984704`（MAN-167）已拆到 13，`6d6a5036` 迁入 `views/today.ts` |
 
 **`planToday` 的现状需要单独说明**：任务单的 `cc=234` 是 `1a65b35d` 基线；当前 main 已由 `16984704`（`MAN-167`）拆分为 `deriveBudgetPlan`（38）、`isRankable`（32）、`deriveConstraintContext`（25）、`scoreModality`（24）等子函数，`planToday` 本体只剩 13。也就是说，**计划的“单函数复杂度过高”这一条在本次 rebase 前已经被上游修掉**；本 ADR 对计划的判断改成“重复执行仍存在，但复杂度不再是理由”。
@@ -124,10 +124,10 @@ P1 的代价不是 `planToday` 的 CPU（当前亚毫秒到 1 毫秒级），而
 
 | # | 位置 | 重复/重算内容 | 证据 |
 | --- | --- | --- | --- |
-| M1 | `readMasterySnapshot` | 先调用一次 `readConceptAttemptEvidence`；随后 `projectGraphMastery` 在内部**再调用一次**同样的证据扫描 | `runtime/host/research/transparency.ts:449`、`:452`–`:467`、`modules/activity/graph-mastery-evidence.ts:134` |
+| M1 | `readMasterySnapshot` | 先调用一次 `readConceptAttemptEvidence`；随后 `projectGraphMastery` 在内部**再调用一次**同样的证据扫描 | `runtime/host/research/transparency.ts:449`、`:452`–`:467`、`modules/activity/views/graph-mastery-evidence.ts:134` |
 | M2 | `/api/memory/overview` | `readMasterySnapshot` + `readMemoryOverview` + 又一次 `loadAuthorizedRecordFlowSnapshot`，同一请求内三套扫描叠加 | `runtime/host/research/transparency.ts:575`–`586` |
 | M3 | `/api/knowledge/graph` | `readMasterySnapshot` 之后再单独扫描最多 512 条 asset/knowledgeEdge/intakeDocument/workbookPaper 来重建快照 | `runtime/host/research/transparency.ts:503`、`:550`–`:557` |
-| M4 | `readConceptAttemptEvidence` | 每次从最多 256 份提交 + 256 份订正逐条 `openFact`，并按题目逐条展开；没有跨请求缓存，也没有按 `asOf` 复用 | `modules/activity/concept-evidence.ts:70`–`:88` 起 |
+| M4 | `readConceptAttemptEvidence` | 每次从最多 256 份提交 + 256 份订正逐条 `openFact`，并按题目逐条展开；没有跨请求缓存，也没有按 `asOf` 复用 | `modules/activity/views/concept-evidence.ts:70`–`:88` 起 |
 | M5 | 三个端点 | `/api/knowledge/graph`、`/api/memory/overview`、`/api/plan/exam-forecast` 各自完整重算一遍掌握度证据 | `runtime/host/research/routes.ts:25`–`27`、`runtime/host/research/transparency.ts:490`、`:503`、`:576` |
 
 掌握度的持久信号主要来自 `predict.forecast` 槽位；但**展示层**仍在每次请求从原始作答重建证据行。`readConceptAttemptEvidence` 的 109 cc 和大循环说明，这里同时存在“重复计算”和“单函数过重”两个问题，不能只靠加缓存掩盖。

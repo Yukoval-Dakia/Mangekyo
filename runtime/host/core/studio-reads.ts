@@ -5,9 +5,9 @@ import {
   readFactOrigin, readFactRevHistory, readFactsWithRevs, readRecordedCommand, readSlotDerivations, searchFactsLexical,
   type CommandReceipt, type ExternalSourceRecipient, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { posttestSubmissionType } from '../../../modules/activity/views/retention-posttest.ts';
-import { workbookAttemptType } from '../../../modules/activity/views/workbook-values.ts';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { objectiveBeliefEvidence } from '@mangekyo/module-companion/views/belief';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { checkMemoryClaimsCurrent } from './memory-claims.ts';

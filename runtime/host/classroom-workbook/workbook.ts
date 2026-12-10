@@ -11,40 +11,39 @@ import { assertDeletionWatermark, assertUnburned, deletionWatermark as readDelet
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { newUlid } from '../../../kernel/src/work/identity.ts';
 import { runEffect } from '../../../kernel/src/work/index.ts';
-import { readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import {
   examTimeValueMethod, projectWorkbookExamTimeValue, unknownExamTimeValue, type ExamTimeValueView,
-} from '../../../modules/activity/exam-time-value.ts';
-import { helpExposureRequest, helpRef, type HelpPresentation, type HelpRef } from '../../../modules/activity/help-exposure-values.ts';
+} from '@mangekyo/module-activity/views/exam-time-value';
+import { helpExposureRequest, helpRef, type HelpPresentation, type HelpRef } from '@mangekyo/module-activity/views/help-exposure-values';
 import {
   allAssessments, openWorkbookExamTimeValueBundle, verifyWorkbookExamTimeValueBundle,
   type AuthorizedExamTimeValueBundle, type WorkbookExamTimeValueAccess,
-} from '../../../modules/activity/learning-attempt-read.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
+} from '@mangekyo/module-activity/views/learning-attempt-read';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
   bindPreSubmitRevisionWitness, busWitnessOf, collectPreSubmitRuleBasis, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
-} from '../../../modules/activity/pre-submit-revision.ts';
+} from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import {
   buildDerivationEcfView, buildStepRepairRevisionInput, revalidateRepairedChain,
 } from '@mangekyo/module-activity/views/derivation-ecf';
 import { posttestIssuanceType } from '@mangekyo/module-activity/views/retention-posttest';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
-import { selectWorkbookTrace, type WorkbookTraceProof } from '../../../modules/activity/workbook-backtrace-values.ts';
-import { includesBankReferences } from '../../../modules/activity/workbook-bank.ts';
-import { workbookCapsuleHandles, type CapsuleHandle } from '../../../modules/activity/workbook-context-handles.ts';
-import * as cr from '../../../modules/activity/workbook-context-read.ts';
-import { recordWorkbookCorrection } from '../../../modules/activity/workbook-correction.ts';
-import * as ops from '../../../modules/activity/workbook-operations.ts';
-import {
-  recordWorkbookPresentationCommand, workbookReadingContext, workbookReadingMount,
-} from '../../../modules/activity/workbook-presentation.ts';
+import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
+import { includesBankReferences } from '@mangekyo/module-activity/views/workbook-bank';
+import { workbookCapsuleHandles, type CapsuleHandle } from '@mangekyo/module-activity/views/workbook-context-handles';
+import * as cr from '@mangekyo/module-activity/views/workbook-context-read';
+import { recordWorkbookCorrection } from '@mangekyo/module-activity/views/workbook-correction-values';
+import * as ops from '@mangekyo/module-activity/views/workbook-operations';
+import { recordWorkbookPresentationCommand } from '@mangekyo/module-activity/views/workbook-presentation-values';
+import { workbookReadingContext, workbookReadingMount } from '@mangekyo/module-activity/views/workbook-presentation';
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import {
   formatWorkbookErrorCluster, matchWorkbookMisconceptions, projectWorkbookReview, readWorkbookAttempts,
   readWorkbookSummaries, type ReviewEntry,
-} from '../../../modules/activity/workbook-views.ts';
-import { workspaceEntryType } from '../../../modules/activity/workspace-values.ts';
+} from '@mangekyo/module-activity/views/workbook-views';
+import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
 import { assemblePreSubmitRule, selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';

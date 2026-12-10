@@ -1,5 +1,5 @@
 import { factId, type FactId } from '@mangekyo/kernel';
-import { isPlainObject, isStorable } from '../validation.ts';
+import { isPlainObject, isStorable } from './validation.ts';
 
 /** 多步数理推导的首断点钉死 × 顺错续推免冤（ECF）。纯投影：不判分、不改事实。 */
 export const derivationStepStatuses = ['valid', 'first_divergence', 'carried_forward_valid', 'unknown'] as const;

@@ -4,7 +4,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { commandId, factId, parseManifest, type CommandReceipt } from '../../../../kernel/src/index.ts';
 import { eraseOriginal } from '../../../../kernel/src/lifecycle.ts';
 import { runEffect } from '../../../../kernel/src/work/index.ts';
-import { shadowObservationFactId, shadowObservationType } from '../../../../modules/activity/shadow-observation.ts';
+import { shadowObservationFactId, shadowObservationType } from '@mangekyo/module-activity/views/shadow-observation-values';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { purpose, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openLibrary } from '../../classroom-workbook/library.ts';

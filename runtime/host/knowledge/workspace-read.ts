@@ -10,10 +10,10 @@ import {
   type Revision,
   type Tick,
 } from '@mangekyo/kernel';
-import { workbookWitnessesBy } from '../../../modules/activity/evidence-read.ts';
-import { readTeachingAttemptAssessments } from '../../../modules/activity/learning-attempt-read.ts';
-import { readLearningOverview } from '../../../modules/activity/learning-overview.ts';
-import { isSourceFactId, parseLearningReference, sourceRefV1 } from '../../../modules/activity/source-values.ts';
+import { workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
+import { readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
+import { isSourceFactId, parseLearningReference, sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import {
   workbookAttempt,
   workbookAttemptType,
@@ -31,7 +31,7 @@ import {
   type SearchFilters,
   type SearchQuery,
   type WorkspaceCandidateChannel,
-} from '../../../modules/activity/workspace-search.ts';
+} from '@mangekyo/module-activity/views/workspace-search';
 import { workspaceReadRecord } from '@mangekyo/module-activity/views/workspace';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeKinds, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import {
@@ -69,7 +69,7 @@ export {
   WorkspaceSearchError,
   type WorkspaceCandidate,
   type WorkspaceCandidateChannel,
-} from '../../../modules/activity/workspace-search.ts';
+} from '@mangekyo/module-activity/views/workspace-search';
 
 export const workspaceResult = (source: WorkspaceSource, fact: FactSnapshot, filters: SearchFilters) =>
   projectWorkspaceSearchResult(source, fact, filters, sourceSearchExcerpt);

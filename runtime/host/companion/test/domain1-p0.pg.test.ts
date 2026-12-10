@@ -1,9 +1,9 @@
 import { expect } from 'vitest';
 import { createCommandReadContext } from '../../../../kernel/src/commands/reads.ts';
 import { factId, type FactId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
-import { readConceptAttemptEvidence } from '../../../../modules/activity/concept-evidence.ts';
-import { throughTick, workbookItemHistory } from '../../../../modules/activity/evidence-read.ts';
-import { mapGraphConceptMastery } from '../../../../modules/activity/graph-mastery-evidence.ts';
+import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { throughTick, workbookItemHistory } from '@mangekyo/module-activity/views/evidence-read';
+import { mapGraphConceptMastery } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { createKnowledgeEdgeCommand, type KnowledgeEdgeKind } from '@mangekyo/module-content/views/knowledge-edge';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
 import { openKnowledgeEdge, readKnowledgeGraph } from '../../knowledge/source-read.ts';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { learnerId, type BusWitness, type FactId, type Tick } from '@mangekyo/kernel';
-import { buildGraphMasteryBatch } from './graph-mastery-evidence.ts';
-import type { ConceptEvidenceRow } from './concept-evidence.ts';
+import { buildGraphMasteryBatch } from './views/graph-mastery-evidence.ts';
+import type { ConceptEvidenceRow } from './views/concept-evidence.ts';
 
 const id = (text: string) => text as FactId;
 const rev = 1 as BusWitness['rev'];

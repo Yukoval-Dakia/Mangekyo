@@ -24,10 +24,11 @@ import {
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { failWork, finishWork, readReadyWork, readWork, runEffect, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { bindSessionPayloadSources } from '../../../kernel/src/work/payload.ts';
-import { classroomReply } from '../../../modules/activity/classroom.ts';
-import { buildForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
-import { averageSpeed, ridingLesson } from '../../../modules/activity/starter.ts';
-import { studyRecord, studyTurn, studyTurnForRouting } from '../../../modules/activity/values.ts';
+import { classroomReply } from '@mangekyo/module-activity/views/classroom-values';
+import { buildForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
+import { averageSpeed, ridingLesson } from '@mangekyo/module-activity/views/starter';
+import { studyRecord, studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { turnClaimWitness } from '@mangekyo/module-companion/views/claim';
 import { isModelCompetitionOutput, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';

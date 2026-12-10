@@ -4,13 +4,13 @@ import {
   assessmentRelease, assessmentResult, assessmentSubmission,
   readAssessmentScore,
 } from './views/assessment-values.ts';
-import { evaluateBankCriterion, validateBankItem } from './question-assessment.ts';
-import { evaluateCodeSandboxCriterion } from './code-sandbox-assessment.ts';
+import { evaluateBankCriterion, validateBankItem } from './views/question-assessment.ts';
+import { evaluateCodeSandboxCriterion } from './views/code-sandbox-assessment.ts';
 import { evaluateSentenceBreaks, sentenceBreakRelease } from '../companion/views/sentence-break-assessment.ts';
 import { runCodeSandbox } from '../../executors/code-sandbox/index.ts';
 import type { CodeSandboxProjection } from '../content/views/code-sandbox-contract.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/views/question-evaluators.ts';
-import { boundedWorkbookReply, workbookAssessmentValue, workbookAttemptView, workbookEvaluation } from './workbook-assessment-values.ts';
+import { boundedWorkbookReply, workbookAssessmentValue, workbookAttemptView, workbookEvaluation } from './views/workbook-assessment-values.ts';
 import { workbookAssessmentResult } from './views/workbook-values.ts';
 
 const ref = (suffix: number, rev = 1) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: rev as Revision });

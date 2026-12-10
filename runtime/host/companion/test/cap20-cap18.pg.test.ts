@@ -13,9 +13,9 @@ import { createPropagationHooks } from '../../../../kernel/src/derivations/propa
 import { acknowledgeStartedWork } from '../../../../kernel/src/work/index.ts';
 import { enqueueWork } from '../../../../kernel/src/work/todos.ts';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
-import { examTimeValueMethod, projectWorkbookExamTimeValue } from '../../../../modules/activity/exam-time-value.ts';
-import { helpExposureRequest } from '../../../../modules/activity/help-exposure-values.ts';
-import { storagePurpose } from '../../../../modules/activity/library-values.ts';
+import { examTimeValueMethod, projectWorkbookExamTimeValue } from '@mangekyo/module-activity/views/exam-time-value';
+import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { workbookAssessmentConsent, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { preSubmitRevisionWitness } from '@mangekyo/module-learner/views/pre-submit-process';

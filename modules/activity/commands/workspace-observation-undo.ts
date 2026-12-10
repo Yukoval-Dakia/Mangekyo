@@ -1,6 +1,6 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
-import { optionalRecord } from '../validation.ts';
-import { workspaceEntry, workspaceEntryType, WorkspaceInputError } from '../workspace-values.ts';
+import { optionalRecord } from '../views/validation.ts';
+import { workspaceEntry, workspaceEntryType, WorkspaceInputError } from '../views/workspace-entry-values.ts';
 
 export default defineCommand({
   type: 'activity.withdrawWorkspaceObservation', destructive: true,

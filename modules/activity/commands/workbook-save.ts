@@ -3,16 +3,17 @@ import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/i
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
-import { storagePurpose, textMaterial } from '../library-values.ts';
+import { storagePurpose, textMaterial } from '../views/library-values.ts';
 import { closedPosttest, retentionPaper, retentionPaperType, retentionTeachingPurpose } from '../views/retention-posttest.ts';
-import { arithmeticPracticePaper, arithmeticPracticePaperId, practiceCustody, practiceCustodyId, practiceCustodyType, sealedPracticePurpose } from '../sealed-practice.ts';
-import { isPositiveRevision, tryOr } from '../validation.ts';
-import { creation, object } from '../values.ts';
-import { freezeWorkbookBank } from '../workbook-bank.ts';
+import { arithmeticPracticePaper, arithmeticPracticePaperId, practiceCustodyId } from '../views/sealed-practice.ts';
+import { practiceCustody, practiceCustodyType, sealedPracticePurpose } from '../views/practice-custody-values.ts';
+import { isPositiveRevision, tryOr } from '../views/validation.ts';
+import { creation, object } from '../views/study-values.ts';
+import { freezeWorkbookBank } from '../views/workbook-bank.ts';
 import {
   saveWorkbookPaperCommand, workbookAssessmentPurpose, workbookPaper, workbookPaperType, WorkbookSourceMismatch, type WorkbookQuestion,
 } from '../views/workbook-values.ts';
-import { workspaceEntry, workspaceEntryType } from '../workspace-values.ts';
+import { workspaceEntry, workspaceEntryType } from '../views/workspace-entry-values.ts';
 
 function matchesWorkspaceQuestion(entry: ReturnType<typeof workspaceEntry>, question: WorkbookQuestion): boolean {
   if (entry.kind !== 'question' || question.kind === 'bank' || entry.body !== question.prompt) return false;

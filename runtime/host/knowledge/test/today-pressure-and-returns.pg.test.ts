@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { captureIntakeCommand, retainedWithoutExtraction } from '@mangekyo/module-capture/views/intake-document';
-import { setWorkspaceTeachingCommand } from '../../../../modules/activity/workspace-values.ts';
+import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { stableId } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';

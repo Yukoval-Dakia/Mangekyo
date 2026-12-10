@@ -14,7 +14,7 @@ import {
   type LearnerHost,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { studyTurn } from '../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import {
   builtInStudyMethodTemplateById,
   builtInStudyMethodTemplates,

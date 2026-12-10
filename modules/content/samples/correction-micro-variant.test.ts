@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 import { createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError } from '../../../kernel/src/commands/reads.ts';
 import { readEffectiveSlotVersion } from '../../../kernel/src/derivations/revalidate.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
-import { readActivityHelpEvents } from '../../activity/evidence-read.ts';
+import { readActivityHelpEvents } from '../../activity/views/evidence-read.ts';
 import { projectHelpExposure } from '../../activity/views/help-exposure.ts';
 import { correctionMicroVariantFixture as fixture, seedCorrectionMicroVariant } from '../../../runtime/host/companion/test/fixtures/correction-micro-variant.ts';
 import { freezeQuestionAssessment, questionAsset } from '../views/asset-contract.ts';

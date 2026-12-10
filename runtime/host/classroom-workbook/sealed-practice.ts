@@ -4,12 +4,10 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { assertUnburned } from '../../../kernel/src/lifecycle.ts';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { classroomFact, classroomType } from '../../../modules/activity/classroom.ts';
-import { classroomPaperId, unansweredHandoutQuestions } from '../../../modules/activity/classroom-handout.ts';
-import {
-  arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody,
-  releasePracticeFeedbackCommand, sealedPracticePurpose,
-} from '../../../modules/activity/sealed-practice.ts';
+import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
+import { classroomPaperId, unansweredHandoutQuestions } from '@mangekyo/module-activity/views/classroom-handout';
+import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
+import { releasePracticeFeedbackCommand, sealedPracticePurpose } from '@mangekyo/module-activity/views/practice-custody-values';
 import { saveWorkbookPaperCommand, workbookRequestId } from '@mangekyo/module-activity/views/workbook-values';
 import { arithmeticQuestionId, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';

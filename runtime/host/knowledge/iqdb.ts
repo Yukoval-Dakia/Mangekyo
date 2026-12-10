@@ -19,8 +19,8 @@ import { failWork, readReadyWork, requestCatalogedWork, runEffect, type WorkRef 
 import {
   bankProposalView, inspectTeachingBankQuestion, parsePaper, parseProposal, questionSourceMaterialIds,
   recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
-} from '../../../modules/activity/iqdb-selection.ts';
-import { setWorkspaceTeachingCommand } from '../../../modules/activity/workspace-values.ts';
+} from '@mangekyo/module-activity/views/iqdb-selection';
+import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType } from '../../../modules/capture/views/intake-document.ts';
 import verificationDeriver from '../../../modules/content/derivers/question-verification.ts';
 import { parseExamSpecProfile, type ExamSpecProfile } from '../../../modules/content/views/exam-spec.ts';

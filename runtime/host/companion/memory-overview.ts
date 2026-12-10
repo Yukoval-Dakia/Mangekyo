@@ -7,7 +7,7 @@ import {
   type Manifest, type ReadContext, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { readLocalReceiptBases } from '../../../kernel/src/work/local-read-basis.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';

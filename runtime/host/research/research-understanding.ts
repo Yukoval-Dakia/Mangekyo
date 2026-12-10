@@ -11,9 +11,10 @@ import { runEffect } from '../../../kernel/src/work/effects.ts';
 import { cancelWork, failWork, finishWork, readReadyWork, type WorkRef } from '../../../kernel/src/work/index.ts';
 import { readActiveTodos } from '../../../kernel/src/work/todo-reads.ts';
 import { completeTodo, endDispatchedTodo, readTodo, type TodoSpec } from '../../../kernel/src/work/todos.ts';
-import type { ForegroundDigest } from '../../../modules/activity/foreground-digest.ts';
-import { readActivitySubmissionBirth } from '../../../modules/activity/learning-attempt-read.ts';
-import { studyTurn, turnAllowsBackgroundUnderstanding } from '../../../modules/activity/values.ts';
+import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {

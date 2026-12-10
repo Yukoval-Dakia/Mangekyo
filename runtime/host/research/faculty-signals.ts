@@ -6,10 +6,10 @@ import {
   readEffectiveDerivation, revalidateManifest, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type FactId, type Json, type Revision,
 } from '@mangekyo/kernel/host-api';
-import { readActivitySubmissionBirth } from '../../../modules/activity/evidence-read.ts';
-import { helpExposureType } from '../../../modules/activity/help-exposure-values.ts';
-import { storagePurpose } from '../../../modules/activity/library-values.ts';
-import { busWitnessOf } from '../../../modules/activity/pre-submit-revision.ts';
+import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
+import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { extractMasteryBridgeInput, extractSpotTheFlawInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { claimType } from '@mangekyo/module-companion/views/claim';

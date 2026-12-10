@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { workbookCorrectionType } from '../../../../modules/activity/workbook-correction.ts';
-import { allAssessments } from '../../../../modules/activity/learning-attempt-read.ts';
-import { collectPendingCorrectionSources } from '../../../../modules/activity/today-values.ts';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { collectPendingCorrectionSources } from '@mangekyo/module-activity/views/today-values';
 import { workbookAttemptType, workbookPaperType, workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { projectPendingCorrectionCandidates } from '@mangekyo/module-plan/views/pending-corrections';
 import { readFactCollection } from '../../../../kernel/src/commands/fact-collection.ts';

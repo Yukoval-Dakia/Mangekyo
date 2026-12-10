@@ -4,7 +4,7 @@ import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import {
   listEffectRows, listWorkRows, readCommandsLog, readFactRevHistory, readSlotDerivations, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import type { studyTurn } from '../../../modules/activity/values.ts';
+import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { nextTurn, slotType, stableId } from './identity.ts';
 import { teachingOrigin } from './reading.ts';
 import { loadSettings, loadWorkspaceAccessRoutes, workspaceGrantRevision } from './settings.ts';

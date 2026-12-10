@@ -1,13 +1,12 @@
 import { defineCommand, factId, type FactWrite } from '@mangekyo/kernel';
 import intake from '@mangekyo/module-capture/facts/intake';
-import { materialType, storagePurpose } from '../library-values.ts';
-import { optionalRecord } from '../validation.ts';
-import { studyTurn, turnResearchPurpose } from '../values.ts';
-import { isWorkbookAnswerDisplay, workbookPresentationType } from '../workbook-presentation.ts';
+import { materialType, storagePurpose } from '../views/library-values.ts';
+import { optionalRecord } from '../views/validation.ts';
+import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
+import { isWorkbookAnswerDisplay } from '../views/workbook-presentation.ts';
+import { workbookPresentationType } from '../views/workbook-presentation-values.ts';
 import { workbookPaperType, workbookResearchPurpose } from '../views/workbook-values.ts';
-import {
-  setWorkspaceTeachingCommand, setWorkspaceTeachingInput, workspaceEntry, workspaceEntryType, workspaceShareableTypes,
-} from '../workspace-values.ts';
+import { setWorkspaceTeachingCommand, setWorkspaceTeachingInput, workspaceEntry, workspaceEntryType, workspaceShareableTypes } from '../views/workspace-entry-values.ts';
 
 export default defineCommand({
   type: setWorkspaceTeachingCommand, destructive: true,

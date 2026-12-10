@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { creation } from '../values.ts';
-import { artifactActionRecord } from '../artifact-action.ts';
+import { creation } from '../views/study-values.ts';
+import { artifactActionRecord } from '../views/artifact-action-values.ts';
 
 export default defineCommand({
   type: 'activity.recordArtifactAction', destructive: false, schema: creation(artifactActionRecord),

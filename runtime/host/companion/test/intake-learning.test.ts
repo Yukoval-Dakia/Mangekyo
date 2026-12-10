@@ -11,7 +11,7 @@ import { confirmedTeachingMethod, stableId, studioLearner } from '../../core/ide
 import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { attachmentCurrent } from '../../core/reading.ts';
-import { studyTurn } from '../../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { openStudio } from '../sessions.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';

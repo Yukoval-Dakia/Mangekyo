@@ -1,11 +1,12 @@
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
-import { bindClassroomPreparation } from '../../../modules/activity/classroom-command-read.ts';
-import * as ho from '../../../modules/activity/classroom-handout.ts';
-import * as cls from '../../../modules/activity/classroom.ts';
-import { helpExposureRequest } from '../../../modules/activity/help-exposure-values.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
+import { bindClassroomPreparation } from '@mangekyo/module-activity/views/classroom-command-read';
+import * as ho from '@mangekyo/module-activity/views/classroom-handout';
+import * as cls from '@mangekyo/module-activity/views/classroom-values';
+import * as clsView from '@mangekyo/module-activity/views/classroom';
+import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposure-values';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { readCurrentLearningObject, type OpenedCurrentLearningObject } from './current-learning-object.ts';
 import { readClassroomSession } from '../companion/sessions.ts';
 import * as hc from '../core/index.ts';
@@ -36,7 +37,7 @@ const startTurnData = (
   extra: Record<string, unknown> = {},
   mode: 'start' | 'prepared' = 'start',
 ) => studyTurn({
-  caseId: 'companion', sessionId, parentId: null, answer: cls.classroomPrompt('start', state),
+  caseId: 'companion', sessionId, parentId: null, answer: clsView.classroomPrompt('start', state),
   classroom: { mode, evidence: [] }, agentVersion: 1, ...extra,
   providerId: s.activeProviderId, protocol: s.protocol, model: s.model, baseUrl: s.baseUrl, reasoningEffort: s.reasoningEffort,
 });
@@ -75,7 +76,7 @@ async function resolveClassroom(tx: k.ReadTransaction, id: k.FactId) {
 export async function assertClassroomAction(tx: k.ReadTransaction, session: string, turn: string) {
   if (!(await readTurn(tx, k.factId(session))).classroom) return;
   const { value: state } = await rawClassroom(tx, classroomId(session));
-  const active = cls.activeClassroomStep(state)?.turnId ?? (state.pending?.kind === 'start' ? state.pending.turnId : undefined);
+  const active = clsView.activeClassroomStep(state)?.turnId ?? (state.pending?.kind === 'start' ? state.pending.turnId : undefined);
   if (state.status !== 'active' || state.pending?.kind === 'adjust' || active !== turn) throw conflict('此课堂步骤已停止接收新操作。');
 }
 
@@ -122,7 +123,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     if (authority === 'unconfirmed') throw new hc.RequestError(503, '暂时无法核对课堂依据。');
     if (authority !== 'authorized') throw unavailable();
     const val = row.value as {
-      classroomPlan?: Parameters<typeof cls.classroomPlan>[1]; classroomHandout?: { blocks?: readonly unknown[] }; carePause?: unknown;
+      classroomPlan?: Parameters<typeof clsView.classroomPlan>[1]; classroomHandout?: { blocks?: readonly unknown[] }; carePause?: unknown;
     };
     return {
       status: 'ready' as const, steps: val.classroomPlan, derivationId: k.derivationId(row.id),
@@ -159,18 +160,18 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     if ((adjustmentFailed || pendingCrisis) && request?.kind === 'adjust') {
       const rejected = await readTurn(tx, request.turnId);
       if (rejected.sessionId !== state.sessionId || rejected.classroom?.mode !== 'adjust' || !rejected.parentId) throw unavailable();
-      state = cls.recoverClassroomAdjustment(state, rejected.parentId);
+      state = clsView.recoverClassroomAdjustment(state, rejected.parentId);
     } else if (startCrisis) {
       const { pending: _dropped, ...rest } = state;
       state = rest;
     } else if (pending?.status === 'ready') {
       if (!pending.steps) throw unavailable();
-      state = cls.classroomPlan(state, pending.steps, pending.derivationId, tryHandout(pending.handoutBlocks));
+      state = clsView.classroomPlan(state, pending.steps, pending.derivationId, tryHandout(pending.handoutBlocks));
     }
     const { rows: [pauseRow] } = await hc.readClassroomCarePause(tx, hc.slotType, state.sessionId);
     const topicCrisis = evaluateCrisisSupport(state.topic) !== undefined;
     if (topicCrisis || pauseRow?.start || startCrisis) state = { ...state, topic: '安全支持对话' };
-    const active = cls.activeClassroomStep(state);
+    const active = clsView.activeClassroomStep(state);
     const step = active?.turnId && !state.handout ? await authorizedReply(tx, active.turnId, check) : undefined;
     const carePause = Boolean(pendingCrisis || (step?.status === 'ready' && step.carePause) || pauseRow?.any || topicCrisis);
     const generation = startCrisis || (state.handout && !state.pending)
@@ -183,7 +184,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
   const handleErrors = <T>(run: () => Promise<T>) => run().catch(error => {
     if (k.isFactUnavailable(error)) throw unavailable();
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
-    if (error instanceof cls.ClassroomConflict) throw conflict(error.message);
+    if (error instanceof clsView.ClassroomConflict) throw conflict(error.message);
     throw k.mapKernelError(error, { duplicate_command: () => conflict('课堂请求标识已用于不同操作。') });
   });
 
@@ -197,7 +198,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     return {
       id: fact.ref.id, rev: fact.ref.rev, ...(state.version === 2 ? { version: 2 as const } : {}),
       topic: state.topic, minutes: state.minutes, sessionId: state.sessionId, status: state.status,
-      steps: state.steps, activeStepId: cls.activeClassroomStep(state)?.id ?? null,
+      steps: state.steps, activeStepId: clsView.activeClassroomStep(state)?.id ?? null,
       ...(state.handout ? { handout: ho.projectPublicHandout(state.handout) } : {}),
       ...(state.studyMethodPlan === undefined ? {} : { studyMethodPlan: state.studyMethodPlan }),
       ...(generation ? { generation } : {}), ...(adjustmentFailed ? { adjustmentFailed: true as const } : {}),
@@ -278,14 +279,14 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const handout = Array.isArray(raw.blocks) && raw.blocks.length > 0
         ? ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true, preparedByJobId: jobTag })
         : ho.buildFallbackHandout(start.topic, undefined, undefined, jobTag);
-      const state = cls.seedClassroom(start, sessionId, undefined, handout);
+      const state = clsView.seedClassroom(start, sessionId, undefined, handout);
       return { state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
     });
   };
   return {
     get: (id: k.FactId) => readView(id, true),
     listActive: () => scanClassrooms({ jsonField: ['status', 'active'] }, (id, { fact, state, generation, carePause }) => {
-      const step = cls.activeClassroomStep(state);
+      const step = clsView.activeClassroomStep(state);
       if (state.status !== 'active' || generation !== 'ready' || (!step && !state.handout) || carePause) return undefined;
       return {
         ...classroomListSummary(id, fact.ref.rev, state),
@@ -300,7 +301,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
         { ...(status ? { jsonField: ['status', status] as const } : {}), limit: Math.min(200, limit * 2) },
         (id, { fact, state, generation }) => ({
           ...classroomListSummary(id, fact.ref.rev, state), status: state.status,
-          activeStepTitle: cls.activeClassroomStep(state)?.title ?? null, ...(generation ? { generation } : {}),
+          activeStepTitle: clsView.activeClassroomStep(state)?.title ?? null, ...(generation ? { generation } : {}),
         }),
         limit,
       );
@@ -321,7 +322,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
         const customHandout = Array.isArray(raw.blocks) && raw.blocks.length > 0
           ? hc.parseRequest(() => ho.buildHandoutFromDrafts(raw.blocks as readonly unknown[], { presentFirst: true }), '活讲义块格式无效。')
           : undefined;
-        const state = cls.seedClassroom(start, sessionId, plan, customHandout);
+        const state = clsView.seedClassroom(start, sessionId, plan, customHandout);
         const settings = start.currentObject
           ? await hc.loadSettings('companion') : (await hc.freezeProviderAccount(tx, 'companion')).settings;
         const account = hc.providerAccount(settings);
@@ -358,9 +359,9 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
         const { fact, state, origin, generation } = await readClassroom(tx, id, check);
         if (fact.ref.rev !== mutation.expectedRev) throw conflict('课堂已更新，请刷新。');
         if (generation === 'pending') throw conflict('请先等当前课堂回合完成。');
-        const next = cls.transitionClassroom(state, op, turnId);
-        const active = cls.activeClassroomStep(state);
-        const mode = op === 'adjust' ? 'adjust' : cls.activeClassroomStep(next)?.turnId === turnId ? 'advance' : undefined;
+        const next = clsView.transitionClassroom(state, op, turnId);
+        const active = clsView.activeClassroomStep(state);
+        const mode = op === 'adjust' ? 'adjust' : clsView.activeClassroomStep(next)?.turnId === turnId ? 'advance' : undefined;
         if (!mode) return { state: next, expectedRev: mutation.expectedRev };
         const evidence = mode === 'adjust' && active?.turnId ? await classroomMountEvidence(tx, state.sessionId, active.turnId, check) : [];
         const noteOnly = mode === 'adjust' && !evidence.length;
@@ -371,12 +372,12 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
           state: next, expectedRev: mutation.expectedRev,
           turn: {
             id: turnId,
-            data: followUpTurn(origin, state.lastTurnId, cls.classroomPrompt(mode, mode === 'adjust' ? state : next, mutation.note), meta),
+            data: followUpTurn(origin, state.lastTurnId, clsView.classroomPrompt(mode, mode === 'adjust' ? state : next, mutation.note), meta),
           },
         };
       };
       try { await readScope(false, prepare); } catch (error) {
-        if (!(error instanceof hc.RequestError || error instanceof cls.ClassroomConflict || k.isFactUnavailable(error))) throw error;
+        if (!(error instanceof hc.RequestError || error instanceof clsView.ClassroomConflict || k.isFactUnavailable(error))) throw error;
       }
       await runPrep(requestId, { id, op, ...mutation } as k.Json, tx => prepare(tx, checkForTx(tx)));
       return readView(id);

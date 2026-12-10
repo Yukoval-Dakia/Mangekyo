@@ -1,9 +1,8 @@
 import { defineCommand } from '@mangekyo/kernel';
-import { storagePurpose } from '../library-values.ts';
-import { creation } from '../values.ts';
-import {
-  authorizeWorkbookPresentation, recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType,
-} from '../workbook-presentation.ts';
+import { storagePurpose } from '../views/library-values.ts';
+import { creation } from '../views/study-values.ts';
+import { authorizeWorkbookPresentation } from '../views/workbook-presentation.ts';
+import { recordWorkbookPresentationCommand, workbookPresentation, workbookPresentationType } from '../views/workbook-presentation-values.ts';
 
 export default defineCommand({
   type: recordWorkbookPresentationCommand, destructive: false, schema: creation(workbookPresentation),

@@ -3,7 +3,7 @@ import { acknowledgeStartedWork, finishWork, readWork, relayPending, type WorkRe
 import { factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import type { WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views/workbook-attachments';
-import { workbookTextEvaluator } from '../../../../modules/activity/workbook-assessment-values.ts';
+import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookDraft } from '@mangekyo/module-activity/views/workbook-values';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openIntake } from '../../core/intake.ts';

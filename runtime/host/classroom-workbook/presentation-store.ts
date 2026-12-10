@@ -8,11 +8,12 @@ import { gatherSnapshot } from '../../../kernel/src/derivations/gather.ts';
 import * as k from '@mangekyo/kernel/host-api';
 import type { LoadedModule } from '../../../kernel/src/loader.ts';
 import { failWork, readWork, type WorkRef } from '../../../kernel/src/work/index.ts';
-import { artifactActionRecord } from '../../../modules/activity/artifact-action.ts';
-import type { ClassroomEvidence } from '../../../modules/activity/classroom.ts';
-import * as sh from '../../../modules/activity/shadow-observation.ts';
+import { artifactActionRecord } from '@mangekyo/module-activity/views/artifact-action-values';
+import type { ClassroomEvidence } from '@mangekyo/module-activity/views/classroom-values';
+import * as sh from '@mangekyo/module-activity/views/shadow-observation-values';
+import * as shView from '@mangekyo/module-activity/views/shadow-observation';
 import artifactAssessmentSlotDef from '../../../modules/activity/slots/artifact-formal-assessment.ts';
-import { studyTurn } from '../../../modules/activity/values.ts';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { AssessmentPublicationTarget } from '@mangekyo/module-activity/views/assessment-publication';
 import {
   assessmentRelease, assessmentSubmission, formalAssessmentValue,
@@ -43,7 +44,7 @@ import {
 import { registerFormalAssessment } from './workbook-assessment.ts';
 
 export { resolveSavePageWithCalcArtifacts } from '@mangekyo/teaching/calc-artifacts';
-export { mountPermissionFields } from '../../../modules/activity/artifact-action.ts';
+export { mountPermissionFields } from '@mangekyo/module-activity/views/artifact-action-values';
 export const calcArtifactFactType = cb.calcArtifactFactType;
 export class CalcBindingUnavailableError extends Error {
   override name = 'CalcBindingUnavailableError';
@@ -86,9 +87,9 @@ async function openAuthorizedMount(tx: k.ReadTransaction, mountId: string, check
   if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
   const assets = (
     await Promise.all(
-      [...sh.audioAssetIds(compiled.view)].map(async assetId => {
+      [...shView.audioAssetIds(compiled.view)].map(async assetId => {
         const row = await readAudioReceipt(tx, data.sessionId, assetId);
-        return row?.state === 'done' && sh.artifactAudioResult(row.result) ? assetId : null;
+        return row?.state === 'done' && shView.artifactAudioResult(row.result) ? assetId : null;
       }),
     )
   ).filter((id): id is string => id !== null);
@@ -310,15 +311,15 @@ export function openShadowAudio(
       if (isUnconfirmed(error)) throw unconfirmedSourceError();
       throw error;
     });
-  const projectObservation = (fact: k.FactSnapshot, view: InteractiveArtifact): sh.ShadowObservationView => {
+  const projectObservation = (fact: k.FactSnapshot, view: InteractiveArtifact): shView.ShadowObservationView => {
     const value = sh.shadowObservation(fact.value);
-    const node = sh.findAudioAsset(view, value.nodeId);
+    const node = shView.findAudioAsset(view, value.nodeId);
     return { ...value, id: fact.ref.id, rev: fact.ref.rev, ...(node ? { assetId: node.assetId, sentence: node.label } : {}) };
   };
-  const observations = async (tx: k.ReadTransaction, mountId: string): Promise<readonly sh.ShadowObservationView[]> => {
+  const observations = async (tx: k.ReadTransaction, mountId: string): Promise<readonly shView.ShadowObservationView[]> => {
     const basis = await gate(tx, mountId);
     if (!basis) return [];
-    const views: sh.ShadowObservationView[] = [];
+    const views: shView.ShadowObservationView[] = [];
     for await (const fact of scanTypedFacts(tx, hc.teachingRead(tx), sh.shadowObservationType))
       if (sh.shadowObservation(fact.value).mountId === mountId) views.push(projectObservation(fact, basis.view));
     return views;
@@ -359,10 +360,10 @@ export function openShadowAudio(
     host.snapshot(async tx => {
       for await (const mount of scanTypedFacts(tx, hc.teachingRead(tx), sh.mountedArtifactType)) {
         const value = mount.value as { readonly sessionId?: string; readonly view?: unknown };
-        if (value.sessionId !== sessionId || !sh.audioAssetIds(value.view).has(assetId)) continue;
+        if (value.sessionId !== sessionId || !shView.audioAssetIds(value.view).has(assetId)) continue;
         if (!(await gate(tx, String(mount.ref.id)))?.assets.includes(assetId)) return undefined;
         const row = await readAudioReceipt(tx, sessionId, assetId);
-        return row?.state === 'done' ? sh.artifactAudioResult(row.result) : undefined;
+        return row?.state === 'done' ? shView.artifactAudioResult(row.result) : undefined;
       }
       return undefined;
     });

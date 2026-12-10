@@ -7,11 +7,11 @@ import {
   type AssessmentErrorStage, type AssessmentRelease, type AssessmentResult,
   type AssessmentRevisionRef, type FormalAssessmentValue,
 } from './assessment-values.ts';
-import type { HelpTarget } from '../help-exposure-values.ts';
-import type { PracticeView } from '../practice-values.ts';
-import type { SourceRefV1 } from '../source-values.ts';
-import { sameRevisionRef, scoreReleaseItem, scoreToVerdict } from '../validation.ts';
-import { questionOf, releaseItemOf } from '../workbook-read-helpers.ts';
+import type { HelpTarget } from './help-exposure-values.ts';
+import type { PracticeView } from './practice.ts';
+import type { SourceRefV1 } from './source-values.ts';
+import { sameRevisionRef, scoreReleaseItem, scoreToVerdict } from './validation.ts';
+import { questionOf, releaseItemOf } from './workbook-read-helpers.ts';
 import type {
   WorkbookAttempt, WorkbookAttemptView, WorkbookExpected, WorkbookFeedback, WorkbookPaper,
   WorkbookQuestion, WorkbookQuestionView, WorkbookRubricAssessmentView, WorkbookSourceView, WorkbookSummary,
