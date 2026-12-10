@@ -306,6 +306,8 @@ const saveMethodTemplateDefinition = toolDef(
     version: posIntSchema,
     replacesVersion: posIntSchema,
     name: textSchema,
+    // API payload parity: callers may echo the persisted author; the handler always writes co_created.
+    author: textSchema,
     goal: textSchema,
     disciplineTags: stringListSchema,
     observationRequirements: stringListSchema,
